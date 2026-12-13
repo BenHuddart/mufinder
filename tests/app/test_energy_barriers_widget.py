@@ -307,6 +307,7 @@ def test_add_hops_dialog_shows_one_line_per_site_with_a_magnetic_counterpart(qap
                 "B has 1 magnetic counterpart.",
                 "Host-cell fractional position.",
                 endpoint=COUNTERPART_FINAL,
+                description="B has 1 magnetic counterpart. Host-cell fractional position.",
             )
         ]
     )
@@ -314,6 +315,9 @@ def test_add_hops_dialog_shows_one_line_per_site_with_a_magnetic_counterpart(qap
     assert not final.isHidden()
     assert final.text() == "B has 1 magnetic counterpart."
     assert final.toolTip() == "Host-cell fractional position."
+    assert final.accessibleDescription() == (
+        "B has 1 magnetic counterpart. Host-cell fractional position."
+    )
     # A new endpoint keeps the notes until the controller sends new ones.
     _endpoints(widget, preserve_edits=True)
     assert final.text() == "B has 1 magnetic counterpart."

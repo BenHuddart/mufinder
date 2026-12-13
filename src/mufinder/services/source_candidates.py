@@ -2243,6 +2243,50 @@ def energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list[
     return lists
 
 
+def energy_barrier_stored_hops(document: ProjectDocument | None) -> list[dict[str, object]]:
+    """Return every stored hop once, from every list that holds hops.
+
+    The lists of :func:`energy_barrier_mutable_source_lists` (the form, and NEB and
+    transition-state-search set definitions), merged by ``key``: the first copy
+    seen is the hop. A hop held only in a definition is included, so Add hops can
+    judge it and never gives its key to another hop.
+    """
+
+    if document is None:
+        return []
+    merged: dict[str, dict[str, object]] = {}
+    for sources in energy_barrier_mutable_source_lists(document):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            key = str(source.get("key", "")).strip()
+            if key and key not in merged:
+                merged[key] = dict(source)
+    return list(merged.values())
+
+
+def remove_stored_hops(document: ProjectDocument, keys: Collection[str]) -> bool:
+    """Remove the stored hops with ``keys`` from every list that holds hops.
+
+    Returns whether any copy was removed.
+    """
+
+    wanted = {str(key) for key in keys if str(key)}
+    if not wanted:
+        return False
+    removed = False
+    for sources in energy_barrier_mutable_source_lists(document):
+        kept = [
+            source
+            for source in sources
+            if not (isinstance(source, dict) and str(source.get("key", "")).strip() in wanted)
+        ]
+        if len(kept) != len(sources):
+            sources[:] = kept
+            removed = True
+    return removed
+
+
 def energy_barrier_form_state(document: ProjectDocument | None) -> dict[str, object]:
     """Return a copy of the Energy Barriers form state, or ``{}``."""
 
@@ -2497,9 +2541,15 @@ class RegeneratedHops:
 
     candidates: list[EnergyBarrierSourceCandidate]
     #: Why each stored hop of the pair that keeps its row (a key in ``durable_keys``)
-    #: was not regenerated, by key. These rows stay for inspection and cannot be
-    #: submitted.
-    unmatched_reasons: dict[str, str] = dataclass_field(default_factory=dict)
+    #: is not a hop under the operations used, by key. These rows stay for
+    #: inspection and cannot be submitted.
+    invalid_reasons: dict[str, str] = dataclass_field(default_factory=dict)
+    #: The keys of the stored hops of the pair that are hops under the operations
+    #: used, listed or not (a hop longer than the maximum length is still one).
+    valid_keys: frozenset[str] = frozenset()
+    #: The keys of the stored hops that are not hops and keep nothing; see
+    #: :attr:`StoredHopJudgement.removable_keys`.
+    removable_keys: frozenset[str] = frozenset()
 
 
 def keep_stored_path_keys(
@@ -2508,6 +2558,7 @@ def keep_stored_path_keys(
     stored_sources: object,
     *,
     durable_keys: Collection[str] = (),
+    judgement: StoredHopJudgement | None = None,
 ) -> RegeneratedHops:
     """Give regenerated hops the keys of the stored hops they repeat.
 
@@ -2522,79 +2573,85 @@ def keep_stored_path_keys(
     candidate takes the key of at most one stored hop, preferring one whose key is
     in ``durable_keys`` (one with a job, result or saved settings); a stored hop
     never gives its key to two candidates. Every other candidate takes the next
-    index above the matched and durable hops whose key no kept hop holds. Each
-    durable stored hop of the pair that no candidate repeats gets a reason in
-    :attr:`RegeneratedHops.unmatched_reasons`. With nothing stored the candidates
-    are returned unchanged.
+    index above the matched and durable hops whose key no kept hop holds.
+
+    Whether a stored hop is still a hop is decided from the hop itself, not from
+    the listed candidates, by :func:`judge_stored_hops`. A hop that is one but was
+    not listed this time (longer than the maximum length, or equivalent to another
+    row's hop) is left as it is, in :attr:`RegeneratedHops.valid_keys`. A durable
+    stored hop that is not one gets a reason in
+    :attr:`RegeneratedHops.invalid_reasons`, and it is not matched, so it keeps its
+    own key and a listed hop takes another. With nothing stored the candidates are
+    returned unchanged. ``judgement`` is the caller's :func:`judge_stored_hops` of
+    every stored copy, when it judged more hops than ``stored_sources`` holds.
     """
 
     if not candidates:
         return RegeneratedHops([])
     first = candidates[0]
     charge_state = charge_state_for_job(first.reactant.job)
-    pair = [
-        source
-        for source in (stored_sources if isinstance(stored_sources, list) else ())
-        if isinstance(source, dict)
-        and is_pair_source(
-            source,
-            reactant_site_id=str(first.reactant.site.id),
-            product_site_id=str(first.product.site.id),
-            charge_state=charge_state,
-        )
-        and stored_hop_charge_state(document, source) in (None, charge_state)
-    ]
+    pair = _pair_stored_hops(
+        document,
+        stored_sources,
+        reactant_site_id=str(first.reactant.site.id),
+        product_site_id=str(first.product.site.id),
+        charge_state=charge_state,
+    )
     if not pair:
-        return RegeneratedHops(list(candidates))
+        if judgement is None:
+            return RegeneratedHops(list(candidates))
+        return RegeneratedHops(
+            list(candidates),
+            judgement.invalid_reasons,
+            judgement.valid_keys,
+            judgement.removable_keys,
+        )
+    judged = judgement or judge_stored_hops(
+        document,
+        stored_sources,
+        reactant_site_id=str(first.reactant.site.id),
+        product_site_id=str(first.product.site.id),
+        charge_state=charge_state,
+        durable_keys=durable_keys,
+    )
+    unreachable_keys = set(judged.invalid_reasons) | judged.removable_keys
 
     def stored_key(source: Mapping[str, object]) -> str:
         return str(source.get("key", "")).strip()
 
     # Only hops stored for these endpoint structures share their cell, so only
-    # their positions can be compared with the candidates'.
-    same_cell = [
-        source
-        for source in pair
-        if _stored_path_index(source)
-        and stored_key(source)
-        and str(source.get("reactant_structure_id", "")) == str(first.reactant.structure.id)
-        and str(source.get("product_structure_id", "")) == str(first.product.structure.id)
-    ]
+    # their positions can be compared with the candidates'. A hop that is not a hop
+    # under the operations is not compared: it cannot stand for a listed one.
     hops: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
     readable: list[Mapping[str, object]] = []
-    for source in same_cell:
-        try:
-            hops.append(
-                (
-                    fractional_triplet_from_source(source, "path_start_fractional"),
-                    fractional_triplet_from_source(source, "path_end_fractional"),
-                )
-            )
-        except (TypeError, ValueError):
+    for source in pair:
+        key = stored_key(source)
+        if (
+            not _stored_path_index(source)
+            or not key
+            or key in judged.invalid_reasons
+            or str(source.get("reactant_structure_id", "")) != str(first.reactant.structure.id)
+            or str(source.get("product_structure_id", "")) != str(first.product.structure.id)
+        ):
             continue
+        ends = _stored_hop_ends(source)
+        if ends is None or id(source) in judged.unreachable_ids or key in unreachable_keys:
+            continue
+        hops.append(ends)
         readable.append(source)
     host_id = document.project.host_structure_id if document is not None else None
     host = document.structures.get(host_id) if document is not None and host_id else None
     indexes: list[int | None] = [None] * len(hops)
-    reachable: list[tuple[bool, bool]] = [(True, True)] * len(hops)
-    label = ""
     if host is not None and hops:
         try:
-            endpoints = {
-                "pristine_structure": host,
-                "reactant_structure": first.reactant.structure,
-                "product_structure": first.product.structure,
-                "hops": hops,
-                "charge_state": charge_state,
-            }
             indexes = equivalent_path_indexes(
-                paths=[candidate.path for candidate in candidates], **endpoints
+                pristine_structure=host,
+                reactant_structure=first.reactant.structure,
+                product_structure=first.product.structure,
+                hops=hops,
+                paths=[candidate.path for candidate in candidates],
+                charge_state=charge_state,
             )
-            reachable = hop_endpoints_reachable(**endpoints)
-            symmetry = hop_symmetry_operations(
-                host, first.reactant.structure, charge_state=charge_state, tolerate_strain=False
-            )
-            label = symmetry.label if symmetry is not None else ""
         except ValueError:
             pass
     matched: dict[int, Mapping[str, object]] = {}
@@ -2612,14 +2669,32 @@ def keep_stored_path_keys(
         for source in pair
         if any(source is match for match in matched.values()) or stored_key(source) in durable_keys
     ]
-    taken_keys = {stored_key(source) for source in kept_sources}
+    # A hop that is not a hop is removed, and its key is not given to a listed hop,
+    # so no copy left elsewhere can stand in for that hop.
+    taken_keys = {stored_key(source) for source in kept_sources} | judged.removable_keys
     next_index = max((_stored_path_index(source) for source in kept_sources), default=0) + 1
     kept: list[EnergyBarrierSourceCandidate] = []
     for position, candidate in enumerate(candidates):
         match = matched.get(position)
         if match is not None:
+            path = candidate.path
+            if stored_key(match) in durable_keys:
+                # A job, result or saved settings were made for the stored hop's own
+                # positions, so they stay; only a hop without them takes the new ones.
+                start, end = hops[next(i for i, item in enumerate(readable) if item is match)]
+                length = float_from_source(match, "path_length_ang")
+                path = MuonPath(
+                    start_fractional=start,
+                    end_fractional=end,
+                    length_ang=length if length is not None else path.length_ang,
+                )
             kept.append(
-                replace(candidate, key=stored_key(match), path_index=_stored_path_index(match))
+                replace(
+                    candidate,
+                    key=stored_key(match),
+                    path_index=_stored_path_index(match),
+                    path=path,
+                )
             )
             continue
         key = _path_key(candidate.reactant.key, candidate.product.key, next_index)
@@ -2629,106 +2704,236 @@ def keep_stored_path_keys(
         kept.append(replace(candidate, key=key, path_index=next_index))
         taken_keys.add(key)
         next_index += 1
+    return RegeneratedHops(kept, judged.invalid_reasons, judged.valid_keys, judged.removable_keys)
 
-    outcome = {
-        id(source): (index, ends)
-        for source, index, ends in zip(readable, indexes, reachable, strict=True)
-    }
-    matched_ids = {id(source) for source in matched.values()}
-    reasons: dict[str, str] = {}
+
+@dataclass(frozen=True, slots=True)
+class StoredHopJudgement:
+    """Which stored hops of a pair are hops under the operations, from :func:`judge_stored_hops`."""
+
+    #: Why each durable stored hop that is not a hop is not one, by key.
+    invalid_reasons: dict[str, str] = dataclass_field(default_factory=dict)
+    #: The keys of the stored hops that are hops.
+    valid_keys: frozenset[str] = frozenset()
+    #: ``id()`` of each stored hop that is not a hop, durable or not.
+    unreachable_ids: frozenset[int] = frozenset()
+    #: The keys of the stored hops that are not hops and keep nothing (no job,
+    #: settings or saddle): Add hops removes them from every store.
+    removable_keys: frozenset[str] = frozenset()
+
+
+def judge_stored_hops(
+    document: ProjectDocument | None,
+    stored_sources: object,
+    *,
+    reactant_site_id: str,
+    product_site_id: str,
+    charge_state: str | None,
+    durable_keys: Collection[str] = (),
+) -> StoredHopJudgement:
+    """Decide which stored hops of a pair are still hops under the operations.
+
+    A stored hop of the pair and charge state is a hop when both its ordered
+    endpoints are images of its own relaxed endpoint structures' muons under
+    :func:`~mufinder.science.energy_barriers.hop_symmetry_operations`
+    (:func:`~mufinder.science.energy_barriers.hop_endpoints_reachable`), whatever
+    was listed this time. Each hop is judged against the structures it was stored
+    with, so a hop from an earlier relaxation of the sites is judged too. A hop
+    whose structures, host or positions cannot be read, or whose symmetry cannot be
+    found, is not judged. ``stored_sources`` is every stored copy, such as
+    :func:`energy_barrier_stored_hops` gives.
+    """
+
+    pair = _pair_stored_hops(
+        document,
+        stored_sources,
+        reactant_site_id=reactant_site_id,
+        product_site_id=product_site_id,
+        charge_state=charge_state,
+    )
+    host_id = document.project.host_structure_id if document is not None else None
+    host = document.structures.get(host_id) if document is not None and host_id else None
+    if document is None or host is None or not pair:
+        return StoredHopJudgement()
+    groups: dict[tuple[str, str], list[tuple[Mapping[str, object], tuple]]] = {}
     for source in pair:
-        key = stored_key(source)
-        if not key or key not in durable_keys or id(source) in matched_ids:
+        ends = _stored_hop_ends(source)
+        if ends is None:
             continue
-        result = outcome.get(id(source))
-        if result is None:
-            same_endpoints = str(source.get("reactant_structure_id", "")) == str(
-                first.reactant.structure.id
-            ) and str(source.get("product_structure_id", "")) == str(first.product.structure.id)
-            reasons[key] = (
-                UNMATCHED_HOP_NOT_COMPARED_REASON
-                if same_endpoints
-                else UNMATCHED_HOP_OTHER_ENDPOINTS_REASON
+        structures = (
+            str(source.get("reactant_structure_id", "")),
+            str(source.get("product_structure_id", "")),
+        )
+        groups.setdefault(structures, []).append((source, ends))
+    reasons: dict[str, str] = {}
+    valid: set[str] = set()
+    unreachable: set[int] = set()
+    removable: set[str] = set()
+    for (reactant_id, product_id), members in groups.items():
+        reactant = document.structures.get(uuid_or_none(reactant_id))
+        product = document.structures.get(uuid_or_none(product_id))
+        if reactant is None or product is None:
+            continue
+        try:
+            symmetry = hop_symmetry_operations(
+                host, reactant, charge_state=charge_state, tolerate_strain=False
             )
+            reachable = hop_endpoints_reachable(
+                pristine_structure=host,
+                reactant_structure=reactant,
+                product_structure=product,
+                hops=[ends for _source, ends in members],
+                charge_state=charge_state,
+            )
+        except ValueError:
             continue
-        reasons[key] = _unmatched_hop_reason(result, label)
-    return RegeneratedHops(kept, reasons)
+        if symmetry is None:
+            # No operations were found, which says nothing either way.
+            continue
+        for (source, _ends), ends_reached in zip(members, reachable, strict=True):
+            key = str(source.get("key", "")).strip()
+            if all(ends_reached):
+                if key:
+                    valid.add(key)
+                continue
+            unreachable.add(id(source))
+            if key and key in durable_keys:
+                reasons[key] = invalid_hop_reason(ends_reached, symmetry.label)
+            elif key:
+                removable.add(key)
+    return StoredHopJudgement(
+        reasons, frozenset(valid), frozenset(unreachable), frozenset(removable - set(reasons))
+    )
 
 
-#: How every reason below starts, so a later regeneration can replace its own reason
-#: but never one a reclassification set.
-UNMATCHED_HOP_REASON_PREFIX = "Not regenerated:"
-#: Why a stored hop that keeps its row for its job, result or settings is not one of
-#: the regenerated hops. ``{symmetry}`` is the label of the operations used.
-UNMATCHED_HOP_OTHER_ENDPOINTS_REASON = (
-    "Not regenerated: the hops were regenerated from other relaxations of these sites."
-)
-UNMATCHED_HOP_NOT_COMPARED_REASON = (
-    "Not regenerated: it was stored without a hop number or position, so it was not "
-    "compared with the regenerated hops."
-)
-UNMATCHED_HOP_UNREACHABLE_REASON = (
-    "Not regenerated: under {symmetry}, its {ends} not a symmetry image of the relaxed "
-    "{sites}. Relax that image separately and add the hop from it."
-)
-UNMATCHED_HOP_NOT_GENERATED_REASON = (
-    "Not regenerated: under {symmetry}, regeneration gave no hop equivalent to this one."
-)
-UNMATCHED_HOP_DUPLICATE_REASON = (
-    "Not regenerated: under {symmetry}, this hop is equivalent to another row's hop, "
-    "which keeps the key."
-)
+def _pair_stored_hops(
+    document: ProjectDocument | None,
+    stored_sources: object,
+    *,
+    reactant_site_id: str,
+    product_site_id: str,
+    charge_state: str | None,
+) -> list[Mapping[str, object]]:
+    """The stored hops of a site pair in ``charge_state`` (a legacy row by its endpoint job)."""
+
+    return [
+        source
+        for source in (stored_sources if isinstance(stored_sources, list) else ())
+        if isinstance(source, dict)
+        and is_pair_source(
+            source,
+            reactant_site_id=reactant_site_id,
+            product_site_id=product_site_id,
+            charge_state=charge_state,
+        )
+        and stored_hop_charge_state(document, source) in (None, charge_state)
+    ]
 
 
-def mark_unmatched_hops(
+def _stored_hop_ends(
+    source: Mapping[str, object],
+) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+    """A stored hop's start and end, or ``None`` when either is missing or not finite."""
+
+    try:
+        start = fractional_triplet_from_source(source, "path_start_fractional")
+        end = fractional_triplet_from_source(source, "path_end_fractional")
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in (*start, *end)):
+        return None
+    return start, end
+
+
+#: How the reason :func:`invalid_hop_reason` gives starts, so a later Add hops can
+#: replace or clear its own reason but never one a reclassification set.
+INVALID_HOP_REASON_PREFIX = "Not listed by Add hops:"
+#: How the reasons Add hops set before :data:`INVALID_HOP_REASON_PREFIX` start; a
+#: saved project can hold them, and Add hops replaces or clears them like its own.
+LEGACY_ADD_HOPS_REASON_PREFIXES = ("Not regenerated:",)
+
+
+def is_add_hops_reason(reason: str) -> bool:
+    """Whether ``reason`` is one Add hops set on a stored hop (now or before)."""
+
+    return reason.startswith((INVALID_HOP_REASON_PREFIX, *LEGACY_ADD_HOPS_REASON_PREFIXES))
+
+
+#: Why a stored hop that keeps its row for its job, result or settings is not a hop
+#: under the operations ``{symmetry}`` names.
+INVALID_HOP_REASON = INVALID_HOP_REASON_PREFIX + " this hop is not valid under {symmetry}. {detail}"
+
+
+def mark_invalid_hops(
     document: ProjectDocument,
     reasons: Mapping[str, str],
-    regenerated_keys: Collection[str] = (),
-) -> None:
-    """Record on each stored hop in ``reasons`` why regeneration left it out.
+    valid_keys: Collection[str] = (),
+) -> bool:
+    """Record on each stored hop in ``reasons`` why it is not a hop after Add hops.
+
+    Returns whether any stored copy changed.
 
     The reason is the hop's ``stale_reason`` in every stored copy of the hop
     (:func:`energy_barrier_mutable_source_lists`), so the row stays for inspection
     and cannot be submitted (:func:`energy_barrier_source_stale_reason`). A hop in
-    ``regenerated_keys`` was generated again, so a reason an earlier regeneration
-    left on any copy of it is cleared. A reason an endpoint's reclassification set
-    stays: it says what to resolve first.
+    ``valid_keys`` is a hop, so a reason an earlier Add hops left on any copy of it
+    is cleared. A reason an endpoint's reclassification set stays: it says what to
+    resolve first.
     """
 
-    regenerated = set(regenerated_keys)
+    valid = set(valid_keys)
+    changed = False
     for sources in energy_barrier_mutable_source_lists(document):
         for source in sources:
             if not isinstance(source, dict):
                 continue
             key = str(source.get("key", "")).strip()
             existing = str(source.get("stale_reason") or "")
-            ours = not existing or existing.startswith(UNMATCHED_HOP_REASON_PREFIX)
+            ours = not existing or is_add_hops_reason(existing)
             reason = reasons.get(key)
             if reason and ours:
+                changed = changed or existing != reason
                 source["stale_reason"] = reason
-            elif key in regenerated and existing and ours:
+            elif key in valid and existing and ours:
                 source.pop("stale_reason", None)
+                changed = True
+    return changed
 
 
-def _unmatched_hop_reason(
-    outcome: tuple[int | None, tuple[bool, bool]], symmetry_label: str
-) -> str:
-    """Say why a compared durable stored hop was not regenerated, from its match and ends."""
+def invalid_hop_reason(reachable: tuple[bool, bool], symmetry_label: str) -> str:
+    """Say why a stored hop whose ends ``reachable`` flags is not a hop under ``symmetry_label``."""
 
     symmetry = symmetry_label or "the host's symmetry"
-    index, (start_reachable, end_reachable) = outcome
-    if not (start_reachable and end_reachable):
-        ends, sites = (
-            ("initial and final positions are", "sites")
-            if not (start_reachable or end_reachable)
-            else ("initial position is", "initial site")
-            if not start_reachable
-            else ("final position is", "final site")
+    start_reachable, end_reachable = reachable
+    if not (start_reachable or end_reachable):
+        detail = (
+            "Its initial and final positions are not symmetry images of the relaxed sites. "
+            "Relax a muon at each of those positions separately and add the hop between them."
         )
-        return UNMATCHED_HOP_UNREACHABLE_REASON.format(symmetry=symmetry, ends=ends, sites=sites)
-    if index is None:
-        return UNMATCHED_HOP_NOT_GENERATED_REASON.format(symmetry=symmetry)
-    return UNMATCHED_HOP_DUPLICATE_REASON.format(symmetry=symmetry)
+    elif not start_reachable:
+        detail = (
+            "Its initial position is not a symmetry image of the relaxed initial site. "
+            "Relax a muon at that position separately and add the hop from it."
+        )
+    else:
+        detail = (
+            "Its final position is not a symmetry image of the relaxed final site. "
+            "Relax a muon at that position separately and add the hop to it."
+        )
+    return INVALID_HOP_REASON.format(symmetry=symmetry, detail=detail)
+
+
+def invalid_hop_explanation(stale_reason: str) -> str:
+    """Return an Add hops reason as a sentence on the hop alone, or ``""`` for another reason.
+
+    ``"Not listed by Add hops: this hop is not valid under …"`` becomes
+    ``"This hop is not valid under …"``, for a place that is not about Add hops.
+    """
+
+    if not stale_reason.startswith(INVALID_HOP_REASON_PREFIX):
+        return ""
+    rest = stale_reason[len(INVALID_HOP_REASON_PREFIX) :].strip()
+    return rest[:1].upper() + rest[1:]
 
 
 def _stored_path_index(source: Mapping[str, object]) -> int:
@@ -4790,7 +4995,17 @@ __all__ = [
     "host_muon_position_from_relaxed_structure",
     "fractional_triplet_from_source",
     "keep_stored_path_keys",
-    "mark_unmatched_hops",
+    "INVALID_HOP_REASON",
+    "INVALID_HOP_REASON_PREFIX",
+    "invalid_hop_explanation",
+    "invalid_hop_reason",
+    "is_add_hops_reason",
+    "energy_barrier_stored_hops",
+    "judge_stored_hops",
+    "remove_stored_hops",
+    "mark_invalid_hops",
+    "LEGACY_ADD_HOPS_REASON_PREFIXES",
+    "StoredHopJudgement",
     "stored_hop_charge_state",
     "energy_barrier_mutable_source_lists",
     "RegeneratedHops",

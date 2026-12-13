@@ -21,8 +21,11 @@ from scipy.spatial import Delaunay, cKDTree
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.magnetic_properties import (
+    MISMATCHED_SPIN_DATA,
+    NON_COLLINEAR_SPIN_DATA,
     collinear_spins_from_structure,
     has_nonzero_spins,
+    unusable_spin_data,
     propagation_vector_from_structure,
 )
 from mufinder.domain.models import Structure
@@ -58,6 +61,8 @@ from mufinder.science.spglib_compat import (
     symmetry_orbit,
 )
 from mufinder.science.spin_symmetry import (
+    MISMATCHED_SPINS,
+    NON_COLLINEAR_SPINS,
     SPIN_MATCH_RELATIVE_TOLERANCE,
     SpinSymmetry,
     SpinSymmetryPolicy,
@@ -88,6 +93,8 @@ _IDPP_CLEARANCE_MARGIN_ANG = 1e-3
 # ``Atoms.info`` key for the pristine supercell's collinear spins; present only when the
 # host has them, for :func:`_hop_symmetry`.
 _PATH_SYMMETRY_SPINS = "mufinder_path_symmetry_spins"
+#: Why the host's spins cannot be used, when it has spins that cannot.
+_PATH_SYMMETRY_UNUSABLE_SPINS = "mufinder_path_symmetry_unusable_spins"
 # Images of one band share a cell, which the `.ts` file repeats digit for digit.
 _BAND_CELL_TOLERANCE_ANG = 1e-6
 # Candidate atom images a periodic-image search tests in one pass (about 6 MB of work arrays).
@@ -636,7 +643,8 @@ def hop_endpoints_reachable(
     """Return, for each stored hop, whether its start and its end are images of the relaxed sites.
 
     A hop's start is reachable when an operation of :func:`hop_symmetry_operations` maps the
-    reactant's muon onto it, and its end likewise from the product's muon. A hop
+    reactant's muon onto it, within ``tol`` in each fractional coordinate as NEB
+    endpoint alignment compares, and its end likewise from the product's muon. A hop
     with an unreachable endpoint needs that image relaxed separately. With no
     detectable symmetry, only the relaxed positions themselves are reachable.
     """
@@ -651,15 +659,14 @@ def hop_endpoints_reachable(
         if symmetry is not None
         else (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
     )
+    rotations, translations = (np.asarray(array, dtype=float) for array in operations)
+    # Every operation's image, none merged, and the tolerance inclusive: the test NEB
+    # endpoint alignment (:func:`_operation_onto`) makes.
     lookups = tuple(
         _PeriodicLookup(
-            np.asarray(
-                _symmetry_equivalent_muon_positions(
-                    operations, _single_muon_position(atoms), tol=tol
-                ),
-                dtype=float,
-            ),
-            tol=tol,
+            rotations @ _single_muon_position(atoms) + translations,
+            tol=float(np.nextafter(tol, np.inf)),
+            per_coordinate=True,
         )
         for atoms in (reactant, product)
     )
@@ -901,9 +908,12 @@ def _orbits_coincide(start_array: np.ndarray, end_array: np.ndarray, *, tol: flo
 class _PeriodicLookup:
     """Find positions of one orbit by fractional distance, periodic in every axis."""
 
-    def __init__(self, orbit: np.ndarray, *, tol: float) -> None:
+    def __init__(self, orbit: np.ndarray, *, tol: float, per_coordinate: bool = False) -> None:
         self._tree = cKDTree(_wrap_unit(orbit), boxsize=1.0)
         self._tol = float(tol)
+        # Within ``tol`` in every coordinate, as :func:`_operation_onto` compares, rather
+        # than within ``tol`` in distance.
+        self._p = np.inf if per_coordinate else 2.0
 
     def indexes(self, positions: np.ndarray) -> np.ndarray:
         """Return the index of the orbit member within ``tol`` of each position, or ``-1``."""
@@ -911,6 +921,7 @@ class _PeriodicLookup:
         distances, indexes = self._tree.query(
             _wrap_unit(np.asarray(positions, dtype=float).reshape(-1, 3)),
             distance_upper_bound=self._tol,
+            p=self._p,
         )
         return np.where(np.isfinite(distances), indexes, -1).astype(int)
 
@@ -1651,6 +1662,7 @@ def _hop_symmetry(
         spins if isinstance(spins, list) else None,
         charge_state=charge_state,
         symprec=symprec,
+        unusable_spins=str(structure.info.get(_PATH_SYMMETRY_UNUSABLE_SPINS, "")),
     )
 
 
@@ -1661,6 +1673,15 @@ def _collinear_host_spins(structure: Structure) -> list[float] | None:
     if spins is None or not has_nonzero_spins(spins):
         return None
     return spins
+
+
+def _unusable_host_spins(structure: Structure) -> str:
+    """Why the host has spins that cannot be used, or ``""`` when it has none to use."""
+
+    return {
+        NON_COLLINEAR_SPIN_DATA: NON_COLLINEAR_SPINS,
+        MISMATCHED_SPIN_DATA: MISMATCHED_SPINS,
+    }.get(unusable_spin_data(structure), "")
 
 
 def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:
@@ -1676,7 +1697,11 @@ def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:
     pristine = _structure_to_atoms(pristine_structure, require_muon=False)
     spins = _collinear_host_spins(pristine_structure)
     if spins is None:
-        return _make_supercell_like(pristine, target)
+        supercell = _make_supercell_like(pristine, target)
+        reason = _unusable_host_spins(pristine_structure)
+        if reason:
+            supercell.info[_PATH_SYMMETRY_UNUSABLE_SPINS] = reason
+        return supercell
     element_host = Structure(
         label=pristine_structure.label,
         lattice_vectors=pristine.cell.array.tolist(),

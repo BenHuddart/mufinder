@@ -76,6 +76,8 @@ class CounterpartNote:
     tooltip: str
     #: ``COUNTERPART_INITIAL`` or ``COUNTERPART_FINAL``: the line's place and name.
     endpoint: str = COUNTERPART_INITIAL
+    #: The line's accessible description: the whole note, every position included.
+    description: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +250,7 @@ class AddHopsDialog(QDialog):
             note = notes.get(endpoint, CounterpartNote("", ""))
             label.setText(note.text)
             label.setToolTip(note.tooltip)
+            label.setAccessibleDescription(note.description or note.text)
             label.setVisible(bool(note.text))
         self._change_reactant_button.setEnabled(endpoints.has_project)
         self._change_product_button.setEnabled(endpoints.has_project)

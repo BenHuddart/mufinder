@@ -66,15 +66,22 @@ Compatibility ledger
        transition-state site and flagging unsubmitted rows when an endpoint or
        linked saddle is reclassified between stopping-site and transition-state
        pools, while leaving completed NEB results untouched. Adding the hops
-       of a pair again also sets ``stale_reason`` on a stored hop that the
-       spin-aware hop symmetry no longer lists and that keeps an NEB job,
-       saved settings or a linked saddle; the reason says why (other
-       endpoints, not compared, an endpoint that is no longer an image of the
-       relaxed site, not listed, or a second stored hop for one listed hop), and
-       NEB submission is refused for the row. A reason already set by a
-       reclassification is not replaced. Loading a project never sets or clears
-       it, and stored hops are not re-keyed on load. Omitting these keys reads
-       as no linked saddle and no stale flag.
+       of a pair again also sets ``stale_reason`` on a stored hop that is not a
+       hop under the spin-aware hop symmetry (its start or end is no longer an
+       image of the relaxed site) and that keeps an NEB job, saved settings or
+       a linked saddle; the reason starts ``Not listed by Add hops:`` and says
+       which end, and NEB submission is refused for the row. Every stored copy
+       is judged against the relaxed structures it was stored with, even when
+       no hop is listed, including copies held only in NEB or
+       transition-state-search set definitions; a saved ``Not regenerated:``
+       reason is replaced or cleared the same way. An invalid stored hop with
+       none of a job, settings or saddle is removed from every copy. A stored hop that
+       is still a hop but is not listed (longer than the maximum length, or
+       equivalent to another row's hop) is left unflagged, and a later Add
+       hops that finds a flagged hop valid clears its flag. A reason already
+       set by a reclassification is not replaced. Loading a project never sets
+       or clears it, and stored hops are not re-keyed on load. Omitting these
+       keys reads as no linked saddle and no stale flag.
      - Current schema-11 optional fields, not deprecated.
    * - ``PolarisationWidget`` (``mufinder.app.polarisation_widget``),
        standalone ``"polarisation"`` navigator stage, and
@@ -2296,8 +2303,16 @@ their pair's hops are added again.
   ``energy_barrier_hop_symmetry``.
 - The list ``keep_stored_path_keys`` returned
   (``mufinder.services.source_candidates``): it returns ``RegeneratedHops``;
-  read its ``candidates``, and pass its ``unmatched_reasons`` to
-  ``mark_unmatched_hops``.
+  read its ``candidates``, and pass its ``invalid_reasons`` and ``valid_keys``
+  (with the candidates' keys) to ``mark_invalid_hops``.
+- ``RegeneratedHops.unmatched_reasons``, ``mark_unmatched_hops``,
+  ``UNMATCHED_HOP_REASON_PREFIX`` and the ``UNMATCHED_HOP_*_REASON`` texts
+  (``mufinder.services.source_candidates``): read
+  ``RegeneratedHops.invalid_reasons`` and ``valid_keys``, call
+  ``mark_invalid_hops``, and test a reason with ``is_add_hops_reason``
+  (``INVALID_HOP_REASON_PREFIX``, or a saved ``Not regenerated:`` reason from
+  ``LEGACY_ADD_HOPS_REASON_PREFIXES``). ``judge_stored_hops`` judges a pair's
+  stored hops without listing any.
 - ``PATH_SYMMETRY_CRYSTAL_NOTE`` and ``PATH_SYMMETRY_MAGNETIC_NOTE``
   (``mufinder.app.workflow_controllers.energy_barriers``): call
   ``path_symmetry_note_text`` with the ``SpinSymmetry``.

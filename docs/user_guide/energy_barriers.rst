@@ -492,11 +492,14 @@ spins and the muon's charge state:
   pattern ("spin-preserving symmetry"). Muonium's electron spin is set
   relative to the host's, so reversing every host spin gives a different
   state.
-- **No usable spin data.** Every crystal operation ("crystal symmetry (no
-  usable spin data)"). Spin data is usable when the host carries one
-  collinear spin per atom (``atomic_spins``, initial moments, or a collinear
-  magnetic structure) and at least one of them is nonzero; non-collinear
-  moments are not usable.
+- **No usable collinear spins.** Every crystal operation ("crystal
+  symmetry"). Spins are usable when the host carries one collinear spin per
+  atom (``atomic_spins``, initial moments, or a collinear magnetic structure)
+  and at least one of them is nonzero. A host without spins, or with every
+  spin zero, has the plain label. A host whose spins cannot be used says why:
+  "crystal symmetry (host spins are not collinear)" for non-collinear moments,
+  or "crystal symmetry (host spins do not match its atoms)" for a spin list of
+  the wrong length.
 
 Two spins count as equal when they differ by at most 5 % of the largest spin,
 so spins read from calculated populations (2.97 and −2.96) still form one
@@ -510,8 +513,7 @@ positions.
 
 Under the endpoints, the ``Add hops`` dialog states which operations the hops
 from the selected initial endpoint use, for example "Hops use spin-preserving
-symmetry, lower than the crystal symmetry." or "Hops use crystal symmetry (no
-usable spin data)."
+symmetry, lower than the crystal symmetry." or "Hops use crystal symmetry."
 
 Magnetic counterparts
 ~~~~~~~~~~~~~~~~~~~~~
@@ -527,11 +529,13 @@ endpoint.
 
 The ``Add hops`` dialog gives one line for each chosen endpoint site with a
 counterpart that is not in the Site catalogue, for example "Site 1 has 1
-magnetic counterpart that is not in the site catalogue. Relax a muon there to
-list hops between them." The line's tooltip gives each missing counterpart's
-host-cell fractional position, its fractional position in the site's
-supercell (which tells apart two counterparts a propagation vector places in
-different host cells) and its distance from the site. A counterpart is
+magnetic counterpart at (0, 0.5, 0.5) that is not in the site catalogue. Relax
+a muon there to list hops between them." The line gives each missing
+counterpart's host-cell fractional position, up to three and then "and N
+more". Its tooltip gives every missing counterpart's host-cell position, its
+fractional position in the site's supercell (which tells apart two
+counterparts a propagation vector places in different host cells) and its
+distance from the site. A counterpart is
 in the catalogue when a relaxed equilibrium site of the same charge state, from
 the same host and in the same supercell, lies within 0.1 Å of it or of an image
 of it under the hop operations, after any rigid drift of each relaxed cell's
@@ -551,20 +555,33 @@ ordered start and end positions under the operations of the rule:
 
 - a newly listed hop that a stored hop matches keeps that row's number and key,
   and only one new hop takes a stored row, so an NEB band is never copied onto
-  two hops;
+  two hops. A matched row without an NEB job, result or saved settings takes
+  the new hop's positions; a row with any of them keeps its own;
 - a newly distinct hop takes the next free path number;
-- a stored hop no longer listed (for example after a shorter ``Max length``,
-  or after the grouping changed) stays when it has an NEB job, saved settings
-  or a linked saddle. It is marked stale with the reason, and NEB submission is
-  blocked for it; a row with an NEB job keeps the job's status and gives the
-  reason in its tooltip. When the reason is that its start or end is no longer an
-  image of the relaxed site under the rule, the row says so: relax that image
-  separately and add the hop from it.
+- a stored hop that is still a hop under the rule but is not listed this time
+  (longer than ``Max length``, or equivalent to another row's hop) stays as it
+  is when it has an NEB job, saved settings or a linked saddle, and can still
+  be submitted;
+- a stored hop that is no longer a hop under the rule, because its start or
+  end is not an image of the relaxed site it was stored with, stays when it has
+  an NEB job, saved settings or a linked saddle, and NEB submission is blocked
+  for it. Every stored hop of the pair is checked, even when ``Max length``
+  leaves no hop to list. Its
+  reason reads, for example, "Not listed by Add hops: this hop is not valid
+  under spin-preserving symmetry. Its final position is not a symmetry image of
+  the relaxed final site. Relax a muon at that position separately and add the
+  hop to it." A row with an NEB job keeps the job's status and gives the
+  reason in its tooltip, and ``Choose…`` gives the same explanation without
+  looking for transition states. Without a job, settings or saddle the hop goes
+  from every place it is stored, and its key is not given to another hop. A
+  hop is judged against the stored copies in path definitions too, and an NEB
+  band's hop held only there keeps its key.
 
 A stored muonium hop whose start or end only a spin-reversing operation
-reaches from the relaxed site cannot be built: building its NEB inputs, or
-looking for its transition-state candidates, stops with a message that says to
-add the hops again.
+reaches from the relaxed site, and that has not been checked by adding the
+hops again, cannot be built: building its NEB inputs, or looking for its
+transition-state candidates, stops with a message that says to add the hops
+again.
 
 If no valid symmetry-distinct hop can be constructed, no row is added and the
 ``Add hops`` dialog says so.

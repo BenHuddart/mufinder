@@ -773,7 +773,112 @@ def test_regeneration_leaves_a_legacy_hop_of_the_other_charge_state_alone(
         document, candidates, [positive, other], durable_keys={"positive", "muonium"}
     )
 
-    assert set(regenerated.unmatched_reasons) == {"positive"}
+    assert set(regenerated.invalid_reasons) == {"positive"}
+
+
+def test_judging_stored_hops_checks_each_hop_by_itself(document: ProjectDocument) -> None:
+    from copy import deepcopy
+
+    from mufinder.services.source_candidates import judge_stored_hops
+
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id), max_distance_ang=4.0
+    )
+    first = serialize_energy_barrier_source_candidates(candidates[:1])[0]
+    unreachable_end = [0.5, 0.5, 0.9]
+    # Within 1e-4 in each coordinate, as NEB endpoint alignment compares, though
+    # further than 1e-4 in distance.
+    nudged = dict(
+        first,
+        key="nudged",
+        path_start_fractional=[value + 8e-5 for value in first["path_start_fractional"][:2]]
+        + [first["path_start_fractional"][2]],
+    )
+    no_index = dict(first, key="no-index", path_end_fractional=unreachable_end)
+    del no_index["path_index"]
+    # A hop from an earlier relaxation of the initial site is judged against it.
+    earlier = deepcopy(document.structures[UUID(first["reactant_structure_id"])])
+    earlier.id = uuid4()
+    document.structures[earlier.id] = earlier
+    older = dict(
+        first,
+        key="older",
+        reactant_structure_id=str(earlier.id),
+        path_end_fractional=unreachable_end,
+    )
+    # One unreadable hop does not keep the others from being judged.
+    unreadable = dict(first, key="unreadable", path_start_fractional=["NaN", 0.0, 0.0])
+
+    judged = judge_stored_hops(
+        document,
+        [nudged, no_index, older, unreadable],
+        reactant_site_id=first["reactant_site_id"],
+        product_site_id=first["product_site_id"],
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        durable_keys={"nudged", "no-index", "older", "unreadable"},
+    )
+
+    assert judged.valid_keys == {"nudged"}
+    assert set(judged.invalid_reasons) == {"no-index", "older"}
+    assert judged.invalid_reasons["older"].startswith(
+        "Not listed by Add hops: this hop is not valid under crystal symmetry. Its final position"
+    )
+
+
+def test_stored_hops_are_not_judged_when_no_symmetry_is_found(
+    document: ProjectDocument, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.services.source_candidates as module
+    from mufinder.services.source_candidates import judge_stored_hops
+
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id), max_distance_ang=4.0
+    )
+    first = serialize_energy_barrier_source_candidates(candidates[:1])[0]
+    invalid = dict(first, key="invalid", path_end_fractional=[0.5, 0.5, 0.9])
+    monkeypatch.setattr(module, "hop_symmetry_operations", lambda *_args, **_kwargs: None)
+
+    judged = judge_stored_hops(
+        document,
+        [dict(first, key="valid"), invalid],
+        reactant_site_id=first["reactant_site_id"],
+        product_site_id=first["product_site_id"],
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        durable_keys={"valid", "invalid"},
+    )
+
+    assert judged.invalid_reasons == {}
+    assert judged.valid_keys == frozenset()
+
+
+def test_an_invalid_stored_hop_does_not_take_a_listed_hops_key(
+    document: ProjectDocument, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.services.source_candidates as module
+
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id), max_distance_ang=4.0
+    )
+    stored = dict(serialize_energy_barrier_source_candidates(candidates[:1])[0], key="stored")
+    # Operations kept only within the spin tolerance need not be a group, so a hop can
+    # match a listed family while its end is no image of the relaxed site.
+    monkeypatch.setattr(
+        module,
+        "hop_endpoints_reachable",
+        lambda *, hops, **_kwargs: [(True, False)] * len(hops),
+    )
+
+    regenerated = keep_stored_path_keys(document, candidates, [stored], durable_keys={"stored"})
+
+    assert "stored" in regenerated.invalid_reasons
+    assert "stored" not in [candidate.key for candidate in regenerated.candidates]
+    assert regenerated.candidates[0].path == candidates[0].path
 
 
 def test_hop_symmetry_follows_the_host_spins_and_charge_state(document: ProjectDocument) -> None:
@@ -782,13 +887,19 @@ def test_hop_symmetry_follows_the_host_spins_and_charge_state(document: ProjectD
     host = _host(document)
 
     plain = energy_barrier_hop_symmetry(document, str(reactant.id))
-    assert plain is not None and plain.label == "crystal symmetry (no usable spin data)"
+    assert plain is not None and plain.label == "crystal symmetry"
     host.properties["atomic_spins"] = [2.0, -2.0]
     positive = energy_barrier_hop_symmetry(document, str(reactant.id))
     neutral = energy_barrier_hop_symmetry(document, str(muonium.id))
     assert positive is not None and not positive.lowers_crystal_symmetry
     assert neutral is not None and neutral.lowers_crystal_symmetry
     assert neutral.label == "spin-preserving symmetry"
+    # Spins that do not match the host's atoms are not used, and the label says why.
+    host.properties["atomic_spins"] = [2.0]
+    mismatched = energy_barrier_hop_symmetry(document, str(reactant.id))
+    assert mismatched is not None
+    assert mismatched.label == "crystal symmetry (host spins do not match its atoms)"
+    host.properties["atomic_spins"] = [2.0, -2.0]
     # A strained cell, which hop enumeration refuses, gets no symmetry note either.
     from mufinder.services.source_candidates import quantum_source_candidate_by_key
 
@@ -4594,24 +4705,26 @@ def test_evaluate_path_barriers_matches_symmetry_equivalent_neb_peak_and_respect
     assert summary_opp_spin_pos.neb_peak.quantum_forward_eV == pytest.approx(0.20)
 
 
-def test_marking_unmatched_hops_replaces_only_a_regeneration_reason(
+def test_marking_invalid_hops_replaces_only_an_add_hops_reason(
     document: ProjectDocument,
 ) -> None:
     from mufinder.domain.enums import WorkflowStage
     from mufinder.domain.models import CalculationDefinition
     from mufinder.services.source_candidates import (
         ENERGY_BARRIERS_FORM_STATE_KEY,
-        UNMATCHED_HOP_NOT_GENERATED_REASON,
-        mark_unmatched_hops,
+        invalid_hop_reason,
+        mark_invalid_hops,
     )
     from mufinder.workflow.energy_barriers import TRANSITION_STATE_SEARCH_SET_CALC_TYPE
 
     reclassified = "The initial endpoint was reclassified as a transition state."
     sources = [
         {"key": "a"},
-        {"key": "b", "stale_reason": "Not regenerated: an earlier reason."},
+        {"key": "b", "stale_reason": "Not listed by Add hops: an earlier reason."},
         {"key": "c", "stale_reason": reclassified},
         {"key": "d"},
+        # A reason an earlier version of Add hops set.
+        {"key": "e", "stale_reason": "Not regenerated: under crystal symmetry, an old reason."},
         "not a row",
     ]
     document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {"generated_sources": sources}
@@ -4624,9 +4737,14 @@ def test_marking_unmatched_hops_replaces_only_a_regeneration_reason(
         parameters={"configuration": {"sources": [copy]}},
     )
     document.calculations[definition.id] = definition
-    reason = UNMATCHED_HOP_NOT_GENERATED_REASON.format(symmetry="spin-preserving symmetry")
+    reason = invalid_hop_reason((True, False), "spin-preserving symmetry")
+    assert reason == (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Its final position is not a symmetry image of the relaxed final site. Relax a muon "
+        "at that position separately and add the hop to it."
+    )
 
-    mark_unmatched_hops(document, {"a": reason, "b": reason, "c": reason})
+    mark_invalid_hops(document, {"a": reason, "b": reason, "c": reason})
 
     assert [source.get("stale_reason") for source in sources[:4]] == [
         reason,
@@ -4643,8 +4761,44 @@ def test_marking_unmatched_hops_replaces_only_a_regeneration_reason(
         == reason
     )
 
-    # Generated again, the hop's flag goes from every copy; a reclassification's stays.
-    mark_unmatched_hops(document, {}, ["a", "c"])
+    # A valid hop's flag goes from every copy; a reclassification's stays.
+    assert mark_invalid_hops(document, {}, ["a", "c", "e"]) is True
     assert "stale_reason" not in sources[0]
+    assert "stale_reason" not in sources[4]
     assert "stale_reason" not in copy
     assert sources[2]["stale_reason"] == reclassified
+
+
+@pytest.mark.parametrize(
+    ("reachable", "detail"),
+    [
+        (
+            (False, False),
+            "Its initial and final positions are not symmetry images of the relaxed sites. "
+            "Relax a muon at each of those positions separately and add the hop between them.",
+        ),
+        (
+            (False, True),
+            "Its initial position is not a symmetry image of the relaxed initial site. "
+            "Relax a muon at that position separately and add the hop from it.",
+        ),
+    ],
+)
+def test_an_invalid_hop_reason_says_which_ends_and_reads_on_its_own(
+    reachable: tuple[bool, bool], detail: str
+) -> None:
+    from mufinder.services.source_candidates import (
+        invalid_hop_explanation,
+        invalid_hop_reason,
+    )
+
+    reason = invalid_hop_reason(reachable, "spin-preserving symmetry")
+
+    assert reason == (
+        f"Not listed by Add hops: this hop is not valid under spin-preserving symmetry. {detail}"
+    )
+    # Away from Add hops, such as in Choose…, the reason reads as a sentence on the hop.
+    assert invalid_hop_explanation(reason) == (
+        f"This hop is not valid under spin-preserving symmetry. {detail}"
+    )
+    assert invalid_hop_explanation("The initial endpoint was reclassified.") == ""

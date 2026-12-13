@@ -7,6 +7,7 @@ materialization, ``NUM_FARMS`` rendering and ``validate_artifacts``.
 from __future__ import annotations
 
 import copy
+import re
 
 import dataclasses
 
@@ -36,6 +37,7 @@ from mufinder.services.project_service import ProjectService
 from mufinder.domain.models import Result as _Result
 from mufinder.science.energy_barriers import (
     HopSymmetry,
+    MagneticCounterpart,
     TransitionStateDiscovery,
     hop_cartesian_vector,
 )
@@ -52,6 +54,7 @@ from mufinder.app.workflow_controllers.energy_barriers import (
     EnergyBarriersController,
     EnergyBarriersDeps,
     MAGNETIC_COUNTERPART_TOOLTIP,
+    magnetic_counterpart_note,
 )
 
 from tests.support.jobs import set_job_state
@@ -806,8 +809,8 @@ def test_energy_barriers_path_removal_without_a_job_just_drops_the_path(tmp_path
 @pytest.mark.parametrize(
     ("host_spins", "charge_state", "note"),
     [
-        (None, "positive_muon", "Hops use crystal symmetry (no usable spin data)."),
-        ([0.0, 0.0], "muonium", "Hops use crystal symmetry (no usable spin data)."),
+        (None, "positive_muon", "Hops use crystal symmetry."),
+        ([0.0, 0.0], "muonium", "Hops use crystal symmetry."),
         # The body-centre translation swaps the two Si; with equal and opposite
         # spins it reverses every spin, which a positive muon's hops may use.
         (
@@ -896,12 +899,14 @@ def test_energy_barriers_controller_reports_magnetic_counterparts_not_in_the_cat
     notes = view.counterpart_notes[-1]
     assert len(notes) == expected
     for note in notes:
-        assert note.text.endswith(
-            "has 1 magnetic counterpart that is not in the site catalogue. Relax a muon "
-            "there to list hops between them."
+        assert re.search(
+            r"has 1 magnetic counterpart at \([0-9., ]+\) that is not in the site "
+            r"catalogue\. Relax a muon there to list hops between them\.$",
+            note.text,
         )
         assert note.tooltip.startswith(MAGNETIC_COUNTERPART_TOOLTIP)
         assert "2.50 Å from the site." in note.tooltip
+        assert note.description.startswith(note.text)
     assert [note.endpoint for note in notes] == ["initial", "final"][:expected]
     if expected:
         # The notes name the sites as the catalogue does now.
@@ -917,6 +922,40 @@ def test_energy_barriers_controller_reports_magnetic_counterparts_not_in_the_cat
         ]
         controller.refresh_view()
         assert view.counterpart_notes[-1] == ()
+
+
+def _counterpart(host: tuple[float, float, float], distance: float) -> MagneticCounterpart:
+    return MagneticCounterpart(
+        position=(0.0, 0.25, 0.25), host_position=host, distance_ang=distance, in_catalogue=False
+    )
+
+
+def test_a_counterpart_line_names_up_to_three_positions() -> None:
+    one = magnetic_counterpart_note("Site 1", [_counterpart((0.0, 0.5, 0.5), 1.59)])
+    assert one is not None
+    assert one.text == (
+        "Site 1 has 1 magnetic counterpart at (0, 0.5, 0.5) that is not in the site "
+        "catalogue. Relax a muon there to list hops between them."
+    )
+    assert one.description == " ".join([one.text, *one.tooltip.split("\n")])
+
+    two = magnetic_counterpart_note(
+        "Site 1", [_counterpart((0.0, 0.5, 0.5), 1.59), _counterpart((0.25, 1.0, 0.125), 2.0)]
+    )
+    assert two is not None
+    assert two.text.startswith(
+        "Site 1 has 2 magnetic counterparts, at (0, 0.5, 0.5) and (0.25, 0, 0.125), that "
+        "are not in the site catalogue."
+    )
+
+    five = magnetic_counterpart_note(
+        "Site 1", [_counterpart((0.1 * index, 0.0, 0.0), 1.0 + index) for index in range(1, 6)]
+    )
+    assert five is not None
+    assert "at (0.1, 0, 0), (0.2, 0, 0), (0.3, 0, 0) and 2 more, that" in five.text
+    # The tooltip and the accessible description give all five.
+    assert "(0.5, 0, 0)" in five.tooltip and "(0.5, 0, 0)" in five.description
+    assert "(0.5, 0, 0)" not in five.text
 
 
 def test_editing_host_spins_drops_the_chooser_hops_found_under_the_old_spins(
@@ -951,9 +990,7 @@ def test_energy_barriers_controller_path_symmetry_note_follows_host_spin_edits(
     host = document.structures[document.project.host_structure_id]
     reactant = source["reactant_site_id"]
 
-    assert controller.path_symmetry_note(reactant) == (
-        "Hops use crystal symmetry (no usable spin data)."
-    )
+    assert controller.path_symmetry_note(reactant) == ("Hops use crystal symmetry.")
     host.properties["atomic_spins"] = [2.0, -1.0]
     assert controller.path_symmetry_note(reactant).endswith("lower than the crystal symmetry.")
 
@@ -1508,7 +1545,7 @@ def test_regenerating_muonium_hops_splits_a_family_without_copying_its_band(
 
 @pytest.mark.parametrize("with_band", [True, False])
 def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpart(
-    tmp_path: Path, with_band: bool
+    tmp_path: Path, with_band: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Muonium at (0.2, 0.2, 0.2): the 0.87 Å hop ends where only an operation that
     # reverses every spin takes the relaxed site, its magnetic counterpart.
@@ -1539,17 +1576,33 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
         return
     kept = rows[to_counterpart["key"]]
     assert kept["path_end_fractional"] == to_counterpart["path_end_fractional"]
-    assert kept["stale_reason"] == (
-        "Not regenerated: under spin-preserving symmetry, its final position is not a "
-        "symmetry image of the relaxed final site. Relax that image separately and add "
-        "the hop from it."
+    explanation = (
+        "this hop is not valid under spin-preserving symmetry. Its final position is not "
+        "a symmetry image of the relaxed final site. Relax a muon at that position "
+        "separately and add the hop to it."
     )
+    assert kept["stale_reason"] == f"Not listed by Add hops: {explanation}"
     assert controller.pre_submit_check([to_counterpart["key"]]) is False
     assert warnings[-1] == ("Path cannot be submitted", kept["stale_reason"])
     # The row the page shows keeps its job's status and says why in its tooltip.
     (row,) = [row for row in view.sources[-1] if row.key == to_counterpart["key"]]
     assert row.status != "stale"
     assert kept["stale_reason"] in row.tooltip
+    # Choose… explains the hop itself rather than asking for Add hops again.
+    explorer = view.transition_state_explorer
+    explorer.active_hop_key = to_counterpart["key"]
+    discovered: list[object] = []
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "discover_transition_state_candidates",
+        lambda **kwargs: discovered.append(kwargs),
+    )
+    view.choose_open = True
+    controller.refresh_view()
+    # No transition state is looked for: the hop is not valid.
+    assert discovered == []
+    assert explorer.failures[to_counterpart["key"]] == explanation[:1].upper() + explanation[1:]
+    view.choose_open = False
     # The flag survives saving, and adding the hops again gives the same rows.
     service.save_project(document)
     reopened = service.load_project(document.project_root)
@@ -1557,6 +1610,187 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     before = [dict(row) for row in _rows(document)]
     controller.generate_paths(site, site, "2.0")
     assert _rows(document) == before
+
+
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_a_shorter_max_length_leaves_a_valid_hop_with_a_band_as_it_was(
+    tmp_path: Path, charge_state: str
+) -> None:
+    from mufinder.science.energy_barriers import hop_endpoints_reachable
+
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), charge_state, max_length=3.0
+    )
+    host = document.structures[document.project.host_structure_id]
+    relaxed = document.structures[UUID(stored[0]["reactant_structure_id"])]
+    reachable = hop_endpoints_reachable(
+        pristine_structure=host,
+        reactant_structure=relaxed,
+        product_structure=relaxed,
+        hops=[(row["path_start_fractional"], row["path_end_fractional"]) for row in stored],
+        charge_state=charge_state,
+    )
+    # The longest hop that is still a hop under the charge state's operations, and,
+    # for muonium, the 0.87 Å hop to the site's magnetic counterpart, which is not.
+    long_hop = max(
+        (row for row, ends in zip(stored, reachable, strict=True) if all(ends)),
+        key=lambda row: row["path_length_ang"],
+    )
+    assert long_hop["path_length_ang"] > 2.0
+    _bind_band(service, document, definition, long_hop["key"])
+    invalid = [row for row, ends in zip(stored, reachable, strict=True) if not all(ends)]
+    for row in invalid:
+        _bind_band(service, document, definition, row["key"])
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    rows = {row["key"]: row for row in _rows(document)}
+    # Not listed because of the length only: kept as it was, and submittable.
+    assert rows[long_hop["key"]] == long_hop
+    assert controller.pre_submit_check([long_hop["key"]]) is True
+    # Not a hop under muonium's operations: flagged.
+    assert [bool(rows[row["key"]].get("stale_reason")) for row in invalid] == [True] * len(invalid)
+    assert bool(invalid) is (charge_state == "muonium")
+    # Adding the hops again with the longer length lists it again, under its own key.
+    assert controller.generate_paths(site, site, "3.0")
+    assert long_hop["key"] in {row["key"] for row in _rows(document)}
+    assert not any(
+        row.get("stale_reason")
+        for row in _rows(document)
+        if row["key"] not in {entry["key"] for entry in invalid}
+    )
+
+
+@pytest.mark.parametrize("durable", ["job", "settings", None])
+def test_adding_hops_never_moves_a_hop_with_a_job_or_settings(
+    tmp_path: Path, durable: str | None
+) -> None:
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "positive_muon"
+    )
+    row = stored[0]
+    # The same hop by the body-centre translation, which reverses every spin: a positive
+    # muon's operation, so the hop matches its listed family but lies elsewhere.
+    for field in ("path_start_fractional", "path_end_fractional"):
+        row[field] = [value + 0.5 for value in row[field]]
+    if durable == "job":
+        _bind_band(service, document, definition, row["key"])
+    elif durable == "settings":
+        definition.parameters["configuration"].setdefault("row_settings", {})[row["key"]] = {
+            "parameter_values": {"tssearch_neb_max_iter": 24}
+        }
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    (kept,) = [entry for entry in _rows(document) if entry["key"] == row["key"]]
+    moved = kept["path_start_fractional"] != row["path_start_fractional"]
+    # Only a hop with nothing made for its positions takes the listed hop's positions.
+    assert moved is (durable is None)
+    assert not kept.get("stale_reason")
+
+
+def test_a_shorter_max_length_leaves_a_positive_muon_hop_with_a_band_submittable(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "positive_muon", max_length=3.0
+    )
+    long_hop = max(stored, key=lambda row: row["path_length_ang"])
+    assert long_hop["path_length_ang"] > 2.0
+    _bind_band(service, document, definition, long_hop["key"])
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    (kept,) = [row for row in _rows(document) if row["key"] == long_hop["key"]]
+    assert kept == long_hop
+    assert controller.pre_submit_check([long_hop["key"]]) is True
+
+
+@pytest.mark.parametrize("where", ["definition only", "nothing listed"])
+def test_add_hops_judges_every_stored_copy_of_a_hop(tmp_path: Path, where: str) -> None:
+    # Muonium at (0.2, 0.2, 0.2): the 0.87 Å hop ends at the site's magnetic counterpart.
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "muonium"
+    )
+    (invalid,) = [row for row in stored if round(row["path_length_ang"], 3) == 0.866]
+    _bind_band(service, document, definition, invalid["key"])
+    search = _CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"configuration": {"sources": [dict(invalid)]}},
+    )
+    document.calculations[search.id] = search
+    if where == "definition only":
+        # Stored only in a transition-state-search definition, as older projects hold it.
+        document.ui_state["energy_barriers_form"]["generated_sources"] = [
+            row for row in stored if row["key"] != invalid["key"]
+        ]
+    controller = _neb_controller(service, document, output_root)
+
+    added = controller.generate_paths(site, site, "2.0" if where == "definition only" else "0.01")
+
+    assert added is (where == "definition only")
+    (copy_in_definition,) = search.parameters["configuration"]["sources"]
+    assert copy_in_definition["stale_reason"].startswith("Not listed by Add hops:")
+    assert controller.pre_submit_check([invalid["key"]]) is False
+    # No listed hop takes the flagged hop's key.
+    keys = [row["key"] for row in _rows(document)]
+    assert len(set(keys)) == len(keys)
+
+
+def test_add_hops_keeps_a_band_key_held_only_in_its_neb_definition(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "muonium"
+    )
+    (invalid,) = [row for row in stored if round(row["path_length_ang"], 3) == 0.866]
+    _bind_band(service, document, definition, invalid["key"])
+    # The band's hop survives only in its NEB definition.
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [
+        row for row in stored if row["key"] != invalid["key"]
+    ]
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    # No listed hop takes the band's key, and the band's hop says why it is not valid.
+    assert invalid["key"] not in [row["key"] for row in _rows(document)]
+    (copy_in_definition,) = [
+        row
+        for row in definition.parameters["configuration"]["sources"]
+        if row["key"] == invalid["key"]
+    ]
+    assert copy_in_definition["stale_reason"].startswith("Not listed by Add hops:")
+
+
+def test_add_hops_removes_an_invalid_hop_with_nothing_made_for_it_everywhere(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "muonium"
+    )
+    (invalid,) = [row for row in stored if round(row["path_length_ang"], 3) == 0.866]
+    search = _CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"configuration": {"sources": [dict(invalid)]}},
+    )
+    document.calculations[search.id] = search
+    controller = _neb_controller(service, document, output_root)
+
+    # Max length leaves no hop to list; the stored hops are still judged.
+    assert controller.generate_paths(site, site, "0.01") is False
+
+    assert invalid["key"] not in [row["key"] for row in _rows(document)]
+    assert search.parameters["configuration"]["sources"] == []
 
 
 def test_adding_hops_keeps_a_legacy_row_of_the_pairs_other_charge_state(tmp_path: Path) -> None:

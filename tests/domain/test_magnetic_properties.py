@@ -7,6 +7,9 @@ from typing import Any
 import pytest
 
 from mufinder.domain.magnetic_properties import (
+    MISMATCHED_SPIN_DATA,
+    NON_COLLINEAR_SPIN_DATA,
+    unusable_spin_data,
     atomic_spins_from_magnetic_moments,
     atomic_spins_from_structure,
     collinear_spins_from_structure,
@@ -294,3 +297,39 @@ def test_collinear_spins_reads_atomic_spins_initial_moments_and_magnetic_structu
     )
     assert collinear_spins_from_structure(noncollinear) is None
     assert collinear_spins_from_structure(_structure(2)) is None
+
+
+@pytest.mark.parametrize(
+    ("properties", "expected"),
+    [
+        # No spins, and all-zero spins of the right length: nothing to report.
+        ({}, ""),
+        ({"atomic_spins": [0.0, 0.0]}, ""),
+        # The selected list wins over an unused one of the wrong length.
+        ({"atomic_spins": [0.0, 0.0], "initial_magnetic_moments": [1.0]}, ""),
+        ({"atomic_spins": [2.0]}, MISMATCHED_SPIN_DATA),
+        ({"initial_magnetic_moments": [1.0, 1.0, 1.0]}, MISMATCHED_SPIN_DATA),
+        # A wrong-length list of zeros has no spin to lose.
+        ({"atomic_spins": [0.0]}, ""),
+        (
+            {
+                "magnetic_structure": {
+                    "moments": [{"vector": [1.0, 0.0, 0.0]}, {"vector": [0.0, 1.0, 0.0]}]
+                }
+            },
+            NON_COLLINEAR_SPIN_DATA,
+        ),
+    ],
+)
+def test_unusable_spin_data_says_why_spins_cannot_be_used(
+    properties: dict[str, Any], expected: str
+) -> None:
+    structure = Structure(
+        label="Host",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties=properties,
+    )
+
+    assert unusable_spin_data(structure) == expected

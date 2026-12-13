@@ -313,12 +313,46 @@ def collinear_spins_from_structure(structure: Structure) -> list[float] | None:
     return None
 
 
+#: :func:`unusable_spin_data` values: the host has spins, but they are not collinear,
+#: or no scalar spin list matches its atoms.
+NON_COLLINEAR_SPIN_DATA = "non_collinear"
+MISMATCHED_SPIN_DATA = "mismatched"
+
+
+def unusable_spin_data(structure: Structure) -> str:
+    """Why ``structure`` has spins that :func:`collinear_spins_from_structure` cannot use.
+
+    :data:`NON_COLLINEAR_SPIN_DATA` for a non-collinear ``magnetic_structure``;
+    :data:`MISMATCHED_SPIN_DATA` when no spins are selected and a scalar spin list
+    (``atomic_spins`` or ``initial_magnetic_moments``) with a nonzero spin has the
+    wrong length; ``""`` when spins are selected (all-zero ones included) or there
+    are none.
+    """
+
+    magnetic = structure.properties.get("magnetic_structure")
+    if isinstance(magnetic, Mapping) and not magnetic_moments_are_collinear(magnetic):
+        return NON_COLLINEAR_SPIN_DATA
+    if collinear_spins_from_structure(structure) is not None:
+        return ""
+    for name in ("atomic_spins", "initial_magnetic_moments"):
+        raw = structure.properties.get(name)
+        if not isinstance(raw, (list, tuple)) or len(raw) == len(structure.species):
+            continue
+        values = _parse_scalar_spins(raw, len(raw))
+        if values is not None and has_nonzero_spins(values):
+            return MISMATCHED_SPIN_DATA
+    return ""
+
+
 __all__ = [
+    "MISMATCHED_SPIN_DATA",
+    "NON_COLLINEAR_SPIN_DATA",
     "SPIN_TOLERANCE",
     "atomic_spins_from_magnetic_moments",
     "atomic_spins_from_structure",
     "collinear_spins_from_structure",
     "has_nonzero_spins",
+    "unusable_spin_data",
     "magnetic_moments_are_collinear",
     "propagation_vector_from_structure",
 ]
