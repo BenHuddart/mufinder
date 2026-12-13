@@ -203,6 +203,7 @@ from mufinder.services.source_candidates import (
     float_from_source,
     fractional_triplet_from_source,
     keep_stored_path_keys,
+    UNMATCHED_HOP_REASON_PREFIX,
     mark_unmatched_hops,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
@@ -260,7 +261,11 @@ from mufinder.app.adapter_common import (
     coerce_supercell_matrix,
     project_convergence_parameter_values,
 )
-from mufinder.app.energy_barriers_dialogs import CounterpartNote
+from mufinder.app.energy_barriers_dialogs import (
+    COUNTERPART_FINAL,
+    COUNTERPART_INITIAL,
+    CounterpartNote,
+)
 from mufinder.app.energy_barriers_hop_card import HopCardModel
 from mufinder.app.energy_barriers_widget import (
     METHOD_DIRECT,
@@ -397,10 +402,36 @@ MAGNETIC_COUNTERPART_TOOLTIP = (
 )
 
 
+#: The host properties that decide which operations relate muon positions.
+_HOST_SYMMETRY_PROPERTIES = (
+    "atomic_spins",
+    "initial_magnetic_moments",
+    "magnetic_structure",
+    "propagation_vector",
+)
+
+
+def _host_symmetry_signature(host: Structure | None) -> str:
+    """What a result computed from ``host``'s symmetry depends on, edited in place or not."""
+
+    if host is None:
+        return ""
+    return repr(
+        (
+            host.id,
+            host.lattice_vectors,
+            host.species,
+            host.fractional_positions,
+            *(host.properties.get(name) for name in _HOST_SYMMETRY_PROPERTIES),
+        )
+    )
+
+
 def magnetic_counterpart_note(
-    site_name: str, counterparts: Sequence[MagneticCounterpart]
+    site_name: str, counterparts: Sequence[MagneticCounterpart], endpoint: str = COUNTERPART_INITIAL
 ) -> CounterpartNote | None:
-    """Say that ``site_name`` has magnetic counterparts not in the catalogue, or ``None``."""
+    """Say that ``site_name``, the ``endpoint`` site, has magnetic counterparts not in the
+    catalogue, or ``None``."""
 
     missing = [counterpart for counterpart in counterparts if not counterpart.in_catalogue]
     if not missing:
@@ -421,11 +452,12 @@ def magnetic_counterpart_note(
             f"{0.0 if round(value, 3) in (0.0, 1.0) else value:.3f}"
             for value in counterpart.host_position
         )
+        image = ", ".join(f"{value:.3f}" for value in counterpart.position)
         lines.append(
-            f"Host-cell fractional position ({position}), "
-            f"{counterpart.distance_ang:.2f} Å from the site."
+            f"Host-cell fractional position ({position}); in the site's supercell "
+            f"({image}), {counterpart.distance_ang:.2f} Å from the site."
         )
-    return CounterpartNote(text=text, tooltip="\n".join(lines))
+    return CounterpartNote(text=text, tooltip="\n".join(lines), endpoint=endpoint)
 
 
 def _staged_defaults(
@@ -787,7 +819,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._deps = deps
         self._view_getter = view_getter
         self._path_symmetry_notes: dict[str, str] = {}
-        self._counterpart_notes: dict[str, tuple[CounterpartNote, ...]] = {}
+        self._counterparts: dict[str, tuple[MagneticCounterpart, ...]] = {}
         self._ts_file_cache: dict[tuple[str, int, int], list[TransitionStateImage]] = {}
         self._phonon_cache: dict[tuple[str, int, int], PhononCalculation] = {}
         self._ts_candidates_cache: dict[tuple[object, ...], TransitionStateDiscovery] = {}
@@ -1156,8 +1188,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             charge_state=charge_state_for_job(reactant.job),
             keep_keys=durable_keys,
         )
-        mark_unmatched_hops(state["generated_sources"], regenerated.unmatched_reasons)
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
+        mark_unmatched_hops(document, regenerated.unmatched_reasons)
         self.refresh_view()
         self._context.persist_ui_state(
             failure_message="Energy Barriers paths were generated, but autosave failed."
@@ -1178,14 +1210,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 id(document),
                 reactant.structure.id,
                 charge_state_for_job(reactant.job),
-                host.id,
-                host.lattice_vectors,
-                host.species,
-                host.fractional_positions,
-                *(
-                    host.properties.get(name)
-                    for name in ("atomic_spins", "magnetic_structure", "propagation_vector")
-                ),
+                _host_symmetry_signature(host),
             )
         )
         note = self._path_symmetry_notes.get(cache_key)
@@ -1200,49 +1225,43 @@ class EnergyBarriersController(CompletedRowEditsController):
     def magnetic_counterpart_notes(
         self, reactant_key: str, product_key: str
     ) -> tuple[CounterpartNote, ...]:
-        """Return a note for each endpoint site with a magnetic counterpart not in the catalogue."""
+        """Return a note for each endpoint site with a magnetic counterpart not in the catalogue.
+
+        The counterparts are cached; the notes name the sites as the catalogue names
+        them now.
+        """
 
         document = self._context.document()
         host_id = document.project.host_structure_id if document is not None else None
         host = document.structures.get(host_id) if document is not None and host_id else None
         if host is None:
             return ()
-        keys = list(dict.fromkeys(key for key in (reactant_key, product_key) if key))
-        if not keys:
+        endpoints = [(COUNTERPART_INITIAL, reactant_key)]
+        if product_key != reactant_key:
+            endpoints.append((COUNTERPART_FINAL, product_key))
+        endpoints = [(endpoint, key) for endpoint, key in endpoints if key]
+        if not endpoints:
             return ()
         catalogue = self._picker_endpoint_candidates(document)
-        cache_key = repr(
-            (
-                "counterparts",
-                id(document),
-                tuple(keys),
-                tuple((candidate.key, candidate.structure.id) for candidate in catalogue),
-                host.id,
-                host.lattice_vectors,
-                host.species,
-                host.fractional_positions,
-                *(
-                    host.properties.get(name)
-                    for name in ("atomic_spins", "magnetic_structure", "propagation_vector")
-                ),
-            )
+        signature = (
+            id(document),
+            tuple((candidate.key, candidate.structure.id) for candidate in catalogue),
+            _host_symmetry_signature(host),
         )
-        notes = self._counterpart_notes.get(cache_key)
-        if notes is None:
-            names = self._endpoint_names(document, catalogue)
-            built = []
-            for key in keys:
-                note = magnetic_counterpart_note(
-                    names.get(key, "The site"),
-                    energy_barrier_magnetic_counterparts(document, key, catalogue),
-                )
-                if note is not None:
-                    built.append(note)
-            notes = tuple(built)
-            if len(self._counterpart_notes) >= _PATH_SYMMETRY_NOTE_CACHE_SIZE:
-                self._counterpart_notes.clear()
-            self._counterpart_notes[cache_key] = notes
-        return notes
+        names = self._endpoint_names(document, catalogue)
+        notes = []
+        for endpoint, key in endpoints:
+            cache_key = repr((key, *signature))
+            counterparts = self._counterparts.get(cache_key)
+            if counterparts is None:
+                counterparts = energy_barrier_magnetic_counterparts(document, key, catalogue)
+                if len(self._counterparts) >= _PATH_SYMMETRY_NOTE_CACHE_SIZE:
+                    self._counterparts.clear()
+                self._counterparts[cache_key] = counterparts
+            note = magnetic_counterpart_note(names.get(key, "The site"), counterparts, endpoint)
+            if note is not None:
+                notes.append(note)
+        return tuple(notes)
 
     # --- Choose transition state actions ---
 
@@ -4065,7 +4084,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         hop_names = self._hop_names()
         hop_signature = (
             id(document),
-            host_id,
+            _host_symmetry_signature(host),
             uep_sig,
             tuple(
                 (
@@ -4600,6 +4619,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             job = self.job_for_neb_source_key(definition, candidate.key)
             if job is not None:
                 endpoint_stale = ""
+            # A hop with a job or band keeps its status, but still says why adding the
+            # hops again left it out, since that is why it cannot be submitted again.
+            stored_reason = str(raw_source.get("stale_reason") or "")
+            regeneration_note = (
+                stored_reason
+                if not endpoint_stale and stored_reason.startswith(UNMATCHED_HOP_REASON_PREFIX)
+                else ""
+            )
             base_status = getattr(states.get(candidate.key), "status", "ready") or "ready"
             rows.append(
                 self._build_path_row(
@@ -4613,6 +4640,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     band=band,
                     endpoint_stale_reason=endpoint_stale,
                     has_job=job is not None or band is not None,
+                    regeneration_note=regeneration_note,
                 )
             )
         result_only: list[EnergyBarrierSourceRow] = []
@@ -4667,6 +4695,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         band: EnergyBarrierCompletedNebCandidate | None,
         endpoint_stale_reason: str,
         has_job: bool,
+        regeneration_note: str = "",
     ) -> EnergyBarrierSourceRow:
         """Assemble one ``Paths`` table row with saddle link, direct/NEB barriers, and tooltips."""
 
@@ -4739,6 +4768,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         status_text = row_state.status
         if endpoint_stale_reason:
             tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
+        elif regeneration_note:
+            tooltip_lines.append(regeneration_note)
         elif saddle_stale_reason and band is None:
             tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
         inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
@@ -5459,7 +5490,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         uep_sig: object,
     ) -> tuple[object, ...]:
         return (
-            host.id,
+            _host_symmetry_signature(host),
             reactant.id,
             product.id,
             tuple(round(float(c), 8) for c in start_fractional),

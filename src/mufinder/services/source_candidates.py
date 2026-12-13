@@ -2212,6 +2212,37 @@ def energy_barrier_generated_sources(document: ProjectDocument | None) -> list[d
     return sources
 
 
+def energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list[dict]]:
+    """Return every stored list of hop sources, in place, for a change to reach each copy.
+
+    The form state's ``generated_sources`` and the ``sources`` of each Energy Barriers
+    set definition's configuration.
+    """
+
+    lists: list[list[dict]] = []
+    form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+    if isinstance(form_state, dict):
+        raw = form_state.get("generated_sources")
+        if isinstance(raw, list):
+            lists.append(raw)
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
+            or definition.calc_type
+            not in (
+                NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+                TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+            )
+        ):
+            continue
+        config = definition.parameters.get("configuration")
+        if isinstance(config, dict):
+            raw = config.get("sources")
+            if isinstance(raw, list):
+                lists.append(raw)
+    return lists
+
+
 def energy_barrier_form_state(document: ProjectDocument | None) -> dict[str, object]:
     """Return a copy of the Energy Barriers form state, or ``{}``."""
 
@@ -2423,6 +2454,20 @@ def enumerate_energy_barrier_source_candidates(
     ]
 
 
+def _stored_hop_charge_state(
+    document: ProjectDocument | None, source: Mapping[str, object]
+) -> str | None:
+    """A stored hop's charge state, from its own field or, for a row saved without one,
+    its initial endpoint's job; ``None`` when neither says."""
+
+    stored = canonical_charge_state(str(source.get("charge_state") or ""))
+    if stored:
+        return stored
+    job_id = uuid_from_source(source, "reactant_job_id")
+    job = document.jobs.get(job_id) if document is not None and job_id is not None else None
+    return charge_state_for_job(job) if job is not None else None
+
+
 def _path_key(reactant_key: str, product_key: str, path_index: int) -> str:
     return f"{reactant_key}:{product_key}:{path_index}"
 
@@ -2478,6 +2523,7 @@ def keep_stored_path_keys(
             product_site_id=str(first.product.site.id),
             charge_state=charge_state,
         )
+        and _stored_hop_charge_state(document, source) in (None, charge_state)
     ]
     if not pair:
         return RegeneratedHops(list(candidates))
@@ -2527,7 +2573,7 @@ def keep_stored_path_keys(
             )
             reachable = hop_endpoints_reachable(**endpoints)
             symmetry = hop_symmetry_operations(
-                host, first.reactant.structure, charge_state=charge_state
+                host, first.reactant.structure, charge_state=charge_state, tolerate_strain=False
             )
             label = symmetry.label if symmetry is not None else ""
         except ValueError:
@@ -2615,21 +2661,23 @@ UNMATCHED_HOP_DUPLICATE_REASON = (
 )
 
 
-def mark_unmatched_hops(sources: object, reasons: Mapping[str, str]) -> None:
+def mark_unmatched_hops(document: ProjectDocument, reasons: Mapping[str, str]) -> None:
     """Record on each stored hop in ``reasons`` why regeneration left it out.
 
-    The reason is the hop's ``stale_reason``, so the row stays for inspection and
-    cannot be submitted (:func:`energy_barrier_source_stale_reason`). A reason an
+    The reason is the hop's ``stale_reason`` in every stored copy of the hop
+    (:func:`energy_barrier_mutable_source_lists`), so the row stays for inspection
+    and cannot be submitted (:func:`energy_barrier_source_stale_reason`). A reason an
     endpoint's reclassification set stays: it says what to resolve first.
     """
 
-    for source in sources if isinstance(sources, list) else ():
-        if not isinstance(source, dict):
-            continue
-        reason = reasons.get(str(source.get("key", "")).strip())
-        existing = str(source.get("stale_reason") or "")
-        if reason and (not existing or existing.startswith(UNMATCHED_HOP_REASON_PREFIX)):
-            source["stale_reason"] = reason
+    for sources in energy_barrier_mutable_source_lists(document):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            reason = reasons.get(str(source.get("key", "")).strip())
+            existing = str(source.get("stale_reason") or "")
+            if reason and (not existing or existing.startswith(UNMATCHED_HOP_REASON_PREFIX)):
+                source["stale_reason"] = reason
 
 
 def _unmatched_hop_reason(
@@ -2677,8 +2725,13 @@ def energy_barrier_hop_symmetry(
     if host is None or reactant is None or reactant.structure.parent_structure_id != host.id:
         return None
     try:
+        # The cell rule hop enumeration applies, so the note never describes hops
+        # that cannot be listed.
         return hop_symmetry_operations(
-            host, reactant.structure, charge_state=charge_state_for_job(reactant.job)
+            host,
+            reactant.structure,
+            charge_state=charge_state_for_job(reactant.job),
+            tolerate_strain=False,
         )
     except ValueError:  # EnergyBarrierError, or a malformed host or endpoint cell
         return None
@@ -4708,6 +4761,7 @@ __all__ = [
     "fractional_triplet_from_source",
     "keep_stored_path_keys",
     "mark_unmatched_hops",
+    "energy_barrier_mutable_source_lists",
     "RegeneratedHops",
     "mixes_calculations",
     "muon_relaxation_rows_by_job",

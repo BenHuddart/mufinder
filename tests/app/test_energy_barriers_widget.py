@@ -41,7 +41,11 @@ from mufinder.app.theme import (
     status_brush,
     structure_overlay_colours,
 )
-from mufinder.app.energy_barriers_dialogs import CounterpartNote
+from mufinder.app.energy_barriers_dialogs import (
+    COUNTERPART_FINAL,
+    COUNTERPART_INITIAL,
+    CounterpartNote,
+)
 from mufinder.app.energy_barriers_widget import (
     _BandProfilePlot,
     EnergyBarrierEndpointRow,
@@ -290,25 +294,31 @@ def test_add_hops_dialog_shows_one_line_per_site_with_a_magnetic_counterpart(qap
     _endpoints(widget)
     widget.open_add_hops_dialog()
     dialog = widget.add_hops_dialog()
-    labels = dialog._counterpart_notes
+    initial = dialog._counterpart_notes[COUNTERPART_INITIAL]
+    final = dialog._counterpart_notes[COUNTERPART_FINAL]
 
-    assert all(label.isHidden() for label in labels)
+    assert initial.isHidden() and final.isHidden()
+    assert initial.accessibleName() == "Initial site magnetic counterparts"
+    assert final.accessibleName() == "Final site magnetic counterparts"
+    # A note for the final site alone goes in the final site's line.
     widget.set_magnetic_counterpart_notes(
-        [CounterpartNote("A has 1 magnetic counterpart.", "Host-cell fractional position.")]
+        [
+            CounterpartNote(
+                "B has 1 magnetic counterpart.",
+                "Host-cell fractional position.",
+                endpoint=COUNTERPART_FINAL,
+            )
+        ]
     )
-    assert not labels[0].isHidden()
-    assert labels[0].text() == "A has 1 magnetic counterpart."
-    assert labels[0].toolTip() == "Host-cell fractional position."
-    assert labels[1].isHidden()
+    assert initial.isHidden()
+    assert not final.isHidden()
+    assert final.text() == "B has 1 magnetic counterpart."
+    assert final.toolTip() == "Host-cell fractional position."
     # A new endpoint keeps the notes until the controller sends new ones.
     _endpoints(widget, preserve_edits=True)
-    assert labels[0].text() == "A has 1 magnetic counterpart."
+    assert final.text() == "B has 1 magnetic counterpart."
     widget.set_magnetic_counterpart_notes([])
-    assert all(label.isHidden() for label in labels)
-    assert [label.accessibleName() for label in labels] == [
-        "Initial site magnetic counterparts",
-        "Final site magnetic counterparts",
-    ]
+    assert initial.isHidden() and final.isHidden()
     dialog.reject()
     widget.close()
 

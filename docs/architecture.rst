@@ -2075,8 +2075,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.science.energy_barriers`` (and the private helper behind it),
        so hop listing, stored-hop matching, NEB
        endpoint alignment, transition-state candidates, saddle seeds, mode
-       rotation and magnetic counterparts (``magnetic_counterparts``) use one
-       set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
+       rotation, the Quantum Corrections principal axes and magnetic
+       counterparts (``magnetic_counterparts``) use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
        operations by spin itself.
    * - ``mufinder.science.ase_bridge``
      - Structure to ASE ``Atoms`` (``structure_to_ase_atoms`` with

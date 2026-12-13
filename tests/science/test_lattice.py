@@ -633,3 +633,11 @@ def test_reciprocal_to_cartesian_rejects_a_singular_lattice_with_the_callers_err
         reciprocal_to_cartesian(
             (1.0, 0.0, 0.0), [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]], error=_Error
         )
+
+
+def test_wrap_fractional_array_keeps_every_component_below_one() -> None:
+    from mufinder.science.lattice import wrap_fractional_array
+
+    wrapped = wrap_fractional_array([[-1e-18, 1.25, -0.25], [2.0, 0.5, -3.75]])
+
+    assert wrapped.tolist() == [[0.0, 0.25, 0.75], [0.0, 0.5, 0.25]]

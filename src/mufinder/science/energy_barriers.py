@@ -41,6 +41,7 @@ from mufinder.science.lattice import (
     shortest_translation_length,
     wrap_fractional,
 )
+from mufinder.science.lattice import wrap_fractional_array as _wrap_unit
 from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
 from mufinder.science.site_symmetry import (
     Exclusion,
@@ -422,18 +423,26 @@ def hop_symmetry_operations(
     *,
     charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
     symprec: float = SYMMETRY_TOLERANCE_ANG,
+    tolerate_strain: bool = True,
 ) -> SpinSymmetry | None:
     """Return the operations hops in ``target_cell_structure``'s cell use, and their policy.
 
     The host is expanded, with its collinear spins and propagation vector, to the
-    supercell of ``target_cell_structure`` (small strain is tolerated), and
+    supercell of ``target_cell_structure`` (small strain is tolerated unless
+    ``tolerate_strain`` is false, the rule hop enumeration applies), and
     :func:`mufinder.science.spin_symmetry.spin_symmetry` chooses the operations for a
     muon in ``charge_state``. Every Energy Barriers calculation that relates muon
     positions by symmetry uses this set. Returns ``None`` when the host symmetry
     cannot be detected.
     """
 
-    pristine_supercell = _pristine_supercell_for_target(pristine_structure, target_cell_structure)
+    pristine_supercell = (
+        _pristine_supercell_for_target(pristine_structure, target_cell_structure)
+        if tolerate_strain
+        else _pristine_supercell(
+            pristine_structure, _structure_to_atoms(target_cell_structure, require_muon=False)
+        )
+    )
     return _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
 
 
@@ -682,7 +691,8 @@ def magnetic_counterparts(
     ``match_tolerance_ang`` are one position. Every class other than the site's own
     is a :class:`MagneticCounterpart`. It is in the catalogue when the muon of one of
     ``catalogue_structures`` lies within ``match_tolerance_ang`` (minimum image) of a
-    member; a structure in another cell is not compared. Empty when the hop
+    member; a structure in another cell is not compared. Each muon is taken with its
+    cell's rigid host drift removed. Empty when the hop
     operations are the crystal's, or a symmetry cannot be detected.
     """
 
@@ -693,7 +703,7 @@ def magnetic_counterparts(
     if symmetry is None or crystal is None or not symmetry.lowers_crystal_symmetry:
         return ()
     cell = site.cell.array
-    muon = _single_muon_position(site)
+    muon = _drift_corrected_muon(pristine_structure, site_structure, site)
     orbit = np.asarray(_symmetry_equivalent_muon_positions(crystal, muon, tol=tol), dtype=float)
     lookup = _PeriodicLookup(orbit, tol=tol)
     parent = list(range(len(orbit)))
@@ -707,20 +717,37 @@ def magnetic_counterparts(
     def join(first: int, second: int) -> None:
         parent[root(first)] = root(second)
 
-    lengths = np.linalg.norm(nearest_image_delta_matrix(orbit, orbit, cell) @ cell, axis=-1)
-    for first, second in zip(*np.nonzero(lengths <= match_tolerance_ang), strict=True):
-        join(int(first), int(second))
+    # Members within the match tolerance are one position: a fractional radius that
+    # bounds the Cartesian one finds the candidates, and their minimum-image
+    # distance decides.
+    radius = float(match_tolerance_ang) * float(np.linalg.norm(np.linalg.inv(cell), ord=2))
+    wrapped_orbit = _wrap_unit(orbit)
+    near = cKDTree(wrapped_orbit, boxsize=1.0).query_pairs(
+        min(radius, 0.499), output_type="ndarray"
+    )
+    if len(near):
+        deltas = nearest_image_deltas(wrapped_orbit[near[:, 0]], wrapped_orbit[near[:, 1]], cell)
+        for first, second in near[np.linalg.norm(deltas @ cell, axis=-1) <= match_tolerance_ang]:
+            join(int(first), int(second))
+    # One orbit of the hop operations at a time: a group's images of a member are its
+    # whole orbit, so each member not yet reached starts the next class.
     rotations, translations = (np.asarray(array, dtype=float) for array in symmetry.operations)
-    for index, position in enumerate(orbit):
-        for image in lookup.indexes(rotations @ position + translations):
-            if image >= 0:
-                join(index, int(image))
+    reached = np.zeros(len(orbit), dtype=bool)
+    for index in range(len(orbit)):
+        if reached[index]:
+            continue
+        images = lookup.indexes(rotations @ orbit[index] + translations)
+        images = images[images >= 0]
+        reached[index] = True
+        reached[images] = True
+        for image in images:
+            join(index, int(image))
     own = root(int(lookup.indexes(muon.reshape(1, 3))[0]))
     catalogued: list[np.ndarray] = []
     for structure in catalogue_structures:
         atoms = _structure_to_atoms(structure, require_muon=True)
         if np.allclose(atoms.cell.array, cell, atol=1e-3):
-            catalogued.append(_single_muon_position(atoms))
+            catalogued.append(_drift_corrected_muon(pristine_structure, structure, atoms))
     to_catalogue = (
         np.linalg.norm(
             nearest_image_delta_matrix(orbit, np.asarray(catalogued), cell) @ cell, axis=-1
@@ -747,6 +774,18 @@ def magnetic_counterparts(
             )
         )
     return tuple(sorted(counterparts, key=lambda item: (item.distance_ang, item.position)))
+
+
+def _drift_corrected_muon(pristine_structure: Structure, structure: Structure, atoms: Atoms):
+    """The muon of ``structure`` with any rigid drift of its host lattice removed."""
+
+    try:
+        drift = rigid_host_drift_supercell_fractional(
+            pristine_structure, structure, error=EnergyBarrierError
+        )
+    except EnergyBarrierError:
+        drift = (0.0, 0.0, 0.0)
+    return _wrap_unit(_single_muon_position(atoms) - np.asarray(drift, dtype=float))
 
 
 def _pair_orbit_classes(
@@ -831,14 +870,6 @@ class _PeriodicLookup:
             distance_upper_bound=self._tol,
         )
         return np.where(np.isfinite(distances), indexes, -1).astype(int)
-
-
-def _wrap_unit(positions: np.ndarray) -> np.ndarray:
-    """Wrap fractional coordinates into ``[0, 1)``; ``np.mod`` can round a tiny negative to 1."""
-
-    wrapped = np.mod(positions, 1.0)
-    wrapped[wrapped >= 1.0] = 0.0
-    return wrapped
 
 
 def prepare_transition_state_structures(

@@ -68,3 +68,23 @@ def test_a_relaxed_site_whose_muon_is_no_image_keeps_the_phonon_frame() -> None:
 
     assert not principal.at_relaxed_site
     assert np.abs(principal.axes[0].axis) == pytest.approx((1.0, 0.0, 0.0), abs=1e-4)
+
+
+@pytest.mark.parametrize("charge_state", [None, "positive_muon", "muonium"])
+def test_the_site_image_is_found_with_the_charge_states_hop_symmetry(
+    monkeypatch: pytest.MonkeyPatch, charge_state: str | None
+) -> None:
+    from mufinder.services import principal_zpes
+
+    asked: list[str | None] = []
+    original = principal_zpes.site_image_rotation
+
+    def spy(**kwargs):
+        asked.append(kwargs["charge_state"])
+        return original(**kwargs)
+
+    monkeypatch.setattr(principal_zpes, "site_image_rotation", spy)
+
+    # GdRu2Si2's ferromagnet keeps every crystal operation for both charge states.
+    assert _principal(1, charge_state=charge_state).at_relaxed_site
+    assert asked == [charge_state]

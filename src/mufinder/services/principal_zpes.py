@@ -47,8 +47,14 @@ def site_principal_zpes(
     *,
     host: Structure | None,
     relaxed_site: Structure | None,
+    charge_state: str | None = None,
 ) -> SitePrincipalZPEs:
-    """Return ``calculation``'s principal ZPEs, their axes on ``relaxed_site``'s image."""
+    """Return ``calculation``'s principal ZPEs, their axes on ``relaxed_site``'s image.
+
+    The image is found with the hop symmetry for ``charge_state`` (a positive muon
+    when ``None``), so a muonium run is matched only through operations that keep
+    the host's spins.
+    """
 
     principal = muon_principal_zpes(calculation)
     if host is None or relaxed_site is None:
@@ -64,6 +70,7 @@ def site_principal_zpes(
             pristine_structure=host,
             site_structure=structure_from_phonon_calculation(calculation),
             image_cartesian=muon,
+            charge_state=charge_state,
         )
     except (EnergyBarrierError, ValueError):
         return SitePrincipalZPEs(principal, False)

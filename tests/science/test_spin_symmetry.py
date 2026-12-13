@@ -18,7 +18,7 @@ from mufinder.science.spin_symmetry import (
     spin_symmetry,
 )
 from tests.support.structures import host_structure, relaxed_muon_supercell
-from tests.support.symmetry_hosts import cof2_host
+from tests.support.symmetry_hosts import magnetic_cof2_host
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "mufinder"
 
@@ -29,13 +29,6 @@ def _cell() -> tuple:
     cell = spglib_cell(host_structure())
     assert cell is not None
     return cell
-
-
-def _cof2(spins: tuple[float, float] | None) -> Structure:
-    host = cof2_host()
-    if spins is not None:
-        host.properties["atomic_spins"] = [*spins, 0.0, 0.0, 0.0, 0.0]
-    return host
 
 
 @pytest.mark.parametrize(
@@ -136,7 +129,7 @@ def test_non_collinear_moments_are_no_usable_spin_data() -> None:
 def test_cof2_operations_per_charge_state(
     spins: tuple[float, float] | None, positive: int, muonium: int
 ) -> None:
-    host = _cof2(spins)
+    host = magnetic_cof2_host(spins)
     reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.0, 0.5, 0.0))
 
     counts = [
@@ -164,7 +157,7 @@ def test_muonium_hops_in_an_antiferromagnet_keep_the_host_spins() -> None:
     # The 1.59 Å hop along c ends beside the other Co sublattice: only an operation that
     # reverses every spin brings the relaxed 4c site there, so it is a positive muon's
     # hop but not muonium's, and every muonium hop's ends are images of the relaxed site.
-    host = _cof2((3.0, -3.0))
+    host = magnetic_cof2_host((3.0, -3.0))
     positive = _cof2_4c_hops(host, POSITIVE_MUON_CHARGE_STATE)
     muonium = _cof2_4c_hops(host, MUONIUM_CHARGE_STATE)
 
@@ -194,7 +187,7 @@ def test_a_stored_muonium_hop_listed_with_spin_reversal_asks_for_its_hops_again(
     # Hops listed before one policy applied gave muonium the positive muon's 1.59 Å hop,
     # whose end only a spin-reversing operation reaches; such a stored hop is kept as
     # saved, and building it says to add the hops again.
-    host = _cof2((3.0, -3.0))
+    host = magnetic_cof2_host((3.0, -3.0))
     reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.0, 0.5, 0.0))
     along_c = next(
         path
@@ -214,7 +207,7 @@ def test_a_stored_muonium_hop_listed_with_spin_reversal_asks_for_its_hops_again(
 
 
 def test_a_ferrimagnet_gives_both_charge_states_the_same_hops() -> None:
-    host = _cof2((3.0, -1.0))
+    host = magnetic_cof2_host((3.0, -1.0))
 
     assert [path.length_ang for path in _cof2_4c_hops(host, POSITIVE_MUON_CHARGE_STATE)] == [
         path.length_ang for path in _cof2_4c_hops(host, MUONIUM_CHARGE_STATE)
@@ -230,7 +223,7 @@ def _cof2_counterparts(
     catalogue: tuple[tuple[float, float, float], ...] = (),
     repeats: tuple[int, int, int] = (2, 2, 2),
 ) -> tuple[eb.MagneticCounterpart, ...]:
-    host = _cof2(spins)
+    host = magnetic_cof2_host(spins)
     return eb.magnetic_counterparts(
         pristine_structure=host,
         site_structure=relaxed_muon_supercell(host, (2, 2, 2), (0.0, 0.5, 0.0)),
@@ -273,6 +266,26 @@ def test_a_site_has_a_magnetic_counterpart_where_the_spins_lower_the_symmetry(
         spins, charge_state, catalogue=((0.0, 0.5, 0.5),), repeats=(2, 2, 3)
     )
     assert not other_cell.in_catalogue
+
+
+def test_a_catalogued_counterpart_whose_whole_cell_drifted_still_counts() -> None:
+    host = magnetic_cof2_host((3.0, -3.0))
+    site = relaxed_muon_supercell(host, (2, 2, 2), (0.0, 0.5, 0.0))
+    drifted = relaxed_muon_supercell(host, (2, 2, 2), (0.0, 0.5, 0.5))
+    # Muon and host moved together by 0.3 Å along a: the same physical site.
+    shift = np.array([0.3 / np.linalg.norm(drifted.lattice_vectors[0]), 0.0, 0.0])
+    drifted.fractional_positions = [
+        list(np.asarray(row) + shift) for row in drifted.fractional_positions
+    ]
+
+    (counterpart,) = eb.magnetic_counterparts(
+        pristine_structure=host,
+        site_structure=site,
+        catalogue_structures=[drifted],
+        charge_state=MUONIUM_CHARGE_STATE,
+    )
+
+    assert counterpart.in_catalogue
 
 
 @pytest.mark.parametrize(
@@ -342,7 +355,7 @@ def test_no_energy_barriers_module_chooses_its_own_spin_filter() -> None:
 
 
 def _cof2_endpoints() -> tuple[Structure, Structure, Structure, eb.MuonPath]:
-    host = _cof2((3.0, -3.0))
+    host = magnetic_cof2_host((3.0, -3.0))
     reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.0, 0.5, 0.0))
     path = _cof2_4c_hops(host, MUONIUM_CHARGE_STATE)[0]
     return host, reactant, reactant, path

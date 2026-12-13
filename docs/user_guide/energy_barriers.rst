@@ -529,10 +529,13 @@ The ``Add hops`` dialog gives one line for each chosen endpoint site with a
 counterpart that is not in the Site catalogue, for example "Site 1 has 1
 magnetic counterpart that is not in the site catalogue. Relax a muon there to
 list hops between them." The line's tooltip gives each missing counterpart's
-host-cell fractional position and its distance from the site. A counterpart is
+host-cell fractional position, its fractional position in the site's
+supercell (which tells apart two counterparts a propagation vector places in
+different host cells) and its distance from the site. A counterpart is
 in the catalogue when a relaxed equilibrium site of the same charge state, from
 the same host and in the same supercell, lies within 0.1 Å of it or of an image
-of it under the hop operations. Counterparts are counted as the classes into
+of it under the hop operations, after any rigid drift of each relaxed cell's
+host lattice is removed. Counterparts are counted as the classes into
 which the hop operations split the site's crystal orbit, other than the site's
 own class; positions within 0.1 Å of each other are one position.
 
@@ -550,13 +553,14 @@ ordered start and end positions under the operations of the rule:
 - a newly distinct hop takes the next free path number;
 - a stored hop no longer listed (for example after a shorter ``Max length``,
   or after the grouping changed) stays when it has an NEB job, saved settings
-  or a linked saddle. Its row is marked stale with the reason, and NEB submission
-  is blocked for it. When the reason is that its start or end is no longer an
+  or a linked saddle. It is marked stale with the reason, and NEB submission is
+  blocked for it; a row with an NEB job keeps the job's status and gives the
+  reason in its tooltip. When the reason is that its start or end is no longer an
   image of the relaxed site under the rule, the row says so: relax that image
   separately and add the hop from it.
 
-A stored muonium hop listed before this rule applied can end at a position
-that only a spin-reversing operation reaches. Building its NEB inputs, or
+A stored muonium hop whose start or end only a spin-reversing operation
+reaches from the relaxed site cannot be built: building its NEB inputs, or
 looking for its transition-state candidates, stops with a message that says to
 add the hops again.
 

@@ -2294,18 +2294,21 @@ their pair's hops are added again.
 - ``energy_barrier_path_symmetry_uses_magnetic_order``
   (``mufinder.services.source_candidates``): call
   ``energy_barrier_hop_symmetry``.
+- The list ``keep_stored_path_keys`` returned
+  (``mufinder.services.source_candidates``): it returns ``RegeneratedHops``;
+  read its ``candidates``, and pass its ``unmatched_reasons`` to
+  ``mark_unmatched_hops``.
 - ``PATH_SYMMETRY_CRYSTAL_NOTE`` and ``PATH_SYMMETRY_MAGNETIC_NOTE``
   (``mufinder.app.workflow_controllers.energy_barriers``): call
   ``path_symmetry_note_text`` with the ``SpinSymmetry``.
-- The ``preserve_muon_spin`` argument of ``enumerate_distinct_muon_paths``,
-  ``equivalent_path_indexes``, ``prepare_transition_state_structures``,
-  ``site_image_rotation``, ``nearest_symmetry_image``,
-  ``enumerate_transition_state_candidates``,
+- The ``preserve_muon_spin`` argument of ``prepare_transition_state_structures``,
+  ``nearest_symmetry_image``, ``enumerate_transition_state_candidates``,
   ``discover_transition_state_candidates`` and
   ``seeded_intermediate_structure`` (``mufinder.science.energy_barriers``):
-  pass ``charge_state`` instead. Passing ``preserve_muon_spin`` raises
-  ``TypeError``. The Muon Sites relaxation helpers keep their own
-  ``preserve_muon_spin`` argument.
+  pass ``charge_state`` instead, which ``enumerate_distinct_muon_paths``,
+  ``equivalent_path_indexes`` and ``site_image_rotation`` now take too. Passing
+  ``preserve_muon_spin`` raises ``TypeError``. The Muon Sites relaxation
+  helpers keep their own ``preserve_muon_spin`` argument.
 
 The public helper below was removed once its ledger expiry (through 0.7.x)
 had passed. It was deprecated with a ``DeprecationWarning`` in 0.8.0, and its

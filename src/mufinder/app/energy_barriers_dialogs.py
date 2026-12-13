@@ -63,17 +63,19 @@ LINK_HINT = (
 )
 
 
+#: Which endpoint site a :class:`CounterpartNote` is about.
+COUNTERPART_INITIAL = "initial"
+COUNTERPART_FINAL = "final"
+
+
 @dataclass(frozen=True, slots=True)
 class CounterpartNote:
-    """One line of the Add hops dialog about a site's magnetic counterparts."""
+    """One line of the Add hops dialog about an endpoint site's magnetic counterparts."""
 
     text: str
     tooltip: str
-
-
-#: How many sites the Add hops dialog can report magnetic counterparts for: the
-#: initial and the final site.
-COUNTERPART_NOTE_SLOTS = 2
+    #: ``COUNTERPART_INITIAL`` or ``COUNTERPART_FINAL``: the line's place and name.
+    endpoint: str = COUNTERPART_INITIAL
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,14 +165,17 @@ class AddHopsDialog(QDialog):
         self._symmetry_note.setAccessibleName("Hop symmetry")
         style_hint_text(self._symmetry_note)
         layout.addWidget(self._symmetry_note)
-        self._counterpart_notes: list[QLabel] = []
-        for name in ("Initial site magnetic counterparts", "Final site magnetic counterparts"):
+        self._counterpart_notes: dict[str, QLabel] = {}
+        for endpoint, name in (
+            (COUNTERPART_INITIAL, "Initial site magnetic counterparts"),
+            (COUNTERPART_FINAL, "Final site magnetic counterparts"),
+        ):
             label = QLabel("", self)
             label.setWordWrap(True)
             label.setAccessibleName(name)
             style_hint_text(label)
             layout.addWidget(label)
-            self._counterpart_notes.append(label)
+            self._counterpart_notes[endpoint] = label
         hint = QLabel(ADD_HOPS_HINT, self)
         hint.setWordWrap(True)
         style_hint_text(hint)
@@ -238,9 +243,9 @@ class AddHopsDialog(QDialog):
         )
         self._symmetry_note.setText(endpoints.symmetry_note)
         self._symmetry_note.setVisible(bool(endpoints.symmetry_note))
-        notes = endpoints.counterpart_notes[:COUNTERPART_NOTE_SLOTS]
-        for index, label in enumerate(self._counterpart_notes):
-            note = notes[index] if index < len(notes) else CounterpartNote("", "")
+        notes = {note.endpoint: note for note in endpoints.counterpart_notes}
+        for endpoint, label in self._counterpart_notes.items():
+            note = notes.get(endpoint, CounterpartNote("", ""))
             label.setText(note.text)
             label.setToolTip(note.tooltip)
             label.setVisible(bool(note.text))

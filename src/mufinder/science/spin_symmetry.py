@@ -28,6 +28,7 @@ from scipy.spatial import cKDTree
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, canonical_charge_state
 from mufinder.domain.magnetic_properties import has_nonzero_spins
+from mufinder.science.lattice import wrap_fractional_array as _wrap_unit
 from mufinder.science.spglib_compat import SpglibCell, SymmetryOperations, symmetry_operations
 
 #: Two spins match when they differ by at most this fraction of the largest spin
@@ -145,12 +146,6 @@ def spin_symmetry(
         keep.append(same or reversed_)
     mask = np.asarray(keep, dtype=bool)
     return SpinSymmetry(rotations[mask], translations[mask], policy, count)
-
-
-def _wrap_unit(positions: np.ndarray) -> np.ndarray:
-    wrapped = np.mod(positions, 1.0)
-    wrapped[wrapped >= 1.0] = 0.0
-    return wrapped
 
 
 __all__ = [

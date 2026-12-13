@@ -147,6 +147,7 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         result_data: dict[str, object] | None = None,
         host: Structure | None = None,
         relaxed_site: Structure | None = None,
+        charge_state: str | None = None,
         zpe_mark: str = "",
         zpe_note: str = "",
         parent: QWidget | None = None,
@@ -188,7 +189,10 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         self._principal_zpe_error = ""
         try:
             self._principal_zpes = site_principal_zpes(
-                self._calculation, host=host, relaxed_site=relaxed_site
+                self._calculation,
+                host=host,
+                relaxed_site=relaxed_site,
+                charge_state=charge_state,
             )
         except ValueError as exc:  # PhononParseError: incomplete eigenvectors
             self._principal_zpe_error = str(exc)

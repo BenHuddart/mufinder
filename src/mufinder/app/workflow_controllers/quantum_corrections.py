@@ -1412,17 +1412,18 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
     def _analysis_site_context(
         self, result: Result
-    ) -> tuple[Structure | None, Structure | None, str, str]:
-        """Return the host, the site's relaxed cell, and the table's ZPE mark and note.
+    ) -> tuple[Structure | None, Structure | None, str | None, str, str]:
+        """Return the host, the site's relaxed cell and charge state, and the table's ZPE
+        mark and note.
 
         The analysis window names the principal axes on the relaxed cell's image of the
         site, and marks its numbers as the table marks the row's ``ZPE``. A result with
-        no listed site gives no relaxed cell and no mark.
+        no listed site gives no relaxed cell, charge state or mark.
         """
 
         document = self._context.document()
         if document is None:
-            return None, None, "", ""
+            return None, None, None, "", ""
         host_id = document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
         run = run_for_result(document, result)
@@ -1430,13 +1431,14 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         key = self.definition_and_key_for_job(job)[1] if job is not None else None
         candidate = self.candidate_by_key(key) if key else None
         if candidate is None:
-            return host, None, "", ""
+            return host, None, None, "", ""
+        charge_state = charge_state_for_job(candidate.job)
         ranking = zpe_ranking(document, self.candidates())
         if ranking.results.get(candidate.key) is not result:
-            return host, candidate.structure, "", ""
+            return host, candidate.structure, charge_state, "", ""
         mark = ranking.mark(candidate.key)
         note = ranking.notes(candidate.key)[0] if mark and ranking.notes(candidate.key) else ""
-        return host, candidate.structure, mark, note
+        return host, candidate.structure, charge_state, mark, note
 
     def analysis_dialog(self, result_id: UUID) -> QuantumPhononAnalysisDialog | None:
         """Return the analysis window open on the result ``result_id``, if any."""
@@ -1460,13 +1462,14 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
         try:
             phonon_path, title = self.phonon_analysis_input(result)
-            host, relaxed_site, mark, note = self._analysis_site_context(result)
+            host, relaxed_site, charge_state, mark, note = self._analysis_site_context(result)
             dialog = QuantumPhononAnalysisDialog(
                 phonon_path=str(phonon_path),
                 site_label=title,
                 result_data=result.data if isinstance(result.data, dict) else {},
                 host=host,
                 relaxed_site=relaxed_site,
+                charge_state=charge_state,
                 zpe_mark=mark,
                 zpe_note=note,
                 parent=self._view.window(),

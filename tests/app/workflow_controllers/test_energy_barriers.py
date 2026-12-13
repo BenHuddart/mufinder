@@ -902,6 +902,35 @@ def test_energy_barriers_controller_reports_magnetic_counterparts_not_in_the_cat
         )
         assert note.tooltip.startswith(MAGNETIC_COUNTERPART_TOOLTIP)
         assert "2.50 Å from the site." in note.tooltip
+    assert [note.endpoint for note in notes] == ["initial", "final"][:expected]
+    if expected:
+        # The notes name the sites as the catalogue does now.
+        document.sites[UUID(source["reactant_site_id"])].label = "renamed"
+        controller.refresh_view()
+        assert view.counterpart_notes[-1][0].text.startswith("renamed has 1")
+
+
+def test_editing_host_spins_drops_the_chooser_hops_found_under_the_old_spins(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    calls = len(view.transition_state_explorer.hops_calls)
+    controller.refresh_view()
+    assert len(view.transition_state_explorer.hops_calls) == calls
+
+    # The host is edited in place: same structure, new spins. The chooser is given its
+    # hops again, so no candidate found under the old spins is shown.
+    document.structures[document.project.host_structure_id].properties["atomic_spins"] = [
+        2.0,
+        -1.0,
+    ]
+    controller.refresh_view()
+
+    assert len(view.transition_state_explorer.hops_calls) == calls + 1
 
 
 def test_energy_barriers_controller_path_symmetry_note_follows_host_spin_edits(
@@ -1506,6 +1535,10 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     )
     assert controller.pre_submit_check([to_counterpart["key"]]) is False
     assert warnings[-1] == ("Path cannot be submitted", kept["stale_reason"])
+    # The row keeps its job's status and says why in its tooltip.
+    (row,) = [row for row in controller._path_rows() if row.key == to_counterpart["key"]]
+    assert row.status != "stale"
+    assert kept["stale_reason"] in row.tooltip
     # The flag survives saving, and adding the hops again gives the same rows.
     service.save_project(document)
     reopened = service.load_project(document.project_root)
