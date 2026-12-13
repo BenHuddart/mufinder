@@ -64,6 +64,7 @@ from mufinder.domain.models import (
 from mufinder.persistence.codec import float_triplet_or_none, uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
+    cell_host_drift,
     EnergyBarrierError,
     MagneticCounterpart,
     MuonPath,
@@ -2410,7 +2411,10 @@ def energy_barrier_path_preview_structure(
 ) -> Structure:
     """Return the pristine supercell a generated path is drawn in.
 
-    The host is expanded to the initial endpoint's relaxed cell. Raises
+    The host is expanded to the initial endpoint's relaxed cell and moved by that
+    cell's rigid host drift
+    (:func:`~mufinder.science.energy_barriers.cell_host_drift`), the frame the hop's
+    positions and its transition-state candidates are in. Raises
     ``ValueError`` with a user-facing reason when there is no document or host,
     a lattice is malformed, or the endpoint cell is not an integer supercell of
     the host.
@@ -2435,8 +2439,13 @@ def energy_barrier_path_preview_structure(
         )
 
     expanded_structure, _spins = build_supercell_structure(host, matrix.tolist())
+    drift = cell_host_drift(host, candidate.reactant.structure)
     return replace(
         expanded_structure,
+        fractional_positions=[
+            [float(value) for value in np.asarray(position, dtype=float) + drift]
+            for position in expanded_structure.fractional_positions
+        ],
         label=f"{energy_barrier_source_label(candidate)} preview",
         origin="energy_barriers_path_preview",
         parent_structure_id=host.id,

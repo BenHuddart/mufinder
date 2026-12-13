@@ -2088,7 +2088,16 @@ defined by two of these modules, and a pinned count may only fall.
        counterparts (``magnetic_counterparts``) and catalogue matches and
        candidates (``catalogue_site_matches``, ``catalogue_site_candidates``)
        use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
-       operations by spin itself.
+       operations by spin itself. Those operations are the pristine host's, and
+       ``cell_host_drift`` in the same module, over
+       ``rigid_host_drift_supercell_fractional`` in ``mufinder.science.muon_distortion``,
+       is the one frame rule they are applied under: each relaxed cell's rigid host
+       drift is taken out before an operation acts on its muon, and a hop's positions,
+       its transition-state candidates, its preview supercell
+       (``energy_barrier_path_preview_structure``) and both NEB endpoints and the
+       intermediate image are in the hop's initial endpoint cell's frame, the
+       pristine host moved by that cell's drift. A saved transition state and a
+       magnetic counterpart are in the pristine frame, where a new relaxation starts.
    * - ``mufinder.science.ase_bridge``
      - Structure to ASE ``Atoms`` (``structure_to_ase_atoms`` with
        ``skip_muon``, ``sanitize_symbols`` and ``record_species_labels``),

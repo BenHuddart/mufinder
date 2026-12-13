@@ -204,6 +204,28 @@ def relaxed_muon_supercell(
     )
 
 
+def rigidly_drifted(structure: Structure, drift_ang: Vector) -> Structure:
+    """``structure`` with every atom, its muon included, moved by ``drift_ang`` (Cartesian, Å).
+
+    A relaxation can leave the whole host lattice translated against the pristine
+    host; this builds such a cell. Positions are wrapped into the cell.
+    """
+
+    lattice = np.asarray(structure.lattice_vectors, dtype=float)
+    shift = np.asarray(drift_ang, dtype=float) @ np.linalg.inv(lattice)
+    return Structure(
+        label=structure.label,
+        lattice_vectors=[list(row) for row in structure.lattice_vectors],
+        species=list(structure.species),
+        fractional_positions=[
+            [float(value) for value in np.mod(np.asarray(position, dtype=float) + shift, 1.0)]
+            for position in structure.fractional_positions
+        ],
+        parent_structure_id=structure.parent_structure_id,
+        properties=copy.deepcopy(structure.properties),
+    )
+
+
 def attach_pristine_relaxation_result(
     document: Any,
     structure: Structure,

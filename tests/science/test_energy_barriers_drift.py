@@ -1,0 +1,307 @@
+"""Energy Barriers with relaxed cells whose host lattice drifted rigidly.
+
+A relaxation can leave the whole host translated by a small ``d`` against the
+pristine host the symmetry operations come from. Each cell's drift is taken out
+before an operation is applied, and positions are given in the frame of the hop's
+initial (reactant) cell, so hops, their candidates and their NEB endpoints do not
+depend on the drift. The probes are the magnetic rutile CoF2 and the tetragonal
+GdRu2Si2 hosts in undisplaced supercells, each cell drifted with
+:func:`tests.support.structures.rigidly_drifted`.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+import numpy as np
+import pytest
+
+from mufinder.science import energy_barriers as eb
+from mufinder.science.lattice import nearest_image_delta_matrix
+from tests.support.structures import relaxed_muon_supercell, rigidly_drifted
+from tests.support.symmetry_hosts import gdru2si2_host, magnetic_cof2_host
+
+DRIFTS_ANG = (0.003, 0.01, 0.05, 0.2, 0.3)
+#: Direction name: (unit direction, the product's drift as a fraction of the reactant's).
+DIRECTIONS = {
+    "along c": ((0.0, 0.0, 1.0), 1.0),
+    "generic": ((0.31, -0.57, 0.76), 0.5),
+}
+_GD_Z = 0.0715606
+#: Host name: (host factory, supercell repeats, two muon sites in host coordinates).
+HOSTS = {
+    "CoF2": (
+        lambda: magnetic_cof2_host((3.0, -3.0)),
+        (2, 2, 2),
+        {"a": (0.0, 0.5, 0.0), "b": (0.14, 0.42, 0.08)},
+    ),
+    "GdRu2Si2": (
+        gdru2si2_host,
+        (2, 2, 1),
+        {"a": (0.0, 0.5, 0.5 + _GD_Z), "b": (0.7904682, 0.2095318, 0.8393515)},
+    ),
+}
+CHARGES = ("positive_muon", "muonium")
+
+
+def _cells(host_name: str):
+    factory, repeats, sites = HOSTS[host_name]
+    host = factory()
+    return host, {
+        key: relaxed_muon_supercell(host, repeats, position, label=key)
+        for key, position in sites.items()
+    }
+
+
+def _drift_vector(direction: str, magnitude: float) -> np.ndarray:
+    unit, _product = DIRECTIONS[direction]
+    vector = np.asarray(unit, dtype=float)
+    return magnitude * vector / np.linalg.norm(vector)
+
+
+def _paths(host, reactant, product, charge):
+    return eb.enumerate_distinct_muon_paths(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        charge_state=charge,
+    )
+
+
+def _signature(host, reactant, product, charge):
+    """Hop count and lengths, and the first two hops' candidate counts and verdicts."""
+
+    paths = _paths(host, reactant, product, charge)
+    hops = []
+    for path in paths[:2]:
+        discovery = eb.discover_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+            start_fractional=path.start_fractional,
+            end_fractional=path.end_fractional,
+            charge_state=charge,
+        )
+        verdicts = Counter(candidate.verdict.value for candidate in discovery.candidates)
+        hops.append((len(discovery.candidates), discovery.hop_symmetry, sorted(verdicts.items())))
+    return [path.length_ang for path in paths], hops
+
+
+@pytest.mark.parametrize("direction", tuple(DIRECTIONS))
+@pytest.mark.parametrize("pair", (("a", "a"), ("a", "b")))
+@pytest.mark.parametrize("charge", CHARGES)
+@pytest.mark.parametrize("host_name", tuple(HOSTS))
+def test_hops_and_their_candidates_do_not_depend_on_a_rigid_drift(
+    host_name, charge, pair, direction
+) -> None:
+    host, cells = _cells(host_name)
+    first, second = pair
+    lengths, hops = _signature(host, cells[first], cells[second], charge)
+    assert lengths
+
+    _unit, product_fraction = DIRECTIONS[direction]
+    for magnitude in DRIFTS_ANG:
+        drift = _drift_vector(direction, magnitude)
+        drifted_lengths, drifted_hops = _signature(
+            host,
+            rigidly_drifted(cells[first], drift),
+            rigidly_drifted(cells[second], product_fraction * drift),
+            charge,
+        )
+        assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
+        assert drifted_hops == hops, magnitude
+
+
+@pytest.mark.parametrize("magnitude", (0.003, 0.05, 0.3))
+def test_a_hop_is_given_in_the_frame_of_its_initial_cell(magnitude) -> None:
+    host, cells = _cells("CoF2")
+    drift = _drift_vector("generic", magnitude)
+    reactant = rigidly_drifted(cells["a"], drift)
+    product = rigidly_drifted(cells["b"], 0.5 * drift)
+    lattice = np.asarray(reactant.lattice_vectors, dtype=float)
+    shift = drift @ np.linalg.inv(lattice)
+
+    undrifted = _paths(host, cells["a"], cells["b"], "positive_muon")
+    drifted = _paths(host, reactant, product, "positive_muon")
+
+    for before, after in zip(undrifted, drifted, strict=True):
+        for start_or_end in ("start_fractional", "end_fractional"):
+            moved = np.asarray(getattr(before, start_or_end)) + shift
+            offset = nearest_image_delta_matrix([moved], [getattr(after, start_or_end)], lattice)
+            assert np.linalg.norm(offset[0, 0] @ lattice) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("charge", CHARGES)
+def test_a_hop_between_images_of_one_site_matches_its_own_site_at_both_ends(charge) -> None:
+    host, cells = _cells("CoF2")
+    drift = _drift_vector("generic", 0.05)
+    site = rigidly_drifted(cells["a"], drift)
+    catalogue = [("a", site)]
+
+    paths = _paths(host, site, site, charge)
+    assert paths
+    for path in paths:
+        discovery = eb.discover_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=site,
+            product_structure=site,
+            start_fractional=path.start_fractional,
+            end_fractional=path.end_fractional,
+            charge_state=charge,
+        )
+        start_matches, end_matches = eb.catalogue_site_matches(
+            pristine_structure=host,
+            cell_structure=site,
+            positions=[path.start_fractional, path.end_fractional],
+            catalogue=catalogue,
+            operations=discovery.operations,
+        )
+        muon = np.asarray(site.fractional_positions[-1], dtype=float)
+        lattice = np.asarray(site.lattice_vectors, dtype=float)
+        for position, matches in (
+            (path.start_fractional, start_matches),
+            (path.end_fractional, end_matches),
+        ):
+            (match,) = matches
+            assert match.key == "a"
+            assert match.distance_ang == pytest.approx(0.0, abs=1e-6)
+            # The site's own relaxed muon is not a copy of it; any other image is.
+            offset = nearest_image_delta_matrix([muon], [position], lattice)[0, 0] @ lattice
+            assert match.symmetry_copy is bool(np.linalg.norm(offset) > 1e-6)
+
+        candidates = eb.catalogue_site_candidates(
+            discovery, pristine_structure=host, cell_structure=site, catalogue=catalogue
+        )
+        ends = [
+            np.asarray(end, dtype=float) @ lattice
+            for end in eb.unwrapped_hop_endpoints(
+                path.start_fractional, path.end_fractional, lattice
+            )
+        ]
+        for candidate in candidates:
+            if "catalogue_site" not in candidate.generating_methods:
+                continue
+            here = np.asarray(candidate.cartesian_position_ang, dtype=float)
+            assert min(np.linalg.norm(here - end) for end in ends) > 0.1
+
+
+def _host_offsets_ang(first, second) -> np.ndarray:
+    """How far each host atom of ``second`` is from the same atom of ``first`` (minimum image)."""
+
+    lattice = np.asarray(first.lattice_vectors, dtype=float)
+    host = [index for index, label in enumerate(first.species) if label != "H:mu"]
+    a = np.asarray(first.fractional_positions, dtype=float)[host]
+    b = np.asarray(second.fractional_positions, dtype=float)[host]
+    delta = b - a
+    delta -= np.rint(delta)
+    return np.linalg.norm(delta @ lattice, axis=1)
+
+
+def _host_sites_offset_ang(first, second) -> float:
+    """How far the furthest host atom of ``second`` is from every host atom of ``first``."""
+
+    lattice = np.asarray(first.lattice_vectors, dtype=float)
+
+    def host(structure) -> np.ndarray:
+        positions = np.asarray(structure.fractional_positions, dtype=float)
+        return positions[[label != "H:mu" for label in structure.species]]
+
+    deltas = nearest_image_delta_matrix(host(second), host(first), lattice)
+    return float(np.linalg.norm(deltas @ lattice, axis=-1).min(axis=1).max())
+
+
+@pytest.mark.parametrize("host_name", tuple(HOSTS))
+def test_neb_endpoints_of_a_drifted_pair_share_one_host_frame(host_name) -> None:
+    host, cells = _cells(host_name)
+    drift = _drift_vector("generic", 0.2)
+    reactant = rigidly_drifted(cells["a"], drift)
+    product = rigidly_drifted(cells["a"], 0.5 * drift)
+    paths = _paths(host, reactant, product, "positive_muon")
+    assert paths
+
+    for path in paths[:3]:
+        prepared = eb.prepare_transition_state_structures(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+            reactant_anchor_fractional=path.start_fractional,
+            product_anchor_fractional=path.end_fractional,
+        )
+        # An undisplaced host: both endpoints' hosts are the reactant's, atom for atom.
+        assert _host_offsets_ang(prepared.reactant, prepared.product).max() <= 1e-6
+        # ... and the reactant's host stays where the relaxation left it.
+        assert _host_sites_offset_ang(reactant, prepared.reactant) <= 1e-6
+
+
+def test_a_relaxed_saddle_seed_is_put_in_the_endpoints_host_frame() -> None:
+    host, cells = _cells("GdRu2Si2")
+    drift = _drift_vector("generic", 0.2)
+    reactant = rigidly_drifted(cells["a"], drift)
+    product = rigidly_drifted(cells["a"], 0.5 * drift)
+    (path, *_rest) = _paths(host, reactant, product, "positive_muon")
+    prepared = eb.prepare_transition_state_structures(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        reactant_anchor_fractional=path.start_fractional,
+        product_anchor_fractional=path.end_fractional,
+    )
+    lattice = np.asarray(reactant.lattice_vectors, dtype=float)
+    start, end = eb.unwrapped_hop_endpoints(path.start_fractional, path.end_fractional, lattice)
+    shift = drift @ np.linalg.inv(lattice)
+    # The saddle relaxed in its own cell, drifted another way, at the hop's midpoint.
+    _factory, repeats, _sites = HOSTS["GdRu2Si2"]
+    midpoint_host = np.mod(0.5 * (start + end) - shift, 1.0) * np.asarray(repeats)
+    saddle = rigidly_drifted(
+        relaxed_muon_supercell(host, repeats, midpoint_host, label="saddle"),
+        _drift_vector("along c", 0.1),
+    )
+
+    intermediate = eb.seeded_intermediate_structure(
+        prepared.reactant,
+        prepared.product,
+        relaxed_ts_structure=saddle,
+        pristine_structure=host,
+        start_fractional=path.start_fractional,
+        end_fractional=path.end_fractional,
+    )
+
+    assert _host_offsets_ang(prepared.reactant, intermediate).max() <= 1e-6
+    muon = np.asarray(intermediate.fractional_positions[-1], dtype=float)
+    offset = nearest_image_delta_matrix([0.5 * (start + end)], [muon], lattice)[0, 0] @ lattice
+    assert np.linalg.norm(offset) <= 1e-6
+
+
+def test_the_nearest_symmetry_image_is_given_in_the_target_cells_frame() -> None:
+    host, cells = _cells("CoF2")
+    drift = _drift_vector("generic", 0.2)
+    cell = rigidly_drifted(cells["a"], drift)
+    lattice = np.asarray(cell.lattice_vectors, dtype=float)
+    shift = drift @ np.linalg.inv(lattice)
+    seed = np.asarray(cells["b"].fractional_positions[-1], dtype=float)
+    # An image of the seed under an operation of the pristine host, in the drifted frame.
+    target = np.mod(np.array([-seed[0], -seed[1], -seed[2]]) + shift, 1.0)
+
+    position, _rotation = eb.nearest_symmetry_image(host, cell, seed, target)
+
+    offset = nearest_image_delta_matrix([target], [position], lattice)[0, 0] @ lattice
+    assert np.linalg.norm(offset) <= 1e-6
+
+
+def test_the_representative_hop_does_not_depend_on_round_off() -> None:
+    host, cells = _cells("CoF2")
+    reference = _paths(host, cells["a"], cells["a"], "muonium")
+    lattice = np.asarray(cells["a"].lattice_vectors, dtype=float)
+
+    rng = np.random.default_rng(7)
+    for _trial in range(8):
+        noisy = rigidly_drifted(cells["a"], rng.normal(scale=1e-12, size=3))
+        paths = _paths(host, noisy, noisy, "muonium")
+        assert len(paths) == len(reference)
+        for before, after in zip(reference, paths, strict=True):
+            assert after.length_ang == pytest.approx(before.length_ang, abs=1e-9)
+            for name in ("start_fractional", "end_fractional"):
+                offset = nearest_image_delta_matrix(
+                    [getattr(before, name)], [getattr(after, name)], lattice
+                )[0, 0]
+                assert np.linalg.norm(offset @ lattice) <= 1e-6

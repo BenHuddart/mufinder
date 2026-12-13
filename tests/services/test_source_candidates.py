@@ -973,6 +973,44 @@ def test_generated_paths_serialize_label_and_preview(document: ProjectDocument) 
         energy_barrier_path_preview_structure(document, first)
 
 
+def test_a_drifted_hop_and_its_preview_are_in_the_initial_cells_frame(
+    document: ProjectDocument,
+) -> None:
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    undrifted = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id)
+    )
+    # The initial endpoint's relaxation left its whole host 0.1 Å along a, and its muon
+    # with it; the final endpoint's did not move.
+    shift = (0.02, 0.0, 0.0)
+    relaxed = next(s for s in document.structures.values() if s.label == "A relaxed")
+    relaxed.fractional_positions = [
+        [value + offset for value, offset in zip(position, shift, strict=True)]
+        for position in relaxed.fractional_positions
+    ]
+
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id)
+    )
+    preview = energy_barrier_path_preview_structure(document, candidates[0])
+
+    # The pristine host is drawn where the initial cell's host is.
+    assert [value for position in preview.fractional_positions for value in position] == (
+        pytest.approx([0.02, 0.0, 0.0, 0.52, 0.5, 0.5], abs=1e-9)
+    )
+    # The hops are the undrifted pair's, moved with the initial cell.
+    assert len(candidates) == len(undrifted)
+    for before, after in zip(undrifted, candidates, strict=True):
+        assert after.path.length_ang == pytest.approx(before.path.length_ang, abs=1e-9)
+        for name in ("start_fractional", "end_fractional"):
+            moved = [
+                (value + offset) % 1.0
+                for value, offset in zip(getattr(before.path, name), shift, strict=True)
+            ]
+            assert list(getattr(after.path, name)) == pytest.approx(moved, abs=1e-9)
+
+
 def test_neb_sources_map_jobs_back_to_their_paths(document: ProjectDocument) -> None:
     reactant = _add_relaxed_source(document, "A", energy=-10.0)
     product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))

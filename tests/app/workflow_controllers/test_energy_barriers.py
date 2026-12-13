@@ -7,6 +7,7 @@ materialization, ``NUM_FARMS`` rendering and ``validate_artifacts``.
 from __future__ import annotations
 
 import copy
+import json
 import re
 
 import dataclasses
@@ -2679,6 +2680,93 @@ def test_energy_barriers_save_transition_state_converts_supercell_coords_to_host
     assert view.transition_state_explorer.selected_site_id == str(record.id)
     assert persisted == ["persist"]
     assert refreshed == [False]
+
+
+def test_opening_a_project_with_hops_from_a_drifted_cell_leaves_them_as_saved(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    # The initial cell drifted 0.1 Å along a, and its hop was stored at the relaxed
+    # muon's raw position, which is not where Add hops now puts it.
+    reactant = document.structures[UUID(source["reactant_structure_id"])]
+    reactant.fractional_positions = [[0.02, 0.0, 0.0], [0.52, 0.5, 0.5], [0.27, 0.25, 0.25]]
+    service.save_project(document)
+
+    def saved_files() -> dict[str, bytes]:
+        root = document.project_root
+        return {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in sorted(root.rglob("*.json"))
+            # Saving rewrites the project header, and opening the page records its
+            # endpoint pickers in the UI state, whatever the hops are.
+            if path.name not in {"project.json", "state.json"}
+        }
+
+    def stored_hops() -> object:
+        state = json.loads((document.project_root / "state.json").read_text())
+        return state["energy_barriers_form"]["generated_sources"]
+
+    before, hops_before = saved_files(), stored_hops()
+    reopened = service.load_project(document.project_root)
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, reopened, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    assert controller.path_preview("source-key") is not None
+    service.save_project(reopened)
+
+    after = saved_files()
+    assert {name: after[name] for name in before} == before
+    assert stored_hops() == hops_before
+
+
+def test_a_saved_transition_state_is_put_in_the_pristine_host_it_relaxes_in(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
+    from mufinder.services.stopping_sites import transition_state_metadata_for_charge
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    # The hop's initial cell relaxed with its whole host 0.1 Å along a, so the explorer's
+    # positions are 0.1 Å along a from the pristine host's.
+    reactant = document.structures[UUID(source["reactant_structure_id"])]
+    reactant.fractional_positions = [[0.02, 0.0, 0.0], [0.52, 0.5, 0.5], [0.27, 0.25, 0.25]]
+    controller = _neb_controller(
+        service, document, output_root, view_getter=lambda: _FakeEnergyBarriersView()
+    )
+
+    record = controller.save_transition_state(
+        TransitionStateSavePayload(
+            hop_key="source-key",
+            fractional_position=(0.52, 0.25, 0.25),
+            unwrapped_fractional_position=(0.52, 0.25, 0.25),
+            cartesian_position_ang=(2.6, 1.25, 1.25),
+            start_fractional=(0.27, 0.25, 0.25),
+            end_fractional=(0.77, 0.25, 0.25),
+            locus_dimension=0,
+            symmetry_constraint_count=3,
+            constraint_normals_cartesian=(),
+            wyckoff_label="",
+            site_symmetry_symbol=None,
+            source="symmetry_locus",
+            clearance_ang=1.4,
+            uep_potential_ev=None,
+            hop_angle_deg=0.0,
+            exchanges_endpoints=True,
+            stabilizer_order=2,
+            locus_coordinates_ang=(),
+        )
+    )
+
+    assert record is not None
+    assert record.fractional_position == pytest.approx((0.5, 0.25, 0.25), abs=1e-9)
+    metadata = transition_state_metadata_for_charge(
+        document.sites[record.representative_site_id], record.charge_state
+    )
+    assert metadata["supercell_fractional_position"] == pytest.approx([0.5, 0.25, 0.25], abs=1e-9)
+    # The hop it was found on stays in the hop's own frame.
+    assert metadata["hop_start_fractional"] == pytest.approx([0.27, 0.25, 0.25])
 
 
 def test_energy_barriers_explorer_handoffs_relax_hessian_modes_reclassify_nudge_catalogue_remove(
