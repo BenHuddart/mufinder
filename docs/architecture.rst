@@ -1599,10 +1599,11 @@ defined by two of these modules, and a pinned count may only fall.
        notes stay with the analysis that gave them (its remembered annotations)
        and do not travel with the record, except for the siblings whose
        grouping ``set_stopping_site_kind`` clears, which keep theirs (their
-       remembered entries are then dropped). A re-applied grouping fills in a
-       remembered custom name and remembered notes separately, each only where
-       the record has none of its own; an ungrouped record is stripped on a
-       copy, so a reconcile that fails changes no record. It runs when a project loads,
+       remembered entries in the cleared analysis are then dropped). A
+       re-applied grouping fills in a remembered custom name and remembered
+       notes separately, each only where the record has none of its own. The
+       reconcile changes copies of the records, so a reconcile that fails
+       changes no record. It runs when a project loads,
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster

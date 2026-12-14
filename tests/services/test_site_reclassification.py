@@ -684,14 +684,17 @@ def test_a_sibling_kept_stale_by_a_row_keeps_its_name_as_the_confirmation_says(
             ClusterSpec(2, project.noted.representative_job_id, (0.25, 0.25, 0.75), 0.1, "4e"),
         ],
     )["clustering"]
-    labels = {
-        str(project.site.representative_job_id): 1,
-        str(project.custom.representative_job_id): 2,
-        str(project.noted.representative_job_id): 2,
-    }
-    clustering["result"]["cluster_labels"] = [labels[job] for job in workspace["job_ids"]]
+    # Labels index the analysis's relaxations in source order, which with no energies
+    # read is their muon sites' label order: 'Sib three', 'Sib two', then the site's.
+    clustering["result"]["cluster_labels"] = [2, 2, 1]
     workspace["clustering"] = clustering
     store_workspaces(document, workspace)
+    (noted_cluster,) = [
+        r
+        for r in document.stopping_sites.values()
+        if r.representative_job_id == project.noted.representative_job_id and not r.stale_reason
+    ]
+    assert project.custom.representative_job_id in noted_cluster.member_job_ids
     assert document.stopping_sites[project.custom.id].stale_reason
 
     preview = preview_stopping_site_kind_change(document, project.site.id, "transition_state")

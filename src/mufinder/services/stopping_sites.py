@@ -686,6 +686,18 @@ class _UsageIndex:
     def uses(self, record: StoppingSite) -> bool:
         return any(_use_matches_record(self.document, record, entry) for entry in self.entries)
 
+    def uses_other_than_by_id(self, record: StoppingSite) -> bool:
+        """Whether a use matches ``record`` other than one naming its id alone."""
+
+        return any(
+            _use_matches_record(self.document, record, entry)
+            and not (
+                entry.stopping_site_id == record.id
+                and not (entry.key and entry.key == record.source_key)
+            )
+            for entry in self.entries
+        )
+
     def used_record_ids(self, records: Sequence[StoppingSite]) -> set[UUID]:
         """Return the ids of records in ``records`` referenced by at least one downstream use."""
 
@@ -1789,7 +1801,8 @@ def _cluster_records(
         existing_match = matched.get(index)
         preserved = preserved_matched.get(index)
         if existing_match is not None:
-            record = existing_match
+            # A copy: the record stays as it was until the reconcile is written.
+            record = copy.deepcopy(existing_match)
             reserved_ids.add(record.id)
             if preserved is not None:
                 _take_annotation(record, preserved)
@@ -2913,8 +2926,8 @@ def reconcile_stopping_sites(
                 ):
                     continue
             elif not (
-                # A use by id follows the record; only a use of its old key needs a copy.
-                usage.has_uncovered_use(record, live + kept)
+                # A use by id follows the record; only another use of it needs a copy.
+                usage.uses_other_than_by_id(record)
                 if same_record_in_live
                 else _kept_record_stays(record, usage)
             ):
@@ -4823,6 +4836,7 @@ def set_stopping_site_kind(
                         entry.pop("saddle_stale_reason", None)
         else:
             sibling_ids = frozenset()
+            cleared_workspace_ids = []
             # Reclassifying transition_state -> stopping_site (requires relaxed_candidate).
             assert relaxed_candidate is not None
             record.origin_kind = STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
@@ -4893,12 +4907,21 @@ def set_stopping_site_kind(
             _KEEP_SIBLING_ANNOTATIONS.reset(token)
         # A sibling that kept its custom name and notes carries them itself: its
         # analysis no longer remembers them, so an edit to them is the one that stays.
-        if sibling_ids:
-            for workspace in document.analysis_workspaces.values():
+        ungrouped_siblings = {
+            site_id
+            for site_id in sibling_ids
+            if (kept := document.stopping_sites.get(site_id)) is not None
+            and kept.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+        }
+        if ungrouped_siblings:
+            for workspace_id in set(cleared_workspace_ids):
+                workspace = document.analysis_workspaces.get(workspace_id)
+                if workspace is None:
+                    continue
                 kept_entries = [
                     entry
                     for entry in workspace.preserved_site_annotations
-                    if uuid_or_none(entry.get("site_id")) not in sibling_ids
+                    if uuid_or_none(entry.get("site_id")) not in ungrouped_siblings
                 ]
                 if len(kept_entries) != len(workspace.preserved_site_annotations):
                     workspace.preserved_site_annotations = kept_entries

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -4657,3 +4658,118 @@ def test_regrouping_onto_a_new_representative_keeps_no_extra_stale_site(project)
     )
     assert [record.name for record in doc.stopping_sites.values() if record.stale_reason] == []
     assert reconcile_stopping_sites(doc) == set()
+
+
+def test_reclassifying_in_one_analysis_keeps_what_another_analysis_remembers(project) -> None:
+    """A relaxation another analysis remembers a name for, grouped here, is a sibling of
+    the reclassified site; the other analysis still gives the name back when regrouped."""
+
+    from mufinder.services.analysis_workspaces import analysis_workspaces, find_analysis_workspace
+    from mufinder.services.stopping_sites import set_stopping_site_kind
+
+    _service, doc, host = project
+    low_a, _low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Name in A")
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+    other = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+        name="B",
+    )
+    store_workspaces(doc, *analysis_workspaces(doc), other)
+    (high_in_b,) = [
+        r
+        for r in _clusters(doc)
+        if str(r.workspace_id) == other["id"]
+        and r.representative_job_id == relaxation_job_id(doc, high)
+    ]
+
+    set_stopping_site_kind(doc, high_in_b.id, "transition_state")
+
+    a_entity = doc.analysis_workspaces[first.workspace_id]
+    assert [entry["name"] for entry in a_entity.preserved_site_annotations] == ["Name in A"]
+    updated = find_analysis_workspace(doc, workspace["id"])
+    _regroup(
+        doc,
+        updated,
+        [ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c")],
+    )
+    (low_a_in_a,) = [
+        r
+        for r in _clusters(doc)
+        if str(r.workspace_id) == workspace["id"]
+        and r.representative_job_id == relaxation_job_id(doc, low_a)
+    ]
+    assert (low_a_in_a.name, low_a_in_a.name_is_custom) == ("Name in A", True)
+
+
+def test_a_row_on_the_old_key_keeps_a_stale_copy_when_a_record_moves(project) -> None:
+    """A record that moves to a new representative leaves a stale copy for a row that
+    uses its old key, and none for a row that names it by id."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Ground state")
+    old_key = first.source_key
+    _use_in_hyperfine(doc, old_key)
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+    updated = find_analysis_workspace(doc, workspace["id"])
+    _regroup(
+        doc,
+        updated,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.26, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+
+    assert doc.stopping_sites[first.id].representative_job_id == relaxation_job_id(doc, low_b)
+    assert [r.source_key for r in doc.stopping_sites.values() if r.stale_reason] == [old_key]
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_a_failed_regroup_changes_no_record(project, monkeypatch) -> None:
+    """A regrouping whose reconcile fails part way leaves every record as it was; the next
+    reconcile takes the records into the grouping with the remembered names."""
+
+    from mufinder.services import stopping_sites as stopping_sites_mod
+
+    _service, doc, host = project
+    low_a, _low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Ground state")
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+    before = copy.deepcopy(doc.stopping_sites)
+
+    regrouped = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    (ws_entity,) = doc.analysis_workspaces.values()
+    ws_entity.clustering = regrouped["clustering"]
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stopping_sites_mod, "_uep_records", fail)
+        with pytest.raises(RuntimeError, match="boom"):
+            reconcile_stopping_sites(doc)
+    assert doc.stopping_sites == before
+
+    reconcile_stopping_sites(doc)
+    restored = doc.stopping_sites[first.id]
+    assert (restored.origin_kind, restored.name) == (STOPPING_SITE_CLUSTER_ORIGIN, "Ground state")
