@@ -4666,7 +4666,8 @@ def test_tabbing_through_the_coordinates_leaves_the_candidate_where_it_was(
     stays where it was found, its catalogue note stays and so does the reclassify button."""
 
     from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
+
+    from tests.support.qt import focus_widget, open_and_take_focus, press_key
 
     chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
     explorer = chooser.explorer
@@ -4678,17 +4679,15 @@ def test_tabbing_through_the_coordinates_leaves_the_candidate_where_it_was(
         assert "Catalogued stopping site 'Site X' is here." in note
         assert explorer._reclassify_site_button.isEnabled()
         position = explorer._active_state.unwrapped_fractional_position
-        dialog.activateWindow()
-        explorer._frac_edits[0].setFocus()
-        qapp.processEvents()
+        open_and_take_focus(dialog)
+        assert focus_widget(explorer._frac_edits[0])
         visited = []
         for _ in range(40):
             focused = qapp.focusWidget()
             if focused is explorer._reclassify_site_button:
                 break
             visited.append(focused)
-            QTest.keyClick(focused, Qt.Key.Key_Tab)
-            qapp.processEvents()
+            press_key(Qt.Key.Key_Tab)
         assert all(edit in visited for edit in explorer._frac_edits)
 
         assert explorer._active_state.unwrapped_fractional_position == position
@@ -4709,10 +4708,8 @@ def test_tabbing_through_the_coordinates_leaves_the_candidate_where_it_was(
         qapp.processEvents()
         state = explorer._active_state
         for edit in explorer._frac_edits:
-            edit.setFocus()
-            qapp.processEvents()
-            QTest.keyClick(edit, Qt.Key.Key_Tab)
-            qapp.processEvents()
+            assert focus_widget(edit)
+            press_key(Qt.Key.Key_Tab)
         assert explorer._active_state.unwrapped_fractional_position == (
             state.unwrapped_fractional_position
         )

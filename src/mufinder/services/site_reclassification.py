@@ -25,6 +25,7 @@ from mufinder.domain.models import (
 from mufinder.domain.text import plural
 from mufinder.services.energy_barrier_hops import (
     completed_energy_barrier_bands_by_key,
+    energy_barrier_hop_keeps_status,
     energy_barrier_hop_stale_reason,
     energy_barrier_neb_definitions,
     resolve_energy_barrier_saddle_link,
@@ -41,6 +42,7 @@ from mufinder.workflow.energy_barriers import TRANSITION_STATE_SEARCH_SET_CALC_T
 from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
 from mufinder.services.stopping_sites import (
     RelaxedSiteRow,
+    SiteKindChangeOutcome,
     SiteKindChangePreview,
     preview_stopping_site_kind_change,
     relaxed_site_rows,
@@ -183,9 +185,11 @@ def _hyperfine_rows(document: ProjectDocument) -> dict[str, RelaxedSiteRow]:
 
 
 def _saddle_stale(document: ProjectDocument) -> dict[str, tuple[bool, str]]:
-    """Each generated hop's saddle link: whether it names a record, and its stale reason."""
+    """Each generated hop's saddle link: whether it names a record, and the stale reason
+    its row reads for it (none for a hop that keeps its status)."""
 
     definition, definitions = energy_barrier_neb_definitions(document)
+    bands = completed_energy_barrier_bands_by_key(document, definitions)
     path_definitions = [
         candidate
         for candidate in document.calculations.values()
@@ -200,6 +204,10 @@ def _saddle_stale(document: ProjectDocument) -> dict[str, tuple[bool, str]]:
         record, _candidate, reason = resolve_energy_barrier_saddle_link(
             document, definition, path_definitions, key
         )
+        if reason and energy_barrier_hop_keeps_status(
+            document, key, definition=definition, definitions=definitions, bands=bands
+        ):
+            reason = ""
         links[key] = (record is not None, reason)
     return links
 
@@ -216,7 +224,9 @@ class _DownstreamChanges:
     hop_label_counts: dict[str, int]
 
 
-def _downstream_changes(before: ProjectDocument, after: ProjectDocument) -> _DownstreamChanges:
+def _downstream_changes(
+    before: ProjectDocument, after: ProjectDocument, outcome: SiteKindChangeOutcome
+) -> _DownstreamChanges:
     """The downstream rows that read stale, no longer read stale, change status or lose
     their site.
 
@@ -259,7 +269,7 @@ def _downstream_changes(before: ProjectDocument, after: ProjectDocument) -> _Dow
             continue
         was = magnetic_field_row_status_detail(before, field_row)
         now = magnetic_field_row_status_detail(after, after_row)
-        if (was.status, was.reason) != (now.status, now.reason):
+        if was.status != now.status:
             change = f"{was.status} → {now.status}"
             changed[("Magnetic Fields", str(row_id))] = _DownstreamRow(
                 "Magnetic Fields", str(row_id), name, change
@@ -287,6 +297,15 @@ def _downstream_changes(before: ProjectDocument, after: ProjectDocument) -> _Dow
             stale[(row.page, key)] = row
         elif was_stale and not now_stale:
             recovered[(row.page, key)] = row
+    # Saddle links held only in NEB definitions, with no generated hop to read: the
+    # change marks those of hops without a job stale.
+    held_elsewhere = [
+        row.partition(":")[2]
+        for row in outcome.marked_stale_rows
+        if row.startswith("energy_barriers_saddle:") and row.partition(":")[2] not in labels
+    ]
+    for key, label in _hop_labels(before, held_elsewhere).items():
+        stale[("Energy Barriers", key)] = _DownstreamRow("Energy Barriers", key, label)
     for item in lost:
         stale.pop(item, None)
         recovered.pop(item, None)
@@ -349,7 +368,7 @@ def site_reclassification_impact(
     record = document.stopping_sites.get(preview.site_id)
     if record is None:
         return SiteReclassificationImpact(detail="", names="")
-    after, _outcome = simulated_stopping_site_kind_change(
+    after, outcome = simulated_stopping_site_kind_change(
         document, preview.site_id, preview.target_kind
     )
     after_record = after.stopping_sites.get(preview.site_id)
@@ -483,7 +502,7 @@ def site_reclassification_impact(
         parts.append(f"{plural(len(other_renamed), 'other site is', 'other sites are')} renamed.")
     names.extend(f"Renamed '{old.name}' → '{new.name}'" for old, new in renamed)
 
-    downstream = _downstream_changes(document, after)
+    downstream = _downstream_changes(document, after, outcome)
     counts = []
     if downstream.stale:
         counts.append(

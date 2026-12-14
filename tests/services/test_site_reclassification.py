@@ -387,3 +387,37 @@ def test_marking_a_hop_s_own_site_back_names_every_hop_it_brings_back(tmp_path: 
     assert not any(
         stale for (page, _key), stale in _page_rows(document).items() if page == "Energy Barriers"
     )
+
+
+def test_marking_a_linked_saddle_back_names_the_links_that_read_stale(tmp_path: Path) -> None:
+    """A saddle link reads stale on a hop without a job, wherever the link is held; a
+    hop with a band keeps its status."""
+
+    project = rich_reclassification_project(ProjectService(), tmp_path)
+    document = project.document
+    site = project.site
+    set_stopping_site_kind(document, site.id, "transition_state")
+    link = {"saddle_site_id": str(site.id), "saddle_source_key": site.source_key}
+    generated = document.ui_state["energy_barriers_form"]["generated_sources"]
+    for source in generated:
+        if source["key"] in ("source-key", "hop-band"):
+            source.update(link)
+    neb_only = {**generated[0], "key": "neb-only", "label": "neb-only", **link}
+    project.definition.parameters["configuration"]["sources"].append(neb_only)
+    preview = preview_stopping_site_kind_change(document, site.id, "stopping_site")
+
+    impact = site_reclassification_impact(document, preview)
+
+    # The linked hop without a job and the link held only in the NEB definition read
+    # stale; 'hop-band', with a band, keeps its status and is not named.
+    assert impact.names.splitlines() == [
+        "Renamed '8c · TS 2' → '8c · TS 1'",
+        "Reads stale: Energy Barriers: 'siteA → siteB · 2.5 Å'",
+        "Reads stale: Energy Barriers: 'neb-only · 2.5 Å'",
+        "No longer reads stale: Hyperfine Coupling: 'Mid custom'",
+        "No longer reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
+        "Changes status: Magnetic Fields: 'B scan': failed → ready",
+    ]
+    outcome = set_stopping_site_kind(document, site.id, "stopping_site")
+    assert "energy_barriers_saddle:neb-only" in outcome.marked_stale_rows
+    assert "energy_barriers_saddle:hop-band" not in outcome.marked_stale_rows
