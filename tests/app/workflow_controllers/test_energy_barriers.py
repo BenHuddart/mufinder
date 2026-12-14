@@ -5509,7 +5509,12 @@ def test_hop_card_opens_an_endpoints_hessian_modes(tmp_path: Path) -> None:
     service = ProjectService()
     document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
     _attach_endpoint_energies_and_zpe(
-        service, document, source, reactant_zpe_eV=0.6, product_zpe_eV=0.58
+        service,
+        document,
+        source,
+        reactant_zpe_eV=0.6,
+        product_zpe_eV=0.58,
+        muon_force_eV_per_A=0.01,
     )
     ts_record, _ts_job, _s, _p = _seed_relaxed_transition_state(service, document)
     opened: list[str] = []
@@ -6263,4 +6268,110 @@ def test_the_card_does_not_nudge_a_first_order_saddle(
     assert asked == []
     assert set(document.stopping_sites) == sites_before
     assert warnings[-1][0] == "Nudge off ridge unavailable"
-    assert "higher-order saddle" in warnings[-1][1]
+    assert "2 or more unstable modes" in warnings[-1][1]
+
+
+@pytest.mark.parametrize(
+    ("force", "cell", "warns", "hessian_lines"),
+    [
+        (
+            0.01,
+            "1 imag (muon)",
+            False,
+            [
+                "Hessian: One unstable mode with the host fixed",
+                "A curvature count in the muon's three coordinates with the host held fixed; it "
+                "does not show which sites this geometry joins.",
+            ],
+        ),
+        (
+            None,
+            "1 imag (pre-screen)",
+            True,
+            [
+                "Hessian: Pre-screen: 1 unstable mode with the host fixed",
+                "No unconstrained muon force is recorded for this geometry, so it is not checked "
+                "against the force tolerance and its modes are a pre-screen.",
+            ],
+        ),
+        (
+            0.5,
+            "1 imag (pre-screen) ⚠",
+            True,
+            [
+                "Hessian: Pre-screen: 1 unstable mode with the host fixed ⚠",
+                "The unconstrained muon force |F_μ| = 0.5000 eV/Å exceeds the force tolerance "
+                "0.05 eV/Å, so the modes are a pre-screen.",
+            ],
+        ),
+    ],
+    ids=["force-passes", "force-unknown", "force-fails"],
+)
+def test_the_saved_table_words_a_hessian_as_the_card_does(
+    tmp_path: Path, force: float | None, cell: str, warns: bool, hessian_lines: list[str]
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, phonon = _seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.45
+    )
+    assert phonon is not None
+    _set_muon_modes(phonon, (-350.0, 1100.0, 1300.0))
+    if force is not None:
+        phonon.data["unconstrained_muon_force_eV_per_A"] = force
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    row = next(
+        item
+        for item in view.transition_state_explorer.saved_calls[-1][0]
+        if item.site_id == str(record.id)
+    )
+    assert row.hessian == cell
+    assert row.hessian_is_warning is warns
+    tooltip = row.tooltip.splitlines()
+    start = tooltip.index(hessian_lines[0])
+    assert tooltip[start : start + 2] == hessian_lines
+    assert "first-order" not in row.tooltip and "confirmed" not in row.tooltip.lower()
+
+
+@pytest.mark.parametrize(
+    ("force", "verdict"),
+    [
+        (0.01, "One unstable mode with the host fixed"),
+        (None, "Pre-screen: 1 unstable mode with the host fixed"),
+    ],
+    ids=["force-passes", "force-unknown"],
+)
+def test_the_hops_table_words_the_saddle_hessian_as_the_card_does(
+    tmp_path: Path, force: float | None, verdict: str
+) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _attach_endpoint_energies_and_zpe(
+        service, document, source, reactant_zpe_eV=0.6, product_zpe_eV=0.58
+    )
+    ts_record, ts_job, _s, phonon = _seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.5
+    )
+    assert phonon is not None
+    _set_muon_modes(phonon, (-350.0, 1100.0, 1300.0))
+    if force is not None:
+        phonon.data["unconstrained_muon_force_eV_per_A"] = force
+    _attach_comparable_relaxation_rows(
+        document,
+        [
+            document.jobs[UUID(source["reactant_job_id"])],
+            document.jobs[UUID(source["product_job_id"])],
+            ts_job,
+        ],
+    )
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    row = view.sources[-1][0]
+    assert f"Saddle Hessian: {verdict}" in row.tooltip.splitlines()

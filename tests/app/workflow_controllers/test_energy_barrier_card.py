@@ -6,6 +6,7 @@ projections from seeded documents, or owner lines directly, and read the lines.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -108,14 +109,23 @@ def _hessian(
     scope: str = PHONON_SCOPE_MUON_ONLY,
     source_state: PhononZpeSource = PhononZpeSource.CURRENT,
     zpe_eV: float | None = 0.25,
+    force: float | None = 0.01,
+    unrelaxed: bool = False,
+    all_frequencies: tuple[float, ...] | None = None,
     **extra,
 ) -> MuonHessianLine:
+    """A Hessian line; by default a relaxed geometry whose force check passed."""
+
+    data: dict[str, object] = {
+        "phonon_scope": scope,
+        "muon_zpe_modes": [{"frequency_cm": freq} for freq in frequencies],
+    }
+    if all_frequencies is not None:
+        data["phonon_mode_eigenvalues_cm"] = list(all_frequencies)
     verdict = evaluate_hessian_saddle_verdict(
-        {
-            "phonon_scope": scope,
-            "muon_zpe_modes": [{"frequency_cm": freq} for freq in frequencies],
-        },
-        is_unrelaxed=False,
+        data,
+        is_unrelaxed=unrelaxed,
+        unconstrained_muon_force_eV_per_A=force,
     )
     return MuonHessianLine(
         "key",
@@ -308,6 +318,7 @@ def _linked_hop(tmp_path: Path, *, endpoint_zpe: bool):
         product_energy_eV=-100.01,
         reactant_zpe_eV=0.6 if endpoint_zpe else None,
         product_zpe_eV=None,
+        muon_force_eV_per_A=0.01,
     )
     record, job, _structure, _phonon = seed_relaxed_transition_state(
         service, document, total_energy_eV=-99.95, phonon_zpe_eV=0.5
@@ -499,13 +510,40 @@ def test_a_stale_endpoint_result_can_still_be_opened(tmp_path: Path) -> None:
     earlier = CalculationRun(job_id=UUID(source["reactant_job_id"]), status=JobStatus.COMPLETED)
     document.runs[earlier.id] = earlier
     bind_muon_hessian(
-        service, document, projection.initial_hessian.source_key, source_run_id=earlier.id
+        service,
+        document,
+        projection.initial_hessian.source_key,
+        source_run_id=earlier.id,
+        muon_force_eV_per_A=0.01,
     )
 
     _projection, card = _card(document)
 
     assert card.lines["initial_hessian"].status == "Minimum (earlier) · ZPE 500 meV"
     assert card.actions["open_initial_modes"].visible is True
+
+
+def test_a_stale_result_that_records_no_force_is_a_pre_screen_of_the_earlier_geometry(
+    tmp_path: Path,
+) -> None:
+    # The relaxation's force is of the current geometry, not the one the Hessian read.
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=False)
+    projection, _before = _card(document)
+    assert projection.initial_hessian is not None
+    earlier = CalculationRun(job_id=UUID(source["reactant_job_id"]), status=JobStatus.COMPLETED)
+    document.runs[earlier.id] = earlier
+    bind_muon_hessian(
+        service, document, projection.initial_hessian.source_key, source_run_id=earlier.id
+    )
+
+    _projection, card = _card(document)
+
+    line = card.lines["initial_hessian"]
+    assert line.status == "Pre-screen (earlier) · ZPE 500 meV"
+    assert line.tooltip.splitlines()[0] == (
+        "Pre-screen: 0 unstable modes with the host fixed ⚠ (earlier geometry)"
+    )
+    assert line.tone == "warning"
 
 
 def test_a_job_an_earlier_configuration_holds_is_named_beside_the_rows_status(
@@ -1257,3 +1295,277 @@ def test_the_batch_status_names_each_left_out_hessian_by_role() -> None:
         )
         == "No muon Hessians submitted"
     )
+
+
+#: A full-cell spectrum: three acoustic modes, the muon's three and two real host modes.
+def _full_spectrum(muon: tuple[float, ...], host: tuple[float, ...] = (200.0, 300.0)):
+    return (0.0, 0.1, -0.2, *muon, *host)
+
+
+_ONE_MODE = (-350.0, 1100.0, 1300.0)
+_NO_MODE = (900.0, 1100.0, 1300.0)
+_TWO_MODES = (-350.0, -300.0, 1300.0)
+
+#: Each condition a Hessian line words: (id, factory arguments, saddle status, detail
+#: fragment, whether the line warns, endpoint short verdict).
+_WORDING_CASES = [
+    (
+        "relaxed-muon-only-one",
+        {"frequencies": _ONE_MODE},
+        "One unstable mode with the host fixed",
+        "does not show which sites this geometry joins",
+        False,
+        "Unstable",
+    ),
+    (
+        "relaxed-full-cell-one",
+        {
+            "frequencies": _ONE_MODE,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_ONE_MODE),
+        },
+        "One unstable mode in the full cell",
+        "Every host mode beyond the three acoustic modes is real in this cell",
+        False,
+        "Unstable",
+    ),
+    (
+        "relaxed-muon-only-none",
+        {"frequencies": _NO_MODE},
+        "No unstable mode with the host fixed ⚠",
+        "local minimum",
+        True,
+        "Minimum",
+    ),
+    (
+        "relaxed-full-cell-none",
+        {
+            "frequencies": _NO_MODE,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_NO_MODE),
+        },
+        "No unstable mode in the full cell ⚠",
+        "local minimum",
+        True,
+        "Minimum",
+    ),
+    (
+        "relaxed-muon-only-two",
+        {"frequencies": _TWO_MODES},
+        "2 unstable modes with the host fixed ⚠",
+        "Nudge off the ridge along a transverse imaginary mode and relax again.",
+        True,
+        "Unstable",
+    ),
+    (
+        "relaxed-full-cell-two",
+        {
+            "frequencies": _TWO_MODES,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_TWO_MODES),
+        },
+        "2 unstable modes in the full cell ⚠",
+        "Nudge off the ridge",
+        True,
+        "Unstable",
+    ),
+    (
+        "unrelaxed-muon-only-one",
+        {"frequencies": _ONE_MODE, "unrelaxed": True},
+        "Pre-screen: 1 unstable mode with the host fixed",
+        "not a relaxation result",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "unrelaxed-full-cell-two",
+        {"frequencies": _TWO_MODES, "unrelaxed": True, "scope": PHONON_SCOPE_FULL_CELL},
+        "Pre-screen: 2 unstable modes in the full cell ⚠",
+        "not a relaxation result",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "unrelaxed-near-zero",
+        {"frequencies": (-350.0, 2.0, 1300.0), "unrelaxed": True},
+        "Pre-screen: near-zero mode ⚠",
+        "not a relaxation result",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "force-fails",
+        {"frequencies": _ONE_MODE, "force": 0.5},
+        "Pre-screen: 1 unstable mode with the host fixed ⚠",
+        "|F_μ| = 0.5000 eV/Å exceeds the force tolerance 0.05 eV/Å",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "force-unknown-one",
+        {"frequencies": _ONE_MODE, "force": None},
+        "Pre-screen: 1 unstable mode with the host fixed",
+        "No unconstrained muon force is recorded",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "force-unknown-none",
+        {"frequencies": _NO_MODE, "force": None},
+        "Pre-screen: 0 unstable modes with the host fixed ⚠",
+        "No unconstrained muon force is recorded",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "near-zero",
+        {"frequencies": (-350.0, 3.0, 1300.0)},
+        "Near-zero mode ⚠",
+        "numerically ambiguous",
+        True,
+        "Near-zero mode ⚠",
+    ),
+    (
+        "incomplete-muon-modes",
+        {"frequencies": (-350.0, 1100.0)},
+        "Incomplete muon modes (2/3) ⚠",
+        "all 3 muon modes are required",
+        True,
+        "Incomplete muon modes (2/3) ⚠",
+    ),
+    (
+        "incomplete-full-spectrum",
+        {"frequencies": _ONE_MODE, "scope": PHONON_SCOPE_FULL_CELL},
+        "Incomplete full-cell spectrum ⚠",
+        "the host's own modes cannot be checked",
+        True,
+        ENDPOINT_UNCONFIRMED_TEXT,
+    ),
+    (
+        "acoustic-unverified",
+        {
+            "frequencies": _ONE_MODE,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": (0.0, 0.1, 40.0, *_ONE_MODE, 200.0),
+        },
+        "Unverified acoustic modes ⚠",
+        "lacks three near-zero acoustic modes",
+        True,
+        ENDPOINT_UNCONFIRMED_TEXT,
+    ),
+    (
+        "host-instability",
+        {
+            "frequencies": _ONE_MODE,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_ONE_MODE, host=(-80.0, 200.0)),
+        },
+        "2 unstable modes in the full cell, 1 of the host ⚠",
+        "The host has 1 imaginary mode (-80.0 cm⁻¹)",
+        True,
+        "Host unstable ⚠",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "status", "detail", "warns"),
+    [case[1:5] for case in _WORDING_CASES],
+    ids=[case[0] for case in _WORDING_CASES],
+)
+def test_a_saddle_hessian_claims_no_more_than_its_checks_show(
+    kwargs: dict, status: str, detail: str, warns: bool
+) -> None:
+    scope = kwargs.get("scope", PHONON_SCOPE_MUON_ONLY)
+    line = hessian_card_line(_hessian(OwnerDisposition.USABLE, **kwargs), role="saddle")
+
+    assert line.status == status
+    assert any(detail in text for text in line.details), line.details
+    assert (line.tone == "warning") is warns
+    if scope == PHONON_SCOPE_FULL_CELL:
+        assert "Computed for the full cell, not a muon-only Hessian." in line.details
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "short"),
+    [(case[1], case[5]) for case in _WORDING_CASES],
+    ids=[case[0] for case in _WORDING_CASES],
+)
+def test_an_endpoint_hessian_speaks_of_the_sites_local_stability_only(
+    kwargs: dict, short: str
+) -> None:
+    line = hessian_card_line(_hessian(OwnerDisposition.USABLE, **kwargs), role="endpoint")
+
+    assert line.status == f"{short} · ZPE 250 meV"
+    for word in ("saddle", "joins", "transition state", "first-order", "connect"):
+        assert word not in line.tooltip.lower()
+
+
+def test_a_pre_screen_endpoint_gives_its_count_in_the_tooltip_and_warns() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, frequencies=_NO_MODE, unrelaxed=True), role="endpoint"
+    )
+
+    assert line.status == "Pre-screen · ZPE 250 meV"
+    assert line.tooltip.splitlines()[:2] == [
+        "Pre-screen: 0 unstable modes with the host fixed ⚠",
+        "The Hessian was computed on a geometry that is not a relaxation result, so its modes "
+        "are a pre-screen.",
+    ]
+    assert line.tone == "warning"
+
+
+#: Phrases the page keeps for one kind of evidence: a Hessian result whose force check
+#: passed for one unstable mode, and a converged path for a connection.
+_RESERVED_HESSIAN_PHRASE = "one unstable mode"
+_RESERVED_PATH_PHRASE = "connects these sites"
+#: Words that would claim more than a curvature count shows ("not confirmed" and
+#: "unconfirmed" say less, so they may stand).
+_OVERCLAIMS = re.compile(r"first[- ]order|higher-order|true saddle|(?<!un)(?<!not )confirmed")
+
+
+def _card_texts(card) -> list[tuple[str, str]]:
+    texts: list[tuple[str, str]] = []
+    for line_id, line in card.lines.items():
+        texts.extend((line_id, text) for text in (line.status, line.tooltip, *line.details))
+        texts.extend((line_id, text) for text in line.warnings)
+    for action_id, action in card.actions.items():
+        texts.extend((action_id, text) for text in (action.text, action.tooltip))
+    return [(owner, text) for owner, text in texts if text]
+
+
+def test_the_reserved_phrases_appear_only_for_the_evidence_they_name(tmp_path: Path) -> None:
+    rendered: list[tuple[str, str, str]] = []
+    for case_id, kwargs, *_rest in _WORDING_CASES:
+        for role in ("saddle", "endpoint"):
+            line = hessian_card_line(_hessian(OwnerDisposition.USABLE, **kwargs), role=role)
+            for text in (line.status, line.tooltip, *line.details):
+                rendered.append((case_id, role, text))
+            hessian = _hessian(OwnerDisposition.USABLE, **kwargs)
+            from mufinder.services.energy_barrier_hops import CatalogueSiteReadout
+
+            note = catalogue_site_note(
+                CatalogueSiteReadout(
+                    key="k",
+                    name="Site",
+                    charge_state="positive_muon",
+                    is_transition_state=role == "saddle",
+                    endpoint="",
+                    run_label="mu-site",
+                    muon_constraint="",
+                    hessian=hessian,
+                    relative_energy_eV=None,
+                )
+            )
+            rendered.append((case_id, f"catalogue-{role}", note.detail))
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    _projection, card = _card(document)
+    rendered.extend(("linked-hop", owner, text) for owner, text in _card_texts(card))
+
+    one_mode_cases = {"relaxed-muon-only-one", "relaxed-full-cell-one"}
+    for case_id, owner, text in rendered:
+        lowered = text.lower()
+        assert _RESERVED_PATH_PHRASE not in lowered, (case_id, owner, text)
+        if _RESERVED_HESSIAN_PHRASE in lowered:
+            assert case_id in one_mode_cases, (case_id, owner, text)
+        assert not _OVERCLAIMS.search(lowered), (case_id, owner, text)

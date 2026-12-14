@@ -23,9 +23,10 @@ page built around the hop:
    there: see `Transition-state candidates`_). Exploring those loci in 3D,
    relaxing a saved transition state under symmetry or muon-fixed constraints,
    and checking its Muon-only Hessian in :doc:`/user_guide/quantum_corrections`
-   verifies whether the stationary point is a true first-order saddle (one
-   imaginary mode) and provides direct classical and zero-point-corrected
-   barriers without needing a full NEB band.
+   counts its unstable modes with the host fixed (a saddle has one, though
+   the count does not show which sites it joins) and provides direct
+   classical and zero-point-corrected barriers without needing a full NEB
+   band.
 2. **The NEB route.** For curved or
    low-symmetry pathways, or to confirm a transition-state geometry, MuFinder
    builds a climbing-image NEB calculation seeded either from a linked
@@ -40,7 +41,7 @@ available, effective zero-point-corrected barriers following Ito *et al.*
    \Delta E_{\mathrm{eff}} = \Delta E_{\mathrm{cl}} + \mathrm{ZPE}_{\mathrm{TS}} - \mathrm{ZPE}_{\mathrm{IS}}
 
 where :math:`\mathrm{ZPE}_{\mathrm{TS}}` sums only the real (positive-frequency)
-modes at the first-order saddle. Because the muon's zero-point energy often
+modes at the saddle. Because the muon's zero-point energy often
 falls on passing through a saddle, :math:`\Delta E_{\mathrm{eff}}` can be
 smaller than :math:`\Delta E_{\mathrm{cl}}` or even negative (indicating
 barrierless quantum delocalisation in the harmonic approximation); MuFinder
@@ -106,7 +107,8 @@ Running the workflow
    runs a Muon-only Hessian in ``Quantum Corrections`` for the saddle and each
    endpoint that has none yet, each Hessian line runs, cancels and inspects its
    own Hessian, ``Open modes`` opens a completed one, ``Nudge off ridge…``
-   steps off a higher-order saddle along a transverse imaginary mode and links
+   steps off a ridge (a Hessian with 2 or more unstable modes) along a
+   transverse imaginary mode and links
    the new transition state to the hop, and ``Mark as stopping site`` takes a
    relaxed candidate that turns out to be a local minimum. ``Stage relaxation`` takes its
    calculation settings from the hop's initial endpoint, so the relaxed saddle
@@ -302,9 +304,22 @@ The step card
     keeps a row whose name an earlier configuration gives to another site's
     job;
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
-    Hessian, then the verdict (``One unstable mode with the host fixed`` for a
-    first-order saddle, ``One unstable mode in the full cell`` for a full-cell
-    one) and its ZPE, with ``Open modes``;
+    Hessian, then its verdict and its ZPE, with ``Open modes``. The verdict
+    claims no more than the Hessian shows, and hovering gives its detail. On
+    a relaxed geometry whose unconstrained muon force passed its tolerance it
+    is a count of unstable modes in the Hessian's scope: ``One unstable mode
+    with the host fixed`` (a curvature count in the muon's three coordinates),
+    ``One unstable mode in the full cell``, ``No unstable mode with the host
+    fixed ⚠`` or ``2 unstable modes with the host fixed ⚠`` (nudge off the
+    ridge). None of them says which sites the geometry joins: only a
+    converged band shows that. A Hessian on a geometry that is not a
+    relaxation result, or whose force exceeded its tolerance or was not
+    recorded (a relaxation that held the muon by symmetry or fixed it records
+    none), is a pre-screen with its count in digits (``Pre-screen: 1 unstable
+    mode with the host fixed``). The other verdicts are ``Near-zero mode ⚠``,
+    ``Incomplete muon modes (2/3) ⚠``, ``Incomplete full-cell spectrum ⚠``,
+    ``Unverified acoustic modes ⚠`` and, when the host's own modes are
+    unstable, ``2 unstable modes in the full cell, 1 of the host ⚠``;
     ``Initial Hessian`` and ``Final Hessian``, the endpoints' Hessians in
     ``Quantum Corrections`` (one ``Endpoint Hessian`` line for a hop between
     two images of one site), each with ``Open modes`` once it has a result,
@@ -348,8 +363,8 @@ The step card
     and last ``Direct energy difference; connection unverified``, because a
     direct barrier does not show that the saddle connects the two sites.
     ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. The card's
-    ``Nudge off ridge…`` shows for a current Hessian that finds a
-    higher-order saddle, displaces along the mode most transverse to this
+    ``Nudge off ridge…`` shows for a current Hessian that finds 2 or more
+    unstable modes, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
     to this hop in place of its parent, which keeps its links to other hops;
     its question names the hop on which the new transition state replaces it. If the link, the
@@ -372,6 +387,8 @@ The step card
     beside ``Open modes``; hovering the status gives the full verdict, which
     reads as a minimum only in the scope it was computed in (``Minimum with
     the host fixed`` for Muon-only, ``Minimum in the full cell``), and its ZPE.
+    It speaks of the endpoint's own stability only. A Hessian the saddle line
+    would call a pre-screen reads ``Pre-screen`` here.
     A full-cell result that cannot check the host's own modes reads
     ``Unconfirmed ⚠`` (not confirmed as a minimum in the full cell), and one
     with unstable host modes ``Host unstable ⚠``. The statuses of both routes
@@ -419,8 +436,8 @@ The ``Choose transition state`` window
   A resizable window beside the page holding the transition-state explorer,
   which scrolls sideways when the window is narrower than the explorer:
   hop selector, candidate loci (with their ``Symmetry`` verdict, ``Distance to
-  straight hop (Å)``, ``Clearance (Å)`` and ``Site–candidate–site angle``, 180°
-  when the candidate is in line with the sites; see
+  straight hop (Å)``, ``Clearance (Å)`` and ``Path bend``, the angle at the
+  candidate between the directions to the two sites, 180° for a straight path; see
   `Transition-state candidates`_), a card under the list giving the selected
   candidate's verdict, and under the card two rows of locus controls: the
   dimension-adaptive sliders (or the fixed point) with ``Save transition
@@ -433,7 +450,9 @@ The ``Choose transition state`` window
   changes between a point, a line and a plane. All of this sits
   above ``Saved transition states`` (showing locus, relaxation status worded
   as on the card's ``Relaxation`` line,
-  comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
+  comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict in short
+  (``1 imag (muon)``, ``1 imag (pre-screen)``, ``0 imag ⚠``; hover the row for
+  the card's wording), ``ZPE``, and
   the hand-off actions, the last of them ``Reclassify site as transition
   state…``, which acts on the candidate selected above rather than on this
   table). ``Link to this hop`` links the selected saved
@@ -734,7 +753,7 @@ more fact: the force on the muon at the candidate lies along the line or
 plane the operations leave in place, and is zero at a point they leave alone.
 
 The ``Symmetry`` column shows the verdict; the card under the list shows it
-as a title, with the live clearance, angle and UEP beside it and the sentence
+as a title, with the live clearance, path bend and UEP beside it and the sentence
 below. A bar down the card's left edge is green for a symmetry constraint
 (the first five verdicts below), grey for a geometric seed and amber for
 ``Symmetry undetermined`` and ``Not a direct saddle``. The card keeps room for three lines of sentence, so moving between

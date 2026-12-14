@@ -321,7 +321,9 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     hessian_batch_status,
     hessian_card_actions,
     hessian_card_lines,
+    hessian_is_pre_screen,
     hessian_role_word,
+    hessian_verdict_wording,
     hop_card_model,
     missing_hessian_lines,
     relaxation_card_actions,
@@ -2072,8 +2074,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             return f"This hop's link to '{record.name}' is out of date."
         if not projection.saddle_actions.can_nudge:
             return (
-                f"'{record.name}' needs a current muon Hessian that finds a higher-order saddle "
-                "before nudging off the ridge."
+                f"'{record.name}' needs a current muon Hessian that finds 2 or more unstable "
+                "modes before nudging off the ridge."
             )
         if not projection.row_state.can_change_saddle:
             return "Wait for the hop's NEB job to finish before changing its transition state."
@@ -4849,7 +4851,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                     verdict, zpe_mark=zpe_mark
                 )
                 hessian_verdict_kind = verdict.kind.value
-                hessian_detail = verdict.detail
+                hessian_detail = "\n".join(
+                    text for text in hessian_verdict_wording(verdict) if text
+                )
                 if readout.zpe_eV is not None:
                     zpe_val = f"{round(readout.zpe_eV * MEV_PER_EV):d}"
                     zpe_text = f"{zpe_val} ({zpe_mark})" if zpe_mark else zpe_val
@@ -6050,7 +6054,7 @@ def _barrier_tooltip_lines(evaluation: BarrierEvaluation, *, prefix: str) -> lis
     if evaluation.zpe_exceeds_classical_reverse:
         lines.append("Note: harmonic ZPE exceeds classical reverse barrier (negative Rev + ΔZPE).")
     if evaluation.saddle_verdict is not None:
-        lines.append(f"Saddle Hessian: {evaluation.saddle_verdict.label}")
+        lines.append(f"Saddle Hessian: {hessian_verdict_wording(evaluation.saddle_verdict)[0]}")
     lines.extend(evaluation.incomparability_reasons)
     lines.extend(evaluation.provenance_notes)
     return lines
@@ -6072,21 +6076,29 @@ def _saved_ts_force_text(readout: SavedTransitionStateReadout) -> str:
 def _format_hessian_verdict(
     verdict: HessianSaddleVerdict, *, zpe_mark: str = ""
 ) -> tuple[str, bool]:
-    """Return ``(cell_text, is_warning)`` matching Quantum Corrections' Hessian wording."""
+    """Return ``(cell_text, is_warning)``: the saved table's short Hessian verdict.
 
-    if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
-        if verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0:
-            text = f"near-zero mode (unrelaxed) {WARNING_MARK}"
-        elif verdict.muon_morse_index == 1 and verdict.host_imaginary_count == 0:
-            text = "1 imag (unrelaxed estimate)"
+    A short count in the words of the step card's Hessian line
+    (:func:`~mufinder.app.workflow_controllers.energy_barrier_card.hessian_verdict_wording`):
+    a Hessian whose geometry is not shown to be stationary reads ``(pre-screen)``.
+    """
+
+    count = verdict.total_morse_index
+    if hessian_is_pre_screen(verdict):
+        near_zero = verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0
+        if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE and near_zero:
+            text = f"near-zero mode (pre-screen) {WARNING_MARK}"
+        elif count == 1 and verdict.kind is not HessianVerdictKind.NON_STATIONARY_FORCE:
+            text = "1 imag (pre-screen)"
         else:
-            text = f"{verdict.muon_morse_index} imag (unrelaxed) {WARNING_MARK}"
-    elif verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
+            text = f"{count} imag (pre-screen) {WARNING_MARK}"
+        if zpe_mark:
+            text = f"{text} ({zpe_mark})"
+        return text, True
+    if verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
         text = (
             "1 imag (muon)" if verdict.phonon_scope == PHONON_SCOPE_MUON_ONLY else "1 imag (full)"
         )
-    elif verdict.kind is HessianVerdictKind.NON_STATIONARY_FORCE:
-        text = f"non-stationary {WARNING_MARK}"
     elif verdict.kind is HessianVerdictKind.NEAR_ZERO_MODE:
         text = f"near-zero mode {WARNING_MARK}"
     elif verdict.kind is HessianVerdictKind.HOST_INSTABILITY:
@@ -6096,7 +6108,7 @@ def _format_hessian_verdict(
     elif verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE:
         text = f"{verdict.muon_morse_index} imag {WARNING_MARK}"
     else:
-        text = verdict.label
+        text = hessian_verdict_wording(verdict)[0]
     if zpe_mark:
         text = f"{text} ({zpe_mark})"
     return text, bool(verdict.is_warning or zpe_mark)

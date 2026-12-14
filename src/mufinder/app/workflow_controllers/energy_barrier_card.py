@@ -54,6 +54,7 @@ from mufinder.services.quantum_results import (
     PHONON_SCOPE_FULL_CELL,
     PHONON_SCOPE_MUON_ONLY,
     WARNING_MARK,
+    HessianSaddleVerdict,
     HessianVerdictKind,
 )
 from mufinder.services.site_relaxations import (
@@ -80,6 +81,8 @@ SEED_NOT_RECORDED_TEXT = "Not recorded"
 MUON_ONLY_FIRST_ORDER_TEXT = "One unstable mode with the host fixed"
 #: The card's wording of a full-cell Hessian with one imaginary mode.
 FULL_CELL_FIRST_ORDER_TEXT = "One unstable mode in the full cell"
+#: A Hessian at a geometry not shown to be stationary: its modes are a pre-screen.
+PRE_SCREEN_TEXT = "Pre-screen"
 #: The card's wording of an endpoint's muon-only Hessian with no unstable mode.
 MUON_ONLY_MINIMUM_TEXT = "Minimum with the host fixed"
 #: The card's wording of an endpoint's full-cell Hessian with no unstable mode.
@@ -117,6 +120,11 @@ HELD_BY_RUNNING_NEB_TOOLTIP = (
 )
 
 _SCOPE_TEXT = {PHONON_SCOPE_MUON_ONLY: "muon only", PHONON_SCOPE_FULL_CELL: "full cell"}
+#: Where a Hessian counts its unstable modes, by scope.
+_SCOPE_WHERE = {
+    PHONON_SCOPE_MUON_ONLY: "with the host fixed",
+    PHONON_SCOPE_FULL_CELL: "in the full cell",
+}
 
 
 def farm_count_label(num_farms: int) -> str:
@@ -776,18 +784,158 @@ def _open_modes_action(
     )
 
 
+#: The verdicts that are a plain count of unstable modes once the force check has passed.
+_COUNTED_VERDICTS = frozenset(
+    {
+        HessianVerdictKind.FIRST_ORDER_SADDLE,
+        HessianVerdictKind.LOCAL_MINIMUM,
+        HessianVerdictKind.HIGHER_ORDER_SADDLE,
+    }
+)
+
+
+def hessian_is_pre_screen(verdict: HessianSaddleVerdict) -> bool:
+    """Whether a Hessian verdict counts modes at a geometry not shown to be stationary.
+
+    So it is when the geometry is not a relaxation result, when the relaxation's
+    unconstrained muon force exceeds its tolerance, or when no such force is
+    recorded (a relaxation that held the muon by symmetry or fixed it records
+    none). Its modes are then a pre-screen, whatever their count.
+    """
+
+    if verdict.kind in (
+        HessianVerdictKind.UNRELAXED_ESTIMATE,
+        HessianVerdictKind.NON_STATIONARY_FORCE,
+    ):
+        return True
+    return verdict.kind in _COUNTED_VERDICTS and verdict.unconstrained_muon_force_eV_per_A is None
+
+
+def unstable_modes_text(count: int, scope: str | None) -> str:
+    """A count of unstable modes in the Hessian's scope: ``One unstable mode with the host fixed``.
+
+    Only a Hessian result at a geometry whose force check passed is worded so;
+    a pre-screen counts in digits (:func:`hessian_verdict_wording`).
+    """
+
+    where = _SCOPE_WHERE.get(scope or "", _SCOPE_WHERE[PHONON_SCOPE_FULL_CELL])
+    if count == 0:
+        return f"No unstable mode {where}"
+    if count == 1:
+        return f"One unstable mode {where}"
+    return f"{count} unstable modes {where}"
+
+
+def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
+    """The Energy Barriers page's words for a Hessian verdict: ``(status, detail)``.
+
+    The words claim no more than the Hessian shows. A count of unstable modes
+    is a curvature count in the Hessian's scope (the muon's three coordinates
+    with the host fixed, or the chosen cell); it does not say which sites the
+    geometry joins. A Hessian at a geometry that is not a relaxation result, or
+    whose force check failed or could not be made, is a ``Pre-screen`` with its
+    count in digits. The checks behind each verdict are
+    :func:`~mufinder.services.quantum_results.evaluate_hessian_saddle_verdict`'s.
+    """
+
+    scope = verdict.phonon_scope
+    where = _SCOPE_WHERE.get(scope, _SCOPE_WHERE[PHONON_SCOPE_FULL_CELL])
+    count = verdict.total_morse_index
+    kind = verdict.kind
+    flags = verdict.flags
+    near_zero = verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0
+    if kind is HessianVerdictKind.INCOMPLETE and "incomplete_muon_modes" in flags:
+        return _sentence_case(verdict.label), verdict.detail
+    if hessian_is_pre_screen(verdict):
+        if kind is HessianVerdictKind.UNRELAXED_ESTIMATE and near_zero:
+            status = f"{PRE_SCREEN_TEXT}: near-zero mode {WARNING_MARK}"
+        else:
+            # One unstable mode is what a saddle's pre-screen looks for; anything else warns.
+            quiet = count == 1 and kind is not HessianVerdictKind.NON_STATIONARY_FORCE
+            mark = "" if quiet else f" {WARNING_MARK}"
+            status = f"{PRE_SCREEN_TEXT}: {plural(count, 'unstable mode')} {where}{mark}"
+        if kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
+            detail = (
+                "The Hessian was computed on a geometry that is not a relaxation result, so "
+                "its modes are a pre-screen."
+            )
+        elif kind is HessianVerdictKind.NON_STATIONARY_FORCE:
+            force = verdict.unconstrained_muon_force_eV_per_A or 0.0
+            detail = (
+                f"The unconstrained muon force |F_μ| = {force:.4f} eV/Å exceeds the force "
+                f"tolerance {verdict.force_tolerance_eV_per_A:g} eV/Å, so the modes are a "
+                "pre-screen."
+            )
+        else:
+            detail = (
+                "No unconstrained muon force is recorded for this geometry, so it is not "
+                "checked against the force tolerance and its modes are a pre-screen."
+            )
+        return status, detail
+    if kind is HessianVerdictKind.INCOMPLETE and "incomplete_full_spectrum" in flags:
+        return (
+            f"Incomplete full-cell spectrum {WARNING_MARK}",
+            "The full-cell spectrum is missing or unreadable, so the host's own modes "
+            "cannot be checked.",
+        )
+    if kind is HessianVerdictKind.INCOMPLETE:
+        return (
+            f"Unverified acoustic modes {WARNING_MARK}",
+            "The full-cell spectrum lacks three near-zero acoustic modes, so the host's own "
+            "modes cannot be checked.",
+        )
+    if kind is HessianVerdictKind.NEAR_ZERO_MODE:
+        return f"Near-zero mode {WARNING_MARK}", verdict.detail
+    if kind is HessianVerdictKind.HOST_INSTABILITY:
+        host = verdict.host_imaginary_count
+        frequencies = ", ".join(f"{freq:.1f}" for freq in verdict.host_imaginary_frequencies_cm)
+        listed_host = f" ({frequencies} cm⁻¹)" if frequencies else ""
+        detail = (
+            f"The host has {plural(host, 'imaginary mode')}{listed_host} beyond the three "
+            "acoustic modes: the host lattice is unstable in this cell."
+            if "acoustic_modes_unverified" not in flags
+            else f"The host has {plural(host, 'imaginary mode')}{listed_host}, and the spectrum "
+            "lacks three near-zero acoustic modes, so the host's own modes cannot be checked."
+        )
+        return (
+            f"{plural(count, 'unstable mode')} {where}, {host} of the host {WARNING_MARK}",
+            detail,
+        )
+    if kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
+        detail = (
+            "A curvature count in the muon's three coordinates with the host held fixed; it "
+            "does not show which sites this geometry joins."
+            if scope == PHONON_SCOPE_MUON_ONLY
+            else "Every host mode beyond the three acoustic modes is real in this cell; the count "
+            "does not show which sites this geometry joins."
+        )
+        return unstable_modes_text(1, scope), detail
+    if kind is HessianVerdictKind.LOCAL_MINIMUM:
+        return f"{unstable_modes_text(0, scope)} {WARNING_MARK}", verdict.detail
+    if kind is HessianVerdictKind.HIGHER_ORDER_SADDLE:
+        return (
+            f"{unstable_modes_text(count, scope)} {WARNING_MARK}",
+            "Nudge off the ridge along a transverse imaginary mode and relax again.",
+        )
+    return _sentence_case(verdict.label), verdict.detail
+
+
+def _sentence_case(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 def hessian_card_line(
     line: MuonHessianLine | None, *, role: HessianRole, notes: tuple[str, ...] = ()
 ) -> HopCardLine:
     """Word where one muon Hessian stands with Quantum Corrections, for a card line.
 
     ``role`` is what the site is to the hop: its ``saddle``, or an ``endpoint``.
-    A result is worded as far as its scope allows; one on an earlier geometry
-    says so; a saddle result in another scope than the muon-only one asked for
-    names its scope. An endpoint's result keeps to one row, its short verdict
-    and its ZPE (``Minimum · ZPE 600 meV``), with the full wording, its scope
-    and its detail in the status's tooltip; a verdict worded for a transition
-    state is worded for an endpoint instead.
+    A result is worded by :func:`hessian_verdict_wording`, as far as its scope
+    and its checks allow; one on an earlier geometry says so; a saddle result in
+    another scope than the muon-only one asked for names its scope. An
+    endpoint's result keeps to one row, its short verdict and its ZPE
+    (``Minimum · ZPE 600 meV``), with the full wording, its scope and its detail
+    in the status's tooltip; it speaks of the endpoint's local stability only.
     """
 
     if line is None or line.disposition is OwnerDisposition.MISSING:
@@ -802,26 +950,26 @@ def hessian_card_line(
         return HopCardLine(status=line.reason, details=notes, tone="warning")
 
     verdict = line.verdict
-    status = _verdict_text(line, role)
+    pre_screen = verdict is not None and hessian_is_pre_screen(verdict)
+    status, verdict_detail = hessian_verdict_wording(verdict) if verdict else ("completed", "")
     # Where the verdict's words are for a transition state, an endpoint gets its own.
     endpoint_detail = _endpoint_detail(line) if role == "endpoint" else None
     if endpoint_detail is not None:
-        status = endpoint_detail[0]
+        status, verdict_detail = endpoint_detail
     mark = ""
     if line.disposition is OwnerDisposition.STALE:
         mark = "unconfirmed" if line.source_state is PhononZpeSource.UNCONFIRMED else "earlier"
         status = f"{status} ({mark} geometry)"
-    # The verdict is worded for a transition state: an endpoint's minimum is what it should be.
+    # A minimum is what an endpoint should be.
     endpoint_minimum = (
         role == "endpoint"
+        and not pre_screen
         and verdict is not None
         and verdict.kind is HessianVerdictKind.LOCAL_MINIMUM
     )
     details: list[str] = []
-    if endpoint_detail is not None:
-        details.append(endpoint_detail[1])
-    elif verdict is not None and verdict.detail and not endpoint_minimum:
-        details.append(verdict.detail)
+    if verdict_detail and not endpoint_minimum:
+        details.append(verdict_detail)
     # The saddle's Hessian is asked for with the host fixed; whatever else is
     # wrong with a result, one in another scope says so.
     if role == "saddle" and line.scope is not None and line.scope != PHONON_SCOPE_MUON_ONLY:
@@ -840,6 +988,7 @@ def hessian_card_line(
     )
     warning = (
         bool(mark)
+        or pre_screen
         or endpoint_unstable
         or (
             not endpoint_minimum
@@ -865,6 +1014,8 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
     verdict = line.verdict
     if verdict is None:
         return "completed"
+    if hessian_is_pre_screen(verdict):
+        return PRE_SCREEN_TEXT
     if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
         return ENDPOINT_MINIMUM_TEXT
     if verdict.kind in (
@@ -876,7 +1027,7 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
         return ENDPOINT_HOST_UNSTABLE_TEXT
     if _full_cell_unverified(line):
         return ENDPOINT_UNCONFIRMED_TEXT
-    return verdict.label
+    return hessian_verdict_wording(verdict)[0]
 
 
 def _full_cell_unverified(line: MuonHessianLine) -> bool:
@@ -891,21 +1042,29 @@ def _full_cell_unverified(line: MuonHessianLine) -> bool:
 
 
 def _endpoint_detail(line: MuonHessianLine) -> tuple[str, str] | None:
-    """An endpoint's verdict and its detail where the verdict's own words are for a saddle."""
+    """An endpoint's verdict and its detail where the page's saddle words do not fit it.
+
+    ``None`` where they do: a pre-screen, a near-zero mode or an incomplete set
+    of muon modes reads the same for any site.
+    """
 
     verdict = line.verdict
-    if verdict is None:
+    if verdict is None or hessian_is_pre_screen(verdict):
         return None
-    unstable = verdict.muon_morse_index
+    if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
+        minimum = (
+            MUON_ONLY_MINIMUM_TEXT
+            if line.scope == PHONON_SCOPE_MUON_ONLY
+            else FULL_CELL_MINIMUM_TEXT
+        )
+        return minimum, ""
     if verdict.kind in (
         HessianVerdictKind.FIRST_ORDER_SADDLE,
         HessianVerdictKind.HIGHER_ORDER_SADDLE,
     ):
-        modes = "One unstable mode" if unstable == 1 else f"{unstable} unstable modes"
-        where = (
-            "with the host fixed" if line.scope == PHONON_SCOPE_MUON_ONLY else "in the full cell"
-        )
-        return f"{modes} {where}", "The site is not a minimum."
+        return unstable_modes_text(
+            verdict.muon_morse_index, line.scope
+        ), "The site is not a minimum."
     if verdict.kind is HessianVerdictKind.HOST_INSTABILITY:
         return (
             f"Unstable host modes in the full cell {WARNING_MARK}",
@@ -923,20 +1082,6 @@ def _endpoint_detail(line: MuonHessianLine) -> tuple[str, str] | None:
             "to confirm the site is a minimum in the full cell.",
         )
     return None
-
-
-def _verdict_text(line: MuonHessianLine, role: HessianRole) -> str:
-    verdict = line.verdict
-    if verdict is None:
-        return "completed"
-    muon_only = line.scope == PHONON_SCOPE_MUON_ONLY
-    if role == "saddle" and verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
-        return MUON_ONLY_FIRST_ORDER_TEXT if muon_only else FULL_CELL_FIRST_ORDER_TEXT
-    if role == "endpoint" and verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
-        return MUON_ONLY_MINIMUM_TEXT if muon_only else FULL_CELL_MINIMUM_TEXT
-    if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
-        return f"Pre-screen: {verdict.label}"
-    return verdict.label
 
 
 #: How the barrier evaluator's notes start when they say why a role's ZPE was left out.
