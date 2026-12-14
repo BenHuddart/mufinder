@@ -117,12 +117,12 @@ The paths between them
 
 On the Energy Barriers page, ``Add hops…`` with site 1 as both endpoints
 lists the symmetry-distinct hops between copies of site 1. The automatic
-length cutoff keeps only the 1.378 Å hop along c, across the Gd plane to the
+length cutoff keeps only the 1.379 Å hop along c, across the Gd plane to the
 mirror image of site 1 below it; with ``Max length`` set to 3 Å it also
 lists the 2.944 Å hop in the plane, from (½, 0, z) to (0, ½, z). That second
 hop is the paper's 1 → 1′ path, and its minimum-energy path passes through
 site 2, on the diagonal mirror half way between the two copies of site 1. With
-site 2 as the final endpoint, ``Add hops…`` gives one hop of 1.719 Å, the
+site 2 as the final endpoint, ``Add hops…`` gives one hop of 1.718 Å, the
 first half of that path.
 
 Selecting a row shows its hop in the pristine supercell, here the 2.944 Å hop
@@ -133,8 +133,8 @@ The table names the two hops of site 1 by their directions, along c and along
 
 .. figure:: ../../_generated/screenshots/gdru2si2_energy_barrier_paths.webp
    :alt: The Energy Barriers page with three hops: site 1 to site 1 along c,
-         1.378 A, and along [1 -1 0], 2.944 A, ready, and site 1 to site 2,
-         1.719 A, completed by NEB. The pristine supercell below shows the
+         1.379 A, and along [1 -1 0], 2.944 A, ready, and site 1 to site 2,
+         1.718 A, completed by NEB. The pristine supercell below shows the
          arrow of the hop along [1 -1 0], drawn over the atoms within 4 A of
          it with the rest ghosted, and the step card beside it the hop's two
          routes.

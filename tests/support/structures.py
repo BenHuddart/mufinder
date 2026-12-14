@@ -18,6 +18,7 @@ import numpy as np
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, Structure
+from mufinder.science.ase_bridge import is_muon_label
 
 Vector = Sequence[float]
 
@@ -221,6 +222,45 @@ def rigidly_drifted(structure: Structure, drift_ang: Vector) -> Structure:
             [float(value) for value in np.mod(np.asarray(position, dtype=float) + shift, 1.0)]
             for position in structure.fractional_positions
         ],
+        parent_structure_id=structure.parent_structure_id,
+        properties=copy.deepcopy(structure.properties),
+    )
+
+
+def pushed_from_muon(
+    structure: Structure,
+    *,
+    nearest_ang: float = 0.2,
+    decay_ang: float = 1.0,
+    least_ang: float = 0.05,
+) -> Structure:
+    """``structure`` with the host ions near its muon pushed radially away from it.
+
+    The nearest ion moves ``nearest_ang``; farther ions move less, by
+    ``exp(-(r - r_nearest) / decay_ang)``, and ions that would move less than
+    ``least_ang`` stay put: the local relaxation a muon leaves in a relaxed cell.
+    """
+
+    lattice = np.asarray(structure.lattice_vectors, dtype=float)
+    positions = np.asarray(structure.fractional_positions, dtype=float)
+    muon_rows = [row for row, label in enumerate(structure.species) if is_muon_label(str(label))]
+    (muon_row,) = muon_rows
+    deltas = positions - positions[muon_row]
+    deltas -= np.rint(deltas)
+    vectors = deltas @ lattice
+    distances = np.linalg.norm(vectors, axis=1)
+    host_rows = [row for row in range(len(positions)) if row != muon_row]
+    nearest = min(distances[host_rows])
+    moved = positions.copy()
+    for row in host_rows:
+        amount = nearest_ang * np.exp(-(distances[row] - nearest) / decay_ang)
+        if amount >= least_ang:
+            moved[row] += (amount * vectors[row] / distances[row]) @ np.linalg.inv(lattice)
+    return Structure(
+        label=structure.label,
+        lattice_vectors=[list(row) for row in structure.lattice_vectors],
+        species=list(structure.species),
+        fractional_positions=[[float(v) for v in row] for row in np.mod(moved, 1.0)],
         parent_structure_id=structure.parent_structure_id,
         properties=copy.deepcopy(structure.properties),
     )

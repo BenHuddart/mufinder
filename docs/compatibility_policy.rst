@@ -91,7 +91,8 @@ Compatibility ledger
        ``mufinder.science.energy_barriers`` (``cell_host_drift``);
        ``mufinder.services.source_candidates``
      - A stored hop's ends are fractional positions in its initial endpoint
-       cell's frame: the pristine host moved by that cell's rigid host drift.
+       cell's frame: the pristine host moved by that cell's rigid host drift,
+       the median displacement of its host ions from their pristine sites.
        Whether a stored hop is still a hop is judged with each relaxed cell's
        drift taken out; no other frame is accepted and stored positions are
        never converted. Loading and saving a project leaves every stored hop as

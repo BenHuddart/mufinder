@@ -12,13 +12,21 @@ GdRu2Si2 hosts in undisplaced supercells, each cell drifted with
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from mufinder.castep_io.cell_parser import parse_cell_file
+from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.lattice import nearest_image_delta_matrix
-from tests.support.structures import host_structure, relaxed_muon_supercell, rigidly_drifted
+from tests.support.structures import (
+    host_structure,
+    pushed_from_muon,
+    relaxed_muon_supercell,
+    rigidly_drifted,
+)
 from tests.support.symmetry_hosts import gdru2si2_host, magnetic_cof2_host
 
 DRIFTS_ANG = (0.003, 0.01, 0.05, 0.2, 0.3)
@@ -107,6 +115,112 @@ def test_hops_and_their_candidates_do_not_depend_on_a_rigid_drift(
             rigidly_drifted(cells[first], drift),
             rigidly_drifted(cells[second], product_fraction * drift),
             charge,
+        )
+        assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
+        assert drifted_hops == hops, magnitude
+
+
+def _fractional(structure: Structure, vector_ang) -> np.ndarray:
+    return np.asarray(vector_ang, dtype=float) @ np.linalg.inv(
+        np.asarray(structure.lattice_vectors, dtype=float)
+    )
+
+
+def _same_translation(measured: np.ndarray, expected: np.ndarray) -> bool:
+    offset = np.asarray(measured, dtype=float) - np.asarray(expected, dtype=float)
+    return bool(np.allclose(offset - np.rint(offset), 0.0, atol=1e-12))
+
+
+def test_a_cell_drift_follows_a_rigid_translation_past_one_displaced_ion() -> None:
+    host, cells = _cells("GdRu2Si2")
+    cell = cells["a"]
+    positions = [list(row) for row in cell.fractional_positions]
+    positions[0][0] += 0.03
+    distorted = Structure(
+        label="a",
+        lattice_vectors=cell.lattice_vectors,
+        species=list(cell.species),
+        fractional_positions=positions,
+        parent_structure_id=cell.parent_structure_id,
+        properties=dict(cell.properties),
+    )
+    translation = np.array([0.01, 0.0, 0.0]) @ np.asarray(cell.lattice_vectors, dtype=float)
+    translated = rigidly_drifted(distorted, translation)
+
+    assert _same_translation(
+        eb.cell_host_drift(host, translated) - eb.cell_host_drift(host, distorted),
+        _fractional(cell, translation),
+    )
+    lengths = [path.length_ang for path in _paths(host, distorted, distorted, "positive_muon")]
+    assert lengths[0] == pytest.approx(1.3754, abs=1e-4)
+    assert [
+        path.length_ang for path in _paths(host, translated, translated, "positive_muon")
+    ] == pytest.approx(lengths, abs=1e-9)
+
+
+@pytest.mark.parametrize("direction", tuple(DIRECTIONS))
+@pytest.mark.parametrize("pair", (("a", "a"), ("a", "b")))
+@pytest.mark.parametrize("host_name", tuple(HOSTS))
+def test_hops_from_locally_relaxed_cells_do_not_depend_on_a_rigid_translation(
+    host_name, pair, direction
+) -> None:
+    host, cells = _cells(host_name)
+    relaxed = {key: pushed_from_muon(cell) for key, cell in cells.items()}
+    first, second = pair
+    lengths, hops = _signature(host, relaxed[first], relaxed[second], "positive_muon")
+    assert lengths
+
+    _unit, product_fraction = DIRECTIONS[direction]
+    for magnitude in DRIFTS_ANG:
+        drift = _drift_vector(direction, magnitude)
+        reactant = rigidly_drifted(relaxed[first], drift)
+        assert _same_translation(
+            eb.cell_host_drift(host, reactant) - eb.cell_host_drift(host, relaxed[first]),
+            _fractional(reactant, drift),
+        ), magnitude
+        drifted_lengths, drifted_hops = _signature(
+            host,
+            reactant,
+            rigidly_drifted(relaxed[second], product_fraction * drift),
+            "positive_muon",
+        )
+        assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
+        assert drifted_hops == hops, magnitude
+
+
+_FIXTURE = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
+
+
+def _fixture_cell(host: Structure, site: int) -> Structure:
+    cell = parse_cell_file(_FIXTURE / f"GdRu2Si2_site{site}-out.cell")
+    return Structure(
+        label=f"site {site}",
+        lattice_vectors=cell.lattice_vectors,
+        species=list(cell.species),
+        fractional_positions=cell.fractional_positions,
+        parent_structure_id=host.id,
+    )
+
+
+@pytest.mark.parametrize("direction", tuple(DIRECTIONS))
+@pytest.mark.parametrize("pair", ((1, 1), (1, 2), (2, 2)))
+def test_hops_between_the_relaxed_tetragonal_cells_do_not_depend_on_a_rigid_translation(
+    pair, direction
+) -> None:
+    host = gdru2si2_host()
+    cells = {site: _fixture_cell(host, site) for site in (1, 2)}
+    first, second = pair
+    lengths, hops = _signature(host, cells[first], cells[second], "positive_muon")
+    assert lengths
+
+    _unit, product_fraction = DIRECTIONS[direction]
+    for magnitude in DRIFTS_ANG:
+        drift = _drift_vector(direction, magnitude)
+        drifted_lengths, drifted_hops = _signature(
+            host,
+            rigidly_drifted(cells[first], drift),
+            rigidly_drifted(cells[second], product_fraction * drift),
+            "positive_muon",
         )
         assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
         assert drifted_hops == hops, magnitude

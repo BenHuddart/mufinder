@@ -2090,14 +2090,19 @@ defined by two of these modules, and a pinned count may only fall.
        use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
        operations by spin itself. Those operations are the pristine host's. In
        Energy Barriers, ``cell_host_drift`` in the same module, over
-       ``rigid_host_drift_supercell_fractional`` in ``mufinder.science.muon_distortion``,
-       is the one frame rule they are applied under: each relaxed cell's rigid host
+       ``rigid_host_drift_median_supercell_fractional`` in
+       ``mufinder.science.muon_distortion`` (the component-wise median of the
+       paired host displacements, which follows a rigid translation exactly), is
+       the one frame rule they are applied under: each relaxed cell's rigid host
        drift is taken out before an operation acts on its muon, and a hop's positions,
        its transition-state candidates, its preview supercell
        (``energy_barrier_path_preview_structure``) and both NEB endpoints and the
        intermediate image are in the hop's initial endpoint cell's frame, the
        pristine host moved by that cell's drift. A saved transition state and a
        magnetic counterpart are in the pristine frame, where a new relaxation starts.
+       ``evaluate_path_barriers`` in ``mufinder.services.source_candidates`` takes
+       each structure's drift out before matching band endpoints and the band peak
+       to the relaxations they stand for.
        The Quantum Corrections principal axes (``site_image_rotation``) apply the
        operations to the raw relaxed and phonon muon positions.
    * - ``mufinder.science.ase_bridge``
@@ -2111,7 +2116,11 @@ defined by two of these modules, and a pinned count may only fall.
        cell, muon-site matching and one-to-one atom mapping, and carrying the
        pairing to a symmetry-equivalent site
        (``equivalent_site_distortion``). The nuclear-relaxation and
-       dipolar-field distortion corrections both use it.
+       dipolar-field distortion corrections both use it. Two rigid host drift
+       measures share that pairing: the gated centroid
+       (``rigid_host_drift_supercell_fractional``) for the distortion readouts,
+       and the component-wise median
+       (``rigid_host_drift_median_supercell_fractional``) for Energy Barriers.
    * - ``mufinder.science.relaxation_analysis``
      - Grouping relaxed muon sites into distinct sites: symmetry-aware
        nearest-image distances (``symmetry_distance_matrix``), connected

@@ -265,6 +265,10 @@ def rigid_host_drift_supercell_fractional(
     supercell fractional coordinates when removing it strictly reduces the
     median per-atom host displacement magnitude; returns ``(0.0, 0.0, 0.0)``
     when the host sublattice exhibits no bulk drift.
+
+    This gated centroid is the drift of the muon distortion readouts. Energy
+    Barriers uses :func:`rigid_host_drift_median_supercell_fractional`, which
+    follows a rigid translation exactly whatever the local relaxation.
     """
 
     context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
@@ -274,6 +278,34 @@ def rigid_host_drift_supercell_fractional(
     if not _host_has_bulk_drift(centered_disps, host_shift, context.unit_lattice):
         return (0.0, 0.0, 0.0)
     drift_super = host_shift @ np.linalg.inv(context.matrix)
+    return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
+def rigid_host_drift_median_supercell_fractional(
+    reference_structure: Structure,
+    target_structure: Structure,
+    *,
+    error: type[Exception] = MuonDistortionError,
+) -> tuple[float, float, float]:
+    """Return the median rigid host drift in ``target_structure``'s fractional coordinates.
+
+    Pairs host ions of ``target_structure`` against ``reference_structure`` and
+    returns the component-wise median of the paired displacements (target minus
+    reference, nearest image), in ``target_structure``'s supercell fractional
+    coordinates. A rigid translation of the whole cell changes it by exactly that
+    translation, and the few ions a muon pushes do not move it. Energy Barriers
+    takes this drift out of each relaxed cell before applying the pristine
+    host's symmetry operations; the muon distortion readouts use the gated
+    centroid of :func:`rigid_host_drift_supercell_fractional`.
+    """
+
+    context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
+    _shift, idx, off = _pair_host_only(context, error=error)
+    host_unit = context.host_frac_super @ context.matrix
+    # Each displacement is measured to the ion's own paired site, so the pairing's
+    # trial shift only chooses the pairs, never the value.
+    displacements = host_unit - (context.unit_frac[idx] + off)
+    drift_super = np.median(displacements, axis=0) @ np.linalg.inv(context.matrix)
     return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
 
 

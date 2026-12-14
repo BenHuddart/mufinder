@@ -68,7 +68,7 @@ def _relaxed_structure(label: str, muon_fractional: list[float]) -> Structure:
         origin="muon_relaxation",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         species=["Si", "Si", "H:mu"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.52, 0.5, 0.5], muon_fractional],
+        fractional_positions=[[0.98, 0.0, 0.0], [0.52, 0.5, 0.5], muon_fractional],
         properties={"atomic_spins": [1.0, -1.0, 0.0]},
     )
 
@@ -2505,7 +2505,7 @@ def test_nearest_symmetry_image_respects_pristine_cell_and_collinear_spins() -> 
         label="relaxed-distorted",
         lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
         species=["Fe", "Fe", "H:mu"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.56, 0.54, 0.48], [0.10, 0.15, 0.20]],
+        fractional_positions=[[0.94, 0.96, 0.02], [0.56, 0.54, 0.48], [0.10, 0.15, 0.20]],
     )
     seed = (0.10, 0.15, 0.20)
     flipped_target = (0.60, 0.65, 0.70)

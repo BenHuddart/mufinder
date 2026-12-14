@@ -710,6 +710,40 @@ def _structures_match_by_host_symmetry(
     return False
 
 
+def _without_host_drift(host: Structure | None, structure: Structure) -> Structure:
+    """``structure`` with its cell's rigid host drift against ``host`` taken out."""
+
+    if host is None or not host.species:
+        return structure
+    drift = cell_host_drift(host, structure)
+    if not np.any(drift):
+        return structure
+    positions = np.asarray(structure.fractional_positions, dtype=float) - drift
+    return replace(
+        structure, fractional_positions=[[float(c) for c in row] for row in positions.tolist()]
+    )
+
+
+def _structures_match_in_host_frame(
+    host: Structure | None,
+    reference: Structure,
+    other: Structure,
+    *,
+    charge_state: str | None,
+) -> bool:
+    """Whether ``other`` is ``reference`` or a hop-symmetry image of it, drift taken out.
+
+    Each structure's rigid host drift against ``host`` is removed first, so a band
+    image from cells that drifted differently from ``reference`` still matches it.
+    """
+
+    reference = _without_host_drift(host, reference)
+    other = _without_host_drift(host, other)
+    return _structures_match_geometry(other, reference) or _structures_match_by_host_symmetry(
+        host, reference, other, charge_state=charge_state
+    )
+
+
 def structure_from_transition_state_image(
     image: TransitionStateImage,
     *,
@@ -4363,13 +4397,8 @@ def _neb_endpoint_revision_matches(
                 band_image,
                 parent_structure_id=candidate.structure.parent_structure_id,
             )
-            if _structures_match_geometry(
-                band_struct, candidate.structure
-            ) or _structures_match_by_host_symmetry(
-                host,
-                candidate.structure,
-                band_struct,
-                charge_state=charge_state,
+            if _structures_match_in_host_frame(
+                host, candidate.structure, band_struct, charge_state=charge_state
             ):
                 return True, ""
         except ValueError:
@@ -4630,14 +4659,8 @@ def evaluate_path_barriers(
                         "NEB peak geometry is unavailable to verify a match with the linked "
                         "transition state; direct-saddle ZPE was not applied to the NEB barrier."
                     )
-                elif not (
-                    _structures_match_geometry(peak_structure, saddle.structure)
-                    or _structures_match_by_host_symmetry(
-                        host,
-                        saddle.structure,
-                        peak_structure,
-                        charge_state=endpoint_charge,
-                    )
+                elif not _structures_match_in_host_frame(
+                    host, saddle.structure, peak_structure, charge_state=endpoint_charge
                 ):
                     geometries_differ = True
                     neb_notes.append(

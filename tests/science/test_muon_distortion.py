@@ -13,8 +13,10 @@ from mufinder.science.muon_distortion import (
     host_centroid_shift_fractional,
     host_frame_muon_fractional,
     map_muon_distortion,
+    rigid_host_drift_median_supercell_fractional,
+    rigid_host_drift_supercell_fractional,
 )
-from tests.support.structures import host_structure, relaxed_muon_supercell
+from tests.support.structures import host_structure, relaxed_muon_supercell, rigidly_drifted
 from tests.support.symmetry_hosts import cof2_host, rutile_host
 
 _IRON = host_structure(label="Fe", lattice=3.0, species=("Fe",), positions=((0.0, 0.0, 0.0),))
@@ -623,3 +625,28 @@ def test_supercell_host_centroid_shift_handles_rigid_drift_exceeding_half_host_c
     assert nearest_image_distance(
         seed.fractional_positions[-1], corrected_muon, relaxed.lattice_vectors
     ) == pytest.approx(0.0, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    "translation_ang", ((0.003, 0.0, 0.0), (0.05, -0.02, 0.01), (0.3, 0.2, -0.1))
+)
+def test_the_median_drift_follows_a_rigid_translation_and_ignores_the_pushed_ions(
+    translation_ang,
+) -> None:
+    # The muon pushes its two nearest ions; the rest of the 27-ion host stays put.
+    relaxed = relaxed_muon_supercell(
+        _IRON,
+        (3, 3, 3),
+        _SITE,
+        {(0.0, 0.0, 0.0): (-0.15, 0.0, 0.0), (1.0, 0.0, 0.0): (0.15, 0.05, 0.0)},
+    )
+    translated = rigidly_drifted(relaxed, translation_ang)
+    expected = np.asarray(translation_ang) @ np.linalg.inv(np.asarray(relaxed.lattice_vectors))
+
+    still = rigid_host_drift_median_supercell_fractional(_IRON, relaxed)
+    moved = rigid_host_drift_median_supercell_fractional(_IRON, translated)
+
+    np.testing.assert_allclose(still, 0.0, atol=1e-12)
+    np.testing.assert_allclose(np.subtract(moved, still), expected, atol=1e-12)
+    # The gated centroid used by the distortion readouts is a different measure.
+    assert rigid_host_drift_supercell_fractional(_IRON, relaxed) == pytest.approx((0.0, 0.0, 0.0))

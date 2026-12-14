@@ -45,7 +45,7 @@ from mufinder.science.lattice import (
     wrap_fractional,
 )
 from mufinder.science.lattice import wrap_fractional_array as _wrap_unit
-from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
+from mufinder.science.muon_distortion import rigid_host_drift_median_supercell_fractional
 from mufinder.science.site_symmetry import (
     Exclusion,
     SiteJudgement,
@@ -891,20 +891,45 @@ def cell_host_drift(pristine_structure: Structure, structure: Structure) -> np.n
     """The rigid drift of ``structure``'s host lattice against the pristine host.
 
     In ``structure``'s fractional coordinates, measured by
-    :func:`mufinder.science.muon_distortion.rigid_host_drift_supercell_fractional`;
-    zero when the hosts cannot be paired. Every Energy Barriers calculation that
+    :func:`mufinder.science.muon_distortion.rigid_host_drift_median_supercell_fractional`
+    (the median paired host displacement, which follows a rigid translation exactly
+    and ignores the ions the muon pushes); zero when the hosts cannot be paired. Every Energy Barriers calculation that
     applies the pristine host's operations to a relaxed cell takes this drift out
     first: an operation ``(R, t)`` of the pristine host maps a position ``x`` of a
     cell drifted by ``d`` to ``R (x - d) + t + d``.
     """
 
     try:
-        drift = rigid_host_drift_supercell_fractional(
+        drift = rigid_host_drift_median_supercell_fractional(
             pristine_structure, structure, error=EnergyBarrierError
         )
     except EnergyBarrierError:
         drift = (0.0, 0.0, 0.0)
     return np.asarray(drift, dtype=float)
+
+
+def drift_free_muon_host_fractional(
+    pristine_structure: Structure, structure: Structure
+) -> tuple[float, float, float]:
+    """``structure``'s muon with its cell's :func:`cell_host_drift` taken out.
+
+    In the pristine host's fractional coordinates, wrapped into the unit cell.
+    Raises :class:`EnergyBarrierError` when ``structure`` has no single muon.
+    """
+
+    muon_rows = [
+        index for index, label in enumerate(structure.species) if is_muon_label(str(label))
+    ]
+    if len(muon_rows) != 1:
+        raise EnergyBarrierError("The structure must contain exactly one muon.")
+    muon = structure.fractional_positions[muon_rows[0]]
+    matrix = np.rint(
+        np.asarray(structure.lattice_vectors, dtype=float)
+        @ np.linalg.inv(np.asarray(pristine_structure.lattice_vectors, dtype=float))
+    )
+    free = (np.asarray(muon, dtype=float) - cell_host_drift(pristine_structure, structure)) @ matrix
+    wrapped = wrap_fractional(free, snap_tolerance=1e-9)
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
 
 def _operations_in_frame(operations: SymmetryOperations, drift: np.ndarray) -> SymmetryOperations:
@@ -5083,7 +5108,7 @@ def seeded_intermediate_structure(
                     fractional_positions=[list(row) for row in _wrap_unit(mid_frac[host_mask])],
                 )
             ts_drift_super = np.asarray(
-                rigid_host_drift_supercell_fractional(
+                rigid_host_drift_median_supercell_fractional(
                     drift_reference, relaxed_ts_structure, error=EnergyBarrierError
                 ),
                 dtype=float,

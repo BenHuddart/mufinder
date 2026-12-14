@@ -484,8 +484,10 @@ A relaxation can leave the whole host lattice translated by a small rigid
 drift against the pristine host, often a few thousandths of an ångström. The
 symmetry operations are the pristine host's, so they relate muon positions only
 once that drift is taken out. MuFinder measures each relaxed cell's drift as the
-shift of its host ions against the pristine host (zero when removing it would
-not bring the host ions closer to the pristine ones), and on this page:
+median shift of its host ions against their pristine sites, taken separately
+along each axis. A rigid translation of the whole cell changes it by exactly
+that translation, and the few ions the muon pushes aside do not move it. On
+this page MuFinder:
 
 - enumerates hops, matches stored hops and judges whether a stored hop is still
   a hop with every muon taken relative to its own cell's host, so hops, their
@@ -500,7 +502,10 @@ not bring the host ions closer to the pristine ones), and on this page:
   final endpoint is moved by the difference of the two cells' drifts, so a band
   never interpolates a rigid shift of the host;
 - saves a transition state with the drift taken out again, since its relaxation
-  starts from the pristine supercell.
+  starts from the pristine supercell;
+- compares a band's endpoints with the endpoint relaxations, and its peak with a
+  linked transition state, with each structure's drift taken out, so a band from
+  drifted cells still matches a saddle relaxed in the pristine supercell.
 
 The UEP sampled along a hop and at its candidates is read at the positions as
 given, without the drift taken out.
@@ -623,7 +628,7 @@ If no valid symmetry-distinct hop can be constructed, no row is added and the
 The ``Hops`` table has these columns:
 
 - ``Hop``, the two sites named from their ``StoppingSite`` records, then the
-  straight-line unwrapped hop length (``8g · site 1 → 16m · site 2 · 1.719 Å``),
+  straight-line unwrapped hop length (``8g · site 1 → 16m · site 2 · 1.718 Å``),
   with the charge state when the page holds more than one. Rows that would
   share a name also give the hop's direction in the host's axes when it tells
   them apart (``along c``, ``along [1 -1 0]``, with the components scaled to a
@@ -969,7 +974,7 @@ Configuration UI
 
 The first line of the configuration dialog names the hops it is for as the
 ``Hop`` column does, each in single quotes with its length
-(``Included paths: '8g · site 1 → 16m · site 2 · 1.719 Å'``). When the
+(``Included paths: '8g · site 1 → 16m · site 2 · 1.718 Å'``). When the
 page holds both charge states the name carries the charge state too
 (``Included paths: '4c · site 1 → 4c · site 1 · positive muon · 1.59 Å'``), and
 hops the page tells apart by their direction name it. For more than three hops the line names the

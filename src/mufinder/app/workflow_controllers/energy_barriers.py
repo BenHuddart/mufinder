@@ -93,6 +93,7 @@ from mufinder.science.energy_barriers import (
     band_distances_ang,
     cell_host_drift,
     discover_transition_state_candidates,
+    drift_free_muon_host_fractional,
     hop_cartesian_vector,
     imaginary_mode_tangent_angle_deg,
     nearest_symmetry_image,
@@ -106,11 +107,7 @@ from mufinder.science.spin_symmetry import (
     SpinSymmetryPolicy,
     spin_policy_for_charge_state,
 )
-from mufinder.science.muon_distortion import (
-    MuonDistortionError,
-    host_frame_muon_fractional,
-    rigid_host_drift_supercell_fractional,
-)
+from mufinder.science.muon_distortion import MuonDistortionError
 from mufinder.science.quantum_phonons import (
     PhononCalculation,
     PhononParseError,
@@ -6048,12 +6045,8 @@ def _structure_muon_supercell_fractional(
     muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
     if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
         return None
-    try:
-        drift = rigid_host_drift_supercell_fractional(host, structure, error=MuonDistortionError)
-    except (MuonDistortionError, ValueError):
-        drift = (0.0, 0.0, 0.0)
     return np.asarray(
-        wrap_fractional(muon_frac - np.asarray(drift, dtype=float), snap_tolerance=1e-9),
+        wrap_fractional(muon_frac - cell_host_drift(host, structure), snap_tolerance=1e-9),
         dtype=float,
     )
 
@@ -6145,7 +6138,7 @@ def _ts_host_fractional(
 ) -> tuple[float, float, float]:
     if isinstance(candidate, QuantumSourceCandidate):
         try:
-            return host_frame_muon_fractional(host, candidate.structure)
+            return drift_free_muon_host_fractional(host, candidate.structure)
         except (MuonDistortionError, ValueError):
             pass
     return (

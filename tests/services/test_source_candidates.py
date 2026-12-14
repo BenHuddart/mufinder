@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -4716,6 +4716,28 @@ def test_evaluate_path_barriers_matches_symmetry_equivalent_neb_peak_and_respect
     assert summary_same_spin.neb_peak is not None
     assert summary_same_spin.neb_peak.quantum_forward_eV == pytest.approx(0.20)
     assert summary_same_spin.neb_peak.saddle_verdict is not None
+
+    # Case A': the same band from cells whose host drifted rigidly against the pristine host
+    # the saddle was relaxed in. Each structure's drift is taken out before comparing.
+    for drift_ang in (0.01, 0.2):
+        shift = drift_ang * np.array([0.31, -0.57, 0.76]) / np.linalg.norm([0.31, -0.57, 0.76])
+        drifted_images = [
+            replace(
+                image,
+                cartesian_positions=tuple(
+                    tuple(float(v) for v in np.asarray(row) + shift)
+                    for row in image.cartesian_positions
+                ),
+            )
+            for image in same_spin_images
+        ]
+        summary_drifted = evaluate_path_barriers(
+            document, reactant=r_cand, product=p_cand, saddle=s_cand, neb_images=drifted_images
+        )
+        assert summary_drifted.geometries_differ is False, drift_ang
+        assert summary_drifted.neb_peak is not None
+        assert summary_drifted.neb_peak.quantum_forward_eV == pytest.approx(0.20), drift_ang
+        assert summary_drifted.neb_peak.saddle_verdict is not None, drift_ang
 
     # Case B: NEB peak sits on OPPOSITE-SPIN subcell [0.65, 0.50, 0.50] (only related by spin-flipping
     # +0.5 subcell translation). For muonium (preserve_muon_spin=True), this MUST NOT match!
