@@ -4839,6 +4839,13 @@ def test_re_applying_a_grouping_saved_by_main_brings_its_rows_back(
     document = service.load_project(document.project_root)
     field_row = document.magnetic_field_rows[project.field_row.id]
     assert project.custom.id not in document.stopping_sites
+    # Notes given to the custom sibling's relaxation while ungrouped stay with its site.
+    (current,) = [
+        r
+        for r in document.stopping_sites.values()
+        if r.representative_job_id == project.custom.representative_job_id
+    ]
+    assert set_site_notes(document, current.id, "noted while ungrouped")
 
     workspace = find_analysis_workspace(document, workspace_id)
     clustering = copy.deepcopy(grouping)
@@ -4854,10 +4861,11 @@ def test_re_applying_a_grouping_saved_by_main_brings_its_rows_back(
     store_workspaces(document, workspace)
 
     custom = document.stopping_sites[project.custom.id]
-    assert (custom.origin_kind, custom.name, custom.name_is_custom) == (
+    assert (custom.origin_kind, custom.name, custom.name_is_custom, custom.notes) == (
         STOPPING_SITE_CLUSTER_ORIGIN,
         "Sibling custom",
         True,
+        "noted while ungrouped",
     )
     assert field_row.stopping_site_id == custom.id
     assert str(magnetic_field_row_status_detail(document, field_row).status) == "ready"
@@ -4925,19 +4933,19 @@ def _shared_relaxations_project(tmp_path: Path):
     return project, jobs, row_states
 
 
-def _grouping_of(document, jobs, names) -> dict:
+def _sibling_workspace(document, jobs, names, *, name: str = "Analysis") -> dict:
+    """An analysis of the sibling relaxations ``names``, each its own cluster."""
+
     host = document.structures[document.project.host_structure_id]
     specs = [
-        ClusterSpec(
-            index,
-            jobs[name],
-            *_SIBLING_POSITIONS[name][:1],
-            0.1 * index,
-            _SIBLING_POSITIONS[name][1],
-        )
-        for index, name in enumerate(names, start=1)
+        ClusterSpec(index, jobs[n], _SIBLING_POSITIONS[n][0], 0.1 * index, _SIBLING_POSITIONS[n][1])
+        for index, n in enumerate(names, start=1)
     ]
-    return clustered_workspace(host, specs)["clustering"]
+    return clustered_workspace(host, specs, name=name)
+
+
+def _grouping_of(document, jobs, names) -> dict:
+    return _sibling_workspace(document, jobs, names)["clustering"]
 
 
 def _set_grouping(document, workspace_id: str, clustering) -> None:
@@ -4960,14 +4968,9 @@ def _set_grouping(document, workspace_id: str, clustering) -> None:
 def _add_analysis(document, jobs, name: str, names, *, grouped: bool = True) -> str:
     from mufinder.services.analysis_workspaces import analysis_workspaces
 
-    workspace = {
-        "id": str(uuid4()),
-        "name": name,
-        "charge_state": POSITIVE_MUON_CHARGE_STATE,
-        "host_structure_id": str(document.project.host_structure_id),
-        "job_ids": [str(jobs[n]) for n in names],
-        "clustering": _grouping_of(document, jobs, names) if grouped else {},
-    }
+    workspace = _sibling_workspace(document, jobs, names, name=name)
+    if not grouped:
+        workspace["clustering"] = {}
     store_workspaces(document, *analysis_workspaces(document), workspace)
     return workspace["id"]
 

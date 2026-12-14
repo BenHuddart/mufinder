@@ -549,12 +549,13 @@ def relaxation_removal_note(document: ProjectDocument | None, job_ids: Iterable[
 def removal_annotation_note(
     document: ProjectDocument | None, workspace_id: object, job_ids: Iterable[UUID | str]
 ) -> str:
-    """Return what removing ``job_ids`` from a grouped analysis does to its sites' names.
+    """Return what removing ``job_ids`` from an analysis does to its sites' names.
 
     For the ``Remove from analysis`` confirmation: the custom names and notes of
-    a site whose relaxations all leave are discarded, and the analysis's other
-    annotated sites show default names until its grouping is re-applied, when it
-    gives them back. ``""`` when no site of the grouping has a custom name or notes.
+    a site whose relaxations all leave are discarded, whether the site is in the
+    grouping or remembered while the grouping is cleared, and the grouping's
+    other annotated sites show default names until it is re-applied, when it
+    gives them back. ``""`` when no custom name or notes are affected.
     """
 
     removed = {job for job in map(uuid_or_none, job_ids) if job is not None}
@@ -565,6 +566,21 @@ def removal_annotation_note(
         if set(record.member_job_ids or [record.representative_job_id]) <= removed
     ]
     if not annotated:
+        workspace = (
+            document.analysis_workspaces.get(uuid_or_none(workspace_id))  # type: ignore[arg-type]
+            if document is not None
+            else None
+        )
+        remaining = set(workspace.job_ids) - removed if workspace is not None else set()
+        for entry in workspace.preserved_site_annotations if workspace is not None else ():
+            listed = entry.get("member_job_ids")
+            raw = [
+                *(listed if isinstance(listed, list) else []),
+                entry.get("representative_job_id"),
+            ]
+            members = {job for job in map(uuid_or_none, raw) if job is not None}
+            if members and not members & remaining and members & removed:
+                return "Custom names and notes of the removed relaxations' sites are discarded."
         return ""
     if len(lost) == len(annotated):
         return "Custom names and notes of the removed relaxations' sites are discarded."

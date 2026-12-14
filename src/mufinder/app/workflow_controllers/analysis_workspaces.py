@@ -348,7 +348,7 @@ class AnalysisWorkspacesController:
                 "Its applied clustering will be cleared; your clustering method and "
                 "tolerances are kept."
             )
-        if had_grouping and (names := removal_annotation_note(document, workspace_id, matching)):
+        if names := removal_annotation_note(document, workspace_id, matching):
             detail_parts.append(names)
         if not workflow_table_utils.confirm_destructive(
             self._deps.dialog_parent(),

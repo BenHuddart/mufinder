@@ -1764,8 +1764,35 @@ def _hand_on_named_ids(
         if position is None or live[position].id in named:
             continue
         # A copy: the record stays as it was until the reconcile is written.
-        live[position] = replace(live[position], id=record.id)
+        handed = replace(live[position], id=record.id)
+        if record.id in _KEEP_SIBLING_ANNOTATIONS.get():
+            # A reclassified sibling keeps its name and notes, as its id does.
+            _take_annotation(
+                handed,
+                {
+                    "name": record.name,
+                    "name_is_custom": record.name_is_custom,
+                    "notes": record.notes,
+                },
+            )
+        live[position] = handed
         del standing[record.representative_job_id]  # type: ignore[arg-type]
+
+
+def _carries_annotation(record: StoppingSite | None, entry: Mapping[str, object]) -> bool:
+    """Whether ``record`` carries the custom name and the notes remembered in ``entry``."""
+
+    if record is None:
+        return False
+    name = str(entry.get("name", "")).strip()
+    if (
+        entry.get("name_is_custom") is True
+        and name
+        and not (record.name_is_custom and record.name.strip() == name)
+    ):
+        return False
+    notes = entry.get("notes")
+    return not (isinstance(notes, str) and notes.strip() and record.notes != notes)
 
 
 def _take_annotation(record: StoppingSite, entry: Mapping[str, object]) -> None:
@@ -1849,6 +1876,13 @@ def _cluster_records(
             and entry_id not in document.stopping_sites
             and entry_id in named_by_rows()
         ):
+            # The relaxation's record, with its own name and notes, under the old id.
+            current = singles_by_job.pop(
+                uuid_or_none(site.get("representative_job_id")),  # type: ignore[arg-type]
+                None,
+            )
+            if current is not None and current.representative_job_id in workspace_jobs:
+                matched[index] = replace(current, id=entry_id)
             continue
         remembered = (
             ungrouped_records.get(uuid_or_none(entry.get("site_id")))  # type: ignore[arg-type]
@@ -2967,21 +3001,26 @@ def reconcile_stopping_sites(
             grouped_job_ids |= set(workspace.job_ids) - ungrouped
             live.extend(records)
     clustered_ids = {record.id for record in live}
-    # The records of clusters no grouping keeps, by representative relaxation: in
-    # tab order, a live one before a stale one.
+    # The records of clusters no grouping keeps, by representative relaxation: a
+    # live one before a stale one, then one that rows name, then a reclassified
+    # sibling with a custom name or notes, then in tab order.
     ungrouped_clusters: dict[UUID, StoppingSite] = {}
     workspace_order = {workspace.id: index for index, workspace in enumerate(ordered_workspaces)}
-    left_over = sorted(
-        (
-            record
-            for records_of in previous_by_workspace.values()
-            for record in records_of
-            if record.id not in clustered_ids and record.representative_job_id is not None
-        ),
+    left_over = [
+        record
+        for records_of in previous_by_workspace.values()
+        for record in records_of
+        if record.id not in clustered_ids and record.representative_job_id is not None
+    ]
+    keep_annotations = _KEEP_SIBLING_ANNOTATIONS.get()
+    contested = len({record.representative_job_id for record in left_over}) < len(left_over)
+    left_over.sort(
         key=lambda item: (
             item.stale_reason in _ORPHAN_REASONS,
+            contested and item.id not in named_by_rows(),
+            not (item.id in keep_annotations and _has_custom_annotation(item)),
             workspace_order.get(item.workspace_id, len(workspace_order)),  # type: ignore[arg-type]
-        ),
+        )
     )
     for record in left_over:
         ungrouped_clusters.setdefault(record.representative_job_id, record)  # type: ignore[arg-type]
@@ -5017,7 +5056,11 @@ def set_stopping_site_kind(
                 kept_entries = [
                     entry
                     for entry in workspace.preserved_site_annotations
-                    if uuid_or_none(entry.get("site_id")) not in ungrouped_siblings
+                    if not _carries_annotation(
+                        document.stopping_sites.get(uuid_or_none(entry.get("site_id"))),  # type: ignore[arg-type]
+                        entry,
+                    )
+                    or uuid_or_none(entry.get("site_id")) not in ungrouped_siblings
                 ]
                 if len(kept_entries) != len(workspace.preserved_site_annotations):
                     workspace.preserved_site_annotations = kept_entries

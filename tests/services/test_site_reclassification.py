@@ -711,3 +711,48 @@ def test_a_sibling_kept_stale_by_a_row_keeps_its_name_as_the_confirmation_says(
     )
     assert document.magnetic_field_rows[project.field_row.id].stopping_site_id == custom.id
     assert reconcile_stopping_sites(document) == set()
+
+
+def test_a_sibling_grouped_by_two_analyses_keeps_the_name_its_row_s_analysis_gave_it(
+    tmp_path: Path,
+) -> None:
+    """Two analyses group the same relaxations; only the later one names the sibling and
+    has a row on it. Reclassifying their shared site clears both groupings, and the
+    sibling's site keeps that name and the row, as the confirmation says."""
+
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    host = document.structures[document.project.host_structure_id]
+    earlier = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, project.site.representative_job_id, (0.5, 0.25, 0.25), 0.0, "4c"),
+            ClusterSpec(2, project.custom.representative_job_id, (0.25, 0.75, 0.25), 0.1, "4d"),
+            ClusterSpec(3, project.noted.representative_job_id, (0.25, 0.25, 0.75), 0.2, "4e"),
+        ],
+        name="Earlier",
+    )
+    store_workspaces(document, earlier, *analysis_workspaces(document))
+
+    preview = preview_stopping_site_kind_change(document, project.site.id, "transition_state")
+    impact = site_reclassification_impact(document, preview)
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+
+    assert "Sibling site 'Sibling custom' keeps its name" in impact.names.splitlines()
+    (custom,) = [
+        r
+        for r in document.stopping_sites.values()
+        if r.representative_job_id == project.custom.representative_job_id
+    ]
+    assert (custom.id, custom.name, custom.name_is_custom) == (
+        project.custom.id,
+        "Sibling custom",
+        True,
+    )
+    assert document.magnetic_field_rows[project.field_row.id].stopping_site_id == custom.id
+    # The reclassified analysis's sibling with notes is the one its relaxation keeps.
+    assert document.stopping_sites[project.noted.id].notes == "notes on sib three"
+    assert reconcile_stopping_sites(document) == set()

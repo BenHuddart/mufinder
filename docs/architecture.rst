@@ -1596,7 +1596,11 @@ defined by two of these modules, and a pinned count may only fall.
        the id and the rows that use it stay. A remembered entry's id is used
        when the relaxation has no record, and also when no record has it and
        rows still name it (a grouping cleared by an earlier version), so those
-       rows come back. A record that rows name and that leaves the live records
+       rows come back; the relaxation's current record then takes that id,
+       keeping its own name and notes. When several analyses' clusters stand
+       for one relaxation that becomes ungrouped, its record is a live one
+       before a stale one, then one rows name, then a reclassified sibling with
+       a custom name or notes, then the first in tab order. A record that rows name and that leaves the live records
        while another live record now stands for its relaxation hands that
        record its id, when no row names the live record's own id
        (``_hand_on_named_ids``). One relaxation has one record while

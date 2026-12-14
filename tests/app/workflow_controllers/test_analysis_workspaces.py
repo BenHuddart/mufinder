@@ -850,3 +850,31 @@ def test_removing_a_plain_site_s_relaxation_says_the_named_sites_wait_for_a_regr
     assert prompt["detail"].endswith(
         " Its sites show default names and no notes until its grouping is re-applied."
     )
+
+
+def test_removing_the_last_relaxation_of_a_remembered_site_says_its_names_are_discarded(
+    tmp_path: Path, confirmed_destructive_actions
+) -> None:
+    from mufinder.services.analysis_grouping import cleared_clustering_state
+
+    harness, project = _annotated_harness(tmp_path)
+    workspace_id = project.workspace["id"]
+    (workspace,) = analysis_workspaces(harness.document)
+    workspace["clustering"] = cleared_clustering_state(workspace["clustering"])
+    store_workspaces(harness.document, workspace)
+    remembered = harness.document.analysis_workspaces[UUID(workspace_id)]
+    assert sorted(entry["name"] for entry in remembered.preserved_site_annotations) == [
+        "",
+        "Sibling custom",
+    ]
+
+    harness.controller().remove_relaxations(workspace_id, [project.custom.representative_job_id])
+
+    (prompt,) = confirmed_destructive_actions
+    assert prompt["detail"].endswith(
+        " Custom names and notes of the removed relaxations' sites are discarded."
+    )
+    remembered = harness.document.analysis_workspaces[UUID(workspace_id)]
+    assert [entry["notes"] for entry in remembered.preserved_site_annotations] == [
+        "notes on sib three"
+    ]
