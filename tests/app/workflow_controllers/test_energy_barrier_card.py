@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from mufinder.services.hessian_wording import SymmetryCredit
 from mufinder.app.workflow_controllers.energy_barrier_card import (
     catalogue_site_note,
     EARLIER_BAND_TEXT,
@@ -113,6 +114,7 @@ def _hessian(
     unrelaxed: bool = False,
     all_frequencies: tuple[float, ...] | None = None,
     held: bool = False,
+    symmetry: SymmetryCredit | None = None,
     **extra,
 ) -> MuonHessianLine:
     """A Hessian line; by default a relaxed geometry whose force check passed."""
@@ -136,7 +138,7 @@ def _hessian(
         scope=scope,  # type: ignore[arg-type]
         assessment=TransitionStateHessianAssessment(source_state, verdict),
         zpe_eV=zpe_eV,
-        muon_held_by_symmetry=held,
+        symmetry_credit=symmetry or (SymmetryCredit.HELD if held else SymmetryCredit.NONE),
         **extra,
     )
 
@@ -1335,7 +1337,7 @@ _WORDING_CASES = [
         "relaxed-muon-only-none",
         {"frequencies": _NO_MODE},
         "No unstable mode with the host fixed ⚠",
-        "local minimum",
+        "not a saddle in the muon's three coordinates",
         True,
         "Minimum",
     ),
@@ -1347,7 +1349,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_NO_MODE),
         },
         "No unstable mode in the full cell ⚠",
-        "local minimum",
+        "not a saddle in this cell",
         True,
         "Minimum",
     ),
@@ -1540,6 +1542,22 @@ _WORDING_CASES = [
         "Unstable",
     ),
     (
+        "symmetry-not-converged",
+        {"frequencies": _ONE_MODE, "force": None, "symmetry": SymmetryCredit.NOT_CONVERGED},
+        "Pre-screen: 1 unstable mode with the host fixed",
+        "held the muon on a symmetry element but did not converge",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "symmetry-unrecorded",
+        {"frequencies": _ONE_MODE, "force": None, "symmetry": SymmetryCredit.UNRECORDED},
+        "Pre-screen: 1 unstable mode with the host fixed",
+        "does not record how the muon was held",
+        True,
+        "Pre-screen",
+    ),
+    (
         "held-force-fails",
         {"frequencies": _ONE_MODE, "force": 0.5, "held": True},
         "Pre-screen: 1 unstable mode with the host fixed ⚠",
@@ -1651,7 +1669,9 @@ _RESERVED_HESSIAN_PHRASE = "one unstable mode"
 _RESERVED_PATH_PHRASE = "connects these sites"
 #: Words that would claim more than a curvature count shows ("not confirmed" and
 #: "unconfirmed" say less, so they may stand).
-_OVERCLAIMS = re.compile(r"first[- ]order|higher-order|true saddle|(?<!un)(?<!not )confirmed")
+_OVERCLAIMS = re.compile(
+    r"first[- ]order|higher-order|true saddle|stationary|(?<!un)(?<!not )confirmed"
+)
 
 
 def _card_texts(card) -> list[tuple[str, str]]:

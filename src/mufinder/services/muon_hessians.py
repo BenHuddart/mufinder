@@ -42,6 +42,7 @@ from mufinder.services.job_monitoring import (
     job_status_word,
     owner_disposition_for_job,
 )
+from mufinder.services.hessian_wording import SymmetryCredit
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -66,6 +67,8 @@ from mufinder.services.source_candidates import (
     phonon_source_candidate_by_key,
     phonon_source_is_transition_state,
     phonon_job_for_row,
+    relaxation_muon_constraint,
+    relaxation_symmetry_credit,
     relaxed_site_row_keys,
 )
 from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
@@ -89,7 +92,8 @@ def recorded_relaxation_muon_force(
 
     The force and tolerance are the ones ``candidate``'s relaxation recorded; a
     relaxation that held the muon by symmetry or fixed it records no force and
-    names that constraint. An unrelaxed source has neither.
+    names that constraint, as :func:`~mufinder.services.source_candidates.relaxation_muon_constraint`
+    reads it. An unrelaxed source has neither.
     """
 
     if not isinstance(candidate, QuantumSourceCandidate):
@@ -109,45 +113,12 @@ def recorded_relaxation_muon_force(
     force = parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
     if force is not None and math.isfinite(force):
         return float(force), float(tol), ""
-    row_entry = relax_rows_by_job.get(candidate.job.id, {})
-    mode = str(row_entry.get("muon_constraint") or "").strip().lower()
+    mode = relaxation_muon_constraint(document, candidate, relax_rows_by_job)
     if mode == "symmetry":
         return None, float(tol), "symmetry"
     if mode == "fixed":
         return None, float(tol), "fixed"
     return None, float(tol), ""
-
-
-def relaxation_held_muon_by_symmetry(
-    document: ProjectDocument, candidate: PhononSourceCandidate | None
-) -> bool:
-    """Whether ``candidate``'s finished relaxation held the muon on a symmetry element.
-
-    Read from that run's own result, which records the constraint the run was
-    written with (``muon_constraint`` and ``workflow_owns_ionic_constraints``),
-    never from the row's current settings or the hop's symmetry now. The run must
-    have completed and converged (``convergence_achieved``, or the result's
-    ``geom_converged``). On such an element the muon force across it is zero by
-    symmetry if the host kept that symmetry, which is assumed and not checked,
-    and the relaxation converged the rest, so the geometry counts as
-    force-checked though no unconstrained force was recorded. A muon fixed at a
-    position, an unrelaxed source, or a run whose constraint is not recorded is
-    not held by symmetry.
-    """
-
-    if not isinstance(candidate, QuantumSourceCandidate):
-        return False
-    run = candidate.run
-    if run.status != JobStatus.COMPLETED or run.result_id is None:
-        return False
-    result = document.results.get(run.result_id)
-    data = result.data if result is not None and isinstance(result.data, Mapping) else {}
-    converged = run.convergence_achieved is True or data.get("geom_converged") is True
-    return (
-        converged
-        and data.get("workflow_owns_ionic_constraints") is True
-        and str(data.get("muon_constraint") or "").strip().lower() == "symmetry"
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,9 +131,10 @@ class MuonHessianLine:
     ``assessment`` (the verdict and whether the result confirms the current
     geometry) and ``zpe_eV`` describe a completed result, ``usable`` or not.
     ``reason`` says why an ``ineligible`` line cannot run.
-    ``muon_held_by_symmetry`` is whether the geometry a current result read is a
-    finished relaxation that held the muon on a symmetry element
-    (:func:`relaxation_held_muon_by_symmetry`); always false for a stale result.
+    ``symmetry_credit`` is whether the relaxation a current result read held
+    the muon by symmetry, and whether that stands in for its missing force
+    (:func:`~mufinder.services.source_candidates.relaxation_symmetry_credit`);
+    always ``NONE`` for a stale result.
     """
 
     source_key: str
@@ -176,7 +148,7 @@ class MuonHessianLine:
     zpe_eV: float | None = None
     phonon_file_recorded: bool = False
     reason: str = ""
-    muon_held_by_symmetry: bool = False
+    symmetry_credit: SymmetryCredit = SymmetryCredit.NONE
 
     @property
     def verdict(self) -> HessianSaddleVerdict | None:
@@ -328,9 +300,10 @@ def muon_hessian_line(
         zpe_eV=zpe,
         phonon_file_recorded=bool(result.data.get("phonon_file")),
         # The constraint is the current relaxation's: it says nothing of an earlier geometry.
-        muon_held_by_symmetry=(
-            assessment.source_state is PhononZpeSource.CURRENT
-            and relaxation_held_muon_by_symmetry(document, candidate)
+        symmetry_credit=(
+            relaxation_symmetry_credit(document, candidate, relax_rows_by_job)
+            if assessment.source_state is PhononZpeSource.CURRENT
+            else SymmetryCredit.NONE
         ),
         **base,  # type: ignore[arg-type]
     )

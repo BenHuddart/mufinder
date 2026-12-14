@@ -92,6 +92,11 @@ from mufinder.science.spglib_compat import (
     species_element_symbol,
 )
 from mufinder.science.supercell import build_supercell_structure
+from mufinder.services.hessian_wording import (
+    SymmetryCredit,
+    hessian_is_pre_screen,
+    hessian_verdict_wording,
+)
 from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING, job_seed_name
 from mufinder.services.job_results import parse_numeric, total_energy_for_job
 from mufinder.services.project_document import (
@@ -3391,6 +3396,101 @@ def muon_relaxation_rows_by_job(document: ProjectDocument) -> dict[UUID, Mapping
     return rows_by_job
 
 
+def _relaxation_result_data(
+    document: ProjectDocument, candidate: PhononSourceCandidate | None
+) -> Mapping[str, object]:
+    if not isinstance(candidate, QuantumSourceCandidate) or candidate.run.result_id is None:
+        return {}
+    result = document.results.get(candidate.run.result_id)
+    return result.data if result is not None and isinstance(result.data, Mapping) else {}
+
+
+def _run_recorded_constraint(data: Mapping[str, object]) -> str | None:
+    """The muon constraint a relaxation result records, or ``None`` when it records none."""
+
+    if "muon_constraint" not in data:
+        return None
+    return str(data.get("muon_constraint") or "").strip().lower()
+
+
+def relaxation_muon_constraint(
+    document: ProjectDocument,
+    candidate: PhononSourceCandidate | None,
+    relax_rows_by_job: Mapping[UUID, Mapping[str, object]] | None = None,
+) -> Literal["", "symmetry", "fixed"]:
+    """How ``candidate``'s relaxation held the muon: ``"symmetry"``, ``"fixed"`` or ``""``.
+
+    The run's own result records the constraint of the row that wrote it; a
+    row whose constraint changes later no longer binds that run. A run that
+    records none (an imported or older run) falls back to its bound row
+    (``relax_rows_by_job``, :func:`muon_relaxation_rows_by_job`). An unrelaxed
+    source has none.
+    """
+
+    if not isinstance(candidate, QuantumSourceCandidate):
+        return ""
+    mode = _run_recorded_constraint(_relaxation_result_data(document, candidate))
+    if mode is None:
+        rows = (
+            relax_rows_by_job
+            if relax_rows_by_job is not None
+            else muon_relaxation_rows_by_job(document)
+        )
+        mode = str(rows.get(candidate.job.id, {}).get("muon_constraint") or "").strip().lower()
+    if mode == "symmetry":
+        return "symmetry"
+    if mode == "fixed":
+        return "fixed"
+    return ""
+
+
+def relaxation_symmetry_credit(
+    document: ProjectDocument,
+    candidate: PhononSourceCandidate | None,
+    relax_rows_by_job: Mapping[UUID, Mapping[str, object]] | None = None,
+) -> SymmetryCredit:
+    """Whether ``candidate``'s relaxation held the muon by symmetry, and whether it counts.
+
+    :attr:`~mufinder.services.hessian_wording.SymmetryCredit.HELD` only when the
+    run's own result records a workflow-owned symmetry constraint
+    (``muon_constraint`` and ``workflow_owns_ionic_constraints``) and the run
+    completed and converged (``convergence_achieved``, or the result's
+    ``geom_converged``). On such an element the muon force across it is zero by
+    symmetry if the host kept that symmetry, which is assumed and not checked,
+    and the relaxation converged the rest, so the geometry counts as
+    force-checked though no unconstrained force was recorded. The row's
+    current settings and the hop's symmetry now are never credited:
+    ``NOT_CONVERGED`` for a symmetry run that did not converge, ``UNRECORDED``
+    when the run records no constraint but its row asks for symmetry, and
+    ``NONE`` otherwise (a fixed or free muon, an unrelaxed source).
+    """
+
+    if not isinstance(candidate, QuantumSourceCandidate):
+        return SymmetryCredit.NONE
+    data = _relaxation_result_data(document, candidate)
+    mode = _run_recorded_constraint(data)
+    if mode is None or data.get("workflow_owns_ionic_constraints") is not True:
+        if mode not in (None, "symmetry"):
+            return SymmetryCredit.NONE
+        rows = (
+            relax_rows_by_job
+            if relax_rows_by_job is not None
+            else muon_relaxation_rows_by_job(document)
+        )
+        row_mode = str(rows.get(candidate.job.id, {}).get("muon_constraint") or "")
+        asks_symmetry = mode == "symmetry" or row_mode.strip().lower() == "symmetry"
+        return SymmetryCredit.UNRECORDED if asks_symmetry else SymmetryCredit.NONE
+    if mode != "symmetry":
+        return SymmetryCredit.NONE
+    run = candidate.run
+    converged = (
+        run.status == JobStatus.COMPLETED
+        and run.result_id is not None
+        and (run.convergence_achieved is True or data.get("geom_converged") is True)
+    )
+    return SymmetryCredit.HELD if converged else SymmetryCredit.NOT_CONVERGED
+
+
 def _stored_supercell_matrix(entry: Mapping[str, object]) -> list[list[float]] | None:
     raw = entry.get("supercell_matrix")
     if not isinstance(raw, list) or len(raw) != 3:
@@ -4003,8 +4103,14 @@ def _validate_endpoint_zpe(
     *,
     force_override: float | None = None,
     tol_override: float | None = None,
+    symmetry: SymmetryCredit = SymmetryCredit.NONE,
 ) -> tuple[_ResolvedZpe, str | None]:
-    """Validate that an endpoint ZPE comes from a valid 3-positive-mode equilibrium minimum."""
+    """Validate that an endpoint ZPE comes from a valid 3-positive-mode equilibrium minimum.
+
+    A note naming why it was excluded words the Hessian as the Energy Barriers
+    page does (:func:`~mufinder.services.hessian_wording.hessian_verdict_wording`,
+    with ``symmetry`` the endpoint relaxation's).
+    """
 
     if resolved.zpe_eV is None or resolved.result is None:
         return resolved, None
@@ -4051,10 +4157,11 @@ def _validate_endpoint_zpe(
             HessianVerdictKind.HOST_INSTABILITY,
             HessianVerdictKind.NON_STATIONARY_FORCE,
         ):
+            status = hessian_verdict_wording(verdict, symmetry=symmetry)[0]
             return (
                 rejected,
-                f"{role_label} ZPE was excluded because its phonon spectrum is invalid for an "
-                f"equilibrium minimum ({verdict.label}).",
+                f"{role_label} ZPE was excluded: its Hessian reads {status}, and an endpoint's "
+                "correction needs a checked Hessian with three real muon modes.",
             )
     else:
         force = (
@@ -4081,14 +4188,49 @@ def _validate_endpoint_zpe(
     return resolved, None
 
 
+#: Why a relaxed geometry's Hessian gives a pre-screen ZPE.
+_PRE_SCREEN_ZPE_WHY = "its geometry's muon force is not checked against the tolerance."
+
+
+def _endpoint_zpe_is_pre_screen(
+    resolved: _ResolvedZpe,
+    force_override: float | None,
+    tol_override: float | None,
+    symmetry: SymmetryCredit,
+) -> bool:
+    """Whether an endpoint's included ZPE comes from a Hessian whose force check was not made."""
+
+    if resolved.zpe_eV is None or resolved.result is None:
+        return False
+    data = resolved.result.data if isinstance(resolved.result.data, Mapping) else {}
+    raw_modes = data.get("muon_zpe_modes")
+    if not (isinstance(raw_modes, list) and raw_modes):
+        return False
+    verdict = evaluate_hessian_saddle_verdict(
+        data,
+        is_unrelaxed=False,
+        unconstrained_muon_force_eV_per_A=force_override,
+        force_tolerance_eV_per_A=tol_override,
+    )
+    return hessian_is_pre_screen(verdict, symmetry=symmetry)
+
+
 def _validate_saddle_zpe(
     resolved: _ResolvedZpe | None,
     verdict: HessianSaddleVerdict | None,
     *,
     force_override: float | None = None,
     tol_override: float | None = None,
+    symmetry: SymmetryCredit = SymmetryCredit.NONE,
 ) -> tuple[_ResolvedZpe | None, str | None]:
-    """Validate that a transition-state ZPE belongs to a physically valid 1st-order saddle."""
+    """Validate that a transition-state ZPE comes from a Hessian with one unstable mode.
+
+    The correction needs a checked Hessian with exactly one unstable mode and
+    two real muon modes. A note naming why it was excluded words the Hessian
+    as the Energy Barriers page does
+    (:func:`~mufinder.services.hessian_wording.hessian_verdict_wording`, with
+    ``symmetry`` the transition state's relaxation's).
+    """
 
     if resolved is None or resolved.zpe_eV is None or resolved.result is None:
         return resolved, None
@@ -4110,6 +4252,7 @@ def _validate_saddle_zpe(
         )
 
     if verdict is not None:
+        status = hessian_verdict_wording(verdict, symmetry=symmetry)[0]
         if verdict.kind in (
             HessianVerdictKind.LOCAL_MINIMUM,
             HessianVerdictKind.HIGHER_ORDER_SADDLE,
@@ -4119,9 +4262,9 @@ def _validate_saddle_zpe(
         ):
             return (
                 rejected,
-                "Transition-state ZPE was excluded from the quantum barrier because the Hessian "
-                f"verdict is {verdict.label} (a stationary first-order saddle requires 1 imaginary "
-                "and 2 positive muon modes).",
+                f"Transition-state ZPE was excluded from the quantum barrier: its Hessian reads "
+                f"{status}, and the correction needs a checked Hessian with exactly one unstable "
+                "mode and two real muon modes.",
             )
         if verdict.kind is HessianVerdictKind.INCOMPLETE:
             if (
@@ -4131,8 +4274,8 @@ def _validate_saddle_zpe(
             ):
                 return (
                     rejected,
-                    "Transition-state ZPE was excluded from the quantum barrier because the "
-                    f"Hessian spectrum is incomplete ({verdict.label}).",
+                    "Transition-state ZPE was excluded from the quantum barrier: its Hessian "
+                    f"reads {status}, an incomplete spectrum.",
                 )
         elif verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
             if 1 <= len(verdict.muon_frequencies_cm) < 3:
@@ -4148,8 +4291,8 @@ def _validate_saddle_zpe(
             ):
                 return (
                     rejected,
-                    "Unrelaxed transition-state ZPE was excluded because its 3-mode Hessian "
-                    f"({verdict.label}) does not show 1 imaginary and 2 positive muon modes.",
+                    f"Unrelaxed transition-state ZPE was excluded: its Hessian reads {status}, "
+                    "and the correction needs exactly one unstable mode and two real muon modes.",
                 )
 
     raw_modes = data.get("muon_zpe_modes")
@@ -4192,6 +4335,7 @@ def _compose_quantum_barrier(
     saddle_verdict: HessianSaddleVerdict | None,
     uses_unrelaxed_saddle_zpe: bool,
     extra_notes: Sequence[str] = (),
+    pre_screen_zpe_roles: Collection[str] = (),
 ) -> BarrierEvaluation:
     notes: list[str] = list(extra_notes)
     for role_label, resolved in (
@@ -4265,6 +4409,18 @@ def _compose_quantum_barrier(
             "Transition-state ZPE comes from an unrelaxed pre-screen geometry; "
             "confirm with a relaxed transition-state Hessian."
         )
+    # A relaxed geometry whose force check could not be made gives a pre-screen ZPE.
+    for role_label, used in (
+        ("Initial-site", quantum_forward is not None),
+        ("Final-site", quantum_reverse is not None),
+        (
+            "Transition-state",
+            not effective_unrelaxed_saddle_zpe
+            and (quantum_forward is not None or quantum_reverse is not None),
+        ),
+    ):
+        if used and role_label in pre_screen_zpe_roles:
+            notes.append(f"{role_label} ZPE comes from a pre-screen Hessian: {_PRE_SCREEN_ZPE_WHY}")
 
     return BarrierEvaluation(
         source_kind=source_kind,
@@ -4460,6 +4616,10 @@ def evaluate_path_barriers(
         _resolve_candidate_zpe(document, newest_phonons, saddle) if saddle is not None else None
     )
 
+    relax_rows = muon_relaxation_rows_by_job(document)
+    r_symmetry = relaxation_symmetry_credit(document, reactant, relax_rows)
+    p_symmetry = relaxation_symmetry_credit(document, product, relax_rows)
+    s_symmetry = relaxation_symmetry_credit(document, saddle, relax_rows)
     r_force, r_tol = _relaxation_force_fallback(
         document,
         reactant,
@@ -4479,13 +4639,23 @@ def evaluate_path_barriers(
         raw_reactant_zpe,
         force_override=r_force,
         tol_override=r_tol,
+        symmetry=r_symmetry,
     )
     product_zpe, product_zpe_note = _validate_endpoint_zpe(
         "Final-site",
         raw_product_zpe,
         force_override=p_force,
         tol_override=p_tol,
+        symmetry=p_symmetry,
     )
+    endpoint_pre_screens = {
+        role_label
+        for role_label, resolved, force, tol, symmetry in (
+            ("Initial-site", reactant_zpe, r_force, r_tol, r_symmetry),
+            ("Final-site", product_zpe, p_force, p_tol, p_symmetry),
+        )
+        if _endpoint_zpe_is_pre_screen(resolved, force, tol, symmetry)
+    }
 
     saddle_fp = phonon_source_geometry_fingerprint(saddle) if saddle is not None else None
     s_force: float | None = None
@@ -4511,6 +4681,10 @@ def evaluate_path_barriers(
         saddle_verdict,
         force_override=s_force,
         tol_override=s_tol,
+        symmetry=s_symmetry,
+    )
+    saddle_pre_screen = saddle_verdict is not None and hessian_is_pre_screen(
+        saddle_verdict, symmetry=s_symmetry
     )
 
     direct_eval: BarrierEvaluation | None = None
@@ -4603,6 +4777,10 @@ def evaluate_path_barriers(
                     saddle_verdict=saddle_verdict,
                     uses_unrelaxed_saddle_zpe=False,
                     extra_notes=direct_extra,
+                    pre_screen_zpe_roles=(
+                        endpoint_pre_screens
+                        | ({"Transition-state"} if saddle_pre_screen else set())
+                    ),
                 )
 
     neb_eval: BarrierEvaluation | None = None
@@ -4734,6 +4912,12 @@ def evaluate_path_barriers(
                 saddle_verdict=applicable_verdict,
                 uses_unrelaxed_saddle_zpe=neb_uses_unrelaxed,
                 extra_notes=neb_notes,
+                pre_screen_zpe_roles={
+                    *(("Initial-site",) if reactant_ok else ()),
+                    *(("Final-site",) if product_ok else ()),
+                    *(("Transition-state",) if applicable_verdict is not None else ()),
+                }
+                & (endpoint_pre_screens | ({"Transition-state"} if saddle_pre_screen else set())),
             )
 
     return PathBarrierSummary(

@@ -6377,6 +6377,42 @@ def test_the_hops_table_words_the_saddle_hessian_as_the_card_does(
     assert f"Saddle Hessian: {verdict}" in row.tooltip.splitlines()
 
 
+def test_the_saved_table_keeps_a_pre_screen_host_mode_in_its_cell(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, phonon = _seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.45, phonon_scope="full_cell"
+    )
+    assert phonon is not None
+    _set_muon_modes(phonon, (-420.0, 1520.0, 1910.0))
+    phonon.data["phonon_mode_eigenvalues_cm"] = [
+        -420.0,
+        -65.0,
+        -0.4,
+        0.0,
+        0.3,
+        210.0,
+        1520.0,
+        1910.0,
+    ]
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    row = next(
+        item
+        for item in view.transition_state_explorer.saved_calls[-1][0]
+        if item.site_id == str(record.id)
+    )
+    # No force recorded: a pre-screen, which keeps the host mode the checked cell names.
+    assert row.hessian == "host instability (pre-screen) ⚠"
+    assert row.hessian_is_warning is True
+    assert "Hessian: Pre-screen: 2 unstable modes in the full cell, 1 of the host ⚠" in (
+        row.tooltip.splitlines()
+    )
+
+
 def test_the_saved_table_tooltip_names_the_earlier_geometry_a_hessian_read(
     tmp_path: Path,
 ) -> None:
@@ -6399,9 +6435,13 @@ def test_the_saved_table_tooltip_names_the_earlier_geometry_a_hessian_read(
         if item.site_id == str(record.id)
     )
     assert row.hessian == "1 imag (pre-screen) (earlier)"
-    assert (
+    tooltip = row.tooltip.splitlines()
+    start = tooltip.index(
         "Hessian: Pre-screen: 1 unstable mode with the host fixed (earlier geometry)"
-        in row.tooltip.splitlines()
+    )
+    # The current relaxation's force is the |F_μ| cell's; the earlier Hessian run recorded none.
+    assert tooltip[start + 1].startswith(
+        "The Hessian run on the earlier geometry recorded no unconstrained muon force"
     )
 
 
@@ -6449,7 +6489,22 @@ def test_a_relaxation_that_held_the_muon_by_symmetry_counts_as_force_checked(
     )
     assert saved.hessian == cell
     assert f"Hessian: {verdict}" in saved.tooltip.splitlines()
+    # The |F_μ| cell and the Relaxation line read the run's own constraint, as the verdict does.
+    assert saved.muon_force_ev_per_a == ("n/a (sym)" if constraint == "symmetry" else "n/a (fixed)")
     card = controller.hop_card("source-key")
+    relaxation_why = (
+        "symmetry fixes the muon's position"
+        if constraint == "symmetry"
+        else "the muon was held fixed"
+    )
+    assert any(relaxation_why in text for text in card.lines["relaxation"].details)
+    # A pre-screen's ZPE still enters Fwd + ΔZPE, with its caveat beside the value.
+    pre_screen_zpe = "Transition-state ZPE comes from a pre-screen Hessian"
+    card_texts = [text for line in card.lines.values() for text in line.details]
+    assert any(pre_screen_zpe in text for text in card_texts) is (constraint == "fixed")
+    assert any(pre_screen_zpe in text for text in hop_row.tooltip.splitlines()) is (
+        constraint == "fixed"
+    )
     assert card.lines["hessian"].status == verdict
     held_text = "zero by symmetry if the host kept that symmetry, which is not checked"
     assert any(held_text in text for text in card.lines["hessian"].details) is (
