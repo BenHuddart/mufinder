@@ -49,7 +49,7 @@ def seed_energy_barriers_document(
             origin="muon_relaxation",
             lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
             species=["Si", "Si", "H:mu"],
-            fractional_positions=[[0.0, 0.0, 0.0], [0.52, 0.5, 0.5], [muon, 0.25, 0.25]],
+            fractional_positions=[[0.98, 0.0, 0.0], [0.52, 0.5, 0.5], [muon, 0.25, 0.25]],
             parent_structure_id=host.id,
             properties={
                 "atomic_spins": [1.0, -1.0, 0.0],
@@ -195,7 +195,7 @@ def seed_relaxed_transition_state(
         lattice_vectors=[list(row) for row in host.lattice_vectors],
         species=["Si", "Si", "H:mu"],
         fractional_positions=[
-            [0.0, 0.0, 0.0],
+            [0.98, 0.0, 0.0],
             [0.52, 0.5, 0.5],
             [float(host_fractional[0]), float(host_fractional[1]), float(host_fractional[2])],
         ],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -971,6 +971,44 @@ def test_generated_paths_serialize_label_and_preview(document: ProjectDocument) 
     document.project.host_structure_id = None
     with pytest.raises(ValueError, match="pristine host structure is required"):
         energy_barrier_path_preview_structure(document, first)
+
+
+def test_a_drifted_hop_and_its_preview_are_in_the_initial_cells_frame(
+    document: ProjectDocument,
+) -> None:
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    undrifted = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id)
+    )
+    # The initial endpoint's relaxation left its whole host 0.1 Å along a, and its muon
+    # with it; the final endpoint's did not move.
+    shift = (0.02, 0.0, 0.0)
+    relaxed = next(s for s in document.structures.values() if s.label == "A relaxed")
+    relaxed.fractional_positions = [
+        [value + offset for value, offset in zip(position, shift, strict=True)]
+        for position in relaxed.fractional_positions
+    ]
+
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id)
+    )
+    preview = energy_barrier_path_preview_structure(document, candidates[0])
+
+    # The pristine host is drawn where the initial cell's host is.
+    assert [value for position in preview.fractional_positions for value in position] == (
+        pytest.approx([0.02, 0.0, 0.0, 0.52, 0.5, 0.5], abs=1e-9)
+    )
+    # The hops are the undrifted pair's, moved with the initial cell.
+    assert len(candidates) == len(undrifted)
+    for before, after in zip(undrifted, candidates, strict=True):
+        assert after.path.length_ang == pytest.approx(before.path.length_ang, abs=1e-9)
+        for name in ("start_fractional", "end_fractional"):
+            moved = [
+                (value + offset) % 1.0
+                for value, offset in zip(getattr(before.path, name), shift, strict=True)
+            ]
+            assert list(getattr(after.path, name)) == pytest.approx(moved, abs=1e-9)
 
 
 def test_neb_sources_map_jobs_back_to_their_paths(document: ProjectDocument) -> None:
@@ -4678,6 +4716,28 @@ def test_evaluate_path_barriers_matches_symmetry_equivalent_neb_peak_and_respect
     assert summary_same_spin.neb_peak is not None
     assert summary_same_spin.neb_peak.quantum_forward_eV == pytest.approx(0.20)
     assert summary_same_spin.neb_peak.saddle_verdict is not None
+
+    # Case A': the same band from cells whose host drifted rigidly against the pristine host
+    # the saddle was relaxed in. Each structure's drift is taken out before comparing.
+    for drift_ang in (0.01, 0.2):
+        shift = drift_ang * np.array([0.31, -0.57, 0.76]) / np.linalg.norm([0.31, -0.57, 0.76])
+        drifted_images = [
+            replace(
+                image,
+                cartesian_positions=tuple(
+                    tuple(float(v) for v in np.asarray(row) + shift)
+                    for row in image.cartesian_positions
+                ),
+            )
+            for image in same_spin_images
+        ]
+        summary_drifted = evaluate_path_barriers(
+            document, reactant=r_cand, product=p_cand, saddle=s_cand, neb_images=drifted_images
+        )
+        assert summary_drifted.geometries_differ is False, drift_ang
+        assert summary_drifted.neb_peak is not None
+        assert summary_drifted.neb_peak.quantum_forward_eV == pytest.approx(0.20), drift_ang
+        assert summary_drifted.neb_peak.saddle_verdict is not None, drift_ang
 
     # Case B: NEB peak sits on OPPOSITE-SPIN subcell [0.65, 0.50, 0.50] (only related by spin-flipping
     # +0.5 subcell translation). For muonium (preserve_muon_spin=True), this MUST NOT match!

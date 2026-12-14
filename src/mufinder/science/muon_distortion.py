@@ -265,6 +265,10 @@ def rigid_host_drift_supercell_fractional(
     supercell fractional coordinates when removing it strictly reduces the
     median per-atom host displacement magnitude; returns ``(0.0, 0.0, 0.0)``
     when the host sublattice exhibits no bulk drift.
+
+    This gated centroid is the drift of the muon distortion readouts. Energy
+    Barriers uses :func:`rigid_host_drift_median_supercell_fractional`, which
+    follows a rigid translation exactly whatever the local relaxation.
     """
 
     context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
@@ -275,6 +279,120 @@ def rigid_host_drift_supercell_fractional(
         return (0.0, 0.0, 0.0)
     drift_super = host_shift @ np.linalg.inv(context.matrix)
     return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
+def rigid_host_drift_median_supercell_fractional(
+    reference_structure: Structure,
+    target_structure: Structure,
+    *,
+    error: type[Exception] = MuonDistortionError,
+    unpaired_drift: Sequence[float] | None = None,
+) -> tuple[float, float, float]:
+    """Return the median rigid host drift in ``target_structure``'s fractional coordinates.
+
+    Pairs host ions of ``target_structure`` against ``reference_structure`` and
+    returns the geometric median (:func:`geometric_median`) of the paired
+    displacements (target minus reference, nearest image) in Cartesian
+    coordinates, given in ``target_structure``'s supercell fractional
+    coordinates. A rigid translation of the whole cell changes it by exactly that
+    translation, rotating the cell rotates it, and the few ions a muon pushes do
+    not move it. Energy Barriers takes this drift out of each relaxed cell before
+    applying the pristine host's symmetry operations; the muon distortion readouts
+    use the gated centroid of :func:`rigid_host_drift_supercell_fractional`.
+
+    When the host ions cannot be paired, ``unpaired_drift`` is returned if given and
+    ``error`` is raised otherwise; a median that cannot be found always raises ``error``.
+    """
+
+    try:
+        context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
+        _shift, idx, off = _pair_host_only(context, error=error)
+    except error:
+        if unpaired_drift is None:
+            raise
+        values = [float(value) for value in unpaired_drift]
+        return (values[0], values[1], values[2])
+    host_unit = context.host_frac_super @ context.matrix
+    # Each displacement is measured to the ion's own paired site, so the pairing's
+    # trial shift only chooses the pairs, never the value.
+    displacements_cart = (host_unit - (context.unit_frac[idx] + off)) @ context.unit_lattice
+    drift_super = geometric_median(displacements_cart, error=error) @ np.linalg.inv(
+        context.supercell_lattice
+    )
+    return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
+_GEOMETRIC_MEDIAN_TOLERANCE_ANG = 1e-10
+_GEOMETRIC_MEDIAN_MAX_ITERATIONS = 1000
+
+
+def geometric_median(
+    points: np.ndarray, *, error: type[Exception] = MuonDistortionError
+) -> np.ndarray:
+    """Return the geometric median of ``points`` (rows, Cartesian Å).
+
+    The point that minimises the summed distance to every row, found from the mean
+    by Newton steps on that sum, each kept only if it lowers the sum and otherwise
+    replaced by a Weiszfeld step (Vardi and Zhang's at a row the estimate sits on),
+    until a step is shorter than 1e-10 Å. Newton's steps cross the nearly flat
+    valley between two equal clusters of rows that Weiszfeld's crawl along. The
+    result moves with a translation of every row, turns with a rotation, and stays
+    put however far fewer than half the rows move. Each step first asks whether
+    the row nearest the estimate is the only median (the unit pulls of the other
+    rows sum to less than the rows there); if so it returns their mean, so a rigid
+    shift, or a majority of rows at one place, comes back exactly. Raises
+    ``error`` for no rows or if the iteration does not converge.
+    """
+
+    rows = np.asarray(points, dtype=float).reshape(-1, 3)
+    if len(rows) == 0:
+        raise error("There are no host ion displacements to take a median of.")
+
+    def total_distance(point: np.ndarray) -> float:
+        return float(np.linalg.norm(rows - point, axis=1).sum())
+
+    estimate = rows.mean(axis=0)
+    for _ in range(_GEOMETRIC_MEDIAN_MAX_ITERATIONS):
+        nearest = rows[int(np.argmin(np.linalg.norm(rows - estimate, axis=1)))]
+        to_nearest = np.linalg.norm(rows - nearest, axis=1)
+        at_nearest = to_nearest <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG
+        others = ~at_nearest
+        pull = ((rows[others] - nearest) / to_nearest[others, None]).sum(axis=0)
+        if float(np.linalg.norm(pull)) < int(np.count_nonzero(at_nearest)) - 1e-12:
+            return rows[at_nearest].mean(axis=0)
+
+        offsets = estimate - rows
+        distances = np.linalg.norm(offsets, axis=1)
+        coincident = distances <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG
+        away = rows[~coincident]
+        weights = 1.0 / distances[~coincident]
+        weighted_mean = (weights[:, None] * away).sum(axis=0) / weights.sum()
+        n_coincident = int(np.count_nonzero(coincident))
+        if n_coincident:
+            # Vardi-Zhang: a row the estimate sits on pulls with the weight of its count.
+            pull_here = float(np.linalg.norm((weights[:, None] * (away - estimate)).sum(axis=0)))
+            share = min(1.0, n_coincident / pull_here)
+            step_to = (1.0 - share) * weighted_mean + share * estimate
+        else:
+            units = offsets * weights[:, None]
+            gradient = units.sum(axis=0)
+            hessian = weights.sum() * np.eye(3) - (
+                weights[:, None, None] * (units[:, :, None] * units[:, None, :])
+            ).sum(axis=0)
+            newton = estimate - np.linalg.lstsq(hessian, gradient, rcond=None)[0]
+            step_to = (
+                newton
+                if np.all(np.isfinite(newton)) and total_distance(newton) < total_distance(estimate)
+                else weighted_mean
+            )
+        step = float(np.linalg.norm(step_to - estimate))
+        estimate = step_to
+        if step <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG:
+            return estimate
+    raise error(
+        "The host drift (the geometric median of the host ions' displacements) did not "
+        f"converge in {_GEOMETRIC_MEDIAN_MAX_ITERATIONS} steps."
+    )
 
 
 def supercell_host_centroid_shift_fractional(

@@ -13,8 +13,19 @@ from mufinder.science.muon_distortion import (
     host_centroid_shift_fractional,
     host_frame_muon_fractional,
     map_muon_distortion,
+    geometric_median,
+    rigid_host_drift_median_supercell_fractional,
+    rigid_host_drift_supercell_fractional,
 )
-from tests.support.structures import host_structure, relaxed_muon_supercell
+from tests.support.structures import (
+    HEXAGONAL_REPEATS,
+    HEXAGONAL_THREEFOLD,
+    hexagonal_cell_relaxed_everywhere,
+    host_operation_image,
+    host_structure,
+    relaxed_muon_supercell,
+    rigidly_drifted,
+)
 from tests.support.symmetry_hosts import cof2_host, rutile_host
 
 _IRON = host_structure(label="Fe", lattice=3.0, species=("Fe",), positions=((0.0, 0.0, 0.0),))
@@ -623,3 +634,80 @@ def test_supercell_host_centroid_shift_handles_rigid_drift_exceeding_half_host_c
     assert nearest_image_distance(
         seed.fractional_positions[-1], corrected_muon, relaxed.lattice_vectors
     ) == pytest.approx(0.0, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    "translation_ang", ((0.003, 0.0, 0.0), (0.05, -0.02, 0.01), (0.3, 0.2, -0.1))
+)
+def test_the_median_drift_follows_a_rigid_translation_and_ignores_the_pushed_ions(
+    translation_ang,
+) -> None:
+    # The muon pushes its two nearest ions; the rest of the 27-ion host stays put.
+    relaxed = relaxed_muon_supercell(
+        _IRON,
+        (3, 3, 3),
+        _SITE,
+        {(0.0, 0.0, 0.0): (-0.15, 0.0, 0.0), (1.0, 0.0, 0.0): (0.15, 0.05, 0.0)},
+    )
+    translated = rigidly_drifted(relaxed, translation_ang)
+    expected = np.asarray(translation_ang) @ np.linalg.inv(np.asarray(relaxed.lattice_vectors))
+
+    still = rigid_host_drift_median_supercell_fractional(_IRON, relaxed)
+    moved = rigid_host_drift_median_supercell_fractional(_IRON, translated)
+
+    np.testing.assert_allclose(still, 0.0, atol=1e-12)
+    np.testing.assert_allclose(np.subtract(moved, still), expected, atol=1e-12)
+    # The gated centroid used by the distortion readouts is a different measure.
+    assert rigid_host_drift_supercell_fractional(_IRON, relaxed) == pytest.approx((0.0, 0.0, 0.0))
+
+
+def test_the_median_drift_turns_with_the_cell() -> None:
+    # Every ion moved, so no estimate can lean on ions left at their pristine sites.
+    host, cell = hexagonal_cell_relaxed_everywhere()
+    turned = host_operation_image(cell, HEXAGONAL_REPEATS, HEXAGONAL_THREEFOLD, (0.0, 0.0, 0.0))
+    counts = np.diag(np.asarray(HEXAGONAL_REPEATS, dtype=float))
+    rotation = np.linalg.inv(counts) @ HEXAGONAL_THREEFOLD @ counts
+
+    drift = np.asarray(rigid_host_drift_median_supercell_fractional(host, cell))
+    turned_drift = np.asarray(rigid_host_drift_median_supercell_fractional(host, turned))
+
+    lattice = np.asarray(cell.lattice_vectors, dtype=float)
+    assert np.linalg.norm(drift @ lattice) > 1e-5
+    np.testing.assert_allclose(turned_drift @ lattice, (rotation @ drift) @ lattice, atol=1e-9)
+
+
+def test_the_geometric_median_of_a_bare_majority_is_where_that_majority_sits() -> None:
+    rows = np.vstack([np.zeros((501, 3)), np.tile([0.1, 0.0, 0.0], (500, 1))])
+
+    np.testing.assert_array_equal(geometric_median(rows), [0.0, 0.0, 0.0])
+    # Two rows have every point between them as a median; the mean is the one given.
+    np.testing.assert_allclose(
+        geometric_median(np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]])), 0.0, atol=1e-15
+    )
+
+
+@pytest.mark.parametrize("noise_ang", (1e-5, 1e-4, 1e-3))
+def test_the_geometric_median_of_two_equal_clusters_is_their_minimiser(noise_ang) -> None:
+    # Twenty rows at 0 and twenty at 0.1 Å: the summed distance is nearly flat
+    # between them, and the median is still its one minimiser.
+    rng = np.random.default_rng(11)
+    for _trial in range(10):
+        rows = np.vstack([np.zeros((20, 3)), np.tile([0.1, 0.0, 0.0], (20, 1))])
+        rows += rng.normal(0.0, noise_ang, rows.shape)
+
+        median = geometric_median(rows)
+
+        def total(point, rows=rows):
+            return float(np.linalg.norm(rows - point, axis=1).sum())
+
+        # No step along any axis lowers the summed distance.
+        for axis in np.eye(3):
+            for step in (1e-6, -1e-6):
+                assert total(median + step * axis) >= total(median) - 1e-12
+
+
+def test_the_geometric_median_of_no_rows_raises_the_given_error() -> None:
+    with pytest.raises(MuonDistortionError, match="no host ion displacements"):
+        geometric_median(np.empty((0, 3)))
+    with pytest.raises(ValueError, match="no host ion displacements"):
+        geometric_median(np.empty((0, 3)), error=ValueError)

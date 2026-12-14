@@ -45,7 +45,7 @@ from mufinder.science.lattice import (
     wrap_fractional,
 )
 from mufinder.science.lattice import wrap_fractional_array as _wrap_unit
-from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
+from mufinder.science.muon_distortion import rigid_host_drift_median_supercell_fractional
 from mufinder.science.site_symmetry import (
     Exclusion,
     SiteJudgement,
@@ -503,9 +503,16 @@ def enumerate_distinct_muon_paths(
     end orbits. Two hops are equivalent when one symmetry operation maps the
     start onto the other start and the end onto the other end; when both
     endpoints lie on one orbit, a hop and its reverse are also equivalent. One
-    member of each class is returned: the first in length order (all members
-    have the same length). The operations are those of :func:`hop_symmetry_operations` for a
-    muon in ``charge_state``.
+    member of each class is returned: the first in order of length, then start,
+    then end, each rounded so float round-off cannot choose another member. The
+    operations are those of :func:`hop_symmetry_operations` for a muon in
+    ``charge_state``.
+
+    Each relaxed muon is taken with its cell's rigid host drift removed
+    (:func:`cell_host_drift`), the orbits are the pristine host's, and the returned
+    positions are in the reactant cell's frame: the pristine positions moved by the
+    reactant's drift. The hops, their lengths and their order do not depend on the
+    drift.
     """
 
     reactant = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -514,8 +521,9 @@ def enumerate_distinct_muon_paths(
     _validate_transition_state_cells(reactant, product)
     pristine_supercell = _pristine_supercell(pristine_structure, reactant)
 
-    reactant_muon = _single_muon_position(reactant)
-    product_muon = _single_muon_position(product)
+    reactant_drift = cell_host_drift(pristine_structure, reactant_structure)
+    reactant_muon = _wrap_unit(_single_muon_position(reactant) - reactant_drift)
+    product_muon = _drift_corrected_muon(pristine_structure, product_structure, product)
 
     symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
     if symmetry is None:
@@ -539,14 +547,28 @@ def enumerate_distinct_muon_paths(
 
     start_array = np.asarray(start_positions, dtype=float)
     end_array = np.asarray(end_positions, dtype=float)
-    deltas = nearest_image_delta_matrix(start_array, end_array, reactant.cell.array)
-    lengths = np.linalg.norm(deltas @ reactant.cell.array, axis=2)
-    mask = (lengths > tol) & (lengths <= float(max_distance_ang))
+    cell_array = np.asarray(reactant.cell.array, dtype=float)
+    deltas = nearest_image_delta_matrix(start_array, end_array, cell_array)
+    lengths = np.linalg.norm(deltas @ cell_array, axis=2)
+    # A hop at exactly the cutoff stays in however the cells drifted (round-off).
+    mask = (lengths > tol) & (lengths <= float(max_distance_ang) + _CUTOFF_ROUNDOFF_ANG)
     start_indexes, end_indexes = np.nonzero(mask)
     if start_indexes.size == 0:
         return ()
 
-    ordered_indexes = np.argsort(lengths[start_indexes, end_indexes], kind="stable")
+    start_keys = [_order_key(position) for position in start_array]
+    end_keys = [_order_key(position) for position in end_array]
+    ordered_indexes = np.asarray(
+        sorted(
+            range(len(start_indexes)),
+            key=lambda pair: (
+                round(float(lengths[start_indexes[pair], end_indexes[pair]]), 6),
+                start_keys[start_indexes[pair]],
+                end_keys[end_indexes[pair]],
+            ),
+        ),
+        dtype=int,
+    )
     pair_starts = start_indexes[ordered_indexes]
     pair_ends = end_indexes[ordered_indexes]
     classes = _pair_orbit_classes(
@@ -558,34 +580,23 @@ def enumerate_distinct_muon_paths(
         tol=tol,
     )
 
-    unique: dict[int, MuonPath] = {}
+    unique: dict[int, tuple[tuple[object, ...], MuonPath]] = {}
     for pair, root in enumerate(classes):
         if root in unique:
             continue
         start_index = int(pair_starts[pair])
         end_index = int(pair_ends[pair])
-        start_wrapped = _wrap_unit(start_array[start_index])
-        end_wrapped = _wrap_unit(end_array[end_index])
-        unique[root] = MuonPath(
-            start_fractional=(
-                float(start_wrapped[0]),
-                float(start_wrapped[1]),
-                float(start_wrapped[2]),
+        length = float(lengths[start_index, end_index])
+        unique[root] = (
+            (round(length, 6), end_keys[end_index], start_keys[start_index]),
+            MuonPath(
+                start_fractional=_wrap_fractional_clean(start_array[start_index] + reactant_drift),
+                end_fractional=_wrap_fractional_clean(end_array[end_index] + reactant_drift),
+                length_ang=length,
             ),
-            end_fractional=(
-                float(end_wrapped[0]),
-                float(end_wrapped[1]),
-                float(end_wrapped[2]),
-            ),
-            length_ang=float(lengths[start_index, end_index]),
         )
 
-    return tuple(
-        sorted(
-            unique.values(),
-            key=lambda path: (path.length_ang, path.end_fractional, path.start_fractional),
-        )
-    )
+    return tuple(path for _key, path in sorted(unique.values(), key=lambda item: item[0]))
 
 
 def equivalent_path_indexes(
@@ -607,7 +618,9 @@ def equivalent_path_indexes(
     one operation of :func:`hop_symmetry_operations` maps its start onto the path's start and
     its end onto the path's end (or, when both endpoints are one site, onto the end
     and start), and the two hops have the same nearest-image length. ``None`` marks
-    a hop that matches no path.
+    a hop that matches no path. Hops and paths are in the reactant cell's frame, as
+    :func:`enumerate_distinct_muon_paths` gives them; each is compared with the
+    reactant's rigid host drift removed.
     """
 
     reactant = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -620,23 +633,30 @@ def equivalent_path_indexes(
     operations = symmetry.operations
     rotations, translations = (np.asarray(array, dtype=float) for array in operations)
     cell = reactant.cell.array
+    reactant_drift = cell_host_drift(pristine_structure, reactant_structure)
     same_site = _orbits_coincide(
         np.asarray(
             _symmetry_equivalent_muon_positions(
-                operations, _single_muon_position(reactant), tol=tol
+                operations,
+                _drift_corrected_muon(pristine_structure, reactant_structure, reactant),
+                tol=tol,
             ),
             dtype=float,
         ),
         np.asarray(
             _symmetry_equivalent_muon_positions(
-                operations, _single_muon_position(product), tol=tol
+                operations,
+                _drift_corrected_muon(pristine_structure, product_structure, product),
+                tol=tol,
             ),
             dtype=float,
         ),
         tol=tol,
     )
-    path_starts = np.asarray([path.start_fractional for path in paths], dtype=float)
-    path_ends = np.asarray([path.end_fractional for path in paths], dtype=float)
+    path_starts = (
+        np.asarray([path.start_fractional for path in paths], dtype=float) - reactant_drift
+    )
+    path_ends = np.asarray([path.end_fractional for path in paths], dtype=float) - reactant_drift
     path_lengths = np.asarray([path.length_ang for path in paths], dtype=float)
 
     def lands_on(images: np.ndarray, targets: np.ndarray) -> np.ndarray:
@@ -645,8 +665,8 @@ def equivalent_path_indexes(
 
     matches: list[int | None] = []
     for start, end in hops:
-        start_array = np.asarray(start, dtype=float).reshape(3)
-        end_array = np.asarray(end, dtype=float).reshape(3)
+        start_array = np.asarray(start, dtype=float).reshape(3) - reactant_drift
+        end_array = np.asarray(end, dtype=float).reshape(3) - reactant_drift
         length = float(
             np.linalg.norm(
                 nearest_image_delta_matrix([start_array], [end_array], cell)[0, 0] @ cell
@@ -680,7 +700,9 @@ def hop_endpoints_reachable(
     reactant's muon onto it, within ``tol`` in each fractional coordinate as NEB
     endpoint alignment compares, and its end likewise from the product's muon. A hop
     with an unreachable endpoint needs that image relaxed separately. With no
-    detectable symmetry, only the relaxed positions themselves are reachable.
+    detectable symmetry, only the relaxed positions themselves are reachable. The
+    hops are in the reactant cell's frame; each muon is taken with its own cell's
+    rigid host drift removed, and the hops with the reactant's.
     """
 
     reactant = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -698,16 +720,22 @@ def hop_endpoints_reachable(
     # endpoint alignment (:func:`_operation_onto`) makes.
     lookups = tuple(
         _PeriodicLookup(
-            rotations @ _single_muon_position(atoms) + translations,
+            rotations @ _drift_corrected_muon(pristine_structure, structure, atoms) + translations,
             tol=float(np.nextafter(tol, np.inf)),
             per_coordinate=True,
         )
-        for atoms in (reactant, product)
+        for structure, atoms in ((reactant_structure, reactant), (product_structure, product))
     )
+    reactant_drift = cell_host_drift(pristine_structure, reactant_structure)
     reachable: list[tuple[bool, bool]] = []
     for start, end in hops:
         found = (
-            int(lookup.indexes(np.asarray(position, dtype=float).reshape(1, 3))[0]) >= 0
+            int(
+                lookup.indexes((np.asarray(position, dtype=float) - reactant_drift).reshape(1, 3))[
+                    0
+                ]
+            )
+            >= 0
             for lookup, position in zip(lookups, (start, end), strict=True)
         )
         reachable.append((next(found), next(found)))
@@ -860,16 +888,98 @@ def _distinct_images(operations: SymmetryOperations, position: np.ndarray, *, to
     return images[~duplicate]
 
 
+def cell_host_drift(pristine_structure: Structure, structure: Structure) -> np.ndarray:
+    """The rigid drift of ``structure``'s host lattice against the pristine host.
+
+    In ``structure``'s fractional coordinates, measured by
+    :func:`mufinder.science.muon_distortion.rigid_host_drift_median_supercell_fractional`
+    (the geometric median of the paired host ion displacements, which follows a rigid
+    translation exactly, turns with the cell and ignores the ions the muon pushes).
+    It is zero only when the host ions of the two structures cannot be paired; a
+    median that cannot be found raises :class:`EnergyBarrierError`. Every Energy Barriers calculation that
+    applies the pristine host's operations to a relaxed cell takes this drift out
+    first: an operation ``(R, t)`` of the pristine host maps a position ``x`` of a
+    cell drifted by ``d`` to ``R (x - d) + t + d``.
+    """
+
+    key = (_drift_cache_key(pristine_structure), _drift_cache_key(structure))
+    cached = _CELL_DRIFT_CACHE.get(key)
+    if cached is None:
+        cached = rigid_host_drift_median_supercell_fractional(
+            pristine_structure,
+            structure,
+            error=EnergyBarrierError,
+            unpaired_drift=(0.0, 0.0, 0.0),
+        )
+        if len(_CELL_DRIFT_CACHE) >= _CELL_DRIFT_CACHE_SIZE:
+            _CELL_DRIFT_CACHE.pop(next(iter(_CELL_DRIFT_CACHE)))
+        _CELL_DRIFT_CACHE[key] = cached
+    return np.asarray(cached, dtype=float)
+
+
+#: Drifts measured by :func:`cell_host_drift`, keyed by both structures' geometry, so
+#: a page refresh pairs each relaxed cell's host ions once however many hops share it.
+_CELL_DRIFT_CACHE: dict[tuple[object, object], tuple[float, float, float]] = {}
+_CELL_DRIFT_CACHE_SIZE = 256
+
+
+def _drift_cache_key(structure: Structure) -> tuple[object, ...]:
+    return (
+        tuple(str(label) for label in structure.species),
+        np.asarray(structure.lattice_vectors, dtype=float).tobytes(),
+        np.asarray(structure.fractional_positions, dtype=float).tobytes(),
+    )
+
+
+def drift_free_muon_host_fractional(
+    pristine_structure: Structure, structure: Structure
+) -> tuple[float, float, float]:
+    """``structure``'s muon with its cell's :func:`cell_host_drift` taken out.
+
+    In the pristine host's fractional coordinates, wrapped into the unit cell.
+    Raises :class:`EnergyBarrierError` when ``structure`` has no single muon.
+    """
+
+    muon_rows = [
+        index for index, label in enumerate(structure.species) if is_muon_label(str(label))
+    ]
+    if len(muon_rows) != 1:
+        raise EnergyBarrierError("The structure must contain exactly one muon.")
+    muon = structure.fractional_positions[muon_rows[0]]
+    detection = detect_supercell_matrix_from_lattices(
+        pristine_structure.lattice_vectors, structure.lattice_vectors
+    )
+    if not detection.is_supercell:
+        raise EnergyBarrierError("The structure's cell is not a supercell of the pristine host.")
+    matrix = np.asarray(detection.matrix, dtype=float)
+    free = (np.asarray(muon, dtype=float) - cell_host_drift(pristine_structure, structure)) @ matrix
+    wrapped = wrap_fractional(free, snap_tolerance=1e-9)
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
+
+
+def _operations_in_frame(operations: SymmetryOperations, drift: np.ndarray) -> SymmetryOperations:
+    """``operations`` of the pristine host as they act in a frame drifted by ``drift``.
+
+    ``(R, t)`` becomes ``(R, t + d - R d)``: the pristine operation applied with the
+    drift taken out and put back.
+    """
+
+    rotations, translations = (np.asarray(array, dtype=float) for array in operations)
+    shift = np.asarray(drift, dtype=float).reshape(3)
+    return rotations, translations + shift - rotations @ shift
+
+
 def _drift_corrected_muon(pristine_structure: Structure, structure: Structure, atoms: Atoms):
     """The muon of ``structure`` with any rigid drift of its host lattice removed."""
 
-    try:
-        drift = rigid_host_drift_supercell_fractional(
-            pristine_structure, structure, error=EnergyBarrierError
-        )
-    except EnergyBarrierError:
-        drift = (0.0, 0.0, 0.0)
-    return _wrap_unit(_single_muon_position(atoms) - np.asarray(drift, dtype=float))
+    return _wrap_unit(_single_muon_position(atoms) - cell_host_drift(pristine_structure, structure))
+
+
+def _order_key(position: Sequence[float] | np.ndarray) -> tuple[float, float, float]:
+    """A wrapped fractional position rounded to 1e-6, to order positions free of round-off."""
+
+    wrapped = np.mod(np.round(np.asarray(position, dtype=float).reshape(3), 6), 1.0) + 0.0
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
 
 def _pair_orbit_classes(
@@ -974,7 +1084,11 @@ def prepare_transition_state_structures(
     """Align reactant/product structures to one chosen path anchor pair.
 
     Each endpoint is moved onto its anchor by an operation of :func:`hop_symmetry_operations`
-    for a muon in ``charge_state``.
+    for a muon in ``charge_state``. The anchors are in the reactant cell's frame, as
+    :func:`enumerate_distinct_muon_paths` gives them. Each endpoint's operation is
+    found with its own cell's rigid host drift removed (:func:`cell_host_drift`), and both
+    are put in the reactant's frame, so the two endpoints' hosts differ only by the
+    relaxations around the muon, never by a rigid shift.
     """
 
     reactant = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -999,6 +1113,7 @@ def prepare_transition_state_structures(
         raise EnergyBarrierError(
             "Could not determine a symmetry operation for the selected transition-state path."
         )
+    reactant_drift = cell_host_drift(pristine_structure, reactant_structure)
     aligned_reactant, aligned_product = (
         _transform_structure_by_symmetry(
             pristine_supercell,
@@ -1008,8 +1123,13 @@ def prepare_transition_state_structures(
             symmetry=symmetry,
             symprec=symprec,
             tol=tol,
+            current_drift=drift,
+            target_drift=reactant_drift,
         )
-        for relaxed, target in ((reactant, reactant_target), (product, product_target))
+        for relaxed, target, drift in (
+            (reactant, reactant_target, reactant_drift),
+            (product, product_target, cell_host_drift(pristine_structure, product_structure)),
+        )
     )
 
     _reorder_atoms_like(aligned_reactant, aligned_product)
@@ -1469,12 +1589,14 @@ def _unwrapped_endpoint_pair(
     *,
     start_fractional: Sequence[float] | None = None,
     end_fractional: Sequence[float] | None = None,
+    already_unwrapped: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Return ``(r_frac, p_frac, muon_index)`` preserving the explicit unwrapped muon hop.
 
     Host atoms are unwrapped to their nearest periodic image between reactant and
     product, while the muon follows the exact unwrapped displacement ``(f_start, f_end)``
-    (preserving explicit multi-cell hops and half-cell ties).
+    (preserving explicit multi-cell hops and half-cell ties). With
+    ``already_unwrapped`` the given ends are that pair and are used as they are.
     """
 
     cell = np.asarray(reactant_atoms.cell.array, dtype=float)
@@ -1487,7 +1609,11 @@ def _unwrapped_endpoint_pair(
     )
     raw_start = r_raw[muon_index] if start_fractional is None else start_fractional
     raw_end = p_raw[muon_index] if end_fractional is None else end_fractional
-    f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, cell)
+    if already_unwrapped:
+        f_start = np.asarray(raw_start, dtype=float).reshape(3)
+        f_end = np.asarray(raw_end, dtype=float).reshape(3)
+    else:
+        f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, cell)
     r_frac[muon_index] = f_start
     p_frac[muon_index] = f_end
     return r_frac, p_frac, muon_index
@@ -1824,15 +1950,19 @@ def nearest_symmetry_image(
 
     The operations are those of :func:`hop_symmetry_operations` for a muon in ``charge_state``,
     computed on the **pristine** supercell matching ``target_cell_structure``.
-    Never inspects relaxed/distorted atom
-    coordinates from ``target_cell_structure``. Ties within ``1e-6`` Å prefer
-    pure translations (``R = I``) so eigenvectors are never rotated needlessly.
+    ``seed_fractional`` is a position free of rigid host drift, in the pristine frame;
+    ``target_fractional`` and the returned position are in ``target_cell_structure``'s
+    frame, the pristine host moved by that cell's rigid host drift
+    (:func:`cell_host_drift`), which is the only thing read from its atoms. Ties within
+    ``1e-6`` Å prefer pure translations (``R = I``) so eigenvectors are never rotated
+    needlessly.
     """
 
     pristine_supercell = _pristine_supercell_for_target(pristine_structure, target_cell_structure)
     lattice = np.asarray(pristine_supercell.cell.array, dtype=float)
+    frame_drift = cell_host_drift(pristine_structure, target_cell_structure)
 
-    seed_wrapped = _wrap_unit(np.asarray(seed_fractional, dtype=float).reshape(3))
+    seed_wrapped = _wrap_unit(np.asarray(seed_fractional, dtype=float).reshape(3) + frame_drift)
     target = np.asarray(target_fractional, dtype=float).reshape(3)
     if not (np.all(np.isfinite(seed_wrapped)) and np.all(np.isfinite(target))):
         raise EnergyBarrierError("Fractional coordinates must be finite 3-vectors.")
@@ -1851,7 +1981,9 @@ def nearest_symmetry_image(
 
     rotations, translations = symmetry.operations
     best_is_translation = True
-    for rotation, translation in zip(rotations, translations, strict=True):
+    for rotation, translation in zip(
+        *_operations_in_frame((rotations, translations), frame_drift), strict=True
+    ):
         rot_arr = np.asarray(rotation, dtype=float)
         trans_arr = np.asarray(translation, dtype=float)
         image = _wrap_unit(rot_arr @ seed_wrapped + trans_arr)
@@ -1877,10 +2009,22 @@ def _transform_structure_by_symmetry(
     symmetry: SpinSymmetry,
     symprec: float,
     tol: float,
+    current_drift: np.ndarray,
+    target_drift: np.ndarray,
 ) -> Atoms:
-    current_wrapped = np.mod(current_muon, 1.0)
+    """``relaxed`` moved by the operation that maps its muon onto ``target_muon``.
+
+    The operation is found in the pristine frame: ``current_muon`` with
+    ``current_drift`` (``relaxed``'s rigid host drift) removed is mapped onto
+    ``target_muon`` with ``target_drift`` (that of the frame ``target_muon`` is in)
+    removed. Every atom keeps its displacement from the muon, turned by the
+    operation's rotation, so the result's host is in the target's frame.
+    """
+
     target_wrapped = np.mod(target_muon, 1.0)
-    operation = _operation_onto(symmetry.operations, current_wrapped, target_wrapped, tol=tol)
+    current_pristine = _wrap_unit(np.asarray(current_muon, dtype=float) - current_drift)
+    target_pristine = _wrap_unit(target_wrapped - target_drift)
+    operation = _operation_onto(symmetry.operations, current_pristine, target_pristine, tol=tol)
     if operation is None:
         if symmetry.policy is SpinSymmetryPolicy.KEEP_SPINS:
             # Only to say why: would a positive muon's operations have reached it?
@@ -1888,7 +2032,7 @@ def _transform_structure_by_symmetry(
                 pristine, symprec=symprec, charge_state=POSITIVE_MUON_CHARGE_STATE
             )
             if with_reversal is not None and _operation_onto(
-                with_reversal.operations, current_wrapped, target_wrapped, tol=tol
+                with_reversal.operations, current_pristine, target_pristine, tol=tol
             ):
                 raise EnergyBarrierError(
                     "Selected path endpoint is related to the relaxed muon position only by a "
@@ -1897,7 +2041,7 @@ def _transform_structure_by_symmetry(
                 )
         crystal = _crystal_operations(pristine, symprec=symprec)
         if crystal is not None and _operation_onto(
-            crystal, current_wrapped, target_wrapped, tol=tol
+            crystal, current_pristine, target_pristine, tol=tol
         ):
             raise EnergyBarrierError(
                 "Selected path endpoint is related to the relaxed muon position only by "
@@ -1911,6 +2055,7 @@ def _transform_structure_by_symmetry(
 
     muon_index = _muon_index(relaxed)
     positions = relaxed.get_scaled_positions(wrap=True)
+    current_wrapped = np.mod(current_muon, 1.0)
     displacements = nearest_image_deltas(
         np.broadcast_to(current_wrapped, positions.shape), positions, relaxed.cell.array
     )
@@ -2002,6 +2147,8 @@ def _wrap_fractional_clean(position: Sequence[float] | np.ndarray) -> tuple[floa
 
 
 _FACE_IMAGE_TOL = 1e-9
+#: Round-off allowed above a hop-length cutoff, so a rigid drift cannot drop a hop at it.
+_CUTOFF_ROUNDOFF_ANG = 1e-9
 
 
 def _is_explicit_periodic_image(position: np.ndarray) -> bool:
@@ -2019,6 +2166,21 @@ def _is_explicit_periodic_image(position: np.ndarray) -> bool:
 def _clamp_unit_face_roundoff(position: np.ndarray) -> np.ndarray:
     clamped = np.where((position < 0.0) & (position >= -_FACE_IMAGE_TOL), 0.0, position)
     return np.where((clamped > 1.0) & (clamped <= 1.0 + _FACE_IMAGE_TOL), 1.0, clamped)
+
+
+def _product_muon_in_frame(raw_muon: np.ndarray, shift: np.ndarray) -> np.ndarray:
+    """Return the product's own muon moved by ``shift`` into the reactant's frame.
+
+    A position inside the unit cell, faces and their round-off included, stays inside
+    it, so moving it cannot make it read as an explicit periodic image; an explicit
+    image keeps its image.
+    """
+
+    raw = np.asarray(raw_muon, dtype=float).reshape(3)
+    moved = raw + np.asarray(shift, dtype=float).reshape(3)
+    if _is_explicit_periodic_image(raw):
+        return moved
+    return _wrap_unit(moved)
 
 
 def _unwrapped_hop_endpoints(
@@ -2359,11 +2521,22 @@ def _optimize_locus_clearance(
     r_end: np.ndarray | None = None,
     bounds_ang: Sequence[tuple[float, float]] | None = None,
     corridor_radius_ang: float | None = None,
+    order_origin_fractional: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float] | None:
     """Maximise host clearance over free locus coordinates ``u`` inside the allowed region.
 
+    Grid points of equal clearance (to 1e-5 Å) and path length (to 1e-6 Å) are
+    taken in the order of their fractional positions less
+    ``order_origin_fractional`` (:func:`_order_key`), so a rigid shift of the
+    locus and host with that origin picks the same point.
     Returns ``None`` when no point on the locus intersects the requested corridor or region.
     """
+
+    origin = (
+        np.zeros(3, dtype=float)
+        if order_origin_fractional is None
+        else np.asarray(order_origin_fractional, dtype=float)
+    )
 
     dim = int(basis_cartesian.shape[0])
     inv_lattice = np.linalg.inv(lattice)
@@ -2440,7 +2613,11 @@ def _optimize_locus_clearance(
             path_lens = np.abs(grid_u)
         order = sorted(
             range(len(grid_u)),
-            key=lambda i: (-round(float(clearances[i]), 5), float(path_lens[i])),
+            key=lambda i: (
+                -round(float(clearances[i]), 5),
+                round(float(path_lens[i]), 6),
+                _order_key(cart_grid[i] @ inv_lattice - origin),
+            ),
         )
         best_idx = order[0]
         best_u = float(grid_u[best_idx])
@@ -2522,7 +2699,11 @@ def _optimize_locus_clearance(
         path_lens = np.linalg.norm(coord_candidates, axis=1)
     best_idx = min(
         range(len(coord_candidates)),
-        key=lambda i: (-round(float(clearances[i]), 5), float(path_lens[i])),
+        key=lambda i: (
+            -round(float(clearances[i]), 5),
+            round(float(path_lens[i]), 6),
+            _order_key(cart_grid[i] @ inv_lattice - origin),
+        ),
     )
     best_u = coord_candidates[best_idx].copy()
     best_clearance = float(clearances[best_idx])
@@ -2907,7 +3088,8 @@ def transition_state_candidate_rank_key(
     every host atom); within each, a position on an endpoint last; then the verdict
     in search order, with ``Not a direct saddle`` after every other; then the
     distance to the finite unwrapped hop segment (to 1e-4 Å), then the fractional
-    position (to 1e-6), so floating-point noise never decides between equal-looking
+    position with the hop cell's rigid host drift taken out (to 1e-6, wrapped), so
+    neither floating-point noise nor the drift decides between equal-looking
     candidates.
     """
 
@@ -2916,8 +3098,19 @@ def transition_state_candidate_rank_key(
         candidate.on_endpoint,
         _VERDICT_RANK[candidate.verdict],
         round(float(candidate.hop_distance_ang or 0.0), 4),
-        tuple(round(float(value), 6) for value in candidate.fractional_position),
+        _drift_free_order_key(candidate),
     )
+
+
+def _drift_free_order_key(candidate: TransitionStateCandidate) -> tuple[float, float, float]:
+    """``candidate``'s position in the pristine frame, as :func:`_order_key` orders it."""
+
+    drift = (
+        candidate.site_judge.frame_drift
+        if candidate.site_judge is not None
+        else np.zeros(3, dtype=float)
+    )
+    return _order_key(np.asarray(candidate.fractional_position, dtype=float) - drift)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2974,6 +3167,9 @@ class CandidateSiteJudge:
     symprec: float
     occupancy_tolerance_ang: float
     _wyckoff_cache: dict[tuple, tuple[str, str | None]] = field(default_factory=dict)
+    #: The rigid host drift of the frame the positions are in (the hop's reactant
+    #: cell's), taken out to name a position's Wyckoff label in the pristine host.
+    frame_drift: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=float))
 
     def judge(
         self, unwrapped_fractional: Sequence[float] | np.ndarray, *, label: bool = True
@@ -3018,7 +3214,9 @@ class CandidateSiteJudge:
             )
         # The label is the host's, so it is remembered by the host position labelled: the
         # supercell's (spin-filtered) operations can be fewer than the host's.
-        f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)
+        f_host = _wrap_fractional_clean(
+            _wrap_fractional_clean(point - self.frame_drift) @ self.supercell_matrix
+        )
         key = tuple(int(value) for value in np.rint(np.asarray(f_host, dtype=float) * 1e6))
         cached = self._wyckoff_cache.get(key)
         if cached is None:
@@ -3149,6 +3347,12 @@ def discover_transition_state_candidates(
     :func:`transition_state_candidate_rank_key`. When the host's symmetry cannot be
     detected every candidate is ``Symmetry undetermined``, unless ``require_symmetry`` is
     set, when :class:`EnergyBarrierError` is raised before any candidate is generated.
+
+    The endpoints and every candidate are in the reactant cell's frame, the pristine
+    host moved by the reactant's rigid host drift (:func:`cell_host_drift`), as
+    :func:`enumerate_distinct_muon_paths` gives a hop: the operations are the pristine
+    host's as they act in that frame, the product is moved into it, and the special
+    Wyckoff positions are the pristine host's moved by the drift.
     """
 
     reactant_atoms = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -3160,18 +3364,27 @@ def discover_transition_state_candidates(
     ).astype(float)
     lattice = np.asarray(reactant_atoms.cell.array, dtype=float)
     inv_lattice = np.linalg.inv(lattice)
+    frame_drift = cell_host_drift(pristine_structure, reactant_structure)
+    product_shift = frame_drift - cell_host_drift(pristine_structure, product_structure)
 
     raw_start = (
         _raw_fractional_positions(reactant_atoms)[_muon_index(reactant_atoms)]
         if start_fractional is None
         else start_fractional
     )
+    own_product_muon = _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)]
     raw_end = (
-        _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)]
+        _product_muon_in_frame(own_product_muon, product_shift)
         if end_fractional is None
         else end_fractional
     )
-    f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, lattice)
+    if end_fractional is None and _is_explicit_periodic_image(own_product_muon):
+        # The product's own explicit image stays that image in the reactant's frame,
+        # even where the move brings it back inside the cell.
+        f_start = np.asarray(raw_start, dtype=float).reshape(3)
+        f_end = np.asarray(raw_end, dtype=float).reshape(3)
+    else:
+        f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, lattice)
     r_start = f_start @ lattice
     r_end = f_end @ lattice
     hop_len = float(np.linalg.norm(r_end - r_start))
@@ -3186,7 +3399,9 @@ def discover_transition_state_candidates(
     )
 
     symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
-    path_ops = symmetry.operations if symmetry is not None else None
+    path_ops = (
+        _operations_in_frame(symmetry.operations, frame_drift) if symmetry is not None else None
+    )
     symmetry_determined = path_ops is not None
     if path_ops is None and require_symmetry:
         # Fail before any seed is generated: the caller wants symmetry or nothing.
@@ -3202,7 +3417,7 @@ def discover_transition_state_candidates(
     # and always establish species-preserving minimum-image host correspondence (with the
     # muon matched explicitly) even when the endpoints already sit on their anchors.
     r_muon_now = _single_muon_position(reactant_atoms)
-    p_muon_now = _single_muon_position(product_atoms)
+    p_muon_now = _single_muon_position(product_atoms) + product_shift
     endpoints_aligned = nearest_image_distance(r_muon_now, f_start, lattice) <= max(
         float(symprec) * 10.0, 1e-3
     ) and nearest_image_distance(p_muon_now, f_end, lattice) <= max(float(symprec) * 10.0, 1e-3)
@@ -3214,7 +3429,12 @@ def discover_transition_state_candidates(
         )
     if endpoints_aligned:
         aligned_r_atoms = reactant_atoms.copy()
-        aligned_p_atoms = _align_atom_order_like(aligned_r_atoms, product_atoms)
+        # The product in the reactant's frame: moved by the difference of their drifts.
+        product_in_frame = product_atoms.copy()
+        product_in_frame.set_scaled_positions(
+            product_atoms.get_scaled_positions(wrap=False) + product_shift
+        )
+        aligned_p_atoms = _align_atom_order_like(aligned_r_atoms, product_in_frame)
     else:
         product_for_prepare = product_structure
         if list(reactant_atoms.numbers) != list(product_atoms.numbers) or _muon_index(
@@ -3246,6 +3466,7 @@ def discover_transition_state_candidates(
         aligned_p_atoms,
         start_fractional=f_start,
         end_fractional=f_end,
+        already_unwrapped=True,
     )
     mid_all_frac = np.mod(0.5 * (r_unwrapped_frac + p_unwrapped_frac), 1.0)
     host_fractional = np.delete(mid_all_frac, mid_muon_idx, axis=0)
@@ -3352,6 +3573,7 @@ def discover_transition_state_candidates(
                 r_start=r_start,
                 r_end=r_end,
                 corridor_radius_ang=corridor_radius,
+                order_origin_fractional=frame_drift,
             )
             if opt_result is None:
                 continue
@@ -3447,20 +3669,22 @@ def discover_transition_state_candidates(
         if (not require_unoccupied) or cand.clearance_ang > occupancy_tolerance_ang:
             raw_candidates.append(cand)
 
-    # 2. Unoccupied corridor special Wyckoff positions.
+    # 2. Unoccupied corridor special Wyckoff positions: the pristine host's, found about
+    # the hop with the drift taken out and moved into the hop's frame.
+    r_drift = frame_drift @ lattice
     for r_wyckoff in _corridor_special_wyckoff_points(
         pristine_structure,
         supercell_matrix,
         lattice,
-        f_start,
-        f_end,
-        r_start,
-        r_end,
+        f_start - frame_drift,
+        f_end - frame_drift,
+        r_start - r_drift,
+        r_end - r_drift,
         corridor_radius_ang=corridor_radius,
         occupancy_tolerance_ang=occupancy_tolerance_ang,
         symprec=symprec,
     ):
-        _append_geometric_candidate(r_wyckoff, source="wyckoff")
+        _append_geometric_candidate(r_wyckoff + r_drift, source="wyckoff")
 
     # 3. Voronoi / Delaunay shared-face, shared-edge, and cavity apertures.
     for r_voronoi in _voronoi_aperture_points(
@@ -3504,7 +3728,7 @@ def discover_transition_state_candidates(
             -round(cand.clearance_ang, 4),
             round(cand.path_length_ang, 4),
             _method_rank(cand.source),
-            cand.fractional_position,
+            _order_key(np.asarray(cand.fractional_position, dtype=float) - frame_drift),
         )
     )
     deduplicated: list[TransitionStateCandidate] = []
@@ -3540,6 +3764,7 @@ def discover_transition_state_candidates(
         supercell_matrix=np.asarray(supercell_matrix, dtype=float),
         symprec=float(symprec),
         occupancy_tolerance_ang=float(occupancy_tolerance_ang),
+        frame_drift=np.asarray(frame_drift, dtype=float),
     )
     labelled: list[TransitionStateCandidate] = []
     for cand in deduplicated:
@@ -3655,15 +3880,7 @@ def _catalogue_images(
         if operations is not None
         else (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
     )
-    try:
-        cell_drift = np.asarray(
-            rigid_host_drift_supercell_fractional(
-                pristine_structure, cell_structure, error=EnergyBarrierError
-            ),
-            dtype=float,
-        )
-    except EnergyBarrierError:
-        cell_drift = np.zeros(3, dtype=float)
+    cell_drift = cell_host_drift(pristine_structure, cell_structure)
     for key, structure in catalogue:
         try:
             atoms = _structure_to_atoms(structure, require_muon=True)
@@ -4111,8 +4328,13 @@ def snap_locus_to_max_clearance(
     corridor_radius_ang: float | None = None,
     anchor_cartesian_ang: Sequence[float] | None = None,
     uep_field: UepField | None = None,
+    order_origin_fractional: Sequence[float] | None = None,
 ) -> LocusEvaluation:
-    """Snap a point on ``locus`` to the maximum host-atom clearance within the corridor/bounds."""
+    """Snap a point on ``locus`` to the maximum host-atom clearance within the corridor/bounds.
+
+    Points of equal clearance are taken in the order of their positions less
+    ``order_origin_fractional`` (a candidate's frame drift), as discovery takes them.
+    """
 
     lattice = lattice_matrix(structure.lattice_vectors, error=EnergyBarrierError)
     host_frac = _host_positions_fractional(structure)
@@ -4143,6 +4365,11 @@ def snap_locus_to_max_clearance(
         r_end=r_end,
         bounds_ang=bounds_ang,
         corridor_radius_ang=corridor_radius_ang,
+        order_origin_fractional=(
+            None
+            if order_origin_fractional is None
+            else np.asarray(order_origin_fractional, dtype=float)
+        ),
     )
     if opt_result is None:
         raise EnergyBarrierError("No point on the locus lies within the requested search region.")
@@ -4905,8 +5132,10 @@ def seeded_intermediate_structure(
 ) -> Structure:
     """Build a NEB intermediate image from a relaxed TS structure or an unrelaxed TS seed.
 
-    - When ``relaxed_ts_structure`` is provided, carries it onto ``ts_fractional``
-      via the full space-group operation ``(R, t + m)``, permutes host atoms into
+    - When ``relaxed_ts_structure`` is provided, takes its rigid host drift out (against
+      ``pristine_structure``, else against the endpoints' midpoint host), carries it
+      onto ``ts_fractional`` via the full space-group operation ``(R, t + m)`` in the
+      endpoints' frame (the pristine host moved by ``reactant``'s drift), permutes host atoms into
       ``reactant``'s exact atom order, enforces collinear host and muon spin
       correspondence (aligning a reversal of every spin only where the operations of
       :func:`hop_symmetry_operations` for ``charge_state`` allow one),
@@ -4960,7 +5189,7 @@ def seeded_intermediate_structure(
                     fractional_positions=[list(row) for row in _wrap_unit(mid_frac[host_mask])],
                 )
             ts_drift_super = np.asarray(
-                rigid_host_drift_supercell_fractional(
+                rigid_host_drift_median_supercell_fractional(
                     drift_reference, relaxed_ts_structure, error=EnergyBarrierError
                 ),
                 dtype=float,
@@ -4968,9 +5197,16 @@ def seeded_intermediate_structure(
 
         ts_frac = _wrap_unit(ts_atoms.get_scaled_positions(wrap=True) - ts_drift_super)
         ts_muon_wrapped = ts_frac[ts_muon_idx]
+        # The pristine host's operations act on the drift-free saddle; its images are put
+        # in the endpoints' frame. Against the midpoint host the saddle is in it already.
+        frame_drift = (
+            cell_host_drift(pristine_structure, reactant)
+            if pristine_structure is not None
+            else np.zeros(3, dtype=float)
+        )
 
         target_raw = (
-            ts_muon_wrapped
+            _wrap_unit(ts_muon_wrapped + frame_drift)
             if ts_fractional is None
             else np.asarray(ts_fractional, dtype=float).reshape(3)
         )
@@ -5023,7 +5259,7 @@ def seeded_intermediate_structure(
         for rotation, translation in zip(*operations, strict=True):
             rot = np.asarray(rotation, dtype=float)
             trans = np.asarray(translation, dtype=float)
-            img_muon = rot @ ts_muon_wrapped + trans
+            img_muon = rot @ ts_muon_wrapped + trans + frame_drift
             delta_mu = np.asarray(
                 nearest_image_delta(img_muon, target_unwrapped, cell), dtype=float
             )
@@ -5032,7 +5268,7 @@ def seeded_intermediate_structure(
                 continue
             geometrically_matched = True
             shift_m = np.rint(target_unwrapped + delta_mu - img_muon)
-            total_translation = trans + shift_m
+            total_translation = trans + frame_drift + shift_m
             transformed_frac = ts_frac @ rot.T + total_translation
 
             order = _permute_ts_atoms_like_reactant(

@@ -94,7 +94,10 @@ from mufinder.persistence.project_codec import (
     decode_preserved_site_annotations,
     stopping_site_from_dict,
 )
-from mufinder.science.energy_barriers import nudge_along_transverse_imaginary_mode
+from mufinder.science.energy_barriers import (
+    drift_free_muon_host_fractional,
+    nudge_along_transverse_imaginary_mode,
+)
 from mufinder.science.lattice import (
     nearest_image_distance,
     nearest_image_distance_matrix,
@@ -2411,8 +2414,10 @@ def _transition_state_host_position(
                 delta = delta - np.round(delta)
                 unchanged = float(np.max(np.abs(delta))) <= 1e-7
             if unchanged:
+                # The seed's position was saved with the Energy Barriers drift taken
+                # out (promoted peaks, nudged saddles), so it is read back the same way.
                 try:
-                    return host_frame_muon_fractional(host, seed_structure)
+                    return drift_free_muon_host_fractional(host, seed_structure)
                 except (MuonDistortionError, ValueError):
                     pass
         if site.relaxation_run_id is not None:
@@ -4947,11 +4952,15 @@ def _host_frame_or_mapped_muon_fractional(
     structure: Structure,
     supercell_matrix: Sequence[Sequence[int]] | None,
 ) -> tuple[float, float, float] | None:
-    """Return the muon's host-cell fractional position, mapping supercell coordinates on fallback."""
+    """Return the muon's host-cell fractional position, mapping supercell coordinates on fallback.
+
+    The cell's rigid host drift is taken out the Energy Barriers way
+    (:func:`mufinder.science.energy_barriers.drift_free_muon_host_fractional`).
+    """
 
     if host is not None:
         try:
-            return host_frame_muon_fractional(host, structure)
+            return drift_free_muon_host_fractional(host, structure)
         except (MuonDistortionError, ValueError):
             pass
     muon_super = muon_fractional_position_from_cell(structure)

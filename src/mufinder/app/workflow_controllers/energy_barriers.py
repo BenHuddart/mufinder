@@ -91,7 +91,9 @@ from mufinder.science.energy_barriers import (
     TransitionStateCandidate,
     TransitionStateDiscovery,
     band_distances_ang,
+    cell_host_drift,
     discover_transition_state_candidates,
+    drift_free_muon_host_fractional,
     hop_cartesian_vector,
     imaginary_mode_tangent_angle_deg,
     nearest_symmetry_image,
@@ -105,11 +107,7 @@ from mufinder.science.spin_symmetry import (
     SpinSymmetryPolicy,
     spin_policy_for_charge_state,
 )
-from mufinder.science.muon_distortion import (
-    MuonDistortionError,
-    host_frame_muon_fractional,
-    rigid_host_drift_supercell_fractional,
-)
+from mufinder.science.muon_distortion import MuonDistortionError
 from mufinder.science.quantum_phonons import (
     PhononCalculation,
     PhononParseError,
@@ -1415,12 +1413,18 @@ class EnergyBarriersController(CompletedRowEditsController):
                 host.lattice_vectors, hop_candidate.reactant.structure.lattice_vectors
             )
 
-        # Convert the explorer's Cartesian position to host-cell fractional coordinates,
-        # and also keep the exact supercell fractional coordinate so AFM supercells
-        # with k != 0 never fold across magnetic sublattices.
-        host_frac = wrap_fractional(
-            lattice_cart_to_frac(payload.cartesian_position_ang, host.lattice_vectors)
-        )
+        # The explorer's position is in the hop's frame, the pristine host moved by the
+        # initial endpoint cell's rigid host drift; the saddle relaxes in a pristine
+        # supercell, so the drift is taken out.
+        position_ang = np.asarray(payload.cartesian_position_ang, dtype=float)
+        if hop_candidate is not None:
+            position_ang = position_ang - cell_host_drift(
+                host, hop_candidate.reactant.structure
+            ) @ np.asarray(hop_candidate.reactant.structure.lattice_vectors, dtype=float)
+        # Convert it to host-cell fractional coordinates, and also keep the exact
+        # supercell fractional coordinate so AFM supercells with k != 0 never fold
+        # across magnetic sublattices.
+        host_frac = wrap_fractional(lattice_cart_to_frac(position_ang, host.lattice_vectors))
         origin = "symmetry_locus" if payload.locus_dimension < 3 else "manual"
         metadata: dict[str, Any] = {
             "locus_dimension": int(payload.locus_dimension),
@@ -1445,7 +1449,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         if hop_candidate is not None and supercell_matrix is not None:
             super_frac = wrap_fractional(
                 lattice_cart_to_frac(
-                    payload.cartesian_position_ang,
+                    position_ang,
                     hop_candidate.reactant.structure.lattice_vectors,
                 ),
                 snap_tolerance=1e-9,
@@ -1836,7 +1840,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         host_id = record.host_structure_id or document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
         if host is not None and candidate is not None:
-            target_muon = _structure_muon_supercell_fractional(host, candidate.structure)
+            # The muon in the structure's own frame, the one nearest_symmetry_image compares in.
+            target_muon = _structure_muon_own_fractional(candidate.structure)
             if target_muon is not None:
                 try:
                     imag_vectors = [
@@ -5502,16 +5507,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             band_tangent = np.asarray(nearest_image_delta(next_frac, prev_frac, lattice)) @ lattice
             peak_struct = self._image_structure("peak", peak_image)
-            host_id = record.host_structure_id or document.project.host_structure_id
-            host = document.structures.get(host_id) if host_id is not None else None
-            if host is not None:
-                try:
-                    drift = rigid_host_drift_supercell_fractional(
-                        host, peak_struct, error=EnergyBarrierError
-                    )
-                    peak_frac = peak_frac - np.asarray(drift, dtype=float)
-                except (EnergyBarrierError, ValueError):
-                    pass
             rotated = self._rotate_mode_to_target(
                 document,
                 peak_struct,
@@ -6027,10 +6022,8 @@ def _saved_ts_locus_text(ts_meta: Mapping[str, object], record: StoppingSite) ->
     return "3D general"
 
 
-def _structure_muon_supercell_fractional(
-    host: Structure, structure: Structure
-) -> np.ndarray | None:
-    """Return ``structure``'s drift-corrected muon position in its own supercell fractional frame."""
+def _structure_muon_raw_fractional(structure: Structure) -> np.ndarray | None:
+    """Return ``structure``'s single muon position as stored, or ``None``."""
 
     muon_indices = [idx for idx, sp in enumerate(structure.species) if is_muon_label(sp)]
     if len(muon_indices) != 1:
@@ -6038,12 +6031,28 @@ def _structure_muon_supercell_fractional(
     muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
     if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
         return None
-    try:
-        drift = rigid_host_drift_supercell_fractional(host, structure, error=MuonDistortionError)
-    except (MuonDistortionError, ValueError):
-        drift = (0.0, 0.0, 0.0)
+    return muon_frac
+
+
+def _structure_muon_own_fractional(structure: Structure) -> np.ndarray | None:
+    """Return ``structure``'s single muon position, wrapped, in its own frame."""
+
+    muon_frac = _structure_muon_raw_fractional(structure)
+    if muon_frac is None:
+        return None
+    return np.asarray(wrap_fractional(muon_frac, snap_tolerance=1e-9), dtype=float)
+
+
+def _structure_muon_supercell_fractional(
+    host: Structure, structure: Structure
+) -> np.ndarray | None:
+    """Return ``structure``'s drift-corrected muon position in its own supercell fractional frame."""
+
+    muon_frac = _structure_muon_raw_fractional(structure)
+    if muon_frac is None:
+        return None
     return np.asarray(
-        wrap_fractional(muon_frac - np.asarray(drift, dtype=float), snap_tolerance=1e-9),
+        wrap_fractional(muon_frac - cell_host_drift(host, structure), snap_tolerance=1e-9),
         dtype=float,
     )
 
@@ -6135,7 +6144,7 @@ def _ts_host_fractional(
 ) -> tuple[float, float, float]:
     if isinstance(candidate, QuantumSourceCandidate):
         try:
-            return host_frame_muon_fractional(host, candidate.structure)
+            return drift_free_muon_host_fractional(host, candidate.structure)
         except (MuonDistortionError, ValueError):
             pass
     return (

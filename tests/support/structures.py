@@ -18,6 +18,7 @@ import numpy as np
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, Structure
+from mufinder.science.ase_bridge import is_muon_label
 
 Vector = Sequence[float]
 
@@ -201,6 +202,112 @@ def relaxed_muon_supercell(
         species=species,
         fractional_positions=positions,
         parent_structure_id=host.id,
+    )
+
+
+def rigidly_drifted(structure: Structure, drift_ang: Vector) -> Structure:
+    """``structure`` with every atom, its muon included, moved by ``drift_ang`` (Cartesian, Å).
+
+    A relaxation can leave the whole host lattice translated against the pristine
+    host; this builds such a cell. Positions are wrapped into the cell.
+    """
+
+    lattice = np.asarray(structure.lattice_vectors, dtype=float)
+    shift = np.asarray(drift_ang, dtype=float) @ np.linalg.inv(lattice)
+    return Structure(
+        label=structure.label,
+        lattice_vectors=[list(row) for row in structure.lattice_vectors],
+        species=list(structure.species),
+        fractional_positions=[
+            [float(value) for value in np.mod(np.asarray(position, dtype=float) + shift, 1.0)]
+            for position in structure.fractional_positions
+        ],
+        parent_structure_id=structure.parent_structure_id,
+        properties=copy.deepcopy(structure.properties),
+    )
+
+
+def host_operation_image(
+    structure: Structure,
+    repeats: Sequence[int],
+    rotation: np.ndarray,
+    translation: Vector,
+) -> Structure:
+    """A diagonal ``repeats`` supercell moved by one host operation, every atom with it.
+
+    ``rotation`` and ``translation`` act on host fractional coordinates; each
+    supercell position ``f`` goes to ``(rotation @ (f * repeats) + translation) /
+    repeats``, wrapped into the cell. Atoms keep their order.
+    """
+
+    counts = np.asarray([float(value) for value in repeats])
+    positions = np.asarray(structure.fractional_positions, dtype=float) * counts
+    moved = (positions @ np.asarray(rotation, dtype=float).T + np.asarray(translation)) / counts
+    return Structure(
+        label=structure.label,
+        lattice_vectors=[list(row) for row in structure.lattice_vectors],
+        species=list(structure.species),
+        fractional_positions=[[float(v) for v in row] for row in np.mod(moved, 1.0)],
+        parent_structure_id=structure.parent_structure_id,
+        properties=copy.deepcopy(structure.properties),
+    )
+
+
+#: A threefold rotation about c of :func:`hexagonal_magnesium_oxide_host` (P3m1).
+HEXAGONAL_THREEFOLD = np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]], dtype=float)
+HEXAGONAL_REPEATS = (3, 3, 2)
+
+
+def hexagonal_cell_relaxed_everywhere() -> tuple[Structure, Structure]:
+    """The hexagonal host and a 3×3×2 cell whose muon, at a general site, moved every ion.
+
+    Each ion moves away from the muon by ``0.12 exp(-(r - r_nearest) / 2.5 Å)``, so
+    no ion is left at its pristine site.
+    """
+
+    host = hexagonal_magnesium_oxide_host()
+    cell = relaxed_muon_supercell(
+        host, HEXAGONAL_REPEATS, (2.0 / 3.0 + 0.11, 1.0 / 3.0 + 0.05, 0.31)
+    )
+    return host, pushed_from_muon(cell, nearest_ang=0.12, decay_ang=2.5, least_ang=0.0)
+
+
+def pushed_from_muon(
+    structure: Structure,
+    *,
+    nearest_ang: float = 0.2,
+    decay_ang: float = 1.0,
+    least_ang: float = 0.05,
+) -> Structure:
+    """``structure`` with the host ions near its muon pushed radially away from it.
+
+    The nearest ion moves ``nearest_ang``; farther ions move less, by
+    ``exp(-(r - r_nearest) / decay_ang)``, and ions that would move less than
+    ``least_ang`` stay put: the local relaxation a muon leaves in a relaxed cell.
+    """
+
+    lattice = np.asarray(structure.lattice_vectors, dtype=float)
+    positions = np.asarray(structure.fractional_positions, dtype=float)
+    muon_rows = [row for row, label in enumerate(structure.species) if is_muon_label(str(label))]
+    (muon_row,) = muon_rows
+    deltas = positions - positions[muon_row]
+    deltas -= np.rint(deltas)
+    vectors = deltas @ lattice
+    distances = np.linalg.norm(vectors, axis=1)
+    host_rows = [row for row in range(len(positions)) if row != muon_row]
+    nearest = min(distances[host_rows])
+    moved = positions.copy()
+    for row in host_rows:
+        amount = nearest_ang * np.exp(-(distances[row] - nearest) / decay_ang)
+        if amount >= least_ang:
+            moved[row] += (amount * vectors[row] / distances[row]) @ np.linalg.inv(lattice)
+    return Structure(
+        label=structure.label,
+        lattice_vectors=[list(row) for row in structure.lattice_vectors],
+        species=list(structure.species),
+        fractional_positions=[[float(v) for v in row] for row in np.mod(moved, 1.0)],
+        parent_structure_id=structure.parent_structure_id,
+        properties=copy.deepcopy(structure.properties),
     )
 
 

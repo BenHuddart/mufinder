@@ -2088,7 +2088,24 @@ defined by two of these modules, and a pinned count may only fall.
        counterparts (``magnetic_counterparts``) and catalogue matches and
        candidates (``catalogue_site_matches``, ``catalogue_site_candidates``)
        use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
-       operations by spin itself.
+       operations by spin itself. Those operations are the pristine host's. In
+       Energy Barriers, ``cell_host_drift`` in the same module, over
+       ``rigid_host_drift_median_supercell_fractional`` in
+       ``mufinder.science.muon_distortion`` (the geometric median of the paired
+       host displacements, which follows a rigid translation exactly and turns
+       with the cell), is
+       the one frame rule they are applied under: each relaxed cell's rigid host
+       drift is taken out before an operation acts on its muon, and a hop's positions,
+       its transition-state candidates, its preview supercell
+       (``energy_barrier_path_preview_structure``) and both NEB endpoints and the
+       intermediate image are in the hop's initial endpoint cell's frame, the
+       pristine host moved by that cell's drift. A saved transition state and a
+       magnetic counterpart are in the pristine frame, where a new relaxation starts.
+       ``evaluate_path_barriers`` in ``mufinder.services.source_candidates`` matches
+       band endpoints and the band peak to the relaxations they stand for as given
+       or, failing that, with each structure's drift taken out.
+       The Quantum Corrections principal axes (``site_image_rotation``) apply the
+       operations to the raw relaxed and phonon muon positions.
    * - ``mufinder.science.ase_bridge``
      - Structure to ASE ``Atoms`` (``structure_to_ase_atoms`` with
        ``skip_muon``, ``sanitize_symbols`` and ``record_species_labels``),
@@ -2100,7 +2117,11 @@ defined by two of these modules, and a pinned count may only fall.
        cell, muon-site matching and one-to-one atom mapping, and carrying the
        pairing to a symmetry-equivalent site
        (``equivalent_site_distortion``). The nuclear-relaxation and
-       dipolar-field distortion corrections both use it.
+       dipolar-field distortion corrections both use it. Two rigid host drift
+       measures share that pairing: the gated centroid
+       (``rigid_host_drift_supercell_fractional``) for the distortion readouts,
+       and the geometric median (``geometric_median``,
+       ``rigid_host_drift_median_supercell_fractional``) for Energy Barriers.
    * - ``mufinder.science.relaxation_analysis``
      - Grouping relaxed muon sites into distinct sites: symmetry-aware
        nearest-image distances (``symmetry_distance_matrix``), connected

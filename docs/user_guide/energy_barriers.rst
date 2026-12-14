@@ -455,6 +455,8 @@ structures to enumerate distinct muon paths. The current implementation:
 - requires the same atom count and species ordering in both endpoints;
 - requires exactly one muon in each endpoint structure;
 - constructs a pristine supercell matching the relaxed endpoint cell;
+- takes each relaxed muon with its own cell's rigid host drift removed (see
+  `Where hop positions are`_);
 - enumerates symmetry-equivalent muon start and end positions in that supercell;
 - measures each candidate hop from a start position to the nearest periodic
   image of an end position, which is the shortest hop in hexagonal and other
@@ -464,7 +466,8 @@ structures to enumerate distinct muon paths. The current implementation:
 - discards zero-length self-maps before returning any same-site or cross-site
   path candidates;
 - groups the candidate hops by full symmetry operations and keeps one hop per
-  group.
+  group: the first by length, then start, then end position, each rounded so
+  floating-point round-off never picks another member of the group.
 
 Two hops are equivalent only when one symmetry operation maps the start of one
 onto the start of the other and its end onto the other's end. When both
@@ -473,6 +476,44 @@ equivalent. Equal length alone is not enough: from the 4c site of CoF₂ two
 families of 3.32 Å hops pass the nearest fluorine at very different
 distances, and they are generated as two paths. Every hop in a group has the
 same length.
+
+Where hop positions are
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A relaxation can leave the whole host lattice translated by a small rigid
+drift against the pristine host, often a few thousandths of an ångström. The
+symmetry operations are the pristine host's, so they relate muon positions only
+once that drift is taken out. MuFinder measures each relaxed cell's drift as the
+geometric median of the shifts of its host ions against their pristine sites:
+the shift nearest to all of them, summing distances. A rigid translation of
+the whole cell changes it by exactly that translation, it turns with the cell,
+and the few ions the muon pushes aside do not move it. Where the relaxation
+around a site keeps that site's symmetry, the part of the drift along the
+directions that symmetry leaves free is a convention, which other measures
+put a few thousandths of an ångström elsewhere, so hop lengths carry an
+uncertainty of about 0.001–0.003 Å. On this page MuFinder:
+
+- enumerates hops, matches stored hops and judges whether a stored hop is still
+  a hop with every muon taken relative to its own cell's host, so hops, their
+  lengths and their order do not depend on the drift;
+- gives a hop's start and end, its transition-state candidates and its catalogue
+  notes in the initial endpoint cell's frame: the pristine positions moved by
+  that cell's drift. A hop's start at the relaxed initial site is that site's
+  relaxed muon position;
+- draws a hop before its band in the pristine supercell moved by the same drift,
+  so markers and candidates sit where they do against the initial cell's host;
+- writes both NEB endpoints and any intermediate image in that frame too: the
+  final endpoint is moved by the difference of the two cells' drifts, so a band
+  never interpolates a rigid shift of the host;
+- saves a transition state with the drift taken out again, since its relaxation
+  starts from the pristine supercell;
+- compares a band's endpoints with the endpoint relaxations, and its peak with a
+  linked transition state, as given and, when they differ, with each structure's
+  drift taken out, so a band from drifted cells still matches a saddle relaxed in
+  the pristine supercell.
+
+The UEP sampled along a hop and at its candidates is read at the positions as
+given, without the drift taken out.
 
 Which symmetry is used
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -592,7 +633,7 @@ If no valid symmetry-distinct hop can be constructed, no row is added and the
 The ``Hops`` table has these columns:
 
 - ``Hop``, the two sites named from their ``StoppingSite`` records, then the
-  straight-line unwrapped hop length (``8g · site 1 → 16m · site 2 · 1.719 Å``),
+  straight-line unwrapped hop length (``8g · site 1 → 16m · site 2 · 1.718 Å``),
   with the charge state when the page holds more than one. Rows that would
   share a name also give the hop's direction in the host's axes when it tells
   them apart (``along c``, ``along [1 -1 0]``, with the components scaled to a
@@ -903,7 +944,9 @@ A hop before its band
 ---------------------
 
 Selecting a hop that has no finished band shows, in the viewer, the undistorted
-pristine supercell that matches the relaxed endpoint cell, framed on the hop.
+pristine supercell that matches the relaxed endpoint cell, moved by the initial
+endpoint cell's rigid host drift (see `Where hop positions are`_), framed on
+the hop.
 Markers show the initial and final muon positions and an arrow joins them, from
 the start to the nearest periodic image of the end, so the migration direction
 is clear without relaxed host distortions. When a transition state is linked, a
@@ -936,7 +979,7 @@ Configuration UI
 
 The first line of the configuration dialog names the hops it is for as the
 ``Hop`` column does, each in single quotes with its length
-(``Included paths: '8g · site 1 → 16m · site 2 · 1.719 Å'``). When the
+(``Included paths: '8g · site 1 → 16m · site 2 · 1.718 Å'``). When the
 page holds both charge states the name carries the charge state too
 (``Included paths: '4c · site 1 → 4c · site 1 · positive muon · 1.59 Å'``), and
 hops the page tells apart by their direction name it. For more than three hops the line names the

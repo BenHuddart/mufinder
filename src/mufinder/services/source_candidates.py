@@ -64,6 +64,7 @@ from mufinder.domain.models import (
 from mufinder.persistence.codec import float_triplet_or_none, uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
+    cell_host_drift,
     EnergyBarrierError,
     MagneticCounterpart,
     MuonPath,
@@ -707,6 +708,45 @@ def _structures_match_by_host_symmetry(
         ):
             return True
     return False
+
+
+def _without_host_drift(host: Structure | None, structure: Structure) -> Structure:
+    """``structure`` with its cell's rigid host drift against ``host`` taken out."""
+
+    if host is None or not host.species:
+        return structure
+    drift = cell_host_drift(host, structure)
+    if not np.any(drift):
+        return structure
+    positions = np.asarray(structure.fractional_positions, dtype=float) - drift
+    return replace(
+        structure, fractional_positions=[[float(c) for c in row] for row in positions.tolist()]
+    )
+
+
+def _structures_match_in_host_frame(
+    host: Structure | None,
+    reference: Structure,
+    other: Structure,
+    *,
+    charge_state: str | None,
+) -> bool:
+    """Whether ``other`` is ``reference`` or a hop-symmetry image of it, as given or with drift taken out.
+
+    Structures that match as given still match. Otherwise each structure's rigid
+    host drift against ``host`` is removed and they are compared again, so a band
+    image from cells that drifted differently from ``reference`` still matches it.
+    """
+
+    if _structures_match_geometry(other, reference) or _structures_match_by_host_symmetry(
+        host, reference, other, charge_state=charge_state
+    ):
+        return True
+    reference = _without_host_drift(host, reference)
+    other = _without_host_drift(host, other)
+    return _structures_match_geometry(other, reference) or _structures_match_by_host_symmetry(
+        host, reference, other, charge_state=charge_state
+    )
 
 
 def structure_from_transition_state_image(
@@ -2410,7 +2450,10 @@ def energy_barrier_path_preview_structure(
 ) -> Structure:
     """Return the pristine supercell a generated path is drawn in.
 
-    The host is expanded to the initial endpoint's relaxed cell. Raises
+    The host is expanded to the initial endpoint's relaxed cell and moved by that
+    cell's rigid host drift
+    (:func:`~mufinder.science.energy_barriers.cell_host_drift`), the frame the hop's
+    positions and its transition-state candidates are in. Raises
     ``ValueError`` with a user-facing reason when there is no document or host,
     a lattice is malformed, or the endpoint cell is not an integer supercell of
     the host.
@@ -2435,8 +2478,13 @@ def energy_barrier_path_preview_structure(
         )
 
     expanded_structure, _spins = build_supercell_structure(host, matrix.tolist())
+    drift = cell_host_drift(host, candidate.reactant.structure)
     return replace(
         expanded_structure,
+        fractional_positions=[
+            [float(value) for value in np.asarray(position, dtype=float) + drift]
+            for position in expanded_structure.fractional_positions
+        ],
         label=f"{energy_barrier_source_label(candidate)} preview",
         origin="energy_barriers_path_preview",
         parent_structure_id=host.id,
@@ -4354,13 +4402,8 @@ def _neb_endpoint_revision_matches(
                 band_image,
                 parent_structure_id=candidate.structure.parent_structure_id,
             )
-            if _structures_match_geometry(
-                band_struct, candidate.structure
-            ) or _structures_match_by_host_symmetry(
-                host,
-                candidate.structure,
-                band_struct,
-                charge_state=charge_state,
+            if _structures_match_in_host_frame(
+                host, candidate.structure, band_struct, charge_state=charge_state
             ):
                 return True, ""
         except ValueError:
@@ -4621,14 +4664,8 @@ def evaluate_path_barriers(
                         "NEB peak geometry is unavailable to verify a match with the linked "
                         "transition state; direct-saddle ZPE was not applied to the NEB barrier."
                     )
-                elif not (
-                    _structures_match_geometry(peak_structure, saddle.structure)
-                    or _structures_match_by_host_symmetry(
-                        host,
-                        saddle.structure,
-                        peak_structure,
-                        charge_state=endpoint_charge,
-                    )
+                elif not _structures_match_in_host_frame(
+                    host, saddle.structure, peak_structure, charge_state=endpoint_charge
                 ):
                     geometries_differ = True
                     neb_notes.append(

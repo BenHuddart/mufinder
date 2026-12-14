@@ -2549,7 +2549,7 @@ def test_main_window_generates_energy_barrier_paths_with_user_max_length(
         origin="muon_relaxation",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         species=["Si", "Si", "H:mu"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.52, 0.5, 0.5], [0.25, 0.25, 0.25]],
+        fractional_positions=[[0.98, 0.0, 0.0], [0.52, 0.5, 0.5], [0.25, 0.25, 0.25]],
         parent_structure_id=host.id,
         properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
     )
@@ -2558,7 +2558,7 @@ def test_main_window_generates_energy_barrier_paths_with_user_max_length(
         origin="muon_relaxation",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
         species=["Si", "Si", "H:mu"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.52, 0.5, 0.5], [0.75, 0.25, 0.25]],
+        fractional_positions=[[0.98, 0.0, 0.0], [0.52, 0.5, 0.5], [0.75, 0.25, 0.25]],
         parent_structure_id=host.id,
         properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
     )

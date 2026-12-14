@@ -12,27 +12,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mufinder.castep_io.cell_parser import parse_cell_file
-from mufinder.domain.models import Structure
 from mufinder.science.quantum_phonons import parse_phonon_path
 from mufinder.services.principal_zpes import site_principal_zpes
-from tests.support.symmetry_hosts import gdru2si2_host
+from tests.support.symmetry_hosts import gdru2si2_host, gdru2si2_relaxed_site
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
 
 
-def _relaxed(number: int) -> Structure:
-    cell = parse_cell_file(FIXTURES / f"GdRu2Si2_site{number}-out.cell")
-    return Structure(
-        label=f"site {number} relaxed",
-        lattice_vectors=[list(row) for row in cell.lattice_vectors],
-        species=list(cell.species),
-        fractional_positions=[list(row) for row in cell.fractional_positions],
-    )
-
-
 def _principal(number: int, **overrides):
-    arguments = {"host": gdru2si2_host(), "relaxed_site": _relaxed(number)} | overrides
+    arguments = {"host": gdru2si2_host(), "relaxed_site": gdru2si2_relaxed_site(number)} | overrides
     return site_principal_zpes(
         parse_phonon_path(FIXTURES / f"GdRu2Si2_site{number}.phonon"), **arguments
     )
@@ -63,7 +51,7 @@ def test_site_1s_axes_are_turned_onto_its_relaxed_cell() -> None:
 
 
 def test_a_relaxed_site_whose_muon_is_no_image_keeps_the_phonon_frame() -> None:
-    other = _relaxed(2)
+    other = gdru2si2_relaxed_site(2)
     principal = _principal(1, relaxed_site=other)
 
     assert not principal.at_relaxed_site

@@ -139,7 +139,7 @@ NEB_FARMS = 4
 NEB_FORCE_TOL_EV_ANG = 0.08
 NEB_GRID = (3, 3, 3)
 PHONON_GRID = (3, 3, 3)
-# The automatic cutoff keeps only the 1.375 Å hop of site 1 across the Gd plane;
+# The automatic cutoff keeps only the 1.380 Å hop of site 1 across the Gd plane;
 # 3 Å also takes the 2.944 Å in-plane hop to 1', whose transition state is site 2.
 SAME_SITE_MAX_PATH_ANG = 3.0
 PHONON_FARMS = 4
