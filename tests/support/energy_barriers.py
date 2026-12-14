@@ -166,12 +166,15 @@ def seed_relaxed_transition_state(
     phonon_zpe_eV: float | None = None,
     phonon_scope: str = "muon_only",
     phonon_file: Path | None = None,
+    muon_constraint: str | None = None,
 ):
     """Save a transition state in the Site catalogue and relax it in ``charge_state``.
 
     With ``phonon_zpe_eV`` or ``phonon_file``, also bind a completed muon
-    Hessian to it in Quantum Corrections. Returns the record, its relaxation
-    job, its relaxed structure and the Hessian result (or ``None``).
+    Hessian to it in Quantum Corrections. ``muon_constraint`` (``"symmetry"`` or
+    ``"fixed"``) is recorded on the relaxation's result as the constraint the run
+    was written with. Returns the record, its relaxation job, its relaxed
+    structure and the Hessian result (or ``None``).
     """
 
     from mufinder.services.stopping_sites import (
@@ -222,6 +225,9 @@ def seed_relaxed_transition_state(
     result_data: dict[str, object] = {}
     if total_energy_eV is not None:
         result_data["final_energy_eV"] = total_energy_eV
+    if muon_constraint is not None:
+        result_data["muon_constraint"] = muon_constraint
+        result_data["workflow_owns_ionic_constraints"] = True
     result = _Result(
         calculation_run_id=run.id,
         derived_structure_ids=[relaxed.id],

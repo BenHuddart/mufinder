@@ -3494,7 +3494,12 @@ Controller summary
        card's Hessian lines, the catalogue-match notes and the saved table's
        short cell and tooltip use it, and ``hessian_is_pre_screen`` decides
        when a count is only a pre-screen (no relaxation, or a muon force over
-       its tolerance or not recorded). It rewords
+       its tolerance or not recorded). A missing force is checked when the
+       finished, converged relaxation held the muon by symmetry: the run's own
+       result records that constraint, and
+       ``relaxation_held_muon_by_symmetry`` in ``services/muon_hessians.py``
+       reads it onto ``MuonHessianLine.muon_held_by_symmetry`` for a current
+       result only. It rewords
        ``evaluate_hessian_saddle_verdict``'s verdicts without changing a
        check, so a count never claims a saddle's connectivity. It carries the
        imaginary-mode vs hop/band tangent angle

@@ -12,6 +12,7 @@ import pytest
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun
 from mufinder.domain.workflows import (
+    MUON_RELAXATION_DEFINITION_CALC_TYPE,
     QUANTUM_SINGLEPOINT_CALC_TYPE,
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
 )
@@ -344,3 +345,83 @@ def test_a_running_legacy_singlepoint_outranks_an_earlier_definitions_result(
 
     assert line.disposition is OwnerDisposition.ACTIVE
     assert line.job_id == legacy.id
+
+
+def _symmetry_held_saddle(tmp_path: Path, *, constraint: str | None = "symmetry"):
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, job, _structure, phonon = seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.4, muon_constraint=constraint
+    )
+    assert phonon is not None
+    phonon.data["muon_zpe_modes"] = [{"frequency_cm": f} for f in (-350.0, 1100.0, 1300.0)]
+    run = next(run for run in document.runs.values() if run.job_id == job.id)
+    return document, record, run
+
+
+def test_a_converged_symmetry_constrained_relaxation_holds_the_muon_by_symmetry(
+    tmp_path: Path,
+) -> None:
+    document, record, _run = _symmetry_held_saddle(tmp_path)
+
+    line = muon_hessian_line(document, record.source_key, role="saddle")
+
+    assert line.disposition is OwnerDisposition.USABLE
+    assert line.verdict is not None
+    assert line.verdict.unconstrained_muon_force_eV_per_A is None
+    assert line.muon_held_by_symmetry is True
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["fixed", "unrecorded", "not_owned", "not_converged", "row_says_symmetry"],
+)
+def test_only_the_runs_own_recorded_symmetry_constraint_holds_the_muon(
+    tmp_path: Path, change: str
+) -> None:
+    document, record, run = _symmetry_held_saddle(
+        tmp_path, constraint="fixed" if change == "fixed" else "symmetry"
+    )
+    data = document.results[run.result_id].data
+    if change in ("unrecorded", "row_says_symmetry"):
+        data.pop("muon_constraint")
+        data.pop("workflow_owns_ionic_constraints")
+    if change == "not_owned":
+        data.pop("workflow_owns_ionic_constraints")
+    if change == "not_converged":
+        run.convergence_achieved = None
+    if change == "row_says_symmetry":
+        # The row's settings now (or the hop's symmetry now) do not upgrade the run.
+        relaxations = CalculationDefinition(
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+            parameters={
+                "configuration": {
+                    "rows": [
+                        {"label": document.jobs[run.job_id].label, "muon_constraint": "symmetry"}
+                    ]
+                }
+            },
+        )
+        document.calculations[relaxations.id] = relaxations
+
+    line = muon_hessian_line(document, record.source_key, role="saddle")
+
+    assert line.muon_held_by_symmetry is False
+
+
+def test_a_stale_hessian_is_never_held_by_the_current_relaxations_symmetry(
+    tmp_path: Path,
+) -> None:
+    document, record, _run = _symmetry_held_saddle(tmp_path)
+    phonon = next(
+        result
+        for result in document.results.values()
+        if result.data.get("muon_zpe_total_eV") == 0.4
+    )
+    phonon.data["source_relaxation_run_id"] = "00000000-0000-0000-0000-000000000001"
+
+    line = muon_hessian_line(document, record.source_key, role="saddle")
+
+    assert line.disposition is OwnerDisposition.STALE
+    assert line.muon_held_by_symmetry is False

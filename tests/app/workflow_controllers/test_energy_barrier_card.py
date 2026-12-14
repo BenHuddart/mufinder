@@ -112,6 +112,7 @@ def _hessian(
     force: float | None = 0.01,
     unrelaxed: bool = False,
     all_frequencies: tuple[float, ...] | None = None,
+    held: bool = False,
     **extra,
 ) -> MuonHessianLine:
     """A Hessian line; by default a relaxed geometry whose force check passed."""
@@ -135,6 +136,7 @@ def _hessian(
         scope=scope,  # type: ignore[arg-type]
         assessment=TransitionStateHessianAssessment(source_state, verdict),
         zpe_eV=zpe_eV,
+        muon_held_by_symmetry=held,
         **extra,
     )
 
@@ -1460,6 +1462,92 @@ _WORDING_CASES = [
         "Pre-screen",
     ),
     (
+        "held-muon-only-one",
+        {
+            "frequencies": _ONE_MODE,
+            "force": None,
+            "held": True,
+        },
+        "One unstable mode with the host fixed",
+        "on a symmetry element, where the force across it is zero by symmetry",
+        False,
+        "Unstable",
+    ),
+    (
+        "held-muon-only-none",
+        {
+            "frequencies": _NO_MODE,
+            "force": None,
+            "held": True,
+        },
+        "No unstable mode with the host fixed ⚠",
+        "on a symmetry element, where the force across it is zero by symmetry",
+        True,
+        "Minimum",
+    ),
+    (
+        "held-muon-only-two",
+        {
+            "frequencies": _TWO_MODES,
+            "force": None,
+            "held": True,
+        },
+        "2 unstable modes with the host fixed ⚠",
+        "on a symmetry element, where the force across it is zero by symmetry",
+        True,
+        "Unstable",
+    ),
+    (
+        "held-full-cell-one",
+        {
+            "frequencies": _ONE_MODE,
+            "force": None,
+            "held": True,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_ONE_MODE),
+        },
+        "One unstable mode in the full cell",
+        "on a symmetry element, where the force across it is zero by symmetry",
+        False,
+        "Unstable",
+    ),
+    (
+        "held-full-cell-none",
+        {
+            "frequencies": _NO_MODE,
+            "force": None,
+            "held": True,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_NO_MODE),
+        },
+        "No unstable mode in the full cell ⚠",
+        "on a symmetry element, where the force across it is zero by symmetry",
+        True,
+        "Minimum",
+    ),
+    (
+        "held-full-cell-two",
+        {
+            "frequencies": _TWO_MODES,
+            "force": None,
+            "held": True,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_TWO_MODES),
+        },
+        "2 unstable modes in the full cell ⚠",
+        "on a symmetry element, where the force across it is zero by symmetry",
+        True,
+        "Unstable",
+    ),
+    (
+        "held-force-fails",
+        {"frequencies": _ONE_MODE, "force": 0.5, "held": True},
+        "Pre-screen: 1 unstable mode with the host fixed ⚠",
+        "exceeds the force tolerance",
+        True,
+        "Pre-screen",
+    ),
+    (
         "near-zero",
         {"frequencies": (-350.0, 3.0, 1300.0)},
         "Near-zero mode ⚠",
@@ -1604,7 +1692,12 @@ def test_the_reserved_phrases_appear_only_for_the_evidence_they_name(tmp_path: P
     _projection, card = _card(document)
     rendered.extend(("linked-hop", owner, text) for owner, text in _card_texts(card))
 
-    one_mode_cases = {"relaxed-muon-only-one", "relaxed-full-cell-one"}
+    one_mode_cases = {
+        "relaxed-muon-only-one",
+        "relaxed-full-cell-one",
+        "held-muon-only-one",
+        "held-full-cell-one",
+    }
     for case_id, owner, text in rendered:
         lowered = text.lower()
         assert _RESERVED_PATH_PHRASE not in lowered, (case_id, owner, text)

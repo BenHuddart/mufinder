@@ -6403,3 +6403,55 @@ def test_the_saved_table_tooltip_names_the_earlier_geometry_a_hessian_read(
         "Hessian: Pre-screen: 1 unstable mode with the host fixed (earlier geometry)"
         in row.tooltip.splitlines()
     )
+
+
+@pytest.mark.parametrize(
+    ("constraint", "cell", "verdict"),
+    [
+        ("symmetry", "1 imag (muon)", "One unstable mode with the host fixed"),
+        ("fixed", "1 imag (pre-screen)", "Pre-screen: 1 unstable mode with the host fixed"),
+    ],
+    ids=["held-by-symmetry", "fixed-muon"],
+)
+def test_a_relaxation_that_held_the_muon_by_symmetry_counts_as_force_checked(
+    tmp_path: Path, constraint: str, cell: str, verdict: str
+) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _attach_endpoint_energies_and_zpe(
+        service, document, source, reactant_zpe_eV=0.6, product_zpe_eV=0.58
+    )
+    ts_record, ts_job, _s, phonon = _seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.5, muon_constraint=constraint
+    )
+    assert phonon is not None
+    _set_muon_modes(phonon, (-350.0, 1100.0, 1300.0))
+    _attach_comparable_relaxation_rows(
+        document,
+        [
+            document.jobs[UUID(source["reactant_job_id"])],
+            document.jobs[UUID(source["product_job_id"])],
+            ts_job,
+        ],
+    )
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    controller.refresh_view()
+
+    hop_row = view.sources[-1][0]
+    assert f"Saddle Hessian: {verdict}" in hop_row.tooltip.splitlines()
+    saved = next(
+        item
+        for item in view.transition_state_explorer.saved_calls[-1][0]
+        if item.site_id == str(ts_record.id)
+    )
+    assert saved.hessian == cell
+    assert f"Hessian: {verdict}" in saved.tooltip.splitlines()
+    card = controller.hop_card("source-key")
+    assert card.lines["hessian"].status == verdict
+    held_text = "where the force across it is zero by symmetry"
+    assert any(held_text in text for text in card.lines["hessian"].details) is (
+        constraint == "symmetry"
+    )

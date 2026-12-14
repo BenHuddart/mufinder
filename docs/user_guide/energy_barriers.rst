@@ -313,10 +313,15 @@ The step card
     ``One unstable mode in the full cell``, ``No unstable mode with the host
     fixed ⚠`` or ``2 unstable modes with the host fixed ⚠`` (nudge off the
     ridge). None of them says which sites the geometry joins: only a
-    converged band shows that. A Hessian on a geometry that is not a
-    relaxation result, or whose force exceeded its tolerance or was not
-    recorded (a relaxation that held the muon by symmetry or fixed it records
-    none), is a pre-screen with its count in digits (``Pre-screen: 1 unstable
+    converged band shows that. A converged relaxation that held the muon on a
+    symmetry element records no unconstrained force but counts as checked:
+    the force across the element is zero by symmetry and the relaxation
+    converged the rest, and the line's detail says so. The constraint read is
+    the one that run was written with, not the hop's symmetry now. A Hessian
+    on a geometry that is not a relaxation result, or whose force exceeded its
+    tolerance (whatever the constraint), or that records no force otherwise
+    (a muon fixed at a position, or a run whose constraint is not recorded),
+    is a pre-screen with its count in digits (``Pre-screen: 1 unstable
     mode with the host fixed``, ``Pre-screen: near-zero mode ⚠``, or
     ``Pre-screen: 2 unstable muon modes ⚠`` for a full-cell result without its
     full spectrum). The saved table's tooltip and the Hops table's tooltip use

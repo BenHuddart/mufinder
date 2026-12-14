@@ -797,13 +797,17 @@ _COUNTED_VERDICTS = frozenset(
 )
 
 
-def hessian_is_pre_screen(verdict: HessianSaddleVerdict) -> bool:
+def hessian_is_pre_screen(verdict: HessianSaddleVerdict, *, held_by_symmetry: bool = False) -> bool:
     """Whether a Hessian verdict counts modes at a geometry not shown to be stationary.
 
     So it is when the geometry is not a relaxation result, when the relaxation's
     unconstrained muon force exceeds its tolerance, or when no such force is
-    recorded (a relaxation that held the muon by symmetry or fixed it records
-    none). Its modes are then a pre-screen, whatever their count.
+    recorded. ``held_by_symmetry`` (the finished relaxation the Hessian read held
+    the muon on a symmetry element,
+    :func:`~mufinder.services.muon_hessians.relaxation_held_muon_by_symmetry`)
+    stands in for a missing force: across the element the force is zero by
+    symmetry and the relaxation converged the rest. A recorded force over
+    tolerance stays a pre-screen whatever the constraint.
     """
 
     if verdict.kind in (
@@ -811,7 +815,18 @@ def hessian_is_pre_screen(verdict: HessianSaddleVerdict) -> bool:
         HessianVerdictKind.NON_STATIONARY_FORCE,
     ):
         return True
-    return verdict.kind in _COUNTED_VERDICTS and verdict.unconstrained_muon_force_eV_per_A is None
+    return (
+        verdict.kind in _COUNTED_VERDICTS
+        and verdict.unconstrained_muon_force_eV_per_A is None
+        and not held_by_symmetry
+    )
+
+
+#: Why a symmetry-held relaxation counts as force-checked without a recorded force.
+HELD_BY_SYMMETRY_TEXT = (
+    "The muon is held on a symmetry element, where the force across it is zero by symmetry, "
+    "and the relaxation converged the rest."
+)
 
 
 def unstable_modes_text(count: int, scope: str | None) -> str:
@@ -829,7 +844,9 @@ def unstable_modes_text(count: int, scope: str | None) -> str:
     return f"{count} unstable modes {where}"
 
 
-def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
+def hessian_verdict_wording(
+    verdict: HessianSaddleVerdict, *, held_by_symmetry: bool = False
+) -> tuple[str, str]:
     """The Energy Barriers page's words for a Hessian verdict: ``(status, detail)``.
 
     The words claim no more than the Hessian shows. A count of unstable modes
@@ -837,10 +854,22 @@ def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
     with the host fixed, or the chosen cell); it does not say which sites the
     geometry joins. A Hessian at a geometry that is not a relaxation result, or
     whose force check failed or could not be made, is a ``Pre-screen`` with its
-    count in digits. The checks behind each verdict are
+    count in digits; ``held_by_symmetry`` is :func:`hessian_is_pre_screen`'s, and
+    when it stands in for a missing force the detail says why. The checks behind each verdict are
     :func:`~mufinder.services.quantum_results.evaluate_hessian_saddle_verdict`'s.
     """
 
+    status, detail = _verdict_wording(verdict, held_by_symmetry=held_by_symmetry)
+    if (
+        held_by_symmetry
+        and verdict.unconstrained_muon_force_eV_per_A is None
+        and verdict.kind in _COUNTED_VERDICTS
+    ):
+        detail = f"{detail} {HELD_BY_SYMMETRY_TEXT}" if detail else HELD_BY_SYMMETRY_TEXT
+    return status, detail
+
+
+def _verdict_wording(verdict: HessianSaddleVerdict, *, held_by_symmetry: bool) -> tuple[str, str]:
     scope = verdict.phonon_scope
     where = _SCOPE_WHERE.get(scope, _SCOPE_WHERE[PHONON_SCOPE_FULL_CELL])
     count = verdict.total_morse_index
@@ -849,7 +878,7 @@ def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
     near_zero = verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0
     if kind is HessianVerdictKind.INCOMPLETE and "incomplete_muon_modes" in flags:
         return _sentence_case(verdict.label), verdict.detail
-    if hessian_is_pre_screen(verdict):
+    if hessian_is_pre_screen(verdict, held_by_symmetry=held_by_symmetry):
         # Without the full-cell spectrum only the muon modes were counted.
         spectrum_missing = "incomplete_full_spectrum" in flags
         if spectrum_missing:
@@ -980,12 +1009,17 @@ def hessian_card_line(
         return HopCardLine(status=line.reason, details=notes, tone="warning")
 
     verdict = line.verdict
-    pre_screen = verdict is not None and hessian_is_pre_screen(verdict)
-    status, verdict_detail = hessian_verdict_wording(verdict) if verdict else ("completed", "")
+    held = line.muon_held_by_symmetry
+    pre_screen = verdict is not None and hessian_is_pre_screen(verdict, held_by_symmetry=held)
+    status, verdict_detail = (
+        hessian_verdict_wording(verdict, held_by_symmetry=held) if verdict else ("completed", "")
+    )
     # Where the verdict's words are for a transition state, an endpoint gets its own.
     endpoint_detail = _endpoint_detail(line) if role == "endpoint" else None
     if endpoint_detail is not None:
-        status, verdict_detail = endpoint_detail
+        held_clause = HELD_BY_SYMMETRY_TEXT if HELD_BY_SYMMETRY_TEXT in verdict_detail else ""
+        status = endpoint_detail[0]
+        verdict_detail = " ".join(text for text in (endpoint_detail[1], held_clause) if text)
     mark = ""
     if line.disposition is OwnerDisposition.STALE:
         mark = "unconfirmed" if line.source_state is PhononZpeSource.UNCONFIRMED else "earlier"
@@ -998,7 +1032,7 @@ def hessian_card_line(
         and verdict.kind is HessianVerdictKind.LOCAL_MINIMUM
     )
     details: list[str] = []
-    if verdict_detail and not endpoint_minimum:
+    if verdict_detail:
         details.append(verdict_detail)
     # The saddle's Hessian is asked for with the host fixed; whatever else is
     # wrong with a result, one in another scope says so.
@@ -1044,7 +1078,7 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
     verdict = line.verdict
     if verdict is None:
         return "completed"
-    if hessian_is_pre_screen(verdict):
+    if hessian_is_pre_screen(verdict, held_by_symmetry=line.muon_held_by_symmetry):
         return PRE_SCREEN_TEXT
     if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
         return ENDPOINT_MINIMUM_TEXT
@@ -1057,7 +1091,7 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
         return ENDPOINT_HOST_UNSTABLE_TEXT
     if _full_cell_unverified(line):
         return ENDPOINT_UNCONFIRMED_TEXT
-    return hessian_verdict_wording(verdict)[0]
+    return hessian_verdict_wording(verdict, held_by_symmetry=line.muon_held_by_symmetry)[0]
 
 
 def _full_cell_unverified(line: MuonHessianLine) -> bool:
@@ -1079,7 +1113,9 @@ def _endpoint_detail(line: MuonHessianLine) -> tuple[str, str] | None:
     """
 
     verdict = line.verdict
-    if verdict is None or hessian_is_pre_screen(verdict):
+    if verdict is None or hessian_is_pre_screen(
+        verdict, held_by_symmetry=line.muon_held_by_symmetry
+    ):
         return None
     if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
         minimum = (
