@@ -806,7 +806,8 @@ def hessian_is_pre_screen(verdict: HessianSaddleVerdict, *, held_by_symmetry: bo
     the muon on a symmetry element,
     :func:`~mufinder.services.muon_hessians.relaxation_held_muon_by_symmetry`)
     stands in for a missing force: across the element the force is zero by
-    symmetry and the relaxation converged the rest. A recorded force over
+    symmetry if the host kept that symmetry (an assumption, not checked) and
+    the relaxation converged the rest. A recorded force over
     tolerance stays a pre-screen whatever the constraint.
     """
 
@@ -824,8 +825,8 @@ def hessian_is_pre_screen(verdict: HessianSaddleVerdict, *, held_by_symmetry: bo
 
 #: Why a symmetry-held relaxation counts as force-checked without a recorded force.
 HELD_BY_SYMMETRY_TEXT = (
-    "The muon is held on a symmetry element, where the force across it is zero by symmetry, "
-    "and the relaxation converged the rest."
+    "The muon is held on a symmetry element: the force across it is zero by symmetry if "
+    "the host kept that symmetry, which is not checked, and the relaxation converged the rest."
 )
 
 

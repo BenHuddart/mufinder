@@ -128,7 +128,8 @@ def relaxation_held_muon_by_symmetry(
     never from the row's current settings or the hop's symmetry now. The run must
     have completed and converged (``convergence_achieved``, or the result's
     ``geom_converged``). On such an element the muon force across it is zero by
-    symmetry and the relaxation converged the rest, so the geometry counts as
+    symmetry if the host kept that symmetry, which is assumed and not checked,
+    and the relaxation converged the rest, so the geometry counts as
     force-checked though no unconstrained force was recorded. A muon fixed at a
     position, an unrelaxed source, or a run whose constraint is not recorded is
     not held by symmetry.

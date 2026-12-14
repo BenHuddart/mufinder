@@ -315,8 +315,9 @@ The step card
     ridge). None of them says which sites the geometry joins: only a
     converged band shows that. A converged relaxation that held the muon on a
     symmetry element records no unconstrained force but counts as checked:
-    the force across the element is zero by symmetry and the relaxation
-    converged the rest, and the line's detail says so. The constraint read is
+    the force across the element is zero by symmetry if the host kept that
+    symmetry, which is assumed and not checked, and the relaxation converged
+    the rest. The line's detail says so. The constraint read is
     the one that run was written with, not the hop's symmetry now. A Hessian
     on a geometry that is not a relaxation result, or whose force exceeded its
     tolerance (whatever the constraint), or that records no force otherwise

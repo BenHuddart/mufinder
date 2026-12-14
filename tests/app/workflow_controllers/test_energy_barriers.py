@@ -6451,7 +6451,7 @@ def test_a_relaxation_that_held_the_muon_by_symmetry_counts_as_force_checked(
     assert f"Hessian: {verdict}" in saved.tooltip.splitlines()
     card = controller.hop_card("source-key")
     assert card.lines["hessian"].status == verdict
-    held_text = "where the force across it is zero by symmetry"
+    held_text = "zero by symmetry if the host kept that symmetry, which is not checked"
     assert any(held_text in text for text in card.lines["hessian"].details) is (
         constraint == "symmetry"
     )
