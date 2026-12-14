@@ -1196,8 +1196,9 @@ words.
   full spectrum, an unrelaxed full-cell result counts its muon modes alone
   (``Pre-screen: 2 unstable muon modes ⚠``); a relaxed one reads
   ``Incomplete full Hessian ⚠`` whatever its force, as that check comes
-  first. A pre-screen's ZPE still enters ``Fwd + ΔZPE`` and ``Rev + ΔZPE``
-  when its count allows, so those values are pre-screens too.
+  first. A pre-screen whose force is only missing still gives its ZPE to
+  ``Fwd + ΔZPE`` and ``Rev + ΔZPE`` when its count allows, so those values are
+  pre-screens too; a force over the tolerance leaves the ZPE out.
 - **Held by symmetry.** A converged relaxation that held the muon on a
   symmetry element records no unconstrained force but counts as checked: the
   force across the element is zero by symmetry, provided the host kept that

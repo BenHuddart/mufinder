@@ -146,7 +146,8 @@ def hessian_verdict_wording(
         frequencies = ", ".join(f"{freq:.1f}" for freq in verdict.host_imaginary_frequencies_cm)
         return (
             f"{plural(count, 'unstable mode')} {where}, {host} of the host {WARNING_MARK}",
-            f"Unstable host modes: {frequencies} cm⁻¹." if frequencies else "",
+            (f"Unstable host modes: {frequencies} cm⁻¹." if frequencies else "")
+            + (" Acoustic modes unverified." if "acoustic_modes_unverified" in flags else ""),
         )
     if kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
         return unstable_modes_text(1, scope), ""

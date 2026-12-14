@@ -48,3 +48,17 @@ def test_only_a_symmetry_held_relaxation_stands_in_for_a_missing_force(held: boo
     assert hessian_is_pre_screen(
         _verdict((-350.0, 1100.0, 1300.0), force=0.5), held_by_symmetry=held
     )
+
+
+def test_a_host_instability_with_unverified_acoustic_modes_says_so() -> None:
+    verdict = _verdict(
+        (-350.0, 1100.0, 1300.0),
+        scope="full_cell",
+        force=0.01,
+        phonon_mode_eigenvalues_cm=[-350.0, -80.0, -30.0, 0.0, 0.1, 1100.0, 1300.0],
+    )
+
+    status, detail = hessian_verdict_wording(verdict)
+
+    assert status.endswith("of the host ⚠")
+    assert detail.endswith("Acoustic modes unverified.")

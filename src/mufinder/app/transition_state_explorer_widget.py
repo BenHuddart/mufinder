@@ -131,7 +131,9 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
 )
 
 #: When Nudge off ridge… is available: the rule is ``saved_transition_state_actions``'.
-NUDGE_UNAVAILABLE_TOOLTIP = "Available when a current Hessian finds 2 or more unstable muon modes."
+NUDGE_UNAVAILABLE_TOOLTIP = (
+    "Needs a current Hessian with its mode file and 2 or more unstable muon modes."
+)
 
 #: The angle at a candidate between the directions to the hop's two sites.
 PATH_BEND_HEADER = "Path bend"
@@ -1565,7 +1567,7 @@ class _VerdictCard(QFrame):
         self.sentence_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.sentence_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.metrics_label = ElidingLabel("", self)
-        self.metrics_label.setAccessibleName("Selected candidate's clearance")
+        self.metrics_label.setAccessibleName("Selected candidate's clearance, path bend and UEP")
         style_hint_text(self.metrics_label)
         # The live metrics share the title's row, leaving the sentence the card's height.
         self.metrics_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

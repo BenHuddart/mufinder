@@ -2079,8 +2079,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             return f"This hop's link to '{record.name}' is out of date."
         if not projection.saddle_actions.can_nudge:
             return (
-                f"'{record.name}' needs a current Hessian with 2 or more unstable muon modes "
-                "before nudging off the ridge."
+                f"'{record.name}' needs a current Hessian with its mode file and 2 or more "
+                "unstable muon modes."
             )
         if not projection.row_state.can_change_saddle:
             return "Wait for the hop's NEB job to finish before changing its transition state."

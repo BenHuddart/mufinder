@@ -594,7 +594,7 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     )
     assert not explorer._nudge_off_ridge_button.isEnabled()
     assert explorer._nudge_off_ridge_button.toolTip() == (
-        "Available when a current Hessian finds 2 or more unstable muon modes."
+        "Needs a current Hessian with its mode file and 2 or more unstable muon modes."
     )
     explorer._open_modes_button.click()
     assert modes == ["ts-saddle"]
@@ -1894,7 +1894,9 @@ def test_the_verdict_card_shows_the_selected_row(explorer, qapp, row, title, ton
     # The angle at the candidate is the Path bend, as the table's column names it.
     assert f"Path bend {table.item(row, 4).text()}" in card.metrics_label.text()
     assert "Angle" not in card.metrics_label.text()
-    assert card.metrics_label.accessibleName() == "Selected candidate's clearance"
+    assert (
+        card.metrics_label.accessibleName() == "Selected candidate's clearance, path bend and UEP"
+    )
 
 
 @pytest.mark.parametrize("mode", [THEME_LIGHT, THEME_DARK])
