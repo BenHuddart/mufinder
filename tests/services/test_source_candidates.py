@@ -4966,7 +4966,8 @@ def test_evaluate_path_barriers_marks_a_pre_screen_zpe_and_words_exclusions_as_t
     assert values[0] is None
     assert (
         "Transition-state ZPE was excluded from the quantum barrier: its Hessian reads "
-        "Pre-screen: 1 unstable mode with the host fixed ⚠, and the correction needs a checked "
+        "Pre-screen: 1 unstable mode with the host fixed ⚠ (|F_μ| = 0.2500 eV/Å exceeds the "
+        "tolerance 0.05 eV/Å), and the correction needs a checked "
         "Hessian with exactly one unstable mode and two real muon modes."
     ) in notes
     assert not any(_SADDLE_ORDER_CLAIM.search(note) for note in notes)

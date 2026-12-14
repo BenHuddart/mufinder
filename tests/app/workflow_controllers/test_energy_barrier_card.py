@@ -550,6 +550,29 @@ def test_a_stale_result_that_records_no_force_is_a_pre_screen_of_the_earlier_geo
     assert line.tone == "warning"
 
 
+@pytest.mark.parametrize(
+    ("source_state", "detail"),
+    [
+        (PhononZpeSource.EARLIER, "The Hessian run on the earlier geometry recorded no"),
+        (PhononZpeSource.UNCONFIRMED, "No unconstrained muon force is recorded for this geometry"),
+    ],
+)
+def test_only_a_known_earlier_geometry_is_named_in_a_stale_pre_screens_detail(
+    source_state: PhononZpeSource, detail: str
+) -> None:
+    line = hessian_card_line(
+        _hessian(
+            OwnerDisposition.STALE,
+            frequencies=(-350.0, 1100.0, 1300.0),
+            force=None,
+            source_state=source_state,
+        ),
+        role="saddle",
+    )
+
+    assert line.details[0].startswith(detail)
+
+
 def test_a_job_an_earlier_configuration_holds_is_named_beside_the_rows_status(
     tmp_path: Path,
 ) -> None:
@@ -1553,7 +1576,7 @@ _WORDING_CASES = [
         "symmetry-unrecorded",
         {"frequencies": _ONE_MODE, "force": None, "symmetry": SymmetryCredit.UNRECORDED},
         "Pre-screen: 1 unstable mode with the host fixed",
-        "does not record how the muon was held",
+        "does not record that the workflow applied a symmetry constraint",
         True,
         "Pre-screen",
     ),

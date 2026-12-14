@@ -816,7 +816,7 @@ def hessian_card_line(
         hessian_verdict_wording(
             verdict,
             symmetry=symmetry,
-            earlier_geometry=line.disposition is OwnerDisposition.STALE,
+            earlier_geometry=line.source_state is PhononZpeSource.EARLIER,
         )
         if verdict
         else ("completed", "")

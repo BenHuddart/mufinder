@@ -4866,7 +4866,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                 )
                 hessian_verdict_kind = verdict.kind.value
                 verdict_status, verdict_detail = hessian_verdict_wording(
-                    verdict, symmetry=symmetry, earlier_geometry=bool(zpe_mark)
+                    verdict,
+                    symmetry=symmetry,
+                    earlier_geometry=zpe_state is PhononZpeSource.EARLIER,
                 )
                 if zpe_mark:
                     # As the card says it: the words are of the geometry the Hessian read.

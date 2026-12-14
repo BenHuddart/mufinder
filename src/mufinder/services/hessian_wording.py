@@ -38,9 +38,9 @@ class SymmetryCredit(StrEnum):
 
     ``HELD``: the run held the muon on a symmetry element and converged, so the
     geometry counts as force-checked. ``NOT_CONVERGED``: it held the muon by
-    symmetry but did not converge. ``UNRECORDED``: the row asks for a symmetry
-    constraint but the run does not record how the muon was held (an imported
-    or older run). ``NONE``: no symmetry constraint is in question.
+    symmetry but did not converge. ``UNRECORDED``: a symmetry constraint is
+    asked for (by the run's result or its row) but the run does not record that
+    the workflow applied it (an imported or older run). ``NONE``: no symmetry constraint is in question.
     """
 
     NONE = "none"
@@ -61,8 +61,8 @@ SYMMETRY_NOT_CREDITED_TEXT = {
         "symmetry does not stand in for the force."
     ),
     SymmetryCredit.UNRECORDED: (
-        "The relaxation run does not record how the muon was held, so a symmetry "
-        "constraint is not credited."
+        "The relaxation run does not record that the workflow applied a symmetry "
+        "constraint, so none is credited."
     ),
 }
 

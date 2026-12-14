@@ -4160,7 +4160,8 @@ def _validate_endpoint_zpe(
             status = hessian_verdict_wording(verdict, symmetry=symmetry)[0]
             return (
                 rejected,
-                f"{role_label} ZPE was excluded: its Hessian reads {status}, and an endpoint's "
+                f"{role_label} ZPE was excluded: its Hessian reads {status}"
+                f"{_failed_force_check(verdict)}, and an endpoint's "
                 "correction needs a checked Hessian with three real muon modes.",
             )
     else:
@@ -4186,6 +4187,18 @@ def _validate_endpoint_zpe(
                 f"|F_μ| = {force:.4f} eV/Å exceeds {tol:g} eV/Å.",
             )
     return resolved, None
+
+
+def _failed_force_check(verdict: HessianSaddleVerdict) -> str:
+    """`` (|F_μ| = … eV/Å exceeds the tolerance … eV/Å)`` for a failed force check, else ``""``."""
+
+    if verdict.kind is not HessianVerdictKind.NON_STATIONARY_FORCE:
+        return ""
+    force = verdict.unconstrained_muon_force_eV_per_A or 0.0
+    return (
+        f" (|F_μ| = {force:.4f} eV/Å exceeds the tolerance "
+        f"{verdict.force_tolerance_eV_per_A:g} eV/Å)"
+    )
 
 
 #: Why a relaxed geometry's Hessian gives a pre-screen ZPE.
@@ -4263,7 +4276,7 @@ def _validate_saddle_zpe(
             return (
                 rejected,
                 f"Transition-state ZPE was excluded from the quantum barrier: its Hessian reads "
-                f"{status}, and the correction needs a checked Hessian with exactly one unstable "
+                f"{status}{_failed_force_check(verdict)}, and the correction needs a checked Hessian with exactly one unstable "
                 "mode and two real muon modes.",
             )
         if verdict.kind is HessianVerdictKind.INCOMPLETE:
