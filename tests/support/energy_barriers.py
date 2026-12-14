@@ -767,8 +767,16 @@ def make_transition_state_candidate(
     )
 
 
-def _relaxed_stopping_site(service: ProjectService, document, name: str, fractional, energy):
-    """A completed positive-muon relaxation of ``name`` at ``fractional`` in the seeded host."""
+def _relaxed_stopping_site(
+    service: ProjectService,
+    document,
+    name: str,
+    fractional,
+    energy,
+    *,
+    charge_state: str = "positive_muon",
+):
+    """A completed relaxation of ``name`` at ``fractional`` in the seeded host, in ``charge_state``."""
 
     host = document.structures[document.project.host_structure_id]
     relaxed = _Structure(
@@ -785,7 +793,11 @@ def _relaxed_stopping_site(service: ProjectService, document, name: str, fractio
         document,
         label=f"mu-{name.replace(' ', '_').lower()}",
         workflow_stage=WorkflowStage.MUON_RELAXATION,
-        calc_type="castep_positivemuon_relaxation",
+        calc_type=(
+            "castep_muonium_relaxation"
+            if charge_state == "muonium"
+            else "castep_positivemuon_relaxation"
+        ),
     )
     job.status = JobStatus.COMPLETED
     run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
@@ -798,7 +810,12 @@ def _relaxed_stopping_site(service: ProjectService, document, name: str, fractio
     document.runs[run.id] = run
     document.results[result.id] = result
     site = _MuonSite(
-        label=name, status="relaxed", relaxation_run_id=run.id, source_structure_id=host.id
+        label=name,
+        status="relaxed",
+        relaxation_run_id=run.id,
+        source_structure_id=host.id,
+        initial_fractional_position=list(fractional),
+        relaxed_fractional_position=list(fractional),
     )
     site.total_energy_eV = energy
     document.sites[site.id] = site
@@ -966,3 +983,172 @@ def rich_reclassification_project(service: ProjectService, tmp_path: Path):
         sibling_three=document.stopping_sites[sibling_three.id],
         workspace=grouped,
     )
+
+
+def group_site_with_siblings(
+    service: ProjectService, document, definition, job: Job, *, charge_state: str = "positive_muon"
+):
+    """Group the catalogued site relaxed by ``job`` with two sibling sites that rows use.
+
+    The pinned workspace ``Cluster set`` groups ``job``'s site with sibling
+    ``Sibling custom`` (custom name, a Magnetic Fields row ``Sib field`` and the
+    Energy Barriers hop ``hop-to-sib`` ending at it) and sibling ``4e · site 3``
+    (default name, notes and a Hyperfine Coupling row), all in ``charge_state``.
+    Returns a namespace of the three records, the rows and the workspace.
+    """
+
+    from types import SimpleNamespace
+
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.stopping_sites import (
+        rename_stopping_site,
+        set_site_notes,
+        stopping_sites,
+    )
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+    from tests.support.magnetic_fields import z_moment_component
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, pin_workspace
+
+    host = document.structures[document.project.host_structure_id]
+    job_two = _relaxed_stopping_site(
+        service, document, "Sib two", (0.25, 0.75, 0.25), -99.8, charge_state=charge_state
+    )
+    job_three = _relaxed_stopping_site(
+        service, document, "Sib three", (0.25, 0.25, 0.75), -99.7, charge_state=charge_state
+    )
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, job.id, (0.5, 0.25, 0.25), 0.0, "4c"),
+            ClusterSpec(2, job_two.id, (0.25, 0.75, 0.25), 0.1, "4d"),
+            ClusterSpec(3, job_three.id, (0.25, 0.25, 0.75), 0.2, "4e"),
+        ],
+        charge_state=charge_state,
+        name="Cluster set",
+    )
+    pin_workspace(document, workspace)
+
+    def by_job(target: Job):
+        return next(r for r in stopping_sites(document) if r.representative_job_id == target.id)
+
+    site, custom, noted = by_job(job), by_job(job_two), by_job(job_three)
+    rename_stopping_site(document, custom.id, "Sibling custom")
+    set_site_notes(document, noted.id, "notes on sib three")
+    magnetic = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Si1", 0),)),
+    )
+    field_row = MagneticFieldRow(
+        label="Sib field",
+        host_structure_id=host.id,
+        stopping_site_id=custom.id,
+        magnetic_structure_id=magnetic.id,
+    )
+    document.magnetic_field_rows[field_row.id] = field_row
+    hyperfine = _CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "sources": [{"key": noted.source_key, "label": "HF sib"}],
+                "selected_sources": [noted.source_key],
+            }
+        },
+    )
+    document.calculations[hyperfine.id] = hyperfine
+    run = next(run for run in document.runs.values() if run.job_id == job_two.id)
+    relaxed_two = document.structures[document.results[run.result_id].derived_structure_ids[0]]
+    add_hop_to_site(
+        document,
+        definition,
+        key="hop-to-sib",
+        record=custom,
+        job=job_two,
+        relaxed=relaxed_two,
+        end_fractional=(0.25, 0.75, 0.25),
+        length_ang=1.5,
+    )
+    return SimpleNamespace(
+        site=document.stopping_sites[site.id],
+        custom=document.stopping_sites[custom.id],
+        noted=document.stopping_sites[noted.id],
+        field_row=field_row,
+        hyperfine=hyperfine,
+        workspace=workspace,
+    )
+
+
+def grouped_siblings_project(
+    service: ProjectService, tmp_path: Path, *, charge_state: str = "positive_muon"
+):
+    """A seeded Energy Barriers project whose catalogued site ``Site X`` is grouped with
+    siblings that rows use (:func:`group_site_with_siblings`), in ``charge_state``.
+
+    Returns the namespace of :func:`group_site_with_siblings` with the document and the
+    NEB definition added.
+    """
+
+    document, definition, _source, _output_root = seed_energy_barriers_document(service, tmp_path)
+    if charge_state == "muonium":
+        muonium_hops(document, definition)
+    _record, job, _relaxed = seed_relaxed_stopping_site(
+        service, document, name="", charge_state=charge_state
+    )
+    grouped = group_site_with_siblings(
+        service, document, definition, job, charge_state=charge_state
+    )
+    grouped.document = document
+    grouped.definition = definition
+    return grouped
+
+
+def sibling_state(document, project) -> dict:
+    """The siblings of :func:`grouped_siblings_project`: each one's name, custom flag and
+    notes, and the rows that use them, as their pages read them."""
+
+    from mufinder.services.energy_barrier_hops import (
+        energy_barrier_hop_stale_reason,
+        energy_barrier_neb_definitions,
+    )
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+    from mufinder.services.project_document import active_definition
+    from mufinder.services.source_candidates import energy_barrier_generated_sources
+    from mufinder.services.stopping_sites import relaxed_site_rows
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+
+    records = document.stopping_sites
+    field_row = document.magnetic_field_rows[project.field_row.id]
+    hyperfine = active_definition(
+        document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
+    )
+    neb, definitions = energy_barrier_neb_definitions(document)
+    (hop,) = [
+        source
+        for source in energy_barrier_generated_sources(document)
+        if source["key"] == "hop-to-sib"
+    ]
+    return {
+        "custom": (
+            records[project.custom.id].name,
+            records[project.custom.id].name_is_custom,
+            records[project.custom.id].notes,
+        ),
+        "noted": (
+            records[project.noted.id].name,
+            records[project.noted.id].name_is_custom,
+            records[project.noted.id].notes,
+        ),
+        "field row": (
+            field_row.stopping_site_id,
+            str(magnetic_field_row_status_detail(document, field_row).status),
+        ),
+        "hyperfine": [
+            (row.key, row.name, row.stale_reason) for row in relaxed_site_rows(document, hyperfine)
+        ],
+        "hop": bool(
+            energy_barrier_hop_stale_reason(document, hop, definition=neb, definitions=definitions)
+        ),
+    }

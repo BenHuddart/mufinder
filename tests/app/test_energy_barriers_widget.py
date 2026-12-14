@@ -4360,6 +4360,56 @@ def test_declining_to_reclassify_a_catalogued_site_changes_nothing(
         _close_chooser(chooser.widget, qapp)
 
 
+def test_reclassifying_a_grouped_catalogued_site_keeps_its_siblings(
+    qapp, tmp_path: Path, confirmed_destructive_actions: list[dict[str, str]]
+) -> None:
+    """Reclassifying a site grouped with others, from the chooser, keeps each sibling the
+    same site, with its name, notes and the rows that use it, through a reload."""
+
+    from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+    from mufinder.services.project_service import ProjectService
+    from mufinder.services.stopping_sites import stopping_sites
+    from tests.support.energy_barriers import group_site_with_siblings
+
+    grouped = {}
+
+    def _group(document, definition) -> None:
+        record = next(r for r in stopping_sites(document) if r.name == "Site X")
+        job = document.jobs[record.representative_job_id]
+        grouped.update(vars(group_site_with_siblings(ProjectService(), document, definition, job)))
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path, before_opening=_group)
+    explorer = chooser.explorer
+    document = chooser.document
+    custom, noted = grouped["custom"], grouped["noted"]
+    try:
+        explorer._candidates_table.selectRow(_matched_row(explorer))
+        qapp.processEvents()
+        confirmed_destructive_actions.clear()
+
+        explorer._reclassify_site_button.click()
+        qapp.processEvents()
+
+        (question,) = confirmed_destructive_actions
+        assert (
+            "each keeping its notes, any custom name and the rows that use it"
+            in (question["detail"])
+        )
+        assert "loses its site" not in question["detail"]
+        site = document.stopping_sites[grouped["site"].id]
+        assert site.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        chooser.service.save_project(document)
+        for reopened in (document, chooser.service.load_project(document.project_root)):
+            assert reopened.stopping_sites[custom.id].name == "Sibling custom"
+            assert reopened.stopping_sites[noted.id].notes == "notes on sib three"
+            field_row = reopened.magnetic_field_rows[grouped["field_row"].id]
+            assert field_row.stopping_site_id == custom.id
+            assert str(magnetic_field_row_status_detail(reopened, field_row).status) == "ready"
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
 def test_reclassifying_a_catalogued_site_then_linking_it_survives_a_reload(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

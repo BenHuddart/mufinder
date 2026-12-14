@@ -1583,10 +1583,41 @@ defined by two of these modules, and a pinned count may only fall.
        cluster orphans dropped when their last Magnetic Fields row leaves an
        ungrouped workspace; kept stale cluster records whose workspace was
        regrouped or deleted carry ``grouping["superseded"] = True`` and are
-       never archived), restoring custom names, notes and unused ids by
-       representative job or nearest-image distance within the grouping
-       tolerance when clustering is re-applied and clearing the list once
-       grouped. It runs when a project loads,
+       never archived), restoring custom names and notes by representative job
+       or nearest-image distance within the grouping tolerance when clustering
+       is re-applied and clearing the list once grouped. Within one analysis, a
+       record follows its relaxation through ungrouping and regrouping by every
+       route (storing a grouping cleared, regrouping, removing, restarting or
+       continuing a member relaxation, deleting the analysis, reclassifying a
+       sibling's site as a transition state): a cluster no grouping keeps
+       becomes the record of its representative relaxation when that relaxation
+       is listed ungrouped, and a cluster takes the record its representative
+       relaxation had while ungrouped (the remembered site's record first), so
+       the id and the rows that use it stay. A remembered entry's id is used
+       when the relaxation has no record, and also when no record has it and
+       rows still name it (the id is unassigned but referenced), so those
+       rows come back; the relaxation's current record then takes that id,
+       keeping its own name and notes. When several analyses' clusters stand
+       for one relaxation that becomes ungrouped, its record is a live one
+       before a stale one, then one rows name, then a reclassified sibling with
+       a custom name or notes, then the first in tab order. A record that rows name and that leaves the live records
+       while another live record now stands for its relaxation hands that
+       record its id, when no row names the live record's own id
+       (``_hand_on_named_ids``). One relaxation has one record while
+       ungrouped, which the first analysis in tab order to group it takes. When
+       analyses share relaxations a record another analysis still groups can
+       be replaced, and a row on it detached: a known limit. Custom names and
+       notes stay with the analysis that gave them (its remembered annotations)
+       and do not travel with the record, except for the siblings whose
+       grouping ``set_stopping_site_kind`` clears, which keep theirs (their
+       remembered entries in the cleared analysis are then dropped), and a
+       custom name or notes given to an ungrouped record, which stay when an
+       analysis groups it. A re-applied grouping fills in a remembered custom
+       name and remembered notes separately, each only where the record has
+       none of its own. The reconcile builds the records it matches on copies,
+       so a reconcile that fails leaves their ids, names, notes and groupings
+       as they were (``rank`` may already be updated). It runs when a project
+       loads,
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster
@@ -1644,7 +1675,9 @@ defined by two of these modules, and a pinned count may only fall.
        the change on a copy of the project
        (``stopping_sites.simulated_stopping_site_kind_change``, which writes
        nothing to disk) and comparing:
-       the site's name, sibling records replaced, other records renamed, and
+       the site's name, the sibling sites it ungroups (the same records, with
+       their notes, custom names and rows), any record removed, other records
+       renamed, and
        the downstream rows that read stale, no longer read stale, change status
        or lose their site, compared in both directions,
        each by its page's own projection (``relaxed_site_rows`` for Hyperfine
