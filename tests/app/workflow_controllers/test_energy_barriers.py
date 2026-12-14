@@ -6268,7 +6268,7 @@ def test_the_card_does_not_nudge_a_first_order_saddle(
     assert asked == []
     assert set(document.stopping_sites) == sites_before
     assert warnings[-1][0] == "Nudge off ridge unavailable"
-    assert "2 or more unstable modes" in warnings[-1][1]
+    assert "2 or more unstable muon modes" in warnings[-1][1]
 
 
 @pytest.mark.parametrize(
@@ -6375,3 +6375,31 @@ def test_the_hops_table_words_the_saddle_hessian_as_the_card_does(
 
     row = view.sources[-1][0]
     assert f"Saddle Hessian: {verdict}" in row.tooltip.splitlines()
+
+
+def test_the_saved_table_tooltip_names_the_earlier_geometry_a_hessian_read(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, phonon = _seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.45
+    )
+    assert phonon is not None
+    _set_muon_modes(phonon, (-350.0, 1100.0, 1300.0))
+    phonon.data["source_relaxation_run_id"] = "00000000-0000-0000-0000-000000000001"
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    row = next(
+        item
+        for item in view.transition_state_explorer.saved_calls[-1][0]
+        if item.site_id == str(record.id)
+    )
+    assert row.hessian == "1 imag (pre-screen) (earlier)"
+    assert (
+        "Hessian: Pre-screen: 1 unstable mode with the host fixed (earlier geometry)"
+        in row.tooltip.splitlines()
+    )

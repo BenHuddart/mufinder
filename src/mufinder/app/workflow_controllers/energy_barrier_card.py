@@ -847,13 +847,25 @@ def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
     if kind is HessianVerdictKind.INCOMPLETE and "incomplete_muon_modes" in flags:
         return _sentence_case(verdict.label), verdict.detail
     if hessian_is_pre_screen(verdict):
-        if kind is HessianVerdictKind.UNRELAXED_ESTIMATE and near_zero:
+        # Without the full-cell spectrum only the muon modes were counted.
+        spectrum_missing = "incomplete_full_spectrum" in flags
+        if spectrum_missing:
+            count, counted_where = verdict.muon_morse_index, ""
+            noun = "unstable muon mode"
+        else:
+            counted_where, noun = f" {where}", "unstable mode"
+        host_unchecked = spectrum_missing or "acoustic_modes_unverified" in flags
+        if near_zero:
             status = f"{PRE_SCREEN_TEXT}: near-zero mode {WARNING_MARK}"
         else:
             # One unstable mode is what a saddle's pre-screen looks for; anything else warns.
-            quiet = count == 1 and kind is not HessianVerdictKind.NON_STATIONARY_FORCE
+            quiet = (
+                count == 1
+                and kind is not HessianVerdictKind.NON_STATIONARY_FORCE
+                and not host_unchecked
+            )
             mark = "" if quiet else f" {WARNING_MARK}"
-            status = f"{PRE_SCREEN_TEXT}: {plural(count, 'unstable mode')} {where}{mark}"
+            status = f"{PRE_SCREEN_TEXT}: {plural(count, noun)}{counted_where}{mark}"
         if kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
             detail = (
                 "The Hessian was computed on a geometry that is not a relaxation result, so "
@@ -870,6 +882,18 @@ def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
             detail = (
                 "No unconstrained muon force is recorded for this geometry, so it is not "
                 "checked against the force tolerance and its modes are a pre-screen."
+            )
+        if near_zero:
+            detail += " At least one mode is near zero, so its curvature sign is uncertain."
+        if spectrum_missing:
+            detail += (
+                " The full-cell spectrum is missing or unreadable, so only the muon modes "
+                "are counted."
+            )
+        elif host_unchecked:
+            detail += (
+                " The full-cell spectrum lacks three near-zero acoustic modes, so the host's "
+                "own modes cannot be checked."
             )
         return status, detail
     if kind is HessianVerdictKind.INCOMPLETE and "incomplete_full_spectrum" in flags:

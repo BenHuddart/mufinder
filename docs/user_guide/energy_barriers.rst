@@ -305,7 +305,8 @@ The step card
     job;
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
     Hessian, then its verdict and its ZPE, with ``Open modes``. The verdict
-    claims no more than the Hessian shows, and hovering gives its detail. On
+    claims no more than the Hessian shows, and its detail follows under the
+    status. On
     a relaxed geometry whose unconstrained muon force passed its tolerance it
     is a count of unstable modes in the Hessian's scope: ``One unstable mode
     with the host fixed`` (a curvature count in the muon's three coordinates),
@@ -316,7 +317,10 @@ The step card
     relaxation result, or whose force exceeded its tolerance or was not
     recorded (a relaxation that held the muon by symmetry or fixed it records
     none), is a pre-screen with its count in digits (``Pre-screen: 1 unstable
-    mode with the host fixed``). The other verdicts are ``Near-zero mode ⚠``,
+    mode with the host fixed``, ``Pre-screen: near-zero mode ⚠``, or
+    ``Pre-screen: 2 unstable muon modes ⚠`` for a full-cell result without its
+    full spectrum). The saved table's tooltip and the Hops table's tooltip use
+    the same words. The other verdicts are ``Near-zero mode ⚠``,
     ``Incomplete muon modes (2/3) ⚠``, ``Incomplete full-cell spectrum ⚠``,
     ``Unverified acoustic modes ⚠`` and, when the host's own modes are
     unstable, ``2 unstable modes in the full cell, 1 of the host ⚠``;
@@ -363,8 +367,8 @@ The step card
     and last ``Direct energy difference; connection unverified``, because a
     direct barrier does not show that the saddle connects the two sites.
     ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. The card's
-    ``Nudge off ridge…`` shows for a current Hessian that finds 2 or more
-    unstable modes, displaces along the mode most transverse to this
+    ``Nudge off ridge…`` shows for a current Hessian, with its mode file, that
+    finds 2 or more unstable muon modes, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
     to this hop in place of its parent, which keeps its links to other hops;
     its question names the hop on which the new transition state replaces it. If the link, the

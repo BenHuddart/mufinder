@@ -4408,8 +4408,8 @@ class TransitionStateExplorerWidget(QWidget):
             )
             self._nudge_off_ridge_button.setEnabled(False)
             self._nudge_off_ridge_button.setToolTip(
-                "Select a transition state whose Hessian finds 2 or more unstable modes to nudge "
-                "off the ridge."
+                "Select a transition state whose current Hessian finds 2 or more unstable muon "
+                "modes to nudge it off the ridge."
             )
             self._remove_ts_button.setEnabled(False)
             self._remove_ts_button.setToolTip("Select a saved transition state to remove it.")
@@ -4457,7 +4457,7 @@ class TransitionStateExplorerWidget(QWidget):
                 )
             elif row.hessian_verdict_kind == HessianVerdictKind.HIGHER_ORDER_SADDLE.value:
                 self._mark_stopping_site_button.setToolTip(
-                    "Its Hessian finds 2 or more unstable modes, so it cannot be marked as a "
+                    "Its Hessian finds 2 or more unstable muon modes, so it cannot be marked as a "
                     "stopping site; nudge off the ridge instead."
                 )
             else:
@@ -4481,7 +4481,8 @@ class TransitionStateExplorerWidget(QWidget):
             "Displace this transition state along a transverse imaginary mode to step off the "
             "ridge."
             if can_nudge
-            else "Available when a Hessian finds 2 or more unstable modes."
+            else "Available when a current Hessian, with its mode file, finds 2 or more unstable "
+            "muon modes."
         )
 
         # Remove

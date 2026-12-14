@@ -2074,8 +2074,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             return f"This hop's link to '{record.name}' is out of date."
         if not projection.saddle_actions.can_nudge:
             return (
-                f"'{record.name}' needs a current muon Hessian that finds 2 or more unstable "
-                "modes before nudging off the ridge."
+                f"'{record.name}' needs a current muon Hessian, with its mode file, that finds "
+                "2 or more unstable muon modes before nudging off the ridge."
             )
         if not projection.row_state.can_change_saddle:
             return "Wait for the hop's NEB job to finish before changing its transition state."
@@ -4851,8 +4851,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                     verdict, zpe_mark=zpe_mark
                 )
                 hessian_verdict_kind = verdict.kind.value
+                verdict_status, verdict_detail = hessian_verdict_wording(verdict)
+                if zpe_mark:
+                    # As the card says it: the words are of the geometry the Hessian read.
+                    verdict_status = f"{verdict_status} ({zpe_mark} geometry)"
                 hessian_detail = "\n".join(
-                    text for text in hessian_verdict_wording(verdict) if text
+                    text for text in (verdict_status, verdict_detail) if text
                 )
                 if readout.zpe_eV is not None:
                     zpe_val = f"{round(readout.zpe_eV * MEV_PER_EV):d}"
@@ -6086,7 +6090,7 @@ def _format_hessian_verdict(
     count = verdict.total_morse_index
     if hessian_is_pre_screen(verdict):
         near_zero = verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0
-        if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE and near_zero:
+        if near_zero:
             text = f"near-zero mode (pre-screen) {WARNING_MARK}"
         elif count == 1 and verdict.kind is not HessianVerdictKind.NON_STATIONARY_FORCE:
             text = "1 imag (pre-screen)"
