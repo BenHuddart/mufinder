@@ -2162,8 +2162,11 @@ def test_a_hop_not_valid_under_the_symmetry_says_so_with_nothing_to_retry_or_sav
         "symmetry image of the relaxed final site."
     )
 
+    changed: list[str] = []
+    explorer.hop_availability_changed.connect(changed.append)
     explorer.set_hop_unavailable("hop-evidence", reason)
     qapp.processEvents()
+    assert changed == ["hop-evidence"]
 
     # A plain state of the hop: no failure prefix, no Retry, nothing to save.
     assert explorer._candidates_empty_label.isVisible()
@@ -2182,6 +2185,13 @@ def test_a_hop_not_valid_under_the_symmetry_says_so_with_nothing_to_retry_or_sav
     qapp.processEvents()
     assert explorer.unavailable_reason_for("hop-evidence") == ""
     assert explorer._save_ts_button.isEnabled()
+    assert changed == ["hop-evidence", "hop-evidence"]
+
+    # A failed search ends the state too, and says so.
+    explorer.set_hop_unavailable("hop-evidence", reason)
+    explorer.set_hop_discovery_failed("hop-evidence", "The search stopped.")
+    assert explorer.unavailable_reason_for("hop-evidence") == ""
+    assert changed == ["hop-evidence"] * 4
 
 
 _SITE_DETAIL = (

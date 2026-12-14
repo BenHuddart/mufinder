@@ -4229,7 +4229,11 @@ def _chooser_with_catalogued_stopping_site(
     chooser.controller.bind_view(widget)
     chooser.controller.refresh_view()
     widget.open_choose_dialog("source-key")
-    assert chooser.controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+    discovered = chooser.controller.wait_for_ts_discovery(timeout_ms=30_000)
+    if discovered is not True:
+        # The caller's ``finally`` is not reached: close the window here.
+        _close_chooser(widget, qapp)
+    assert discovered is True
     qapp.processEvents()
     return chooser
 
@@ -4619,5 +4623,31 @@ def test_a_failed_autosave_after_reclassifying_keeps_its_message(
         assert "Catalogued transition state 'Site X' is here." in (
             explorer._verdict_card.sentence_label.text()
         )
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_reclassifying_from_a_hop_that_is_not_valid_is_refused(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The controller checks the hop itself, not only the button's state."""
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    try:
+        asked = _answer_confirmations(monkeypatch, True)
+        kind = chooser.document.stopping_sites[chooser.record.id].origin_kind
+
+        assert not chooser.controller.reclassify_site_as_transition_state(
+            "no-such-hop", chooser.record.source_key
+        )
+
+        assert asked == []
+        assert chooser.warnings == [
+            (
+                "Cannot reclassify site",
+                "This hop is not valid, so it has no candidate to reclassify.",
+            )
+        ]
+        assert chooser.document.stopping_sites[chooser.record.id].origin_kind == kind
     finally:
         _close_chooser(chooser.widget, qapp)

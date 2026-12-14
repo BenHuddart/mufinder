@@ -1804,6 +1804,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         record = stopping_site_by_key(document, site_key)
         if record is None:
             return False
+        # The hop must still be one to search: a stale or flagged hop offers no candidate.
+        if self.hop_projection(hop_key) is None or self._hop_failure_text(hop_key, ""):
+            self._deps.show_warning(
+                "Cannot reclassify site",
+                "This hop is not valid, so it has no candidate to reclassify.",
+            )
+            return False
         offer = site_reclassification_offer(document, record.id)
         if (
             not offer.enabled

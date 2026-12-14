@@ -2488,7 +2488,8 @@ class TransitionStateExplorerWidget(QWidget):
 
         if self._discovering_hop_key == hop_key:
             self._discovering_hop_key = ""
-        if self._unavailable_hop_key == hop_key:
+        was_unavailable = bool(hop_key) and self._unavailable_hop_key == hop_key
+        if was_unavailable:
             self._unavailable_hop_key = ""
             self._unavailable_reason = ""
         self._failed_hop_key = hop_key
@@ -2497,6 +2498,8 @@ class TransitionStateExplorerWidget(QWidget):
         )
         if hop_key == self._active_hop_key:
             self._refresh_empty_states()
+        if was_unavailable:
+            self.hop_availability_changed.emit(hop_key)
 
     def set_hop_unavailable(self, hop_key: str, reason: str) -> None:
         """Say why no transition state is offered for ``hop_key``, as a state of the hop.
