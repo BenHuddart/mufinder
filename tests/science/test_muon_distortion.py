@@ -684,3 +684,30 @@ def test_the_geometric_median_of_a_bare_majority_is_where_that_majority_sits() -
     np.testing.assert_allclose(
         geometric_median(np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]])), 0.0, atol=1e-15
     )
+
+
+@pytest.mark.parametrize("noise_ang", (1e-5, 1e-4, 1e-3))
+def test_the_geometric_median_of_two_equal_clusters_is_their_minimiser(noise_ang) -> None:
+    # Twenty rows at 0 and twenty at 0.1 Å: the summed distance is nearly flat
+    # between them, and the median is still its one minimiser.
+    rng = np.random.default_rng(11)
+    for _trial in range(10):
+        rows = np.vstack([np.zeros((20, 3)), np.tile([0.1, 0.0, 0.0], (20, 1))])
+        rows += rng.normal(0.0, noise_ang, rows.shape)
+
+        median = geometric_median(rows)
+
+        def total(point, rows=rows):
+            return float(np.linalg.norm(rows - point, axis=1).sum())
+
+        # No step along any axis lowers the summed distance.
+        for axis in np.eye(3):
+            for step in (1e-6, -1e-6):
+                assert total(median + step * axis) >= total(median) - 1e-12
+
+
+def test_the_geometric_median_of_no_rows_raises_the_given_error() -> None:
+    with pytest.raises(MuonDistortionError, match="no host ion displacements"):
+        geometric_median(np.empty((0, 3)))
+    with pytest.raises(ValueError, match="no host ion displacements"):
+        geometric_median(np.empty((0, 3)), error=ValueError)

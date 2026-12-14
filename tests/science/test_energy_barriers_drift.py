@@ -164,6 +164,26 @@ def test_a_cell_drift_follows_a_rigid_translation_past_one_displaced_ion() -> No
     ] == pytest.approx(lengths, abs=1e-9)
 
 
+def test_a_cell_whose_host_cannot_be_paired_has_no_drift() -> None:
+    host, cells = _cells("GdRu2Si2")
+    other = host_structure(label="other")
+    unpaired = relaxed_muon_supercell(other, (1, 1, 1), (0.1, 0.2, 0.3))
+
+    assert eb.cell_host_drift(host, unpaired) == pytest.approx([0.0, 0.0, 0.0])
+
+
+def test_a_drift_that_cannot_be_found_raises_an_energy_barrier_error(monkeypatch) -> None:
+    import mufinder.science.muon_distortion as muon_distortion
+
+    host, cells = _cells("GdRu2Si2")
+    cell = rigidly_drifted(pushed_from_muon(cells["a"]), (0.01, 0.02, 0.0))
+    monkeypatch.setattr(muon_distortion, "_GEOMETRIC_MEDIAN_MAX_ITERATIONS", 0)
+    monkeypatch.setattr(eb, "_CELL_DRIFT_CACHE", {})
+
+    with pytest.raises(eb.EnergyBarrierError, match="did not converge"):
+        eb.cell_host_drift(host, cell)
+
+
 @pytest.mark.parametrize("direction", tuple(DIRECTIONS))
 @pytest.mark.parametrize("pair", (("a", "a"), ("a", "b")))
 @pytest.mark.parametrize("host_name", tuple(HOSTS))

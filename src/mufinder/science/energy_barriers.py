@@ -893,8 +893,10 @@ def cell_host_drift(pristine_structure: Structure, structure: Structure) -> np.n
 
     In ``structure``'s fractional coordinates, measured by
     :func:`mufinder.science.muon_distortion.rigid_host_drift_median_supercell_fractional`
-    (the median paired host displacement, which follows a rigid translation exactly
-    and ignores the ions the muon pushes); zero when the hosts cannot be paired. Every Energy Barriers calculation that
+    (the geometric median of the paired host ion displacements, which follows a rigid
+    translation exactly, turns with the cell and ignores the ions the muon pushes).
+    It is zero only when the host ions of the two structures cannot be paired; a
+    median that cannot be found raises :class:`EnergyBarrierError`. Every Energy Barriers calculation that
     applies the pristine host's operations to a relaxed cell takes this drift out
     first: an operation ``(R, t)`` of the pristine host maps a position ``x`` of a
     cell drifted by ``d`` to ``R (x - d) + t + d``.
@@ -903,12 +905,12 @@ def cell_host_drift(pristine_structure: Structure, structure: Structure) -> np.n
     key = (_drift_cache_key(pristine_structure), _drift_cache_key(structure))
     cached = _CELL_DRIFT_CACHE.get(key)
     if cached is None:
-        try:
-            cached = rigid_host_drift_median_supercell_fractional(
-                pristine_structure, structure, error=EnergyBarrierError
-            )
-        except EnergyBarrierError:
-            cached = (0.0, 0.0, 0.0)
+        cached = rigid_host_drift_median_supercell_fractional(
+            pristine_structure,
+            structure,
+            error=EnergyBarrierError,
+            unpaired_drift=(0.0, 0.0, 0.0),
+        )
         if len(_CELL_DRIFT_CACHE) >= _CELL_DRIFT_CACHE_SIZE:
             _CELL_DRIFT_CACHE.pop(next(iter(_CELL_DRIFT_CACHE)))
         _CELL_DRIFT_CACHE[key] = cached
