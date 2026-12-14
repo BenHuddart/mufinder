@@ -89,7 +89,6 @@ from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
 from mufinder.domain.charge_states import canonical_charge_state
 from mufinder.domain.models import (
-    SITE_KIND_STOPPING_SITE,
     SITE_KIND_TRANSITION_STATE,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
@@ -98,7 +97,7 @@ from mufinder.domain.models import (
     SiteKind,
     StoppingSite,
 )
-from mufinder.domain.text import format_whole_mev, plural
+from mufinder.domain.text import format_whole_mev
 from mufinder.persistence.codec import float_or_none, uuid_or_none
 from mufinder.science.lattice import minimum_image_distance_matrix
 from mufinder.science.spglib_compat import (
@@ -131,11 +130,9 @@ from mufinder.services.stopping_sites import (
     SiteBrowserRow,
     SiteCatalogueFilter,
     SiteCatalogueKind,
-    SiteKindChangePreview,
     SiteSelectionRequest,
     chosen_source_keys,
     preselected_sites,
-    preview_stopping_site_kind_change,
     rename_stopping_site,
     set_site_notes,
     set_stopping_site_kind,
@@ -151,6 +148,12 @@ from mufinder.services.stopping_sites import (
     stopping_sites_state,
     store_site_catalogue_filter,
     transition_state_metadata_for_charge,
+)
+from mufinder.services.site_reclassification import (
+    MARK_AS_STOPPING_SITE_TEXT,
+    MARK_AS_TRANSITION_STATE_TEXT,
+    site_reclassification_impact,
+    site_reclassification_offer,
 )
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 
@@ -176,8 +179,6 @@ PINNED_ONLY_TEXT = "Pinned only"
 CAN_BE_USED_HERE_TEXT = "Can be used here"
 NOTHING_PINNED_TIP = "No site is pinned to the Muon Sites summary, so every site is shown."
 TRANSITION_STATE_PINNED_TIP = "Transition states are never pinned to the Muon Sites summary."
-MARK_AS_TRANSITION_STATE_TEXT = "Mark as transition state"
-MARK_AS_STOPPING_SITE_TEXT = "Mark as stopping site"
 #: How often, in milliseconds, the open catalogue looks for sites changed by finishing jobs.
 REFRESH_INTERVAL_MS = 1000
 #: The key that opens the catalogue (Cmd+L on macOS).
@@ -513,91 +514,6 @@ def _catalogue_live_state(document: ProjectDocument) -> object:
             )
         )
     return (sites_snapshot, tuple(quantum_defs), tuple(job_sigs))
-
-
-def _reclassification_state(
-    document: ProjectDocument, row: SiteBrowserRow | None
-) -> tuple[SiteKind | None, str, bool, str, SiteKindChangePreview | None]:
-    """Return ``(target_kind, button_label, enabled, tooltip, preview)`` for ``row``."""
-
-    if row is None:
-        return None, MARK_AS_TRANSITION_STATE_TEXT, False, "", None
-    record = document.stopping_sites.get(row.site_id)
-    if record is None:
-        return None, MARK_AS_TRANSITION_STATE_TEXT, False, "", None
-    is_ts = record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
-    label = MARK_AS_STOPPING_SITE_TEXT if is_ts else MARK_AS_TRANSITION_STATE_TEXT
-    target_kind: SiteKind = SITE_KIND_STOPPING_SITE if is_ts else SITE_KIND_TRANSITION_STATE
-    if record.stale_reason:
-        return None, label, False, "Stale site records cannot be reclassified.", None
-    preview = preview_stopping_site_kind_change(document, record.id, target_kind)
-    if not preview.can_change:
-        if is_ts and record.grouping.get("ts_stage") != "relaxed":
-            reason = "Relax this transition state before marking it as a stopping site."
-        else:
-            reason = preview.reason or "This site cannot be reclassified."
-        return None, label, False, reason, preview
-    tooltip = (
-        "Reclassify this transition state as an equilibrium stopping site."
-        if is_ts
-        else "Reclassify this stopping site as a transition state."
-    )
-    return target_kind, label, True, tooltip, preview
-
-
-def _reclassification_impact_detail(preview: SiteKindChangePreview) -> str:
-    """Format the confirmation detail directly from :class:`SiteKindChangePreview`."""
-
-    parts = ["Its custom name and notes are kept."]
-    if preview.target_kind == SITE_KIND_TRANSITION_STATE:
-        ws_count = len(preview.detached_workspace_ids)
-        grouped_names = preview.cleared_grouped_workspace_names
-        if grouped_names:
-            quoted = ", ".join(f"'{name}'" for name in grouped_names)
-            group_clause = (
-                f"clears the entire grouping (including sibling sites) in {quoted}"
-                if len(grouped_names) == 1
-                else f"clears the entire groupings (including sibling sites) in {quoted}"
-            )
-            if preview.cleared_pin_charges:
-                parts.append(
-                    f"This detaches the site from {plural(ws_count, 'analysis workspace')}, "
-                    f"{group_clause}, and clears the pinned Muon Sites summary for it."
-                )
-            else:
-                parts.append(
-                    f"This detaches the site from {plural(ws_count, 'analysis workspace')} "
-                    f"and {group_clause}."
-                )
-        elif ws_count:
-            if preview.cleared_pin_charges:
-                parts.append(
-                    f"This detaches the site from {plural(ws_count, 'analysis workspace')} "
-                    "and clears the pinned Muon Sites summary for it."
-                )
-            else:
-                parts.append(
-                    f"This detaches the site from {plural(ws_count, 'analysis workspace')}."
-                )
-        affected_count = len(preview.affected_unsubmitted_rows)
-        if affected_count:
-            parts.append(
-                f"{plural(affected_count, 'unsubmitted downstream row')} using this site as an "
-                "equilibrium stopping site will be marked stale; completed results are kept."
-            )
-        else:
-            parts.append("Completed downstream results are kept.")
-        return " ".join(parts)
-
-    affected_saddles = len(preview.affected_unsubmitted_rows)
-    if affected_saddles:
-        parts.append(
-            f"{plural(affected_saddles, 'unsubmitted Energy Barriers saddle link')} to this "
-            "site will be marked stale; completed NEB results are kept."
-        )
-    else:
-        parts.append("It will move to the stopping-site pool as an ungrouped relaxation.")
-    return " ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -1359,11 +1275,11 @@ class MuonSitesDialog(StructureViewerDialog):
     # --- the selected site ----------------------------------------------------------
 
     def _sync_reclassify_button(self, row: SiteBrowserRow | None) -> None:
-        _target, label, enabled, tooltip, _preview = _reclassification_state(self._document, row)
-        self.reclassify_button.setText(label)
-        self.reclassify_button.setAccessibleName(label)
-        self.reclassify_button.setEnabled(enabled and self._select is None)
-        self.reclassify_button.setToolTip(tooltip)
+        offer = site_reclassification_offer(self._document, row.site_id if row else None)
+        self.reclassify_button.setText(offer.label)
+        self.reclassify_button.setAccessibleName(offer.label)
+        self.reclassify_button.setEnabled(offer.enabled and self._select is None)
+        self.reclassify_button.setToolTip(offer.tooltip)
 
     def _show_selected(self) -> None:
         row = self.selected_row()
@@ -1529,21 +1445,21 @@ class MuonSitesDialog(StructureViewerDialog):
         row = self.selected_row()
         if row is None or self._select is not None:
             return
-        target_kind, label, enabled, _tooltip, preview = _reclassification_state(
-            self._document, row
-        )
-        if not enabled or target_kind is None or preview is None:
+        offer = site_reclassification_offer(self._document, row.site_id)
+        target_kind, preview = offer.target_kind, offer.preview
+        if not offer.enabled or target_kind is None or preview is None:
             return
         noun = (
             "a transition state" if target_kind == SITE_KIND_TRANSITION_STATE else "a stopping site"
         )
-        detail = _reclassification_impact_detail(preview)
+        impact = site_reclassification_impact(self._document, preview)
         if not workflow_table_utils.confirm_destructive(
             self,
-            label,
+            offer.label,
             f"Mark '{row.name}' as {noun}?",
-            detail,
-            accept_label=label,
+            impact.detail,
+            accept_label=offer.label,
+            detailed_text=impact.names,
         ):
             return
         run_guarded_action(

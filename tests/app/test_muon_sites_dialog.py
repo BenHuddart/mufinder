@@ -2135,9 +2135,11 @@ def test_reclassify_confirmation_uses_deduplicated_preview_and_mentions_sibling_
     assert preview.affected_unsubmitted_rows == ("energy_barriers:hop-1",)
 
     captured: list[str] = []
+    names: list[str] = []
 
-    def _capture(_parent, _title, _text, detail="", **_kwargs) -> bool:
+    def _capture(_parent, _title, _text, detail="", detailed_text="", **_kwargs) -> bool:
         captured.append(detail)
+        names.append(detailed_text)
         return False
 
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _capture)
@@ -2145,8 +2147,14 @@ def test_reclassify_confirmation_uses_deduplicated_preview_and_mentions_sibling_
     dialog.reclassify_button.click()
     assert len(captured) == 1
     assert "entire grouping (including sibling sites) in 'Analysis'" in captured[0]
-    assert "pinned Muon Sites summary" in captured[0]
+    assert "pinned Muon Sites summary for the positive muon" in captured[0]
     assert "1 unsubmitted downstream row" in captured[0]
+    # The details name the sibling site and the row, by the hop's name on its page.
+    assert names[0].splitlines() == [
+        "Sibling sites: '4b · site 2'",
+        "Marked stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
+        "Hops that read stale: '8c · site 1 → 4b · site 2'",
+    ]
     dialog.reject()
 
 

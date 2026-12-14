@@ -85,6 +85,7 @@ from mufinder.services.quantum_results import (
     HessianSaddleVerdict,
     HessianVerdictKind,
 )
+from mufinder.services.site_reclassification import site_reclassification_offer
 from mufinder.services.site_relaxations import SiteRelaxationLine, site_relaxation_line
 from mufinder.services.source_candidates import (
     stored_hop_charge_state,
@@ -1392,6 +1393,9 @@ class CatalogueSiteReadout:
     Corrections stands on the site's muon Hessian. ``relative_energy_eV`` is its
     total energy less the hop's initial site's, only when the two relaxations are
     comparable (:func:`~mufinder.services.source_candidates.compare_relaxation_comparability`).
+    ``reclassify_refusal`` is why a stopping site cannot be reclassified as a
+    transition state now (:func:`~mufinder.services.site_reclassification.site_reclassification_offer`),
+    ``""`` when it can or the site is a transition state already.
     """
 
     key: str
@@ -1403,6 +1407,7 @@ class CatalogueSiteReadout:
     muon_constraint: Literal["", "symmetry", "fixed"]
     hessian: MuonHessianLine
     relative_energy_eV: float | None = None
+    reclassify_refusal: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1573,9 +1578,16 @@ def _catalogue_site_readouts(
         )
     }
     initial = hop.reactant
+    records = stopping_sites_by_key(document)
     readouts: dict[str, CatalogueSiteReadout] = {}
     for site in sites:
         is_transition_state = phonon_source_is_transition_state(site)
+        refusal = ""
+        if not is_transition_state:
+            record = records.get(site.key)
+            offer = site_reclassification_offer(document, record.id if record else None)
+            if not offer.enabled:
+                refusal = offer.tooltip or "This site is not listed in the Site catalogue."
         endpoint: Literal["", "initial", "final", "both"] = ""
         if site.key == initial.key and site.key == hop.product.key:
             endpoint = "both"
@@ -1615,6 +1627,7 @@ def _catalogue_site_readouts(
                 candidates=phonon_sources,
             ),
             relative_energy_eV=relative,
+            reclassify_refusal=refusal,
         )
     return readouts
 

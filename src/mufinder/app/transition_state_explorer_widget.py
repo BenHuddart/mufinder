@@ -297,7 +297,8 @@ class CatalogueSiteNote:
     ``"initial"``, ``"final"`` or ``"both"`` for the hop's own site, else ``""``.
     ``detail`` is one sentence for the tooltip (kind, charge state, relaxation,
     muon Hessian and any comparable energy). ``hessian_tested`` is whether the site
-    has a muon Hessian result or one under way.
+    has a muon Hessian result or one under way. ``reclassify_refusal`` is why a
+    stopping site cannot be reclassified as a transition state now, ``""`` when it can.
     """
 
     name: str
@@ -305,6 +306,7 @@ class CatalogueSiteNote:
     endpoint: str = ""
     detail: str = ""
     hessian_tested: bool = False
+    reclassify_refusal: str = ""
 
 
 #: A catalogued site at a candidate, in the tooltips: what it is, then how close.
@@ -449,6 +451,97 @@ def catalogue_match_details(
             continue
         lines.append(f"'{note.name}' ({_match_place(match)}): {note.detail}")
     return "\n".join(lines)
+
+
+#: The ``Saved transition states`` action that reclassifies a catalogued stopping site
+#: at the selected candidate as a transition state.
+RECLASSIFY_SITE_TEXT = "Reclassify site as transition state…"
+#: Its tooltip when it can: what it acts on, and how the result is linked.
+RECLASSIFY_SITE_TOOLTIP = (
+    "Reclassify {what} '{name}', at the candidate selected above, as a transition state. "
+    "It is then listed below; link it with 'Link to this hop'."
+)
+#: The same for one of the hop's own sites, which takes the hop with it.
+RECLASSIFY_ENDPOINT_TOOLTIP = (
+    "Reclassify the {endpoint}, '{name}', at the candidate selected above, as a transition "
+    "state. This hop then goes stale."
+)
+#: Why it cannot, one sentence each.
+RECLASSIFY_NO_SITE_TEXT = "The candidate selected above has no catalogued stopping site at it."
+RECLASSIFY_MOVED_TEXT = (
+    "The candidate selected above has been moved: only the position it was found at is "
+    "matched with the Site catalogue."
+)
+RECLASSIFY_ALREADY_TEXT = (
+    "Catalogued site '{name}' at the candidate selected above is already a transition state."
+)
+RECLASSIFY_HOP_NOT_VALID_TEXT = "This hop is not valid, so it has no candidate to reclassify."
+
+
+@dataclass(frozen=True, slots=True)
+class ReclassifySiteOffer:
+    """What ``Reclassify site as transition state…`` offers for the selected candidate.
+
+    ``site_key`` is the catalogued stopping site it acts on, ``""`` when it cannot
+    act; ``tooltip`` says what it does or why it cannot.
+    """
+
+    site_key: str
+    tooltip: str
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.site_key)
+
+
+def reclassify_site_offer(
+    state: ExplorerCandidateState | None,
+    sites: Mapping[str, CatalogueSiteNote],
+    *,
+    hop_not_valid: bool = False,
+) -> ReclassifySiteOffer:
+    """Which catalogued stopping site at the selected candidate can become a transition state.
+
+    The candidate's matches are taken as the card takes them (the hop's own sites
+    left out on an endpoint), and the first stopping site among them is the one
+    offered. A moved candidate offers none, since only the position discovery found
+    is matched; nor does a hop that is not valid.
+    """
+
+    if hop_not_valid:
+        return ReclassifySiteOffer("", RECLASSIFY_HOP_NOT_VALID_TEXT)
+    if state is None:
+        return ReclassifySiteOffer("", RECLASSIFY_NO_SITE_TEXT)
+    candidate = state.candidate
+    matches = [
+        match
+        for match in candidate.catalogue_matches
+        if match.key in sites and not (candidate.on_endpoint and sites[match.key].endpoint)
+    ]
+    if not matches:
+        return ReclassifySiteOffer("", RECLASSIFY_NO_SITE_TEXT)
+    if _state_moved(state):
+        return ReclassifySiteOffer("", RECLASSIFY_MOVED_TEXT)
+    stopping = [match for match in matches if not sites[match.key].is_transition_state]
+    if not stopping:
+        return ReclassifySiteOffer(
+            "", RECLASSIFY_ALREADY_TEXT.format(name=sites[matches[0].key].name)
+        )
+    key = stopping[0].key
+    note = sites[key]
+    if note.reclassify_refusal:
+        return ReclassifySiteOffer("", note.reclassify_refusal)
+    endpoint = _ENDPOINT_SITE_WORDS.get(note.endpoint, "")
+    if endpoint:
+        return ReclassifySiteOffer(
+            key, RECLASSIFY_ENDPOINT_TOOLTIP.format(endpoint=endpoint, name=note.name)
+        )
+    what = (
+        "a symmetry copy of catalogued stopping site"
+        if stopping[0].symmetry_copy
+        else ("catalogued stopping site")
+    )
+    return ReclassifySiteOffer(key, RECLASSIFY_SITE_TOOLTIP.format(what=what, name=note.name))
 
 
 _METHOD_WORDS = {
@@ -1579,6 +1672,8 @@ class TransitionStateExplorerWidget(QWidget):
     nudge_off_ridge_requested = Signal(str)
     open_site_catalogue_requested = Signal()
     remove_transition_state_requested = Signal(str)
+    #: Reclassify a catalogued stopping site as a transition state: the hop's key, the site's key.
+    reclassify_site_requested = Signal(str, str)
     #: Discovery of the hop's loci failed and the user asked to try again.
     retry_discovery_requested = Signal(str)
     #: The selected saved transition state changed.
@@ -2063,6 +2158,11 @@ class TransitionStateExplorerWidget(QWidget):
         self._remove_ts_button.setAccessibleName("Remove transition state")
         self._remove_ts_button.clicked.connect(self._on_remove_selected_transition_state)
 
+        # Acts on the candidate selected above, not on this table's selection.
+        self._reclassify_site_button = QPushButton(RECLASSIFY_SITE_TEXT, buttons_bar)
+        self._reclassify_site_button.setAccessibleName("Reclassify site as transition state")
+        self._reclassify_site_button.clicked.connect(self._emit_reclassify_site)
+
         for button in (
             self._stage_relaxation_button,
             self._hessian_button,
@@ -2071,6 +2171,7 @@ class TransitionStateExplorerWidget(QWidget):
             self._nudge_off_ridge_button,
             self._open_site_catalogue_button,
             self._remove_ts_button,
+            self._reclassify_site_button,
         ):
             buttons_layout.addWidget(button)
         layout.addWidget(buttons_bar)
@@ -2313,26 +2414,9 @@ class TransitionStateExplorerWidget(QWidget):
             # The same discovered positions with other catalogue matches (which can move
             # a row out of Details) or catalogued-site candidates: keep the selected
             # candidate and where it was moved to.
-            kept: tuple[int, tuple[float, ...]] | None = None
-            state = self._active_state
-            if (
-                state is not None
-                and selected_index == 0
-                and _same_positions(self._candidates, displayed)
-            ):
-                # By the unwrapped position: copies of one wrapped point can both be listed.
-                position = state.candidate.unwrapped_fractional_position
-                index = next(
-                    (
-                        i
-                        for i, c in enumerate(displayed)
-                        if c.unwrapped_fractional_position == position
-                    ),
-                    -1,
-                )
-                if index >= 0:
-                    kept = (index, self._active_coords_ang)
-                    selected_index = index
+            kept = self._kept_selection(displayed) if selected_index == 0 else None
+            if kept is not None:
+                selected_index = kept[0]
             self.set_candidates(
                 candidate_tuple,
                 uep_field=uep_field,
@@ -2342,9 +2426,32 @@ class TransitionStateExplorerWidget(QWidget):
                 symmetry_label=symmetry_label,
                 catalogue_sites=sites,
             )
-            if kept is not None and any(kept[1]) and self._active_candidate_index == kept[0]:
-                self._active_coords_ang = kept[1]
-                self._select_candidate_index(kept[0], preserve_coords=True)
+            self._restore_kept_edit(kept)
+
+    def _kept_selection(
+        self, displayed: Sequence[TransitionStateCandidate]
+    ) -> tuple[int, tuple[float, ...]] | None:
+        """Where the selected candidate is in ``displayed``, and where it was moved to.
+
+        Only when ``displayed`` holds the same discovered positions as the list shown;
+        else ``None``, and the list starts again from its first row.
+        """
+
+        state = self._active_state
+        if state is None or not _same_positions(self._candidates, displayed):
+            return None
+        # By the unwrapped position: copies of one wrapped point can both be listed.
+        position = state.candidate.unwrapped_fractional_position
+        index = next(
+            (i for i, c in enumerate(displayed) if c.unwrapped_fractional_position == position),
+            -1,
+        )
+        return (index, self._active_coords_ang) if index >= 0 else None
+
+    def _restore_kept_edit(self, kept: tuple[int, tuple[float, ...]] | None) -> None:
+        if kept is not None and any(kept[1]) and self._active_candidate_index == kept[0]:
+            self._active_coords_ang = kept[1]
+            self._select_candidate_index(kept[0], preserve_coords=True)
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
         """Show or clear the in-progress candidate-discovery indicator for ``hop_key``."""
@@ -2657,12 +2764,17 @@ class TransitionStateExplorerWidget(QWidget):
         self._set_active_endpoints(hop.start_fractional, hop.end_fractional)
         self._update_hop_summary_label(hop)
 
+        # The same hop listed again (its name or another hop changed): keep the selected
+        # candidate and any edit, as new catalogue matches do.
+        kept = None if changed else self._kept_selection(_display_order(hop.candidates))
         self.set_candidates(
             hop.candidates,
             hop_symmetry=hop.hop_symmetry,
             symmetry_label=hop.symmetry_label,
             catalogue_sites=hop.catalogue_sites,
+            selected_index=kept[0] if kept is not None else 0,
         )
+        self._restore_kept_edit(kept)
         if emit_signal and changed:
             self.hop_changed.emit(hop.key)
 
@@ -3100,6 +3212,24 @@ class TransitionStateExplorerWidget(QWidget):
             self._save_ts_button.setToolTip(
                 "Select a candidate locus to save it as a transition state."
             )
+        self._update_reclassify_site_button()
+
+    def _reclassify_offer(self) -> ReclassifySiteOffer:
+        return reclassify_site_offer(
+            self._active_state,
+            self._catalogue_sites,
+            hop_not_valid=bool(self.unavailable_reason_for(self._active_hop_key)),
+        )
+
+    def _update_reclassify_site_button(self) -> None:
+        offer = self._reclassify_offer()
+        self._reclassify_site_button.setEnabled(offer.enabled)
+        self._reclassify_site_button.setToolTip(offer.tooltip)
+
+    def _emit_reclassify_site(self) -> None:
+        offer = self._reclassify_offer()
+        if offer.enabled and self._active_hop_key:
+            self.reclassify_site_requested.emit(self._active_hop_key, offer.site_key)
 
     # ------------------------------------------------------------------
     # Interactive locus updates & snapping
@@ -3696,6 +3826,7 @@ class TransitionStateExplorerWidget(QWidget):
                     )
                 )
             self._refresh_metrics_label(state)
+        self._update_reclassify_site_button()
 
     def _apply_evaluation(
         self,
@@ -4357,9 +4488,12 @@ class TransitionStateExplorerWidget(QWidget):
 
 
 __all__ = [
+    "RECLASSIFY_SITE_TEXT",
     "ExplorerCandidateState",
+    "ReclassifySiteOffer",
     "ExplorerHopOption",
     "SavedTransitionStateRow",
     "TransitionStateExplorerWidget",
     "TransitionStateSavePayload",
+    "reclassify_site_offer",
 ]

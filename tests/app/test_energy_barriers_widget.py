@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -4129,3 +4129,452 @@ def test_a_search_finishing_for_a_hop_no_longer_shown_leaves_the_shown_hop(
         widget.close()
         widget.deleteLater()
         qapp.processEvents()
+
+
+@dataclass
+class _Chooser:
+    """A page, its controller and what the controller asked of the rest of the window."""
+
+    widget: EnergyBarriersWidget
+    controller: object
+    service: object
+    document: object
+    definition: object
+    record: object
+    persisted: list = field(default_factory=list)
+    statuses: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    refreshed: list = field(default_factory=list)
+
+    @property
+    def explorer(self):
+        return self.widget.transition_state_explorer
+
+
+def _chooser_with_catalogued_stopping_site(
+    qapp,
+    tmp_path: Path,
+    *,
+    hop_to_site: bool = False,
+    name: str = "Site X",
+    charge_state: str = "positive_muon",
+    before_opening=None,
+) -> _Chooser:
+    """A page and its controller on hop A → B with stopping site ``name`` at its midpoint.
+
+    With ``hop_to_site``, a second hop goes from A to that site. In ``muonium``, the
+    hop and the site are muonium's, and the site is also relaxed as a positive muon.
+    ``before_opening`` takes the document and the definition before the window opens
+    on the hop.
+    """
+
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _stub_energy_barriers_deps,
+    )
+    from tests.support.energy_barriers import (
+        add_hop_to_site,
+        muonium_hops,
+        seed_energy_barriers_document,
+        seed_relaxed_stopping_site,
+    )
+
+    service = ProjectService()
+    document, definition, _source, output_root = seed_energy_barriers_document(service, tmp_path)
+    if charge_state == "muonium":
+        muonium_hops(document, definition)
+    record, job, relaxed = seed_relaxed_stopping_site(
+        service, document, name=name, charge_state=charge_state
+    )
+    if charge_state == "muonium":
+        from mufinder.services.stopping_sites import reconcile_stopping_sites
+        from tests.support.muon_sites import add_second_charge_state_relaxation
+
+        add_second_charge_state_relaxation(
+            document,
+            document.sites[record.representative_site_id],
+            charge_state="positive_muon",
+            species=("Si", "Si", "H:mu"),
+        )
+        reconcile_stopping_sites(document)
+    if hop_to_site:
+        add_hop_to_site(
+            document,
+            definition,
+            key="hop-to-x",
+            record=record,
+            job=job,
+            relaxed=relaxed,
+            end_fractional=(0.5, 0.25, 0.25),
+            length_ang=1.25,
+        )
+    if before_opening is not None:
+        before_opening(document, definition)
+    widget = EnergyBarriersWidget()
+    chooser = _Chooser(widget, None, service, document, definition, record)
+    deps = _stub_energy_barriers_deps(
+        show_warning=lambda title, text: chooser.warnings.append((title, text)),
+        refresh_site_consumers=chooser.refreshed.append,
+    )
+    chooser.controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        deps=deps,
+        view_getter=lambda: widget,
+        persisted=chooser.persisted,
+        statuses=chooser.statuses,
+    )
+    chooser.controller.bind_view(widget)
+    chooser.controller.refresh_view()
+    widget.open_choose_dialog("source-key")
+    assert chooser.controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+    qapp.processEvents()
+    return chooser
+
+
+def _close_chooser(widget, qapp) -> None:
+    widget.choose_dialog.close()
+    widget.close()
+    widget.deleteLater()
+    qapp.processEvents()
+
+
+def _select_and_move_a_line_or_plane(explorer, qapp) -> tuple[int, object]:
+    """Select a candidate on a line or plane other than the first row, and move it."""
+
+    row = next(
+        index
+        for index, candidate in enumerate(explorer._candidates)
+        if index > 0
+        and candidate.locus_dimension in (1, 2)
+        and not explorer._candidates_table.isRowHidden(index)
+    )
+    explorer._candidates_table.selectRow(row)
+    qapp.processEvents()
+    explorer._u_edit.setValue(explorer._u_edit.value() + 0.3)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None and edited.candidate_index == row
+    return row, edited
+
+
+@pytest.mark.parametrize("hop_to_site", [False, True])
+def test_reclassifying_a_site_keeps_the_chooser_s_selection_and_edit(
+    qapp, tmp_path: Path, hop_to_site: bool
+) -> None:
+    """Reclassifying a site, an endpoint of another hop or not, keeps the shown hop's
+    selected candidate and where it was moved to, though the hop list changes (the
+    site's default name, and so the other hop's, says what it is)."""
+
+    from mufinder.services.stopping_sites import set_stopping_site_kind
+
+    chooser = _chooser_with_catalogued_stopping_site(
+        qapp, tmp_path, hop_to_site=hop_to_site, name=""
+    )
+    widget, controller, document, record = (
+        chooser.widget,
+        chooser.controller,
+        chooser.document,
+        chooser.record,
+    )
+    explorer = chooser.explorer
+    try:
+        assert explorer.selected_hop_key() == "source-key"
+        row, edited = _select_and_move_a_line_or_plane(explorer, qapp)
+
+        set_stopping_site_kind(document, record.id, "transition_state")
+        controller.refresh_view()
+        qapp.processEvents()
+
+        assert explorer.selected_hop_key() == "source-key"
+        state = explorer.active_candidate_state()
+        assert state is not None
+        assert state.candidate.unwrapped_fractional_position == (
+            edited.candidate.unwrapped_fractional_position
+        )
+        assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+    finally:
+        _close_chooser(widget, qapp)
+
+
+def _matched_row(explorer) -> int:
+    return next(i for i, c in enumerate(explorer._candidates) if c.catalogue_matches)
+
+
+def _answer_confirmations(monkeypatch, answer: bool) -> list[dict]:
+    asked: list[dict] = []
+
+    def _confirm(_parent, title, text, detail="", accept_label="Remove", **kwargs) -> bool:
+        asked.append(
+            {"title": title, "text": text, "detail": detail, "accept": accept_label, **kwargs}
+        )
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
+    return asked
+
+
+def test_declining_to_reclassify_a_catalogued_site_changes_nothing(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import RECLASSIFY_SITE_TOOLTIP
+    from mufinder.domain.models import STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    explorer = chooser.explorer
+    try:
+        row = _matched_row(explorer)
+        explorer._candidates_table.selectRow(row)
+        qapp.processEvents()
+        button = explorer._reclassify_site_button
+        assert button.isEnabled()
+        assert button.toolTip() == RECLASSIFY_SITE_TOOLTIP.format(
+            what="catalogued stopping site", name="Site X"
+        )
+        asked = _answer_confirmations(monkeypatch, False)
+
+        button.click()
+
+        (question,) = asked
+        assert question["title"] == "Reclassify site as transition state"
+        assert question["text"] == "Reclassify 'Site X' as a transition state?"
+        assert question["accept"] == "Reclassify as transition state"
+        assert question["reject_label"] == "Cancel"
+        assert "will go stale" not in question["detail"]
+        record = chooser.document.stopping_sites[chooser.record.id]
+        assert record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+        assert (chooser.persisted, chooser.refreshed, chooser.statuses) == ([], [], [])
+        assert button.isEnabled()
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_reclassifying_a_catalogued_site_then_linking_it_survives_a_reload(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import RECLASSIFY_ALREADY_TEXT
+    from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    from mufinder.services.stopping_sites import set_site_notes
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    explorer = chooser.explorer
+    document = chooser.document
+    record_id = chooser.record.id
+    set_site_notes(document, record_id, "Keep this note")
+    try:
+        row = _matched_row(explorer)
+        explorer._candidates_table.selectRow(row)
+        qapp.processEvents()
+        selected = explorer.active_candidate_state().candidate.unwrapped_fractional_position
+        card = explorer._verdict_card.sentence_label
+        assert "Catalogued stopping site 'Site X' is here." in card.text()
+        _answer_confirmations(monkeypatch, True)
+
+        explorer._reclassify_site_button.click()
+        qapp.processEvents()
+
+        record = document.stopping_sites[record_id]
+        assert record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        assert (record.name, record.notes) == ("Site X", "Keep this note")
+        assert chooser.refreshed == [True]
+        assert len(chooser.persisted) == 1
+        assert chooser.statuses[-1] == "Marked 'Site X' as a transition state"
+        # The same hop and candidate stay shown, and the card follows the catalogue.
+        assert explorer.selected_hop_key() == "source-key"
+        state = explorer.active_candidate_state()
+        assert state.candidate.unwrapped_fractional_position == selected
+        assert "Catalogued transition state 'Site X' is here." in card.text()
+        button = explorer._reclassify_site_button
+        assert not button.isEnabled()
+        assert button.toolTip() == RECLASSIFY_ALREADY_TEXT.format(name="Site X")
+        # Linking is its own step: the record is listed and selected for Link to this hop.
+        assert not chooser.definition.parameters["configuration"].get("row_settings")
+        assert explorer.selected_saved_site_id() == str(record_id)
+        link = chooser.widget.choose_dialog._link_button
+        assert link.isEnabled()
+
+        link.click()
+        qapp.processEvents()
+
+        projection = chooser.controller.hop_projection("source-key")
+        assert projection.link.site_id == record_id
+        assert projection.link.stale_reason == ""
+        chooser.service.save_project(document)
+        reopened = chooser.service.load_project(document.project_root)
+        reloaded = reopened.stopping_sites[record_id]
+        assert reloaded.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        assert (reloaded.name, reloaded.notes) == ("Site X", "Keep this note")
+        reopened_definition = reopened.calculations[chooser.definition.id]
+        settings = reopened_definition.parameters["configuration"]["row_settings"]["source-key"]
+        assert settings["saddle_site_id"] == str(record_id)
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_a_refused_reclassification_says_why_and_changes_nothing(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.models import STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    import mufinder.services.site_reclassification as reclassification
+    from mufinder.services.stopping_sites import SiteKindChangePreview
+
+    reason = "This site has no underlying muon site record to reclassify."
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    explorer = chooser.explorer
+    try:
+        explorer._candidates_table.selectRow(_matched_row(explorer))
+        qapp.processEvents()
+        assert explorer._reclassify_site_button.isEnabled()
+
+        def _refuse(_document, site_id, target_kind):
+            return SiteKindChangePreview(
+                site_id, "stopping_site", target_kind, can_change=False, reason=reason
+            )
+
+        monkeypatch.setattr(reclassification, "preview_stopping_site_kind_change", _refuse)
+        asked = _answer_confirmations(monkeypatch, True)
+        # The catalogue changes meanwhile: the button says why it cannot.
+        chooser.controller.refresh_view()
+        qapp.processEvents()
+        assert not explorer._reclassify_site_button.isEnabled()
+        assert explorer._reclassify_site_button.toolTip() == reason
+
+        # Asked anyway (as a press raced with the change would), it says why.
+        assert not chooser.controller.reclassify_site_as_transition_state(
+            "source-key", chooser.record.source_key
+        )
+        assert chooser.warnings == [("Cannot reclassify site", reason)]
+        assert asked == []
+        record = chooser.document.stopping_sites[chooser.record.id]
+        assert record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_reclassifying_the_shown_hop_s_site_says_it_goes_stale(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shown hop's own final site, reclassified: the confirmation says the hop goes
+    stale and the chooser shows the hop's plain state."""
+
+    from mufinder.app.transition_state_explorer_widget import RECLASSIFY_HOP_NOT_VALID_TEXT
+    from mufinder.app.workflow_controllers.energy_barriers import STALE_HOP_CHOOSER_TEXT
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    explorer = chooser.explorer
+    try:
+        (hop,) = [c for c in chooser.controller.candidates() if c.key == "source-key"]
+        name = chooser.controller.hop_projection("source-key").name
+        asked = _answer_confirmations(monkeypatch, True)
+
+        assert chooser.controller.reclassify_site_as_transition_state("source-key", hop.product.key)
+        qapp.processEvents()
+
+        assert (
+            f"The hop shown, '{name}', will go stale: a hop needs a stopping site at each end."
+            in asked[0]["detail"]
+        )
+        names = asked[0]["detailed_text"].splitlines()
+        assert f"Marked stale: Energy Barriers: '{name}'" in names
+        assert explorer.selected_hop_key() == "source-key"
+        assert chooser.controller.hop_projection("source-key").row_state.status == (
+            "stale endpoint"
+        )
+        assert explorer.unavailable_reason_for("source-key") == STALE_HOP_CHOOSER_TEXT
+        assert explorer._candidates_table.isHidden()
+        assert explorer._candidates_empty_label.text() == STALE_HOP_CHOOSER_TEXT
+        assert not explorer._save_ts_button.isEnabled()
+        assert not explorer._reclassify_site_button.isEnabled()
+        assert explorer._reclassify_site_button.toolTip() == RECLASSIFY_HOP_NOT_VALID_TEXT
+
+        # Marked as a stopping site again (in the Site catalogue), the hop's candidates
+        # come back without a new search.
+        from mufinder.services.stopping_sites import set_stopping_site_kind, stopping_site_by_key
+
+        final = stopping_site_by_key(chooser.document, hop.product.key)
+        set_stopping_site_kind(chooser.document, final.id, "stopping_site")
+        chooser.controller.refresh_view()
+        qapp.processEvents()
+        assert explorer.unavailable_reason_for("source-key") == ""
+        assert explorer._candidates_table.rowCount() > 0
+        assert not explorer._candidates_table.isHidden()
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_a_hop_with_a_completed_band_keeps_it_when_its_site_is_reclassified(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hop with a finished band keeps its band and its status, as its row does, so the
+    confirmation does not call it stale and the chooser still offers its candidates."""
+
+    from mufinder.services.project_service import ProjectService
+    from tests.support.energy_barriers import add_band
+
+    def _band(document, definition) -> None:
+        job, _result = add_band(ProjectService(), document)
+        definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path, before_opening=_band)
+    explorer = chooser.explorer
+    try:
+        (hop,) = [c for c in chooser.controller.candidates() if c.key == "source-key"]
+        before = chooser.controller.hop_projection("source-key")
+        assert before.band_key
+        asked = _answer_confirmations(monkeypatch, True)
+
+        assert chooser.controller.reclassify_site_as_transition_state("source-key", hop.product.key)
+        qapp.processEvents()
+
+        assert "will go stale" not in asked[0]["detail"]
+        assert "Completed downstream results are kept." in asked[0]["detail"]
+        after = chooser.controller.hop_projection("source-key")
+        assert (after.band_key, after.band_job_id) == (before.band_key, before.band_job_id)
+        assert after.row_state.status == before.row_state.status
+        assert explorer.unavailable_reason_for("source-key") == ""
+        assert explorer._candidates_table.rowCount() > 0
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_a_muonium_hop_reclassifies_its_own_charge_state_s_site_only(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.models import (
+        STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+    )
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path, charge_state="muonium")
+    explorer = chooser.explorer
+    document = chooser.document
+    muon_site_id = chooser.record.representative_site_id
+    (positive,) = [
+        record
+        for record in document.stopping_sites.values()
+        if record.representative_site_id == muon_site_id and record.charge_state == "positive_muon"
+    ]
+    try:
+        explorer._candidates_table.selectRow(_matched_row(explorer))
+        qapp.processEvents()
+        assert chooser.record.charge_state == "muonium"
+        _answer_confirmations(monkeypatch, True)
+
+        explorer._reclassify_site_button.click()
+        qapp.processEvents()
+
+        assert document.stopping_sites[chooser.record.id].origin_kind == (
+            STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        )
+        # The positive muon's relaxation of the same site stays a stopping site.
+        assert document.stopping_sites[positive.id].origin_kind == (
+            STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+        )
+        assert "Catalogued transition state 'Site X' is here." in (
+            explorer._verdict_card.sentence_label.text()
+        )
+    finally:
+        _close_chooser(chooser.widget, qapp)

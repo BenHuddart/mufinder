@@ -492,11 +492,15 @@ Names and notes are kept with the project and survive regrouping, or clearing an
 
 To reclassify a site between equilibrium stopping sites and transition states,
 select it and click ``Mark as transition state`` or ``Mark as stopping site``.
-MuFinder asks for confirmation first (with ``Cancel`` as the default) and lists
-any affected analysis workspaces, groupings (including sibling sites in those
-workspaces), Muon Sites summary pins and unsubmitted downstream rows.
-Completed downstream results are kept, and the site keeps its custom name and
-notes. Reclassification is disabled for UEP minima, stale records and unrelaxed
+MuFinder asks for confirmation first (with ``Cancel`` as the default) and names
+the analysis workspaces the site leaves, the groupings cleared (including their
+sibling sites), the Muon Sites summary pins cleared and how many unsubmitted
+downstream rows are marked stale; the box's details name the sibling sites,
+each of those rows (an Energy Barriers row by its hop's name) and the hops
+that read stale. Completed downstream results are kept, and the site keeps its
+custom name and notes. The Energy Barriers ``Choose transition state`` window
+asks the same question for its ``Reclassify site as transition state…``
+(:doc:`/user_guide/energy_barriers`). Reclassification is disabled for UEP minima, stale records and unrelaxed
 transition states (which must be relaxed before being marked as a stopping
 site). If the active filters would hide the newly reclassified site, MuFinder
 relaxes the blocking filter for the current visit so the site stays selected.

@@ -2947,9 +2947,12 @@ def test_the_symmetry_verdicts_fit_the_chooser_at_its_usual_sizes(
 
 
 @pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
-@pytest.mark.parametrize(("size", "rows"), [((1180, 820), 9), ((1160, 776), 8)])
+@pytest.mark.parametrize(
+    ("size", "rows", "viewer_size"),
+    [((1180, 820), 9, (569, 340)), ((1160, 776), 8, (549, 296))],
+)
 def test_the_chooser_shows_most_candidates_above_the_card(
-    qapp, light_theme_at_text_scale, size, rows
+    qapp, light_theme_at_text_scale, size, rows, viewer_size
 ) -> None:
     from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
 
@@ -2991,6 +2994,14 @@ def test_the_chooser_shows_most_candidates_above_the_card(
             and viewport.contains(table.visualRect(table.model().index(row, 0)))
         ]
         assert len(full) >= rows
+        # The viewer keeps its size, and the saved transition states' actions, the
+        # reclassify action last among them, stay on one line.
+        assert (explorer._viewer.width(), explorer._viewer.height()) == viewer_size
+        bar = explorer._reclassify_site_button.parentWidget()
+        buttons = bar.findChildren(QPushButton)
+        assert buttons[-1] is explorer._reclassify_site_button
+        assert len({button.y() for button in buttons}) == 1
+        assert all(button.width() >= button.sizeHint().width() for button in buttons)
     finally:
         explorer.shutdown()
         dialog.close()
@@ -3098,3 +3109,150 @@ def test_a_candidate_under_the_clearance_floor_says_so_and_stays_selectable(expl
     table.selectRow(0)
     qapp.processEvents()
     assert table.item(row, 3).toolTip() == TOO_CLOSE_TEXT
+
+
+def _reclassify_state(candidate, *, moved: bool = False):
+    from mufinder.app.transition_state_explorer_widget import ExplorerCandidateState
+
+    cart = tuple(
+        v + (0.2 if moved and i == 2 else 0.0)
+        for i, v in enumerate(candidate.cartesian_position_ang)
+    )
+    return ExplorerCandidateState(
+        hop_key="hop",
+        candidate_index=0,
+        candidate=candidate,
+        locus_coordinates_ang=(0.2,) if moved else (0.0,),
+        fractional_position=candidate.fractional_position,
+        unwrapped_fractional_position=candidate.unwrapped_fractional_position,
+        cartesian_position_ang=cart,
+        clearance_ang=1.0,
+        uep_potential_ev=None,
+        hop_angle_deg=None,
+        path_length_ang=None,
+        reaction_coordinate=None,
+        lateral_offset_ang=None,
+    )
+
+
+def test_the_reclassify_offer_names_the_first_stopping_site_or_says_why_not() -> None:
+    from mufinder.app.transition_state_explorer_widget import (
+        RECLASSIFY_ALREADY_TEXT,
+        RECLASSIFY_ENDPOINT_TOOLTIP,
+        RECLASSIFY_HOP_NOT_VALID_TEXT,
+        RECLASSIFY_MOVED_TEXT,
+        RECLASSIFY_NO_SITE_TEXT,
+        RECLASSIFY_SITE_TOOLTIP,
+        reclassify_site_offer,
+    )
+
+    exchange, *_rest = _evidence_candidates()
+    ts = CatalogueSiteNote(name="TS 1", is_transition_state=True)
+    sites = _catalogue_sites(ts=ts)
+
+    def offer(matches, *, moved=False, notes=sites, hop_not_valid=False):
+        candidate = replace(exchange, catalogue_matches=tuple(matches))
+        return reclassify_site_offer(
+            _reclassify_state(candidate, moved=moved), notes, hop_not_valid=hop_not_valid
+        )
+
+    # A transition state listed first: the first stopping site is the one offered.
+    first = offer([CatalogueMatch("ts", 0.0, False), CatalogueMatch("site-b", 0.01, False)])
+    assert first.enabled and first.site_key == "site-b"
+    assert first.tooltip == RECLASSIFY_SITE_TOOLTIP.format(
+        what="catalogued stopping site", name="Site B"
+    )
+    copy = offer([CatalogueMatch("site-c", 0.05, True), CatalogueMatch("site-b", 0.06, False)])
+    assert copy.site_key == "site-c"
+    assert "a symmetry copy of catalogued stopping site 'Site C'" in copy.tooltip
+    # One of the hop's own sites takes the hop with it, and says so.
+    endpoint = offer([CatalogueMatch("final", 0.03, True)])
+    assert endpoint.site_key == "final"
+    assert endpoint.tooltip == RECLASSIFY_ENDPOINT_TOOLTIP.format(
+        endpoint="final site", name="Site 1"
+    )
+
+    # Each reason it cannot.
+    assert offer([]).tooltip == RECLASSIFY_NO_SITE_TEXT
+    assert not offer([]).enabled
+    assert reclassify_site_offer(None, sites).tooltip == RECLASSIFY_NO_SITE_TEXT
+    moved = offer([CatalogueMatch("site-b", 0.01, False)], moved=True)
+    assert (moved.enabled, moved.tooltip) == (False, RECLASSIFY_MOVED_TEXT)
+    already = offer([CatalogueMatch("ts", 0.0, False)])
+    assert (already.enabled, already.tooltip) == (
+        False,
+        RECLASSIFY_ALREADY_TEXT.format(name="TS 1"),
+    )
+    refused = offer(
+        [CatalogueMatch("site-b", 0.01, False)],
+        notes=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name="Site B", reclassify_refusal="Not today.")}
+        ),
+    )
+    assert (refused.enabled, refused.tooltip) == (False, "Not today.")
+    not_valid = offer([CatalogueMatch("site-b", 0.01, False)], hop_not_valid=True)
+    assert (not_valid.enabled, not_valid.tooltip) == (False, RECLASSIFY_HOP_NOT_VALID_TEXT)
+
+
+def test_the_reclassify_button_acts_on_the_selected_candidate_not_the_saved_table(
+    explorer, qapp
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import (
+        RECLASSIFY_MOVED_TEXT,
+        RECLASSIFY_NO_SITE_TEXT,
+        RECLASSIFY_SITE_TEXT,
+    )
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    matched = replace(line, catalogue_matches=(CatalogueMatch("site-b", 0.01, False),))
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-evidence",
+                label="Site 1 → Site 1",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=(exchange, matched, idpp, voronoi, wyckoff),
+                hop_symmetry=HopSymmetry.CONSTRAINED,
+                catalogue_sites=_catalogue_sites(),
+            )
+        ]
+    )
+    explorer.set_saved_transition_states(_sample_saved_rows())
+    qapp.processEvents()
+    button = explorer._reclassify_site_button
+    assert button.text() == RECLASSIFY_SITE_TEXT
+    assert button.accessibleName() == "Reclassify site as transition state"
+    requests: list[tuple[str, str]] = []
+    explorer.reclassify_site_requested.connect(lambda *args: requests.append(args))
+
+    table = explorer._candidates_table
+    row = explorer._candidates.index(matched)
+    table.selectRow(row)
+    qapp.processEvents()
+    assert button.isEnabled()
+    # The saved transition states' selection does not change it.
+    for selected in (0, -1):
+        if selected < 0:
+            explorer._saved_table.clearSelection()
+        else:
+            explorer._saved_table.selectRow(selected)
+        qapp.processEvents()
+        assert button.isEnabled()
+    button.click()
+    assert requests == [("hop-evidence", "site-b")]
+
+    # Moved, the candidate is no longer the position matched.
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    assert not button.isEnabled()
+    assert button.toolTip() == RECLASSIFY_MOVED_TEXT
+
+    table.selectRow(explorer._candidates.index(exchange))
+    qapp.processEvents()
+    assert not button.isEnabled()
+    assert button.toolTip() == RECLASSIFY_NO_SITE_TEXT
+    button.click()
+    assert requests == [("hop-evidence", "site-b")]

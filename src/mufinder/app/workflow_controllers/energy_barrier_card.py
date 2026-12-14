@@ -1205,4 +1205,5 @@ def catalogue_site_note(readout: CatalogueSiteReadout) -> CatalogueSiteNote:
         hessian_tested=(
             readout.hessian.has_result or readout.hessian.disposition is OwnerDisposition.ACTIVE
         ),
+        reclassify_refusal=readout.reclassify_refusal,
     )

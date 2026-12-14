@@ -4032,7 +4032,17 @@ class SiteKindChangeOutcome:
 
 @dataclass(frozen=True, slots=True)
 class SiteKindChangePreview:
-    """Dry-run impact preview of reclassifying a site between stopping-site and transition-state pools."""
+    """Dry-run impact preview of reclassifying a site between stopping-site and transition-state pools.
+
+    ``detached_workspace_names`` names the workspaces of ``detached_workspace_ids``;
+    ``sibling_site_names`` the other sites of the groupings cleared
+    (``cleared_grouped_workspace_names``), which keep their names and notes.
+    ``affected_unsubmitted_rows`` are ``"<page>:<row key>"`` for each unsubmitted
+    downstream row marked stale. ``stale_hop_keys`` are the Energy Barriers hops
+    that read stale afterwards: those without an NEB job that have the site as an
+    endpoint (to a transition state), and every hop that links it as its saddle (to
+    a stopping site), whose link then reads stale.
+    """
 
     site_id: UUID
     previous_kind: SiteKind
@@ -4043,6 +4053,9 @@ class SiteKindChangePreview:
     cleared_grouped_workspace_names: tuple[str, ...] = ()
     cleared_pin_charges: tuple[str, ...] = ()
     affected_unsubmitted_rows: tuple[str, ...] = ()
+    detached_workspace_names: tuple[str, ...] = ()
+    sibling_site_names: tuple[str, ...] = ()
+    stale_hop_keys: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -4338,9 +4351,12 @@ def preview_stopping_site_kind_change(
         )
 
     detached_workspace_ids: list[UUID] = []
+    detached_workspace_names: list[str] = []
     cleared_grouped_workspace_names: list[str] = []
+    sibling_site_names: list[str] = []
     cleared_pin_charges: list[str] = []
     affected_rows: list[str] = []
+    stale_hops: list[str] = []
 
     if target_kind == SITE_KIND_TRANSITION_STATE:
         for workspace in document.analysis_workspaces.values():
@@ -4349,8 +4365,18 @@ def preview_stopping_site_kind_change(
             if not has_job and not is_owner_workspace:
                 continue
             detached_workspace_ids.append(workspace.id)
+            detached_workspace_names.append(workspace.name.strip() or "Analysis")
             if _workspace_result(workspace) is not None:
                 cleared_grouped_workspace_names.append(workspace.name.strip() or "Analysis")
+                # The sibling cluster sites whose grouping is cleared with this one's.
+                sibling_site_names.extend(
+                    other.name
+                    for other in stopping_sites(document)
+                    if other.id != resolved.record.id
+                    and other.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+                    and other.workspace_id == workspace.id
+                    and not other.stale_reason
+                )
 
         detached_set = set(detached_workspace_ids)
         if detached_set:
@@ -4383,39 +4409,41 @@ def preview_stopping_site_kind_change(
                     continue
                 path_key = str(source.get("key", "")).strip()
                 if path_key in resolved.submitted_barrier_keys:
+                    # A hop with an NEB job keeps its job's status and its band.
                     continue
-                if _barrier_source_uses_endpoint(
+                if path_key and _barrier_source_uses_endpoint(
                     source,
                     detach_job_ids=resolved.detach_job_ids,
                     muon_site_id=resolved.muon_site.id,
                     charge_state=resolved.charge_state,
                 ):
-                    if path_key:
-                        affected_rows.append(f"energy_barriers:{path_key}")
+                    affected_rows.append(f"energy_barriers:{path_key}")
+                    stale_hops.append(path_key)
     else:
         for source_list in energy_barrier_mutable_source_lists(document):
             for source in source_list:
                 if not isinstance(source, dict):
                     continue
                 path_key = str(source.get("key", "")).strip()
-                if path_key not in resolved.submitted_barrier_keys and (
+                if path_key and (
                     uuid_or_none(source.get("saddle_site_id")) == resolved.record.id
                     or str(source.get("saddle_source_key") or "").strip() == resolved.source_key
                 ):
-                    if path_key:
+                    # Every hop linking the site reads its link stale; unsubmitted rows are marked.
+                    stale_hops.append(path_key)
+                    if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers_saddle:{path_key}")
         for row_settings in _energy_barrier_row_settings_mappings(document):
             for raw_path_key, entry in row_settings.items():
                 if not isinstance(entry, dict):
                     continue
                 path_key = str(raw_path_key).strip()
-                if path_key in resolved.submitted_barrier_keys:
-                    continue
-                if (
+                if path_key and (
                     uuid_or_none(entry.get("saddle_site_id")) == resolved.record.id
                     or str(entry.get("saddle_source_key") or "").strip() == resolved.source_key
                 ):
-                    if path_key:
+                    stale_hops.append(path_key)
+                    if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers_saddle:{path_key}")
 
     return SiteKindChangePreview(
@@ -4427,6 +4455,9 @@ def preview_stopping_site_kind_change(
         cleared_grouped_workspace_names=tuple(cleared_grouped_workspace_names),
         cleared_pin_charges=tuple(cleared_pin_charges),
         affected_unsubmitted_rows=tuple(dict.fromkeys(affected_rows)),
+        detached_workspace_names=tuple(detached_workspace_names),
+        sibling_site_names=tuple(dict.fromkeys(sibling_site_names)),
+        stale_hop_keys=tuple(dict.fromkeys(stale_hops)),
     )
 
 

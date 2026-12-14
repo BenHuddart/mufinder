@@ -462,7 +462,8 @@ defined by two of these modules, and a pinned count may only fall.
        (``site_browser_rows``), the filter and its stored state, the choices,
        sort keys, count text, use links and the survey layer it hands its
        ``CellSurveyWidget``; renames and notes go through
-       ``rename_stopping_site`` and ``set_site_notes``. For unrelaxed UEP sites
+       ``rename_stopping_site`` and ``set_site_notes``, and reclassification
+       through ``mufinder.services.site_reclassification``. For unrelaxed UEP sites
        the facts panel shows ``UNRELAXED_SITE_NOTE`` above the facts card (plus
        any coordinate-frame warning on an unverified generated UEP site) and
        omits ``Relaxed with``. In select mode
@@ -1634,6 +1635,20 @@ defined by two of these modules, and a pinned count may only fall.
        (``site_record_names``, ``stopping_sites_by_key``); a page's rows are
        its ``selected_sources`` and the sites it has a job for
        (``source_candidates.relaxed_site_row_keys``), which are also its uses.
+   * - ``mufinder.services.site_reclassification``
+     - Reclassifying a catalogued site between stopping sites and transition
+       states, for every page that offers it: whether a record can change now,
+       to what, and why not (``site_reclassification_offer``,
+       ``SiteReclassificationOffer``), and what the confirmation says it
+       changes (``site_reclassification_impact``): the workspaces, groupings,
+       sibling sites and summary pins from the dry run
+       (``stopping_sites.preview_stopping_site_kind_change``, whose
+       ``SiteKindChangePreview`` names them and the Energy Barriers hops that
+       read stale), the downstream rows by their pages' names, and whether the
+       hop a window shows goes stale. The Site catalogue's ``Mark as transition
+       state`` / ``Mark as stopping site`` and the Energy Barriers
+       ``Reclassify site as transition state…`` both ask through it, then change
+       the site with ``stopping_sites.set_stopping_site_kind``.
    * - ``mufinder.services.energy_barrier_names``
      - How the Energy Barriers page names its generated paths
        (``energy_barrier_hop_names``): the endpoints' site names joined by an
@@ -1673,7 +1688,9 @@ defined by two of these modules, and a pinned count may only fall.
        notes which catalogued sites lie at its transition-state candidates
        (``catalogue_site_matches``, under the hop's operations and the 0.1 Å
        site-image tolerance) with each site's readouts
-       (``CatalogueSiteReadout``); a match changes no verdict, link or site.
+       (``CatalogueSiteReadout``, including why a stopping site could not be
+       reclassified now, from ``site_reclassification_offer``); a match
+       changes no verdict, link or site.
        ``energy_barrier_hop_projection`` gathers them for one path key
        into a frozen ``EnergyBarrierHopProjection``: the hop's name, length,
        charge state and endpoint runs, stale and result-only state, the live
@@ -3420,7 +3437,10 @@ Controller summary
        ``QuantumCorrectionsController``'s source-keyed entry points (the
        ``MuonHessianOwner`` protocol, ``muon_hessians``),
        ``QuantumPhononAnalysisDialog`` (``open_analysis``), ``SiteCatalogueController``,
-       ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``;
+       ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``
+       (``Reclassify site as transition state…`` asks through
+       ``site_reclassification``, as the Site catalogue does, and links
+       nothing);
        ``saved_transition_state_actions`` (``mufinder.services.energy_barrier_hops``)
        is the one home of the rules for which of them a saved transition state
        offers, and why staging is not offered (relaxed, a row already in

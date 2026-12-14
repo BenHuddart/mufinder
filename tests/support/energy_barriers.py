@@ -480,6 +480,82 @@ def bind_muon_hessian(
     return job, result, definition
 
 
+def seed_relaxed_stopping_site(
+    service: ProjectService,
+    document,
+    *,
+    name: str = "Site X",
+    host_fractional: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    total_energy_eV: float | None = -99.95,
+    charge_state: str = "positive_muon",
+):
+    """Relax a muon at ``host_fractional`` and list it as a stopping site in the Site catalogue.
+
+    Returns the record, its relaxation job and its relaxed structure.
+    """
+
+    from mufinder.services.stopping_sites import set_stopping_site_kind
+
+    record, job, relaxed, _hessian = seed_relaxed_transition_state(
+        service,
+        document,
+        name=name,
+        host_fractional=host_fractional,
+        total_energy_eV=total_energy_eV,
+        charge_state=charge_state,
+    )
+    set_stopping_site_kind(document, record.id, "stopping_site")
+    return document.stopping_sites[record.id], job, relaxed
+
+
+def add_hop_to_site(
+    document,
+    definition,
+    *,
+    key: str,
+    record,
+    job,
+    relaxed,
+    end_fractional: tuple[float, float, float],
+    length_ang: float,
+) -> dict:
+    """Add a hop from the seeded initial site to catalogued site ``record`` as path ``key``.
+
+    The hop is stored where Add hops stores it: the form state and the NEB definition.
+    """
+
+    first = document.ui_state["energy_barriers_form"]["generated_sources"][0]
+    source = {
+        **first,
+        "key": key,
+        "label": key,
+        "path_index": len(document.ui_state["energy_barriers_form"]["generated_sources"]) + 1,
+        "product_site_id": str(record.representative_site_id),
+        "product_run_id": str(document.sites[record.representative_site_id].relaxation_run_id),
+        "product_job_id": str(job.id),
+        "product_structure_id": str(relaxed.id),
+        "path_end_fractional": list(end_fractional),
+        "path_length_ang": length_ang,
+    }
+    document.ui_state["energy_barriers_form"]["generated_sources"].append(dict(source))
+    definition.parameters["configuration"]["sources"].append(dict(source))
+    return source
+
+
+def muonium_hops(document, definition) -> None:
+    """Make the seeded endpoints muonium relaxations, and the seeded hops muonium's."""
+
+    for side in ("reactant", "product"):
+        source = document.ui_state["energy_barriers_form"]["generated_sources"][0]
+        document.jobs[UUID(source[f"{side}_job_id"])].calc_type = "castep_muonium_relaxation"
+    for sources in (
+        document.ui_state["energy_barriers_form"]["generated_sources"],
+        definition.parameters["configuration"]["sources"],
+    ):
+        for source in sources:
+            source["charge_state"] = "muonium"
+
+
 def seed_unrelaxed_transition_state(
     document,
     *,

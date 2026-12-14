@@ -95,7 +95,10 @@ Running the workflow
    host's symmetry says about it (see `How candidates are judged`_), alongside live host-clearance and
    optional UEP profiles, slide free coordinates or snap to maximum clearance /
    UEP saddle, and click ``Save transition state``. Saving does not link it: in
-   ``Saved transition states``, select it and click ``Link to this hop``.
+   ``Saved transition states``, select it and click ``Link to this hop``. A
+   catalogued stopping site at a candidate may really be a saddle:
+   ``Reclassify site as transition state…`` makes it a transition state, which
+   is then linked the same way (see `Reclassifying a catalogued site`_).
 4. **Validate it (optional).** The card's ``Relaxation``, ``Saddle Hessian`` and
    ``Result`` lines take the linked transition state on:
    the ``Relaxation`` line stages, configures, runs, cancels and inspects its
@@ -431,13 +434,20 @@ The ``Choose transition state`` window
   above ``Saved transition states`` (showing locus, relaxation status worded
   as on the card's ``Relaxation`` line,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
-  the hand-off actions). ``Link to this hop`` links the selected saved
+  the hand-off actions, the last of them ``Reclassify site as transition
+  state…``, which acts on the candidate selected above rather than on this
+  table). ``Link to this hop`` links the selected saved
   transition state to the hop the window shows; a transition state of
   another charge state or another host structure is refused. Candidate loci are found, and
   matched with the Site catalogue, only while the window is open, for the hop it shows; if finding them fails the
   window says why and offers ``Retry``, and does not try again by itself until
   ``Retry``, the window is opened again or the hop changes. Closing the window
-  drops any search it asked for.
+  drops any search it asked for. A hop that reads ``stale endpoint`` because one
+  of its sites was reclassified as a transition state lists no candidates and
+  says so in their place, with no ``Retry`` and nothing to save, as a hop that is
+  not valid does. When a site is reclassified or renamed while the window is
+  open, the window stays on its hop and keeps the selected candidate and any
+  edit to it, whichever hops' names change.
 
 Site names come directly from the project's ``StoppingSite`` records (including
 pinned summary labels such as ``8g · site 1`` and custom names), with relative
@@ -915,7 +925,8 @@ site (``ΔE +50 meV from the initial site``).
 
 A match records a position only. The verdict, its title, its colour and the
 candidate's place in the list stay as the symmetry gives them; no barrier is
-computed and nothing is reclassified or linked. The note describes the position
+computed, and a match by itself reclassifies and links nothing (see
+`Reclassifying a catalogued site`_). The note describes the position
 discovery found: once the candidate is moved, the card and tooltip drop it.
 The notes follow the catalogue while the window is open, without looking for
 the candidates again.
@@ -939,6 +950,43 @@ other candidate, it is ranked last when closer than 0.8 Å to a host atom.
 These candidates come and go with the catalogue while the window is open,
 keeping the selected candidate and any edit to it. A saved one records
 ``catalogued site`` as the method that found it.
+
+Reclassifying a catalogued site
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A stopping site found at a transition-state candidate may be a saddle rather
+than a minimum. ``Reclassify site as transition state…``, the last button
+under ``Saved transition states``, makes it a transition state in two steps
+kept apart: this button reclassifies the site, and ``Link to this hop`` then
+links it. It acts on the candidate selected in the list above, whatever is
+selected in ``Saved transition states``, and its tooltip names the site:
+
+- it acts on the first catalogued stopping site among the candidate's matches,
+  the order the tooltip lists them in (the site the card names, unless a
+  transition state is nearer);
+- it is greyed out, its tooltip saying why, when the candidate has no
+  catalogued stopping site at it, has been moved (only the position discovery
+  found is matched), has only transition states at it (``Catalogued site
+  'TS 1' at the candidate selected above is already a transition state.``),
+  when the Site catalogue would refuse (its reason is the tooltip), and when
+  the hop is not valid or stale;
+- for one of the hop's own sites (``A symmetry copy of the final site is
+  here.``) it is offered too, and says the hop then goes stale.
+
+It uses the Site catalogue's ``Mark as transition state`` (see
+:doc:`/user_guide/structural_relaxation_analysis`): the question, ``Reclassify
+'Site 2' as a transition state?`` with ``Reclassify as transition state`` and
+``Cancel`` (the default, which Escape chooses), lists the same changes, and
+says when the hop the window shows goes stale itself (``The hop shown, 'Site 1
+→ Site 2', will go stale: a hop needs a stopping site at each end.``).
+``Cancel`` changes nothing. Once it is accepted, the site keeps its record, its
+custom name and notes, its classification in the other charge state and its
+completed results; every page that shows it follows, and the window stays on
+the hop with the same candidate selected. The card's note then reads
+``Catalogued transition state 'Site 2' is here.``, the site is listed and
+selected under ``Saved transition states``, and ``Link to this hop`` links it.
+A hop with an NEB job or band keeps it and its status when its own site is
+reclassified; any other hop from or to the site reads ``stale endpoint``.
 
 A hop before its band
 ---------------------
