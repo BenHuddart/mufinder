@@ -501,11 +501,15 @@ back to their defaults), the sibling sites that lose the grouping and become
 ungrouped relaxations under default names (their custom names and notes are
 not carried over), other transition states renumbered (default
 transition-state names are numbered relaxed first, then by energy), and how
-many downstream rows read stale, change status or lose their site, each as its
-own page shows it. The box's details name each of these once: the sibling
+many downstream rows read stale, no longer read stale, change status or lose
+their site, each as its own page shows it. Marking a transition state as a
+stopping site is no undo: the question says the site returns as an ungrouped
+relaxation that does not rejoin its analysis workspaces, grouping or pinned
+summary, and that sibling sites keep the names they have now. The box's details name each of these once: the sibling
 sites with their new names, the sites renamed, and the rows, a Magnetic Fields
 row with its status change (for example ``ready → failed``) and an Energy
-Barriers hop by its name and length as the Hops table shows it. A hop with an
+Barriers hop by its name and length as the Hops table shows it (``2 of 3 hops
+named …`` when more hops share that name). A hop with an
 NEB job in the page's active definition, or a finished band, keeps its status
 and is not counted. Nothing is written while the question is open. Completed downstream
 results are kept, and the site keeps its record, its notes and any custom

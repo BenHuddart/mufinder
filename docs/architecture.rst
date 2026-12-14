@@ -1645,7 +1645,8 @@ defined by two of these modules, and a pinned count may only fall.
        (``stopping_sites.simulated_stopping_site_kind_change``, which writes
        nothing to disk) and comparing:
        the site's name, sibling records replaced, other records renamed, and
-       the downstream rows that read stale, change status or lose their site,
+       the downstream rows that read stale, no longer read stale, change status
+       or lose their site, compared in both directions,
        each by its page's own projection (``relaxed_site_rows`` for Hyperfine
        Coupling, ``magnetic_field_row_status_detail`` for Magnetic Fields, the
        saddle link's ``resolve_energy_barrier_saddle_link``), an Energy

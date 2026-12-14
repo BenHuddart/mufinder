@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+from uuid import UUID
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import WorkflowStage
@@ -24,6 +25,7 @@ from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
 from mufinder.services.stopping_sites import (
     create_transition_state_site,
     preview_stopping_site_kind_change,
+    reconcile_stopping_sites,
     relaxed_site_rows,
     set_stopping_site_kind,
     stopping_sites,
@@ -40,7 +42,10 @@ from mufinder.services.project_document import active_definition
 from mufinder.services.project_service import ProjectService
 from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
 from mufinder.services.source_candidates import energy_barrier_generated_sources
-from tests.support.energy_barriers import rich_reclassification_project
+from tests.support.energy_barriers import (
+    rich_reclassification_project,
+    seed_energy_barriers_document,
+)
 from tests.support.muon_sites import host_project, two_site_project
 
 
@@ -95,7 +100,7 @@ def test_a_grouped_site_s_confirmation_names_its_workspace_sibling_pin_and_hop(
         "from 1 analysis workspace ('Analysis'), clears the entire grouping (including sibling "
         "sites) in 'Analysis', and clears the pinned Muon Sites summary for the positive "
         "muon; site names taken from that summary revert to their defaults. 1 sibling site "
-        "loses the grouping and becomes an ungrouped relaxation under default names. 1 "
+        "loses the grouping and becomes an ungrouped relaxation under a default name. 1 "
         "downstream row reads stale; completed results are kept."
     )
     assert impact.names.splitlines() == [
@@ -187,7 +192,7 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
         "Sibling site '4e · site 3' → 'Sib three' (notes not carried over)",
         "Renamed '8c · TS 1' → '8c · TS 2'",
         "Reads stale: Hyperfine Coupling: 'Mid custom'",
-        "Reads stale: Energy Barriers: 'siteA → Mid custom · 1.25 Å' (2 hops)",
+        "Reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
         "Changes status: Magnetic Fields: 'B scan': ready → failed",
         "Loses its site: Magnetic Fields: 'Sib field'",
     ]
@@ -265,3 +270,120 @@ def test_the_offer_says_why_a_site_cannot_be_reclassified(tmp_path: Path) -> Non
     )
     nothing = site_reclassification_offer(doc, None)
     assert (nothing.enabled, nothing.tooltip) == (False, "")
+
+
+def _page_rows(document) -> dict:
+    """Each compared downstream row's status, as its page reads it."""
+
+    definition, definitions = energy_barrier_neb_definitions(document)
+    hyperfine = active_definition(
+        document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
+    )
+    rows = {
+        ("Hyperfine Coupling", row.name): bool(row.stale_reason)
+        for row in relaxed_site_rows(document, hyperfine)
+    }
+    rows.update(
+        {
+            ("Magnetic Fields", row.label): str(
+                magnetic_field_row_status_detail(document, row).status
+            )
+            for row in document.magnetic_field_rows.values()
+        }
+    )
+    rows.update(
+        {
+            ("Energy Barriers", str(source["key"])): bool(
+                energy_barrier_hop_stale_reason(
+                    document, source, definition=definition, definitions=definitions
+                )
+            )
+            for source in energy_barrier_generated_sources(document)
+        }
+    )
+    return rows
+
+
+def test_marking_a_transition_state_back_says_what_really_changes(tmp_path: Path) -> None:
+    """The way back is no undo, and every row it brings back is named, checked against
+    the pages' rows after the change."""
+
+    project = rich_reclassification_project(ProjectService(), tmp_path)
+    document = project.document
+    site = project.site
+    set_stopping_site_kind(document, site.id, "transition_state")
+    preview = preview_stopping_site_kind_change(document, site.id, "stopping_site")
+    before = _page_rows(document)
+
+    impact = site_reclassification_impact(document, preview)
+
+    assert impact.detail == (
+        "Its custom name and notes are kept. It returns as an ungrouped relaxation and does "
+        "not rejoin its analysis workspaces, grouping or pinned summary; sibling sites keep "
+        "the names they have now. Default transition-state names are numbered in order, "
+        "relaxed first and then by energy, so 1 other transition state is renumbered. 3 "
+        "downstream rows no longer read stale and 1 downstream row changes status; completed "
+        "results are kept."
+    )
+    assert impact.names.splitlines() == [
+        "Renamed '8c · TS 2' → '8c · TS 1'",
+        "No longer reads stale: Hyperfine Coupling: 'Mid custom'",
+        "No longer reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
+        "Changes status: Magnetic Fields: 'B scan': failed → ready",
+    ]
+    names_before = {record.id: record.name for record in stopping_sites(document)}
+
+    set_stopping_site_kind(document, site.id, "stopping_site")
+
+    after = _page_rows(document)
+    changed = {
+        key: (before[key], after.get(key)) for key in before if before[key] != after.get(key)
+    }
+    assert changed == {
+        ("Hyperfine Coupling", "Mid custom"): (True, False),
+        ("Energy Barriers", "hop-to-x"): (True, False),
+        ("Energy Barriers", "hop-failed"): (True, False),
+        ("Magnetic Fields", "B scan"): ("failed", "ready"),
+    }
+    record = document.stopping_sites[site.id]
+    assert (record.name, record.workspace_id, record.pinned) == ("Mid custom", None, False)
+    assert not document.project.muon_sites_summary
+    renamed = {
+        names_before[record_id]: record.name
+        for record_id, record in _records(document).items()
+        if record_id in names_before and record.name != names_before[record_id]
+    }
+    assert renamed == {"8c · TS 2": "8c · TS 1"}
+
+
+def test_marking_a_hop_s_own_site_back_names_every_hop_it_brings_back(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, source, _output = seed_energy_barriers_document(
+        service, tmp_path, paths=3
+    )
+    reconcile_stopping_sites(document)
+    final = next(
+        record
+        for record in stopping_sites(document)
+        if record.representative_site_id == UUID(source["product_site_id"])
+    )
+    set_stopping_site_kind(document, final.id, "transition_state")
+    assert all(
+        _page_rows(document)[("Energy Barriers", key)]
+        for key in ("source-key", "source-key-2", "source-key-3")
+    )
+    preview = preview_stopping_site_kind_change(document, final.id, "stopping_site")
+
+    impact = site_reclassification_impact(document, preview)
+
+    assert impact.detail.endswith(
+        "3 downstream rows no longer read stale; completed results are kept."
+    )
+    # The hops as the Hops table names them now, with the site a transition state.
+    assert impact.names.splitlines() == [
+        "No longer reads stale: Energy Barriers: 'siteA → 8c · TS 1 · 2.5 Å' (3 hops)"
+    ]
+    set_stopping_site_kind(document, final.id, "stopping_site")
+    assert not any(
+        stale for (page, _key), stale in _page_rows(document).items() if page == "Energy Barriers"
+    )
