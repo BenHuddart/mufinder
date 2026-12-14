@@ -430,24 +430,6 @@ def stopping_site_by_key(document: ProjectDocument | None, key: str) -> Stopping
     return stopping_sites_by_key(document).get(key)
 
 
-def annotated_analysis_sites(
-    document: ProjectDocument | None, workspace_id: object
-) -> list[StoppingSite]:
-    """Return the live sites of analysis ``workspace_id``'s grouping that carry a custom
-    name or notes, on every host."""
-
-    target = uuid_or_none(workspace_id)
-    return [
-        record
-        for record in stopping_sites(document, all_hosts=True)
-        if record.workspace_id == target
-        and target is not None
-        and record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
-        and not record.stale_reason
-        and _has_custom_annotation(record)
-    ]
-
-
 def stopping_sites_by_key(document: ProjectDocument | None) -> dict[str, StoppingSite]:
     """Return :func:`stopping_site_by_key` of every source key a record carries, read once."""
 
@@ -1894,13 +1876,35 @@ def _cluster_records(
             or remembered.representative_job_id not in _preserved_entry_member_ids(entry)  # type: ignore[arg-type]
         ):
             remembered = None
-        single = remembered or singles_by_job.get(
+        own = singles_by_job.get(
             uuid_or_none(site.get("representative_job_id"))  # type: ignore[arg-type]
         )
+        if own is not None and own.representative_job_id not in workspace_jobs:
+            own = None
+        if (
+            remembered is not None
+            and own is not None
+            and own is not remembered
+            and own.id in named_by_rows()
+            and remembered.id not in named_by_rows()
+        ):
+            # The new representative's record is the one rows name.
+            remembered = None
+        single = remembered or own
         if single is None or single.representative_job_id not in workspace_jobs:
             continue
         singles_by_job.pop(single.representative_job_id, None)  # type: ignore[arg-type]
         ungrouped_records.pop(single.id, None)
+        if own is not None and own is not single:
+            # The representative's own name and notes, given while ungrouped, stay
+            # with the site; its record leaves the ungrouped records.
+            singles_by_job.pop(own.representative_job_id, None)  # type: ignore[arg-type]
+            ungrouped_records.pop(own.id, None)
+            single = replace(single)
+            _take_annotation(
+                single,
+                {"name": own.name, "name_is_custom": own.name_is_custom, "notes": own.notes},
+            )
         matched[index] = single
     charge_state = canonical_charge_state(workspace.charge_state) or POSITIVE_MUON_CHARGE_STATE
     records: list[StoppingSite] = []

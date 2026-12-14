@@ -498,11 +498,25 @@ def site_reclassification_impact(
             "removed with the groupings cleared."
         )
     for old in replaced:
+        # A record standing for the same relaxation may carry them on (a handed-on id).
+        heirs = [
+            new
+            for new in after.stopping_sites.values()
+            if old.representative_job_id is not None
+            and new.representative_job_id == old.representative_job_id
+        ]
         lost_parts = [
             text
             for text, flag in (
-                ("custom name", old.name_is_custom),
-                ("notes", bool(old.notes.strip())),
+                (
+                    "custom name",
+                    old.name_is_custom
+                    and not any(new.name_is_custom and new.name == old.name for new in heirs),
+                ),
+                (
+                    "notes",
+                    bool(old.notes.strip()) and not any(new.notes == old.notes for new in heirs),
+                ),
             )
             if flag
         ]

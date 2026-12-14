@@ -5093,3 +5093,45 @@ def test_a_name_and_notes_given_to_an_ungrouped_site_stay_when_an_analysis_group
         True,
         "Noted while ungrouped",
     )
+
+
+def test_regrouping_onto_a_new_representative_keeps_what_it_was_given_while_ungrouped(
+    project,
+) -> None:
+    """A cluster that a nearby relaxation now represents is that relaxation's record when
+    rows name it, with the notes given to it while ungrouped and the name its analysis
+    remembers."""
+
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Ground state")
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+    (low_b_record,) = [r for r in _singles(doc) if r.representative_site_id == low_b.id]
+    assert set_site_notes(doc, low_b_record.id, "B notes")
+    row = MagneticFieldRow(
+        label="On B", host_structure_id=host.id, stopping_site_id=low_b_record.id
+    )
+    doc.magnetic_field_rows[row.id] = row
+
+    updated = find_analysis_workspace(doc, workspace["id"])
+    _regroup(
+        doc,
+        updated,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.26, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+
+    restored = doc.stopping_sites[low_b_record.id]
+    assert (restored.origin_kind, restored.name, restored.notes) == (
+        STOPPING_SITE_CLUSTER_ORIGIN,
+        "Ground state",
+        "B notes",
+    )
+    assert reconcile_stopping_sites(doc) == set()
