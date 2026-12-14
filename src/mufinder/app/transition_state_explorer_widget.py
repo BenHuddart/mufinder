@@ -458,9 +458,11 @@ def catalogue_match_details(
 RECLASSIFY_SITE_TEXT = "Reclassify site as transition state…"
 #: Its tooltip when it can: what it acts on, and how the result is linked.
 RECLASSIFY_SITE_TOOLTIP = (
-    "Reclassify {what} '{name}', at the candidate selected above, as a transition state. "
-    "It is then listed below; link it with 'Link to this hop'."
+    "Reclassify catalogued stopping site '{name}', {where} the candidate selected above, as a "
+    "transition state. It is then listed below; link it with 'Link to this hop'."
 )
+#: Where the site is, in that tooltip: its own position, or a symmetry copy of it.
+_RECLASSIFY_WHERE = {False: "at", True: "a symmetry copy of which is at"}
 #: The same for one of the hop's own sites, which takes the hop with it.
 RECLASSIFY_ENDPOINT_TOOLTIP = (
     "Reclassify the {endpoint}, '{name}', at the candidate selected above, as a transition "
@@ -536,12 +538,8 @@ def reclassify_site_offer(
         return ReclassifySiteOffer(
             key, RECLASSIFY_ENDPOINT_TOOLTIP.format(endpoint=endpoint, name=note.name)
         )
-    what = (
-        "a symmetry copy of catalogued stopping site"
-        if stopping[0].symmetry_copy
-        else ("catalogued stopping site")
-    )
-    return ReclassifySiteOffer(key, RECLASSIFY_SITE_TOOLTIP.format(what=what, name=note.name))
+    where = _RECLASSIFY_WHERE[stopping[0].symmetry_copy]
+    return ReclassifySiteOffer(key, RECLASSIFY_SITE_TOOLTIP.format(where=where, name=note.name))
 
 
 _METHOD_WORDS = {

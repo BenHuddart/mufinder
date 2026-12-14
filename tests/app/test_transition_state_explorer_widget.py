@@ -3159,12 +3159,12 @@ def test_the_reclassify_offer_names_the_first_stopping_site_or_says_why_not() ->
     # A transition state listed first: the first stopping site is the one offered.
     first = offer([CatalogueMatch("ts", 0.0, False), CatalogueMatch("site-b", 0.01, False)])
     assert first.enabled and first.site_key == "site-b"
-    assert first.tooltip == RECLASSIFY_SITE_TOOLTIP.format(
-        what="catalogued stopping site", name="Site B"
-    )
+    assert first.tooltip == RECLASSIFY_SITE_TOOLTIP.format(where="at", name="Site B")
     copy = offer([CatalogueMatch("site-c", 0.05, True), CatalogueMatch("site-b", 0.06, False)])
     assert copy.site_key == "site-c"
-    assert "a symmetry copy of catalogued stopping site 'Site C'" in copy.tooltip
+    assert copy.tooltip.startswith(
+        "Reclassify catalogued stopping site 'Site C', a symmetry copy of which is at the "
+    )
     # One of the hop's own sites takes the hop with it, and says so.
     endpoint = offer([CatalogueMatch("final", 0.03, True)])
     assert endpoint.site_key == "final"

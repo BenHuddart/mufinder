@@ -4331,9 +4331,7 @@ def test_declining_to_reclassify_a_catalogued_site_changes_nothing(
         qapp.processEvents()
         button = explorer._reclassify_site_button
         assert button.isEnabled()
-        assert button.toolTip() == RECLASSIFY_SITE_TOOLTIP.format(
-            what="catalogued stopping site", name="Site X"
-        )
+        assert button.toolTip() == RECLASSIFY_SITE_TOOLTIP.format(where="at", name="Site X")
         asked = _answer_confirmations(monkeypatch, False)
 
         button.click()
