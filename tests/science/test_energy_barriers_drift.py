@@ -563,3 +563,64 @@ def test_a_product_that_is_a_turned_copy_of_the_reactant_gives_the_reactants_hop
 
     assert len(own) == 4
     assert across == pytest.approx(own, abs=1e-6)
+
+
+_S, _N, _U = "geometric_seed", "not_a_direct_saddle", "symmetry_undetermined"
+_EP, _PL = "exchange_plane", "plane_through_both_sites"
+#: Pair: each hop up to 3 Å as (length in Å, candidate count, verdict counts).
+_FIXTURE_HOPS = {
+    (1, 1): (
+        (
+            1.3795,
+            15,
+            {"exchange_axis": 2, "line_through_both_sites": 4, _PL: 8, "zero_force_at_midpoint": 1},
+        ),
+        (2.9440, 50, {_EP: 14, _S: 8, _N: 28}),
+    ),
+    (1, 2): (
+        (1.7176, 12, {_S: 4, _N: 8}),
+        (2.6845, 99, {_S: 22, _N: 76, _U: 1}),
+        (2.9733, 108, {_S: 11, _N: 89, _U: 8}),
+    ),
+    (2, 2): (
+        (1.7477, 23, {_EP: 6, _S: 4, _N: 13}),
+        (1.7832, 10, {_N: 4, _PL: 5, "zero_force_at_midpoint": 1}),
+        (2.4157, 22, {_EP: 4, _S: 2, _N: 16}),
+        (2.4717, 29, {_EP: 8, _N: 15, _PL: 6}),
+        (2.7206, 94, {_S: 7, _N: 86, _U: 1}),
+        (2.9816, 51, {_S: 8, _N: 39, _U: 4}),
+    ),
+}
+_FIXTURE_HOPS[(2, 1)] = _FIXTURE_HOPS[(1, 2)]
+
+
+@pytest.mark.parametrize("pair", tuple(_FIXTURE_HOPS))
+def test_the_relaxed_tetragonal_cells_give_their_hops_and_verdicts(pair) -> None:
+    # Some Voronoi seeds lie 0.005-0.02 Å from a mirror that fixes only one end of
+    # their hop; whether they snap onto it (0.01 Å) or read as undetermined (0.02 Å)
+    # is a threshold outcome that the drift convention can move by a few thousandths.
+    host = gdru2si2_host()
+    cells = {site: _fixture_cell(host, site) for site in (1, 2)}
+    reactant, product = (cells[site] for site in pair)
+    paths = eb.enumerate_distinct_muon_paths(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        max_distance_ang=3.0,
+    )
+
+    found = []
+    for path in paths:
+        discovery = eb.discover_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+            start_fractional=path.start_fractional,
+            end_fractional=path.end_fractional,
+        )
+        verdicts = Counter(candidate.verdict.value for candidate in discovery.candidates)
+        found.append((path.length_ang, len(discovery.candidates), dict(verdicts)))
+
+    expected = _FIXTURE_HOPS[pair]
+    assert [hop[0] for hop in found] == pytest.approx([hop[0] for hop in expected], abs=1e-3)
+    assert [hop[1:] for hop in found] == [hop[1:] for hop in expected]
