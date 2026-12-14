@@ -38,6 +38,7 @@ representative relaxation job.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -4032,7 +4033,18 @@ class SiteKindChangeOutcome:
 
 @dataclass(frozen=True, slots=True)
 class SiteKindChangePreview:
-    """Dry-run impact preview of reclassifying a site between stopping-site and transition-state pools."""
+    """Dry-run impact preview of reclassifying a site between stopping-site and transition-state pools.
+
+    ``detached_workspace_names`` names the workspaces of ``detached_workspace_ids``;
+    ``sibling_site_names`` names each other site of the groupings cleared
+    (``cleared_grouped_workspace_names``), one entry a site, equal names included;
+    they keep their names and notes. ``affected_unsubmitted_rows`` are
+    ``"<page>:<row key>"`` for each unsubmitted downstream row marked stale.
+    ``endpoint_hop_keys`` are the Energy Barriers hops with the site as an endpoint,
+    with or without an NEB job; empty for a change to a stopping site. Which of them
+    read stale afterwards is the Energy Barriers page's rule
+    (``energy_barrier_hops.energy_barrier_hop_stale_reason``).
+    """
 
     site_id: UUID
     previous_kind: SiteKind
@@ -4043,6 +4055,9 @@ class SiteKindChangePreview:
     cleared_grouped_workspace_names: tuple[str, ...] = ()
     cleared_pin_charges: tuple[str, ...] = ()
     affected_unsubmitted_rows: tuple[str, ...] = ()
+    detached_workspace_names: tuple[str, ...] = ()
+    sibling_site_names: tuple[str, ...] = ()
+    endpoint_hop_keys: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -4088,8 +4103,16 @@ def _restore_site_mutation_state(
     del document.provenance[snapshot.provenance_len :]
 
 
+#: Set while a change is tried on a copy of a project: nothing is written to disk.
+_TRYING_ON_A_COPY: ContextVar[bool] = ContextVar("_TRYING_ON_A_COPY", default=False)
+
+
 def _record_site_provenance(document: ProjectDocument, record: ProvenanceRecord) -> None:
-    if document.project_root is not None and (document.project_root / "project.json").is_file():
+    if (
+        not _TRYING_ON_A_COPY.get()
+        and document.project_root is not None
+        and (document.project_root / "project.json").is_file()
+    ):
         append_provenance(document, record)
         return
     document.provenance.append(record)
@@ -4338,9 +4361,12 @@ def preview_stopping_site_kind_change(
         )
 
     detached_workspace_ids: list[UUID] = []
+    detached_workspace_names: list[str] = []
     cleared_grouped_workspace_names: list[str] = []
+    sibling_site_names: list[str] = []
     cleared_pin_charges: list[str] = []
     affected_rows: list[str] = []
+    endpoint_hops: list[str] = []
 
     if target_kind == SITE_KIND_TRANSITION_STATE:
         for workspace in document.analysis_workspaces.values():
@@ -4349,8 +4375,18 @@ def preview_stopping_site_kind_change(
             if not has_job and not is_owner_workspace:
                 continue
             detached_workspace_ids.append(workspace.id)
+            detached_workspace_names.append(workspace.name.strip() or "Analysis")
             if _workspace_result(workspace) is not None:
                 cleared_grouped_workspace_names.append(workspace.name.strip() or "Analysis")
+                # The sibling cluster sites whose grouping is cleared with this one's.
+                sibling_site_names.extend(
+                    other.name
+                    for other in stopping_sites(document)
+                    if other.id != resolved.record.id
+                    and other.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+                    and other.workspace_id == workspace.id
+                    and not other.stale_reason
+                )
 
         detached_set = set(detached_workspace_ids)
         if detached_set:
@@ -4382,15 +4418,14 @@ def preview_stopping_site_kind_change(
                 if not isinstance(source, dict):
                     continue
                 path_key = str(source.get("key", "")).strip()
-                if path_key in resolved.submitted_barrier_keys:
-                    continue
-                if _barrier_source_uses_endpoint(
+                if path_key and _barrier_source_uses_endpoint(
                     source,
                     detach_job_ids=resolved.detach_job_ids,
                     muon_site_id=resolved.muon_site.id,
                     charge_state=resolved.charge_state,
                 ):
-                    if path_key:
+                    endpoint_hops.append(path_key)
+                    if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers:{path_key}")
     else:
         for source_list in energy_barrier_mutable_source_lists(document):
@@ -4398,24 +4433,22 @@ def preview_stopping_site_kind_change(
                 if not isinstance(source, dict):
                     continue
                 path_key = str(source.get("key", "")).strip()
-                if path_key not in resolved.submitted_barrier_keys and (
+                if path_key and (
                     uuid_or_none(source.get("saddle_site_id")) == resolved.record.id
                     or str(source.get("saddle_source_key") or "").strip() == resolved.source_key
                 ):
-                    if path_key:
+                    if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers_saddle:{path_key}")
         for row_settings in _energy_barrier_row_settings_mappings(document):
             for raw_path_key, entry in row_settings.items():
                 if not isinstance(entry, dict):
                     continue
                 path_key = str(raw_path_key).strip()
-                if path_key in resolved.submitted_barrier_keys:
-                    continue
-                if (
+                if path_key and (
                     uuid_or_none(entry.get("saddle_site_id")) == resolved.record.id
                     or str(entry.get("saddle_source_key") or "").strip() == resolved.source_key
                 ):
-                    if path_key:
+                    if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers_saddle:{path_key}")
 
     return SiteKindChangePreview(
@@ -4427,7 +4460,43 @@ def preview_stopping_site_kind_change(
         cleared_grouped_workspace_names=tuple(cleared_grouped_workspace_names),
         cleared_pin_charges=tuple(cleared_pin_charges),
         affected_unsubmitted_rows=tuple(dict.fromkeys(affected_rows)),
+        detached_workspace_names=tuple(detached_workspace_names),
+        sibling_site_names=tuple(sibling_site_names),
+        endpoint_hop_keys=tuple(dict.fromkeys(endpoint_hops)),
     )
+
+
+def simulated_stopping_site_kind_change(
+    document: ProjectDocument,
+    stopping_site_id: UUID,
+    target_kind: SiteKind,
+) -> tuple[ProjectDocument, SiteKindChangeOutcome]:
+    """Apply :func:`set_stopping_site_kind` to a copy of ``document``; ``document`` is unchanged.
+
+    The copy owns its own records, workspaces, definitions, rows, sites, pins,
+    page state and provenance, everything the change writes; structures, jobs,
+    runs and results are shared and only read. Nothing is written to disk: the
+    provenance record stays on the copy. Comparing the copy with ``document``
+    says what the change would really do.
+    """
+
+    trial = replace(
+        document,
+        project=copy.deepcopy(document.project),
+        sites=copy.deepcopy(document.sites),
+        calculations=copy.deepcopy(document.calculations),
+        analysis_workspaces=copy.deepcopy(document.analysis_workspaces),
+        stopping_sites=copy.deepcopy(document.stopping_sites),
+        magnetic_field_rows=copy.deepcopy(document.magnetic_field_rows),
+        ui_state=copy.deepcopy(document.ui_state),
+        provenance=list(document.provenance),
+        integrity_warnings=list(document.integrity_warnings),
+    )
+    token = _TRYING_ON_A_COPY.set(True)
+    try:
+        return trial, set_stopping_site_kind(trial, stopping_site_id, target_kind)
+    finally:
+        _TRYING_ON_A_COPY.reset(token)
 
 
 def set_stopping_site_kind(
@@ -5339,6 +5408,7 @@ __all__ = [
     "relaxed_site_rows",
     "relaxed_site_selection_reason",
     "set_stopping_site_kind",
+    "simulated_stopping_site_kind_change",
     "site_record_names",
     "site_selection_reason",
     "stale_site_reason",

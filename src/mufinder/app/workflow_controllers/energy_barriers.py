@@ -67,6 +67,7 @@ from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.magnetic_properties import has_nonzero_spins
 from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
+    SITE_KIND_TRANSITION_STATE,
     SITE_KINDS_BY_CHARGE_PROPERTY,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
@@ -227,6 +228,7 @@ from mufinder.services.source_candidates import (
     uuid_from_source,
 )
 from mufinder.services.stopping_sites import (
+    STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON,
     SiteSelectionRequest,
     observed_relaxation_settings,
     relaxation_input_files_found,
@@ -243,6 +245,10 @@ from mufinder.services.stopping_sites import (
     stopping_site_by_key,
     stopping_sites,
     transition_state_metadata_for_charge,
+)
+from mufinder.services.site_reclassification import (
+    site_reclassification_impact,
+    site_reclassification_offer,
 )
 from mufinder.services.tabular_export import export_provenance
 from mufinder.services.uep_grouping import uep_source_structure_id
@@ -385,6 +391,14 @@ NO_HOPS_FOUND_TEXT = (
     "No symmetry-distinct hop between these sites could be generated. If Max length is "
     "set, raise it or leave it blank for Auto."
 )
+#: What ``Choose transition state`` says of a hop whose endpoint was reclassified.
+STALE_HOP_CHOOSER_TEXT = (
+    "This hop is stale: one of its sites was reclassified as a transition state. A hop needs "
+    "a stopping site at each end, so no transition state is offered for it."
+)
+#: The confirmation of ``Reclassify site as transition state…``: its title and accept button.
+RECLASSIFY_SITE_TITLE = "Reclassify site as transition state"
+RECLASSIFY_SITE_ACCEPT_TEXT = "Reclassify as transition state"
 #: Card notes just worked out by show_path, for the Hessian the hop has now.
 _NOTES_FRESH = object()
 _SADDLE_EXTRA_KEYS = SADDLE_LINK_FIELDS
@@ -954,6 +968,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         explorer.nudge_off_ridge_requested.connect(self.nudge_transition_state_off_ridge_action)
         explorer.open_site_catalogue_requested.connect(self.open_site_catalogue)
         explorer.remove_transition_state_requested.connect(self.remove_transition_state)
+        explorer.reclassify_site_requested.connect(self.reclassify_site_as_transition_state)
         explorer.retry_discovery_requested.connect(self._retry_hop_candidates)
 
     # --- endpoints and paths ---
@@ -1769,6 +1784,79 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._deps.refresh_site_consumers(True)
         self.refresh_view()
         self._context.status_message(f"Marked '{record.name}' as a stopping site")
+        return True
+
+    def reclassify_site_as_transition_state(self, hop_key: str, site_key: str) -> bool:
+        """Confirm, then reclassify catalogued stopping site ``site_key`` as a transition state.
+
+        ``Reclassify site as transition state…`` in the ``Choose transition state``
+        window asks it for the stopping site at the candidate it shows for hop
+        ``hop_key``. The Site catalogue's reclassification is used as it stands: the
+        same refusals, the same confirmation (which also says when ``hop_key`` goes
+        stale) and :func:`set_stopping_site_kind`. Every page that shows the site
+        follows, and the record is selected under ``Saved transition states``, for
+        ``Link to this hop``. Nothing is linked.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return False
+        record = stopping_site_by_key(document, site_key)
+        if record is None:
+            return False
+        # The hop must still be one to search: a stale or flagged hop offers no candidate.
+        if self.hop_projection(hop_key) is None or self._hop_failure_text(hop_key, ""):
+            self._deps.show_warning(
+                "Cannot reclassify site",
+                "This hop is not valid, so it has no candidate to reclassify.",
+            )
+            return False
+        offer = site_reclassification_offer(document, record.id)
+        if (
+            not offer.enabled
+            or offer.preview is None
+            or offer.target_kind != SITE_KIND_TRANSITION_STATE
+        ):
+            self._deps.show_warning(
+                "Cannot reclassify site",
+                offer.tooltip
+                if offer.target_kind is None
+                else f"'{record.name}' is already a transition state.",
+            )
+            return False
+        impact = site_reclassification_impact(document, offer.preview, shown_hop_key=hop_key)
+        if not workflow_table_utils.confirm_destructive(
+            self.dialog_parent(),
+            RECLASSIFY_SITE_TITLE,
+            f"Reclassify '{record.name}' as a transition state?",
+            impact.detail,
+            accept_label=RECLASSIFY_SITE_ACCEPT_TEXT,
+            reject_label="Cancel",
+            detailed_text=impact.names,
+        ):
+            return False
+        try:
+            outcome = set_stopping_site_kind(document, record.id, SITE_KIND_TRANSITION_STATE)
+        except ValueError as exc:
+            self._deps.show_warning("Cannot reclassify site", str(exc))
+            return False
+        if not outcome.changed:
+            return False
+
+        saved = self._context.persist_ui_state(
+            failure_message="The site was reclassified, but autosave failed."
+        )
+        self._deps.refresh_site_consumers(True)
+        self.refresh_view()
+        view = self._view_getter()
+        if view is not None:
+            view.transition_state_explorer.set_saved_transition_states(
+                self._saved_transition_state_rows(document),
+                selected_site_id=str(record.id),
+            )
+        if saved is not False:
+            # A failed autosave keeps its own message in the status bar.
+            self._context.status_message(f"Marked '{record.name}' as a transition state")
         return True
 
     def nudge_transition_state_off_ridge_action(
@@ -4405,7 +4493,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self._explorer_hop_sources.get(hop_key), spec.cache_key, cached
             )
             state_sig = (hop_key, spec.cache_key, spec.uep_sig, (matches, _notes_signature(sites)))
-            if self._applied_explorer_hop_state == state_sig:
+            # A hop no longer stale or flagged shows its candidates again, though they
+            # are the ones it last showed.
+            still_unavailable = bool(
+                getattr(explorer, "unavailable_reason_for", lambda _key: "")(hop_key)
+            )
+            if self._applied_explorer_hop_state == state_sig and not still_unavailable:
                 return
             if hasattr(explorer, "set_hop_candidates"):
                 explorer.set_hop_candidates(
@@ -4515,7 +4608,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         worker.start()
 
     def _hop_failure_text(self, hop_key: str, failure: str) -> str:
-        """Say why a hop's loci cannot be found: a hop Add hops found invalid says so."""
+        """Say why a hop's loci cannot be found: a hop Add hops found invalid says so, and so
+        does a hop with a site reclassified as a transition state."""
 
         document = self._context.document()
         if document is not None:
@@ -4525,6 +4619,14 @@ class EnergyBarriersController(CompletedRowEditsController):
                     if explanation:
                         return explanation
                     break
+            # A hop that reads stale because a site of it is now a transition state is
+            # no hop to search; one with an NEB job or band keeps it, as its row does.
+            projection = self.hop_projection(hop_key)
+            if (
+                projection is not None
+                and projection.stale_reason == STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+            ):
+                return STALE_HOP_CHOOSER_TEXT
         return failure
 
     def _poll_ts_discovery_mailbox(self) -> None:

@@ -322,6 +322,7 @@ class ChooseTransitionStateDialog(QDialog):
 
         self._explorer.hop_changed.connect(self._refresh_link_button)
         self._explorer.saved_selection_changed.connect(self._refresh_link_button)
+        self._explorer.hop_availability_changed.connect(self._refresh_link_button)
         self._refresh_link_button()
         self.resize(clamped_size(self, 1180, 820))
 
@@ -351,14 +352,20 @@ class ChooseTransitionStateDialog(QDialog):
     def _refresh_link_button(self, *_args: object) -> None:
         hop_key = self._explorer.selected_hop_key()
         site_id = self._explorer.selected_saved_site_id()
-        can_link = bool(hop_key and site_id)
+        # A hop that is not valid (stale or flagged) takes no link.
+        not_valid = bool(self._explorer.unavailable_reason_for(hop_key))
+        can_link = bool(hop_key and site_id) and not not_valid
         self._link_button.setEnabled(can_link)
-        self._link_button.setToolTip(
-            "Link the selected saved transition state to the hop shown above, for its direct "
-            "barrier and its NEB seed."
-            if can_link
-            else "Select a hop and a saved transition state to link them."
-        )
+        if can_link:
+            tooltip = (
+                "Link the selected saved transition state to the hop shown above, for its "
+                "direct barrier and its NEB seed."
+            )
+        elif not_valid:
+            tooltip = "This hop is not valid, so no transition state can be linked to it."
+        else:
+            tooltip = "Select a hop and a saved transition state to link them."
+        self._link_button.setToolTip(tooltip)
 
     def _on_link_clicked(self) -> None:
         hop_key = self._explorer.selected_hop_key()

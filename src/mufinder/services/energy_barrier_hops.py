@@ -41,7 +41,7 @@ from mufinder.domain.charge_states import (
     canonical_charge_state,
     muon_charge_state_label,
 )
-from mufinder.domain.enums import JobStatus
+from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
@@ -75,6 +75,8 @@ from mufinder.services.muon_hessians import (
 )
 from mufinder.services.project_document import (
     ProjectDocument,
+    active_definition,
+    definitions_for_stage,
     job_for_mapping_key,
     num_farms_from_extras,
     row_settings_entry,
@@ -124,7 +126,10 @@ from mufinder.services.stopping_sites import (
     stopping_site_by_key,
     stopping_sites_by_key,
 )
-from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+from mufinder.workflow.energy_barriers import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+)
 
 #: The status of a hop without a job that Add hops found is not a hop under the symmetry.
 INVALID_HOP_STATUS = "not valid"
@@ -406,6 +411,79 @@ def energy_barrier_band_saddle(
 
 
 # --- paths and bands ----------------------------------------------------------
+
+
+def energy_barrier_neb_definitions(
+    document: ProjectDocument,
+) -> tuple[CalculationDefinition | None, list[CalculationDefinition]]:
+    """Return the Energy Barriers page's active NEB definition and every NEB definition.
+
+    The active one is the newest, as the page takes it.
+    """
+
+    return (
+        active_definition(
+            document, WorkflowStage.ENERGY_BARRIERS, calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+        ),
+        definitions_for_stage(
+            document, WorkflowStage.ENERGY_BARRIERS, calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+        ),
+    )
+
+
+def energy_barrier_hop_keeps_status(
+    document: ProjectDocument,
+    key: str,
+    *,
+    definition: CalculationDefinition | None,
+    definitions: Sequence[CalculationDefinition],
+    bands: Mapping[str, object] | None = None,
+) -> bool:
+    """Whether hop ``key`` keeps its NEB job's status whatever becomes of its sites.
+
+    True for a hop with a job in the active NEB ``definition`` or a finished band
+    from any of ``definitions``. ``bands`` are
+    :func:`completed_energy_barrier_bands_by_key`, when already read.
+    """
+
+    key = str(key).strip()
+    if not key:
+        return False
+    if (
+        job_for_mapping_key(document, definition, key, calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE)
+        is not None
+    ):
+        return True
+    if bands is None:
+        bands = completed_energy_barrier_bands_by_key(document, definitions)
+    return key in bands
+
+
+def energy_barrier_hop_stale_reason(
+    document: ProjectDocument,
+    source: Mapping[str, object],
+    *,
+    definition: CalculationDefinition | None,
+    definitions: Sequence[CalculationDefinition],
+    bands: Mapping[str, object] | None = None,
+) -> str:
+    """Why generated hop ``source`` reads stale on its row, ``""`` when it does not.
+
+    A hop that keeps its status (:func:`energy_barrier_hop_keeps_status`) reads no
+    stale reason; any other hop reads its source's
+    (:func:`energy_barrier_source_stale_reason`). The row status, and what
+    reclassifying a site says it does to a hop, both follow this.
+    """
+
+    if energy_barrier_hop_keeps_status(
+        document,
+        str(source.get("key", "")),
+        definition=definition,
+        definitions=definitions,
+        bands=bands,
+    ):
+        return ""
+    return energy_barrier_source_stale_reason(document, source)
 
 
 def completed_energy_barrier_bands_by_key(
@@ -1178,10 +1256,12 @@ def energy_barrier_hop_projection(
         neb_line = energy_barrier_neb_line(
             document, key, definition=definition, definitions=definitions, band=band
         )
-        stale_reason = (
-            ""
-            if band is not None or job is not None
-            else energy_barrier_source_stale_reason(document, raw_source or {})
+        stale_reason = energy_barrier_hop_stale_reason(
+            document,
+            raw_source or {"key": key},
+            definition=definition,
+            definitions=definitions,
+            bands=bands,
         )
         if stale_reason and neb_line.job_id is None:
             neb_line = replace(
@@ -1392,6 +1472,11 @@ class CatalogueSiteReadout:
     Corrections stands on the site's muon Hessian. ``relative_energy_eV`` is its
     total energy less the hop's initial site's, only when the two relaxations are
     comparable (:func:`~mufinder.services.source_candidates.compare_relaxation_comparability`).
+    ``reclassify_refusal`` is why a stopping site cannot be reclassified as a
+    transition state now (:func:`~mufinder.services.site_reclassification.site_reclassification_offer`),
+    ``""`` when it can or the site is a transition state already;
+    ``reclassify_stales_hop`` whether reclassifying it would take this hop stale (one
+    of its own sites, while the hop has no NEB job).
     """
 
     key: str
@@ -1403,6 +1488,8 @@ class CatalogueSiteReadout:
     muon_constraint: Literal["", "symmetry", "fixed"]
     hessian: MuonHessianLine
     relative_energy_eV: float | None = None
+    reclassify_refusal: str = ""
+    reclassify_stales_hop: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1561,6 +1648,9 @@ def _catalogue_site_readouts(
     *,
     output_directory: Callable[[Job], Path | None] | None,
 ) -> dict[str, CatalogueSiteReadout]:
+    # Imported here: reclassification words hops with this module's names.
+    from mufinder.services.site_reclassification import site_reclassification_offer
+
     if not sites:
         return {}
     names = site_record_names(document, sites)
@@ -1573,9 +1663,23 @@ def _catalogue_site_readouts(
         )
     }
     initial = hop.reactant
+    records = stopping_sites_by_key(document)
     readouts: dict[str, CatalogueSiteReadout] = {}
     for site in sites:
         is_transition_state = phonon_source_is_transition_state(site)
+        refusal = ""
+        stales_hop = False
+        if not is_transition_state:
+            record = records.get(site.key)
+            offer = site_reclassification_offer(document, record.id if record else None)
+            if not offer.enabled:
+                refusal = offer.tooltip or "This site is not listed in the Site catalogue."
+            elif offer.preview is not None and hop.key in offer.preview.endpoint_hop_keys:
+                # The hop's own site: it goes stale unless the hop keeps its status.
+                definition, definitions = energy_barrier_neb_definitions(document)
+                stales_hop = not energy_barrier_hop_keeps_status(
+                    document, hop.key, definition=definition, definitions=definitions
+                )
         endpoint: Literal["", "initial", "final", "both"] = ""
         if site.key == initial.key and site.key == hop.product.key:
             endpoint = "both"
@@ -1615,6 +1719,8 @@ def _catalogue_site_readouts(
                 candidates=phonon_sources,
             ),
             relative_energy_eV=relative,
+            reclassify_refusal=refusal,
+            reclassify_stales_hop=stales_hop,
         )
     return readouts
 
@@ -1641,9 +1747,12 @@ __all__ = [
     "energy_barrier_band_hop_name",
     "energy_barrier_band_saddle",
     "energy_barrier_band_seed_provenance",
+    "energy_barrier_hop_keeps_status",
     "energy_barrier_hop_projection",
     "energy_barrier_hop_row_state",
+    "energy_barrier_hop_stale_reason",
     "energy_barrier_job_seed_provenance",
+    "energy_barrier_neb_definitions",
     "energy_barrier_neb_line",
     "energy_barrier_path_charge_state",
     "energy_barrier_row_farms",

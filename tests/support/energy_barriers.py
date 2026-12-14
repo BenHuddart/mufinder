@@ -480,6 +480,82 @@ def bind_muon_hessian(
     return job, result, definition
 
 
+def seed_relaxed_stopping_site(
+    service: ProjectService,
+    document,
+    *,
+    name: str = "Site X",
+    host_fractional: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    total_energy_eV: float | None = -99.95,
+    charge_state: str = "positive_muon",
+):
+    """Relax a muon at ``host_fractional`` and list it as a stopping site in the Site catalogue.
+
+    Returns the record, its relaxation job and its relaxed structure.
+    """
+
+    from mufinder.services.stopping_sites import set_stopping_site_kind
+
+    record, job, relaxed, _hessian = seed_relaxed_transition_state(
+        service,
+        document,
+        name=name,
+        host_fractional=host_fractional,
+        total_energy_eV=total_energy_eV,
+        charge_state=charge_state,
+    )
+    set_stopping_site_kind(document, record.id, "stopping_site")
+    return document.stopping_sites[record.id], job, relaxed
+
+
+def add_hop_to_site(
+    document,
+    definition,
+    *,
+    key: str,
+    record,
+    job,
+    relaxed,
+    end_fractional: tuple[float, float, float],
+    length_ang: float,
+) -> dict:
+    """Add a hop from the seeded initial site to catalogued site ``record`` as path ``key``.
+
+    The hop is stored where Add hops stores it: the form state and the NEB definition.
+    """
+
+    first = document.ui_state["energy_barriers_form"]["generated_sources"][0]
+    source = {
+        **first,
+        "key": key,
+        "label": key,
+        "path_index": len(document.ui_state["energy_barriers_form"]["generated_sources"]) + 1,
+        "product_site_id": str(record.representative_site_id),
+        "product_run_id": str(document.sites[record.representative_site_id].relaxation_run_id),
+        "product_job_id": str(job.id),
+        "product_structure_id": str(relaxed.id),
+        "path_end_fractional": list(end_fractional),
+        "path_length_ang": length_ang,
+    }
+    document.ui_state["energy_barriers_form"]["generated_sources"].append(dict(source))
+    definition.parameters["configuration"]["sources"].append(dict(source))
+    return source
+
+
+def muonium_hops(document, definition) -> None:
+    """Make the seeded endpoints muonium relaxations, and the seeded hops muonium's."""
+
+    for side in ("reactant", "product"):
+        source = document.ui_state["energy_barriers_form"]["generated_sources"][0]
+        document.jobs[UUID(source[f"{side}_job_id"])].calc_type = "castep_muonium_relaxation"
+    for sources in (
+        document.ui_state["energy_barriers_form"]["generated_sources"],
+        definition.parameters["configuration"]["sources"],
+    ):
+        for source in sources:
+            source["charge_state"] = "muonium"
+
+
 def seed_unrelaxed_transition_state(
     document,
     *,
@@ -670,4 +746,205 @@ def make_transition_state_candidate(
         lateral_offset_ang=0.0,
         source=source,
         uep_potential_ev=None,
+    )
+
+
+def _relaxed_stopping_site(service: ProjectService, document, name: str, fractional, energy):
+    """A completed positive-muon relaxation of ``name`` at ``fractional`` in the seeded host."""
+
+    host = document.structures[document.project.host_structure_id]
+    relaxed = _Structure(
+        label=f"{name} relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=[list(row) for row in host.lattice_vectors],
+        species=["Si", "Si", "H:mu"],
+        fractional_positions=[[0.98, 0.0, 0.0], [0.52, 0.5, 0.5], list(fractional)],
+        parent_structure_id=host.id,
+        properties={"atomic_spins": [1.0, -1.0, 0.0], "source_workflow_stage": "muon_relaxation"},
+    )
+    document.structures[relaxed.id] = relaxed
+    job = service.add_job(
+        document,
+        label=f"mu-{name.replace(' ', '_').lower()}",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    result = _Result(
+        calculation_run_id=run.id,
+        derived_structure_ids=[relaxed.id],
+        data={"final_energy_eV": energy},
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
+    site = _MuonSite(
+        label=name, status="relaxed", relaxation_run_id=run.id, source_structure_id=host.id
+    )
+    site.total_energy_eV = energy
+    document.sites[site.id] = site
+    return job
+
+
+def rich_reclassification_project(service: ProjectService, tmp_path: Path):
+    """A project where reclassifying one catalogued site touches everything it can.
+
+    Stopping site ``Mid custom`` (custom name, notes) is at the midpoint of the seeded
+    hop ``source-key``. It is grouped in the pinned workspace ``Cluster set`` with
+    siblings ``Sibling custom`` (custom name) and ``4e · site 3`` (notes), and is also
+    in ``Other analysis``. Magnetic Fields rows ``B scan`` (on it) and ``Sib field``
+    (on ``Sibling custom``) and a Hyperfine Coupling row use it; hops from the seeded
+    initial site end at it: ``hop-to-x`` (no job), ``hop-band`` (a finished band) and
+    ``hop-failed`` (a failed job bound only in an earlier NEB definition). An
+    unrelaxed transition state ``TS 1`` stands apart. Returns a namespace of them.
+    """
+
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from mufinder.domain.enums import EndReason
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+    from tests.support.magnetic_fields import z_moment_component
+    from mufinder.services.muon_sites_summary import (
+        build_muon_sites_summary_snapshot,
+        store_muon_sites_summary_snapshot,
+    )
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        reconcile_stopping_sites,
+        rename_stopping_site,
+        set_site_notes,
+        stopping_sites,
+    )
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+
+    document, definition, _source, _output_root = seed_energy_barriers_document(service, tmp_path)
+    host = document.structures[document.project.host_structure_id]
+    record, job, relaxed = seed_relaxed_stopping_site(service, document, name="")
+    add_hop_to_site(
+        document,
+        definition,
+        key="hop-to-x",
+        record=record,
+        job=job,
+        relaxed=relaxed,
+        end_fractional=(0.5, 0.25, 0.25),
+        length_ang=1.25,
+    )
+    job_two = _relaxed_stopping_site(service, document, "Sib two", (0.25, 0.75, 0.25), -99.8)
+    job_three = _relaxed_stopping_site(service, document, "Sib three", (0.25, 0.25, 0.75), -99.7)
+    grouped = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, job.id, (0.5, 0.25, 0.25), 0.0, "4c"),
+            ClusterSpec(2, job_two.id, (0.25, 0.75, 0.25), 0.1, "4d"),
+            ClusterSpec(3, job_three.id, (0.25, 0.25, 0.75), 0.2, "4e"),
+        ],
+        name="Cluster set",
+    )
+    other = {
+        "id": str(uuid4()),
+        "name": "Other analysis",
+        "charge_state": "positive_muon",
+        "host_structure_id": str(host.id),
+        "job_ids": [str(job.id)],
+        "clustering": {},
+    }
+    store_workspaces(document, grouped, other)
+    snapshot = build_muon_sites_summary_snapshot(grouped)
+    store_muon_sites_summary_snapshot(document, str(snapshot["charge_state"]), snapshot)
+    create_transition_state_site(document, (0.75, 0.75, 0.75), name="")
+    reconcile_stopping_sites(document)
+
+    def by_job(target: Job):
+        return next(r for r in stopping_sites(document) if r.representative_job_id == target.id)
+
+    site, sibling_two, sibling_three = by_job(job), by_job(job_two), by_job(job_three)
+    rename_stopping_site(document, site.id, "Mid custom")
+    set_site_notes(document, site.id, "notes on X")
+    rename_stopping_site(document, sibling_two.id, "Sibling custom")
+    set_site_notes(document, sibling_three.id, "notes on sib three")
+    magnetic = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Si1", 0),)),
+    )
+    for label, target in (("B scan", site), ("Sib field", sibling_two)):
+        row = MagneticFieldRow(
+            label=label,
+            host_structure_id=host.id,
+            stopping_site_id=target.id,
+            magnetic_structure_id=magnetic.id,
+        )
+        document.magnetic_field_rows[row.id] = row
+    hyperfine = _CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "sources": [{"key": site.source_key, "label": "HF X"}],
+                "selected_sources": [site.source_key],
+            }
+        },
+    )
+    document.calculations[hyperfine.id] = hyperfine
+    add_hop_to_site(
+        document,
+        definition,
+        key="hop-band",
+        record=site,
+        job=job,
+        relaxed=relaxed,
+        end_fractional=(0.5, 0.25, 0.25),
+        length_ang=1.25,
+    )
+    band_job, _result = add_band(service, document)
+    definition.parameters["job_ids_by_label"]["hop-band"] = str(band_job.id)
+    failed_source = add_hop_to_site(
+        document,
+        definition,
+        key="hop-failed",
+        record=site,
+        job=job,
+        relaxed=relaxed,
+        end_fractional=(0.5, 0.25, 0.25),
+        length_ang=1.25,
+    )
+    failed = service.add_job(
+        document,
+        label="old_neb_failed",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+    )
+    failed.status = JobStatus.ENDED
+    failed.end_reason = EndReason.UNKNOWN
+    earlier = _CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=definition.calc_type,
+        parameters={
+            "output_directory": "files/energy_barriers_neb_old",
+            "job_ids_by_label": {"hop-failed": str(failed.id)},
+            "configuration": {"method": "NEB", "sources": [dict(failed_source)]},
+        },
+    )
+    if hasattr(earlier, "created_at") and hasattr(definition, "created_at"):
+        from datetime import timedelta
+
+        earlier.created_at = definition.created_at - timedelta(days=1)
+    calculations = dict(document.calculations)
+    document.calculations.clear()
+    document.calculations[earlier.id] = earlier
+    document.calculations.update(calculations)
+    reconcile_stopping_sites(document)
+    return SimpleNamespace(
+        document=document,
+        definition=definition,
+        site=document.stopping_sites[site.id],
+        sibling_two=document.stopping_sites[sibling_two.id],
+        sibling_three=document.stopping_sites[sibling_three.id],
+        workspace=grouped,
     )
