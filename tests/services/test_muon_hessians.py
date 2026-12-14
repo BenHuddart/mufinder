@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun
 from mufinder.domain.workflows import (
@@ -21,6 +22,7 @@ from mufinder.services.muon_hessians import (
     RECLASSIFIED_AS_STOPPING_SITE_REASON,
     RECLASSIFIED_AS_TRANSITION_STATE_REASON,
     muon_hessian_line,
+    recorded_relaxation_muon_force,
 )
 from mufinder.services.project_service import ProjectService
 from mufinder.services.quantum_results import (
@@ -28,7 +30,11 @@ from mufinder.services.quantum_results import (
     PHONON_SCOPE_MUON_ONLY,
     HessianVerdictKind,
 )
-from mufinder.services.source_candidates import PhononZpeSource
+from mufinder.services.source_candidates import (
+    PhononZpeSource,
+    muon_relaxation_rows_by_job,
+    phonon_source_candidate_by_key,
+)
 from mufinder.services.stopping_sites import create_transition_state_site
 from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
 
@@ -344,3 +350,120 @@ def test_a_running_legacy_singlepoint_outranks_an_earlier_definitions_result(
 
     assert line.disposition is OwnerDisposition.ACTIVE
     assert line.job_id == legacy.id
+
+
+def _symmetry_held_saddle(tmp_path: Path, *, constraint: str | None = "symmetry"):
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, job, _structure, phonon = seed_relaxed_transition_state(
+        service, document, phonon_zpe_eV=0.4, muon_constraint=constraint
+    )
+    assert phonon is not None
+    phonon.data["muon_zpe_modes"] = [{"frequency_cm": f} for f in (-350.0, 1100.0, 1300.0)]
+    run = next(run for run in document.runs.values() if run.job_id == job.id)
+    return document, record, run
+
+
+def test_a_converged_symmetry_constrained_relaxation_holds_the_muon_by_symmetry(
+    tmp_path: Path,
+) -> None:
+    document, record, _run = _symmetry_held_saddle(tmp_path)
+
+    line = muon_hessian_line(document, record.source_key, role="saddle")
+
+    assert line.disposition is OwnerDisposition.USABLE
+    assert line.verdict is not None
+    assert line.verdict.unconstrained_muon_force_eV_per_A is None
+    assert line.muon_held_by_symmetry is True
+
+
+def _bind_relaxation_row(document, run, constraint: str) -> None:
+    """Bind ``run``'s job to a muon-relaxation row asking for ``constraint``."""
+
+    job = document.jobs[run.job_id]
+    host_id = document.project.host_structure_id
+    assert host_id is not None and document.project_root is not None
+    ProjectService().register_muon_relaxation_definition(
+        document,
+        input_structure_id=host_id,
+        parameters={
+            "rows": [
+                {
+                    "label": job.label,
+                    "initial_fractional_position": [0.25, 0.25, 0.25],
+                    "muon_constraint": constraint,
+                }
+            ]
+        },
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={
+            f"{muon_charge_state_prefix(POSITIVE_MUON_CHARGE_STATE)}:{job.label}": str(job.id)
+        },
+    )
+    assert muon_relaxation_rows_by_job(document)[job.id]["muon_constraint"] == constraint
+
+
+@pytest.mark.parametrize(
+    "change", ["fixed", "unrecorded", "not_owned", "not_converged", "row_says_symmetry"]
+)
+def test_only_the_runs_own_recorded_symmetry_constraint_holds_the_muon(
+    tmp_path: Path, change: str
+) -> None:
+    document, record, run = _symmetry_held_saddle(
+        tmp_path, constraint="fixed" if change == "fixed" else "symmetry"
+    )
+    data = document.results[run.result_id].data
+    if change in ("unrecorded", "row_says_symmetry"):
+        data.pop("muon_constraint")
+        data.pop("workflow_owns_ionic_constraints")
+    if change == "not_owned":
+        data.pop("workflow_owns_ionic_constraints")
+    if change == "not_converged":
+        run.convergence_achieved = None
+    if change == "row_says_symmetry":
+        # The row's settings now (or the hop's symmetry now) do not upgrade the run.
+        _bind_relaxation_row(document, run, "symmetry")
+
+    line = muon_hessian_line(document, record.source_key, role="saddle")
+
+    assert line.muon_held_by_symmetry is False
+
+
+@pytest.mark.parametrize(
+    ("run_records", "row_says", "expected"),
+    [
+        ("symmetry", "fixed", "symmetry"),
+        ("fixed", "symmetry", "fixed"),
+        (None, "symmetry", "symmetry"),
+        (None, "fixed", "fixed"),
+    ],
+)
+def test_a_relaxations_constraint_is_the_runs_own_before_its_rows(
+    tmp_path: Path, run_records: str | None, row_says: str, expected: str
+) -> None:
+    document, record, run = _symmetry_held_saddle(tmp_path, constraint=run_records)
+    _bind_relaxation_row(document, run, row_says)
+    candidate = phonon_source_candidate_by_key(document, record.source_key)
+
+    _force, _tol, constraint = recorded_relaxation_muon_force(
+        document, candidate, muon_relaxation_rows_by_job(document)
+    )
+
+    assert constraint == expected
+
+
+def test_a_stale_hessian_is_never_held_by_the_current_relaxations_symmetry(
+    tmp_path: Path,
+) -> None:
+    document, record, _run = _symmetry_held_saddle(tmp_path)
+    phonon = next(
+        result
+        for result in document.results.values()
+        if result.data.get("muon_zpe_total_eV") == 0.4
+    )
+    phonon.data["source_relaxation_run_id"] = "00000000-0000-0000-0000-000000000001"
+
+    line = muon_hessian_line(document, record.source_key, role="saddle")
+
+    assert line.disposition is OwnerDisposition.STALE
+    assert line.muon_held_by_symmetry is False

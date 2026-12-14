@@ -166,12 +166,15 @@ def seed_relaxed_transition_state(
     phonon_zpe_eV: float | None = None,
     phonon_scope: str = "muon_only",
     phonon_file: Path | None = None,
+    muon_constraint: str | None = None,
 ):
     """Save a transition state in the Site catalogue and relax it in ``charge_state``.
 
     With ``phonon_zpe_eV`` or ``phonon_file``, also bind a completed muon
-    Hessian to it in Quantum Corrections. Returns the record, its relaxation
-    job, its relaxed structure and the Hessian result (or ``None``).
+    Hessian to it in Quantum Corrections. ``muon_constraint`` (``"symmetry"`` or
+    ``"fixed"``) is recorded on the relaxation's result as the constraint the run
+    was written with. Returns the record, its relaxation job, its relaxed
+    structure and the Hessian result (or ``None``).
     """
 
     from mufinder.services.stopping_sites import (
@@ -222,6 +225,9 @@ def seed_relaxed_transition_state(
     result_data: dict[str, object] = {}
     if total_energy_eV is not None:
         result_data["final_energy_eV"] = total_energy_eV
+    if muon_constraint is not None:
+        result_data["muon_constraint"] = muon_constraint
+        result_data["workflow_owns_ionic_constraints"] = True
     result = _Result(
         calculation_run_id=run.id,
         derived_structure_ids=[relaxed.id],
@@ -299,8 +305,14 @@ def attach_endpoint_energies_and_zpe(
     reactant_zpe_eV: float | None = None,
     product_zpe_eV: float | None = None,
     phonon_scope: str = "muon_only",
+    muon_force_eV_per_A: float | None = None,
 ) -> None:
-    """Give a path's two endpoint runs total energies and, optionally, muon Hessians."""
+    """Give a path's two endpoint runs total energies and, optionally, muon Hessians.
+
+    ``muon_force_eV_per_A`` is the unconstrained muon force both relaxations
+    record, as a free relaxation does; without it their force is unknown and
+    the page words their Hessians as a pre-screen.
+    """
 
     from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 
@@ -313,6 +325,8 @@ def attach_endpoint_energies_and_zpe(
         run = document.runs[UUID(source[f"{side}_run_id"])]
         result = document.results[run.result_id]
         result.data["final_energy_eV"] = energy
+        if muon_force_eV_per_A is not None:
+            result.data["unconstrained_muon_force_eV_per_A"] = muon_force_eV_per_A
         if zpe is not None:
             site_key = str(source[f"{side}_site_id"])
             pjob = service.add_job(
@@ -431,12 +445,14 @@ def bind_muon_hessian(
     definition: _CalculationDefinition | None = None,
     mapping: str = "phonon_job_ids_by_label",
     phonon_file: str | None = None,
+    muon_force_eV_per_A: float | None = None,
 ) -> tuple[Job, _Result | None, _CalculationDefinition]:
     """Bind a muon Hessian job for ``source_key`` in Quantum Corrections.
 
     A completed job gets a result with ``zpe_eV``, ``scope`` and
     ``frequencies_cm`` that names ``source_run_id`` as the relaxation it was
-    computed on, and ``phonon_file`` as its mode file if given. ``definition`` defaults to a new phonon definition; ``mapping``
+    computed on, ``phonon_file`` as its mode file and ``muon_force_eV_per_A`` as the
+    unconstrained muon force the Hessian run recorded, if given. ``definition`` defaults to a new phonon definition; ``mapping``
     is the parameter the job is bound under (``job_ids_by_label`` for the older
     alias). Returns the job, its result (``None`` unless completed) and the
     definition.
@@ -465,6 +481,8 @@ def bind_muon_hessian(
             data["source_relaxation_run_id"] = str(source_run_id)
         if phonon_file is not None:
             data["phonon_file"] = phonon_file
+        if muon_force_eV_per_A is not None:
+            data["unconstrained_muon_force_eV_per_A"] = muon_force_eV_per_A
         result = _Result(calculation_run_id=run.id, result_type=QUANTUM_PHONON_CALC_TYPE, data=data)
         run.result_id = result.id
         document.runs[run.id] = run

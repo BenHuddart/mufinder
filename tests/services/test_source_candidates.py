@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,6 +96,10 @@ from tests.support.muon_sites import (
     relaxation_job_id,
 )
 from tests.support.structures import host_structure
+
+
+#: Words a barrier note must not use: a Hessian count is not a saddle's order.
+_SADDLE_ORDER_CLAIM = re.compile(r"first[- ]order|stationary", re.IGNORECASE)
 
 
 @pytest.fixture
@@ -3503,6 +3509,10 @@ def test_evaluate_path_barriers_rejects_wrong_mass_unstable_endpoints_and_invali
         assert res.direct_saddle.saddle_zpe_eV is None
         assert res.direct_saddle.quantum_forward_eV is None
         assert any("excluded" in note for note in res.direct_saddle.provenance_notes)
+        # The page's words: a count of unstable modes, never a saddle's order.
+        assert not any(
+            _SADDLE_ORDER_CLAIM.search(note) for note in res.direct_saddle.provenance_notes
+        )
 
     # 3. Non-stationary constrained relaxation force stored ONLY on relaxation Result.data
     #    (not duplicated onto phonon Result.data) must be caught via fallback!
@@ -3603,7 +3613,11 @@ def test_evaluate_path_barriers_rejects_wrong_mass_unstable_endpoints_and_invali
     assert unrel_ridge.direct_saddle.saddle_zpe_eV is None
     assert unrel_ridge.direct_saddle.uses_unrelaxed_saddle_zpe is False
     assert any(
-        "1 imaginary and 2 positive" in note for note in unrel_ridge.direct_saddle.provenance_notes
+        note.startswith("Unrelaxed transition-state ZPE was excluded: its Hessian reads ")
+        for note in unrel_ridge.direct_saddle.provenance_notes
+    )
+    assert not any(
+        _SADDLE_ORDER_CLAIM.search(note) for note in unrel_ridge.direct_saddle.provenance_notes
     )
 
 
@@ -4862,3 +4876,77 @@ def test_an_invalid_hop_reason_says_which_ends_and_reads_on_its_own(
         f"This hop is not valid under spin-preserving symmetry. {detail}"
     )
     assert invalid_hop_explanation("The initial endpoint was reclassified.") == ""
+
+
+def test_evaluate_path_barriers_words_an_excluded_zpe_as_the_page_and_keeps_its_values(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+    from mufinder.services.source_candidates import (
+        evaluate_path_barriers,
+        structure_geometry_fingerprint,
+    )
+
+    site_is = _add_relaxed_source(document, "IS", energy=-100.0, muon=(0.25, 0.25, 0.25))
+    site_fs = _add_relaxed_source(document, "FS", energy=-100.0, muon=(0.75, 0.25, 0.25))
+    site_ts = _add_relaxed_source(document, "TS", energy=-99.60, muon=(0.50, 0.25, 0.25))
+    for site in (site_is, site_fs, site_ts):
+        _attach_relaxation_definition_row(
+            document, site, document.jobs[relaxation_job_id(document, site)]
+        )
+    set_site_kind_for_charge(site_ts, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+    by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(document)}
+    cand_is, cand_fs, cand_ts = (by_key[str(s.id)] for s in (site_is, site_fs, site_ts))
+    eq_modes = [
+        {"mode_index": i, "frequency_cm": f} for i, f in ((1, 1200.0), (2, 1400.0), (3, 1600.0))
+    ]
+    for cand, zpe, modes in (
+        (cand_is, 0.90, eq_modes),
+        (cand_fs, 0.90, eq_modes),
+        (
+            cand_ts,
+            0.55,
+            [
+                {"mode_index": i, "frequency_cm": f}
+                for i, f in ((1, -420.0), (2, 1520.0), (3, 1910.0))
+            ],
+        ),
+    ):
+        _attach_phonon_result_for_candidate(
+            document,
+            cand.key,
+            {"muon_zpe_total_eV": zpe, "phonon_scope": "muon_only", "muon_zpe_modes": modes},
+            recorded_run_id=str(cand.run.id),
+            recorded_fingerprint=structure_geometry_fingerprint(cand.structure),
+        )
+
+    def _notes_and_values():
+        direct = evaluate_path_barriers(
+            document, reactant=cand_is, product=cand_fs, saddle=cand_ts
+        ).direct_saddle
+        assert direct is not None
+        return direct.provenance_notes, (direct.quantum_forward_eV, direct.quantum_reverse_eV)
+
+    # A pre-screen's ZPE still enters the sum, with no note of its own.
+    notes, unchecked_values = _notes_and_values()
+    assert unchecked_values[0] == pytest.approx(0.40 + 0.55 - 0.90)
+    assert not any("pre-screen" in note.lower() for note in notes)
+
+    relax_data = {
+        cand.key: document.results[cand.run.result_id].data for cand in (cand_is, cand_fs, cand_ts)
+    }
+    for data in relax_data.values():
+        data["unconstrained_muon_force_eV_per_A"] = 0.01
+    _notes, checked_values = _notes_and_values()
+    assert checked_values == pytest.approx(unchecked_values)
+
+    # An excluded ZPE names the Hessian in the page's words and claims no saddle order.
+    ts_data = relax_data[cand_ts.key]
+    ts_data["unconstrained_muon_force_eV_per_A"] = 0.25
+    notes, values = _notes_and_values()
+    assert values[0] is None
+    assert (
+        "Transition-state ZPE was excluded: its Hessian reads Pre-screen: 1 unstable mode "
+        "with the host fixed ⚠ (|F_μ| over tolerance)."
+    ) in notes
+    assert not any(_SADDLE_ORDER_CLAIM.search(note) for note in notes)

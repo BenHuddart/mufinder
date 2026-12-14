@@ -3289,6 +3289,125 @@ H:mu 0.30 0.2875 0.25
     assert state.ran_muon_constraint == "symmetry"
 
 
+@pytest.mark.parametrize("edited_constraint", ["fixed", "free"])
+def test_build_result_records_the_constraint_of_the_row_that_wrote_the_job(
+    tmp_path: Path, edited_constraint: str
+) -> None:
+    """A row edited after its job was written does not change what the job's result records.
+
+    The edited row is stored as a new definition (as Run stores it); its signature
+    differs, so the job's binding stays with the row that wrote it, and a later
+    collection of the job's output (``Check now`` on an ended cluster job) still
+    records that row's constraint.
+    """
+
+    from dataclasses import replace
+
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+    from mufinder.domain.models import CalculationDefinition, MuonSite
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site = MuonSite(
+        label="Held",
+        status="staged",
+        initial_fractional_position=[0.5, 0.25, 0.25],
+        source_structure_id=host.id,
+    )
+    document.sites[site.id] = site
+    written = MuonRelaxationRow(
+        site_id=site.id,
+        label="Held",
+        initial_fractional_position=(0.5, 0.25, 0.25),
+        charge_state="positive_muon",
+        supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)),
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=((1.0, 0.0, 0.0),),
+        constraint_locus_summary="2D plane (6f · m, 1 constraint)",
+        workflow_owns_ionic_constraints=True,
+    )
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_muon_relaxation",
+        parameters={},
+        input_structure_ids=[host.id],
+        input_site_ids=[site.id],
+    )
+    document.calculations[definition.id] = definition
+    job = _muon_job(service, document, "Held", "castep_positivemuon_relaxation")
+    run = CalculationRun(job_id=job.id)
+    document.runs[run.id] = run
+    _bind_rows(definition, [(written, job)])
+    set_job_state(job, "failed")
+
+    output_dir = tmp_path / "held_out"
+    output_dir.mkdir()
+    (output_dir / f"{job.label}-out.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.0 0.0 0.0
+Si 0.5 0.0 0.0
+H:mu 0.25 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+    controller = MuonRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            job_output_directory=lambda _job: output_dir,
+        ),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+    document.ui_state[controller.active_key] = str(definition.id)
+
+    # The row is edited and Run stores the page's configuration again.
+    edited = (
+        replace(
+            written,
+            muon_constraint="fixed",
+            constraint_normals_cartesian=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+            constraint_locus_summary="",
+        )
+        if edited_constraint == "fixed"
+        else replace(
+            written,
+            muon_constraint="free",
+            constraint_normals_cartesian=(),
+            constraint_locus_summary="",
+            workflow_owns_ionic_constraints=False,
+        )
+    )
+    stored = controller.store_configuration(
+        serialize_muon_relaxation_config(MuonRelaxationConfig(rows=(edited,))),
+        input_structure_id=host.id,
+        output_directory=tmp_path / "files" / "muon_relaxation",
+        register=service.register_muon_relaxation_definition,
+    )
+    assert stored.id != definition.id
+    assert controller.job_for_label(stored, "Held", "positive_muon") is None
+
+    found_definition, found_row = controller.definition_and_row_for_job(job)
+    assert found_definition is definition
+    assert found_row is not None and found_row.muon_constraint == "symmetry"
+
+    parsed = CastepResult(completed=True, total_energy=-15.0, warnings=())
+    artifacts = collect_job_artifacts(output_dir, job.label, want_out_cell=True)
+    result = controller.build_result(job, parsed, run, artifacts)
+
+    assert result.payload["muon_constraint"] == "symmetry"
+    assert result.payload["workflow_owns_ionic_constraints"] is True
+
+
 def test_muon_controller_stage_transition_state_prefills_symmetry_and_fixed_rows(
     qapp, tmp_path: Path
 ) -> None:

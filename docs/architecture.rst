@@ -3522,7 +3522,23 @@ Controller summary
        owner's line (``relaxation_status_text``, which the
        ``Choose transition state`` window's saved table also uses, and
        ``hessian_card_line``); the page's row status only decides run, cancel
-       and inspect, as the row menu's does. It carries the
+       and inspect, as the row menu's does. ``hessian_verdict_wording`` in
+       ``services/hessian_wording.py`` is the page's one home for a Hessian
+       verdict's words: the card's Hessian lines, the catalogue-match notes,
+       the saved table's short cell and tooltip, the Hops tooltip and the
+       barrier notes of ``evaluate_path_barriers`` use it, and
+       ``hessian_is_pre_screen`` decides when a count is only a pre-screen (no
+       relaxation, or a muon force over its tolerance or not recorded). Both
+       reword ``evaluate_hessian_saddle_verdict``'s verdicts without changing
+       a check, so a count never claims a saddle's connectivity. A missing
+       force counts as checked when the converged relaxation held the muon by
+       symmetry: ``relaxation_held_muon_by_symmetry`` in
+       ``services/source_candidates.py`` reads that from the run's own result
+       (carried on ``MuonHessianLine.muon_held_by_symmetry`` for a current
+       result only), and ``relaxation_muon_constraint`` beside it is the one
+       reader of how a relaxation held the muon, falling back to the bound row
+       only for a run that records none. The page shows the status and at
+       most one short detail; the user guide explains the verdicts. The card module carries the
        imaginary-mode vs hop/band tangent angle
        (``imaginary_mode_tangent_angle_deg``) on its ``Saddle Hessian`` line.
        ``run_card_action`` carries out the card's actions, confirming unlink

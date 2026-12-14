@@ -158,7 +158,11 @@ from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
-from mufinder.services.muon_hessians import MuonHessianLine, MuonHessianSubmission
+from mufinder.services.hessian_wording import pre_screen_warns
+from mufinder.services.muon_hessians import (
+    MuonHessianLine,
+    MuonHessianSubmission,
+)
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.site_relaxations import (
     integer_supercell_matrix,
@@ -174,6 +178,7 @@ from mufinder.services.quantum_results import (
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     BarrierEvaluation,
+    relaxation_held_muon_by_symmetry,
     EnergyBarrierCompletedNebCandidate,
     EnergyBarrierNebCandidate,
     EnergyBarrierSourceCandidate,
@@ -321,7 +326,9 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     hessian_batch_status,
     hessian_card_actions,
     hessian_card_lines,
+    hessian_is_pre_screen,
     hessian_role_word,
+    hessian_verdict_wording,
     hop_card_model,
     missing_hessian_lines,
     relaxation_card_actions,
@@ -2072,8 +2079,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             return f"This hop's link to '{record.name}' is out of date."
         if not projection.saddle_actions.can_nudge:
             return (
-                f"'{record.name}' needs a current muon Hessian that finds a higher-order saddle "
-                "before nudging off the ridge."
+                f"'{record.name}' needs a current Hessian with its mode file and 2 or more "
+                "unstable muon modes."
             )
         if not projection.row_state.can_change_saddle:
             return "Wait for the hop's NEB job to finish before changing its transition state."
@@ -4845,11 +4852,24 @@ class EnergyBarriersController(CompletedRowEditsController):
                     if zpe_state is PhononZpeSource.EARLIER
                     else ("unconfirmed" if zpe_state is PhononZpeSource.UNCONFIRMED else "")
                 )
+                symmetry_held = readout.hessian_line is not None and (
+                    readout.hessian_line.muon_held_by_symmetry
+                )
                 hessian_text, hessian_is_warning = _format_hessian_verdict(
-                    verdict, zpe_mark=zpe_mark
+                    verdict, zpe_mark=zpe_mark, held_by_symmetry=symmetry_held
                 )
                 hessian_verdict_kind = verdict.kind.value
-                hessian_detail = verdict.detail
+                verdict_status, verdict_detail = hessian_verdict_wording(
+                    verdict,
+                    held_by_symmetry=symmetry_held,
+                    earlier_geometry=zpe_state is PhononZpeSource.EARLIER,
+                )
+                if zpe_mark:
+                    # As the card says it: the words are of the geometry the Hessian read.
+                    verdict_status = f"{verdict_status} ({zpe_mark} geometry)"
+                hessian_detail = "\n".join(
+                    text for text in (verdict_status, verdict_detail) if text
+                )
                 if readout.zpe_eV is not None:
                     zpe_val = f"{round(readout.zpe_eV * MEV_PER_EV):d}"
                     zpe_text = f"{zpe_val} ({zpe_mark})" if zpe_mark else zpe_val
@@ -5087,6 +5107,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
 
         summary: PathBarrierSummary | None = None
+        saddle_held = False
         if candidate is not None and not endpoint_stale_reason:
             eff_record, eff_candidate, eff_stale = (
                 self._effective_saddle_for_band(document, definition, key, seed_prov)
@@ -5094,6 +5115,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                 else (live_record, live_candidate, saddle_stale_reason)
             )
             effective_saddle = None if eff_stale else eff_candidate
+            # The saddle verdict reads the current relaxation, and so does its constraint.
+            saddle_held = relaxation_held_muon_by_symmetry(document, effective_saddle)
             if band is not None or effective_saddle is not None:
                 summary = evaluate_path_barriers(
                     document,
@@ -5120,10 +5143,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 seed_phrase = _seed_provenance_phrase(document, seed_prov)
                 if seed_phrase:
                     tooltip_lines.append(f"NEB band: {seed_phrase}")
-                tooltip_lines.extend(_barrier_tooltip_lines(neb_eval, prefix="NEB"))
+                tooltip_lines.extend(
+                    _barrier_tooltip_lines(neb_eval, prefix="NEB", held_by_symmetry=saddle_held)
+                )
                 if summary.geometries_differ and summary.direct_saddle is not None:
                     tooltip_lines.extend(
-                        _barrier_tooltip_lines(summary.direct_saddle, prefix="Direct saddle")
+                        _barrier_tooltip_lines(
+                            summary.direct_saddle,
+                            prefix="Direct saddle",
+                            held_by_symmetry=saddle_held,
+                        )
                     )
                 if eff_record is not None and not eff_stale:
                     inspector_rev_parts.append(str(eff_record.id))
@@ -5140,7 +5169,11 @@ class EnergyBarriersController(CompletedRowEditsController):
                     delta_text = format_energy_mev(direct.endpoint_delta_eV, signed=True)
                     forward_zpe_text = _format_quantum_barrier_cell(direct)
                 if not rerun:
-                    tooltip_lines.extend(_barrier_tooltip_lines(direct, prefix="Direct saddle"))
+                    tooltip_lines.extend(
+                        _barrier_tooltip_lines(
+                            direct, prefix="Direct saddle", held_by_symmetry=saddle_held
+                        )
+                    )
                 if eff_record is not None:
                     inspector_rev_parts.append(str(eff_record.id))
         elif band is not None:
@@ -6035,7 +6068,12 @@ def _barrier_summary_fragments(evaluation: BarrierEvaluation) -> list[str]:
     return parts
 
 
-def _barrier_tooltip_lines(evaluation: BarrierEvaluation, *, prefix: str) -> list[str]:
+def _barrier_tooltip_lines(
+    evaluation: BarrierEvaluation,
+    *,
+    prefix: str,
+    held_by_symmetry: bool = False,
+) -> list[str]:
     lines: list[str] = []
     if evaluation.classical_forward_eV is not None:
         fwd = format_energy_mev(evaluation.classical_forward_eV)
@@ -6050,7 +6088,10 @@ def _barrier_tooltip_lines(evaluation: BarrierEvaluation, *, prefix: str) -> lis
     if evaluation.zpe_exceeds_classical_reverse:
         lines.append("Note: harmonic ZPE exceeds classical reverse barrier (negative Rev + ΔZPE).")
     if evaluation.saddle_verdict is not None:
-        lines.append(f"Saddle Hessian: {evaluation.saddle_verdict.label}")
+        wording = hessian_verdict_wording(
+            evaluation.saddle_verdict, held_by_symmetry=held_by_symmetry
+        )
+        lines.append(f"Saddle Hessian: {wording[0]}")
     lines.extend(evaluation.incomparability_reasons)
     lines.extend(evaluation.provenance_notes)
     return lines
@@ -6070,23 +6111,37 @@ def _saved_ts_force_text(readout: SavedTransitionStateReadout) -> str:
 
 
 def _format_hessian_verdict(
-    verdict: HessianSaddleVerdict, *, zpe_mark: str = ""
+    verdict: HessianSaddleVerdict,
+    *,
+    zpe_mark: str = "",
+    held_by_symmetry: bool = False,
 ) -> tuple[str, bool]:
-    """Return ``(cell_text, is_warning)`` matching Quantum Corrections' Hessian wording."""
+    """Return ``(cell_text, is_warning)``: the saved table's short Hessian verdict.
 
-    if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
-        if verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0:
-            text = f"near-zero mode (unrelaxed) {WARNING_MARK}"
-        elif verdict.muon_morse_index == 1 and verdict.host_imaginary_count == 0:
-            text = "1 imag (unrelaxed estimate)"
+    A short count in the words of the step card's Hessian line
+    (:func:`~mufinder.app.workflow_controllers.energy_barrier_card.hessian_verdict_wording`):
+    a Hessian whose geometry is not shown to be stationary reads ``(pre-screen)``.
+    """
+
+    if hessian_is_pre_screen(verdict, held_by_symmetry=held_by_symmetry):
+        near_zero = verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0
+        spectrum_missing = "incomplete_full_spectrum" in verdict.flags
+        if near_zero:
+            text = f"near-zero (pre-screen) {WARNING_MARK}"
+        elif verdict.host_imaginary_count > 0 and not spectrum_missing:
+            text = f"host instability (pre-screen) {WARNING_MARK}"
         else:
-            text = f"{verdict.muon_morse_index} imag (unrelaxed) {WARNING_MARK}"
-    elif verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
+            # Without the full-cell spectrum only the muon modes were counted.
+            count = verdict.muon_morse_index if spectrum_missing else verdict.total_morse_index
+            mark = f" {WARNING_MARK}" if pre_screen_warns(verdict) else ""
+            text = f"{count} imag (pre-screen){mark}"
+        if zpe_mark:
+            text = f"{text} ({zpe_mark})"
+        return text, True
+    if verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
         text = (
             "1 imag (muon)" if verdict.phonon_scope == PHONON_SCOPE_MUON_ONLY else "1 imag (full)"
         )
-    elif verdict.kind is HessianVerdictKind.NON_STATIONARY_FORCE:
-        text = f"non-stationary {WARNING_MARK}"
     elif verdict.kind is HessianVerdictKind.NEAR_ZERO_MODE:
         text = f"near-zero mode {WARNING_MARK}"
     elif verdict.kind is HessianVerdictKind.HOST_INSTABILITY:
@@ -6096,7 +6151,7 @@ def _format_hessian_verdict(
     elif verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE:
         text = f"{verdict.muon_morse_index} imag {WARNING_MARK}"
     else:
-        text = verdict.label
+        text = hessian_verdict_wording(verdict, held_by_symmetry=held_by_symmetry)[0]
     if zpe_mark:
         text = f"{text} ({zpe_mark})"
     return text, bool(verdict.is_warning or zpe_mark)

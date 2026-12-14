@@ -130,13 +130,22 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
     }
 )
 
+#: When Nudge off ridge… is available: the rule is ``saved_transition_state_actions``'.
+NUDGE_UNAVAILABLE_TOOLTIP = (
+    "Needs a current Hessian with its mode file and 2 or more unstable muon modes."
+)
+
+#: The angle at a candidate between the directions to the hop's two sites.
+PATH_BEND_HEADER = "Path bend"
+PATH_BEND_TOOLTIP = "Angle at the candidate between the two sites (180° is straight)."
+
 #: The long headers wrap, so the table stays narrow beside the viewer.
 _CANDIDATE_HEADERS = (
     "Candidate",
     "Symmetry",
     "Distance to\nstraight hop (Å)",
     "Clearance\n(Å)",
-    "Site–candidate–\nsite angle",
+    PATH_BEND_HEADER,
 )
 _CANDIDATE_HEADER_TOOLTIPS = {
     "Candidate": "Symmetry label or geometric source of the candidate transition state.",
@@ -148,9 +157,7 @@ _CANDIDATE_HEADER_TOOLTIPS = {
         "Distance in Å from the candidate to the straight hop between the two sites."
     ),
     "Clearance\n(Å)": "Distance from the candidate muon position to the nearest host atom in Å.",
-    "Site–candidate–\nsite angle": (
-        "Angle between the directions from the candidate to the two sites (180° is collinear)."
-    ),
+    PATH_BEND_HEADER: PATH_BEND_TOOLTIP,
 }
 _DISTANCE_COLUMN = 2
 #: The Symmetry column's narrowest width, for a small window: a verdict cut short there
@@ -579,7 +586,7 @@ _SAVED_HEADER_TOOLTIPS = {
     "Relaxation": "Constrained relaxation status and supercell size.",
     "ΔE (meV)": "Energy difference relative to the reference endpoint in meV.",
     "|F_μ| (eV/Å)": "Pre-constraint residual force magnitude on the muon in eV/Å.",
-    "Hessian": "Gamma-point Hessian saddle-point verdict and mode count.",
+    "Hessian": "Gamma-point Hessian: count of unstable modes.",
     "ZPE (meV)": "Harmonic zero-point energy of the positive muon modes in meV.",
 }
 
@@ -1560,7 +1567,7 @@ class _VerdictCard(QFrame):
         self.sentence_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.sentence_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.metrics_label = ElidingLabel("", self)
-        self.metrics_label.setAccessibleName("Selected candidate's clearance")
+        self.metrics_label.setAccessibleName("Selected candidate's clearance, path bend and UEP")
         style_hint_text(self.metrics_label)
         # The live metrics share the title's row, leaving the sentence the card's height.
         self.metrics_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -3801,7 +3808,7 @@ class TransitionStateExplorerWidget(QWidget):
             if state.hop_angle_deg is not None
             else NO_VALUE_TEXT
         )
-        summary_parts = [f"Clearance {clearance_text} Å", f"Angle {angle_text}"]
+        summary_parts = [f"Clearance {clearance_text} Å", f"{PATH_BEND_HEADER} {angle_text}"]
         if state.uep_potential_ev is not None and math.isfinite(state.uep_potential_ev):
             summary_parts.append(f"UEP {state.uep_potential_ev * MEV_PER_EV:+.0f} meV")
         self._metrics_label.setText("  ·  ".join(summary_parts))
@@ -4402,7 +4409,7 @@ class TransitionStateExplorerWidget(QWidget):
             )
             self._nudge_off_ridge_button.setEnabled(False)
             self._nudge_off_ridge_button.setToolTip(
-                "Select a transition state with 2 or more imaginary modes to nudge off the ridge."
+                "Select a transition state with 2 or more unstable modes to nudge off the ridge."
             )
             self._remove_ts_button.setEnabled(False)
             self._remove_ts_button.setToolTip("Select a saved transition state to remove it.")
@@ -4446,13 +4453,12 @@ class TransitionStateExplorerWidget(QWidget):
                 )
             elif row.hessian_verdict_kind == HessianVerdictKind.FIRST_ORDER_SADDLE.value:
                 self._mark_stopping_site_button.setToolTip(
-                    "Confirmed first-order saddle (1 imaginary mode) cannot be marked as a "
-                    "stopping site."
+                    "Its Hessian finds 1 unstable mode: it cannot be marked as a stopping site."
                 )
             elif row.hessian_verdict_kind == HessianVerdictKind.HIGHER_ORDER_SADDLE.value:
                 self._mark_stopping_site_button.setToolTip(
-                    "Higher-order saddle (≥ 2 imaginary modes) cannot be marked as a stopping "
-                    "site; nudge off the ridge instead."
+                    "Its Hessian finds 2 or more unstable modes: nudge off the ridge instead of "
+                    "marking it."
                 )
             else:
                 self._mark_stopping_site_button.setToolTip(
@@ -4460,7 +4466,7 @@ class TransitionStateExplorerWidget(QWidget):
                 )
         elif row.hessian_verdict_kind == HessianVerdictKind.LOCAL_MINIMUM.value:
             self._mark_stopping_site_button.setToolTip(
-                "Hessian found 0 imaginary modes; reclassify this local minimum as a stopping site."
+                "Its Hessian finds no unstable mode; reclassify it as a stopping site."
             )
         else:
             self._mark_stopping_site_button.setToolTip(
@@ -4474,7 +4480,7 @@ class TransitionStateExplorerWidget(QWidget):
             "Displace this transition state along a transverse imaginary mode to step off the "
             "ridge."
             if can_nudge
-            else "Available when a Hessian finds 2 or more imaginary modes (a higher-order saddle)."
+            else NUDGE_UNAVAILABLE_TOOLTIP
         )
 
         # Remove

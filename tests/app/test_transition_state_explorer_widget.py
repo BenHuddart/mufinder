@@ -582,23 +582,30 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     assert hessians == ["ts-unrelaxed"]
     assert catalogues == [True]
 
-    # Row 1: relaxed 1 imag saddle — Mark as stopping site disabled for confirmed saddle
+    # Row 1: relaxed, one unstable mode — Mark as stopping site disabled
     explorer._saved_table.selectRow(1)
     qapp.processEvents()
     assert not explorer._stage_relaxation_button.isEnabled()
     assert explorer._hessian_button.isEnabled()
     assert explorer._open_modes_button.isEnabled()
     assert not explorer._mark_stopping_site_button.isEnabled()
-    assert "saddle" in explorer._mark_stopping_site_button.toolTip().lower()
+    assert explorer._mark_stopping_site_button.toolTip() == (
+        "Its Hessian finds 1 unstable mode: it cannot be marked as a stopping site."
+    )
     assert not explorer._nudge_off_ridge_button.isEnabled()
+    assert explorer._nudge_off_ridge_button.toolTip() == (
+        "Needs a current Hessian with its mode file and 2 or more unstable muon modes."
+    )
     explorer._open_modes_button.click()
     assert modes == ["ts-saddle"]
 
-    # Row 2: relaxed 0 imag local minimum — Mark as stopping site enabled
+    # Row 2: relaxed, no unstable mode — Mark as stopping site enabled
     explorer._saved_table.selectRow(2)
     qapp.processEvents()
     assert explorer._mark_stopping_site_button.isEnabled()
-    assert "0 imaginary" in explorer._mark_stopping_site_button.toolTip()
+    assert explorer._mark_stopping_site_button.toolTip() == (
+        "Its Hessian finds no unstable mode; reclassify it as a stopping site."
+    )
     assert not explorer._nudge_off_ridge_button.isEnabled()
     explorer._mark_stopping_site_button.click()
     assert marked == ["ts-min"]
@@ -1775,8 +1782,10 @@ def test_candidates_show_their_verdict_distance_and_every_method(explorer, qapp)
         "Symmetry",
         "Distance to\nstraight hop (Å)",
         "Clearance\n(Å)",
-        "Site–candidate–\nsite angle",
+        "Path bend",
     ]
+    bend_tip = table.horizontalHeaderItem(4).toolTip()
+    assert bend_tip == "Angle at the candidate between the two sites (180° is straight)."
     assert _column(table, 1) == [
         "Exchange axis",
         "Line through both sites",
@@ -1882,6 +1891,12 @@ def test_the_verdict_card_shows_the_selected_row(explorer, qapp, row, title, ton
     # The card says what the cell's tooltip says, before the methods.
     assert table.item(row, 1).toolTip().startswith(card.sentence_label.text())
     assert card.metrics_label.text().startswith("Clearance ")
+    # The angle at the candidate is the Path bend, as the table's column names it.
+    assert f"Path bend {table.item(row, 4).text()}" in card.metrics_label.text()
+    assert "Angle" not in card.metrics_label.text()
+    assert (
+        card.metrics_label.accessibleName() == "Selected candidate's clearance, path bend and UEP"
+    )
 
 
 @pytest.mark.parametrize("mode", [THEME_LIGHT, THEME_DARK])
