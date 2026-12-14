@@ -1085,3 +1085,52 @@ def grouped_siblings_project(
     grouped.document = document
     grouped.definition = definition
     return grouped
+
+
+def sibling_state(document, project) -> dict:
+    """The siblings of :func:`grouped_siblings_project`: each one's name, custom flag and
+    notes, and the rows that use them, as their pages read them."""
+
+    from mufinder.services.energy_barrier_hops import (
+        energy_barrier_hop_stale_reason,
+        energy_barrier_neb_definitions,
+    )
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+    from mufinder.services.project_document import active_definition
+    from mufinder.services.source_candidates import energy_barrier_generated_sources
+    from mufinder.services.stopping_sites import relaxed_site_rows
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+
+    records = document.stopping_sites
+    field_row = document.magnetic_field_rows[project.field_row.id]
+    hyperfine = active_definition(
+        document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
+    )
+    neb, definitions = energy_barrier_neb_definitions(document)
+    (hop,) = [
+        source
+        for source in energy_barrier_generated_sources(document)
+        if source["key"] == "hop-to-sib"
+    ]
+    return {
+        "custom": (
+            records[project.custom.id].name,
+            records[project.custom.id].name_is_custom,
+            records[project.custom.id].notes,
+        ),
+        "noted": (
+            records[project.noted.id].name,
+            records[project.noted.id].name_is_custom,
+            records[project.noted.id].notes,
+        ),
+        "field row": (
+            field_row.stopping_site_id,
+            str(magnetic_field_row_status_detail(document, field_row).status),
+        ),
+        "hyperfine": [
+            (row.key, row.name, row.stale_reason) for row in relaxed_site_rows(document, hyperfine)
+        ],
+        "hop": bool(
+            energy_barrier_hop_stale_reason(document, hop, definition=neb, definitions=definitions)
+        ),
+    }

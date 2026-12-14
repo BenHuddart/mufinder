@@ -1583,19 +1583,22 @@ defined by two of these modules, and a pinned count may only fall.
        cluster orphans dropped when their last Magnetic Fields row leaves an
        ungrouped workspace; kept stale cluster records whose workspace was
        regrouped or deleted carry ``grouping["superseded"] = True`` and are
-       never archived), restoring custom names, notes and unused ids by
-       representative job or nearest-image distance within the grouping
-       tolerance when clustering is re-applied and clearing the list once
-       grouped. Reclassifying a cluster's site as a transition state
-       (``set_stopping_site_kind``) clears its grouping too, but first makes each
-       live sibling cluster record the record of its ungrouped relaxation in
-       place, so the sibling keeps its id, custom name, notes and the rows that
-       use it; its annotations are still remembered on the workspace, and
-       re-applying clustering takes that same record back as its cluster's
-       when its relaxation is a remembered member still in the workspace.
-       Other routes that clear a grouping (storing it cleared, removing or
-       restarting a member relaxation, deleting the analysis) build fresh,
-       unannotated ungrouped-relaxation records. It runs when a project loads,
+       never archived), restoring custom names and notes by representative job
+       or nearest-image distance within the grouping tolerance when clustering
+       is re-applied and clearing the list once grouped. A record follows its
+       relaxation through ungrouping and regrouping by every route (storing a
+       grouping cleared, regrouping, removing, restarting or continuing a member
+       relaxation, deleting the analysis, reclassifying a sibling's site as a
+       transition state): a cluster no grouping keeps becomes the record of its
+       representative relaxation when that relaxation is listed ungrouped, and a
+       cluster takes the record its representative relaxation had while
+       ungrouped (the remembered site's record first), so the id and the rows
+       that use it stay; a remembered entry's id is used only when the
+       relaxation has no record. One relaxation has one record while ungrouped,
+       which the first analysis in tab order to group it takes. Custom names and
+       notes stay with the analysis that gave them (its remembered annotations)
+       and do not travel with the record, except for the live siblings whose
+       grouping ``set_stopping_site_kind`` clears, which keep theirs. It runs when a project loads,
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster

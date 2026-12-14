@@ -47,6 +47,7 @@ from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
 from mufinder.services.source_candidates import energy_barrier_generated_sources
 from tests.support.energy_barriers import (
     grouped_siblings_project,
+    sibling_state,
     rich_reclassification_project,
     seed_energy_barriers_document,
 )
@@ -424,36 +425,6 @@ def test_marking_a_linked_saddle_back_names_the_links_that_read_stale(tmp_path: 
     assert "energy_barriers_saddle:hop-band" not in outcome.marked_stale_rows
 
 
-def _sibling_state(document, project) -> dict:
-    """Each sibling's record, name, notes and the rows that use it, as their pages read them."""
-
-    records = document.stopping_sites
-    field_row = document.magnetic_field_rows[project.field_row.id]
-    hyperfine = active_definition(
-        document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
-    )
-    return {
-        "custom": (
-            records[project.custom.id].name,
-            records[project.custom.id].name_is_custom,
-            records[project.custom.id].notes,
-        ),
-        "noted": (
-            records[project.noted.id].name,
-            records[project.noted.id].name_is_custom,
-            records[project.noted.id].notes,
-        ),
-        "field row": (
-            field_row.stopping_site_id,
-            str(magnetic_field_row_status_detail(document, field_row).status),
-        ),
-        "hyperfine": [
-            (row.key, row.name, row.stale_reason) for row in relaxed_site_rows(document, hyperfine)
-        ],
-        "hop": bool(_page_rows(document)[("Energy Barriers", "hop-to-sib")]),
-    }
-
-
 @pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
 def test_reclassifying_a_grouped_site_keeps_each_sibling_s_record_and_rows(
     tmp_path: Path, charge_state: str
@@ -488,17 +459,17 @@ def test_reclassifying_a_grouped_site_keeps_each_sibling_s_record_and_rows(
         "hyperfine": [(noted_key, "Sib three", "")],
         "hop": False,
     }
-    assert _sibling_state(document, project) == expected
+    assert sibling_state(document, project) == expected
     assert reconcile_stopping_sites(document) == set()
 
     service.save_project(document)
     reloaded = service.load_project(document.project_root)
     assert reconcile_stopping_sites(reloaded) == set()
-    assert _sibling_state(reloaded, project) == expected
+    assert sibling_state(reloaded, project) == expected
 
     # Marking the site back as a stopping site leaves the siblings as they are.
     set_stopping_site_kind(reloaded, project.site.id, "stopping_site")
-    assert _sibling_state(reloaded, project) == expected
+    assert sibling_state(reloaded, project) == expected
 
 
 def test_regrouping_after_a_reclassification_takes_the_siblings_back(tmp_path: Path) -> None:
@@ -557,7 +528,7 @@ def test_siblings_ungrouped_by_a_reclassification_stay_through_the_analysis_s_la
     project = grouped_siblings_project(ProjectService(), tmp_path)
     document = project.document
     set_stopping_site_kind(document, project.site.id, "transition_state")
-    expected = _sibling_state(document, project)
+    expected = sibling_state(document, project)
     workspace_id = project.workspace["id"]
 
     if route == "delete":
@@ -566,7 +537,7 @@ def test_siblings_ungrouped_by_a_reclassification_stay_through_the_analysis_s_la
         jobs = [project.custom.representative_job_id, project.noted.representative_job_id]
         assert remove_relaxations_from_workspace(document, workspace_id, jobs) is not None
 
-    assert _sibling_state(document, project) == expected
+    assert sibling_state(document, project) == expected
     assert document.stopping_sites[project.custom.id].origin_kind == (
         STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
     )

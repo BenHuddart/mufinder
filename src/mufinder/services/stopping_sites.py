@@ -1691,6 +1691,16 @@ def _update_preserved_annotations(
         workspace.preserved_site_annotations = updated
 
 
+def _take_annotation(record: StoppingSite, entry: Mapping[str, object]) -> None:
+    """Give ``record`` the custom name and notes a workspace remembers in ``entry``."""
+
+    raw_name = str(entry.get("name", "")).strip()
+    record.name_is_custom = entry.get("name_is_custom") is True and bool(raw_name)
+    record.name = raw_name if record.name_is_custom else ""
+    raw_notes = entry.get("notes")
+    record.notes = raw_notes if isinstance(raw_notes, str) else ""
+
+
 def _set(record: StoppingSite, **values: object) -> None:
     for name, value in values.items():
         setattr(record, name, value)
@@ -1704,16 +1714,19 @@ def _cluster_records(
     context: _Context,
     *,
     reserved_ids: set[UUID],
-    remembered_singles: dict[UUID, StoppingSite],
+    singles_by_job: dict[UUID, StoppingSite],
 ) -> tuple[list[StoppingSite], set[UUID]]:
     """Return the records of ``workspace``'s clusters and its ungrouped relaxation jobs.
 
-    An ungrouped relaxation's record that ``workspace`` remembers as one of its sites
-    (a sibling of a site reclassified as a transition state: its id is a remembered
-    annotation's, in ``remembered_singles``, and its relaxation that annotation's
-    member and still in the workspace) is matched as a previous record of the
-    workspace, so it becomes its cluster's record again; one so matched leaves
-    ``remembered_singles``.
+    Each cluster is paired with a previous record or remembered annotation of the
+    workspace by representative relaxation, else by position
+    (:func:`_match_records`). A remembered annotation whose site is now an
+    ungrouped relaxation's record, and an unpaired cluster whose representative
+    relaxation has an ungrouped record, take that record (from ``singles_by_job``,
+    which it then leaves): a record follows its relaxation into and out of a
+    grouping. A record without a custom name or notes of its own takes those the
+    annotation remembers; an unmatched annotation gives a new record its id when
+    that id is free.
     """
 
     ranked = ranked_distinct_sites(result)
@@ -1734,35 +1747,47 @@ def _cluster_records(
         if workspace.preserved_site_annotations
         else []
     )
-    singles: list[StoppingSite] = []
-    if eligible_preserved and remembered_singles:
-        annotations: list[dict[str, Any]] = []
-        for entry in eligible_preserved:
-            site_id = uuid_or_none(entry.get("site_id"))
-            single = remembered_singles.get(site_id) if site_id is not None else None
-            if (
-                single is None
-                or single.representative_job_id not in _preserved_entry_member_ids(entry)
-                or single.representative_job_id not in workspace.job_ids
-            ):
-                annotations.append(entry)
-            else:
-                singles.append(single)
-        eligible_preserved = annotations
     matched, preserved_matched = _match_records(
-        [*previous, *singles], eligible_preserved, ranked, lattice, tolerance
+        previous, eligible_preserved, ranked, lattice, tolerance
     )
-    for record in matched.values():
-        remembered_singles.pop(record.id, None)
+    workspace_jobs = set(workspace.job_ids)
+    ungrouped_records = {record.id: record for record in singles_by_job.values()}
+    for index, site in enumerate(ranked):
+        if index in matched:
+            continue
+        # A remembered site that is now an ungrouped relaxation's record is that
+        # record; otherwise the representative relaxation's ungrouped record is.
+        entry = preserved_matched.get(index)
+        remembered = (
+            ungrouped_records.get(uuid_or_none(entry.get("site_id")))  # type: ignore[arg-type]
+            if entry is not None
+            else None
+        )
+        if remembered is not None and (
+            remembered.representative_job_id not in workspace_jobs
+            or remembered.representative_job_id not in _preserved_entry_member_ids(entry)  # type: ignore[arg-type]
+        ):
+            remembered = None
+        single = remembered or singles_by_job.get(
+            uuid_or_none(site.get("representative_job_id"))  # type: ignore[arg-type]
+        )
+        if single is None or single.representative_job_id not in workspace_jobs:
+            continue
+        singles_by_job.pop(single.representative_job_id, None)  # type: ignore[arg-type]
+        ungrouped_records.pop(single.id, None)
+        matched[index] = single
     charge_state = canonical_charge_state(workspace.charge_state) or POSITIVE_MUON_CHARGE_STATE
     records: list[StoppingSite] = []
     for index, site in enumerate(ranked):
         rank = index + 1
         existing_match = matched.get(index)
+        preserved = preserved_matched.get(index)
         if existing_match is not None:
             record = existing_match
             reserved_ids.add(record.id)
-        elif (preserved := preserved_matched.get(index)) is not None:
+            if preserved is not None and not _has_custom_annotation(record):
+                _take_annotation(record, preserved)
+        elif preserved is not None:
             entry_site_id = uuid_or_none(preserved.get("site_id"))
             record_id = (
                 entry_site_id
@@ -1770,17 +1795,8 @@ def _cluster_records(
                 else uuid4()
             )
             reserved_ids.add(record_id)
-            raw_name = str(preserved.get("name", "")).strip()
-            name_is_custom = preserved.get("name_is_custom") is True and bool(raw_name)
-            raw_notes = preserved.get("notes")
-            notes = raw_notes if isinstance(raw_notes, str) else ""
-            record = StoppingSite(
-                id=record_id,
-                name=raw_name if name_is_custom else "",
-                name_is_custom=name_is_custom,
-                notes=notes,
-                created_at=utc_now(),
-            )
+            record = StoppingSite(id=record_id, created_at=utc_now())
+            _take_annotation(record, preserved)
         else:
             record = StoppingSite(id=uuid4(), created_at=utc_now())
             reserved_ids.add(record.id)
@@ -1836,7 +1852,19 @@ def _single_records(
     grouped_job_ids: set[UUID],
     previous: Sequence[StoppingSite],
     context: _Context,
+    ungrouped_clusters: dict[UUID, StoppingSite],
 ) -> list[StoppingSite]:
+    """Return one record for each eligible relaxed site that no grouping includes.
+
+    A relaxation keeps its previous ungrouped record, else takes the record of
+    the cluster it represented in a grouping that no longer includes it
+    (``ungrouped_clusters``, by representative relaxation): a record follows its
+    relaxation out of a grouping. That record's custom name and notes stay with
+    the analysis (its workspace remembers them), except for the siblings of a
+    site being reclassified as a transition state, which keep theirs.
+    """
+
+    keep_annotations = _KEEP_SIBLING_ANNOTATIONS.get()
     # Orphans first, so a live record of the same relaxation or key is the one matched.
     ordered = sorted(previous, key=lambda record: record.stale_reason not in _ORPHAN_REASONS)
     by_job = {
@@ -1854,7 +1882,11 @@ def _single_records(
             continue
         record = by_job.get(candidate.job.id) or by_key.get(candidate.key)
         if record is None or record.id in used:
-            record = StoppingSite(id=uuid4(), created_at=utc_now())
+            record = ungrouped_clusters.pop(candidate.job.id, None)
+            if record is None or record.id in used:
+                record = StoppingSite(id=uuid4(), created_at=utc_now())
+            elif record.id not in keep_annotations:
+                record.name, record.name_is_custom, record.notes = "", False, ""
         used.add(record.id)
         charge_state = charge_state_for_job(candidate.job) or POSITIVE_MUON_CHARGE_STATE
         host_id = context.host_by_job.get(candidate.job.id) or candidate.site.source_structure_id
@@ -2752,7 +2784,12 @@ def reconcile_stopping_sites(
     Builds one record per cluster of every grouped workspace and one per
     eligible relaxed site that no grouped workspace includes, matching
     existing records and any workspace-remembered custom annotations from a
-    cleared grouping so ids, custom names and notes survive; refreshes default
+    cleared grouping so ids, custom names and notes survive. A record follows
+    its relaxation into and out of a grouping, by every route: a cluster no
+    grouping keeps becomes its representative relaxation's ungrouped record
+    (without its custom name and notes, which its workspace remembers, unless
+    it is a sibling of a site being reclassified), and a cluster takes its
+    representative relaxation's ungrouped record. Refreshes default
     names; remembers pruned custom-annotated cluster records on ungrouped
     workspaces while at least one member relaxation remains eligible in the
     workspace; keeps an unmatched record only while a downstream row uses it and
@@ -2788,11 +2825,11 @@ def reconcile_stopping_sites(
         key=lambda item: (item.position, item.created_at, str(item.id)),
     )
     reserved_ids: set[UUID] = {record.id for record in existing}
-    remembered_singles = {
-        record.id: record
-        for record in previous_singles
-        if record.stale_reason not in _ORPHAN_REASONS
-    }
+    # Each relaxation's ungrouped record, a live one before a stale one.
+    singles_by_job: dict[UUID, StoppingSite] = {}
+    for record in sorted(previous_singles, key=lambda item: item.stale_reason in _ORPHAN_REASONS):
+        if record.representative_job_id is not None:
+            singles_by_job.setdefault(record.representative_job_id, record)
     live: list[StoppingSite] = []
     grouped: dict[UUID, RelaxationAnalysisWorkspace] = {}
     grouped_job_ids: set[UUID] = set()
@@ -2807,14 +2844,41 @@ def reconcile_stopping_sites(
             previous_by_workspace.get(workspace.id, []),
             context,
             reserved_ids=reserved_ids,
-            remembered_singles=remembered_singles,
+            singles_by_job=singles_by_job,
         )
         if records:
             grouped[workspace.id] = workspace
             # A relaxation added after the grouping was applied keeps its own record.
             grouped_job_ids |= set(workspace.job_ids) - ungrouped
             live.extend(records)
-    live.extend(_single_records(document, grouped_job_ids, previous_singles, context))
+    clustered_ids = {record.id for record in live}
+    # The records of clusters no grouping keeps, by representative relaxation: in
+    # tab order, a live one before a stale one.
+    ungrouped_clusters: dict[UUID, StoppingSite] = {}
+    workspace_order = {workspace.id: index for index, workspace in enumerate(ordered_workspaces)}
+    left_over = sorted(
+        (
+            record
+            for records_of in previous_by_workspace.values()
+            for record in records_of
+            if record.id not in clustered_ids and record.representative_job_id is not None
+        ),
+        key=lambda item: (
+            item.stale_reason in _ORPHAN_REASONS,
+            workspace_order.get(item.workspace_id, len(workspace_order)),  # type: ignore[arg-type]
+        ),
+    )
+    for record in left_over:
+        ungrouped_clusters.setdefault(record.representative_job_id, record)  # type: ignore[arg-type]
+    live.extend(
+        _single_records(
+            document,
+            grouped_job_ids,
+            [record for record in previous_singles if record.id not in clustered_ids],
+            context,
+            ungrouped_clusters,
+        )
+    )
     live.extend(_uep_records(document, previous_uep))
     live.extend(_transition_state_records(document, previous_ts, context))
 
@@ -2883,9 +2947,14 @@ def reconcile_stopping_sites(
             if workspace.preserved_site_annotations:
                 workspace.preserved_site_annotations = []
             continue
+        # As they were before this reconcile: a record that left the grouping has
+        # given its workspace its custom name and notes.
         _update_preserved_annotations(
             workspace,
-            previous_by_workspace.get(workspace.id, ()),
+            [
+                stopping_site_from_dict(before[record.id])
+                for record in previous_by_workspace.get(workspace.id, ())
+            ],
             active_ids_by_workspace.get(workspace.id, ()),
             context,
         )
@@ -4138,6 +4207,12 @@ def _restore_site_mutation_state(
     del document.provenance[snapshot.provenance_len :]
 
 
+#: The siblings of a site being reclassified as a transition state: they keep their
+#: custom names and notes when they become ungrouped relaxations.
+_KEEP_SIBLING_ANNOTATIONS: ContextVar[frozenset[UUID]] = ContextVar(
+    "_KEEP_SIBLING_ANNOTATIONS", default=frozenset()
+)
+
 #: Set while a change is tried on a copy of a project: nothing is written to disk.
 _TRYING_ON_A_COPY: ContextVar[bool] = ContextVar("_TRYING_ON_A_COPY", default=False)
 
@@ -4534,66 +4609,6 @@ def simulated_stopping_site_kind_change(
         _TRYING_ON_A_COPY.reset(token)
 
 
-def _ungroup_siblings_in_place(
-    document: ProjectDocument,
-    reclassified_id: UUID,
-    cleared_workspace_ids: Collection[UUID],
-) -> None:
-    """Make each live sibling of the groupings a reclassification cleared an ungrouped relaxation.
-
-    The record itself changes, so its id, custom name and notes stay and every row
-    that uses it stays on it; the next reconcile matches it to its representative
-    relaxation as an ungrouped relaxation's record. A sibling whose representative
-    is still grouped in an analysis left grouped, or that another sibling already
-    stands for, is left to the reconcile, as a grouping cleared by any other route is.
-    """
-
-    cleared = set(cleared_workspace_ids)
-    if not cleared:
-        return
-    # The relaxations the reconcile will leave grouped: those of each analysis still
-    # grouped, less any added after its grouping was applied.
-    still_grouped_jobs: set[UUID] = set()
-    context: _Context | None = None
-    for workspace in document.analysis_workspaces.values():
-        result = _workspace_result(workspace)
-        if workspace.id in cleared or result is None:
-            continue
-        if context is None:
-            context = _context(document)
-        _members, ungrouped = _member_job_ids(workspace, result, context)
-        still_grouped_jobs |= set(workspace.job_ids) - ungrouped
-    # In tab order, so which of two analyses' siblings of one relaxation stays does
-    # not depend on the order the workspaces were loaded in.
-    ordered_ids = [
-        workspace.id
-        for workspace in sorted(
-            document.analysis_workspaces.values(),
-            key=lambda item: (item.position, item.created_at, str(item.id)),
-        )
-        if workspace.id in cleared
-    ]
-    taken_jobs: set[UUID] = set()
-    for workspace_id in ordered_ids:
-        for other in stopping_sites(document, all_hosts=True):
-            if (
-                other.id == reclassified_id
-                or other.origin_kind != STOPPING_SITE_CLUSTER_ORIGIN
-                or other.workspace_id != workspace_id
-                or other.stale_reason
-                or other.representative_job_id is None
-                or other.representative_job_id in still_grouped_jobs
-                or other.representative_job_id in taken_jobs
-            ):
-                continue
-            taken_jobs.add(other.representative_job_id)
-            other.origin_kind = STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
-            other.workspace_id = None
-            other.cluster_index = None
-            other.grouping = {}
-            other.pinned = False
-
-
 def set_stopping_site_kind(
     document: ProjectDocument,
     stopping_site_id: UUID,
@@ -4603,10 +4618,9 @@ def set_stopping_site_kind(
 
     Preserves the :class:`StoppingSite` UUID, custom name, and notes across
     pools. When moving to ``"transition_state"``, detaches the site's
-    relaxation from grouped workspaces and summary pins, makes each live sibling
-    of a grouping it clears an ungrouped relaxation that keeps its record (id,
-    custom name, notes and the rows that use it) while the workspace remembers
-    its annotations for a re-applied grouping, and marks incompatible unsubmitted downstream
+    relaxation from grouped workspaces and summary pins; each live sibling of a
+    grouping it clears becomes an ungrouped relaxation keeping its record, as on
+    any route, and, here only, its custom name and notes too. It marks incompatible unsubmitted downstream
     rows stale without disturbing completed historical results. Guarantees
     idempotent reconciliation across repeated :func:`reconcile_stopping_sites`
     passes and save/load cycles.
@@ -4705,7 +4719,15 @@ def set_stopping_site_kind(
                 workspace.job_ids = [jid for jid in workspace.job_ids if jid not in detach_job_ids]
                 detached_workspace_ids.append(workspace.id)
 
-            _ungroup_siblings_in_place(document, record.id, cleared_workspace_ids)
+            cleared = set(cleared_workspace_ids)
+            sibling_ids = frozenset(
+                other.id
+                for other in document.stopping_sites.values()
+                if other.id != record.id
+                and other.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+                and other.workspace_id in cleared
+                and not other.stale_reason
+            )
 
             detached_set = set(detached_workspace_ids)
             if detached_set:
@@ -4789,6 +4811,7 @@ def set_stopping_site_kind(
                     ):
                         entry.pop("saddle_stale_reason", None)
         else:
+            sibling_ids = frozenset()
             # Reclassifying transition_state -> stopping_site (requires relaxed_candidate).
             assert relaxed_candidate is not None
             record.origin_kind = STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
@@ -4852,7 +4875,11 @@ def set_stopping_site_kind(
                 ):
                     row.last_error = ""
 
-        reconcile_stopping_sites(document)
+        token = _KEEP_SIBLING_ANNOTATIONS.set(sibling_ids)
+        try:
+            reconcile_stopping_sites(document)
+        finally:
+            _KEEP_SIBLING_ANNOTATIONS.reset(token)
         reconciled = document.stopping_sites.get(record.id)
         if reconciled is None:
             raise RuntimeError(

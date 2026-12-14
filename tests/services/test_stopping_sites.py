@@ -805,10 +805,14 @@ def test_a_stale_site_whose_relaxation_remains_reads_grouping_cleared(project) -
         doc, str(record.workspace_id), [relaxation_job_id(doc, other)]
     )
 
-    kept = doc.stopping_sites[record.id]
+    # The record follows its relaxation out of the grouping; the row's old key keeps
+    # a stale record of its own.
+    assert doc.stopping_sites[record.id].representative_job_id == relaxation_job_id(doc, members[0])
+    assert doc.stopping_sites[record.id].stale_reason == ""
+    (kept,) = [r for r in doc.stopping_sites.values() if r.source_key == "earlier-key"]
     assert relaxation_job_id(doc, members[0]) in doc.jobs
     assert kept.stale_reason == STALE_GROUPING_CLEARED_REASON
-    (row,) = [row for row in site_browser_rows(doc) if row.site_id == record.id]
+    (row,) = [row for row in site_browser_rows(doc) if row.site_id == kept.id]
     assert row.member_count is None
     assert row.stale_reason == STALE_GROUPING_CLEARED_REASON
 
@@ -2049,7 +2053,8 @@ def test_removing_unrelated_relaxation_preserves_surviving_annotations_and_prune
         "Interstitial A",
         "Keep this",
     )
-    assert fresh_second.id != second.id
+    # The record follows ``high`` out of the analysis and back; its annotation was pruned.
+    assert fresh_second.id == second.id
     assert (fresh_second.name, fresh_second.name_is_custom, fresh_second.notes) == (
         "4b · site 2",
         False,
@@ -2117,6 +2122,8 @@ def test_removing_multimember_representative_restores_by_position_within_toleran
     (ws_entity,) = doc.analysis_workspaces.values()
     assert [entry["site_id"] for entry in ws_entity.preserved_site_annotations] == [str(first.id)]
 
+    # ``low_b``'s own record while ungrouped: the cluster it now represents takes it.
+    (low_b_record,) = [r for r in _singles(doc) if r.representative_site_id == low_b.id]
     updated = find_analysis_workspace(doc, workspace["id"])
     assert updated is not None
     _regroup(
@@ -2128,15 +2135,14 @@ def test_removing_multimember_representative_restores_by_position_within_toleran
         ],
     )
     restored, _other = _clusters(doc)
+    assert restored.id == low_b_record.id
     if within_tolerance:
-        assert (restored.id, restored.name, restored.name_is_custom, restored.notes) == (
-            first.id,
+        assert (restored.name, restored.name_is_custom, restored.notes) == (
             "Ground state",
             True,
             "Confirmed by dipolar field",
         )
     else:
-        assert restored.id != first.id
         assert (restored.name, restored.name_is_custom, restored.notes) == (
             "8c · site 1",
             False,
@@ -2205,7 +2211,8 @@ def test_two_workspaces_sharing_relaxations_isolate_preserved_annotations(projec
         "",
     )
 
-    # Re-apply clustering to WS1 first, then WS2: each restores its own annotations and IDs.
+    # Re-apply clustering to WS1 first, then WS2: each restores its own annotations. The
+    # relaxation's one ungrouped record (``r2``'s) goes to the analysis that groups it first.
     regroup_payload = clustered_workspace(
         host,
         [
@@ -2215,18 +2222,28 @@ def test_two_workspaces_sharing_relaxations_isolate_preserved_annotations(projec
     )["clustering"]
     ws1_regrouped = {**ws1_cleared, "clustering": regroup_payload}
     store_workspaces(doc, ws1_regrouped, ws2_cleared)
-    assert (
-        doc.stopping_sites[r1.id].name,
-        doc.stopping_sites[r1.id].notes,
-    ) == ("WS1 Alpha", "Note from WS1")
-    assert r2.id not in doc.stopping_sites
+    (ws1_low_a,) = [
+        r
+        for r in _clusters(doc)
+        if str(r.workspace_id) == ws1["id"]
+        and r.representative_job_id == relaxation_job_id(doc, low_a)
+    ]
+    assert (ws1_low_a.id, ws1_low_a.name, ws1_low_a.notes) == (
+        r2.id,
+        "WS1 Alpha",
+        "Note from WS1",
+    )
 
     ws2_regrouped = {**ws2_cleared, "clustering": regroup_payload}
     store_workspaces(doc, ws1_regrouped, ws2_regrouped)
-    assert (
-        doc.stopping_sites[r2.id].name,
-        doc.stopping_sites[r2.id].notes,
-    ) == ("WS2 Beta", "Note from WS2")
+    (ws2_low_a,) = [
+        r
+        for r in _clusters(doc)
+        if str(r.workspace_id) == ws2["id"]
+        and r.representative_job_id == relaxation_job_id(doc, low_a)
+    ]
+    assert (ws2_low_a.name, ws2_low_a.notes) == ("WS2 Beta", "Note from WS2")
+    assert doc.stopping_sites[r2.id].name == "WS1 Alpha"
     assert reconcile_stopping_sites(doc) == set()
 
 
@@ -2361,7 +2378,8 @@ def test_downstream_kept_stale_record_avoids_duplicate_id_and_preserves_on_row_r
     assert first.id not in doc.stopping_sites
     assert [entry["site_id"] for entry in ws_entity.preserved_site_annotations] == [str(first.id)]
 
-    # Re-clustering restores custom name, notes, and ID via surviving member ``low_b``.
+    # Re-clustering restores the custom name and notes via surviving member ``low_b``,
+    # on ``low_b``'s own record: the record follows the relaxation that represents it.
     updated = find_analysis_workspace(doc, workspace["id"])
     assert updated is not None
     _regroup(
@@ -2372,7 +2390,11 @@ def test_downstream_kept_stale_record_avoids_duplicate_id_and_preserves_on_row_r
             ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
         ],
     )
-    restored = doc.stopping_sites[first.id]
+    (restored,) = [
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, low_b)
+    ]
+    assert restored.id != first.id
+    first = restored
     assert (restored.name, restored.name_is_custom, restored.notes) == (
         "Kept Site",
         True,
@@ -2432,7 +2454,9 @@ def test_downstream_kept_stale_record_avoids_duplicate_id_and_preserves_on_row_r
             ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
         ],
     )
-    restored_again = doc.stopping_sites[first.id]
+    (restored_again,) = [
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, low_c)
+    ]
     assert (restored_again.name, restored_again.name_is_custom, restored_again.notes) == (
         "Kept Site",
         True,
@@ -4389,3 +4413,133 @@ def test_dual_charge_ts_stage_does_not_cross_contaminate(project) -> None:
     }
     assert records_by_charge[POSITIVE_MUON_CHARGE_STATE].grouping["ts_stage"] == "relaxed"
     assert records_by_charge[MUONIUM_CHARGE_STATE].grouping["ts_stage"] == "staged"
+
+
+_UNGROUPING_ROUTES = ["clear grouping", "remove from analysis", "restart", "delete analysis"]
+
+
+def _ungroup_by(route: str, document, workspace_id: str, job_ids) -> None:
+    """Take the relaxations ``job_ids`` out of the grouping of analysis ``workspace_id``."""
+
+    from mufinder.services.analysis_grouping import cleared_clustering_state
+    from mufinder.services.analysis_workspaces import (
+        delete_analysis_workspace,
+        find_analysis_workspace,
+        release_and_reconcile_relaxation_ids,
+        remove_relaxations_from_workspace,
+    )
+
+    if route == "clear grouping":
+        workspace = find_analysis_workspace(document, workspace_id)
+        workspace["clustering"] = cleared_clustering_state(workspace["clustering"])
+        store_workspaces(document, workspace)
+    elif route == "remove from analysis":
+        assert remove_relaxations_from_workspace(document, workspace_id, job_ids) is not None
+    elif route == "restart":
+        # Restarting the relaxations takes them out of their analyses; the sites stay,
+        # stale, while rows use them, and are live again once the relaxations complete.
+        for job_id in job_ids:
+            document.jobs[job_id].status = JobStatus.DEFINED
+        assert release_and_reconcile_relaxation_ids(document, job_ids)
+        used = [r for r in document.stopping_sites.values() if r.representative_job_id in job_ids]
+        assert {r.stale_reason for r in used} == {STALE_RELAXATION_REASON}
+        for job_id in job_ids:
+            document.jobs[job_id].status = JobStatus.COMPLETED
+        reconcile_after_relaxation_change(document, [document.jobs[j] for j in job_ids])
+    else:
+        assert delete_analysis_workspace(document, workspace_id) is not None
+
+
+@pytest.mark.parametrize("charge_state", [POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE])
+@pytest.mark.parametrize("route", _UNGROUPING_ROUTES)
+def test_a_site_record_follows_its_relaxation_out_of_a_grouping(
+    tmp_path: Path, route: str, charge_state: str
+) -> None:
+    """Whichever way a relaxation leaves a grouping, its site stays the same record and
+    every row on it (Magnetic Fields, Hyperfine Coupling, an Energy Barriers hop) stays
+    attached with its status. The custom name and notes stay with the analysis."""
+
+    from mufinder.services.project_service import ProjectService
+    from tests.support.energy_barriers import grouped_siblings_project, sibling_state
+
+    service = ProjectService()
+    project = grouped_siblings_project(service, tmp_path, charge_state=charge_state)
+    document = project.document
+    ids = (project.site.id, project.custom.id, project.noted.id)
+    jobs = [document.stopping_sites[record_id].representative_job_id for record_id in ids]
+
+    _ungroup_by(route, document, project.workspace["id"], jobs)
+
+    if route == "restart":
+        # A site no row uses is not kept while its relaxation runs again.
+        ids = (project.custom.id, project.noted.id)
+    for record_id in ids:
+        record = document.stopping_sites[record_id]
+        assert (record.origin_kind, record.workspace_id, record.stale_reason) == (
+            STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+            None,
+            "",
+        )
+        assert record.charge_state == charge_state
+    noted_key = document.stopping_sites[project.noted.id].source_key
+    expected = {
+        "custom": ("Sib two", False, ""),
+        "noted": ("Sib three", False, ""),
+        "field row": (project.custom.id, "ready"),
+        "hyperfine": [(noted_key, "Sib three", "")],
+        "hop": False,
+    }
+    assert sibling_state(document, project) == expected
+    assert reconcile_stopping_sites(document) == set()
+
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+    assert reconcile_stopping_sites(reloaded) == set()
+    assert sibling_state(reloaded, project) == expected
+    assert {record_id for record_id in ids} <= set(reloaded.stopping_sites)
+
+
+@pytest.mark.parametrize("charge_state", [POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE])
+def test_re_applying_a_grouping_takes_back_each_relaxation_s_record(
+    tmp_path: Path, charge_state: str
+) -> None:
+    """Re-applying a cleared grouping makes each cluster the record its representative
+    relaxation had, a site without a custom name or notes included, and gives back the
+    custom names and notes the analysis remembers. Every row stays attached."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.project_service import ProjectService
+    from tests.support.energy_barriers import grouped_siblings_project, sibling_state
+
+    service = ProjectService()
+    project = grouped_siblings_project(service, tmp_path, charge_state=charge_state)
+    document = project.document
+    before = sibling_state(document, project)
+    grouping = find_analysis_workspace(document, project.workspace["id"])["clustering"]
+    _ungroup_by("clear grouping", document, project.workspace["id"], [])
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+
+    workspace = find_analysis_workspace(document, project.workspace["id"])
+    workspace["clustering"] = grouping
+    store_workspaces(document, workspace)
+
+    for record_id, cluster_index in (
+        (project.site.id, 1),
+        (project.custom.id, 2),
+        (project.noted.id, 3),
+    ):
+        record = document.stopping_sites[record_id]
+        assert (record.origin_kind, str(record.workspace_id), record.cluster_index) == (
+            STOPPING_SITE_CLUSTER_ORIGIN,
+            project.workspace["id"],
+            cluster_index,
+        )
+    assert document.stopping_sites[project.site.id].name_is_custom is False
+    assert sibling_state(document, project) == before
+    assert reconcile_stopping_sites(document) == set()
+
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+    assert reconcile_stopping_sites(reloaded) == set()
+    assert sibling_state(reloaded, project) == before
