@@ -16,7 +16,15 @@ from mufinder.science.muon_distortion import (
     rigid_host_drift_median_supercell_fractional,
     rigid_host_drift_supercell_fractional,
 )
-from tests.support.structures import host_structure, relaxed_muon_supercell, rigidly_drifted
+from tests.support.structures import (
+    HEXAGONAL_REPEATS,
+    HEXAGONAL_THREEFOLD,
+    hexagonal_cell_relaxed_everywhere,
+    host_operation_image,
+    host_structure,
+    relaxed_muon_supercell,
+    rigidly_drifted,
+)
 from tests.support.symmetry_hosts import cof2_host, rutile_host
 
 _IRON = host_structure(label="Fe", lattice=3.0, species=("Fe",), positions=((0.0, 0.0, 0.0),))
@@ -650,3 +658,18 @@ def test_the_median_drift_follows_a_rigid_translation_and_ignores_the_pushed_ion
     np.testing.assert_allclose(np.subtract(moved, still), expected, atol=1e-12)
     # The gated centroid used by the distortion readouts is a different measure.
     assert rigid_host_drift_supercell_fractional(_IRON, relaxed) == pytest.approx((0.0, 0.0, 0.0))
+
+
+def test_the_median_drift_turns_with_the_cell() -> None:
+    # Every ion moved, so no estimate can lean on ions left at their pristine sites.
+    host, cell = hexagonal_cell_relaxed_everywhere()
+    turned = host_operation_image(cell, HEXAGONAL_REPEATS, HEXAGONAL_THREEFOLD, (0.0, 0.0, 0.0))
+    counts = np.diag(np.asarray(HEXAGONAL_REPEATS, dtype=float))
+    rotation = np.linalg.inv(counts) @ HEXAGONAL_THREEFOLD @ counts
+
+    drift = np.asarray(rigid_host_drift_median_supercell_fractional(host, cell))
+    turned_drift = np.asarray(rigid_host_drift_median_supercell_fractional(host, turned))
+
+    lattice = np.asarray(cell.lattice_vectors, dtype=float)
+    assert np.linalg.norm(drift @ lattice) > 1e-5
+    np.testing.assert_allclose(turned_drift @ lattice, (rotation @ drift) @ lattice, atol=1e-9)

@@ -290,13 +290,14 @@ def rigid_host_drift_median_supercell_fractional(
     """Return the median rigid host drift in ``target_structure``'s fractional coordinates.
 
     Pairs host ions of ``target_structure`` against ``reference_structure`` and
-    returns the component-wise median of the paired displacements (target minus
-    reference, nearest image), in ``target_structure``'s supercell fractional
+    returns the geometric median (:func:`geometric_median`) of the paired
+    displacements (target minus reference, nearest image) in Cartesian
+    coordinates, given in ``target_structure``'s supercell fractional
     coordinates. A rigid translation of the whole cell changes it by exactly that
-    translation, and the few ions a muon pushes do not move it. Energy Barriers
-    takes this drift out of each relaxed cell before applying the pristine
-    host's symmetry operations; the muon distortion readouts use the gated
-    centroid of :func:`rigid_host_drift_supercell_fractional`.
+    translation, rotating the cell rotates it, and the few ions a muon pushes do
+    not move it. Energy Barriers takes this drift out of each relaxed cell before
+    applying the pristine host's symmetry operations; the muon distortion readouts
+    use the gated centroid of :func:`rigid_host_drift_supercell_fractional`.
     """
 
     context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
@@ -304,9 +305,52 @@ def rigid_host_drift_median_supercell_fractional(
     host_unit = context.host_frac_super @ context.matrix
     # Each displacement is measured to the ion's own paired site, so the pairing's
     # trial shift only chooses the pairs, never the value.
-    displacements = host_unit - (context.unit_frac[idx] + off)
-    drift_super = np.median(displacements, axis=0) @ np.linalg.inv(context.matrix)
+    displacements_cart = (host_unit - (context.unit_frac[idx] + off)) @ context.unit_lattice
+    drift_super = geometric_median(displacements_cart) @ np.linalg.inv(context.supercell_lattice)
     return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
+_GEOMETRIC_MEDIAN_TOLERANCE_ANG = 1e-10
+_GEOMETRIC_MEDIAN_MAX_ITERATIONS = 1000
+
+
+def geometric_median(points: np.ndarray) -> np.ndarray:
+    """Return the geometric median of ``points`` (rows, Cartesian Å).
+
+    The point that minimises the summed distance to every row, found by
+    Weiszfeld's iteration from the mean, with Vardi and Zhang's step at a row it
+    lands on, until a step is shorter than 1e-10 Å. It moves with a translation
+    of every row, turns with a rotation, and stays put however far fewer than
+    half the rows move. When it reaches rows that agree to 1e-10 Å and they hold
+    it there, it returns their mean, so a rigid shift comes back exactly.
+    """
+
+    rows = np.asarray(points, dtype=float).reshape(-1, 3)
+    estimate = rows.mean(axis=0)
+    for _ in range(_GEOMETRIC_MEDIAN_MAX_ITERATIONS):
+        distances = np.linalg.norm(rows - estimate, axis=1)
+        coincident = distances <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG
+        if bool(np.all(coincident)):
+            return rows.mean(axis=0)
+        weights = 1.0 / distances[~coincident]
+        others = rows[~coincident]
+        weighted_mean = (weights[:, None] * others).sum(axis=0) / weights.sum()
+        n_coincident = int(np.count_nonzero(coincident))
+        if n_coincident:
+            # Vardi-Zhang: a row the estimate sits on pulls with the weight of its count.
+            pull = (weights[:, None] * (others - estimate)).sum(axis=0)
+            pull_norm = float(np.linalg.norm(pull))
+            if pull_norm <= n_coincident:
+                return rows[coincident].mean(axis=0)
+            share = n_coincident / pull_norm
+            step_to = (1.0 - share) * weighted_mean + share * estimate
+        else:
+            step_to = weighted_mean
+        step = float(np.linalg.norm(step_to - estimate))
+        estimate = step_to
+        if step <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG:
+            break
+    return estimate
 
 
 def supercell_host_centroid_shift_fractional(

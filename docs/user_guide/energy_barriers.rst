@@ -484,10 +484,14 @@ A relaxation can leave the whole host lattice translated by a small rigid
 drift against the pristine host, often a few thousandths of an ångström. The
 symmetry operations are the pristine host's, so they relate muon positions only
 once that drift is taken out. MuFinder measures each relaxed cell's drift as the
-median shift of its host ions against their pristine sites, taken separately
-along each axis. A rigid translation of the whole cell changes it by exactly
-that translation, and the few ions the muon pushes aside do not move it. On
-this page MuFinder:
+geometric median of the shifts of its host ions against their pristine sites:
+the shift nearest to all of them, summing distances. A rigid translation of
+the whole cell changes it by exactly that translation, it turns with the cell,
+and the few ions the muon pushes aside do not move it. Where the relaxation
+around a site keeps that site's symmetry, the part of the drift along the
+directions that symmetry leaves free is a convention, which other measures
+put a few thousandths of an ångström elsewhere, so hop lengths carry an
+uncertainty of about 0.001–0.003 Å. On this page MuFinder:
 
 - enumerates hops, matches stored hops and judges whether a stored hop is still
   a hop with every muon taken relative to its own cell's host, so hops, their

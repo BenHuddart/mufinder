@@ -22,6 +22,10 @@ from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.lattice import nearest_image_delta_matrix
 from tests.support.structures import (
+    HEXAGONAL_REPEATS,
+    HEXAGONAL_THREEFOLD,
+    hexagonal_cell_relaxed_everywhere,
+    host_operation_image,
     host_structure,
     pushed_from_muon,
     relaxed_muon_supercell,
@@ -224,6 +228,52 @@ def test_hops_between_the_relaxed_tetragonal_cells_do_not_depend_on_a_rigid_tran
         )
         assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
         assert drifted_hops == hops, magnitude
+
+
+def _ordered_candidates(host, reactant, product, hop_index, translation):
+    """One hop's candidates in order: position less ``translation``, verdict and source."""
+
+    path = _paths(host, reactant, product, "positive_muon")[hop_index]
+    discovery = eb.discover_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        start_fractional=path.start_fractional,
+        end_fractional=path.end_fractional,
+    )
+    return [
+        (
+            np.asarray(candidate.fractional_position) - translation,
+            candidate.verdict,
+            candidate.source,
+        )
+        for candidate in discovery.candidates
+    ]
+
+
+@pytest.mark.parametrize("direction", tuple(DIRECTIONS))
+@pytest.mark.parametrize("hop_index", (0, 1, 2))
+def test_the_candidate_order_does_not_depend_on_a_rigid_translation(hop_index, direction) -> None:
+    host = gdru2si2_host()
+    cell = _fixture_cell(host, 2)
+    lattice = np.asarray(cell.lattice_vectors, dtype=float)
+    ordered = _ordered_candidates(host, cell, cell, hop_index, np.zeros(3))
+
+    _unit, product_fraction = DIRECTIONS[direction]
+    for magnitude in DRIFTS_ANG:
+        drift = _drift_vector(direction, magnitude)
+        drifted = _ordered_candidates(
+            host,
+            rigidly_drifted(cell, drift),
+            rigidly_drifted(cell, product_fraction * drift),
+            hop_index,
+            _fractional(cell, drift),
+        )
+        assert [row[1:] for row in drifted] == [row[1:] for row in ordered], magnitude
+        offsets = np.asarray([row[0] for row in drifted]) - np.asarray([row[0] for row in ordered])
+        offsets -= np.rint(offsets)
+        # The IDPP midpoint and clearance optimisers converge to about 1e-4 Å.
+        assert np.abs(offsets @ lattice).max() < 1e-3, magnitude
 
 
 @pytest.mark.parametrize("magnitude", (0.003, 0.05, 0.3))
@@ -490,3 +540,26 @@ def test_a_relaxed_saddle_seed_across_a_cell_face_lands_between_the_endpoints() 
     )
 
     assert intermediate.fractional_positions[-1] == pytest.approx([0.05, 0.25, 0.25], abs=1e-9)
+
+
+def test_a_product_that_is_a_turned_copy_of_the_reactant_gives_the_reactants_hops() -> None:
+    # Every ion moved, and the product cell is the reactant's exact threefold image.
+    host, cell = hexagonal_cell_relaxed_everywhere()
+    turned = host_operation_image(cell, HEXAGONAL_REPEATS, HEXAGONAL_THREEFOLD, (0.0, 0.0, 0.0))
+
+    def lengths(product):
+        return [
+            path.length_ang
+            for path in eb.enumerate_distinct_muon_paths(
+                pristine_structure=host,
+                reactant_structure=cell,
+                product_structure=product,
+                max_distance_ang=0.8,
+            )
+        ]
+
+    own = lengths(cell)
+    across = lengths(turned)
+
+    assert len(own) == 4
+    assert across == pytest.approx(own, abs=1e-6)

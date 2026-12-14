@@ -2510,11 +2510,22 @@ def _optimize_locus_clearance(
     r_end: np.ndarray | None = None,
     bounds_ang: Sequence[tuple[float, float]] | None = None,
     corridor_radius_ang: float | None = None,
+    order_origin_fractional: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float] | None:
     """Maximise host clearance over free locus coordinates ``u`` inside the allowed region.
 
+    Grid points of equal clearance (to 1e-5 Å) and path length (to 1e-6 Å) are
+    taken in the order of their fractional positions less
+    ``order_origin_fractional`` (:func:`_order_key`), so a rigid shift of the
+    locus and host with that origin picks the same point.
     Returns ``None`` when no point on the locus intersects the requested corridor or region.
     """
+
+    origin = (
+        np.zeros(3, dtype=float)
+        if order_origin_fractional is None
+        else np.asarray(order_origin_fractional, dtype=float)
+    )
 
     dim = int(basis_cartesian.shape[0])
     inv_lattice = np.linalg.inv(lattice)
@@ -2591,7 +2602,11 @@ def _optimize_locus_clearance(
             path_lens = np.abs(grid_u)
         order = sorted(
             range(len(grid_u)),
-            key=lambda i: (-round(float(clearances[i]), 5), float(path_lens[i])),
+            key=lambda i: (
+                -round(float(clearances[i]), 5),
+                round(float(path_lens[i]), 6),
+                _order_key(cart_grid[i] @ inv_lattice - origin),
+            ),
         )
         best_idx = order[0]
         best_u = float(grid_u[best_idx])
@@ -2673,7 +2688,11 @@ def _optimize_locus_clearance(
         path_lens = np.linalg.norm(coord_candidates, axis=1)
     best_idx = min(
         range(len(coord_candidates)),
-        key=lambda i: (-round(float(clearances[i]), 5), float(path_lens[i])),
+        key=lambda i: (
+            -round(float(clearances[i]), 5),
+            round(float(path_lens[i]), 6),
+            _order_key(cart_grid[i] @ inv_lattice - origin),
+        ),
     )
     best_u = coord_candidates[best_idx].copy()
     best_clearance = float(clearances[best_idx])
@@ -3058,7 +3077,8 @@ def transition_state_candidate_rank_key(
     every host atom); within each, a position on an endpoint last; then the verdict
     in search order, with ``Not a direct saddle`` after every other; then the
     distance to the finite unwrapped hop segment (to 1e-4 Å), then the fractional
-    position (to 1e-6), so floating-point noise never decides between equal-looking
+    position with the hop cell's rigid host drift taken out (to 1e-6, wrapped), so
+    neither floating-point noise nor the drift decides between equal-looking
     candidates.
     """
 
@@ -3067,8 +3087,19 @@ def transition_state_candidate_rank_key(
         candidate.on_endpoint,
         _VERDICT_RANK[candidate.verdict],
         round(float(candidate.hop_distance_ang or 0.0), 4),
-        tuple(round(float(value), 6) for value in candidate.fractional_position),
+        _drift_free_order_key(candidate),
     )
+
+
+def _drift_free_order_key(candidate: TransitionStateCandidate) -> tuple[float, float, float]:
+    """``candidate``'s position in the pristine frame, as :func:`_order_key` orders it."""
+
+    drift = (
+        candidate.site_judge.frame_drift
+        if candidate.site_judge is not None
+        else np.zeros(3, dtype=float)
+    )
+    return _order_key(np.asarray(candidate.fractional_position, dtype=float) - drift)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3525,6 +3556,7 @@ def discover_transition_state_candidates(
                 r_start=r_start,
                 r_end=r_end,
                 corridor_radius_ang=corridor_radius,
+                order_origin_fractional=frame_drift,
             )
             if opt_result is None:
                 continue
@@ -3679,7 +3711,7 @@ def discover_transition_state_candidates(
             -round(cand.clearance_ang, 4),
             round(cand.path_length_ang, 4),
             _method_rank(cand.source),
-            cand.fractional_position,
+            _order_key(np.asarray(cand.fractional_position, dtype=float) - frame_drift),
         )
     )
     deduplicated: list[TransitionStateCandidate] = []

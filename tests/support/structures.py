@@ -227,6 +227,51 @@ def rigidly_drifted(structure: Structure, drift_ang: Vector) -> Structure:
     )
 
 
+def host_operation_image(
+    structure: Structure,
+    repeats: Sequence[int],
+    rotation: np.ndarray,
+    translation: Vector,
+) -> Structure:
+    """A diagonal ``repeats`` supercell moved by one host operation, every atom with it.
+
+    ``rotation`` and ``translation`` act on host fractional coordinates; each
+    supercell position ``f`` goes to ``(rotation @ (f * repeats) + translation) /
+    repeats``, wrapped into the cell. Atoms keep their order.
+    """
+
+    counts = np.asarray([float(value) for value in repeats])
+    positions = np.asarray(structure.fractional_positions, dtype=float) * counts
+    moved = (positions @ np.asarray(rotation, dtype=float).T + np.asarray(translation)) / counts
+    return Structure(
+        label=structure.label,
+        lattice_vectors=[list(row) for row in structure.lattice_vectors],
+        species=list(structure.species),
+        fractional_positions=[[float(v) for v in row] for row in np.mod(moved, 1.0)],
+        parent_structure_id=structure.parent_structure_id,
+        properties=copy.deepcopy(structure.properties),
+    )
+
+
+#: A threefold rotation about c of :func:`hexagonal_magnesium_oxide_host` (P3m1).
+HEXAGONAL_THREEFOLD = np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]], dtype=float)
+HEXAGONAL_REPEATS = (3, 3, 2)
+
+
+def hexagonal_cell_relaxed_everywhere() -> tuple[Structure, Structure]:
+    """The hexagonal host and a 3×3×2 cell whose muon, at a general site, moved every ion.
+
+    Each ion moves away from the muon by ``0.12 exp(-(r - r_nearest) / 2.5 Å)``, so
+    no ion is left at its pristine site.
+    """
+
+    host = hexagonal_magnesium_oxide_host()
+    cell = relaxed_muon_supercell(
+        host, HEXAGONAL_REPEATS, (2.0 / 3.0 + 0.11, 1.0 / 3.0 + 0.05, 0.31)
+    )
+    return host, pushed_from_muon(cell, nearest_ang=0.12, decay_ang=2.5, least_ang=0.0)
+
+
 def pushed_from_muon(
     structure: Structure,
     *,
