@@ -38,6 +38,7 @@ representative relaxation job.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -4102,8 +4103,16 @@ def _restore_site_mutation_state(
     del document.provenance[snapshot.provenance_len :]
 
 
+#: Set while a change is tried on a copy of a project: nothing is written to disk.
+_TRYING_ON_A_COPY: ContextVar[bool] = ContextVar("_TRYING_ON_A_COPY", default=False)
+
+
 def _record_site_provenance(document: ProjectDocument, record: ProvenanceRecord) -> None:
-    if document.project_root is not None and (document.project_root / "project.json").is_file():
+    if (
+        not _TRYING_ON_A_COPY.get()
+        and document.project_root is not None
+        and (document.project_root / "project.json").is_file()
+    ):
         append_provenance(document, record)
         return
     document.provenance.append(record)
@@ -4464,10 +4473,11 @@ def simulated_stopping_site_kind_change(
 ) -> tuple[ProjectDocument, SiteKindChangeOutcome]:
     """Apply :func:`set_stopping_site_kind` to a copy of ``document``; ``document`` is unchanged.
 
-    The copy owns its own records, workspaces, definitions, rows, sites, pins and
-    page state, everything the change writes; structures, jobs, runs and results
-    are shared and only read. Comparing the copy with ``document`` says what the
-    change would really do.
+    The copy owns its own records, workspaces, definitions, rows, sites, pins,
+    page state and provenance, everything the change writes; structures, jobs,
+    runs and results are shared and only read. Nothing is written to disk: the
+    provenance record stays on the copy. Comparing the copy with ``document``
+    says what the change would really do.
     """
 
     trial = replace(
@@ -4482,7 +4492,11 @@ def simulated_stopping_site_kind_change(
         provenance=list(document.provenance),
         integrity_warnings=list(document.integrity_warnings),
     )
-    return trial, set_stopping_site_kind(trial, stopping_site_id, target_kind)
+    token = _TRYING_ON_A_COPY.set(True)
+    try:
+        return trial, set_stopping_site_kind(trial, stopping_site_id, target_kind)
+    finally:
+        _TRYING_ON_A_COPY.reset(token)
 
 
 def set_stopping_site_kind(

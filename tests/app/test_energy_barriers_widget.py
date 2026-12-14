@@ -4337,9 +4337,15 @@ def test_declining_to_reclassify_a_catalogued_site_changes_nothing(
         assert button.isEnabled()
         assert button.toolTip() == RECLASSIFY_SITE_TOOLTIP.format(where="at", name="Site X")
         asked = _answer_confirmations(monkeypatch, False)
+        journal = chooser.document.project_root / "provenance.jsonl"
+        on_disk = journal.read_bytes() if journal.exists() else b""
+        provenance = list(chooser.document.provenance)
 
         button.click()
 
+        # Wording the question writes nothing: no provenance, in memory or on disk.
+        assert (journal.read_bytes() if journal.exists() else b"") == on_disk
+        assert chooser.document.provenance == provenance
         (question,) = asked
         assert question["title"] == "Reclassify site as transition state"
         assert question["text"] == "Reclassify 'Site X' as a transition state?"

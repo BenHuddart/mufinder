@@ -1642,9 +1642,13 @@ defined by two of these modules, and a pinned count may only fall.
        ``SiteReclassificationOffer``), and what the confirmation says it
        changes (``site_reclassification_impact``). The impact is read by making
        the change on a copy of the project
-       (``stopping_sites.simulated_stopping_site_kind_change``) and comparing:
+       (``stopping_sites.simulated_stopping_site_kind_change``, which writes
+       nothing to disk) and comparing:
        the site's name, sibling records replaced, other records renamed, and
-       the downstream rows that read stale or lose their site, an Energy
+       the downstream rows that read stale, change status or lose their site,
+       each by its page's own projection (``relaxed_site_rows`` for Hyperfine
+       Coupling, ``magnetic_field_row_status_detail`` for Magnetic Fields, the
+       saddle link's ``resolve_energy_barrier_saddle_link``), an Energy
        Barriers hop by the rule its row reads
        (``energy_barrier_hops.energy_barrier_hop_stale_reason``, which keeps a
        hop with a job in the active NEB definition or a finished band). The

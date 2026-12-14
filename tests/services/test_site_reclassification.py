@@ -24,6 +24,7 @@ from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
 from mufinder.services.stopping_sites import (
     create_transition_state_site,
     preview_stopping_site_kind_change,
+    relaxed_site_rows,
     set_stopping_site_kind,
     stopping_sites,
 )
@@ -34,7 +35,10 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_hop_stale_reason,
     energy_barrier_neb_definitions,
 )
+from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+from mufinder.services.project_document import active_definition
 from mufinder.services.project_service import ProjectService
+from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
 from mufinder.services.source_candidates import energy_barrier_generated_sources
 from tests.support.energy_barriers import rich_reclassification_project
 from tests.support.muon_sites import host_project, two_site_project
@@ -74,6 +78,7 @@ def test_a_grouped_site_s_confirmation_names_its_workspace_sibling_pin_and_hop(
 ) -> None:
     doc, _host, low_a, site = _grouped_project(tmp_path)
     _hop_from(doc, site, low_a)
+    # A row with no host reads stale already: the change does not change it.
     field_row = MagneticFieldRow(label="B scan", stopping_site_id=site.id)
     doc.magnetic_field_rows[field_row.id] = field_row
 
@@ -90,12 +95,11 @@ def test_a_grouped_site_s_confirmation_names_its_workspace_sibling_pin_and_hop(
         "from 1 analysis workspace ('Analysis'), clears the entire grouping (including sibling "
         "sites) in 'Analysis', and clears the pinned Muon Sites summary for the positive "
         "muon; site names taken from that summary revert to their defaults. 1 sibling site "
-        "loses the grouping and becomes an ungrouped relaxation under default names. 2 "
-        "downstream rows read stale; completed results are kept."
+        "loses the grouping and becomes an ungrouped relaxation under default names. 1 "
+        "downstream row reads stale; completed results are kept."
     )
     assert impact.names.splitlines() == [
         "Sibling site '4b · site 2' → 'high'",
-        "Reads stale: Magnetic Fields: 'B scan'",
         "Reads stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
     ]
     # Only the hop a window shows is said to go stale.
@@ -136,10 +140,17 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
                 document.stopping_sites,
                 document.magnetic_field_rows,
                 document.ui_state,
+                document.structures,
+                document.jobs,
+                document.runs,
+                document.results,
+                document.provenance,
             )
         )
 
     snapshot = state()
+    journal = document.project_root / "provenance.jsonl"
+    on_disk = journal.read_bytes() if journal.exists() else b""
 
     # A failed job bound only in an earlier NEB definition keeps nothing: the tooltip's
     # rule, the confirmation's and the row's are the one rule.
@@ -156,6 +167,8 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
 
     # Wording the confirmation leaves the project as it was.
     assert state() == snapshot
+    # Nor is anything written to disk, the provenance journal included.
+    assert (journal.read_bytes() if journal.exists() else b"") == on_disk
     assert impact.detail == (
         "Its custom name and notes are kept. This detaches the site from 2 analysis "
         "workspaces ('Cluster set', 'Other analysis'), clears the entire grouping (including "
@@ -164,17 +177,18 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
         "sibling sites lose the grouping and become ungrouped relaxations under default "
         "names; custom names and notes are not carried over. Default transition-state names "
         "are numbered in order, relaxed first and then by energy, so 1 other transition "
-        "state is renumbered. 4 downstream rows read stale and 1 downstream row loses its "
-        "site; completed results are kept. The hop shown, 'siteA → Mid custom · 1.25 Å', "
-        "will go stale: a hop needs a stopping site at each end."
+        "state is renumbered. 3 downstream rows read stale, 1 downstream row changes status "
+        "and 1 downstream row loses its site; completed results are kept. The hop shown, "
+        "'siteA → Mid custom · 1.25 Å', will go stale: a hop needs a stopping site at each "
+        "end."
     )
     assert impact.names.splitlines() == [
         "Sibling site 'Sibling custom' → 'Sib two' (custom name not carried over)",
         "Sibling site '4e · site 3' → 'Sib three' (notes not carried over)",
         "Renamed '8c · TS 1' → '8c · TS 2'",
         "Reads stale: Hyperfine Coupling: 'Mid custom'",
-        "Reads stale: Magnetic Fields: 'B scan'",
         "Reads stale: Energy Barriers: 'siteA → Mid custom · 1.25 Å' (2 hops)",
+        "Changes status: Magnetic Fields: 'B scan': ready → failed",
         "Loses its site: Magnetic Fields: 'Sib field'",
     ]
 
@@ -205,11 +219,18 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
         and record.name != before_names[record_id]
     }
     assert renamed == {"8c · TS 1": "8c · TS 2"}
-    # Rows: B scan reads stale, Sib field's site is gone, the hyperfine row is marked.
+    # Rows, as their pages read them: B scan fails, Sib field's site is gone and the
+    # Hyperfine Coupling row is greyed as stale.
     fields = {row.label: row for row in document.magnetic_field_rows.values()}
-    assert fields["B scan"].last_error
+    assert magnetic_field_row_status_detail(document, fields["B scan"]).status == "failed"
     assert before_fields["Sib field"] not in document.stopping_sites
-    assert f"hyperfine_coupling:{site.source_key}" in outcome.marked_stale_rows
+    assert magnetic_field_row_status_detail(document, fields["Sib field"]).status == "stale"
+    hyperfine = active_definition(
+        document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
+    )
+    (row,) = relaxed_site_rows(document, hyperfine)
+    assert (row.name, row.stale_reason) == ("Mid custom", "Reclassified as a transition state.")
+    assert outcome.changed
     # Hops: those without a job in the active definition or a band read stale, as the
     # rows read them; the hop with a band keeps its status.
     stale = {

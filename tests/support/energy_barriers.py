@@ -805,6 +805,10 @@ def rich_reclassification_project(service: ProjectService, tmp_path: Path):
 
     from mufinder.domain.enums import EndReason
     from mufinder.domain.models import MagneticFieldRow
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+    from tests.support.magnetic_fields import z_moment_component
     from mufinder.services.muon_sites_summary import (
         build_muon_sites_summary_snapshot,
         store_muon_sites_summary_snapshot,
@@ -864,12 +868,22 @@ def rich_reclassification_project(service: ProjectService, tmp_path: Path):
     set_site_notes(document, site.id, "notes on X")
     rename_stopping_site(document, sibling_two.id, "Sibling custom")
     set_site_notes(document, sibling_three.id, "notes on sib three")
+    magnetic = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Si1", 0),)),
+    )
     for label, target in (("B scan", site), ("Sib field", sibling_two)):
-        row = MagneticFieldRow(label=label, host_structure_id=host.id, stopping_site_id=target.id)
+        row = MagneticFieldRow(
+            label=label,
+            host_structure_id=host.id,
+            stopping_site_id=target.id,
+            magnetic_structure_id=magnetic.id,
+        )
         document.magnetic_field_rows[row.id] = row
     hyperfine = _CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
-        calc_type="hyperfine_definition",
+        calc_type=HYPERFINE_SET_CALC_TYPE,
         parameters={
             "configuration": {
                 "sources": [{"key": site.source_key, "label": "HF X"}],
