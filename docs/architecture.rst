@@ -1586,7 +1586,16 @@ defined by two of these modules, and a pinned count may only fall.
        never archived), restoring custom names, notes and unused ids by
        representative job or nearest-image distance within the grouping
        tolerance when clustering is re-applied and clearing the list once
-       grouped. It runs when a project loads,
+       grouped. Reclassifying a cluster's site as a transition state
+       (``set_stopping_site_kind``) clears its grouping too, but first makes each
+       live sibling cluster record the record of its ungrouped relaxation in
+       place, so the sibling keeps its id, custom name, notes and the rows that
+       use it; its annotations are still remembered on the workspace, and
+       re-applying clustering takes that same record back as its cluster's
+       when its relaxation is a remembered member still in the workspace.
+       Other routes that clear a grouping (storing it cleared, removing or
+       restarting a member relaxation, deleting the analysis) build fresh,
+       unannotated ungrouped-relaxation records. It runs when a project loads,
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster
@@ -1644,7 +1653,9 @@ defined by two of these modules, and a pinned count may only fall.
        the change on a copy of the project
        (``stopping_sites.simulated_stopping_site_kind_change``, which writes
        nothing to disk) and comparing:
-       the site's name, sibling records replaced, other records renamed, and
+       the site's name, the sibling sites it ungroups (the same records, with
+       their notes, custom names and rows), any record removed, other records
+       renamed, and
        the downstream rows that read stale, no longer read stale, change status
        or lose their site, compared in both directions,
        each by its page's own projection (``relaxed_site_rows`` for Hyperfine

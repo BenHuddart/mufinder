@@ -983,7 +983,9 @@ says when the hop the window shows goes stale itself (``The hop shown, 'Site 1
 → Site 2 · 2.5 Å', will go stale: a hop needs a stopping site at each end.``).
 ``Cancel`` changes nothing. Once it is accepted, the site keeps its record, its
 custom name and notes, its classification in the other charge state and its
-completed results; every page that shows it follows, and the window stays on
+completed results; sibling sites of its grouping become ungrouped relaxations,
+each keeping its notes, any custom name and the rows that use it, hops to or
+from them included; every page that shows it follows, and the window stays on
 the hop with the same candidate selected. The card's note then reads
 ``Catalogued transition state 'Site 2' is here.``, the site is listed and
 selected under ``Saved transition states``, and ``Link to this hop`` links it.

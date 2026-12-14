@@ -6,9 +6,12 @@ import copy
 from pathlib import Path
 from uuid import UUID
 
+import pytest
+
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
+    STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
     MagneticFieldRow,
@@ -43,6 +46,7 @@ from mufinder.services.project_service import ProjectService
 from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
 from mufinder.services.source_candidates import energy_barrier_generated_sources
 from tests.support.energy_barriers import (
+    grouped_siblings_project,
     rich_reclassification_project,
     seed_energy_barriers_document,
 )
@@ -100,7 +104,8 @@ def test_a_grouped_site_s_confirmation_names_its_workspace_sibling_pin_and_hop(
         "from 1 analysis workspace ('Analysis'), clears the entire grouping (including sibling "
         "sites) in 'Analysis', and clears the pinned Muon Sites summary for the positive "
         "muon; site names taken from that summary revert to their defaults. 1 sibling site "
-        "loses the grouping and becomes an ungrouped relaxation under a default name. 1 "
+        "loses the grouping and becomes an ungrouped relaxation, keeping its notes and the "
+        "rows that use it; it takes the default name of an ungrouped relaxation. 1 "
         "downstream row reads stale; completed results are kept."
     )
     assert impact.names.splitlines() == [
@@ -179,22 +184,21 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
         "workspaces ('Cluster set', 'Other analysis'), clears the entire grouping (including "
         "sibling sites) in 'Cluster set', and clears the pinned Muon Sites summary for the "
         "positive muon; site names taken from that summary revert to their defaults. 2 "
-        "sibling sites lose the grouping and become ungrouped relaxations under default "
-        "names; custom names and notes are not carried over. Default transition-state names "
-        "are numbered in order, relaxed first and then by energy, so 1 other transition "
-        "state is renumbered. 3 downstream rows read stale, 1 downstream row changes status "
-        "and 1 downstream row loses its site; completed results are kept. The hop shown, "
-        "'siteA → Mid custom · 1.25 Å', will go stale: a hop needs a stopping site at each "
-        "end."
+        "sibling sites lose the grouping and become ungrouped relaxations, each keeping its "
+        "notes, any custom name and the rows that use it; 1 without a custom name takes the "
+        "default name of an ungrouped relaxation. Default transition-state names are "
+        "numbered in order, relaxed first and then by energy, so 1 other transition state "
+        "is renumbered. 3 downstream rows read stale and 1 downstream row changes status; "
+        "completed results are kept. The hop shown, 'siteA → Mid custom · 1.25 Å', will go "
+        "stale: a hop needs a stopping site at each end."
     )
     assert impact.names.splitlines() == [
-        "Sibling site 'Sibling custom' → 'Sib two' (custom name not carried over)",
-        "Sibling site '4e · site 3' → 'Sib three' (notes not carried over)",
+        "Sibling site 'Sibling custom' keeps its name",
+        "Sibling site '4e · site 3' → 'Sib three'",
         "Renamed '8c · TS 1' → '8c · TS 2'",
         "Reads stale: Hyperfine Coupling: 'Mid custom'",
         "Reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
         "Changes status: Magnetic Fields: 'B scan': ready → failed",
-        "Loses its site: Magnetic Fields: 'Sib field'",
     ]
 
     outcome = set_stopping_site_kind(document, site.id, "transition_state")
@@ -203,33 +207,30 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
     # The site keeps its name and notes.
     assert after_records[site.id].name == "Mid custom"
     assert after_records[site.id].notes == "notes on X"
-    # The siblings are new records under default names, without the custom name or notes.
-    for sibling, default in (
-        (project.sibling_two, "Sib two"),
-        (project.sibling_three, "Sib three"),
+    # The siblings are the same records, now ungrouped relaxations: the custom name and
+    # the notes stay, and the sibling without a custom name takes its relaxation's name.
+    for sibling, expected in (
+        (project.sibling_two, ("Sibling custom", True, "")),
+        (project.sibling_three, ("Sib three", False, "notes on sib three")),
     ):
-        assert sibling.id not in after_records
-        (rebuilt,) = [
-            r
-            for r in after_records.values()
-            if r.representative_job_id == sibling.representative_job_id
-        ]
-        assert (rebuilt.name, rebuilt.name_is_custom, rebuilt.notes) == (default, False, "")
+        kept = after_records[sibling.id]
+        assert kept.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+        assert (kept.name, kept.name_is_custom, kept.notes) == expected
     # The one other renamed record is the transition state renumbered.
     renamed = {
         before_names[record_id]: record.name
         for record_id, record in after_records.items()
         if record_id in before_names
-        and record_id != site.id
+        and record_id not in (site.id, project.sibling_two.id, project.sibling_three.id)
         and record.name != before_names[record_id]
     }
     assert renamed == {"8c · TS 1": "8c · TS 2"}
-    # Rows, as their pages read them: B scan fails, Sib field's site is gone and the
-    # Hyperfine Coupling row is greyed as stale.
+    # Rows, as their pages read them: B scan fails, Sib field keeps its site and its
+    # status, and the Hyperfine Coupling row is greyed as stale.
     fields = {row.label: row for row in document.magnetic_field_rows.values()}
     assert magnetic_field_row_status_detail(document, fields["B scan"]).status == "failed"
-    assert before_fields["Sib field"] not in document.stopping_sites
-    assert magnetic_field_row_status_detail(document, fields["Sib field"]).status == "stale"
+    assert fields["Sib field"].stopping_site_id == before_fields["Sib field"]
+    assert magnetic_field_row_status_detail(document, fields["Sib field"]).status == "ready"
     hyperfine = active_definition(
         document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
     )
@@ -421,3 +422,152 @@ def test_marking_a_linked_saddle_back_names_the_links_that_read_stale(tmp_path: 
     outcome = set_stopping_site_kind(document, site.id, "stopping_site")
     assert "energy_barriers_saddle:neb-only" in outcome.marked_stale_rows
     assert "energy_barriers_saddle:hop-band" not in outcome.marked_stale_rows
+
+
+def _sibling_state(document, project) -> dict:
+    """Each sibling's record, name, notes and the rows that use it, as their pages read them."""
+
+    records = document.stopping_sites
+    field_row = document.magnetic_field_rows[project.field_row.id]
+    hyperfine = active_definition(
+        document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
+    )
+    return {
+        "custom": (
+            records[project.custom.id].name,
+            records[project.custom.id].name_is_custom,
+            records[project.custom.id].notes,
+        ),
+        "noted": (
+            records[project.noted.id].name,
+            records[project.noted.id].name_is_custom,
+            records[project.noted.id].notes,
+        ),
+        "field row": (
+            field_row.stopping_site_id,
+            str(magnetic_field_row_status_detail(document, field_row).status),
+        ),
+        "hyperfine": [
+            (row.key, row.name, row.stale_reason) for row in relaxed_site_rows(document, hyperfine)
+        ],
+        "hop": bool(_page_rows(document)[("Energy Barriers", "hop-to-sib")]),
+    }
+
+
+@pytest.mark.parametrize("charge_state", ["positive_muon", "muonium"])
+def test_reclassifying_a_grouped_site_keeps_each_sibling_s_record_and_rows(
+    tmp_path: Path, charge_state: str
+) -> None:
+    """The siblings leave the grouping as ungrouped relaxations, each the same record:
+    its id, custom name and notes, and every row that uses it stays attached."""
+
+    service = ProjectService()
+    project = grouped_siblings_project(service, tmp_path, charge_state=charge_state)
+    document = project.document
+    custom_key = project.custom.source_key
+    noted_key = project.noted.source_key
+
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+
+    custom = document.stopping_sites[project.custom.id]
+    noted = document.stopping_sites[project.noted.id]
+    for record, key in ((custom, custom_key), (noted, noted_key)):
+        assert record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+        assert (record.workspace_id, record.cluster_index, record.pinned) == (None, None, False)
+        assert (record.source_key, record.stale_reason, record.charge_state) == (
+            key,
+            "",
+            charge_state,
+        )
+    # A sibling without a custom name takes its relaxation's name, as any ungrouped
+    # relaxation does.
+    expected = {
+        "custom": ("Sibling custom", True, ""),
+        "noted": ("Sib three", False, "notes on sib three"),
+        "field row": (project.custom.id, "ready"),
+        "hyperfine": [(noted_key, "Sib three", "")],
+        "hop": False,
+    }
+    assert _sibling_state(document, project) == expected
+    assert reconcile_stopping_sites(document) == set()
+
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+    assert reconcile_stopping_sites(reloaded) == set()
+    assert _sibling_state(reloaded, project) == expected
+
+    # Marking the site back as a stopping site leaves the siblings as they are.
+    set_stopping_site_kind(reloaded, project.site.id, "stopping_site")
+    assert _sibling_state(reloaded, project) == expected
+
+
+def test_regrouping_after_a_reclassification_takes_the_siblings_back(tmp_path: Path) -> None:
+    """Grouping the cleared analysis again makes the siblings its cluster sites again,
+    each the same record with the name and notes it has now."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.stopping_sites import rename_stopping_site, set_site_notes
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+    # Renamed while ungrouped: the record's name now is the one it keeps.
+    assert rename_stopping_site(document, project.custom.id, "Renamed sibling")
+    assert set_site_notes(document, project.custom.id, "noted while ungrouped")
+
+    workspace = find_analysis_workspace(document, project.workspace["id"])
+    host = document.structures[document.project.host_structure_id]
+    workspace["clustering"] = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, project.custom.representative_job_id, (0.25, 0.75, 0.25), 0.0, "4d"),
+            ClusterSpec(2, project.noted.representative_job_id, (0.25, 0.25, 0.75), 0.1, "4e"),
+        ],
+    )["clustering"]
+    store_workspaces(document, workspace)
+
+    custom = document.stopping_sites[project.custom.id]
+    assert (custom.origin_kind, str(custom.workspace_id), custom.cluster_index) == (
+        "cluster",
+        project.workspace["id"],
+        1,
+    )
+    assert (custom.name, custom.notes) == ("Renamed sibling", "noted while ungrouped")
+    # The custom sibling's record is taken back, so its Magnetic Fields row stays on it.
+    field_row = document.magnetic_field_rows[project.field_row.id]
+    assert field_row.stopping_site_id == custom.id
+    assert str(magnetic_field_row_status_detail(document, field_row).status) == "ready"
+    assert reconcile_stopping_sites(document) == set()
+
+
+@pytest.mark.parametrize("route", ["delete", "remove from analysis"])
+def test_siblings_ungrouped_by_a_reclassification_stay_through_the_analysis_s_later_changes(
+    tmp_path: Path, route: str
+) -> None:
+    """Once ungrouped, the siblings are ungrouped relaxations like any other: deleting
+    the analysis or taking their relaxations out of it keeps each one's record, name,
+    notes and rows."""
+
+    from mufinder.services.analysis_workspaces import (
+        delete_analysis_workspace,
+        remove_relaxations_from_workspace,
+    )
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+    expected = _sibling_state(document, project)
+    workspace_id = project.workspace["id"]
+
+    if route == "delete":
+        assert delete_analysis_workspace(document, workspace_id) == []
+    else:
+        jobs = [project.custom.representative_job_id, project.noted.representative_job_id]
+        assert remove_relaxations_from_workspace(document, workspace_id, jobs) is not None
+
+    assert _sibling_state(document, project) == expected
+    assert document.stopping_sites[project.custom.id].origin_kind == (
+        STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    )
+    assert reconcile_stopping_sites(document) == set()

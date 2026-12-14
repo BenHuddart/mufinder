@@ -2282,3 +2282,51 @@ def test_charge_specific_by_charge_ts_metadata_is_used_for_symmetry_locus(qapp, 
     facts = dict(item for group in dialog.fact_card.facts() for item in group)
     assert facts["Symmetry locus"] == "1D line (mm2)"
     dialog.reject()
+
+
+def test_marking_a_grouped_site_as_a_transition_state_keeps_its_siblings(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalogue's question says the siblings keep their names, notes and rows, and
+    after it each sibling is the same site, listed under the name the question gave."""
+
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+    from mufinder.services.project_service import ProjectService
+    from tests.support.energy_barriers import grouped_siblings_project
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    dialog = _dialog(document, site_id=project.site.id)
+    dialog.pinned_only_box.setChecked(False)
+    asked: list[str] = []
+
+    def _accept(_parent, title, text, detail="", accept_label="Remove", **kwargs) -> bool:
+        asked.append(detail)
+        return True
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _accept)
+    try:
+        assert dialog.select_site(project.site.id)
+        dialog.reclassify_button.click()
+
+        (detail,) = asked
+        assert (
+            "2 sibling sites lose the grouping and become ungrouped relaxations, each keeping "
+            "its notes, any custom name and the rows that use it; 1 without a custom name "
+            "takes the default name of an ungrouped relaxation."
+        ) in detail
+        assert "lose their site" not in detail and "loses its site" not in detail
+        custom = document.stopping_sites[project.custom.id]
+        noted = document.stopping_sites[project.noted.id]
+        assert (custom.name, noted.name, noted.notes) == (
+            "Sibling custom",
+            "Sib three",
+            "notes on sib three",
+        )
+        assert {"Sibling custom", "Sib three"} <= set(_names(dialog))
+        assert dialog.select_site(project.custom.id)
+        field_row = document.magnetic_field_rows[project.field_row.id]
+        assert field_row.stopping_site_id == custom.id
+        assert str(magnetic_field_row_status_detail(document, field_row).status) == "ready"
+    finally:
+        dialog.reject()

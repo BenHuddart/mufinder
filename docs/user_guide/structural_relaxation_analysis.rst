@@ -488,7 +488,7 @@ site ringed. Below it the facts panel gives:
 - ``Notes``: your own notes on the site, saved as you type.
 
 To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1``, ``4c · UEP site 1`` or ``4f · TS 1``).
-Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches and the reclassification of a site itself between stopping sites and transition states. The sibling sites whose grouping a reclassification clears are listed again as ungrouped relaxations under default names, without their custom names and notes.
+Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches and the reclassification of a site itself between stopping sites and transition states. The sibling sites whose grouping a reclassification clears stay the same sites, now listed as ungrouped relaxations: each keeps its notes, any custom name and the rows that use it, and one without a custom name takes the default name of an ungrouped relaxation (its muon site's label). Re-applying a grouping to that analysis makes them its cluster sites again, with the names and notes they have then. Clearing a grouping in the analysis itself, removing or restarting a member relaxation, or deleting the analysis lists its relaxations as new ungrouped sites under default names instead; the analysis remembers custom names and notes for when its grouping is re-applied.
 
 To reclassify a site between equilibrium stopping sites and transition states,
 select it and click ``Mark as transition state`` or ``Mark as stopping site``.
@@ -498,15 +498,17 @@ what reclassifying really does: whether the site keeps its name or takes a
 default one, the analysis workspaces it leaves, the groupings cleared, the
 Muon Sites summary pins cleared (site names taken from a cleared summary go
 back to their defaults), the sibling sites that lose the grouping and become
-ungrouped relaxations under default names (their custom names and notes are
-not carried over), other transition states renumbered (default
+ungrouped relaxations (each keeps its notes, any custom name and the rows that
+use it; one without a custom name takes the default name of an ungrouped
+relaxation), other transition states renumbered (default
 transition-state names are numbered relaxed first, then by energy), and how
 many downstream rows read stale, no longer read stale, change status or lose
 their site, each as its own page shows it. Marking a transition state as a
 stopping site is no undo: the question says the site returns as an ungrouped
 relaxation that does not rejoin its analysis workspaces, grouping or pinned
 summary, and that sibling sites keep the names they have now. The box's details name each of these once: the sibling
-sites with their new names, the sites renamed, and the rows, a Magnetic Fields
+sites with their new names (``Sibling site '4e · site 3' → 'mu_3'``, or
+``keeps its name``), the sites renamed, and the rows, a Magnetic Fields
 row with its status change (for example ``ready → failed``) and an Energy
 Barriers hop by its name and length as the Hops table shows it (``2 of 3 hops
 named …`` when more hops share that name). A hop with an
