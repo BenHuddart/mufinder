@@ -220,7 +220,6 @@ def site_reclassification_impact(
             )
         else:
             parts.append("Completed downstream results are kept.")
-        stale_hop_reason = "a hop needs a stopping site at each end"
     else:
         affected = len(preview.affected_unsubmitted_rows)
         if affected:
@@ -230,7 +229,6 @@ def site_reclassification_impact(
             )
         else:
             parts.append("It will move to the stopping-site pool as an ungrouped relaxation.")
-        stale_hop_reason = "a hop's saddle must be a transition state"
     names.extend(f"Marked stale: {line}" for line in _row_names(document, preview))
     if preview.stale_hop_keys:
         names.append(
@@ -240,7 +238,7 @@ def site_reclassification_impact(
     if shown_hop_key and shown_hop_key in preview.stale_hop_keys:
         parts.append(
             f"The hop shown, '{hop_names.get(shown_hop_key, shown_hop_key)}', will go stale: "
-            f"{stale_hop_reason}."
+            "a hop needs a stopping site at each end."
         )
     return SiteReclassificationImpact(detail=" ".join(parts), names="\n".join(names))
 

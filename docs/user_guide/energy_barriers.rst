@@ -971,7 +971,8 @@ selected in ``Saved transition states``, and its tooltip names the site:
   when the Site catalogue would refuse (its reason is the tooltip), and when
   the hop is not valid or stale;
 - for one of the hop's own sites (``A symmetry copy of the final site is
-  here.``) it is offered too, and says the hop then goes stale.
+  here.``) it is offered too, and says whether the hop then goes stale (a hop
+  with no NEB job) or keeps its NEB job and its status.
 
 It uses the Site catalogue's ``Mark as transition state`` (see
 :doc:`/user_guide/structural_relaxation_analysis`): the question, ``Reclassify
@@ -986,7 +987,9 @@ the hop with the same candidate selected. The card's note then reads
 ``Catalogued transition state 'Site 2' is here.``, the site is listed and
 selected under ``Saved transition states``, and ``Link to this hop`` links it.
 A hop with an NEB job or band keeps it and its status when its own site is
-reclassified; any other hop from or to the site reads ``stale endpoint``.
+reclassified; any other hop from or to the site reads ``stale endpoint``, and
+``Link to this hop`` is greyed out for it, as for any hop that is not valid.
+If autosave fails, its message stays in the status bar.
 
 A hop before its band
 ---------------------

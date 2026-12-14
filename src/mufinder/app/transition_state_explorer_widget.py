@@ -298,7 +298,8 @@ class CatalogueSiteNote:
     ``detail`` is one sentence for the tooltip (kind, charge state, relaxation,
     muon Hessian and any comparable energy). ``hessian_tested`` is whether the site
     has a muon Hessian result or one under way. ``reclassify_refusal`` is why a
-    stopping site cannot be reclassified as a transition state now, ``""`` when it can.
+    stopping site cannot be reclassified as a transition state now, ``""`` when it can;
+    ``reclassify_stales_hop`` whether reclassifying it takes the hop shown stale.
     """
 
     name: str
@@ -307,6 +308,7 @@ class CatalogueSiteNote:
     detail: str = ""
     hessian_tested: bool = False
     reclassify_refusal: str = ""
+    reclassify_stales_hop: bool = False
 
 
 #: A catalogued site at a candidate, in the tooltips: what it is, then how close.
@@ -463,11 +465,13 @@ RECLASSIFY_SITE_TOOLTIP = (
 )
 #: Where the site is, in that tooltip: its own position, or a symmetry copy of it.
 _RECLASSIFY_WHERE = {False: "at", True: "a symmetry copy of which is at"}
-#: The same for one of the hop's own sites, which takes the hop with it.
+#: The same for one of the hop's own sites, then what becomes of the hop.
 RECLASSIFY_ENDPOINT_TOOLTIP = (
     "Reclassify the {endpoint}, '{name}', at the candidate selected above, as a transition "
-    "state. This hop then goes stale."
+    "state. {hop}"
 )
+RECLASSIFY_ENDPOINT_STALE_TEXT = "This hop then goes stale."
+RECLASSIFY_ENDPOINT_KEPT_TEXT = "This hop keeps its NEB job and its status."
 #: Why it cannot, one sentence each.
 RECLASSIFY_NO_SITE_TEXT = "The candidate selected above has no catalogued stopping site at it."
 RECLASSIFY_MOVED_TEXT = (
@@ -536,7 +540,16 @@ def reclassify_site_offer(
     endpoint = _ENDPOINT_SITE_WORDS.get(note.endpoint, "")
     if endpoint:
         return ReclassifySiteOffer(
-            key, RECLASSIFY_ENDPOINT_TOOLTIP.format(endpoint=endpoint, name=note.name)
+            key,
+            RECLASSIFY_ENDPOINT_TOOLTIP.format(
+                endpoint=endpoint,
+                name=note.name,
+                hop=(
+                    RECLASSIFY_ENDPOINT_STALE_TEXT
+                    if note.reclassify_stales_hop
+                    else RECLASSIFY_ENDPOINT_KEPT_TEXT
+                ),
+            ),
         )
     where = _RECLASSIFY_WHERE[stopping[0].symmetry_copy]
     return ReclassifySiteOffer(key, RECLASSIFY_SITE_TOOLTIP.format(where=where, name=note.name))
@@ -1672,6 +1685,8 @@ class TransitionStateExplorerWidget(QWidget):
     remove_transition_state_requested = Signal(str)
     #: Reclassify a catalogued stopping site as a transition state: the hop's key, the site's key.
     reclassify_site_requested = Signal(str, str)
+    #: Whether a transition state is offered for a hop changed (``unavailable_reason_for``).
+    hop_availability_changed = Signal(str)
     #: Discovery of the hop's loci failed and the user asked to try again.
     retry_discovery_requested = Signal(str)
     #: The selected saved transition state changed.
@@ -2363,9 +2378,11 @@ class TransitionStateExplorerWidget(QWidget):
 
         candidate_tuple = tuple(candidates)
         sites = dict(catalogue_sites or {})
-        if self._unavailable_hop_key == hop_key:
+        was_unavailable = bool(hop_key) and self._unavailable_hop_key == hop_key
+        if was_unavailable:
             self._unavailable_hop_key = ""
             self._unavailable_reason = ""
+            self.hop_availability_changed.emit(hop_key)
         for index, hop in enumerate(self._hops):
             if hop.key == hop_key:
                 updated_hop = replace(
@@ -2407,6 +2424,8 @@ class TransitionStateExplorerWidget(QWidget):
                 if sites != self._catalogue_sites:
                     self._catalogue_sites = sites
                     self._refresh_catalogue_notes()
+                elif was_unavailable:
+                    self._update_reclassify_site_button()
                 self._refresh_empty_states()
                 return
             # The same discovered positions with other catalogue matches (which can move
@@ -2491,6 +2510,7 @@ class TransitionStateExplorerWidget(QWidget):
         if self._failed_hop_key == hop_key:
             self._failed_hop_key = ""
             self._failed_reason = ""
+        changed = self.unavailable_reason_for(hop_key) != reason.strip()
         self._unavailable_hop_key = hop_key
         self._unavailable_reason = reason.strip()
         for index, hop in enumerate(self._hops):
@@ -2505,6 +2525,8 @@ class TransitionStateExplorerWidget(QWidget):
             else:
                 self._refresh_empty_states()
                 self._update_locus_action_states()
+        if changed:
+            self.hop_availability_changed.emit(hop_key)
 
     def unavailable_reason_for(self, hop_key: str) -> str:
         """Why no transition state is offered for ``hop_key``; ``""`` when one can be."""

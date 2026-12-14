@@ -496,8 +496,8 @@ MuFinder asks for confirmation first (with ``Cancel`` as the default) and names
 the analysis workspaces the site leaves, the groupings cleared (including their
 sibling sites), the Muon Sites summary pins cleared and how many unsubmitted
 downstream rows are marked stale; the box's details name the sibling sites,
-each of those rows (an Energy Barriers row by its hop's name) and the hops
-that read stale. Completed downstream results are kept, and the site keeps its
+each of those rows (an Energy Barriers row by its hop's name) and, for a site
+becoming a transition state, the hops that then read ``stale endpoint``. Completed downstream results are kept, and the site keeps its
 custom name and notes. The Energy Barriers ``Choose transition state`` window
 asks the same question for its ``Reclassify site as transition state…``
 (:doc:`/user_guide/energy_barriers`). Reclassification is disabled for UEP minima, stale records and unrelaxed

@@ -1836,7 +1836,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         if not outcome.changed:
             return False
 
-        self._context.persist_ui_state(
+        saved = self._context.persist_ui_state(
             failure_message="The site was reclassified, but autosave failed."
         )
         self._deps.refresh_site_consumers(True)
@@ -1847,7 +1847,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self._saved_transition_state_rows(document),
                 selected_site_id=str(record.id),
             )
-        self._context.status_message(f"Marked '{record.name}' as a transition state")
+        if saved is not False:
+            # A failed autosave keeps its own message in the status bar.
+            self._context.status_message(f"Marked '{record.name}' as a transition state")
         return True
 
     def nudge_transition_state_off_ridge_action(

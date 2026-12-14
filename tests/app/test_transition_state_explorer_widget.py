@@ -3138,6 +3138,8 @@ def _reclassify_state(candidate, *, moved: bool = False):
 def test_the_reclassify_offer_names_the_first_stopping_site_or_says_why_not() -> None:
     from mufinder.app.transition_state_explorer_widget import (
         RECLASSIFY_ALREADY_TEXT,
+        RECLASSIFY_ENDPOINT_KEPT_TEXT,
+        RECLASSIFY_ENDPOINT_STALE_TEXT,
         RECLASSIFY_ENDPOINT_TOOLTIP,
         RECLASSIFY_HOP_NOT_VALID_TEXT,
         RECLASSIFY_MOVED_TEXT,
@@ -3165,11 +3167,16 @@ def test_the_reclassify_offer_names_the_first_stopping_site_or_says_why_not() ->
     assert copy.tooltip.startswith(
         "Reclassify catalogued stopping site 'Site C', a symmetry copy of which is at the "
     )
-    # One of the hop's own sites takes the hop with it, and says so.
-    endpoint = offer([CatalogueMatch("final", 0.03, True)])
+    # One of the hop's own sites takes a hop with no NEB job with it, and says so.
+    stale_final = replace(sites["final"], reclassify_stales_hop=True)
+    endpoint = offer([CatalogueMatch("final", 0.03, True)], notes={**sites, "final": stale_final})
     assert endpoint.site_key == "final"
     assert endpoint.tooltip == RECLASSIFY_ENDPOINT_TOOLTIP.format(
-        endpoint="final site", name="Site 1"
+        endpoint="final site", name="Site 1", hop=RECLASSIFY_ENDPOINT_STALE_TEXT
+    )
+    kept = offer([CatalogueMatch("final", 0.03, True)])
+    assert kept.tooltip == RECLASSIFY_ENDPOINT_TOOLTIP.format(
+        endpoint="final site", name="Site 1", hop=RECLASSIFY_ENDPOINT_KEPT_TEXT
     )
 
     # Each reason it cannot.

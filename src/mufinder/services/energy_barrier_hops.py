@@ -1395,7 +1395,9 @@ class CatalogueSiteReadout:
     comparable (:func:`~mufinder.services.source_candidates.compare_relaxation_comparability`).
     ``reclassify_refusal`` is why a stopping site cannot be reclassified as a
     transition state now (:func:`~mufinder.services.site_reclassification.site_reclassification_offer`),
-    ``""`` when it can or the site is a transition state already.
+    ``""`` when it can or the site is a transition state already;
+    ``reclassify_stales_hop`` whether reclassifying it would take this hop stale (one
+    of its own sites, while the hop has no NEB job).
     """
 
     key: str
@@ -1408,6 +1410,7 @@ class CatalogueSiteReadout:
     hessian: MuonHessianLine
     relative_energy_eV: float | None = None
     reclassify_refusal: str = ""
+    reclassify_stales_hop: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1583,11 +1586,14 @@ def _catalogue_site_readouts(
     for site in sites:
         is_transition_state = phonon_source_is_transition_state(site)
         refusal = ""
+        stales_hop = False
         if not is_transition_state:
             record = records.get(site.key)
             offer = site_reclassification_offer(document, record.id if record else None)
             if not offer.enabled:
                 refusal = offer.tooltip or "This site is not listed in the Site catalogue."
+            elif offer.preview is not None:
+                stales_hop = hop.key in offer.preview.stale_hop_keys
         endpoint: Literal["", "initial", "final", "both"] = ""
         if site.key == initial.key and site.key == hop.product.key:
             endpoint = "both"
@@ -1628,6 +1634,7 @@ def _catalogue_site_readouts(
             ),
             relative_energy_eV=relative,
             reclassify_refusal=refusal,
+            reclassify_stales_hop=stales_hop,
         )
     return readouts
 

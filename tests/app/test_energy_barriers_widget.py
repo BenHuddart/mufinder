@@ -4460,6 +4460,7 @@ def test_reclassifying_the_shown_hop_s_site_says_it_goes_stale(
 
     from mufinder.app.transition_state_explorer_widget import RECLASSIFY_HOP_NOT_VALID_TEXT
     from mufinder.app.workflow_controllers.energy_barriers import STALE_HOP_CHOOSER_TEXT
+    from mufinder.services.stopping_sites import set_stopping_site_kind, stopping_site_by_key
 
     chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
     explorer = chooser.explorer
@@ -4487,18 +4488,28 @@ def test_reclassifying_the_shown_hop_s_site_says_it_goes_stale(
         assert not explorer._save_ts_button.isEnabled()
         assert not explorer._reclassify_site_button.isEnabled()
         assert explorer._reclassify_site_button.toolTip() == RECLASSIFY_HOP_NOT_VALID_TEXT
+        # The reclassified site is selected, but a stale hop takes no link.
+        final = stopping_site_by_key(chooser.document, hop.product.key)
+        assert explorer.selected_saved_site_id() == str(final.id)
+        link = chooser.widget.choose_dialog._link_button
+        assert not link.isEnabled()
+        assert link.toolTip() == (
+            "This hop is not valid, so no transition state can be linked to it."
+        )
 
         # Marked as a stopping site again (in the Site catalogue), the hop's candidates
         # come back without a new search.
-        from mufinder.services.stopping_sites import set_stopping_site_kind, stopping_site_by_key
-
-        final = stopping_site_by_key(chooser.document, hop.product.key)
         set_stopping_site_kind(chooser.document, final.id, "stopping_site")
         chooser.controller.refresh_view()
         qapp.processEvents()
         assert explorer.unavailable_reason_for("source-key") == ""
         assert explorer._candidates_table.rowCount() > 0
         assert not explorer._candidates_table.isHidden()
+        # The buttons follow at once, without another selection.
+        assert explorer._reclassify_site_button.toolTip() != RECLASSIFY_HOP_NOT_VALID_TEXT
+        assert link.toolTip() != (
+            "This hop is not valid, so no transition state can be linked to it."
+        )
     finally:
         _close_chooser(chooser.widget, qapp)
 
@@ -4571,6 +4582,40 @@ def test_a_muonium_hop_reclassifies_its_own_charge_state_s_site_only(
         assert document.stopping_sites[positive.id].origin_kind == (
             STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
         )
+        assert "Catalogued transition state 'Site X' is here." in (
+            explorer._verdict_card.sentence_label.text()
+        )
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_a_failed_autosave_after_reclassifying_keeps_its_message(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    explorer = chooser.explorer
+    try:
+        failures: list[str] = []
+
+        def fail(**kwargs):
+            failures.append(kwargs["failure_message"])
+            return False
+
+        controller = chooser.controller
+        controller._context = dataclasses.replace(controller._context, persist_ui_state=fail)
+        explorer._candidates_table.selectRow(_matched_row(explorer))
+        qapp.processEvents()
+        _answer_confirmations(monkeypatch, True)
+
+        explorer._reclassify_site_button.click()
+        qapp.processEvents()
+
+        assert failures == ["The site was reclassified, but autosave failed."]
+        # No success message hides the failure; the pages still follow the change.
+        assert "Marked 'Site X' as a transition state" not in chooser.statuses
+        assert chooser.refreshed == [True]
         assert "Catalogued transition state 'Site X' is here." in (
             explorer._verdict_card.sentence_label.text()
         )

@@ -4035,13 +4035,13 @@ class SiteKindChangePreview:
     """Dry-run impact preview of reclassifying a site between stopping-site and transition-state pools.
 
     ``detached_workspace_names`` names the workspaces of ``detached_workspace_ids``;
-    ``sibling_site_names`` the other sites of the groupings cleared
-    (``cleared_grouped_workspace_names``), which keep their names and notes.
-    ``affected_unsubmitted_rows`` are ``"<page>:<row key>"`` for each unsubmitted
-    downstream row marked stale. ``stale_hop_keys`` are the Energy Barriers hops
-    that read stale afterwards: those without an NEB job that have the site as an
-    endpoint (to a transition state), and every hop that links it as its saddle (to
-    a stopping site), whose link then reads stale.
+    ``sibling_site_names`` names each other site of the groupings cleared
+    (``cleared_grouped_workspace_names``), one entry a site, equal names included;
+    they keep their names and notes. ``affected_unsubmitted_rows`` are
+    ``"<page>:<row key>"`` for each unsubmitted downstream row marked stale.
+    ``stale_hop_keys`` are the Energy Barriers hops, without an NEB job, that have
+    the site as an endpoint and so read ``stale endpoint`` once it is a transition
+    state; empty for a change to a stopping site.
     """
 
     site_id: UUID
@@ -4429,8 +4429,6 @@ def preview_stopping_site_kind_change(
                     uuid_or_none(source.get("saddle_site_id")) == resolved.record.id
                     or str(source.get("saddle_source_key") or "").strip() == resolved.source_key
                 ):
-                    # Every hop linking the site reads its link stale; unsubmitted rows are marked.
-                    stale_hops.append(path_key)
                     if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers_saddle:{path_key}")
         for row_settings in _energy_barrier_row_settings_mappings(document):
@@ -4442,7 +4440,6 @@ def preview_stopping_site_kind_change(
                     uuid_or_none(entry.get("saddle_site_id")) == resolved.record.id
                     or str(entry.get("saddle_source_key") or "").strip() == resolved.source_key
                 ):
-                    stale_hops.append(path_key)
                     if path_key not in resolved.submitted_barrier_keys:
                         affected_rows.append(f"energy_barriers_saddle:{path_key}")
 
@@ -4456,7 +4453,7 @@ def preview_stopping_site_kind_change(
         cleared_pin_charges=tuple(cleared_pin_charges),
         affected_unsubmitted_rows=tuple(dict.fromkeys(affected_rows)),
         detached_workspace_names=tuple(detached_workspace_names),
-        sibling_site_names=tuple(dict.fromkeys(sibling_site_names)),
+        sibling_site_names=tuple(sibling_site_names),
         stale_hop_keys=tuple(dict.fromkeys(stale_hops)),
     )
 
