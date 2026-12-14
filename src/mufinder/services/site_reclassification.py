@@ -18,9 +18,11 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
     SITE_KIND_TRANSITION_STATE,
+    STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     SiteKind,
+    StoppingSite,
 )
 from mufinder.domain.text import plural
 from mufinder.services.energy_barrier_hops import (
@@ -232,7 +234,7 @@ def _downstream_changes(
 
     Every row of every compared page is read before and after the change by its
     page's own rules, in both directions, so every row is counted once, on whichever
-    site it uses: the reclassified site or a sibling replaced with it.
+    site it uses: the reclassified site or a sibling ungrouped with it.
     """
 
     stale: dict[tuple[str, str], _DownstreamRow] = {}
@@ -347,6 +349,37 @@ def _row_lines(
     return lines
 
 
+def _siblings_sentence(siblings: list[tuple[StoppingSite, StoppingSite]]) -> str:
+    """Say that ``siblings`` (each before and after) leave the grouping as the same sites."""
+
+    count = len(siblings)
+    one = count == 1
+    custom = sum(1 for old, _new in siblings if old.name_is_custom)
+    renamed = sum(1 for old, new in siblings if new.name != old.name)
+    kept = ["notes", "the rows that use it"]
+    if custom == count:
+        kept.insert(0, "custom name")
+    elif custom:
+        kept.insert(1, "any custom name")
+    sentence = (
+        f"{plural(count, 'sibling site loses', 'sibling sites lose')} the grouping and "
+        f"{'becomes an ungrouped relaxation' if one else 'become ungrouped relaxations'}, "
+        f"{'keeping' if one else 'each keeping'} its {', '.join(kept[:-1])} and {kept[-1]}"
+    )
+    if renamed == count:
+        sentence += (
+            "; it takes the default name of an ungrouped relaxation"
+            if one
+            else "; they take the default names of ungrouped relaxations"
+        )
+    elif renamed:
+        sentence += (
+            f"; {renamed} without a custom name "
+            f"{'takes' if renamed == 1 else 'take'} the default name of an ungrouped relaxation"
+        )
+    return sentence
+
+
 def site_reclassification_impact(
     document: ProjectDocument,
     preview: SiteKindChangePreview,
@@ -359,7 +392,8 @@ def site_reclassification_impact(
     (:func:`~mufinder.services.stopping_sites.simulated_stopping_site_kind_change`)
     and the copy compared with ``document``, so the words follow what happens: the
     site's own name, the analysis workspaces it leaves, the groupings and summary
-    pins cleared, the sibling sites rebuilt as ungrouped relaxations, the other sites
+    pins cleared, the sibling sites that become ungrouped relaxations (the same sites,
+    with their notes, custom names and rows), any site record removed, the other sites
     renamed, and the downstream rows that read stale or lose their site. ``names``
     lists them, each once, for the box's details. With ``shown_hop_key``, the hop a
     window shows, the detail says when that hop itself goes stale.
@@ -385,21 +419,27 @@ def site_reclassification_impact(
     else:
         parts.append(f"It takes the default name '{new_name}'; its notes are kept.")
 
-    # Records the change replaces, by the relaxation they stood for.
+    # Records the change removes.
     replaced = [
         old
         for old_id, old in document.stopping_sites.items()
         if old_id != record.id and old_id not in after.stopping_sites
     ]
-    by_job = {
-        new.representative_job_id: new
-        for new_id, new in after.stopping_sites.items()
-        if new_id not in document.stopping_sites and new.representative_job_id is not None
-    }
+    # Sibling sites the change ungroups: the same records, now ungrouped relaxations.
+    siblings = [
+        (old, after.stopping_sites[old_id])
+        for old_id, old in document.stopping_sites.items()
+        if old_id != record.id
+        and old_id in after.stopping_sites
+        and old.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+        and after.stopping_sites[old_id].origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    ]
+    sibling_ids = {old.id for old, _new in siblings}
     renamed = [
         (old, after.stopping_sites[old_id])
         for old_id, old in document.stopping_sites.items()
         if old_id != record.id
+        and old_id not in sibling_ids
         and old_id in after.stopping_sites
         and after.stopping_sites[old_id].name != old.name
     ]
@@ -441,47 +481,46 @@ def site_reclassification_impact(
             "have now."
         )
 
-    # Replaced records: ungrouped relaxations, or records of the reclassified relaxation.
-    ungrouped = [
-        old
-        for old in replaced
-        if (new := by_job.get(old.representative_job_id)) is not None
-        and new.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
-    ]
-    other_replaced = [old for old in replaced if old not in ungrouped]
-    if ungrouped:
-        sentence = (
-            f"{plural(len(ungrouped), 'sibling site loses', 'sibling sites lose')} the grouping "
-            "and "
-            + (
-                "becomes an ungrouped relaxation"
-                if len(ungrouped) == 1
-                else "become ungrouped relaxations"
+    if siblings:
+        parts.append(f"{_siblings_sentence(siblings)}.")
+        for old, new in siblings:
+            names.append(
+                f"Sibling site '{old.name}' → '{new.name}'"
+                if new.name != old.name
+                else f"Sibling site '{old.name}' keeps its name"
             )
-            + (" under a default name" if len(ungrouped) == 1 else " under default names")
-        )
-        if any(old.name_is_custom or old.notes.strip() for old in ungrouped):
-            sentence += "; custom names and notes are not carried over"
-        parts.append(f"{sentence}.")
-    if other_replaced:
+
+    # Records the change removes: a stale sibling no row uses, or a sibling whose
+    # relaxation another analysis still groups or another sibling stands for.
+    if replaced:
         parts.append(
-            f"{plural(len(other_replaced), 'other site record is', 'other site records are')} "
+            f"{plural(len(replaced), 'other site record is', 'other site records are')} "
             "removed with the groupings cleared."
         )
     for old in replaced:
-        new = by_job.get(old.representative_job_id)
+        # A record standing for the same relaxation may carry them on (a handed-on id).
+        heirs = [
+            new
+            for new in after.stopping_sites.values()
+            if old.representative_job_id is not None
+            and new.representative_job_id == old.representative_job_id
+        ]
         lost_parts = [
             text
             for text, flag in (
-                ("custom name", old.name_is_custom),
-                ("notes", bool(old.notes.strip())),
+                (
+                    "custom name",
+                    old.name_is_custom
+                    and not any(new.name_is_custom and new.name == old.name for new in heirs),
+                ),
+                (
+                    "notes",
+                    bool(old.notes.strip()) and not any(new.notes == old.notes for new in heirs),
+                ),
             )
             if flag
         ]
-        if old in ungrouped and new is not None:
-            line = f"Sibling site '{old.name}' → '{new.name}'"
-        else:
-            line = f"Removed site record '{old.name}'"
+        line = f"Removed site record '{old.name}'"
         if lost_parts:
             line += f" ({' and '.join(lost_parts)} not carried over)"
         names.append(line)
