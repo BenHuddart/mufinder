@@ -3284,6 +3284,11 @@ class TransitionStateExplorerWidget(QWidget):
     def _on_locus_offset_editing_finished(self) -> None:
         if self._refreshing_controls:
             return
+        if not (self._u_edit.isModified() or self._v_edit.isModified()):
+            # Focus passing through without an edit is no move.
+            return
+        self._u_edit.setModified(False)
+        self._v_edit.setModified(False)
         self._clear_edit_session()
         self._apply_locus_offset_edits(force_edits=True, debounce_uep=False)
 
@@ -3337,6 +3342,16 @@ class TransitionStateExplorerWidget(QWidget):
             or self._active_anchor_cart is None
         ):
             return
+        edit = self._frac_edits[axis_index]
+        if (
+            not edit.isModified()
+            and self._frac_edit_session is None
+            and self._last_frac_preview_input is None
+        ):
+            # Focus passing through without an edit: the field shows the position
+            # rounded, and committing that would move the candidate.
+            return
+        edit.setModified(False)
         if self._frac_edit_session is not None and self._frac_edit_session[0] == axis_index:
             baseline = list(self._frac_edit_session[1])
             baseline[axis_index] = self._frac_edits[axis_index].value()

@@ -1640,12 +1640,18 @@ defined by two of these modules, and a pinned count may only fall.
        states, for every page that offers it: whether a record can change now,
        to what, and why not (``site_reclassification_offer``,
        ``SiteReclassificationOffer``), and what the confirmation says it
-       changes (``site_reclassification_impact``): the workspaces, groupings,
-       sibling sites and summary pins from the dry run
-       (``stopping_sites.preview_stopping_site_kind_change``, whose
-       ``SiteKindChangePreview`` names them and the Energy Barriers hops that
-       read stale), the downstream rows by their pages' names, and whether the
-       hop a window shows goes stale. The Site catalogue's ``Mark as transition
+       changes (``site_reclassification_impact``). The impact is read by making
+       the change on a copy of the project
+       (``stopping_sites.simulated_stopping_site_kind_change``) and comparing:
+       the site's name, sibling records replaced, other records renamed, and
+       the downstream rows that read stale or lose their site, an Energy
+       Barriers hop by the rule its row reads
+       (``energy_barrier_hops.energy_barrier_hop_stale_reason``, which keeps a
+       hop with a job in the active NEB definition or a finished band). The
+       workspaces, groupings and pins come from the dry run
+       (``stopping_sites.preview_stopping_site_kind_change``), whose
+       ``SiteKindChangePreview`` also lists the hops with the site as an
+       endpoint. The Site catalogue's ``Mark as transition
        state`` / ``Mark as stopping site`` and the Energy Barriers
        ``Reclassify site as transition state…`` both ask through it, then change
        the site with ``stopping_sites.set_stopping_site_kind``.

@@ -4477,11 +4477,11 @@ def test_reclassifying_the_shown_hop_s_site_says_it_goes_stale(
         qapp.processEvents()
 
         assert (
-            f"The hop shown, '{name}', will go stale: a hop needs a stopping site at each end."
-            in asked[0]["detail"]
+            f"The hop shown, '{name} · 2.5 Å', will go stale: a hop needs a stopping site at "
+            "each end." in asked[0]["detail"]
         )
         names = asked[0]["detailed_text"].splitlines()
-        assert f"Marked stale: Energy Barriers: '{name}'" in names
+        assert f"Reads stale: Energy Barriers: '{name} · 2.5 Å'" in names
         assert explorer.selected_hop_key() == "source-key"
         assert chooser.controller.hop_projection("source-key").row_state.status == (
             "stale endpoint"
@@ -4649,5 +4649,67 @@ def test_reclassifying_from_a_hop_that_is_not_valid_is_refused(
             )
         ]
         assert chooser.document.stopping_sites[chooser.record.id].origin_kind == kind
+    finally:
+        _close_chooser(chooser.widget, qapp)
+
+
+def test_tabbing_through_the_coordinates_leaves_the_candidate_where_it_was(
+    qapp, tmp_path: Path
+) -> None:
+    """Focus passing through a coordinate field without typing is no edit: the candidate
+    stays where it was found, its catalogue note stays and so does the reclassify button."""
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    chooser = _chooser_with_catalogued_stopping_site(qapp, tmp_path)
+    explorer = chooser.explorer
+    dialog = chooser.widget.choose_dialog
+    try:
+        explorer._candidates_table.selectRow(_matched_row(explorer))
+        qapp.processEvents()
+        note = explorer._verdict_card.sentence_label.text()
+        assert "Catalogued stopping site 'Site X' is here." in note
+        assert explorer._reclassify_site_button.isEnabled()
+        position = explorer._active_state.unwrapped_fractional_position
+        dialog.activateWindow()
+        explorer._frac_edits[0].setFocus()
+        qapp.processEvents()
+        visited = []
+        for _ in range(40):
+            focused = qapp.focusWidget()
+            if focused is explorer._reclassify_site_button:
+                break
+            visited.append(focused)
+            QTest.keyClick(focused, Qt.Key.Key_Tab)
+            qapp.processEvents()
+        assert all(edit in visited for edit in explorer._frac_edits)
+
+        assert explorer._active_state.unwrapped_fractional_position == position
+        assert explorer._verdict_card.sentence_label.text() == note
+        assert explorer._reclassify_site_button.isEnabled()
+
+        # A position the five-decimal fields cannot show exactly stays where it is too.
+        rows = [
+            row
+            for row in range(explorer._candidates_table.rowCount())
+            if any(
+                round(value, 5) != value
+                for value in explorer._candidates[row].unwrapped_fractional_position
+            )
+        ]
+        assert rows
+        explorer._candidates_table.selectRow(rows[0])
+        qapp.processEvents()
+        state = explorer._active_state
+        for edit in explorer._frac_edits:
+            edit.setFocus()
+            qapp.processEvents()
+            QTest.keyClick(edit, Qt.Key.Key_Tab)
+            qapp.processEvents()
+        assert explorer._active_state.unwrapped_fractional_position == (
+            state.unwrapped_fractional_position
+        )
+        assert not any(explorer._active_coords_ang)
     finally:
         _close_chooser(chooser.widget, qapp)

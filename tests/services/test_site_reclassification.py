@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
-    STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
     MagneticFieldRow,
@@ -29,6 +29,14 @@ from mufinder.services.stopping_sites import (
 )
 from tests.support.uep_results import store_grouped_uep_search
 from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+from mufinder.services.energy_barrier_hops import (
+    energy_barrier_hop_keeps_status,
+    energy_barrier_hop_stale_reason,
+    energy_barrier_neb_definitions,
+)
+from mufinder.services.project_service import ProjectService
+from mufinder.services.source_candidates import energy_barrier_generated_sources
+from tests.support.energy_barriers import rich_reclassification_project
 from tests.support.muon_sites import host_project, two_site_project
 
 
@@ -61,7 +69,7 @@ def _hop_from(doc, site, low_a, key: str = "hop-1") -> None:
     doc.calculations[definition.id] = definition
 
 
-def test_a_grouped_site_s_preview_names_its_workspace_siblings_pins_and_rows(
+def test_a_grouped_site_s_confirmation_names_its_workspace_sibling_pin_and_hop(
     tmp_path: Path,
 ) -> None:
     doc, _host, low_a, site = _grouped_project(tmp_path)
@@ -75,21 +83,20 @@ def test_a_grouped_site_s_preview_names_its_workspace_siblings_pins_and_rows(
     assert preview.detached_workspace_names == ("Analysis",)
     assert preview.cleared_grouped_workspace_names == ("Analysis",)
     assert preview.sibling_site_names == ("4b · site 2",)
-    assert preview.stale_hop_keys == ("hop-1",)
+    assert preview.endpoint_hop_keys == ("hop-1",)
     impact = site_reclassification_impact(doc, preview)
     assert impact.detail == (
-        "Its custom name and notes are kept. This detaches the site from 1 analysis "
-        "workspace ('Analysis'), clears the entire grouping (including sibling sites) in "
-        "'Analysis', and clears the pinned Muon Sites summary for the positive muon. 1 sibling "
-        "site loses the grouping; custom names and notes are kept. 2 unsubmitted downstream rows "
-        "using this site as an equilibrium stopping site will be marked stale; completed "
-        "results are kept."
+        "It takes the default name '2a · TS 1'; its notes are kept. This detaches the site "
+        "from 1 analysis workspace ('Analysis'), clears the entire grouping (including sibling "
+        "sites) in 'Analysis', and clears the pinned Muon Sites summary for the positive "
+        "muon; site names taken from that summary revert to their defaults. 1 sibling site "
+        "loses the grouping and becomes an ungrouped relaxation under default names. 2 "
+        "downstream rows read stale; completed results are kept."
     )
     assert impact.names.splitlines() == [
-        "Sibling sites: '4b · site 2'",
-        "Marked stale: Magnetic Fields: 'B scan'",
-        "Marked stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
-        "Hops that read stale: '8c · site 1 → 4b · site 2'",
+        "Sibling site '4b · site 2' → 'high'",
+        "Reads stale: Magnetic Fields: 'B scan'",
+        "Reads stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
     ]
     # Only the hop a window shows is said to go stale.
     shown = site_reclassification_impact(doc, preview, shown_hop_key="hop-1")
@@ -103,24 +110,115 @@ def test_a_grouped_site_s_preview_names_its_workspace_siblings_pins_and_rows(
     )
 
 
-def test_the_preview_matches_what_reclassifying_changes(tmp_path: Path) -> None:
-    doc, _host, low_a, site = _grouped_project(tmp_path)
-    _hop_from(doc, site, low_a)
-    sibling = next(record for record in stopping_sites(doc) if record.name == "4b · site 2")
-    preview = preview_stopping_site_kind_change(doc, site.id, "transition_state")
+def _records(document) -> dict:
+    return {record.id: record for record in stopping_sites(document)}
 
-    outcome = set_stopping_site_kind(doc, site.id, "transition_state")
 
-    assert outcome.detached_workspace_ids == preview.detached_workspace_ids
-    assert outcome.marked_stale_rows == preview.affected_unsubmitted_rows
-    assert doc.stopping_sites[site.id].origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
-    # The sibling's relaxation stays in the catalogue as a stopping site, ungrouped.
-    (kept,) = [
-        record
-        for record in stopping_sites(doc)
-        if record.representative_job_id == sibling.representative_job_id
+def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path) -> None:
+    """Every claim of the rich case's confirmation is checked against the project after."""
+
+    project = rich_reclassification_project(ProjectService(), tmp_path)
+    document = project.document
+    site = project.site
+    preview = preview_stopping_site_kind_change(document, site.id, "transition_state")
+    before_names = {record.id: record.name for record in stopping_sites(document)}
+    before_fields = {
+        row.label: row.stopping_site_id for row in document.magnetic_field_rows.values()
+    }
+
+    def state():
+        return copy.deepcopy(
+            (
+                document.project,
+                document.sites,
+                document.calculations,
+                document.analysis_workspaces,
+                document.stopping_sites,
+                document.magnetic_field_rows,
+                document.ui_state,
+            )
+        )
+
+    snapshot = state()
+
+    # A failed job bound only in an earlier NEB definition keeps nothing: the tooltip's
+    # rule, the confirmation's and the row's are the one rule.
+    definition, definitions = energy_barrier_neb_definitions(document)
+    keeps = {
+        key: energy_barrier_hop_keeps_status(
+            document, key, definition=definition, definitions=definitions
+        )
+        for key in preview.endpoint_hop_keys
+    }
+    assert keeps == {"hop-to-x": False, "hop-band": True, "hop-failed": False}
+
+    impact = site_reclassification_impact(document, preview, shown_hop_key="hop-failed")
+
+    # Wording the confirmation leaves the project as it was.
+    assert state() == snapshot
+    assert impact.detail == (
+        "Its custom name and notes are kept. This detaches the site from 2 analysis "
+        "workspaces ('Cluster set', 'Other analysis'), clears the entire grouping (including "
+        "sibling sites) in 'Cluster set', and clears the pinned Muon Sites summary for the "
+        "positive muon; site names taken from that summary revert to their defaults. 2 "
+        "sibling sites lose the grouping and become ungrouped relaxations under default "
+        "names; custom names and notes are not carried over. Default transition-state names "
+        "are numbered in order, relaxed first and then by energy, so 1 other transition "
+        "state is renumbered. 4 downstream rows read stale and 1 downstream row loses its "
+        "site; completed results are kept. The hop shown, 'siteA → Mid custom · 1.25 Å', "
+        "will go stale: a hop needs a stopping site at each end."
+    )
+    assert impact.names.splitlines() == [
+        "Sibling site 'Sibling custom' → 'Sib two' (custom name not carried over)",
+        "Sibling site '4e · site 3' → 'Sib three' (notes not carried over)",
+        "Renamed '8c · TS 1' → '8c · TS 2'",
+        "Reads stale: Hyperfine Coupling: 'Mid custom'",
+        "Reads stale: Magnetic Fields: 'B scan'",
+        "Reads stale: Energy Barriers: 'siteA → Mid custom · 1.25 Å' (2 hops)",
+        "Loses its site: Magnetic Fields: 'Sib field'",
     ]
-    assert kept.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN
+
+    outcome = set_stopping_site_kind(document, site.id, "transition_state")
+
+    after_records = _records(document)
+    # The site keeps its name and notes.
+    assert after_records[site.id].name == "Mid custom"
+    assert after_records[site.id].notes == "notes on X"
+    # The siblings are new records under default names, without the custom name or notes.
+    for sibling, default in (
+        (project.sibling_two, "Sib two"),
+        (project.sibling_three, "Sib three"),
+    ):
+        assert sibling.id not in after_records
+        (rebuilt,) = [
+            r
+            for r in after_records.values()
+            if r.representative_job_id == sibling.representative_job_id
+        ]
+        assert (rebuilt.name, rebuilt.name_is_custom, rebuilt.notes) == (default, False, "")
+    # The one other renamed record is the transition state renumbered.
+    renamed = {
+        before_names[record_id]: record.name
+        for record_id, record in after_records.items()
+        if record_id in before_names
+        and record_id != site.id
+        and record.name != before_names[record_id]
+    }
+    assert renamed == {"8c · TS 1": "8c · TS 2"}
+    # Rows: B scan reads stale, Sib field's site is gone, the hyperfine row is marked.
+    fields = {row.label: row for row in document.magnetic_field_rows.values()}
+    assert fields["B scan"].last_error
+    assert before_fields["Sib field"] not in document.stopping_sites
+    assert f"hyperfine_coupling:{site.source_key}" in outcome.marked_stale_rows
+    # Hops: those without a job in the active definition or a band read stale, as the
+    # rows read them; the hop with a band keeps its status.
+    stale = {
+        str(source["key"]): energy_barrier_hop_stale_reason(
+            document, source, definition=definition, definitions=definitions
+        )
+        for source in energy_barrier_generated_sources(document)
+    }
+    assert {key for key, reason in stale.items() if reason} == {"hop-to-x", "hop-failed"}
 
 
 def test_the_offer_says_why_a_site_cannot_be_reclassified(tmp_path: Path) -> None:

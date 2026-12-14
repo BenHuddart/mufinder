@@ -4039,9 +4039,10 @@ class SiteKindChangePreview:
     (``cleared_grouped_workspace_names``), one entry a site, equal names included;
     they keep their names and notes. ``affected_unsubmitted_rows`` are
     ``"<page>:<row key>"`` for each unsubmitted downstream row marked stale.
-    ``stale_hop_keys`` are the Energy Barriers hops, without an NEB job, that have
-    the site as an endpoint and so read ``stale endpoint`` once it is a transition
-    state; empty for a change to a stopping site.
+    ``endpoint_hop_keys`` are the Energy Barriers hops with the site as an endpoint,
+    with or without an NEB job; empty for a change to a stopping site. Which of them
+    read stale afterwards is the Energy Barriers page's rule
+    (``energy_barrier_hops.energy_barrier_hop_stale_reason``).
     """
 
     site_id: UUID
@@ -4055,7 +4056,7 @@ class SiteKindChangePreview:
     affected_unsubmitted_rows: tuple[str, ...] = ()
     detached_workspace_names: tuple[str, ...] = ()
     sibling_site_names: tuple[str, ...] = ()
-    stale_hop_keys: tuple[str, ...] = ()
+    endpoint_hop_keys: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -4356,7 +4357,7 @@ def preview_stopping_site_kind_change(
     sibling_site_names: list[str] = []
     cleared_pin_charges: list[str] = []
     affected_rows: list[str] = []
-    stale_hops: list[str] = []
+    endpoint_hops: list[str] = []
 
     if target_kind == SITE_KIND_TRANSITION_STATE:
         for workspace in document.analysis_workspaces.values():
@@ -4408,17 +4409,15 @@ def preview_stopping_site_kind_change(
                 if not isinstance(source, dict):
                     continue
                 path_key = str(source.get("key", "")).strip()
-                if path_key in resolved.submitted_barrier_keys:
-                    # A hop with an NEB job keeps its job's status and its band.
-                    continue
                 if path_key and _barrier_source_uses_endpoint(
                     source,
                     detach_job_ids=resolved.detach_job_ids,
                     muon_site_id=resolved.muon_site.id,
                     charge_state=resolved.charge_state,
                 ):
-                    affected_rows.append(f"energy_barriers:{path_key}")
-                    stale_hops.append(path_key)
+                    endpoint_hops.append(path_key)
+                    if path_key not in resolved.submitted_barrier_keys:
+                        affected_rows.append(f"energy_barriers:{path_key}")
     else:
         for source_list in energy_barrier_mutable_source_lists(document):
             for source in source_list:
@@ -4454,8 +4453,36 @@ def preview_stopping_site_kind_change(
         affected_unsubmitted_rows=tuple(dict.fromkeys(affected_rows)),
         detached_workspace_names=tuple(detached_workspace_names),
         sibling_site_names=tuple(sibling_site_names),
-        stale_hop_keys=tuple(dict.fromkeys(stale_hops)),
+        endpoint_hop_keys=tuple(dict.fromkeys(endpoint_hops)),
     )
+
+
+def simulated_stopping_site_kind_change(
+    document: ProjectDocument,
+    stopping_site_id: UUID,
+    target_kind: SiteKind,
+) -> tuple[ProjectDocument, SiteKindChangeOutcome]:
+    """Apply :func:`set_stopping_site_kind` to a copy of ``document``; ``document`` is unchanged.
+
+    The copy owns its own records, workspaces, definitions, rows, sites, pins and
+    page state, everything the change writes; structures, jobs, runs and results
+    are shared and only read. Comparing the copy with ``document`` says what the
+    change would really do.
+    """
+
+    trial = replace(
+        document,
+        project=copy.deepcopy(document.project),
+        sites=copy.deepcopy(document.sites),
+        calculations=copy.deepcopy(document.calculations),
+        analysis_workspaces=copy.deepcopy(document.analysis_workspaces),
+        stopping_sites=copy.deepcopy(document.stopping_sites),
+        magnetic_field_rows=copy.deepcopy(document.magnetic_field_rows),
+        ui_state=copy.deepcopy(document.ui_state),
+        provenance=list(document.provenance),
+        integrity_warnings=list(document.integrity_warnings),
+    )
+    return trial, set_stopping_site_kind(trial, stopping_site_id, target_kind)
 
 
 def set_stopping_site_kind(
@@ -5367,6 +5394,7 @@ __all__ = [
     "relaxed_site_rows",
     "relaxed_site_selection_reason",
     "set_stopping_site_kind",
+    "simulated_stopping_site_kind_change",
     "site_record_names",
     "site_selection_reason",
     "stale_site_reason",

@@ -9,23 +9,39 @@ and its dry run :func:`~mufinder.services.stopping_sites.preview_stopping_site_k
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
 from mufinder.domain.charge_states import muon_charge_state_label
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
     SITE_KIND_TRANSITION_STATE,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     SiteKind,
+    StoppingSite,
 )
 from mufinder.domain.text import plural
+from mufinder.persistence.codec import uuid_or_none
+from mufinder.services.energy_barrier_hops import (
+    completed_energy_barrier_bands_by_key,
+    energy_barrier_hop_stale_reason,
+    energy_barrier_neb_definitions,
+)
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.project_document import ProjectDocument
-from mufinder.services.source_candidates import energy_barrier_mutable_source_lists
+from mufinder.services.source_candidates import (
+    energy_barrier_generated_sources,
+    energy_barrier_mutable_source_lists,
+    float_from_source,
+    relaxed_site_row_keys,
+)
 from mufinder.services.stopping_sites import (
+    SiteKindChangeOutcome,
     SiteKindChangePreview,
     preview_stopping_site_kind_change,
+    simulated_stopping_site_kind_change,
     stopping_site_by_key,
 )
 
@@ -37,14 +53,6 @@ MARK_AS_STOPPING_SITE_TEXT = "Mark as stopping site"
 RELAX_BEFORE_MARKING_TEXT = "Relax this transition state before marking it as a stopping site."
 #: Why a stale record cannot be reclassified.
 STALE_SITE_REFUSAL_TEXT = "Stale site records cannot be reclassified."
-
-#: The page each downstream row of a preview is on, by its prefix.
-_ROW_PAGES = {
-    "hyperfine_coupling": "Hyperfine Coupling",
-    "magnetic_fields": "Magnetic Fields",
-    "energy_barriers": "Energy Barriers",
-    "energy_barriers_saddle": "Energy Barriers",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,48 +121,148 @@ def _quoted(names: tuple[str, ...] | list[str]) -> str:
     return ", ".join(f"'{name}'" for name in names)
 
 
-def _hop_names(document: ProjectDocument, keys: tuple[str, ...]) -> dict[str, str]:
-    """The Energy Barriers hops ``keys`` as the page names them, else by their stored labels."""
+def _hop_labels(document: ProjectDocument, keys: Iterable[str]) -> dict[str, str]:
+    """The Energy Barriers hops ``keys`` as the Hops table names them, with their lengths.
 
+    The page's name (its site pair, and its direction where two hops share a pair),
+    else the hop's stored label, then ``· <length> Å``, as the Hop cell shows it.
+    """
+
+    keys = [key for key in dict.fromkeys(keys) if key]
     if not keys:
         return {}
     names = energy_barrier_hop_names(document)
-    labels: dict[str, str] = {}
-    for sources in energy_barrier_mutable_source_lists(document):
-        for source in sources:
+    sources: dict[str, Mapping[str, object]] = {}
+    for source_list in energy_barrier_mutable_source_lists(document):
+        for source in source_list:
             if isinstance(source, dict):
-                key = str(source.get("key", "")).strip()
-                labels.setdefault(key, str(source.get("label", "")).strip())
-    return {key: names.get(key) or labels.get(key) or "Unnamed hop" for key in keys}
+                sources.setdefault(str(source.get("key", "")).strip(), source)
+    labels: dict[str, str] = {}
+    for key in keys:
+        source = sources.get(key, {})
+        name = names.get(key) or str(source.get("label", "")).strip() or "Unnamed hop"
+        length = float_from_source(source, "path_length_ang") if source else None
+        labels[key] = name if length is None else f"{name} · {length:.4g} Å"
+    return labels
 
 
-def _row_names(document: ProjectDocument, preview: SiteKindChangePreview) -> list[str]:
-    """Each unsubmitted downstream row the change marks stale, as its page names it."""
+def _stale_hops(document: ProjectDocument) -> dict[str, str]:
+    """Each generated hop's key and the stale reason its row reads, for those that read one."""
 
-    record = document.stopping_sites.get(preview.site_id)
-    hop_names = _hop_names(
-        document,
-        tuple(
-            row.partition(":")[2]
-            for row in preview.affected_unsubmitted_rows
-            if row.startswith("energy_barriers")
-        ),
-    )
-    lines: list[str] = []
-    for row in preview.affected_unsubmitted_rows:
-        prefix, _, key = row.partition(":")
-        page = _ROW_PAGES.get(prefix, prefix)
-        if prefix.startswith("energy_barriers"):
-            name = hop_names.get(key, key)
-        elif prefix == "magnetic_fields":
-            field_row = next(
-                (r for r in document.magnetic_field_rows.values() if str(r.id) == key), None
-            )
-            name = (field_row.label.strip() if field_row is not None else "") or "Unnamed row"
-        else:
-            site = stopping_site_by_key(document, key)
-            name = (site or record).name if (site or record) is not None else key
-        lines.append(f"{page}: '{name}'")
+    definition, definitions = energy_barrier_neb_definitions(document)
+    bands = completed_energy_barrier_bands_by_key(document, definitions)
+    stale: dict[str, str] = {}
+    for source in energy_barrier_generated_sources(document):
+        key = str(source.get("key", "")).strip()
+        reason = energy_barrier_hop_stale_reason(
+            document, source, definition=definition, definitions=definitions, bands=bands
+        )
+        if key and reason:
+            stale[key] = reason
+    return stale
+
+
+@dataclass(frozen=True, slots=True)
+class _DownstreamRow:
+    page: str
+    key: str
+    name: str
+
+
+def _hyperfine_rows(document: ProjectDocument) -> dict[str, StoppingSite | None]:
+    """Each Hyperfine Coupling row's key and the catalogue record it reads."""
+
+    rows: dict[str, StoppingSite | None] = {}
+    for definition in document.calculations.values():
+        if definition.workflow_stage == WorkflowStage.HYPERFINE_COUPLING:
+            for key in relaxed_site_row_keys(document, definition):
+                rows.setdefault(key, stopping_site_by_key(document, key))
+    return rows
+
+
+def _downstream_changes(
+    before: ProjectDocument,
+    after: ProjectDocument,
+    outcome: SiteKindChangeOutcome,
+) -> tuple[list[_DownstreamRow], list[_DownstreamRow]]:
+    """The downstream rows that read stale after the change, and those that lose their site.
+
+    Read from the project before and after the change, so every row is counted once,
+    on whichever site it uses: the reclassified site or a sibling replaced with it.
+    """
+
+    stale: dict[tuple[str, str], _DownstreamRow] = {}
+    lost: dict[tuple[str, str], _DownstreamRow] = {}
+    target = before.stopping_sites.get(outcome.site_id)
+
+    def _site_name(record: StoppingSite | None, key: str) -> str:
+        return record.name if record is not None else key
+
+    hyperfine_before = _hyperfine_rows(before)
+    hyperfine_after = _hyperfine_rows(after)
+    marked = set(outcome.marked_stale_rows)
+    for key, record in hyperfine_before.items():
+        row = _DownstreamRow("Hyperfine Coupling", key, _site_name(record or target, key))
+        if record is not None and hyperfine_after.get(key) is None:
+            lost[(row.page, key)] = row
+        elif f"hyperfine_coupling:{key}" in marked:
+            stale[(row.page, key)] = row
+
+    for row_id, field_row in before.magnetic_field_rows.items():
+        after_row = after.magnetic_field_rows.get(row_id)
+        row = _DownstreamRow(
+            "Magnetic Fields", str(row_id), field_row.label.strip() or "Unnamed row"
+        )
+        site_id = field_row.stopping_site_id
+        if site_id is not None and site_id in before.stopping_sites:
+            if site_id not in after.stopping_sites:
+                lost[(row.page, row.key)] = row
+                continue
+        if after_row is not None and after_row.last_error and not field_row.last_error:
+            stale[(row.page, row.key)] = row
+
+    hops_before = _stale_hops(before)
+    hops_after = _stale_hops(after)
+    saddle_marked = {
+        row.partition(":")[2] for row in marked if row.startswith("energy_barriers_saddle:")
+    }
+    labels = _hop_labels(before, [*hops_after, *saddle_marked])
+    for key in [*hops_after, *saddle_marked]:
+        if key in hops_before and key not in saddle_marked:
+            continue
+        stale[("Energy Barriers", key)] = _DownstreamRow("Energy Barriers", key, labels[key])
+    # A saddle link to a record the change replaces.
+    for source_list in energy_barrier_mutable_source_lists(after):
+        for source in source_list:
+            if not isinstance(source, dict):
+                continue
+            key = str(source.get("key", "")).strip()
+            saddle = uuid_or_none(source.get("saddle_site_id"))
+            if (
+                key
+                and saddle is not None
+                and saddle in before.stopping_sites
+                and saddle not in after.stopping_sites
+            ):
+                label = _hop_labels(before, [key])[key]
+                lost[("Energy Barriers", key)] = _DownstreamRow("Energy Barriers", key, label)
+    for item in lost:
+        stale.pop(item, None)
+    return list(stale.values()), list(lost.values())
+
+
+def _row_lines(heading: str, rows: list[_DownstreamRow]) -> list[str]:
+    """One line for each row; rows a page names alike (two hops with one site pair and
+    length) share a line that counts them."""
+
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows:
+        counts[(row.page, row.name)] = counts.get((row.page, row.name), 0) + 1
+    lines = []
+    for (page, name), count in counts.items():
+        noun = "hops" if page == "Energy Barriers" else "rows"
+        suffix = f" ({count} {noun})" if count > 1 else ""
+        lines.append(f"{heading}: {page}: '{name}'{suffix}")
     return lines
 
 
@@ -164,21 +272,57 @@ def site_reclassification_impact(
     *,
     shown_hop_key: str = "",
 ) -> SiteReclassificationImpact:
-    """Word what ``preview`` says reclassifying its site changes, for the confirmation.
+    """Word what reclassifying ``preview``'s site would really change, for the confirmation.
 
-    The detail names the analysis workspaces the site leaves, the groupings cleared
-    with their sibling sites, the pinned summaries cleared and counts the
-    downstream rows marked stale; ``names`` lists the sibling sites, the rows (hops
-    by their names) and the Energy Barriers hops that read stale. With
-    ``shown_hop_key``, the hop a window shows, the detail says when that hop
-    itself goes stale.
+    The change is made on a copy of the project
+    (:func:`~mufinder.services.stopping_sites.simulated_stopping_site_kind_change`)
+    and the copy compared with ``document``, so the words follow what happens: the
+    site's own name, the analysis workspaces it leaves, the groupings and summary
+    pins cleared, the sibling sites rebuilt as ungrouped relaxations, the other sites
+    renamed, and the downstream rows that read stale or lose their site. ``names``
+    lists them, each once, for the box's details. With ``shown_hop_key``, the hop a
+    window shows, the detail says when that hop itself goes stale.
     """
 
-    parts = ["Its custom name and notes are kept."]
-    names: list[str] = []
-    hop_names = _hop_names(
-        document, tuple(key for key in (*preview.stale_hop_keys, shown_hop_key) if key)
+    record = document.stopping_sites.get(preview.site_id)
+    if record is None:
+        return SiteReclassificationImpact(detail="", names="")
+    after, outcome = simulated_stopping_site_kind_change(
+        document, preview.site_id, preview.target_kind
     )
+    after_record = after.stopping_sites.get(preview.site_id)
+    parts: list[str] = []
+    names: list[str] = []
+
+    new_name = after_record.name if after_record is not None else record.name
+    if record.name_is_custom or new_name == record.name:
+        parts.append(
+            "Its custom name and notes are kept."
+            if record.name_is_custom
+            else "Its name and notes are kept."
+        )
+    else:
+        parts.append(f"It takes the default name '{new_name}'; its notes are kept.")
+
+    # Records the change replaces, by the relaxation they stood for.
+    replaced = [
+        old
+        for old_id, old in document.stopping_sites.items()
+        if old_id != record.id and old_id not in after.stopping_sites
+    ]
+    by_job = {
+        new.representative_job_id: new
+        for new_id, new in after.stopping_sites.items()
+        if new_id not in document.stopping_sites and new.representative_job_id is not None
+    }
+    renamed = [
+        (old, after.stopping_sites[old_id])
+        for old_id, old in document.stopping_sites.items()
+        if old_id != record.id
+        and old_id in after.stopping_sites
+        and after.stopping_sites[old_id].name != old.name
+    ]
+
     if preview.target_kind == SITE_KIND_TRANSITION_STATE:
         workspaces = preview.detached_workspace_names
         grouped = preview.cleared_grouped_workspace_names
@@ -204,41 +348,77 @@ def site_reclassification_impact(
                 if len(clauses) == 1
                 else f"{', '.join(clauses[:-1])}{',' if len(clauses) > 2 else ''} and {clauses[-1]}"
             )
-            parts.append(f"This {joined}.")
-        siblings = preview.sibling_site_names
-        if siblings:
-            parts.append(
-                f"{plural(len(siblings), 'sibling site loses', 'sibling sites lose')} "
-                "the grouping; custom names and notes are kept."
+            pin_clause = (
+                "; site names taken from that summary revert to their defaults" if pins else ""
             )
-            names.append(f"Sibling sites: {_quoted(siblings)}")
-        affected = len(preview.affected_unsubmitted_rows)
-        if affected:
-            parts.append(
-                f"{plural(affected, 'unsubmitted downstream row')} using this site as an "
-                "equilibrium stopping site will be marked stale; completed results are kept."
-            )
-        else:
-            parts.append("Completed downstream results are kept.")
-    else:
-        affected = len(preview.affected_unsubmitted_rows)
-        if affected:
-            parts.append(
-                f"{plural(affected, 'unsubmitted Energy Barriers saddle link')} to this "
-                "site will be marked stale; completed NEB results are kept."
-            )
-        else:
-            parts.append("It will move to the stopping-site pool as an ungrouped relaxation.")
-    names.extend(f"Marked stale: {line}" for line in _row_names(document, preview))
-    if preview.stale_hop_keys:
-        names.append(
-            "Hops that read stale: "
-            + _quoted([hop_names.get(key, key) for key in preview.stale_hop_keys])
+            parts.append(f"This {joined}{pin_clause}.")
+
+    if replaced:
+        carried = [old for old in replaced if old.name_is_custom or old.notes.strip()]
+        sentence = (
+            f"{plural(len(replaced), 'sibling site loses', 'sibling sites lose')} the grouping "
+            f"and {'becomes an ungrouped relaxation' if len(replaced) == 1 else 'become ungrouped relaxations'} "
+            "under default names"
         )
-    if shown_hop_key and shown_hop_key in preview.stale_hop_keys:
+        if carried:
+            sentence += "; custom names and notes are not carried over"
+        parts.append(f"{sentence}.")
+        for old in replaced:
+            new = by_job.get(old.representative_job_id)
+            lost_parts = [
+                text
+                for text, flag in (
+                    ("custom name", old.name_is_custom),
+                    ("notes", bool(old.notes.strip())),
+                )
+                if flag
+            ]
+            line = f"Sibling site '{old.name}'"
+            if new is not None:
+                line += f" → '{new.name}'"
+            if lost_parts:
+                line += f" ({' and '.join(lost_parts)} not carried over)"
+            names.append(line)
+
+    renumbered = [
+        (old, new)
+        for old, new in renamed
+        if old.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN and not old.name_is_custom
+    ]
+    other_renamed = [pair for pair in renamed if pair not in renumbered]
+    if renumbered:
         parts.append(
-            f"The hop shown, '{hop_names.get(shown_hop_key, shown_hop_key)}', will go stale: "
-            "a hop needs a stopping site at each end."
+            "Default transition-state names are numbered in order, relaxed first and then "
+            f"by energy, so {plural(len(renumbered), 'other transition state is', 'other transition states are')} "
+            "renumbered."
+        )
+    if other_renamed:
+        parts.append(f"{plural(len(other_renamed), 'other site is', 'other sites are')} renamed.")
+    names.extend(f"Renamed '{old.name}' → '{new.name}'" for old, new in renamed)
+
+    stale_rows, lost_rows = _downstream_changes(document, after, outcome)
+    if stale_rows or lost_rows:
+        counts = []
+        if stale_rows:
+            counts.append(
+                f"{plural(len(stale_rows), 'downstream row reads', 'downstream rows read')} stale"
+            )
+        if lost_rows:
+            counts.append(
+                f"{plural(len(lost_rows), 'downstream row loses its site', 'downstream rows lose their site')}"
+            )
+        parts.append(f"{' and '.join(counts)}; completed results are kept.")
+    else:
+        parts.append("Completed downstream results are kept.")
+    names.extend(_row_lines("Reads stale", stale_rows))
+    names.extend(_row_lines("Loses its site", lost_rows))
+
+    if shown_hop_key and shown_hop_key in {
+        row.key for row in stale_rows if row.page == "Energy Barriers"
+    }:
+        label = _hop_labels(document, [shown_hop_key])[shown_hop_key]
+        parts.append(
+            f"The hop shown, '{label}', will go stale: a hop needs a stopping site at each end."
         )
     return SiteReclassificationImpact(detail=" ".join(parts), names="\n".join(names))
 

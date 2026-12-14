@@ -1851,7 +1851,7 @@ def test_reclassify_button_confirms_reclassifies_roundtrip_and_disables_ineligib
     assert prompts[0][0] == MARK_AS_TRANSITION_STATE_TEXT
     assert prompts[0][3] == MARK_AS_TRANSITION_STATE_TEXT
     assert "pinned Muon Sites summary" in prompts[0][2]
-    assert "1 unsubmitted downstream row" in prompts[0][2]
+    assert "1 downstream row reads stale" in prompts[0][2]
     assert not dialog.changed
     assert project.doc.stopping_sites[pinned_site.id].origin_kind != (
         STOPPING_SITE_TRANSITION_STATE_ORIGIN
@@ -2148,12 +2148,11 @@ def test_reclassify_confirmation_uses_deduplicated_preview_and_mentions_sibling_
     assert len(captured) == 1
     assert "entire grouping (including sibling sites) in 'Analysis'" in captured[0]
     assert "pinned Muon Sites summary for the positive muon" in captured[0]
-    assert "1 unsubmitted downstream row" in captured[0]
-    # The details name the sibling site and the row, by the hop's name on its page.
+    assert "1 downstream row reads stale" in captured[0]
+    # The details name the sibling site and the row once, the hop by its name on its page.
     assert names[0].splitlines() == [
-        "Sibling sites: '4b · site 2'",
-        "Marked stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
-        "Hops that read stale: '8c · site 1 → 4b · site 2'",
+        "Sibling site '4b · site 2' → 'high'",
+        "Reads stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
     ]
     dialog.reject()
 

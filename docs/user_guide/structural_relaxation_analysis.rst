@@ -488,17 +488,26 @@ site ringed. Below it the facts panel gives:
 - ``Notes``: your own notes on the site, saved as you type.
 
 To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1``, ``4c · UEP site 1`` or ``4f · TS 1``).
-Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches and reclassification between stopping sites and transition states.
+Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches and the reclassification of a site itself between stopping sites and transition states. The sibling sites whose grouping a reclassification clears are listed again as ungrouped relaxations under default names, without their custom names and notes.
 
 To reclassify a site between equilibrium stopping sites and transition states,
 select it and click ``Mark as transition state`` or ``Mark as stopping site``.
-MuFinder asks for confirmation first (with ``Cancel`` as the default) and names
-the analysis workspaces the site leaves, the groupings cleared (including their
-sibling sites), the Muon Sites summary pins cleared and how many unsubmitted
-downstream rows are marked stale; the box's details name the sibling sites,
-each of those rows (an Energy Barriers row by its hop's name) and, for a site
-becoming a transition state, the hops that then read ``stale endpoint``. Completed downstream results are kept, and the site keeps its
-custom name and notes. The Energy Barriers ``Choose transition state`` window
+MuFinder asks for confirmation first (with ``Cancel`` as the default). The
+question is worded from the change made on a copy of the project, so it says
+what reclassifying really does: whether the site keeps its name or takes a
+default one, the analysis workspaces it leaves, the groupings cleared, the
+Muon Sites summary pins cleared (site names taken from a cleared summary go
+back to their defaults), the sibling sites that lose the grouping and become
+ungrouped relaxations under default names (their custom names and notes are
+not carried over), other transition states renumbered (default
+transition-state names are numbered relaxed first, then by energy), and how
+many downstream rows read stale or lose their site. The box's details name
+each of these once: the sibling sites with their new names, the sites
+renamed, and the rows, an Energy Barriers hop by its name and length as the
+Hops table shows it. A hop with an NEB job in the page's active definition, or
+a finished band, keeps its status and is not counted. Completed downstream
+results are kept, and the site keeps its record, its notes and any custom
+name. The Energy Barriers ``Choose transition state`` window
 asks the same question for its ``Reclassify site as transition state…``
 (:doc:`/user_guide/energy_barriers`). Reclassification is disabled for UEP minima, stale records and unrelaxed
 transition states (which must be relaxed before being marked as a stopping

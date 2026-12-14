@@ -971,23 +971,25 @@ selected in ``Saved transition states``, and its tooltip names the site:
   when the Site catalogue would refuse (its reason is the tooltip), and when
   the hop is not valid or stale;
 - for one of the hop's own sites (``A symmetry copy of the final site is
-  here.``) it is offered too, and says whether the hop then goes stale (a hop
-  with no NEB job) or keeps its NEB job and its status.
+  here.``) it is offered too, and says whether the hop then goes stale or keeps
+  its NEB job and its status (a hop with a job in the page's active NEB
+  definition, or a finished band), by the rule its row follows.
 
 It uses the Site catalogue's ``Mark as transition state`` (see
 :doc:`/user_guide/structural_relaxation_analysis`): the question, ``Reclassify
 'Site 2' as a transition state?`` with ``Reclassify as transition state`` and
 ``Cancel`` (the default, which Escape chooses), lists the same changes, and
 says when the hop the window shows goes stale itself (``The hop shown, 'Site 1
-→ Site 2', will go stale: a hop needs a stopping site at each end.``).
+→ Site 2 · 2.5 Å', will go stale: a hop needs a stopping site at each end.``).
 ``Cancel`` changes nothing. Once it is accepted, the site keeps its record, its
 custom name and notes, its classification in the other charge state and its
 completed results; every page that shows it follows, and the window stays on
 the hop with the same candidate selected. The card's note then reads
 ``Catalogued transition state 'Site 2' is here.``, the site is listed and
 selected under ``Saved transition states``, and ``Link to this hop`` links it.
-A hop with an NEB job or band keeps it and its status when its own site is
-reclassified; any other hop from or to the site reads ``stale endpoint``, and
+A hop with a job in the active NEB definition, or a finished band, keeps it and
+its status when its own site is reclassified; any other hop from or to the site
+reads ``stale endpoint``, and
 ``Link to this hop`` is greyed out for it, as for any hop that is not valid.
 If autosave fails, its message stays in the status bar.
 
