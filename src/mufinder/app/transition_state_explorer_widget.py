@@ -130,6 +130,13 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
     }
 )
 
+#: When Nudge off ridge… is available: the rule is ``saved_transition_state_actions``'.
+NUDGE_UNAVAILABLE_TOOLTIP = (
+    "Available when a current Hessian, with its mode file, finds 2 or more unstable muon "
+    "modes on the relaxed geometry, with no force over tolerance and no near-zero or "
+    "unstable host mode."
+)
+
 #: The angle at a candidate between the directions to the hop's two sites.
 PATH_BEND_HEADER = "Path bend"
 PATH_BEND_TOOLTIP = (
@@ -4481,8 +4488,7 @@ class TransitionStateExplorerWidget(QWidget):
             "Displace this transition state along a transverse imaginary mode to step off the "
             "ridge."
             if can_nudge
-            else "Available when a current Hessian, with its mode file, finds 2 or more unstable "
-            "muon modes."
+            else NUDGE_UNAVAILABLE_TOOLTIP
         )
 
         # Remove

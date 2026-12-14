@@ -784,12 +784,15 @@ def _open_modes_action(
     )
 
 
-#: The verdicts that are a plain count of unstable modes once the force check has passed.
+#: The verdicts that read a relaxed geometry's curvature, which holds only once the force
+#: check has passed.
 _COUNTED_VERDICTS = frozenset(
     {
         HessianVerdictKind.FIRST_ORDER_SADDLE,
         HessianVerdictKind.LOCAL_MINIMUM,
         HessianVerdictKind.HIGHER_ORDER_SADDLE,
+        HessianVerdictKind.NEAR_ZERO_MODE,
+        HessianVerdictKind.HOST_INSTABILITY,
     }
 )
 
@@ -858,14 +861,17 @@ def hessian_verdict_wording(verdict: HessianSaddleVerdict) -> tuple[str, str]:
         if near_zero:
             status = f"{PRE_SCREEN_TEXT}: near-zero mode {WARNING_MARK}"
         else:
-            # One unstable mode is what a saddle's pre-screen looks for; anything else warns.
+            host = 0 if spectrum_missing else verdict.host_imaginary_count
+            # One unstable muon mode is what a saddle's pre-screen looks for; anything else warns.
             quiet = (
                 count == 1
+                and host == 0
                 and kind is not HessianVerdictKind.NON_STATIONARY_FORCE
                 and not host_unchecked
             )
             mark = "" if quiet else f" {WARNING_MARK}"
-            status = f"{PRE_SCREEN_TEXT}: {plural(count, noun)}{counted_where}{mark}"
+            of_host = f", {host} of the host" if host else ""
+            status = f"{PRE_SCREEN_TEXT}: {plural(count, noun)}{counted_where}{of_host}{mark}"
         if kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
             detail = (
                 "The Hessian was computed on a geometry that is not a relaxation result, so "

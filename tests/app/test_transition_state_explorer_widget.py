@@ -594,7 +594,9 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     )
     assert not explorer._nudge_off_ridge_button.isEnabled()
     assert explorer._nudge_off_ridge_button.toolTip() == (
-        "Available when a current Hessian, with its mode file, finds 2 or more unstable muon modes."
+        "Available when a current Hessian, with its mode file, finds 2 or more unstable muon "
+        "modes on the relaxed geometry, with no force over tolerance and no near-zero or "
+        "unstable host mode."
     )
     explorer._open_modes_button.click()
     assert modes == ["ts-saddle"]

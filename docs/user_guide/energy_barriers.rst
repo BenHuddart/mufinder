@@ -323,7 +323,8 @@ The step card
     the same words. The other verdicts are ``Near-zero mode ⚠``,
     ``Incomplete muon modes (2/3) ⚠``, ``Incomplete full-cell spectrum ⚠``,
     ``Unverified acoustic modes ⚠`` and, when the host's own modes are
-    unstable, ``2 unstable modes in the full cell, 1 of the host ⚠``;
+    unstable, ``2 unstable modes in the full cell, 1 of the host ⚠`` (a
+    pre-screen names the host's modes the same way);
     ``Initial Hessian`` and ``Final Hessian``, the endpoints' Hessians in
     ``Quantum Corrections`` (one ``Endpoint Hessian`` line for a hop between
     two images of one site), each with ``Open modes`` once it has a result,
@@ -368,7 +369,8 @@ The step card
     direct barrier does not show that the saddle connects the two sites.
     ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. The card's
     ``Nudge off ridge…`` shows for a current Hessian, with its mode file, that
-    finds 2 or more unstable muon modes, displaces along the mode most transverse to this
+    finds 2 or more unstable muon modes on the relaxed geometry, with no force
+    over tolerance and no near-zero or unstable host mode, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
     to this hop in place of its parent, which keeps its links to other hops;
     its question names the hop on which the new transition state replaces it. If the link, the

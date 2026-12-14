@@ -2075,7 +2075,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         if not projection.saddle_actions.can_nudge:
             return (
                 f"'{record.name}' needs a current muon Hessian, with its mode file, that finds "
-                "2 or more unstable muon modes before nudging off the ridge."
+                "2 or more unstable muon modes on the relaxed geometry, with no force over "
+                "tolerance and no near-zero or unstable host mode, before nudging off the ridge."
             )
         if not projection.row_state.can_change_saddle:
             return "Wait for the hop's NEB job to finish before changing its transition state."
@@ -6092,7 +6093,11 @@ def _format_hessian_verdict(
         near_zero = verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0
         if near_zero:
             text = f"near-zero mode (pre-screen) {WARNING_MARK}"
-        elif count == 1 and verdict.kind is not HessianVerdictKind.NON_STATIONARY_FORCE:
+        elif (
+            count == 1
+            and verdict.host_imaginary_count == 0
+            and verdict.kind is not HessianVerdictKind.NON_STATIONARY_FORCE
+        ):
             text = "1 imag (pre-screen)"
         else:
             text = f"{count} imag (pre-screen) {WARNING_MARK}"

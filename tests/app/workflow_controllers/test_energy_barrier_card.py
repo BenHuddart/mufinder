@@ -1399,6 +1399,27 @@ _WORDING_CASES = [
         "Pre-screen",
     ),
     (
+        "unrelaxed-full-cell-host-mode",
+        {
+            "frequencies": _NO_MODE,
+            "unrelaxed": True,
+            "scope": PHONON_SCOPE_FULL_CELL,
+            "all_frequencies": _full_spectrum(_NO_MODE, host=(-80.0, 200.0)),
+        },
+        "Pre-screen: 1 unstable mode in the full cell, 1 of the host ⚠",
+        "not a relaxation result",
+        True,
+        "Pre-screen",
+    ),
+    (
+        "force-unknown-near-zero",
+        {"frequencies": (-350.0, 3.0, 1300.0), "force": None},
+        "Pre-screen: near-zero mode ⚠",
+        "No unconstrained muon force is recorded",
+        True,
+        "Pre-screen",
+    ),
+    (
         "force-fails-near-zero",
         {"frequencies": (2.0, 1100.0, 1300.0), "force": 0.5},
         "Pre-screen: near-zero mode ⚠",
