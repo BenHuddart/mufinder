@@ -1595,7 +1595,7 @@ defined by two of these modules, and a pinned count may only fall.
        relaxation had while ungrouped (the remembered site's record first), so
        the id and the rows that use it stay. A remembered entry's id is used
        when the relaxation has no record, and also when no record has it and
-       rows still name it (a grouping cleared by an earlier version), so those
+       rows still name it (the id is unassigned but referenced), so those
        rows come back; the relaxation's current record then takes that id,
        keeping its own name and notes. When several analyses' clusters stand
        for one relaxation that becomes ungrouped, its record is a live one
