@@ -3441,12 +3441,17 @@ def test_transactional_set_stopping_site_kind_bidirectional_detaches_workspaces_
     assert reclassified.pinned is False
     assert reclassified.workspace_id is None
 
-    # Sibling Cluster A custom annotation was preserved on the cleared workspace!
+    # Sibling Cluster A keeps its custom annotation on its own record, which the
+    # cleared workspace then no longer remembers.
     ws_entity = next(iter(doc.analysis_workspaces.values()))
     assert relaxation_job_id(doc, high) not in ws_entity.job_ids
-    assert any(
-        entry.get("name") == "Ground Site" and entry.get("notes") == "Sibling note must survive"
-        for entry in ws_entity.preserved_site_annotations
+    assert [
+        (r.name, r.notes)
+        for r in doc.stopping_sites.values()
+        if r.notes == "Sibling note must survive"
+    ] == [("Ground Site", "Sibling note must survive")]
+    assert not any(
+        entry.get("name") == "Ground Site" for entry in ws_entity.preserved_site_annotations
     )
 
     # Unsubmitted downstream rows marked stale; completed historical rows preserved!
@@ -4543,3 +4548,112 @@ def test_re_applying_a_grouping_takes_back_each_relaxation_s_record(
     reloaded = service.load_project(document.project_root)
     assert reconcile_stopping_sites(reloaded) == set()
     assert sibling_state(reloaded, project) == before
+
+
+@pytest.mark.parametrize("edit", ["notes", "name"])
+def test_re_applying_a_grouping_gives_back_each_remembered_field_the_site_lacks(
+    project, edit: str
+) -> None:
+    """A name or notes given to a site while it was ungrouped stay, and the analysis gives
+    back the other field it remembers."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Ground state")
+    assert set_site_notes(doc, first.id, "Remembered note")
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+    assert doc.stopping_sites[first.id].notes == ""
+
+    if edit == "notes":
+        assert set_site_notes(doc, first.id, "Added while ungrouped")
+        expected = ("Ground state", True, "Added while ungrouped")
+    else:
+        assert rename_stopping_site(doc, first.id, "Renamed while ungrouped")
+        expected = ("Renamed while ungrouped", True, "Remembered note")
+    updated = find_analysis_workspace(doc, workspace["id"])
+    _regroup(
+        doc,
+        updated,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+
+    restored = doc.stopping_sites[first.id]
+    assert restored.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+    assert (restored.name, restored.name_is_custom, restored.notes) == expected
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_a_failed_reconcile_leaves_the_names_and_notes_for_its_retry(project, monkeypatch) -> None:
+    """A reconcile that fails part way changes no record, so the retry still remembers
+    the custom name and notes of the sites leaving the grouping."""
+
+    from mufinder.services import stopping_sites as stopping_sites_mod
+    from mufinder.services.analysis_workspaces import release_and_reconcile_relaxation_ids
+
+    _service, doc, host = project
+    low_a, _low_b, _high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Ground state")
+    assert set_site_notes(doc, first.id, "Remembered note")
+
+    original = stopping_sites_mod._uep_records
+    calls = []
+
+    def fail_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(stopping_sites_mod, "_uep_records", fail_once)
+    release_and_reconcile_relaxation_ids(doc, [relaxation_job_id(doc, low_a)])
+
+    assert len(calls) >= 2
+    (ws_entity,) = doc.analysis_workspaces.values()
+    assert [
+        (entry["site_id"], entry["name"], entry["notes"])
+        for entry in ws_entity.preserved_site_annotations
+    ] == [(str(first.id), "Ground state", "Remembered note")]
+
+
+def test_regrouping_onto_a_new_representative_keeps_no_extra_stale_site(project) -> None:
+    """A remembered site that a nearby relaxation now represents is the cluster's record;
+    a row on it by id needs no stale copy of its old key."""
+
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert rename_stopping_site(doc, first.id, "Ground state")
+    row = MagneticFieldRow(label="Field row", host_structure_id=host.id, stopping_site_id=first.id)
+    doc.magnetic_field_rows[row.id] = row
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+
+    updated = find_analysis_workspace(doc, workspace["id"])
+    _regroup(
+        doc,
+        updated,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.26, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+
+    restored = doc.stopping_sites[first.id]
+    assert (restored.representative_job_id, restored.name) == (
+        relaxation_job_id(doc, low_b),
+        "Ground state",
+    )
+    assert [record.name for record in doc.stopping_sites.values() if record.stale_reason] == []
+    assert reconcile_stopping_sites(doc) == set()

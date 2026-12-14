@@ -1597,8 +1597,12 @@ defined by two of these modules, and a pinned count may only fall.
        relaxation has no record. One relaxation has one record while ungrouped,
        which the first analysis in tab order to group it takes. Custom names and
        notes stay with the analysis that gave them (its remembered annotations)
-       and do not travel with the record, except for the live siblings whose
-       grouping ``set_stopping_site_kind`` clears, which keep theirs. It runs when a project loads,
+       and do not travel with the record, except for the siblings whose
+       grouping ``set_stopping_site_kind`` clears, which keep theirs (their
+       remembered entries are then dropped). A re-applied grouping fills in a
+       remembered custom name and remembered notes separately, each only where
+       the record has none of its own; an ungrouped record is stripped on a
+       copy, so a reconcile that fails changes no record. It runs when a project loads,
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster

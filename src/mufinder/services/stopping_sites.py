@@ -1692,13 +1692,19 @@ def _update_preserved_annotations(
 
 
 def _take_annotation(record: StoppingSite, entry: Mapping[str, object]) -> None:
-    """Give ``record`` the custom name and notes a workspace remembers in ``entry``."""
+    """Give ``record`` the custom name and the notes a workspace remembers in ``entry``,
+    each only where ``record`` has none of its own."""
 
     raw_name = str(entry.get("name", "")).strip()
-    record.name_is_custom = entry.get("name_is_custom") is True and bool(raw_name)
-    record.name = raw_name if record.name_is_custom else ""
+    if (
+        entry.get("name_is_custom") is True
+        and raw_name
+        and not (record.name_is_custom and record.name.strip())
+    ):
+        record.name, record.name_is_custom = raw_name, True
     raw_notes = entry.get("notes")
-    record.notes = raw_notes if isinstance(raw_notes, str) else ""
+    if isinstance(raw_notes, str) and raw_notes.strip() and not record.notes.strip():
+        record.notes = raw_notes
 
 
 def _set(record: StoppingSite, **values: object) -> None:
@@ -1785,7 +1791,7 @@ def _cluster_records(
         if existing_match is not None:
             record = existing_match
             reserved_ids.add(record.id)
-            if preserved is not None and not _has_custom_annotation(record):
+            if preserved is not None:
                 _take_annotation(record, preserved)
         elif preserved is not None:
             entry_site_id = uuid_or_none(preserved.get("site_id"))
@@ -1886,7 +1892,8 @@ def _single_records(
             if record is None or record.id in used:
                 record = StoppingSite(id=uuid4(), created_at=utc_now())
             elif record.id not in keep_annotations:
-                record.name, record.name_is_custom, record.notes = "", False, ""
+                # A copy: the record stays as it was until the reconcile is written.
+                record = replace(record, name="", name_is_custom=False, notes="")
         used.add(record.id)
         charge_state = charge_state_for_job(candidate.job) or POSITIVE_MUON_CHARGE_STATE
         host_id = context.host_by_job.get(candidate.job.id) or candidate.site.source_structure_id
@@ -2905,7 +2912,12 @@ def reconcile_stopping_sites(
                     record, live + kept, same_record_in_live=same_record_in_live
                 ):
                     continue
-            elif not _kept_record_stays(record, usage):
+            elif not (
+                # A use by id follows the record; only a use of its old key needs a copy.
+                usage.has_uncovered_use(record, live + kept)
+                if same_record_in_live
+                else _kept_record_stays(record, usage)
+            ):
                 continue
         if same_record_in_live:
             record.id = uuid4()
@@ -4726,7 +4738,6 @@ def set_stopping_site_kind(
                 if other.id != record.id
                 and other.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
                 and other.workspace_id in cleared
-                and not other.stale_reason
             )
 
             detached_set = set(detached_workspace_ids)
@@ -4880,6 +4891,17 @@ def set_stopping_site_kind(
             reconcile_stopping_sites(document)
         finally:
             _KEEP_SIBLING_ANNOTATIONS.reset(token)
+        # A sibling that kept its custom name and notes carries them itself: its
+        # analysis no longer remembers them, so an edit to them is the one that stays.
+        if sibling_ids:
+            for workspace in document.analysis_workspaces.values():
+                kept_entries = [
+                    entry
+                    for entry in workspace.preserved_site_annotations
+                    if uuid_or_none(entry.get("site_id")) not in sibling_ids
+                ]
+                if len(kept_entries) != len(workspace.preserved_site_annotations):
+                    workspace.preserved_site_annotations = kept_entries
         reconciled = document.stopping_sites.get(record.id)
         if reconciled is None:
             raise RuntimeError(

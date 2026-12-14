@@ -4361,7 +4361,7 @@ def test_declining_to_reclassify_a_catalogued_site_changes_nothing(
 
 
 def test_reclassifying_a_grouped_catalogued_site_keeps_its_siblings(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    qapp, tmp_path: Path, confirmed_destructive_actions: list[dict[str, str]]
 ) -> None:
     """Reclassifying a site grouped with others, from the chooser, keeps each sibling the
     same site, with its name, notes and the rows that use it, through a reload."""
@@ -4386,12 +4386,12 @@ def test_reclassifying_a_grouped_catalogued_site_keeps_its_siblings(
     try:
         explorer._candidates_table.selectRow(_matched_row(explorer))
         qapp.processEvents()
-        asked = _answer_confirmations(monkeypatch, True)
+        confirmed_destructive_actions.clear()
 
         explorer._reclassify_site_button.click()
         qapp.processEvents()
 
-        (question,) = asked
+        (question,) = confirmed_destructive_actions
         assert (
             "each keeping its notes, any custom name and the rows that use it"
             in (question["detail"])

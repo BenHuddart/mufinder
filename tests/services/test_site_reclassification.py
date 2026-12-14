@@ -613,3 +613,98 @@ def test_reclassifying_a_site_of_another_host_keeps_its_siblings(tmp_path: Path)
         "Sibling custom",
     )
     assert noted.notes == "notes on sib three"
+
+
+def test_a_sibling_s_cleared_name_and_notes_stay_cleared_when_regrouped(tmp_path: Path) -> None:
+    """A sibling keeps its own name and notes once reclassification ungroups it, so
+    clearing them is not undone by its analysis's grouping being re-applied."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.stopping_sites import rename_stopping_site, set_site_notes
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+    assert rename_stopping_site(document, project.custom.id, "")
+    assert set_site_notes(document, project.noted.id, "")
+
+    workspace = find_analysis_workspace(document, project.workspace["id"])
+    host = document.structures[document.project.host_structure_id]
+    workspace["clustering"] = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, project.custom.representative_job_id, (0.25, 0.75, 0.25), 0.0, "4d"),
+            ClusterSpec(2, project.noted.representative_job_id, (0.25, 0.25, 0.75), 0.1, "4e"),
+        ],
+    )["clustering"]
+    store_workspaces(document, workspace)
+
+    custom = document.stopping_sites[project.custom.id]
+    noted = document.stopping_sites[project.noted.id]
+    assert (custom.origin_kind, custom.name_is_custom, custom.name) == (
+        "cluster",
+        False,
+        "4d · site 1",
+    )
+    assert (noted.origin_kind, noted.notes) == ("cluster", "")
+
+
+def test_a_sibling_kept_stale_by_a_row_keeps_its_name_as_the_confirmation_says(
+    tmp_path: Path,
+) -> None:
+    """A sibling site its analysis regrouped away, kept stale by a Magnetic Fields row,
+    is ungrouped by the reclassification like any sibling: it keeps its custom name, as
+    the confirmation says, and the row stays on it."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from tests.support.muon_sites import (
+        ClusterSpec,
+        bind_muon_relaxation_row,
+        clustered_workspace,
+        store_workspaces,
+    )
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    for record in (project.site, project.custom, project.noted):
+        bind_muon_relaxation_row(
+            document,
+            document.sites[record.representative_site_id],
+            document.jobs[record.representative_job_id],
+            POSITIVE_MUON_CHARGE_STATE,
+        )
+    # Regroup with the custom sibling's relaxation a member of the noted sibling's cluster.
+    workspace = find_analysis_workspace(document, project.workspace["id"])
+    host = document.structures[document.project.host_structure_id]
+    clustering = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, project.site.representative_job_id, (0.5, 0.25, 0.25), 0.0, "4c"),
+            ClusterSpec(2, project.noted.representative_job_id, (0.25, 0.25, 0.75), 0.1, "4e"),
+        ],
+    )["clustering"]
+    labels = {
+        str(project.site.representative_job_id): 1,
+        str(project.custom.representative_job_id): 2,
+        str(project.noted.representative_job_id): 2,
+    }
+    clustering["result"]["cluster_labels"] = [labels[job] for job in workspace["job_ids"]]
+    workspace["clustering"] = clustering
+    store_workspaces(document, workspace)
+    assert document.stopping_sites[project.custom.id].stale_reason
+
+    preview = preview_stopping_site_kind_change(document, project.site.id, "transition_state")
+    impact = site_reclassification_impact(document, preview)
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+
+    assert "Sibling site 'Sibling custom' keeps its name" in impact.names.splitlines()
+    custom = document.stopping_sites[project.custom.id]
+    assert (custom.origin_kind, custom.stale_reason, custom.name, custom.name_is_custom) == (
+        STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        "",
+        "Sibling custom",
+        True,
+    )
+    assert document.magnetic_field_rows[project.field_row.id].stopping_site_id == custom.id
+    assert reconcile_stopping_sites(document) == set()
