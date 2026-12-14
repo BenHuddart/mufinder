@@ -984,19 +984,14 @@ def group_site_with_siblings(
     from mufinder.domain.models import MagneticFieldRow
     from mufinder.science.magnetic_structure import MagneticStructureModel
     from mufinder.services.magnetic_structures import create_magnetic_structure
-    from mufinder.services.muon_sites_summary import (
-        build_muon_sites_summary_snapshot,
-        store_muon_sites_summary_snapshot,
-    )
     from mufinder.services.stopping_sites import (
-        reconcile_stopping_sites,
         rename_stopping_site,
         set_site_notes,
         stopping_sites,
     )
     from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
     from tests.support.magnetic_fields import z_moment_component
-    from tests.support.muon_sites import ClusterSpec, clustered_workspace, store_workspaces
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace, pin_workspace
 
     host = document.structures[document.project.host_structure_id]
     job_two = _relaxed_stopping_site(
@@ -1015,10 +1010,7 @@ def group_site_with_siblings(
         charge_state=charge_state,
         name="Cluster set",
     )
-    store_workspaces(document, workspace)
-    snapshot = build_muon_sites_summary_snapshot(workspace)
-    store_muon_sites_summary_snapshot(document, str(snapshot["charge_state"]), snapshot)
-    reconcile_stopping_sites(document)
+    pin_workspace(document, workspace)
 
     def by_job(target: Job):
         return next(r for r in stopping_sites(document) if r.representative_job_id == target.id)

@@ -571,3 +571,74 @@ def test_siblings_ungrouped_by_a_reclassification_stay_through_the_analysis_s_la
         STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
     )
     assert reconcile_stopping_sites(document) == set()
+
+
+def test_a_sibling_another_analysis_added_after_its_grouping_keeps_its_record(
+    tmp_path: Path,
+) -> None:
+    """A sibling's relaxation that another analysis holds ungrouped (added after its
+    grouping was applied) is an ungrouped relaxation once the grouping is cleared, and
+    keeps its record."""
+
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+    from tests.support.muon_sites import (
+        ClusterSpec,
+        bind_muon_relaxation_row,
+        clustered_workspace,
+        store_workspaces,
+    )
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    host = document.structures[document.project.host_structure_id]
+    custom_job = project.custom.representative_job_id
+    noted_job = project.noted.representative_job_id
+    other = clustered_workspace(
+        host, [ClusterSpec(1, noted_job, (0.25, 0.25, 0.75), 0.0, "4e")], name="Later"
+    )
+    # Labels follow the completed relaxations' order: the noted sibling's, then the
+    # custom one's, which joined after the grouping (label 0).
+    for record in (project.noted, project.custom):
+        bind_muon_relaxation_row(
+            document,
+            document.sites[record.representative_site_id],
+            document.jobs[record.representative_job_id],
+            "positive_muon",
+        )
+    other["job_ids"] = [str(noted_job), str(custom_job)]
+    result = other["clustering"]["result"]
+    result["cluster_labels"] = [1, 0]
+    result["clusters"][0]["representative_index"] = 0
+    store_workspaces(document, *analysis_workspaces(document), other)
+    assert document.stopping_sites[project.custom.id].workspace_id is not None
+
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+
+    custom = document.stopping_sites[project.custom.id]
+    assert custom.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    assert custom.name == "Sibling custom"
+    assert document.magnetic_field_rows[project.field_row.id].stopping_site_id == custom.id
+    assert reconcile_stopping_sites(document) == set()
+
+
+def test_reclassifying_a_site_of_another_host_keeps_its_siblings(tmp_path: Path) -> None:
+    """Siblings keep their records whichever host is active when their site changes."""
+
+    from tests.support.structures import host_structure
+
+    service = ProjectService()
+    project = grouped_siblings_project(service, tmp_path)
+    document = project.document
+    other_host = host_structure()
+    service.add_structure(document, other_host)
+    document.project.host_structure_id = other_host.id
+
+    set_stopping_site_kind(document, project.site.id, "transition_state")
+
+    custom = document.stopping_sites[project.custom.id]
+    noted = document.stopping_sites[project.noted.id]
+    assert (custom.origin_kind, custom.name) == (
+        STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        "Sibling custom",
+    )
+    assert noted.notes == "notes on sib three"

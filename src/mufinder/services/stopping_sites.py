@@ -4416,7 +4416,7 @@ def preview_stopping_site_kind_change(
                 # The sibling cluster sites whose grouping is cleared with this one's.
                 sibling_site_names.extend(
                     other.name
-                    for other in stopping_sites(document)
+                    for other in stopping_sites(document, all_hosts=True)
                     if other.id != resolved.record.id
                     and other.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
                     and other.workspace_id == workspace.id
@@ -4551,15 +4551,21 @@ def _ungroup_siblings_in_place(
     cleared = set(cleared_workspace_ids)
     if not cleared:
         return
-    still_grouped_jobs = {
-        job_id
-        for workspace in document.analysis_workspaces.values()
-        if workspace.id not in cleared and _workspace_result(workspace) is not None
-        for job_id in workspace.job_ids
-    }
+    # The relaxations the reconcile will leave grouped: those of each analysis still
+    # grouped, less any added after its grouping was applied.
+    still_grouped_jobs: set[UUID] = set()
+    context: _Context | None = None
+    for workspace in document.analysis_workspaces.values():
+        result = _workspace_result(workspace)
+        if workspace.id in cleared or result is None:
+            continue
+        if context is None:
+            context = _context(document)
+        _members, ungrouped = _member_job_ids(workspace, result, context)
+        still_grouped_jobs |= set(workspace.job_ids) - ungrouped
     taken_jobs: set[UUID] = set()
     for workspace_id in cleared_workspace_ids:
-        for other in stopping_sites(document):
+        for other in stopping_sites(document, all_hosts=True):
             if (
                 other.id == reclassified_id
                 or other.origin_kind != STOPPING_SITE_CLUSTER_ORIGIN
