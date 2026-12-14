@@ -6,7 +6,7 @@ import copy
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -4773,3 +4773,320 @@ def test_a_failed_regroup_changes_no_record(project, monkeypatch) -> None:
     reconcile_stopping_sites(doc)
     restored = doc.stopping_sites[first.id]
     assert (restored.origin_kind, restored.name) == (STOPPING_SITE_CLUSTER_ORIGIN, "Ground state")
+
+
+def _left_as_main_left_it(document, workspace_id: str, records) -> None:
+    """Put the ungrouped records of ``records`` in the state a cleared grouping saved by
+    main leaves them: each a new record under a default name, its analysis remembering
+    the custom name and notes under the old id, and rows naming the old id."""
+
+    workspace = document.analysis_workspaces[UUID(workspace_id)]
+    entries = []
+    for old in records:
+        current = document.stopping_sites.get(old.id)
+        if current is None or current.origin_kind != STOPPING_SITE_SINGLE_RELAXATION_ORIGIN:
+            continue
+        del document.stopping_sites[old.id]
+        fresh = replace(current, id=uuid4(), name="", name_is_custom=False, notes="")
+        document.stopping_sites[fresh.id] = fresh
+        if (old.name_is_custom or old.notes) and old.representative_job_id in workspace.job_ids:
+            entries.append(
+                {
+                    "site_id": str(old.id),
+                    "name": old.name,
+                    "name_is_custom": old.name_is_custom,
+                    "notes": old.notes,
+                    "representative_job_id": str(old.representative_job_id),
+                    "member_job_ids": [str(job) for job in old.member_job_ids],
+                    "fractional_position": list(old.fractional_position),
+                }
+            )
+    workspace.preserved_site_annotations = entries
+
+
+@pytest.mark.parametrize("charge_state", [POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE])
+@pytest.mark.parametrize("route", ["clear grouping", "remove from analysis", "reclassify"])
+def test_re_applying_a_grouping_saved_by_main_brings_its_rows_back(
+    tmp_path: Path, route: str, charge_state: str
+) -> None:
+    """A project whose grouping main cleared remembers the old site ids that rows still
+    name; re-applying the grouping brings those sites back under their ids, so the rows
+    read ready again."""
+
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+    from mufinder.services.project_service import ProjectService
+    from mufinder.services.stopping_sites import set_stopping_site_kind
+    from tests.support.energy_barriers import grouped_siblings_project
+
+    service = ProjectService()
+    project = grouped_siblings_project(service, tmp_path, charge_state=charge_state)
+    document = project.document
+    workspace_id = project.workspace["id"]
+    grouping = copy.deepcopy(find_analysis_workspace(document, workspace_id)["clustering"])
+    records = [copy.deepcopy(r) for r in (project.site, project.custom, project.noted)]
+    kept_jobs = None
+    if route == "clear grouping":
+        _ungroup_by(route, document, workspace_id, [])
+    elif route == "remove from analysis":
+        _ungroup_by(route, document, workspace_id, [project.noted.representative_job_id])
+        kept_jobs = {project.site.representative_job_id, project.custom.representative_job_id}
+    else:
+        set_stopping_site_kind(document, project.site.id, "transition_state")
+        kept_jobs = {project.custom.representative_job_id, project.noted.representative_job_id}
+    _left_as_main_left_it(document, workspace_id, records)
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+    field_row = document.magnetic_field_rows[project.field_row.id]
+    assert project.custom.id not in document.stopping_sites
+
+    workspace = find_analysis_workspace(document, workspace_id)
+    clustering = copy.deepcopy(grouping)
+    if kept_jobs is not None:
+        result = clustering["result"]
+        result["clusters"] = [
+            cluster
+            for cluster in result["clusters"]
+            if UUID(cluster["representative_job_id"]) in kept_jobs
+        ]
+        result.pop("cluster_labels", None)
+    workspace["clustering"] = clustering
+    store_workspaces(document, workspace)
+
+    custom = document.stopping_sites[project.custom.id]
+    assert (custom.origin_kind, custom.name, custom.name_is_custom) == (
+        STOPPING_SITE_CLUSTER_ORIGIN,
+        "Sibling custom",
+        True,
+    )
+    assert field_row.stopping_site_id == custom.id
+    assert str(magnetic_field_row_status_detail(document, field_row).status) == "ready"
+    if route != "remove from analysis":
+        # No row names the noted site's old id: its relaxation's record takes the notes.
+        (noted,) = [
+            r
+            for r in document.stopping_sites.values()
+            if r.representative_job_id == project.noted.representative_job_id
+        ]
+        assert (noted.origin_kind, noted.notes) == (
+            STOPPING_SITE_CLUSTER_ORIGIN,
+            "notes on sib three",
+        )
+    assert reconcile_stopping_sites(document) == set()
+
+
+_SIBLING_POSITIONS = {
+    "J1": ((0.5, 0.25, 0.25), "4c"),
+    "J2": ((0.25, 0.75, 0.25), "4d"),
+    "J3": ((0.25, 0.25, 0.75), "4e"),
+}
+
+
+def _shared_relaxations_project(tmp_path: Path):
+    """Analysis ``Cluster set`` groups J1 (custom name), J2 (notes) and J3 (plain), each
+    with a Magnetic Fields row; returns the project, its job ids and a row-state reader."""
+
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
+    from mufinder.services.project_service import ProjectService
+    from tests.support.energy_barriers import grouped_siblings_project
+
+    project = grouped_siblings_project(ProjectService(), tmp_path)
+    document = project.document
+    jobs = {
+        "J1": project.site.representative_job_id,
+        "J2": project.custom.representative_job_id,
+        "J3": project.noted.representative_job_id,
+    }
+    assert rename_stopping_site(document, project.site.id, "Ground custom")
+    assert rename_stopping_site(document, project.custom.id, "")
+    assert set_site_notes(document, project.custom.id, "notes on two")
+    assert set_site_notes(document, project.noted.id, "")
+    rows = {"MF2": project.field_row.id}
+    for label, record in (("MF1", project.site), ("MF3", project.noted)):
+        row = replace(
+            document.magnetic_field_rows[project.field_row.id],
+            id=uuid4(),
+            label=label,
+            stopping_site_id=record.id,
+        )
+        document.magnetic_field_rows[row.id] = row
+        rows[label] = row.id
+    assert isinstance(document.magnetic_field_rows[rows["MF1"]], MagneticFieldRow)
+
+    def row_states(doc) -> dict[str, str]:
+        return {
+            label: str(
+                magnetic_field_row_status_detail(doc, doc.magnetic_field_rows[row_id]).status
+            )
+            for label, row_id in sorted(rows.items())
+        }
+
+    return project, jobs, row_states
+
+
+def _grouping_of(document, jobs, names) -> dict:
+    host = document.structures[document.project.host_structure_id]
+    specs = [
+        ClusterSpec(
+            index,
+            jobs[name],
+            *_SIBLING_POSITIONS[name][:1],
+            0.1 * index,
+            _SIBLING_POSITIONS[name][1],
+        )
+        for index, name in enumerate(names, start=1)
+    ]
+    return clustered_workspace(host, specs)["clustering"]
+
+
+def _set_grouping(document, workspace_id: str, clustering) -> None:
+    """Store analysis ``workspace_id`` grouped by ``clustering``, or cleared when ``None``."""
+
+    from mufinder.services.analysis_grouping import cleared_clustering_state
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+
+    workspaces = analysis_workspaces(document)
+    for workspace in workspaces:
+        if workspace["id"] == workspace_id:
+            workspace["clustering"] = (
+                clustering
+                if clustering is not None
+                else cleared_clustering_state(workspace["clustering"])
+            )
+    store_workspaces(document, *workspaces)
+
+
+def _add_analysis(document, jobs, name: str, names, *, grouped: bool = True) -> str:
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+
+    workspace = {
+        "id": str(uuid4()),
+        "name": name,
+        "charge_state": POSITIVE_MUON_CHARGE_STATE,
+        "host_structure_id": str(document.project.host_structure_id),
+        "job_ids": [str(jobs[n]) for n in names],
+        "clustering": _grouping_of(document, jobs, names) if grouped else {},
+    }
+    store_workspaces(document, *analysis_workspaces(document), workspace)
+    return workspace["id"]
+
+
+def _record_of(document, workspace_id: str, job):
+    return next(
+        r
+        for r in document.stopping_sites.values()
+        if str(r.workspace_id) == workspace_id
+        and r.representative_job_id == job
+        and not r.stale_reason
+    )
+
+
+def test_an_analysis_sharing_relaxations_with_an_ungrouped_one_detaches_no_more_rows_than_main(
+    tmp_path: Path,
+) -> None:
+    """Grouping, naming and clearing a second analysis that holds the same relaxations
+    leaves at least the rows main leaves attached (main: MF1 and MF2 ready, MF3 detached)."""
+
+    from mufinder.services.project_service import ProjectService
+
+    project, jobs, row_states = _shared_relaxations_project(tmp_path)
+    document = project.document
+    a = project.workspace["id"]
+    a_grouping = _grouping_of(document, jobs, ["J1", "J2", "J3"])
+    b_names = ["J1", "J2", "J3"]
+    b = _add_analysis(document, jobs, "B", b_names, grouped=False)
+
+    _set_grouping(document, a, None)
+    _set_grouping(document, b, _grouping_of(document, jobs, b_names))
+    assert rename_stopping_site(document, _record_of(document, b, jobs["J1"]).id, "B name")
+    assert set_site_notes(document, _record_of(document, b, jobs["J2"]).id, "B notes")
+    _set_grouping(document, a, copy.deepcopy(a_grouping))
+    _set_grouping(document, b, None)
+    _set_grouping(document, a, None)
+    _set_grouping(document, b, _grouping_of(document, jobs, b_names))
+    _set_grouping(document, a, copy.deepcopy(a_grouping))
+    service = ProjectService()
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+
+    states = row_states(document)
+    assert (states["MF1"], states["MF2"]) == ("ready", "ready")
+    assert states["MF3"] == "ready"
+    # Names and notes stay with the analysis that gave them.
+    names = {
+        (str(r.workspace_id), r.representative_job_id): (r.name, r.notes)
+        for r in document.stopping_sites.values()
+        if r.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN and not r.stale_reason
+    }
+    assert names[(a, jobs["J1"])][0] == "Ground custom"
+    assert names[(a, jobs["J2"])][1] == "notes on two"
+    assert names[(b, jobs["J1"])][0] == "B name"
+    assert names[(b, jobs["J2"])][1] == "B notes"
+    assert reconcile_stopping_sites(document) == set()
+
+
+def test_three_analyses_sharing_a_relaxation_detach_no_more_rows_than_main(tmp_path: Path) -> None:
+    """Clearing and re-applying three analyses that share J1, twice, leaves at least the
+    rows main leaves attached (main: MF1 and MF2 ready, MF3 detached)."""
+
+    from mufinder.services.project_service import ProjectService
+
+    project, jobs, row_states = _shared_relaxations_project(tmp_path)
+    document = project.document
+    a = project.workspace["id"]
+    groupings = {a: _grouping_of(document, jobs, ["J1", "J2", "J3"])}
+    b = _add_analysis(document, jobs, "B", ["J1", "J2"])
+    c = _add_analysis(document, jobs, "Cc", ["J1", "J3"])
+    groupings[b] = _grouping_of(document, jobs, ["J1", "J2"])
+    groupings[c] = _grouping_of(document, jobs, ["J1", "J3"])
+    assert rename_stopping_site(document, _record_of(document, b, jobs["J1"]).id, "B J1")
+    assert rename_stopping_site(document, _record_of(document, c, jobs["J1"]).id, "C J1")
+
+    for _round in range(2):
+        for workspace_id in (a, b, c):
+            _set_grouping(document, workspace_id, None)
+        for workspace_id in (c, a, b):
+            _set_grouping(document, workspace_id, copy.deepcopy(groupings[workspace_id]))
+    service = ProjectService()
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+
+    states = row_states(document)
+    assert (states["MF1"], states["MF2"]) == ("ready", "ready")
+    assert states["MF3"] == "ready"
+    assert _record_of(document, a, jobs["J1"]).name == "Ground custom"
+    assert _record_of(document, b, jobs["J1"]).name == "B J1"
+    assert _record_of(document, c, jobs["J1"]).name == "C J1"
+    assert reconcile_stopping_sites(document) == set()
+
+
+def test_a_name_and_notes_given_to_an_ungrouped_site_stay_when_an_analysis_groups_it(
+    project,
+) -> None:
+    """The name belongs to the site: a custom name and notes given while the relaxation is
+    ungrouped stay on its record when an analysis groups it."""
+
+    _service, doc, host = project
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
+    cleared = clustered_workspace(host, [ClusterSpec(1, relaxation_job_id(doc, low_a))])
+    _ungroup_by("clear grouping", doc, workspace["id"], [])
+    (single,) = [r for r in _singles(doc) if r.representative_site_id == low_a.id]
+    assert rename_stopping_site(doc, single.id, "Named while ungrouped")
+    assert set_site_notes(doc, single.id, "Noted while ungrouped")
+
+    other = {**cleared, "name": "Later analysis"}
+    from mufinder.services.analysis_workspaces import analysis_workspaces
+
+    store_workspaces(doc, *analysis_workspaces(doc), other)
+
+    grouped = doc.stopping_sites[single.id]
+    assert (str(grouped.workspace_id), grouped.origin_kind) == (
+        other["id"],
+        STOPPING_SITE_CLUSTER_ORIGIN,
+    )
+    assert (grouped.name, grouped.name_is_custom, grouped.notes) == (
+        "Named while ungrouped",
+        True,
+        "Noted while ungrouped",
+    )

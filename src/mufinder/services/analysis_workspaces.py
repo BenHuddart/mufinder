@@ -546,6 +546,56 @@ def relaxation_removal_note(document: ProjectDocument | None, job_ids: Iterable[
     return f"{text}."
 
 
+def removal_annotation_note(
+    document: ProjectDocument | None, workspace_id: object, job_ids: Iterable[UUID | str]
+) -> str:
+    """Return what removing ``job_ids`` from a grouped analysis does to its sites' names.
+
+    For the ``Remove from analysis`` confirmation: the custom names and notes of
+    a site whose relaxations all leave are discarded, and the analysis's other
+    annotated sites show default names until its grouping is re-applied, when it
+    gives them back. ``""`` when no site of the grouping has a custom name or notes.
+    """
+
+    removed = {job for job in map(uuid_or_none, job_ids) if job is not None}
+    annotated = _stopping_sites.annotated_analysis_sites(document, workspace_id)
+    lost = [
+        record
+        for record in annotated
+        if set(record.member_job_ids or [record.representative_job_id]) <= removed
+    ]
+    if not annotated:
+        return ""
+    if len(lost) == len(annotated):
+        return "Custom names and notes of the removed relaxations' sites are discarded."
+    waiting = "show default names and no notes until its grouping is re-applied"
+    if lost:
+        return (
+            "Custom names and notes of the removed relaxations' sites are discarded; "
+            f"its other sites {waiting}."
+        )
+    return f"Its sites {waiting}."
+
+
+def deletion_annotation_note(document: ProjectDocument | None, workspace_id: object) -> str:
+    """Return what deleting analysis ``workspace_id`` does to its sites' names.
+
+    For the ``Delete analysis`` confirmation: the custom names and notes given to
+    its sites, live or remembered for a re-applied grouping, are discarded. ``""``
+    when there are none.
+    """
+
+    workspace = (
+        document.analysis_workspaces.get(uuid_or_none(workspace_id))  # type: ignore[arg-type]
+        if document is not None
+        else None
+    )
+    remembered = workspace is not None and bool(workspace.preserved_site_annotations)
+    if remembered or _stopping_sites.annotated_analysis_sites(document, workspace_id):
+        return "Custom names and notes given to its sites are discarded."
+    return ""
+
+
 def release_removed_relaxations(
     document: ProjectDocument | None, job_ids: Iterable[UUID | str]
 ) -> tuple[WorkspaceRemovalResult, ...]:

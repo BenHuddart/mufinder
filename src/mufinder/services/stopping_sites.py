@@ -430,6 +430,24 @@ def stopping_site_by_key(document: ProjectDocument | None, key: str) -> Stopping
     return stopping_sites_by_key(document).get(key)
 
 
+def annotated_analysis_sites(
+    document: ProjectDocument | None, workspace_id: object
+) -> list[StoppingSite]:
+    """Return the live sites of analysis ``workspace_id``'s grouping that carry a custom
+    name or notes, on every host."""
+
+    target = uuid_or_none(workspace_id)
+    return [
+        record
+        for record in stopping_sites(document, all_hosts=True)
+        if record.workspace_id == target
+        and target is not None
+        and record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+        and not record.stale_reason
+        and _has_custom_annotation(record)
+    ]
+
+
 def stopping_sites_by_key(document: ProjectDocument | None) -> dict[str, StoppingSite]:
     """Return :func:`stopping_site_by_key` of every source key a record carries, read once."""
 
@@ -1703,6 +1721,53 @@ def _update_preserved_annotations(
         workspace.preserved_site_annotations = updated
 
 
+def _hand_on_named_ids(
+    live: list[StoppingSite],
+    existing: Sequence[StoppingSite],
+    named_by_rows: Callable[[], set[UUID]],
+) -> None:
+    """Give a live record the id of a relaxation's record that rows name and that is gone.
+
+    A relaxation's record leaves the live records when another analysis now
+    groups it (its own grouping was cleared, or it is a record that grouping
+    took over). The first live record that stands for the relaxation, in tab
+    order, takes its id when no row names that record's own id, so rows that
+    name the old record stay on the relaxation's site.
+    """
+
+    live_ids = {record.id for record in live}
+    candidates = [
+        record
+        for record in existing
+        if record.id not in live_ids
+        and record.representative_job_id is not None
+        and record.origin_kind
+        in (STOPPING_SITE_CLUSTER_ORIGIN, STOPPING_SITE_SINGLE_RELAXATION_ORIGIN)
+    ]
+    if not candidates:
+        return
+    standing: dict[UUID, int] = {}
+    for position, record in enumerate(live):
+        if record.representative_job_id is not None and record.origin_kind in (
+            STOPPING_SITE_CLUSTER_ORIGIN,
+            STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        ):
+            standing.setdefault(record.representative_job_id, position)
+    candidates = [r for r in candidates if r.representative_job_id in standing]
+    if not candidates:
+        return
+    named = named_by_rows()
+    for record in sorted(candidates, key=lambda item: item.stale_reason in _ORPHAN_REASONS):
+        if record.id not in named:
+            continue
+        position = standing.get(record.representative_job_id)  # type: ignore[arg-type]
+        if position is None or live[position].id in named:
+            continue
+        # A copy: the record stays as it was until the reconcile is written.
+        live[position] = replace(live[position], id=record.id)
+        del standing[record.representative_job_id]  # type: ignore[arg-type]
+
+
 def _take_annotation(record: StoppingSite, entry: Mapping[str, object]) -> None:
     """Give ``record`` the custom name and the notes a workspace remembers in ``entry``,
     each only where ``record`` has none of its own."""
@@ -1733,6 +1798,7 @@ def _cluster_records(
     *,
     reserved_ids: set[UUID],
     singles_by_job: dict[UUID, StoppingSite],
+    named_by_rows: Callable[[], set[UUID]],
 ) -> tuple[list[StoppingSite], set[UUID]]:
     """Return the records of ``workspace``'s clusters and its ungrouped relaxation jobs.
 
@@ -1744,7 +1810,8 @@ def _cluster_records(
     which it then leaves): a record follows its relaxation into and out of a
     grouping. A record without a custom name or notes of its own takes those the
     annotation remembers; an unmatched annotation gives a new record its id when
-    that id is free.
+    that id is free. A remembered site that is in the project no more but that
+    rows still name (``named_by_rows``) comes back under its id instead.
     """
 
     ranked = ranked_distinct_sites(result)
@@ -1776,6 +1843,13 @@ def _cluster_records(
         # A remembered site that is now an ungrouped relaxation's record is that
         # record; otherwise the representative relaxation's ungrouped record is.
         entry = preserved_matched.get(index)
+        entry_id = uuid_or_none(entry.get("site_id")) if entry is not None else None
+        if (
+            entry_id is not None
+            and entry_id not in document.stopping_sites
+            and entry_id in named_by_rows()
+        ):
+            continue
         remembered = (
             ungrouped_records.get(uuid_or_none(entry.get("site_id")))  # type: ignore[arg-type]
             if entry is not None
@@ -2804,12 +2878,17 @@ def reconcile_stopping_sites(
     Builds one record per cluster of every grouped workspace and one per
     eligible relaxed site that no grouped workspace includes, matching
     existing records and any workspace-remembered custom annotations from a
-    cleared grouping so ids, custom names and notes survive. A record follows
-    its relaxation into and out of a grouping, by every route: a cluster no
-    grouping keeps becomes its representative relaxation's ungrouped record
-    (without its custom name and notes, which its workspace remembers, unless
-    it is a sibling of a site being reclassified), and a cluster takes its
-    representative relaxation's ungrouped record. Refreshes default
+    cleared grouping so ids, custom names and notes survive. Within one
+    analysis a record follows its relaxation into and out of the grouping, by
+    every route: a cluster no grouping keeps becomes its representative
+    relaxation's ungrouped record (without its custom name and notes, which its
+    workspace remembers, unless it is a sibling of a site being reclassified),
+    and a cluster takes its representative relaxation's ungrouped record, or a
+    remembered id that rows still name and no record has. A record rows name
+    that leaves the live records hands its id to the live record now standing
+    for its relaxation (:func:`_hand_on_named_ids`). When analyses share
+    relaxations, a record another analysis still groups can be replaced: a
+    known limit. Refreshes default
     names; remembers pruned custom-annotated cluster records on ungrouped
     workspaces while at least one member relaxation remains eligible in the
     workspace; keeps an unmatched record only while a downstream row uses it and
@@ -2845,6 +2924,21 @@ def reconcile_stopping_sites(
         key=lambda item: (item.position, item.created_at, str(item.id)),
     )
     reserved_ids: set[UUID] = {record.id for record in existing}
+    named: list[set[UUID]] = []
+
+    def named_by_rows() -> set[UUID]:
+        """The record ids downstream rows name, read once."""
+
+        if not named:
+            named.append(
+                {
+                    entry.stopping_site_id
+                    for entry in _usage_index(document).entries
+                    if entry.stopping_site_id is not None
+                }
+            )
+        return named[0]
+
     # Each relaxation's ungrouped record, a live one before a stale one.
     singles_by_job: dict[UUID, StoppingSite] = {}
     for record in sorted(previous_singles, key=lambda item: item.stale_reason in _ORPHAN_REASONS):
@@ -2865,6 +2959,7 @@ def reconcile_stopping_sites(
             context,
             reserved_ids=reserved_ids,
             singles_by_job=singles_by_job,
+            named_by_rows=named_by_rows,
         )
         if records:
             grouped[workspace.id] = workspace
@@ -2902,6 +2997,7 @@ def reconcile_stopping_sites(
     live.extend(_uep_records(document, previous_uep))
     live.extend(_transition_state_records(document, previous_ts, context))
 
+    _hand_on_named_ids(live, existing, named_by_rows)
     live_ids = {record.id for record in live}
     live_keys = {record.source_key for record in live if record.source_key}
     usage: _UsageIndex | None = None

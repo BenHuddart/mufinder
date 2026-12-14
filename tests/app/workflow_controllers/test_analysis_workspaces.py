@@ -382,6 +382,7 @@ def test_delete_confirms_then_removes_the_workspace_and_its_pin(
     assert prompt["text"] == "Delete analysis 'Preliminary'?"
     assert prompt["accept_label"] == "Delete"
     assert "that pin is removed too" in prompt["detail"]
+    assert "Custom names" not in prompt["detail"]
     assert [w["id"] for w in analysis_workspaces(harness.document)] == [kept["id"]]
     assert muon_sites_summary_snapshots(harness.document) == {}
     assert harness.routes == ["muon_analysis"]
@@ -735,6 +736,7 @@ def test_remove_relaxations_confirms_clears_grouping_and_unpins(
     assert prompt["reject_label"] == "Cancel"
     assert "underlying relaxation jobs stay" in prompt["detail"]
     assert "applied clustering and its Muon Sites summary pin will be cleared" in prompt["detail"]
+    assert "Custom names" not in prompt["detail"]
     (updated,) = analysis_workspaces(harness.document)
     assert updated["job_ids"] == [str(job_b)]
     assert updated["clustering"]["result"] is None
@@ -786,3 +788,65 @@ def test_a_pinned_analysis_that_changed_opens_the_analysis_tab(harness: _Harness
     harness.controller().focus_pinned_site("ws", 1)
 
     assert harness.statuses == ["The pinned analysis has changed — opened the Analysis tab instead"]
+
+
+def _annotated_harness(tmp_path: Path):
+    """A harness on a project whose grouped analysis has a custom-named site, a site with
+    notes and a plain one (:func:`tests.support.energy_barriers.grouped_siblings_project`)."""
+
+    from tests.support.energy_barriers import grouped_siblings_project
+
+    service = ProjectService()
+    project = grouped_siblings_project(service, tmp_path)
+    document = project.document
+    host = document.structures[document.project.host_structure_id]
+    return _Harness(service=service, document=document, host=host), project
+
+
+def test_deleting_an_analysis_says_its_custom_names_and_notes_are_discarded(
+    tmp_path: Path, confirmed_destructive_actions
+) -> None:
+    harness, project = _annotated_harness(tmp_path)
+
+    harness.controller().delete_workspace(project.workspace["id"])
+
+    (prompt,) = confirmed_destructive_actions
+    assert prompt["detail"].endswith(" Custom names and notes given to its sites are discarded.")
+    custom = harness.document.stopping_sites[project.custom.id]
+    noted = harness.document.stopping_sites[project.noted.id]
+    assert (custom.name_is_custom, noted.notes) == (False, "")
+
+
+def test_removing_relaxations_says_which_names_and_notes_are_discarded_and_which_wait(
+    tmp_path: Path, confirmed_destructive_actions
+) -> None:
+    harness, project = _annotated_harness(tmp_path)
+    workspace_id = project.workspace["id"]
+
+    harness.controller().remove_relaxations(workspace_id, [project.noted.representative_job_id])
+
+    (prompt,) = confirmed_destructive_actions
+    assert prompt["detail"].endswith(
+        " Custom names and notes of the removed relaxations' sites are discarded; its other"
+        " sites show default names and no notes until its grouping is re-applied."
+    )
+    document = harness.document
+    assert document.stopping_sites[project.custom.id].name_is_custom is False
+    assert document.stopping_sites[project.noted.id].notes == ""
+    remembered = document.analysis_workspaces[UUID(workspace_id)].preserved_site_annotations
+    assert [entry["name"] for entry in remembered] == ["Sibling custom"]
+
+
+def test_removing_a_plain_site_s_relaxation_says_the_named_sites_wait_for_a_regroup(
+    tmp_path: Path, confirmed_destructive_actions
+) -> None:
+    harness, project = _annotated_harness(tmp_path)
+
+    harness.controller().remove_relaxations(
+        project.workspace["id"], [project.site.representative_job_id]
+    )
+
+    (prompt,) = confirmed_destructive_actions
+    assert prompt["detail"].endswith(
+        " Its sites show default names and no notes until its grouping is re-applied."
+    )

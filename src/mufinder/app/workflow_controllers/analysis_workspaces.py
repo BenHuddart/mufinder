@@ -35,10 +35,12 @@ from mufinder.services.analysis_workspaces import (
     apply_grouping_confirmation,
     default_workspace_state,
     delete_analysis_workspace,
+    deletion_annotation_note,
     find_analysis_workspace,
     pin_analysis_workspace,
     pinned_charge_states,
     record_grouping_applied,
+    removal_annotation_note,
     remove_relaxations_from_workspace,
     set_analysis_workspaces,
     validate_pin_analysis_workspace,
@@ -246,6 +248,8 @@ class AnalysisWorkspacesController:
         )
         if pinned_charge_states(document, workspace_id):
             detail += " Its sites are pinned to the Muon Sites summary; that pin is removed too."
+        if names := deletion_annotation_note(document, workspace_id):
+            detail += f" {names}"
         if not workflow_table_utils.confirm_destructive(
             self._deps.dialog_parent(),
             "Delete analysis",
@@ -344,6 +348,8 @@ class AnalysisWorkspacesController:
                 "Its applied clustering will be cleared; your clustering method and "
                 "tolerances are kept."
             )
+        if had_grouping and (names := removal_annotation_note(document, workspace_id, matching)):
+            detail_parts.append(names)
         if not workflow_table_utils.confirm_destructive(
             self._deps.dialog_parent(),
             "Remove from analysis",
