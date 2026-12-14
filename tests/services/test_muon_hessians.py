@@ -9,10 +9,10 @@ from uuid import UUID
 
 import pytest
 
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun
 from mufinder.domain.workflows import (
-    MUON_RELAXATION_DEFINITION_CALC_TYPE,
     QUANTUM_SINGLEPOINT_CALC_TYPE,
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
 )
@@ -29,7 +29,10 @@ from mufinder.services.quantum_results import (
     PHONON_SCOPE_MUON_ONLY,
     HessianVerdictKind,
 )
-from mufinder.services.source_candidates import PhononZpeSource
+from mufinder.services.source_candidates import (
+    PhononZpeSource,
+    muon_relaxation_rows_by_job,
+)
 from mufinder.services.stopping_sites import create_transition_state_site
 from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
 
@@ -392,18 +395,27 @@ def test_only_the_runs_own_recorded_symmetry_constraint_holds_the_muon(
         run.convergence_achieved = None
     if change == "row_says_symmetry":
         # The row's settings now (or the hop's symmetry now) do not upgrade the run.
-        relaxations = CalculationDefinition(
-            workflow_stage=WorkflowStage.MUON_RELAXATION,
-            calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        job = document.jobs[run.job_id]
+        host_id = document.project.host_structure_id
+        assert host_id is not None and document.project_root is not None
+        ProjectService().register_muon_relaxation_definition(
+            document,
+            input_structure_id=host_id,
             parameters={
-                "configuration": {
-                    "rows": [
-                        {"label": document.jobs[run.job_id].label, "muon_constraint": "symmetry"}
-                    ]
-                }
+                "rows": [
+                    {
+                        "label": job.label,
+                        "initial_fractional_position": [0.25, 0.25, 0.25],
+                        "muon_constraint": "symmetry",
+                    }
+                ]
+            },
+            output_directory=document.project_root / "files" / "muon_relaxation",
+            job_ids_by_label={
+                f"{muon_charge_state_prefix(POSITIVE_MUON_CHARGE_STATE)}:{job.label}": str(job.id)
             },
         )
-        document.calculations[relaxations.id] = relaxations
+        assert muon_relaxation_rows_by_job(document)[job.id]["muon_constraint"] == "symmetry"
 
     line = muon_hessian_line(document, record.source_key, role="saddle")
 
