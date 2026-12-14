@@ -2285,7 +2285,7 @@ def test_charge_specific_by_charge_ts_metadata_is_used_for_symmetry_locus(qapp, 
 
 
 def test_marking_a_grouped_site_as_a_transition_state_keeps_its_siblings(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    qapp, tmp_path: Path, confirmed_destructive_actions: list[dict[str, str]]
 ) -> None:
     """The catalogue's question says the siblings keep their names, notes and rows, and
     after it each sibling is the same site, listed under the name the question gave."""
@@ -2298,18 +2298,12 @@ def test_marking_a_grouped_site_as_a_transition_state_keeps_its_siblings(
     document = project.document
     dialog = _dialog(document, site_id=project.site.id)
     dialog.pinned_only_box.setChecked(False)
-    asked: list[str] = []
-
-    def _accept(_parent, title, text, detail="", accept_label="Remove", **kwargs) -> bool:
-        asked.append(detail)
-        return True
-
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _accept)
     try:
         assert dialog.select_site(project.site.id)
         dialog.reclassify_button.click()
 
-        (detail,) = asked
+        (prompt,) = confirmed_destructive_actions
+        detail = prompt["detail"]
         assert (
             "2 sibling sites lose the grouping and become ungrouped relaxations, each keeping "
             "its notes, any custom name and the rows that use it; 1 without a custom name "

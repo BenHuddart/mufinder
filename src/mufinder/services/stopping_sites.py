@@ -4563,8 +4563,18 @@ def _ungroup_siblings_in_place(
             context = _context(document)
         _members, ungrouped = _member_job_ids(workspace, result, context)
         still_grouped_jobs |= set(workspace.job_ids) - ungrouped
+    # In tab order, so which of two analyses' siblings of one relaxation stays does
+    # not depend on the order the workspaces were loaded in.
+    ordered_ids = [
+        workspace.id
+        for workspace in sorted(
+            document.analysis_workspaces.values(),
+            key=lambda item: (item.position, item.created_at, str(item.id)),
+        )
+        if workspace.id in cleared
+    ]
     taken_jobs: set[UUID] = set()
-    for workspace_id in cleared_workspace_ids:
+    for workspace_id in ordered_ids:
         for other in stopping_sites(document, all_hosts=True):
             if (
                 other.id == reclassified_id
