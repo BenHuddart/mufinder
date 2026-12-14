@@ -304,38 +304,9 @@ The step card
     keeps a row whose name an earlier configuration gives to another site's
     job;
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
-    Hessian, then its verdict and its ZPE, with ``Open modes``. The verdict
-    claims no more than the Hessian shows, and its detail follows under the
-    status. On
-    a relaxed geometry whose unconstrained muon force passed its tolerance it
-    is a count of unstable modes in the Hessian's scope: ``One unstable mode
-    with the host fixed`` (a curvature count in the muon's three coordinates),
-    ``One unstable mode in the full cell``, ``No unstable mode with the host
-    fixed ⚠`` or ``2 unstable modes with the host fixed ⚠`` (nudge off the
-    ridge). None of them says which sites the geometry joins: only a
-    converged band shows that. A converged relaxation that held the muon on a
-    symmetry element records no unconstrained force but counts as checked:
-    the force across the element is zero by symmetry if the host kept that
-    symmetry, which is assumed and not checked, and the relaxation converged
-    the rest. The line's detail says so. The constraint read is the one the
-    run's own result records, from the row that wrote it, not the row's
-    settings or the hop's symmetry now; the ``Relaxation`` line, the
-    ``|F_μ|`` cell and the catalogue notes read the same one. A Hessian on a
-    geometry that is not a relaxation result, or whose force exceeded its
-    tolerance (whatever the constraint), or that records no force otherwise
-    (a muon fixed at a position, a symmetry run that did not converge, or a
-    run that does not record how the muon was held), is a pre-screen with its
-    count in digits (``Pre-screen: 1 unstable mode with the host fixed`` or
-    ``Pre-screen: near-zero mode ⚠``), and its detail says which. A relaxed
-    full-cell result without its full spectrum reads ``Incomplete full-cell
-    spectrum ⚠`` whatever its force; only on a geometry that is not a
-    relaxation result does it count its muon modes alone (``Pre-screen: 2
-    unstable muon modes ⚠``). The saved table's tooltip and the Hops table's
-    tooltip use the same words. The other verdicts are ``Near-zero mode ⚠``,
-    ``Incomplete muon modes (2/3) ⚠``, ``Incomplete full-cell spectrum ⚠``,
-    ``Unverified acoustic modes ⚠`` and, when the host's own modes are
-    unstable, ``2 unstable modes in the full cell, 1 of the host ⚠`` (a
-    pre-screen names the host's modes the same way);
+    Hessian, then its verdict (``One unstable mode with the host fixed``,
+    ``Pre-screen: 1 unstable mode with the host fixed``; see `Reading a
+    Hessian verdict`_) and its ZPE, with ``Open modes``;
     ``Initial Hessian`` and ``Final Hessian``, the endpoints' Hessians in
     ``Quantum Corrections`` (one ``Endpoint Hessian`` line for a hop between
     two images of one site), each with ``Open modes`` once it has a result,
@@ -376,16 +347,12 @@ The step card
     the Relaxation line does;
     ``Result``, the direct ``Forward`` and ``Reverse`` barriers, followed by
     ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint ``ΔE`` when known,
-    with their notes: a ZPE left out names its Hessian in the words above
-    and says the correction needs a checked Hessian with exactly one unstable
-    mode and two real muon modes (three real muon modes at an endpoint), and a
-    pre-screen Hessian's ZPE, which still enters the sum, says so;
+    with a note naming the verdict of any Hessian whose ZPE was left out;
     and last ``Direct energy difference; connection unverified``, because a
     direct barrier does not show that the saddle connects the two sites.
     ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. The card's
     ``Nudge off ridge…`` shows for a current Hessian, with its mode file, that
-    finds 2 or more unstable muon modes on the relaxed geometry, with no force
-    over tolerance and no near-zero or unstable host mode, displaces along the mode most transverse to this
+    finds 2 or more unstable muon modes, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
     to this hop in place of its parent, which keeps its links to other hops;
     its question names the hop on which the new transition state replaces it. If the link, the
@@ -408,8 +375,7 @@ The step card
     beside ``Open modes``; hovering the status gives the full verdict, which
     reads as a minimum only in the scope it was computed in (``Minimum with
     the host fixed`` for Muon-only, ``Minimum in the full cell``), and its ZPE.
-    It speaks of the endpoint's own stability only. A Hessian the saddle line
-    would call a pre-screen reads ``Pre-screen`` here.
+    A Hessian the saddle line would call a pre-screen reads ``Pre-screen`` here.
     A full-cell result that cannot check the host's own modes reads
     ``Unconfirmed ⚠`` (not confirmed as a minimum in the full cell), and one
     with unstable host modes ``Host unstable ⚠``. The statuses of both routes
@@ -473,8 +439,8 @@ The ``Choose transition state`` window
   as on the card's ``Relaxation`` line,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict in short
   (``1 imag (muon)``, ``1 imag (pre-screen)``, ``host instability
-  (pre-screen) ⚠``, ``0 imag ⚠``; a pre-screen warns as the card does; hover
-  the row for the card's wording), ``ZPE``, and
+  (pre-screen) ⚠``, ``0 imag ⚠``; hover the row for the card's wording),
+  ``ZPE``, and
   the hand-off actions, the last of them ``Reclassify site as transition
   state…``, which acts on the candidate selected above rather than on this
   table). ``Link to this hop`` links the selected saved
@@ -699,9 +665,8 @@ The ``Hops`` table has these columns:
 - ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, signed, see
   `Outputs and interpretation`_. They read ``–`` until a comparable linked
   relaxed saddle or finished NEB band is available; ``*`` marks provenance
-  caveats (such as mixed ``Full cell`` and ``Muon only`` phonon scopes, a ZPE
-  from a pre-screen Hessian or harmonic ZPE exceeding the classical barrier),
-  explained in the row tooltip
+  caveats (such as mixed ``Full cell`` and ``Muon only`` phonon scopes or
+  harmonic ZPE exceeding the classical barrier), explained in the row tooltip
   and on the step card;
 - ``Method``, where the barriers come from: ``NEB`` for a finished band, which
   takes precedence, ``direct`` for a linked relaxed transition state, or
@@ -1208,6 +1173,43 @@ completed NEB band (``Method`` reads ``NEB``), and the card shows both: the
 direct barriers on the ``Result`` line and the band's on the ``Band`` line. A
 finished band whose hop has gone, or whose endpoints are no longer eligible,
 keeps a row of its own after the hops, named by its sites or its job.
+
+Reading a Hessian verdict
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The page words a Gamma-point Hessian by what it counts and nothing more; the
+card, the saved table, the Hops tooltip and the barrier notes use the same
+words.
+
+- **A count, not a connection.** ``One unstable mode with the host fixed`` is
+  a curvature count in the muon's three coordinates with the host held fixed;
+  ``One unstable mode in the full cell`` also finds every host mode beyond the
+  three acoustic modes real. Neither shows which sites the geometry joins:
+  only a converged band shows that. ``No unstable mode … ⚠`` means the
+  geometry is not a saddle in that scope; ``2 unstable modes … ⚠`` marks a
+  ridge to nudge off and relax again.
+- **Pre-screen.** The count is a pre-screen, written in digits (``Pre-screen:
+  1 unstable mode with the host fixed``), when the geometry is not a
+  relaxation result, when its unconstrained muon force exceeds the tolerance,
+  or when no such force is recorded (a muon fixed at a position, a run that
+  did not converge, or one that does not record its constraint). Without its
+  full spectrum, an unrelaxed full-cell result counts its muon modes alone
+  (``Pre-screen: 2 unstable muon modes ⚠``); a relaxed one reads
+  ``Incomplete full Hessian ⚠`` whatever its force, as that check comes
+  first. A pre-screen's ZPE still enters ``Fwd + ΔZPE`` and ``Rev + ΔZPE``
+  when its count allows, so those values are pre-screens too.
+- **Held by symmetry.** A converged relaxation that held the muon on a
+  symmetry element records no unconstrained force but counts as checked: the
+  force across the element is zero by symmetry, provided the host kept that
+  symmetry, which is assumed and not checked. Only the constraint the run's
+  own result records counts, never the row's settings or the hop's symmetry
+  now; the ``Relaxation`` line, the ``|F_μ|`` cell and the catalogue notes
+  read the same one. A force over the tolerance keeps a pre-screen whatever
+  the constraint.
+- **Left-out ZPE.** The saddle's ZPE enters the correction only from a
+  Hessian with exactly one unstable mode and two real muon modes, an
+  endpoint's from three real muon modes; a note names the verdict of any
+  Hessian whose ZPE was left out.
 
 For a completed NEB band with a strict interior energy maximum, ``Save peak as
 transition state`` promotes the peak image into the Site catalogue as a

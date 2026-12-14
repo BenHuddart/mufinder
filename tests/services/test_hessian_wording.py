@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from mufinder.services.hessian_wording import (
-    SymmetryCredit,
     hessian_is_pre_screen,
     hessian_verdict_wording,
     pre_screen_warns,
@@ -40,20 +39,12 @@ def test_one_unstable_muon_mode_is_the_only_quiet_pre_screen() -> None:
     assert pre_screen_warns(_verdict((-350.0, 1100.0, 1300.0), force=0.5)) is True
 
 
-@pytest.mark.parametrize(
-    ("symmetry", "pre_screen"),
-    [
-        (SymmetryCredit.HELD, False),
-        (SymmetryCredit.NOT_CONVERGED, True),
-        (SymmetryCredit.UNRECORDED, True),
-        (SymmetryCredit.NONE, True),
-    ],
-)
-def test_only_a_credited_symmetry_stands_in_for_a_missing_force(
-    symmetry: SymmetryCredit, pre_screen: bool
-) -> None:
+@pytest.mark.parametrize("held", [True, False])
+def test_only_a_symmetry_held_relaxation_stands_in_for_a_missing_force(held: bool) -> None:
     verdict = _verdict((-350.0, 1100.0, 1300.0))
 
-    assert hessian_is_pre_screen(verdict, symmetry=symmetry) is pre_screen
+    assert hessian_is_pre_screen(verdict, held_by_symmetry=held) is not held
     # A recorded force over tolerance stays a pre-screen whatever the constraint.
-    assert hessian_is_pre_screen(_verdict((-350.0, 1100.0, 1300.0), force=0.5), symmetry=symmetry)
+    assert hessian_is_pre_screen(
+        _verdict((-350.0, 1100.0, 1300.0), force=0.5), held_by_symmetry=held
+    )

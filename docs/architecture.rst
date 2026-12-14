@@ -3499,13 +3499,13 @@ Controller summary
        reword ``evaluate_hessian_saddle_verdict``'s verdicts without changing
        a check, so a count never claims a saddle's connectivity. A missing
        force counts as checked when the converged relaxation held the muon by
-       symmetry: ``relaxation_symmetry_credit`` in
-       ``services/source_candidates.py`` reads the run's own recorded
-       constraint into a ``SymmetryCredit`` (carried on
-       ``MuonHessianLine.symmetry_credit`` for a current result only), and
-       ``relaxation_muon_constraint`` beside it is the one reader of how a
-       relaxation held the muon, falling back to the bound row only for a run
-       that records none. The card module carries the
+       symmetry: ``relaxation_held_muon_by_symmetry`` in
+       ``services/source_candidates.py`` reads that from the run's own result
+       (carried on ``MuonHessianLine.muon_held_by_symmetry`` for a current
+       result only), and ``relaxation_muon_constraint`` beside it is the one
+       reader of how a relaxation held the muon, falling back to the bound row
+       only for a run that records none. The page shows the status and at
+       most one short detail; the user guide explains the verdicts. The card module carries the
        imaginary-mode vs hop/band tangent angle
        (``imaginary_mode_tangent_angle_deg``) on its ``Saddle Hessian`` line.
        ``run_card_action`` carries out the card's actions, confirming unlink

@@ -42,7 +42,6 @@ from mufinder.services.job_monitoring import (
     job_status_word,
     owner_disposition_for_job,
 )
-from mufinder.services.hessian_wording import SymmetryCredit
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -68,7 +67,7 @@ from mufinder.services.source_candidates import (
     phonon_source_is_transition_state,
     phonon_job_for_row,
     relaxation_muon_constraint,
-    relaxation_symmetry_credit,
+    relaxation_held_muon_by_symmetry,
     relaxed_site_row_keys,
 )
 from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
@@ -131,10 +130,10 @@ class MuonHessianLine:
     ``assessment`` (the verdict and whether the result confirms the current
     geometry) and ``zpe_eV`` describe a completed result, ``usable`` or not.
     ``reason`` says why an ``ineligible`` line cannot run.
-    ``symmetry_credit`` is whether the relaxation a current result read held
-    the muon by symmetry, and whether that stands in for its missing force
-    (:func:`~mufinder.services.source_candidates.relaxation_symmetry_credit`);
-    always ``NONE`` for a stale result.
+    ``muon_held_by_symmetry`` is whether the converged relaxation a current
+    result read held the muon on a symmetry element
+    (:func:`~mufinder.services.source_candidates.relaxation_held_muon_by_symmetry`);
+    always false for a stale result.
     """
 
     source_key: str
@@ -148,7 +147,7 @@ class MuonHessianLine:
     zpe_eV: float | None = None
     phonon_file_recorded: bool = False
     reason: str = ""
-    symmetry_credit: SymmetryCredit = SymmetryCredit.NONE
+    muon_held_by_symmetry: bool = False
 
     @property
     def verdict(self) -> HessianSaddleVerdict | None:
@@ -300,10 +299,9 @@ def muon_hessian_line(
         zpe_eV=zpe,
         phonon_file_recorded=bool(result.data.get("phonon_file")),
         # The constraint is the current relaxation's: it says nothing of an earlier geometry.
-        symmetry_credit=(
-            relaxation_symmetry_credit(document, candidate, relax_rows_by_job)
-            if assessment.source_state is PhononZpeSource.CURRENT
-            else SymmetryCredit.NONE
+        muon_held_by_symmetry=(
+            assessment.source_state is PhononZpeSource.CURRENT
+            and relaxation_held_muon_by_symmetry(document, candidate)
         ),
         **base,  # type: ignore[arg-type]
     )

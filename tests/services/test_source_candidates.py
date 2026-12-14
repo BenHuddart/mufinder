@@ -3613,7 +3613,7 @@ def test_evaluate_path_barriers_rejects_wrong_mass_unstable_endpoints_and_invali
     assert unrel_ridge.direct_saddle.saddle_zpe_eV is None
     assert unrel_ridge.direct_saddle.uses_unrelaxed_saddle_zpe is False
     assert any(
-        "exactly one unstable mode and two real muon modes" in note
+        note.startswith("Unrelaxed transition-state ZPE was excluded: its Hessian reads ")
         for note in unrel_ridge.direct_saddle.provenance_notes
     )
     assert not any(
@@ -4878,7 +4878,7 @@ def test_an_invalid_hop_reason_says_which_ends_and_reads_on_its_own(
     assert invalid_hop_explanation("The initial endpoint was reclassified.") == ""
 
 
-def test_evaluate_path_barriers_marks_a_pre_screen_zpe_and_words_exclusions_as_the_page(
+def test_evaluate_path_barriers_words_an_excluded_zpe_as_the_page_and_keeps_its_values(
     document: ProjectDocument,
 ) -> None:
     from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
@@ -4927,47 +4927,26 @@ def test_evaluate_path_barriers_marks_a_pre_screen_zpe_and_words_exclusions_as_t
         assert direct is not None
         return direct.provenance_notes, (direct.quantum_forward_eV, direct.quantum_reverse_eV)
 
-    pre_screen = "ZPE comes from a pre-screen Hessian"
-    # No relaxation recorded a force: every ZPE is a pre-screen's, and the values stand.
+    # A pre-screen's ZPE still enters the sum, with no note of its own.
     notes, unchecked_values = _notes_and_values()
-    for role in ("Initial-site", "Final-site", "Transition-state"):
-        assert (
-            f"{role} {pre_screen}: its geometry's muon force is not checked against the tolerance."
-            in notes
-        )
     assert unchecked_values[0] == pytest.approx(0.40 + 0.55 - 0.90)
+    assert not any("pre-screen" in note.lower() for note in notes)
 
-    # Each relaxation records a force within tolerance: no caveat, the same values.
     relax_data = {
         cand.key: document.results[cand.run.result_id].data for cand in (cand_is, cand_fs, cand_ts)
     }
     for data in relax_data.values():
         data["unconstrained_muon_force_eV_per_A"] = 0.01
-    notes, checked_values = _notes_and_values()
-    assert not any(pre_screen in note for note in notes)
+    _notes, checked_values = _notes_and_values()
     assert checked_values == pytest.approx(unchecked_values)
 
-    # A converged symmetry-held saddle counts as checked; a fixed one does not.
-    ts_data = relax_data[cand_ts.key]
-    ts_data.pop("unconstrained_muon_force_eV_per_A")
-    ts_data.update({"muon_constraint": "symmetry", "workflow_owns_ionic_constraints": True})
-    notes, held_values = _notes_and_values()
-    assert not any(pre_screen in note for note in notes)
-    ts_data["muon_constraint"] = "fixed"
-    notes, fixed_values = _notes_and_values()
-    assert f"Transition-state {pre_screen}" in " ".join(notes)
-    assert held_values == pytest.approx(checked_values) and fixed_values == pytest.approx(
-        checked_values
-    )
-
     # An excluded ZPE names the Hessian in the page's words and claims no saddle order.
+    ts_data = relax_data[cand_ts.key]
     ts_data["unconstrained_muon_force_eV_per_A"] = 0.25
     notes, values = _notes_and_values()
     assert values[0] is None
     assert (
-        "Transition-state ZPE was excluded from the quantum barrier: its Hessian reads "
-        "Pre-screen: 1 unstable mode with the host fixed ⚠ (|F_μ| = 0.2500 eV/Å exceeds the "
-        "tolerance 0.05 eV/Å), and the correction needs a checked "
-        "Hessian with exactly one unstable mode and two real muon modes."
+        "Transition-state ZPE was excluded: its Hessian reads Pre-screen: 1 unstable mode "
+        "with the host fixed ⚠ (|F_μ| over tolerance)."
     ) in notes
     assert not any(_SADDLE_ORDER_CLAIM.search(note) for note in notes)

@@ -590,13 +590,11 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     assert explorer._open_modes_button.isEnabled()
     assert not explorer._mark_stopping_site_button.isEnabled()
     assert explorer._mark_stopping_site_button.toolTip() == (
-        "Its Hessian finds 1 unstable mode, so it cannot be marked as a stopping site."
+        "Its Hessian finds 1 unstable mode: it cannot be marked as a stopping site."
     )
     assert not explorer._nudge_off_ridge_button.isEnabled()
     assert explorer._nudge_off_ridge_button.toolTip() == (
-        "Available when a current Hessian, with its mode file, finds 2 or more unstable muon "
-        "modes on the relaxed geometry, with no force over tolerance and no near-zero or "
-        "unstable host mode."
+        "Available when a current Hessian finds 2 or more unstable muon modes."
     )
     explorer._open_modes_button.click()
     assert modes == ["ts-saddle"]
@@ -606,7 +604,7 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     qapp.processEvents()
     assert explorer._mark_stopping_site_button.isEnabled()
     assert explorer._mark_stopping_site_button.toolTip() == (
-        "Its Hessian finds no unstable mode; reclassify this transition state as a stopping site."
+        "Its Hessian finds no unstable mode; reclassify it as a stopping site."
     )
     assert not explorer._nudge_off_ridge_button.isEnabled()
     explorer._mark_stopping_site_button.click()
@@ -1787,10 +1785,7 @@ def test_candidates_show_their_verdict_distance_and_every_method(explorer, qapp)
         "Path bend",
     ]
     bend_tip = table.horizontalHeaderItem(4).toolTip()
-    assert bend_tip == (
-        "Path bend: the angle at the candidate between the directions to the two sites; "
-        "180° is a straight path."
-    )
+    assert bend_tip == "Angle at the candidate between the two sites (180° is straight)."
     assert _column(table, 1) == [
         "Exchange axis",
         "Line through both sites",
@@ -1899,10 +1894,7 @@ def test_the_verdict_card_shows_the_selected_row(explorer, qapp, row, title, ton
     # The angle at the candidate is the Path bend, as the table's column names it.
     assert f"Path bend {table.item(row, 4).text()}" in card.metrics_label.text()
     assert "Angle" not in card.metrics_label.text()
-    assert card.metrics_label.toolTip() == table.horizontalHeaderItem(4).toolTip()
-    assert (
-        card.metrics_label.accessibleName() == "Selected candidate's clearance, path bend and UEP"
-    )
+    assert card.metrics_label.accessibleName() == "Selected candidate's clearance"
 
 
 @pytest.mark.parametrize("mode", [THEME_LIGHT, THEME_DARK])

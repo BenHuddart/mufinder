@@ -131,18 +131,11 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
 )
 
 #: When Nudge off ridge… is available: the rule is ``saved_transition_state_actions``'.
-NUDGE_UNAVAILABLE_TOOLTIP = (
-    "Available when a current Hessian, with its mode file, finds 2 or more unstable muon "
-    "modes on the relaxed geometry, with no force over tolerance and no near-zero or "
-    "unstable host mode."
-)
+NUDGE_UNAVAILABLE_TOOLTIP = "Available when a current Hessian finds 2 or more unstable muon modes."
 
 #: The angle at a candidate between the directions to the hop's two sites.
 PATH_BEND_HEADER = "Path bend"
-PATH_BEND_TOOLTIP = (
-    "Path bend: the angle at the candidate between the directions to the two sites; "
-    "180° is a straight path."
-)
+PATH_BEND_TOOLTIP = "Angle at the candidate between the two sites (180° is straight)."
 
 #: The long headers wrap, so the table stays narrow beside the viewer.
 _CANDIDATE_HEADERS = (
@@ -591,7 +584,7 @@ _SAVED_HEADER_TOOLTIPS = {
     "Relaxation": "Constrained relaxation status and supercell size.",
     "ΔE (meV)": "Energy difference relative to the reference endpoint in meV.",
     "|F_μ| (eV/Å)": "Pre-constraint residual force magnitude on the muon in eV/Å.",
-    "Hessian": "Gamma-point Hessian: its count of unstable modes and the checks behind it.",
+    "Hessian": "Gamma-point Hessian: count of unstable modes.",
     "ZPE (meV)": "Harmonic zero-point energy of the positive muon modes in meV.",
 }
 
@@ -1572,8 +1565,7 @@ class _VerdictCard(QFrame):
         self.sentence_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.sentence_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.metrics_label = ElidingLabel("", self)
-        self.metrics_label.setAccessibleName("Selected candidate's clearance, path bend and UEP")
-        self.metrics_label.setToolTip(PATH_BEND_TOOLTIP)
+        self.metrics_label.setAccessibleName("Selected candidate's clearance")
         style_hint_text(self.metrics_label)
         # The live metrics share the title's row, leaving the sentence the card's height.
         self.metrics_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -4415,8 +4407,7 @@ class TransitionStateExplorerWidget(QWidget):
             )
             self._nudge_off_ridge_button.setEnabled(False)
             self._nudge_off_ridge_button.setToolTip(
-                "Select a transition state whose current Hessian finds 2 or more unstable muon "
-                "modes to nudge it off the ridge."
+                "Select a transition state with 2 or more unstable modes to nudge off the ridge."
             )
             self._remove_ts_button.setEnabled(False)
             self._remove_ts_button.setToolTip("Select a saved transition state to remove it.")
@@ -4460,12 +4451,12 @@ class TransitionStateExplorerWidget(QWidget):
                 )
             elif row.hessian_verdict_kind == HessianVerdictKind.FIRST_ORDER_SADDLE.value:
                 self._mark_stopping_site_button.setToolTip(
-                    "Its Hessian finds 1 unstable mode, so it cannot be marked as a stopping site."
+                    "Its Hessian finds 1 unstable mode: it cannot be marked as a stopping site."
                 )
             elif row.hessian_verdict_kind == HessianVerdictKind.HIGHER_ORDER_SADDLE.value:
                 self._mark_stopping_site_button.setToolTip(
-                    "Its Hessian finds 2 or more unstable muon modes, so it cannot be marked as a "
-                    "stopping site; nudge off the ridge instead."
+                    "Its Hessian finds 2 or more unstable modes: nudge off the ridge instead of "
+                    "marking it."
                 )
             else:
                 self._mark_stopping_site_button.setToolTip(
@@ -4473,8 +4464,7 @@ class TransitionStateExplorerWidget(QWidget):
                 )
         elif row.hessian_verdict_kind == HessianVerdictKind.LOCAL_MINIMUM.value:
             self._mark_stopping_site_button.setToolTip(
-                "Its Hessian finds no unstable mode; reclassify this transition state as a "
-                "stopping site."
+                "Its Hessian finds no unstable mode; reclassify it as a stopping site."
             )
         else:
             self._mark_stopping_site_button.setToolTip(

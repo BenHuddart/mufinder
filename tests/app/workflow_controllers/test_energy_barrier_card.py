@@ -14,7 +14,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from mufinder.services.hessian_wording import SymmetryCredit
 from mufinder.app.workflow_controllers.energy_barrier_card import (
     catalogue_site_note,
     EARLIER_BAND_TEXT,
@@ -114,7 +113,6 @@ def _hessian(
     unrelaxed: bool = False,
     all_frequencies: tuple[float, ...] | None = None,
     held: bool = False,
-    symmetry: SymmetryCredit | None = None,
     **extra,
 ) -> MuonHessianLine:
     """A Hessian line; by default a relaxed geometry whose force check passed."""
@@ -138,7 +136,7 @@ def _hessian(
         scope=scope,  # type: ignore[arg-type]
         assessment=TransitionStateHessianAssessment(source_state, verdict),
         zpe_eV=zpe_eV,
-        symmetry_credit=symmetry or (SymmetryCredit.HELD if held else SymmetryCredit.NONE),
+        muon_held_by_symmetry=held,
         **extra,
     )
 
@@ -553,8 +551,8 @@ def test_a_stale_result_that_records_no_force_is_a_pre_screen_of_the_earlier_geo
 @pytest.mark.parametrize(
     ("source_state", "detail"),
     [
-        (PhononZpeSource.EARLIER, "The Hessian run on the earlier geometry recorded no"),
-        (PhononZpeSource.UNCONFIRMED, "No unconstrained muon force is recorded for this geometry"),
+        (PhononZpeSource.EARLIER, "The earlier geometry's Hessian run recorded no muon force."),
+        (PhononZpeSource.UNCONFIRMED, "No muon force is recorded."),
     ],
 )
 def test_only_a_known_earlier_geometry_is_named_in_a_stale_pre_screens_detail(
@@ -1340,7 +1338,7 @@ _WORDING_CASES = [
         "relaxed-muon-only-one",
         {"frequencies": _ONE_MODE},
         "One unstable mode with the host fixed",
-        "does not show which sites this geometry joins",
+        None,
         False,
         "Unstable",
     ),
@@ -1352,7 +1350,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_ONE_MODE),
         },
         "One unstable mode in the full cell",
-        "Every host mode beyond the three acoustic modes is real in this cell",
+        None,
         False,
         "Unstable",
     ),
@@ -1360,7 +1358,7 @@ _WORDING_CASES = [
         "relaxed-muon-only-none",
         {"frequencies": _NO_MODE},
         "No unstable mode with the host fixed ⚠",
-        "not a saddle in the muon's three coordinates",
+        "Not a saddle in the muon's three coordinates.",
         True,
         "Minimum",
     ),
@@ -1372,7 +1370,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_NO_MODE),
         },
         "No unstable mode in the full cell ⚠",
-        "not a saddle in this cell",
+        "Not a saddle in this cell.",
         True,
         "Minimum",
     ),
@@ -1380,7 +1378,7 @@ _WORDING_CASES = [
         "relaxed-muon-only-two",
         {"frequencies": _TWO_MODES},
         "2 unstable modes with the host fixed ⚠",
-        "Nudge off the ridge along a transverse imaginary mode and relax again.",
+        "Nudge off the ridge and relax again.",
         True,
         "Unstable",
     ),
@@ -1400,7 +1398,7 @@ _WORDING_CASES = [
         "unrelaxed-muon-only-one",
         {"frequencies": _ONE_MODE, "unrelaxed": True},
         "Pre-screen: 1 unstable mode with the host fixed",
-        "not a relaxation result",
+        "Not a relaxation result.",
         True,
         "Pre-screen",
     ),
@@ -1408,7 +1406,7 @@ _WORDING_CASES = [
         "unrelaxed-full-cell-two",
         {"frequencies": _TWO_MODES, "unrelaxed": True, "scope": PHONON_SCOPE_FULL_CELL},
         "Pre-screen: 2 unstable muon modes ⚠",
-        "so only the muon modes are counted",
+        "Not a relaxation result.",
         True,
         "Pre-screen",
     ),
@@ -1421,7 +1419,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_ONE_MODE),
         },
         "Pre-screen: 1 unstable mode in the full cell",
-        "not a relaxation result",
+        "Not a relaxation result.",
         True,
         "Pre-screen",
     ),
@@ -1434,7 +1432,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_NO_MODE, host=(-80.0, 200.0)),
         },
         "Pre-screen: 1 unstable mode in the full cell, 1 of the host ⚠",
-        "not a relaxation result",
+        "Not a relaxation result.",
         True,
         "Pre-screen",
     ),
@@ -1442,7 +1440,7 @@ _WORDING_CASES = [
         "force-unknown-near-zero",
         {"frequencies": (-350.0, 3.0, 1300.0), "force": None},
         "Pre-screen: near-zero mode ⚠",
-        "No unconstrained muon force is recorded",
+        "No muon force is recorded.",
         True,
         "Pre-screen",
     ),
@@ -1450,7 +1448,7 @@ _WORDING_CASES = [
         "force-fails-near-zero",
         {"frequencies": (2.0, 1100.0, 1300.0), "force": 0.5},
         "Pre-screen: near-zero mode ⚠",
-        "its curvature sign is uncertain",
+        "|F_μ| = 0.5000 eV/Å exceeds the tolerance 0.05 eV/Å.",
         True,
         "Pre-screen",
     ),
@@ -1458,7 +1456,7 @@ _WORDING_CASES = [
         "unrelaxed-near-zero",
         {"frequencies": (-350.0, 2.0, 1300.0), "unrelaxed": True},
         "Pre-screen: near-zero mode ⚠",
-        "not a relaxation result",
+        "Not a relaxation result.",
         True,
         "Pre-screen",
     ),
@@ -1466,7 +1464,7 @@ _WORDING_CASES = [
         "force-fails",
         {"frequencies": _ONE_MODE, "force": 0.5},
         "Pre-screen: 1 unstable mode with the host fixed ⚠",
-        "|F_μ| = 0.5000 eV/Å exceeds the force tolerance 0.05 eV/Å",
+        "|F_μ| = 0.5000 eV/Å exceeds the tolerance 0.05 eV/Å.",
         True,
         "Pre-screen",
     ),
@@ -1474,7 +1472,7 @@ _WORDING_CASES = [
         "force-unknown-one",
         {"frequencies": _ONE_MODE, "force": None},
         "Pre-screen: 1 unstable mode with the host fixed",
-        "No unconstrained muon force is recorded",
+        "No muon force is recorded.",
         True,
         "Pre-screen",
     ),
@@ -1482,7 +1480,7 @@ _WORDING_CASES = [
         "force-unknown-none",
         {"frequencies": _NO_MODE, "force": None},
         "Pre-screen: 0 unstable modes with the host fixed ⚠",
-        "No unconstrained muon force is recorded",
+        "No muon force is recorded.",
         True,
         "Pre-screen",
     ),
@@ -1494,7 +1492,7 @@ _WORDING_CASES = [
             "held": True,
         },
         "One unstable mode with the host fixed",
-        "on a symmetry element: the force across it is zero by symmetry if the host kept that symmetry, which is not checked",
+        None,
         False,
         "Unstable",
     ),
@@ -1506,7 +1504,7 @@ _WORDING_CASES = [
             "held": True,
         },
         "No unstable mode with the host fixed ⚠",
-        "on a symmetry element: the force across it is zero by symmetry if the host kept that symmetry, which is not checked",
+        "Not a saddle in the muon's three coordinates.",
         True,
         "Minimum",
     ),
@@ -1518,7 +1516,7 @@ _WORDING_CASES = [
             "held": True,
         },
         "2 unstable modes with the host fixed ⚠",
-        "on a symmetry element: the force across it is zero by symmetry if the host kept that symmetry, which is not checked",
+        "Nudge off the ridge and relax again.",
         True,
         "Unstable",
     ),
@@ -1532,7 +1530,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_ONE_MODE),
         },
         "One unstable mode in the full cell",
-        "on a symmetry element: the force across it is zero by symmetry if the host kept that symmetry, which is not checked",
+        None,
         False,
         "Unstable",
     ),
@@ -1546,7 +1544,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_NO_MODE),
         },
         "No unstable mode in the full cell ⚠",
-        "on a symmetry element: the force across it is zero by symmetry if the host kept that symmetry, which is not checked",
+        "Not a saddle in this cell.",
         True,
         "Minimum",
     ),
@@ -1560,31 +1558,15 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_TWO_MODES),
         },
         "2 unstable modes in the full cell ⚠",
-        "on a symmetry element: the force across it is zero by symmetry if the host kept that symmetry, which is not checked",
+        "Nudge off the ridge and relax again.",
         True,
         "Unstable",
-    ),
-    (
-        "symmetry-not-converged",
-        {"frequencies": _ONE_MODE, "force": None, "symmetry": SymmetryCredit.NOT_CONVERGED},
-        "Pre-screen: 1 unstable mode with the host fixed",
-        "held the muon on a symmetry element but did not converge",
-        True,
-        "Pre-screen",
-    ),
-    (
-        "symmetry-unrecorded",
-        {"frequencies": _ONE_MODE, "force": None, "symmetry": SymmetryCredit.UNRECORDED},
-        "Pre-screen: 1 unstable mode with the host fixed",
-        "does not record that the workflow applied a symmetry constraint",
-        True,
-        "Pre-screen",
     ),
     (
         "held-force-fails",
         {"frequencies": _ONE_MODE, "force": 0.5, "held": True},
         "Pre-screen: 1 unstable mode with the host fixed ⚠",
-        "exceeds the force tolerance",
+        "exceeds the tolerance",
         True,
         "Pre-screen",
     ),
@@ -1607,8 +1589,8 @@ _WORDING_CASES = [
     (
         "incomplete-full-spectrum",
         {"frequencies": _ONE_MODE, "scope": PHONON_SCOPE_FULL_CELL},
-        "Incomplete full-cell spectrum ⚠",
-        "the host's own modes cannot be checked",
+        "Incomplete full Hessian ⚠",
+        "The full-cell spectrum is missing or unreadable.",
         True,
         ENDPOINT_UNCONFIRMED_TEXT,
     ),
@@ -1632,7 +1614,7 @@ _WORDING_CASES = [
             "all_frequencies": _full_spectrum(_ONE_MODE, host=(-80.0, 200.0)),
         },
         "2 unstable modes in the full cell, 1 of the host ⚠",
-        "The host has 1 imaginary mode (-80.0 cm⁻¹)",
+        "Unstable host modes: -80.0 cm⁻¹.",
         True,
         "Host unstable ⚠",
     ),
@@ -1645,13 +1627,20 @@ _WORDING_CASES = [
     ids=[case[0] for case in _WORDING_CASES],
 )
 def test_a_saddle_hessian_claims_no_more_than_its_checks_show(
-    kwargs: dict, status: str, detail: str, warns: bool
+    kwargs: dict, status: str, detail: str | None, warns: bool
 ) -> None:
     scope = kwargs.get("scope", PHONON_SCOPE_MUON_ONLY)
     line = hessian_card_line(_hessian(OwnerDisposition.USABLE, **kwargs), role="saddle")
 
     assert line.status == status
-    assert any(detail in text for text in line.details), line.details
+    verdict_details = [
+        text for text in line.details if not text.startswith(("Computed for", "ZPE"))
+    ]
+    if detail is None:
+        # The status says it all.
+        assert verdict_details == []
+    else:
+        assert any(detail in text for text in verdict_details), line.details
     assert (line.tone == "warning") is warns
     if scope == PHONON_SCOPE_FULL_CELL:
         assert "Computed for the full cell, not a muon-only Hessian." in line.details
@@ -1680,8 +1669,7 @@ def test_a_pre_screen_endpoint_gives_its_count_in_the_tooltip_and_warns() -> Non
     assert line.status == "Pre-screen · ZPE 250 meV"
     assert line.tooltip.splitlines()[:2] == [
         "Pre-screen: 0 unstable modes with the host fixed ⚠",
-        "The Hessian was computed on a geometry that is not a relaxation result, so its modes "
-        "are a pre-screen.",
+        "Not a relaxation result.",
     ]
     assert line.tone == "warning"
 

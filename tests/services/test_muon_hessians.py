@@ -9,7 +9,6 @@ from uuid import UUID
 
 import pytest
 
-from mufinder.services.hessian_wording import SymmetryCredit
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun
@@ -375,7 +374,7 @@ def test_a_converged_symmetry_constrained_relaxation_holds_the_muon_by_symmetry(
     assert line.disposition is OwnerDisposition.USABLE
     assert line.verdict is not None
     assert line.verdict.unconstrained_muon_force_eV_per_A is None
-    assert line.symmetry_credit is SymmetryCredit.HELD
+    assert line.muon_held_by_symmetry is True
 
 
 def _bind_relaxation_row(document, run, constraint: str) -> None:
@@ -405,17 +404,10 @@ def _bind_relaxation_row(document, run, constraint: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("change", "credit"),
-    [
-        ("fixed", SymmetryCredit.NONE),
-        ("unrecorded", SymmetryCredit.NONE),
-        ("not_owned", SymmetryCredit.UNRECORDED),
-        ("not_converged", SymmetryCredit.NOT_CONVERGED),
-        ("row_says_symmetry", SymmetryCredit.UNRECORDED),
-    ],
+    "change", ["fixed", "unrecorded", "not_owned", "not_converged", "row_says_symmetry"]
 )
 def test_only_the_runs_own_recorded_symmetry_constraint_holds_the_muon(
-    tmp_path: Path, change: str, credit: SymmetryCredit
+    tmp_path: Path, change: str
 ) -> None:
     document, record, run = _symmetry_held_saddle(
         tmp_path, constraint="fixed" if change == "fixed" else "symmetry"
@@ -434,7 +426,7 @@ def test_only_the_runs_own_recorded_symmetry_constraint_holds_the_muon(
 
     line = muon_hessian_line(document, record.source_key, role="saddle")
 
-    assert line.symmetry_credit is credit
+    assert line.muon_held_by_symmetry is False
 
 
 @pytest.mark.parametrize(
@@ -474,4 +466,4 @@ def test_a_stale_hessian_is_never_held_by_the_current_relaxations_symmetry(
     line = muon_hessian_line(document, record.source_key, role="saddle")
 
     assert line.disposition is OwnerDisposition.STALE
-    assert line.symmetry_credit is SymmetryCredit.NONE
+    assert line.muon_held_by_symmetry is False

@@ -6278,11 +6278,7 @@ def test_the_card_does_not_nudge_a_first_order_saddle(
             0.01,
             "1 imag (muon)",
             False,
-            [
-                "Hessian: One unstable mode with the host fixed",
-                "A curvature count in the muon's three coordinates with the host held fixed; it "
-                "does not show which sites this geometry joins.",
-            ],
+            ["Hessian: One unstable mode with the host fixed"],
         ),
         (
             None,
@@ -6290,8 +6286,7 @@ def test_the_card_does_not_nudge_a_first_order_saddle(
             True,
             [
                 "Hessian: Pre-screen: 1 unstable mode with the host fixed",
-                "No unconstrained muon force is recorded for this geometry, so it is not checked "
-                "against the force tolerance and its modes are a pre-screen.",
+                "No muon force is recorded.",
             ],
         ),
         (
@@ -6300,8 +6295,7 @@ def test_the_card_does_not_nudge_a_first_order_saddle(
             True,
             [
                 "Hessian: Pre-screen: 1 unstable mode with the host fixed ⚠",
-                "The unconstrained muon force |F_μ| = 0.5000 eV/Å exceeds the force tolerance "
-                "0.05 eV/Å, so the modes are a pre-screen.",
+                "|F_μ| = 0.5000 eV/Å exceeds the tolerance 0.05 eV/Å.",
             ],
         ),
     ],
@@ -6333,7 +6327,10 @@ def test_the_saved_table_words_a_hessian_as_the_card_does(
     assert row.hessian_is_warning is warns
     tooltip = row.tooltip.splitlines()
     start = tooltip.index(hessian_lines[0])
-    assert tooltip[start : start + 2] == hessian_lines
+    assert tooltip[start : start + len(hessian_lines)] == hessian_lines
+    if len(hessian_lines) == 1:
+        # The status says it all: no detail line follows it.
+        assert start + 1 == len(tooltip) or not tooltip[start + 1][:1].islower()
     assert "first-order" not in row.tooltip and "confirmed" not in row.tooltip.lower()
 
 
@@ -6440,9 +6437,7 @@ def test_the_saved_table_tooltip_names_the_earlier_geometry_a_hessian_read(
         "Hessian: Pre-screen: 1 unstable mode with the host fixed (earlier geometry)"
     )
     # The current relaxation's force is the |F_μ| cell's; the earlier Hessian run recorded none.
-    assert tooltip[start + 1].startswith(
-        "The Hessian run on the earlier geometry recorded no unconstrained muon force"
-    )
+    assert tooltip[start + 1] == "The earlier geometry's Hessian run recorded no muon force."
 
 
 @pytest.mark.parametrize(
@@ -6498,15 +6493,9 @@ def test_a_relaxation_that_held_the_muon_by_symmetry_counts_as_force_checked(
         else "the muon was held fixed"
     )
     assert any(relaxation_why in text for text in card.lines["relaxation"].details)
-    # A pre-screen's ZPE still enters Fwd + ΔZPE, with its caveat beside the value.
-    pre_screen_zpe = "Transition-state ZPE comes from a pre-screen Hessian"
+    # A pre-screen's ZPE still enters Fwd + ΔZPE, with no clause of its own.
     card_texts = [text for line in card.lines.values() for text in line.details]
-    assert any(pre_screen_zpe in text for text in card_texts) is (constraint == "fixed")
-    assert any(pre_screen_zpe in text for text in hop_row.tooltip.splitlines()) is (
-        constraint == "fixed"
-    )
+    assert not any("ZPE comes from a pre-screen" in text for text in card_texts)
     assert card.lines["hessian"].status == verdict
-    held_text = "zero by symmetry if the host kept that symmetry, which is not checked"
-    assert any(held_text in text for text in card.lines["hessian"].details) is (
-        constraint == "symmetry"
-    )
+    # The verdict needs no clause: the user guide explains the rule.
+    assert not any("symmetry" in text for text in card.lines["hessian"].details)

@@ -49,7 +49,6 @@ from mufinder.services.energy_barrier_hops import (
     HopBarrierEnergies,
 )
 from mufinder.services.hessian_wording import (
-    HELD_BY_SYMMETRY_TEXT,
     PRE_SCREEN_TEXT,
     hessian_is_pre_screen,
     hessian_verdict_wording,
@@ -810,12 +809,12 @@ def hessian_card_line(
         return HopCardLine(status=line.reason, details=notes, tone="warning")
 
     verdict = line.verdict
-    symmetry = line.symmetry_credit
-    pre_screen = verdict is not None and hessian_is_pre_screen(verdict, symmetry=symmetry)
+    held = line.muon_held_by_symmetry
+    pre_screen = verdict is not None and hessian_is_pre_screen(verdict, held_by_symmetry=held)
     status, verdict_detail = (
         hessian_verdict_wording(
             verdict,
-            symmetry=symmetry,
+            held_by_symmetry=held,
             earlier_geometry=line.source_state is PhononZpeSource.EARLIER,
         )
         if verdict
@@ -824,9 +823,7 @@ def hessian_card_line(
     # Where the verdict's words are for a transition state, an endpoint gets its own.
     endpoint_detail = _endpoint_detail(line) if role == "endpoint" else None
     if endpoint_detail is not None:
-        held_clause = HELD_BY_SYMMETRY_TEXT if HELD_BY_SYMMETRY_TEXT in verdict_detail else ""
-        status = endpoint_detail[0]
-        verdict_detail = " ".join(text for text in (endpoint_detail[1], held_clause) if text)
+        status, verdict_detail = endpoint_detail
     mark = ""
     if line.disposition is OwnerDisposition.STALE:
         mark = "unconfirmed" if line.source_state is PhononZpeSource.UNCONFIRMED else "earlier"
@@ -885,7 +882,7 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
     verdict = line.verdict
     if verdict is None:
         return "completed"
-    if hessian_is_pre_screen(verdict, symmetry=line.symmetry_credit):
+    if hessian_is_pre_screen(verdict, held_by_symmetry=line.muon_held_by_symmetry):
         return PRE_SCREEN_TEXT
     if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
         return ENDPOINT_MINIMUM_TEXT
@@ -898,7 +895,7 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
         return ENDPOINT_HOST_UNSTABLE_TEXT
     if _full_cell_unverified(line):
         return ENDPOINT_UNCONFIRMED_TEXT
-    return hessian_verdict_wording(verdict, symmetry=line.symmetry_credit)[0]
+    return hessian_verdict_wording(verdict, held_by_symmetry=line.muon_held_by_symmetry)[0]
 
 
 def _full_cell_unverified(line: MuonHessianLine) -> bool:
@@ -920,7 +917,9 @@ def _endpoint_detail(line: MuonHessianLine) -> tuple[str, str] | None:
     """
 
     verdict = line.verdict
-    if verdict is None or hessian_is_pre_screen(verdict, symmetry=line.symmetry_credit):
+    if verdict is None or hessian_is_pre_screen(
+        verdict, held_by_symmetry=line.muon_held_by_symmetry
+    ):
         return None
     if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
         minimum = (
