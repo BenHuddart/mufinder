@@ -899,13 +899,33 @@ def cell_host_drift(pristine_structure: Structure, structure: Structure) -> np.n
     cell drifted by ``d`` to ``R (x - d) + t + d``.
     """
 
-    try:
-        drift = rigid_host_drift_median_supercell_fractional(
-            pristine_structure, structure, error=EnergyBarrierError
-        )
-    except EnergyBarrierError:
-        drift = (0.0, 0.0, 0.0)
-    return np.asarray(drift, dtype=float)
+    key = (_drift_cache_key(pristine_structure), _drift_cache_key(structure))
+    cached = _CELL_DRIFT_CACHE.get(key)
+    if cached is None:
+        try:
+            cached = rigid_host_drift_median_supercell_fractional(
+                pristine_structure, structure, error=EnergyBarrierError
+            )
+        except EnergyBarrierError:
+            cached = (0.0, 0.0, 0.0)
+        if len(_CELL_DRIFT_CACHE) >= _CELL_DRIFT_CACHE_SIZE:
+            _CELL_DRIFT_CACHE.pop(next(iter(_CELL_DRIFT_CACHE)))
+        _CELL_DRIFT_CACHE[key] = cached
+    return np.asarray(cached, dtype=float)
+
+
+#: Drifts measured by :func:`cell_host_drift`, keyed by both structures' geometry, so
+#: a page refresh pairs each relaxed cell's host ions once however many hops share it.
+_CELL_DRIFT_CACHE: dict[tuple[object, object], tuple[float, float, float]] = {}
+_CELL_DRIFT_CACHE_SIZE = 256
+
+
+def _drift_cache_key(structure: Structure) -> tuple[object, ...]:
+    return (
+        tuple(str(label) for label in structure.species),
+        np.asarray(structure.lattice_vectors, dtype=float).tobytes(),
+        np.asarray(structure.fractional_positions, dtype=float).tobytes(),
+    )
 
 
 def drift_free_muon_host_fractional(
@@ -923,10 +943,12 @@ def drift_free_muon_host_fractional(
     if len(muon_rows) != 1:
         raise EnergyBarrierError("The structure must contain exactly one muon.")
     muon = structure.fractional_positions[muon_rows[0]]
-    matrix = np.rint(
-        np.asarray(structure.lattice_vectors, dtype=float)
-        @ np.linalg.inv(np.asarray(pristine_structure.lattice_vectors, dtype=float))
+    detection = detect_supercell_matrix_from_lattices(
+        pristine_structure.lattice_vectors, structure.lattice_vectors
     )
+    if not detection.is_supercell:
+        raise EnergyBarrierError("The structure's cell is not a supercell of the pristine host.")
+    matrix = np.asarray(detection.matrix, dtype=float)
     free = (np.asarray(muon, dtype=float) - cell_host_drift(pristine_structure, structure)) @ matrix
     wrapped = wrap_fractional(free, snap_tolerance=1e-9)
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
@@ -2138,16 +2160,16 @@ def _clamp_unit_face_roundoff(position: np.ndarray) -> np.ndarray:
 def _product_muon_in_frame(raw_muon: np.ndarray, shift: np.ndarray) -> np.ndarray:
     """Return the product's own muon moved by ``shift`` into the reactant's frame.
 
-    A coordinate inside the unit cell stays inside it, so moving it cannot make it
-    read as an explicit periodic image; a coordinate already outside (an explicit
-    image) keeps its image.
+    A position inside the unit cell, faces and their round-off included, stays inside
+    it, so moving it cannot make it read as an explicit periodic image; an explicit
+    image keeps its image.
     """
 
     raw = np.asarray(raw_muon, dtype=float).reshape(3)
     moved = raw + np.asarray(shift, dtype=float).reshape(3)
-    inside = (raw >= 0.0) & (raw < 1.0)
-    moved[inside] = _wrap_unit(moved)[inside]
-    return moved
+    if _is_explicit_periodic_image(raw):
+        return moved
+    return _wrap_unit(moved)
 
 
 def _unwrapped_hop_endpoints(

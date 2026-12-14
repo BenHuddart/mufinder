@@ -456,6 +456,25 @@ def test_a_product_moved_across_a_cell_face_keeps_the_shortest_hop() -> None:
     assert discovery.candidates[0].path_length_ang == pytest.approx(0.06 * 5.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("face", (0.0, 1.0, 1.0 + 1e-12))
+def test_a_product_on_a_cell_face_gives_the_same_hop_however_the_face_is_written(face) -> None:
+    host = host_structure(label="host")
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    reactant = rigidly_drifted(
+        relaxed_muon_supercell(host, (1, 1, 1), (0.05, 0.25, 0.25)),
+        np.array([0.06, 0, 0]) @ lattice,
+    )
+    product = relaxed_muon_supercell(host, (1, 1, 1), (0.5, 0.25, 0.25))
+    product.fractional_positions[-1] = [face, 0.25, 0.25]
+
+    discovery = eb.discover_transition_state_candidates(
+        pristine_structure=host, reactant_structure=reactant, product_structure=product
+    )
+
+    assert discovery.candidates
+    assert discovery.candidates[0].path_length_ang == pytest.approx(0.05 * 5.0, abs=1e-6)
+
+
 def test_a_relaxed_saddle_seed_across_a_cell_face_lands_between_the_endpoints() -> None:
     host = host_structure(label="host")
     lattice = np.asarray(host.lattice_vectors, dtype=float)

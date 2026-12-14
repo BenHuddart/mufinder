@@ -6039,11 +6039,8 @@ def _structure_muon_supercell_fractional(
 ) -> np.ndarray | None:
     """Return ``structure``'s drift-corrected muon position in its own supercell fractional frame."""
 
-    muon_indices = [idx for idx, sp in enumerate(structure.species) if is_muon_label(sp)]
-    if len(muon_indices) != 1:
-        return None
-    muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
-    if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
+    muon_frac = _structure_muon_own_fractional(structure)
+    if muon_frac is None:
         return None
     return np.asarray(
         wrap_fractional(muon_frac - cell_host_drift(host, structure), snap_tolerance=1e-9),

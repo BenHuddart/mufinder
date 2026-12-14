@@ -731,12 +731,17 @@ def _structures_match_in_host_frame(
     *,
     charge_state: str | None,
 ) -> bool:
-    """Whether ``other`` is ``reference`` or a hop-symmetry image of it, drift taken out.
+    """Whether ``other`` is ``reference`` or a hop-symmetry image of it, as given or with drift taken out.
 
-    Each structure's rigid host drift against ``host`` is removed first, so a band
+    Structures that match as given still match. Otherwise each structure's rigid
+    host drift against ``host`` is removed and they are compared again, so a band
     image from cells that drifted differently from ``reference`` still matches it.
     """
 
+    if _structures_match_geometry(other, reference) or _structures_match_by_host_symmetry(
+        host, reference, other, charge_state=charge_state
+    ):
+        return True
     reference = _without_host_drift(host, reference)
     other = _without_host_drift(host, other)
     return _structures_match_geometry(other, reference) or _structures_match_by_host_symmetry(

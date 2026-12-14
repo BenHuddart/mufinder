@@ -504,8 +504,9 @@ this page MuFinder:
 - saves a transition state with the drift taken out again, since its relaxation
   starts from the pristine supercell;
 - compares a band's endpoints with the endpoint relaxations, and its peak with a
-  linked transition state, with each structure's drift taken out, so a band from
-  drifted cells still matches a saddle relaxed in the pristine supercell.
+  linked transition state, as given and, when they differ, with each structure's
+  drift taken out, so a band from drifted cells still matches a saddle relaxed in
+  the pristine supercell.
 
 The UEP sampled along a hop and at its candidates is read at the positions as
 given, without the drift taken out.

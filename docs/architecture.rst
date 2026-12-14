@@ -2100,9 +2100,9 @@ defined by two of these modules, and a pinned count may only fall.
        intermediate image are in the hop's initial endpoint cell's frame, the
        pristine host moved by that cell's drift. A saved transition state and a
        magnetic counterpart are in the pristine frame, where a new relaxation starts.
-       ``evaluate_path_barriers`` in ``mufinder.services.source_candidates`` takes
-       each structure's drift out before matching band endpoints and the band peak
-       to the relaxations they stand for.
+       ``evaluate_path_barriers`` in ``mufinder.services.source_candidates`` matches
+       band endpoints and the band peak to the relaxations they stand for as given
+       or, failing that, with each structure's drift taken out.
        The Quantum Corrections principal axes (``site_image_rotation``) apply the
        operations to the raw relaxed and phonon muon positions.
    * - ``mufinder.science.ase_bridge``
