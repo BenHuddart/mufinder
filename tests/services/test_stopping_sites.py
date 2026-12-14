@@ -3575,6 +3575,58 @@ def test_promote_neb_peak_to_transition_state_commits_distorted_supercell_and_re
     assert reconcile_stopping_sites(doc) == set()
 
 
+def test_a_promoted_peak_keeps_the_energy_barriers_drift_free_position(project) -> None:
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.domain.models import Result
+    from mufinder.science.energy_barriers import drift_free_muon_host_fractional
+    from mufinder.science.muon_distortion import host_frame_muon_fractional
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+    from tests.support.structures import relaxed_muon_supercell, rigidly_drifted
+
+    _service, doc, host = project
+    # Every host ion drifted 0.05 Å and one pushed 0.3 Å more: the median drift is
+    # the 0.05 Å shift, the gated centroid is not.
+    peak = rigidly_drifted(
+        relaxed_muon_supercell(
+            host, (2, 2, 2), (0.5, 0.25, 0.25), {(0.0, 0.0, 0.0): (0.3, 0.0, 0.0)}
+        ),
+        (0.05, 0.0, 0.0),
+    )
+    lattice = np.asarray(peak.lattice_vectors, dtype=float)
+    cartesian = np.asarray(peak.fractional_positions, dtype=float) @ lattice
+    images = [
+        TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=coordinate,
+            energy=energy,
+            lattice_vectors=tuple(tuple(float(v) for v in row) for row in lattice),
+            species=tuple(peak.species),
+            cartesian_positions=tuple(tuple(float(v) for v in row) for row in cartesian),
+            forces=tuple((0.0, 0.0, 0.0) for _ in peak.species),
+        )
+        for label, coordinate, energy in (
+            ("REA", 0.0, -100.0),
+            ("TST", 0.5, -99.5),
+            ("PRO", 1.0, -100.0),
+        )
+    ]
+    neb_result = Result(result_type=NUDGED_ELASTIC_BAND_CALC_TYPE, data={})
+    doc.results[neb_result.id] = neb_result
+    assert drift_free_muon_host_fractional(host, peak) != pytest.approx(
+        host_frame_muon_fractional(host, peak), abs=1e-4
+    )
+
+    promoted = promote_neb_peak_to_transition_state(doc, neb_result, images=images)
+
+    assert promoted.fractional_position == pytest.approx(
+        list(drift_free_muon_host_fractional(host, peak)), abs=1e-9
+    )
+
+
 def test_nudge_transition_state_off_ridge_creates_child_and_invalidates_in_place(project) -> None:
     from mufinder.services.source_candidates import phonon_source_candidate_by_key
     from mufinder.services.stopping_sites import (

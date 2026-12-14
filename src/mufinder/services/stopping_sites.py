@@ -2414,8 +2414,10 @@ def _transition_state_host_position(
                 delta = delta - np.round(delta)
                 unchanged = float(np.max(np.abs(delta))) <= 1e-7
             if unchanged:
+                # The seed's position was saved with the Energy Barriers drift taken
+                # out (promoted peaks, nudged saddles), so it is read back the same way.
                 try:
-                    return host_frame_muon_fractional(host, seed_structure)
+                    return drift_free_muon_host_fractional(host, seed_structure)
                 except (MuonDistortionError, ValueError):
                     pass
         if site.relaxation_run_id is not None:

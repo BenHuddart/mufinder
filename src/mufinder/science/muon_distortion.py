@@ -321,36 +321,42 @@ def geometric_median(points: np.ndarray) -> np.ndarray:
     Weiszfeld's iteration from the mean, with Vardi and Zhang's step at a row it
     lands on, until a step is shorter than 1e-10 Å. It moves with a translation
     of every row, turns with a rotation, and stays put however far fewer than
-    half the rows move. When it reaches rows that agree to 1e-10 Å and they hold
-    it there, it returns their mean, so a rigid shift comes back exactly.
+    half the rows move. Each step first asks whether the row nearest the estimate
+    the only median (the unit pulls of the other rows sum to less than the rows
+    there); if so it returns their mean, so a rigid shift, or a majority of rows
+    at one place, comes back exactly rather than after a slow approach. Raises
+    :class:`MuonDistortionError` if the iteration does not converge.
     """
 
     rows = np.asarray(points, dtype=float).reshape(-1, 3)
     estimate = rows.mean(axis=0)
     for _ in range(_GEOMETRIC_MEDIAN_MAX_ITERATIONS):
+        nearest = rows[int(np.argmin(np.linalg.norm(rows - estimate, axis=1)))]
+        to_nearest = np.linalg.norm(rows - nearest, axis=1)
+        at_nearest = to_nearest <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG
+        others = ~at_nearest
+        pull = ((rows[others] - nearest) / to_nearest[others, None]).sum(axis=0)
+        if float(np.linalg.norm(pull)) < int(np.count_nonzero(at_nearest)) - 1e-12:
+            return rows[at_nearest].mean(axis=0)
+
         distances = np.linalg.norm(rows - estimate, axis=1)
         coincident = distances <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG
-        if bool(np.all(coincident)):
-            return rows.mean(axis=0)
         weights = 1.0 / distances[~coincident]
-        others = rows[~coincident]
-        weighted_mean = (weights[:, None] * others).sum(axis=0) / weights.sum()
+        away = rows[~coincident]
+        weighted_mean = (weights[:, None] * away).sum(axis=0) / weights.sum()
         n_coincident = int(np.count_nonzero(coincident))
         if n_coincident:
             # Vardi-Zhang: a row the estimate sits on pulls with the weight of its count.
-            pull = (weights[:, None] * (others - estimate)).sum(axis=0)
-            pull_norm = float(np.linalg.norm(pull))
-            if pull_norm <= n_coincident:
-                return rows[coincident].mean(axis=0)
-            share = n_coincident / pull_norm
+            pull_here = float(np.linalg.norm((weights[:, None] * (away - estimate)).sum(axis=0)))
+            share = min(1.0, n_coincident / pull_here)
             step_to = (1.0 - share) * weighted_mean + share * estimate
         else:
             step_to = weighted_mean
         step = float(np.linalg.norm(step_to - estimate))
         estimate = step_to
         if step <= _GEOMETRIC_MEDIAN_TOLERANCE_ANG:
-            break
-    return estimate
+            return estimate
+    raise MuonDistortionError("The host drift's geometric median did not converge.")
 
 
 def supercell_host_centroid_shift_fractional(

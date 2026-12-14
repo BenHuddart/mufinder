@@ -550,7 +550,8 @@ def enumerate_distinct_muon_paths(
     cell_array = np.asarray(reactant.cell.array, dtype=float)
     deltas = nearest_image_delta_matrix(start_array, end_array, cell_array)
     lengths = np.linalg.norm(deltas @ cell_array, axis=2)
-    mask = (lengths > tol) & (lengths <= float(max_distance_ang))
+    # A hop at exactly the cutoff stays in however the cells drifted (round-off).
+    mask = (lengths > tol) & (lengths <= float(max_distance_ang) + _CUTOFF_ROUNDOFF_ANG)
     start_indexes, end_indexes = np.nonzero(mask)
     if start_indexes.size == 0:
         return ()
@@ -1586,12 +1587,14 @@ def _unwrapped_endpoint_pair(
     *,
     start_fractional: Sequence[float] | None = None,
     end_fractional: Sequence[float] | None = None,
+    already_unwrapped: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Return ``(r_frac, p_frac, muon_index)`` preserving the explicit unwrapped muon hop.
 
     Host atoms are unwrapped to their nearest periodic image between reactant and
     product, while the muon follows the exact unwrapped displacement ``(f_start, f_end)``
-    (preserving explicit multi-cell hops and half-cell ties).
+    (preserving explicit multi-cell hops and half-cell ties). With
+    ``already_unwrapped`` the given ends are that pair and are used as they are.
     """
 
     cell = np.asarray(reactant_atoms.cell.array, dtype=float)
@@ -1604,7 +1607,11 @@ def _unwrapped_endpoint_pair(
     )
     raw_start = r_raw[muon_index] if start_fractional is None else start_fractional
     raw_end = p_raw[muon_index] if end_fractional is None else end_fractional
-    f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, cell)
+    if already_unwrapped:
+        f_start = np.asarray(raw_start, dtype=float).reshape(3)
+        f_end = np.asarray(raw_end, dtype=float).reshape(3)
+    else:
+        f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, cell)
     r_frac[muon_index] = f_start
     p_frac[muon_index] = f_end
     return r_frac, p_frac, muon_index
@@ -2138,6 +2145,8 @@ def _wrap_fractional_clean(position: Sequence[float] | np.ndarray) -> tuple[floa
 
 
 _FACE_IMAGE_TOL = 1e-9
+#: Round-off allowed above a hop-length cutoff, so a rigid drift cannot drop a hop at it.
+_CUTOFF_ROUNDOFF_ANG = 1e-9
 
 
 def _is_explicit_periodic_image(position: np.ndarray) -> bool:
@@ -3361,14 +3370,19 @@ def discover_transition_state_candidates(
         if start_fractional is None
         else start_fractional
     )
+    own_product_muon = _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)]
     raw_end = (
-        _product_muon_in_frame(
-            _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)], product_shift
-        )
+        _product_muon_in_frame(own_product_muon, product_shift)
         if end_fractional is None
         else end_fractional
     )
-    f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, lattice)
+    if end_fractional is None and _is_explicit_periodic_image(own_product_muon):
+        # The product's own explicit image stays that image in the reactant's frame,
+        # even where the move brings it back inside the cell.
+        f_start = np.asarray(raw_start, dtype=float).reshape(3)
+        f_end = np.asarray(raw_end, dtype=float).reshape(3)
+    else:
+        f_start, f_end = _unwrapped_hop_endpoints(raw_start, raw_end, lattice)
     r_start = f_start @ lattice
     r_end = f_end @ lattice
     hop_len = float(np.linalg.norm(r_end - r_start))
@@ -3450,6 +3464,7 @@ def discover_transition_state_candidates(
         aligned_p_atoms,
         start_fractional=f_start,
         end_fractional=f_end,
+        already_unwrapped=True,
     )
     mid_all_frac = np.mod(0.5 * (r_unwrapped_frac + p_unwrapped_frac), 1.0)
     host_fractional = np.delete(mid_all_frac, mid_muon_idx, axis=0)
@@ -4311,8 +4326,13 @@ def snap_locus_to_max_clearance(
     corridor_radius_ang: float | None = None,
     anchor_cartesian_ang: Sequence[float] | None = None,
     uep_field: UepField | None = None,
+    order_origin_fractional: Sequence[float] | None = None,
 ) -> LocusEvaluation:
-    """Snap a point on ``locus`` to the maximum host-atom clearance within the corridor/bounds."""
+    """Snap a point on ``locus`` to the maximum host-atom clearance within the corridor/bounds.
+
+    Points of equal clearance are taken in the order of their positions less
+    ``order_origin_fractional`` (a candidate's frame drift), as discovery takes them.
+    """
 
     lattice = lattice_matrix(structure.lattice_vectors, error=EnergyBarrierError)
     host_frac = _host_positions_fractional(structure)
@@ -4343,6 +4363,11 @@ def snap_locus_to_max_clearance(
         r_end=r_end,
         bounds_ang=bounds_ang,
         corridor_radius_ang=corridor_radius_ang,
+        order_origin_fractional=(
+            None
+            if order_origin_fractional is None
+            else np.asarray(order_origin_fractional, dtype=float)
+        ),
     )
     if opt_result is None:
         raise EnergyBarrierError("No point on the locus lies within the requested search region.")

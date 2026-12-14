@@ -9,7 +9,10 @@ matrices (primitive FCC).
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
+from uuid import UUID
 
+from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.domain.models import Structure
 
 
@@ -187,4 +190,20 @@ def gdru2si2_host() -> Structure:
             [0.5, 0.5, 0.5 - z],
         ],
         properties={"atomic_spins": [7.0, 7.0, *[0.0] * 8]},
+    )
+
+
+GDRU2SI2_FIXTURES = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
+
+
+def gdru2si2_relaxed_site(number: int, *, parent_structure_id: UUID | None = None) -> Structure:
+    """The relaxed muon cell of GdRu2Si2 site ``number`` (1 or 2) from the fixture outputs."""
+
+    cell = parse_cell_file(GDRU2SI2_FIXTURES / f"GdRu2Si2_site{number}-out.cell")
+    return Structure(
+        label=f"site {number} relaxed",
+        lattice_vectors=[list(row) for row in cell.lattice_vectors],
+        species=list(cell.species),
+        fractional_positions=[list(row) for row in cell.fractional_positions],
+        parent_structure_id=parent_structure_id,
     )

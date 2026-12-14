@@ -6022,14 +6022,23 @@ def _saved_ts_locus_text(ts_meta: Mapping[str, object], record: StoppingSite) ->
     return "3D general"
 
 
-def _structure_muon_own_fractional(structure: Structure) -> np.ndarray | None:
-    """Return ``structure``'s single muon position, wrapped, in its own frame."""
+def _structure_muon_raw_fractional(structure: Structure) -> np.ndarray | None:
+    """Return ``structure``'s single muon position as stored, or ``None``."""
 
     muon_indices = [idx for idx, sp in enumerate(structure.species) if is_muon_label(sp)]
     if len(muon_indices) != 1:
         return None
     muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
     if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
+        return None
+    return muon_frac
+
+
+def _structure_muon_own_fractional(structure: Structure) -> np.ndarray | None:
+    """Return ``structure``'s single muon position, wrapped, in its own frame."""
+
+    muon_frac = _structure_muon_raw_fractional(structure)
+    if muon_frac is None:
         return None
     return np.asarray(wrap_fractional(muon_frac, snap_tolerance=1e-9), dtype=float)
 
@@ -6039,7 +6048,7 @@ def _structure_muon_supercell_fractional(
 ) -> np.ndarray | None:
     """Return ``structure``'s drift-corrected muon position in its own supercell fractional frame."""
 
-    muon_frac = _structure_muon_own_fractional(structure)
+    muon_frac = _structure_muon_raw_fractional(structure)
     if muon_frac is None:
         return None
     return np.asarray(

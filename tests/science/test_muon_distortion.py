@@ -13,6 +13,7 @@ from mufinder.science.muon_distortion import (
     host_centroid_shift_fractional,
     host_frame_muon_fractional,
     map_muon_distortion,
+    geometric_median,
     rigid_host_drift_median_supercell_fractional,
     rigid_host_drift_supercell_fractional,
 )
@@ -673,3 +674,13 @@ def test_the_median_drift_turns_with_the_cell() -> None:
     lattice = np.asarray(cell.lattice_vectors, dtype=float)
     assert np.linalg.norm(drift @ lattice) > 1e-5
     np.testing.assert_allclose(turned_drift @ lattice, (rotation @ drift) @ lattice, atol=1e-9)
+
+
+def test_the_geometric_median_of_a_bare_majority_is_where_that_majority_sits() -> None:
+    rows = np.vstack([np.zeros((501, 3)), np.tile([0.1, 0.0, 0.0], (500, 1))])
+
+    np.testing.assert_array_equal(geometric_median(rows), [0.0, 0.0, 0.0])
+    # Two rows have every point between them as a median; the mean is the one given.
+    np.testing.assert_allclose(
+        geometric_median(np.array([[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]])), 0.0, atol=1e-15
+    )

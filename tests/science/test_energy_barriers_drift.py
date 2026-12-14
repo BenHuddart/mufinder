@@ -12,12 +12,10 @@ GdRu2Si2 hosts in undisplaced supercells, each cell drifted with
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.lattice import nearest_image_delta_matrix
@@ -31,7 +29,11 @@ from tests.support.structures import (
     relaxed_muon_supercell,
     rigidly_drifted,
 )
-from tests.support.symmetry_hosts import gdru2si2_host, magnetic_cof2_host
+from tests.support.symmetry_hosts import (
+    gdru2si2_host,
+    gdru2si2_relaxed_site,
+    magnetic_cof2_host,
+)
 
 DRIFTS_ANG = (0.003, 0.01, 0.05, 0.2, 0.3)
 #: Direction name: (unit direction, the product's drift as a fraction of the reactant's).
@@ -192,27 +194,13 @@ def test_hops_from_locally_relaxed_cells_do_not_depend_on_a_rigid_translation(
         assert drifted_hops == hops, magnitude
 
 
-_FIXTURE = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
-
-
-def _fixture_cell(host: Structure, site: int) -> Structure:
-    cell = parse_cell_file(_FIXTURE / f"GdRu2Si2_site{site}-out.cell")
-    return Structure(
-        label=f"site {site}",
-        lattice_vectors=cell.lattice_vectors,
-        species=list(cell.species),
-        fractional_positions=cell.fractional_positions,
-        parent_structure_id=host.id,
-    )
-
-
 @pytest.mark.parametrize("direction", tuple(DIRECTIONS))
 @pytest.mark.parametrize("pair", ((1, 1), (1, 2), (2, 2)))
 def test_hops_between_the_relaxed_tetragonal_cells_do_not_depend_on_a_rigid_translation(
     pair, direction
 ) -> None:
     host = gdru2si2_host()
-    cells = {site: _fixture_cell(host, site) for site in (1, 2)}
+    cells = {site: gdru2si2_relaxed_site(site, parent_structure_id=host.id) for site in (1, 2)}
     first, second = pair
     lengths, hops = _signature(host, cells[first], cells[second], "positive_muon")
     assert lengths
@@ -255,7 +243,7 @@ def _ordered_candidates(host, reactant, product, hop_index, translation):
 @pytest.mark.parametrize("hop_index", (0, 1, 2))
 def test_the_candidate_order_does_not_depend_on_a_rigid_translation(hop_index, direction) -> None:
     host = gdru2si2_host()
-    cell = _fixture_cell(host, 2)
+    cell = gdru2si2_relaxed_site(2, parent_structure_id=host.id)
     lattice = np.asarray(cell.lattice_vectors, dtype=float)
     ordered = _ordered_candidates(host, cell, cell, hop_index, np.zeros(3))
 
@@ -506,6 +494,56 @@ def test_a_product_moved_across_a_cell_face_keeps_the_shortest_hop() -> None:
     assert discovery.candidates[0].path_length_ang == pytest.approx(0.06 * 5.0, abs=1e-6)
 
 
+def test_a_product_given_as_an_explicit_image_keeps_that_image() -> None:
+    host = host_structure(label="host")
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    # In the pristine frame the hop is x = 0.07 → 1.01, the image written out. The
+    # reactant's cell drifted -0.05 in x, so in its frame the hop is 0.02 → 0.96,
+    # not the short way round to -0.04.
+    reactant = rigidly_drifted(
+        relaxed_muon_supercell(host, (1, 1, 1), (0.07, 0.25, 0.25)),
+        np.array([-0.05, 0, 0]) @ lattice,
+    )
+    product = relaxed_muon_supercell(host, (1, 1, 1), (0.5, 0.25, 0.25))
+    product.fractional_positions[-1] = [1.01, 0.25, 0.25]
+
+    discovery = eb.discover_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        corridor_radius_ang=0.5,
+    )
+
+    (midpoint,) = [
+        candidate for candidate in discovery.candidates if candidate.source == "idpp_midpoint"
+    ]
+    assert midpoint.unwrapped_fractional_position[0] == pytest.approx(0.49, abs=0.05)
+
+
+def test_a_hop_at_the_cutoff_stays_whichever_way_the_cells_drifted() -> None:
+    host = host_structure(label="host")
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    reactant = relaxed_muon_supercell(host, (1, 1, 1), (0.1, 0.25, 0.25))
+    product = relaxed_muon_supercell(host, (1, 1, 1), (0.4, 0.25, 0.25))
+    length = float(np.linalg.norm(np.array([0.3, 0.0, 0.0]) @ lattice))
+
+    def lengths(reactant_drift, product_drift):
+        return [
+            path.length_ang
+            for path in eb.enumerate_distinct_muon_paths(
+                pristine_structure=host,
+                reactant_structure=rigidly_drifted(reactant, np.array([reactant_drift, 0, 0])),
+                product_structure=rigidly_drifted(product, np.array([product_drift, 0, 0])),
+                max_distance_ang=length,
+            )
+        ]
+
+    undrifted = lengths(0.0, 0.0)
+    assert undrifted[-1] == pytest.approx(length, abs=1e-12)
+    for drifts in ((0.001, -0.001), (-0.001, 0.001), (0.0013, -0.0007)):
+        assert lengths(*drifts) == pytest.approx(undrifted, abs=1e-9), drifts
+
+
 @pytest.mark.parametrize("face", (0.0, 1.0, 1.0 + 1e-12))
 def test_a_product_on_a_cell_face_gives_the_same_hop_however_the_face_is_written(face) -> None:
     host = host_structure(label="host")
@@ -600,7 +638,7 @@ def test_the_relaxed_tetragonal_cells_give_their_hops_and_verdicts(pair) -> None
     # their hop; whether they snap onto it (0.01 Å) or read as undetermined (0.02 Å)
     # is a threshold outcome that the drift convention can move by a few thousandths.
     host = gdru2si2_host()
-    cells = {site: _fixture_cell(host, site) for site in (1, 2)}
+    cells = {site: gdru2si2_relaxed_site(site, parent_structure_id=host.id) for site in (1, 2)}
     reactant, product = (cells[site] for site in pair)
     paths = eb.enumerate_distinct_muon_paths(
         pristine_structure=host,

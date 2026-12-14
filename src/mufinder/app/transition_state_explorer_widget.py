@@ -3272,6 +3272,9 @@ class TransitionStateExplorerWidget(QWidget):
                 end_fractional=candidate.end_fractional,
                 anchor_cartesian_ang=self._active_anchor_cart,
                 uep_field=None,
+                order_origin_fractional=(
+                    None if candidate.site_judge is None else candidate.site_judge.frame_drift
+                ),
             )
         except EnergyBarrierError:
             return
