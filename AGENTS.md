@@ -24,6 +24,7 @@ energy barriers. Jobs run locally or on a cluster and are tracked in a job dashb
 | Feature surface per workflow | `docs/user_guide/overview.rst` and the user guide |
 | Wording of UI text: case, counts, ellipsis, Remove vs Delete | `docs/ui_text.rst` |
 | How this repository is organised for agents | `docs/agent_harness.rst` |
+| What a review reports, what to do with a finding, when it stops | `REVIEW.md` |
 
 ## Making a change
 
@@ -85,6 +86,7 @@ and keep computation, validation and state mutation in `services`, `workflow` or
   Never use `QMessageBox.question` or `Yes`/`No`; use `confirm_destructive` / `confirm_choice` (`workflow_table_utils`)
   with action-named buttons, safe choice as both default and Escape, and `DONT_CANCEL_TEXT` or a keep-action label when confirming cancellation.
 - **Startup.** Nothing heavyweight runs before the splash screen is shown.
+- **Review findings.** Fix a finding that clears the bar in `REVIEW.md` and comes from the diff; document or file the rest.
 - **Accessible names.** Name every control; `tests/app/test_accessible_names.py` checks pages.
 - **Keyboard.** Dialogs get Tab order from layouts (no Tab code); dialogs adding controls while open call
   `set_screen_tab_order`. Enter presses the default, Escape cancels.
