@@ -306,7 +306,8 @@ The page is compared before and after: rows and their values, the selection,
 the count label, the jobs, cancellation requests, the files under ``files/``,
 the stored form and definitions, and whether the project has unsaved changes.
 A clause's variants (its entry points, keys or answers) run as subtests in one
-scene, since each leaves the page as it found it.
+scene: each sets the selection it starts from and otherwise leaves the page
+as it found it.
 
 ``tests/app/test_parameter_dialog_baseline.py`` opens each workflow's
 parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that

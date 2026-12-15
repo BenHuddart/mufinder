@@ -14,8 +14,8 @@ clause a table does not meet yet is in ``KNOWN_DIVERGENCES`` for that table
 alone, as a strict expected failure naming its issue: when the divergence is
 fixed the test passes, the strict mark fails, and the entry must go. The
 variants of one clause (its entry points, keys or answers) run as subtests in
-one scene, since each leaves the page as it found it
-(:func:`each_variant`).
+one scene: each sets the selection it starts from and otherwise leaves the
+page as it found it (:func:`each_variant`).
 ``test_every_job_table_is_registered`` fails when a page gains a table with a
 row menu that is in neither ``JOB_TABLES`` nor ``NOT_JOB_TABLES``.
 """
@@ -104,7 +104,8 @@ NOT_JOB_TABLES: dict[str, str] = {
 
 
 #: Each clause, with the variants its test runs (none: one case per table). A clause's
-#: variants share one scene, so each must leave the page as it found it.
+#: variants share one scene, so each sets the selection it starts from and otherwise
+#: leaves the page as it found it.
 CLAUSES: dict[str, tuple[str, ...]] = {
     "removal_asks_first": REMOVAL_ENTRY_POINTS,
     "file_question_cancel_changes_nothing": ("cancel", "escape", "enter"),
@@ -157,7 +158,8 @@ def each_variant(subtests, clause: str, name: str, check: Callable[[str], None])
     """Run ``check`` for each variant of ``clause`` on table ``name``, each as a subtest.
 
     The variants share the scene the test opened: building it is most of a case's
-    cost, and every variant clause leaves the page as it found it. A variant the
+    cost, and every variant sets the selection it starts from and otherwise leaves
+    the page as it found it. A variant the
     registry names as not applicable is skipped. One with a divergence, its own or
     the clause's, must fail its assertion and fails the test if it passes, as a
     strict expected failure does.
