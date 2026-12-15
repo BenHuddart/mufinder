@@ -60,6 +60,7 @@ from mufinder.app.workflow_controllers.energy_barriers import (
 
 from tests.support.jobs import set_job_state
 from tests.support.parameter_dialogs import record_parameter_dialog_intros
+from tests.support.structures import fcc_cu_host
 from tests.support.energy_barriers import (
     NEB_TS_FIXTURE as _NEB_TS_FIXTURE,
     FakeMuonHessianOwner,
@@ -505,7 +506,21 @@ def test_energy_barriers_show_path_hands_the_view_the_hops_symmetry_copies(
     job, _result = _add_band(service, document, ts_path)
     definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
     controller.show_path("source-key")
-    assert callable(view.neb_previews[-1]["copies"])
+    band = view.neb_previews[-1]
+    first, last = band["structures"][0], band["structures"][-1]
+    # The band file holds an fcc Cu cell: with Cu as the host its hop has copies.
+    cu = fcc_cu_host(first.lattice_vectors[0][0])
+    document.structures[cu.id] = cu
+    document.project.host_structure_id = cu.id
+    start = np.asarray(first.fractional_positions[-1]) @ np.asarray(first.lattice_vectors)
+    end = np.asarray(last.fractional_positions[-1]) @ np.asarray(last.lattice_vectors)
+    band_copies = band["copies"](tuple(start), tuple(end))
+    assert band_copies
+    assert all(
+        np.linalg.norm(np.subtract(copy_end, copy_start))
+        == pytest.approx(np.linalg.norm(end - start))
+        for copy_start, copy_end in band_copies
+    )
 
 
 def test_energy_barriers_show_path_says_why_it_cannot_show_a_path(tmp_path: Path) -> None:

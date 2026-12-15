@@ -18,7 +18,7 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CH
 from mufinder.domain.models import Structure
 from mufinder.science.energy_barriers import hop_symmetry_copies
 from mufinder.science.supercell import build_supercell_structure
-from tests.support.structures import relaxed_muon_supercell, rigidly_drifted
+from tests.support.structures import host_structure, relaxed_muon_supercell, rigidly_drifted
 
 _A = 3.0
 _TOL = 1e-4
@@ -27,12 +27,8 @@ _TOL = 1e-4
 def _iron(**properties) -> Structure:
     """Simple cubic Fe, one atom at the corner of a 3 Å cube."""
 
-    return Structure(
-        label="Fe",
-        lattice_vectors=[[_A, 0.0, 0.0], [0.0, _A, 0.0], [0.0, 0.0, _A]],
-        species=["Fe"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-        properties=properties,
+    return host_structure(
+        label="Fe", lattice=_A, species=("Fe",), positions=((0.0, 0.0, 0.0),), properties=properties
     )
 
 
@@ -227,3 +223,21 @@ def test_a_host_without_a_detectable_symmetry_has_no_copies(monkeypatch) -> None
     monkeypatch.setattr(eb, "hop_symmetry_operations", lambda *args, **kwargs: None)
 
     assert _copies(host, frame, (0.25, 0.25, 0.25), (0.75, 0.25, 0.25)) == set()
+
+
+def test_a_copy_within_the_tolerance_of_the_hop_is_the_hop() -> None:
+    host = _iron()
+    frame = relaxed_muon_supercell(host, (2, 2, 2), (0.5, 0.5, 0.5))
+    # The mirror at x = 1/2 moves each end by 8e-5, inside the 1e-4 tolerance, but
+    # turns the hop round, changing its step by twice that.
+    start, end = (0.50004, 0.25, 0.25), (0.49996, 0.25, 0.25)
+
+    copies = hop_symmetry_copies(
+        pristine_structure=host, frame_structure=frame, start_fractional=start, end_fractional=end
+    )
+
+    assert copies
+    assert not any(
+        np.allclose(copy_start, start, atol=1e-3) and np.allclose(copy_end, end, atol=1e-3)
+        for copy_start, copy_end in copies
+    )

@@ -245,8 +245,10 @@ The viewer
   tooltip gives the count, for example "12 copies of this hop". A hop Add hops
   found is not a hop under the symmetry has no copies. With a band, the copies
   are of its hop, straight from start to end. ``Clip`` keeps the atoms near the
-  hop only, not near its copies. Like ``Clip``, the choice holds until MuFinder
-  closes.
+  hop only, not near its copies. The copies are found when the hop is first
+  shown with the box ticked; after the host's spins change or Add hops flags the
+  hop, show another hop and come back to find them again. Like ``Clip``, the
+  choice holds until MuFinder closes.
 
 The step card
   Names the current hop in full, with its length and its charge state beside

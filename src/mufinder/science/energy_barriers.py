@@ -797,9 +797,9 @@ def hop_symmetry_copies(
         (ends >= -tol) & (ends <= 1.0 + tol), axis=1
     )
     starts, ends = starts[inside], ends[inside]
-    offsets = starts - start
-    itself = np.all(np.abs(offsets - np.rint(offsets)) <= tol, axis=1) & np.all(
-        np.abs((ends - starts) - (end - start)) <= tol, axis=1
+    cells = np.rint(starts - start)
+    itself = np.all(np.abs(starts - cells - start) <= tol, axis=1) & np.all(
+        np.abs(ends - cells - end) <= tol, axis=1
     )
     copies = np.concatenate([starts, ends], axis=1)[~itself]
     duplicate = np.zeros(len(copies), dtype=bool)
