@@ -890,6 +890,44 @@ def test_enumerate_ts_candidates_finds_oblique_p_bar_1_inversion_and_avoids_bloc
     assert top.reaction_coordinate == pytest.approx(0.5, abs=1e-6)
 
 
+@pytest.mark.parametrize(
+    "end_host",
+    [(0.65, 0.90, 0.95), (2.65, 0.90, 0.95)],
+    ids=["in-the-cell", "longer-than-the-cell"],
+)
+def test_enumerate_ts_candidates_measures_corridor_distances_in_batches(
+    end_host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The corridor Wyckoff search and the candidate deduplication measure nearest-image
+    # distances a batch at a time. One pair at a time, a 12 A hop made about 640,000
+    # scalar calls; only the two endpoint checks remain.
+    p_bar_1 = host_structure(
+        label="Triclinic P-1",
+        lattice=[[4.4, 0.0, 0.0], [-2.2, 3.8, 0.0], [0.8, 0.5, 4.1]],
+        species=("Si", "O", "O"),
+        positions=((0.0, 0.0, 0.0), (0.21, 0.34, 0.17), (0.79, 0.66, 0.83)),
+    )
+    start_host = (0.35, 0.10, 0.05)
+    reactant = relaxed_muon_supercell(p_bar_1, (1, 1, 1), start_host)
+    product = relaxed_muon_supercell(p_bar_1, (1, 1, 1), end_host)
+    calls: list[object] = []
+    scalar = eb.nearest_image_distance
+    monkeypatch.setattr(
+        eb, "nearest_image_distance", lambda *args: calls.append(args) or scalar(*args)
+    )
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=p_bar_1,
+        reactant_structure=reactant,
+        product_structure=product,
+        start_fractional=start_host,
+        end_fractional=end_host,
+    )
+
+    assert any("wyckoff" in cand.generating_methods for cand in candidates)
+    assert len(calls) <= 2
+
+
 def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacle_in_p42mnm() -> (
     None
 ):

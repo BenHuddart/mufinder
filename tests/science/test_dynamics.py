@@ -93,7 +93,9 @@ def test_fft_error_falls_as_the_damping_rises_to_ten_over_n() -> None:
 
 def test_fast_collisions_on_a_gaussian_distribution_tend_to_exponential_decay() -> None:
     # ν → ∞: G → exp(−2Δ²t/ν), with an O(Δ²/ν²) difference that falls as ν rises.
-    times = np.linspace(0.0, 20.0, 20001)
+    # The largest difference is before 0.5 μs, so a 10 μs window gives the same maxima
+    # as a 20 μs one at a fraction of the O(N²) cost.
+    times = np.linspace(0.0, 10.0, 10001)
 
     def deviation(rate: float) -> float:
         dynamic = calculate_dynamic_polarisation(_gaussian_kt, times, rate).polarisation

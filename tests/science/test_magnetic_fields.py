@@ -2843,7 +2843,9 @@ def test_a_cancelled_field_calculation_stops_at_its_next_stage(kind, monkeypatch
     # A closed-form sample asks nothing, so every check counted here is one of the field
     # calculation's own; the checks inside a Fourier tensor are pinned in the next test and
     # in the demagnetization tests. Each cancel point reruns the calculation, so this keeps
-    # the number of reruns to the few stages of the calculation.
+    # the number of reruns to the few stages of the calculation; a coarser phase grid gives
+    # the same stages and checks at a thirtieth of the cost of each rerun.
+    monkeypatch.setattr(module, "PHASE_GRID_1D_SAMPLES", 2**10)
     calculate = _cancellable_field_calculation(
         kind,
         monkeypatch,
