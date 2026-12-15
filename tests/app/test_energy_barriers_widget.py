@@ -3882,7 +3882,10 @@ def test_clip_to_hop_takes_tab_after_reset_view_and_space_toggles_it(qapp) -> No
     widget = EnergyBarriersWidget()
     widget.set_sources([_path_row("path-a")])
     widget.set_path_preview(
-        structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+        structure=_grid_structure(),
+        start_cartesian=_EDGE_HOP[0],
+        end_cartesian=_EDGE_HOP[1],
+        copies=_CopyFinder(),
     )
     open_and_take_focus(widget)
     viewer = widget._preview_viewer
@@ -3899,6 +3902,11 @@ def test_clip_to_hop_takes_tab_after_reset_view_and_space_toggles_it(qapp) -> No
     QTest.keyClick(check, Qt.Key.Key_Tab)
 
     assert widget._popout_viewer_button.hasFocus()
+    # Show copies comes after Pop out.
+    QTest.keyClick(widget._popout_viewer_button, Qt.Key.Key_Tab)
+    assert widget._show_copies_check.hasFocus()
+    QTest.keyClick(widget._show_copies_check, Qt.Key.Key_Space)
+    assert widget._show_copies_check.isChecked()
     widget.close()
 
 
@@ -3984,6 +3992,169 @@ def test_clip_to_hop_finds_the_band_atoms_only_once_ticked(qapp, monkeypatch) ->
 
     assert calls == [1]
     assert widget._preview_viewer.atom_focus()
+    widget.close()
+
+
+class _CopyFinder:
+    """Stands in for the controller's copy finder: two copies of any hop, shifted along b and c."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[float, ...], tuple[float, ...]]] = []
+
+    def __call__(self, start, end):
+        self.calls.append((tuple(start), tuple(end)))
+        return [
+            (
+                (start[0], start[1] + shift[0], start[2] + shift[1]),
+                (end[0], end[1] + shift[0], end[2] + shift[1]),
+            )
+            for shift in ((4.0, 0.0), (0.0, 4.0))
+        ]
+
+
+def _line_ends(viewer) -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    return [
+        (tuple(float(v) for v in spec.start), tuple(float(v) for v in spec.end))
+        for spec in viewer._line_overlay_specs
+    ]
+
+
+def test_show_copies_is_off_by_default_and_finds_no_copies_until_ticked(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    check = widget._show_copies_check
+    assert check.text() == "Show copies"
+    assert check.accessibleName() == "Show copies"
+    assert not check.isChecked()
+    assert not check.isEnabled()
+    assert check.toolTip() == "Available when the viewer shows a hop."
+    finder = _CopyFinder()
+
+    widget.set_path_preview(
+        structure=_grid_structure(),
+        start_cartesian=_EDGE_HOP[0],
+        end_cartesian=_EDGE_HOP[1],
+        copies=finder,
+    )
+
+    viewer = widget._preview_viewer
+    assert check.isEnabled()
+    assert check.toolTip() == "Draw the hop's symmetry copies in this supercell."
+    assert check.parentWidget() is viewer._controls_layout.parentWidget()
+    assert finder.calls == []
+    assert _line_ends(viewer) == [_EDGE_HOP]
+    widget.close()
+
+
+def test_show_copies_draws_each_copy_as_a_faint_arrow_under_the_hop(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    finder = _CopyFinder()
+    widget.set_path_preview(
+        structure=_grid_structure(),
+        start_cartesian=_EDGE_HOP[0],
+        end_cartesian=_EDGE_HOP[1],
+        copies=finder,
+    )
+    viewer = widget._preview_viewer
+    check = widget._show_copies_check
+
+    check.setChecked(True)
+
+    assert finder.calls == [_EDGE_HOP]
+    copies = finder(*_EDGE_HOP)
+    # The copies come first, so the hop's own arrow draws over them.
+    assert _line_ends(viewer) == [*copies, _EDGE_HOP]
+    copy_spec, hop_spec = viewer._line_overlay_specs[0], viewer._line_overlay_specs[-1]
+    assert to_hex(copy_spec.color) == structure_overlay_colours().path_copy.lower()
+    assert copy_spec.width < hop_spec.width
+    assert copy_spec.alpha < hop_spec.alpha
+    assert copy_spec.arrow
+    # The hop keeps its endpoint markers; the copies have none.
+    assert len(viewer._point_overlay_specs) == 2
+    assert check.toolTip() == "2 copies of this hop"
+
+    check.setChecked(False)
+
+    assert _line_ends(viewer) == [_EDGE_HOP]
+    assert check.toolTip() == "Draw the hop's symmetry copies in this supercell."
+    check.setChecked(True)
+    # Found once for the hop shown.
+    assert len(finder.calls) == 2
+    widget.close()
+
+
+def test_show_copies_follows_the_hop_shown_only_while_ticked(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    finder = _CopyFinder()
+    structure = _grid_structure()
+    other = ((2.0, 2.0, 2.0), (4.0, 2.0, 2.0))
+    widget.set_path_preview(
+        structure=structure, start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1], copies=finder
+    )
+    widget._show_copies_check.setChecked(True)
+
+    widget.set_path_preview(
+        structure=structure, start_cartesian=other[0], end_cartesian=other[1], copies=finder
+    )
+
+    assert finder.calls == [_EDGE_HOP, other]
+    assert _line_ends(widget._preview_viewer)[-1] == other
+    assert widget._show_copies_check.toolTip() == "2 copies of this hop"
+
+    widget._show_copies_check.setChecked(False)
+    widget.set_path_preview(
+        structure=structure, start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1], copies=finder
+    )
+
+    assert len(finder.calls) == 2
+    assert _line_ends(widget._preview_viewer) == [_EDGE_HOP]
+    # A hop the page cannot find copies for leaves the box unavailable.
+    widget.set_path_preview(structure=structure, start_cartesian=other[0], end_cartesian=other[1])
+    assert not widget._show_copies_check.isEnabled()
+    widget.clear_neb_preview()
+    assert not widget._show_copies_check.isEnabled()
+    widget.close()
+
+
+@pytest.mark.parametrize(
+    ("count", "text"),
+    [(0, "No other copies of this hop"), (1, "1 copy of this hop"), (5, "5 copies of this hop")],
+)
+def test_show_copies_counts_the_copies_in_its_tooltip(qapp, count: int, text: str) -> None:
+    widget = EnergyBarriersWidget()
+    widget._show_copies_check.setChecked(True)
+
+    widget.set_path_preview(
+        structure=_grid_structure(),
+        start_cartesian=_EDGE_HOP[0],
+        end_cartesian=_EDGE_HOP[1],
+        copies=lambda start, end: [(start, end)] * count,
+    )
+
+    assert widget._show_copies_check.toolTip() == text
+    assert len(widget._preview_viewer._line_overlay_specs) == count + 1
+    widget.close()
+
+
+def test_show_copies_draws_straight_copies_of_a_bands_hop(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    finder = _CopyFinder()
+    widget._show_copies_check.setChecked(True)
+    muons = [(10.0 / 12.0, 0.5, 0.5), (10.5 / 12.0, 0.6, 0.5), (11.0 / 12.0, 0.5, 0.5)]
+
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_grid_structure(muon) for muon in muons],
+        copies=finder,
+    )
+    first, last = widget._preview_trail[0], widget._preview_trail[-1]
+
+    # The copies are of the band's hop, from its first muon to its last.
+    assert finder.calls == [(first, last)]
+    viewer = widget._preview_viewer
+    assert _line_ends(viewer)[:2] == finder(first, last)
+    widget._preview_next_button.click()
+    assert _line_ends(viewer)[:2] == finder(first, last)
+    assert len(finder.calls) == 3
     widget.close()
 
 

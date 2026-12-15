@@ -116,7 +116,7 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
-from mufinder.domain.text import file_stem
+from mufinder.domain.text import file_stem, plural
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     periodic_images_near_band,
@@ -164,6 +164,10 @@ _POP_OUT_TOOLTIP = (
 )
 _RESTORE_VIEWER_TOOLTIP = "Put the structure viewer back on this page and close its window."
 _CLIP_TO_HOP_UNAVAILABLE_TOOLTIP = "Available when the viewer shows a hop."
+_SHOW_COPIES_TOOLTIP = "Draw the hop's symmetry copies in this supercell."
+#: A symmetry copy's arrow: thin and faint beside the hop's.
+_HOP_COPY_WIDTH = 3.0
+_HOP_COPY_ALPHA = 0.7
 _EXPORT_PROFILE_TEXT = "Export profile…"
 _EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a hop whose band has finished to export its profile."
 _EXPORT_PROFILE_TOOLTIP = (
@@ -782,6 +786,10 @@ class EnergyBarriersWidget(SourceTableWidget):
         # shown), and what it found, once Clip to hop first asks.
         self._clip_source: Callable[[], list[tuple[int, tuple[int, int, int]]] | None] | None = None
         self._clip_images: list[tuple[int, tuple[int, int, int]]] | None = None
+        # What finds the symmetry copies of the hop shown (None with none shown),
+        # and what it found, once Show copies first asks.
+        self._copies_source: Callable[[], Sequence[tuple[_Point, _Point]]] | None = None
+        self._copies: list[tuple[_Point, _Point]] | None = None
         self._tab_order_dirty = True
         self._card_width_restored = False
         #: Removes hops with their jobs (:meth:`set_row_remover`).
@@ -1078,6 +1086,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._clip_to_hop_check.setChecked(True)
         self._clip_to_hop_check.toggled.connect(self._apply_clip)
         self._set_clip_source(None)
+        # Off when the page opens; like Clip, a session choice.
+        self._show_copies_check = QCheckBox("Show copies")
+        self._show_copies_check.setAccessibleName("Show copies")
+        self._show_copies_check.toggled.connect(self._apply_copies)
+        self._set_copies_source(None)
 
         # The finished band's image stepper, which joins the viewer's control row (so it
         # goes with the viewer into the pop-out window); hidden without a band.
@@ -1445,13 +1458,15 @@ class EnergyBarriersWidget(SourceTableWidget):
         start_cartesian: Sequence[float],
         end_cartesian: Sequence[float],
         saddle_cartesian: Sequence[float] | None = None,
+        copies: HopCopies | None = None,
     ) -> None:
         """Show a hop without a band: the pristine supercell, framed on the hop.
 
         The endpoints are marked, an arrow runs between them (through the linked
         saddle's diamond when there is one), and the camera frames the unwrapped
         hop. While ``Clip`` is ticked only the atoms near the hop show at
-        full strength. ``Reset view`` frames the whole cell.
+        full strength. ``Reset view`` frames the whole cell. ``copies`` finds the
+        hop's symmetry copies from its start and end, which ``Show copies`` draws.
         """
 
         self._clear_band()
@@ -1466,6 +1481,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._hop_shown = (start, end, saddle)
         path = [start, end] if saddle is None else [start, saddle, end]
         self._set_clip_source(partial(_images_near_hop, structure, path))
+        self._set_copies_source(partial(copies, start, end) if copies is not None else None)
         points, lines = _hop_overlays(start, end, saddle=saddle)
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
@@ -1473,7 +1489,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             viewer.select_atoms([])
             viewer.set_atom_focus(self._clip_focus())
             viewer.set_point_overlays(points)
-            viewer.set_line_overlays(lines)
+            viewer.set_line_overlays(self._copy_lines() + lines)
             _frame_hop(viewer, start, end, [] if saddle is None else [saddle])
 
     def set_neb_preview(
@@ -1484,11 +1500,14 @@ class EnergyBarriersWidget(SourceTableWidget):
         selected_index: int = 0,
         path_name: Callable[[], str] = str,
         provenance: Callable[[], ExportProvenance] = ExportProvenance,
+        copies: HopCopies | None = None,
     ) -> None:
         """Show a finished band: its images in the viewer, its profile and stepper below.
 
         What ``path_name`` (the hop as the page names it) and ``provenance``
-        return when the user exports heads the band's profile export.
+        return when the user exports heads the band's profile export. ``copies``
+        finds the symmetry copies of the band's hop, from the muon's first and
+        last positions, which ``Show copies`` draws as straight arrows.
         """
 
         if not image_rows or not structures:
@@ -1503,6 +1522,10 @@ class EnergyBarriersWidget(SourceTableWidget):
             if len(self._preview_trail) >= 2
             else None
         )
+        trail = self._preview_trail
+        self._set_copies_source(
+            partial(copies, trail[0], trail[-1]) if copies is not None and len(trail) >= 2 else None
+        )
         self._preview_reset_pending = True
         self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
@@ -1516,6 +1539,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         self._clear_band()
         self._set_clip_source(None)
+        self._set_copies_source(None)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
         empty_message = self._viewer_hint() if message is None else message
         if self._preview_viewer is None:
@@ -1549,7 +1573,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             return
         with viewer.batch_update():
             viewer.set_point_overlays(points)
-            viewer.set_line_overlays(lines)
+            viewer.set_line_overlays(self._copy_lines() + lines)
 
     def _set_clip_source(
         self, source: Callable[[], list[tuple[int, tuple[int, int, int]]] | None] | None
@@ -1584,6 +1608,61 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = self._preview_viewer
         if viewer is not None and viewer.has_structure():
             viewer.set_atom_focus(self._clip_focus())
+
+    def _set_copies_source(
+        self, source: Callable[[], Sequence[tuple[_Point, _Point]]] | None
+    ) -> None:
+        """Hold what finds the symmetry copies of the hop shown; ``None`` says why not.
+
+        The copies are found the first time ``Show copies`` needs them, so an
+        unticked box costs nothing.
+        """
+
+        self._copies_source = source
+        self._copies = None
+        self._show_copies_check.setEnabled(source is not None)
+        self._update_copies_tooltip()
+
+    def _hop_copies(self) -> list[tuple[_Point, _Point]]:
+        """The copies ``Show copies`` draws: none unless it is ticked."""
+
+        if self._copies_source is None or not self._show_copies_check.isChecked():
+            return []
+        if self._copies is None:
+            self._copies = list(self._copies_source())
+            self._update_copies_tooltip()
+        return self._copies
+
+    def _update_copies_tooltip(self) -> None:
+        check = self._show_copies_check
+        if self._copies_source is None:
+            check.setToolTip(_CLIP_TO_HOP_UNAVAILABLE_TOOLTIP)
+        elif self._copies is None or not check.isChecked():
+            check.setToolTip(_SHOW_COPIES_TOOLTIP)
+        else:
+            check.setToolTip(hop_copies_text(len(self._copies)))
+
+    def _copy_lines(self) -> list[dict[str, Any]]:
+        """A thin, faint arrow for each copy, listed before the hop's so it draws over them."""
+
+        colour = structure_overlay_colours().path_copy
+        return [
+            {
+                "start": start,
+                "end": end,
+                "color": colour,
+                "width": _HOP_COPY_WIDTH,
+                "alpha": _HOP_COPY_ALPHA,
+                "arrow": True,
+                "on_top": True,
+            }
+            for start, end in self._hop_copies()
+        ]
+
+    def _apply_copies(self) -> None:
+        self._hop_copies()
+        self._update_copies_tooltip()
+        self._recolour_hop_overlays()
 
     def shows_band(self) -> bool:
         """Whether a finished band shows: its stepper with the viewer, its profile on the card."""
@@ -1792,7 +1871,7 @@ class EnergyBarriersWidget(SourceTableWidget):
                     current=trail[clamped] if clamped < len(trail) else None,
                 )
                 preview_viewer.set_point_overlays(points)
-                preview_viewer.set_line_overlays(lines)
+                preview_viewer.set_line_overlays(self._copy_lines() + lines)
                 if trail:
                     _frame_hop(preview_viewer, trail[0], trail[-1], trail)
             self._preview_reset_pending = False
@@ -1814,7 +1893,7 @@ class EnergyBarriersWidget(SourceTableWidget):
                 # clears the trail and the muon's highlight: put them back.
                 if lines and not preview_viewer.has_line_overlays():
                     preview_viewer.select_atoms(_muon_atom_indexes(structure))
-                    preview_viewer.set_line_overlays(lines)
+                    preview_viewer.set_line_overlays(self._copy_lines() + lines)
 
     def shutdown(self) -> None:
         """Tear down the 3D viewers, the dialogs and the explorer's background timers."""
@@ -1840,6 +1919,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer.set_interaction_hint_as_tooltip(True)
         viewer.add_control_widget(self._clip_to_hop_check)
         viewer.add_control_widget(self._popout_viewer_button)
+        # After Pop out, so Clip and Pop out keep the first line at the smallest
+        # window and Show copies wraps onto its own.
+        viewer.add_control_widget(self._show_copies_check)
         viewer.add_control_widget(self._band_controls)
         column_layout = self._viewer_column.layout()
         column_layout.replaceWidget(self._preview_viewer_placeholder, viewer)
@@ -1960,6 +2042,17 @@ def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
 
 
 _Point = tuple[float, float, float]
+#: Finds a hop's symmetry copies from its start and end (Å), as (start, end) pairs.
+HopCopies = Callable[[_Point, _Point], Sequence[tuple[_Point, _Point]]]
+
+
+def hop_copies_text(count: int) -> str:
+    """What ``Show copies`` says of the copies it draws."""
+
+    if count == 0:
+        return "No other copies of this hop"
+    return f"{plural(count, 'copy', 'copies')} of this hop"
+
 
 #: The hop's endpoint markers, the band's muon and the linked saddle's diamond (Å).
 _HOP_ENDPOINT_RADIUS = 0.3

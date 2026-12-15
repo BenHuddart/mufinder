@@ -1605,7 +1605,8 @@ class StructureOverlayColours:
 
     ``muon`` is a muon site or the muon's phonon displacement, ``path_start``
     and ``path_end`` the endpoints of an energy-barrier path and ``path_arrow``
-    the arrow between them, ``spin_up`` and ``spin_down`` the two spin
+    the arrow between them, ``path_copy`` the fainter arrow of each of its symmetry
+    copies, ``spin_up`` and ``spin_down`` the two spin
     directions, ``line`` a line overlay given no colour of its own,
     ``highlight`` the halo around a muon site picked out from the others,
     ``symmetry_plane`` a mirror or glide symmetry plane overlay,
@@ -1621,6 +1622,7 @@ class StructureOverlayColours:
     path_start: str = "#FF7A18"
     path_end: str = "#0F8AA8"
     path_arrow: str = "#2F6F4F"
+    path_copy: str = "#7A9A86"
     spin_up: str = "#1F78B4"
     spin_down: str = "#D7301F"
     line: str = "#15A3A3"
@@ -1638,7 +1640,7 @@ def structure_overlay_colours(
 ) -> StructureOverlayColours:
     """Return 3D structure overlay colours tuned for ``palette`` (default: current theme).
 
-    ``path_arrow``, ``symmetry_plane``, ``symmetry_axis``, and
+    ``path_arrow``, ``path_copy``, ``symmetry_plane``, ``symmetry_axis``, and
     ``transition_state_marker`` adapt to the active light or dark viewer background so they retain strong contrast
     in both themes while keeping the fixed chemistry/path roles unchanged.
     """
@@ -1647,12 +1649,14 @@ def structure_overlay_colours(
     if active.mode == THEME_DARK:
         return StructureOverlayColours(
             path_arrow="#4ADE80",
+            path_copy="#6F9C80",
             symmetry_plane="#60A5FA",
             symmetry_axis="#FBBF24",
             transition_state_marker="#C084FC",
         )
     return StructureOverlayColours(
         path_arrow="#166534",
+        path_copy="#86A893",
         symmetry_plane="#1D4ED8",
         symmetry_axis="#A85600",
         transition_state_marker="#7C3AED",

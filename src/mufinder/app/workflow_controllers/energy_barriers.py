@@ -199,6 +199,7 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_source_candidates,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_path_preview_structure,
+    energy_barrier_hop_copies,
     energy_barrier_hop_symmetry,
     energy_barrier_magnetic_counterparts,
     energy_barrier_source_site_labels,
@@ -293,6 +294,7 @@ from mufinder.app.energy_barriers_widget import (
     EnergyBarrierPreviewImageRow,
     EnergyBarriersWidget,
     EnergyBarrierSourceRow,
+    HopCopies,
 )
 from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.transition_state_explorer_widget import (
@@ -907,6 +909,12 @@ class PathPreview:
     notes: str = ""
     #: The angle between the linked saddle's imaginary mode and the hop, in degrees.
     mode_angle_deg: float | None = None
+    #: Finds the hop's symmetry copies.
+    copies: HopCopies | None = None
+
+
+def _no_hop_copies(_start: object, _end: object) -> tuple[()]:
+    return ()
 
 
 def _hop_host_structure_id(document: ProjectDocument, source: Mapping[str, object]) -> UUID | None:
@@ -2624,6 +2632,40 @@ class EnergyBarriersController(CompletedRowEditsController):
             saddle_cartesian=saddle_cart,
             notes=" ".join(dict.fromkeys(notes_parts)),
             mode_angle_deg=angle_deg,
+            copies=self._hop_copies_finder(document, key, candidate),
+        )
+
+    def _hop_copies_finder(
+        self,
+        document: ProjectDocument,
+        key: str,
+        candidate: EnergyBarrierSourceCandidate | None,
+        frame_structure: Structure | None = None,
+    ) -> HopCopies | None:
+        """What finds hop ``key``'s symmetry copies in ``frame_structure``'s frame.
+
+        The frame is the initial endpoint's relaxed cell unless another is given.
+        ``None`` without the hop. A hop Add hops found is not a hop under the
+        symmetry has no copies.
+        """
+
+        if candidate is None:
+            return None
+        raw_source = next(
+            (
+                source
+                for source in energy_barrier_generated_sources(document)
+                if str(source.get("key", "")).strip() == key
+            ),
+            {},
+        )
+        if invalid_hop_explanation(str(raw_source.get("stale_reason") or "")):
+            return _no_hop_copies
+        return partial(
+            energy_barrier_hop_copies,
+            document,
+            frame_structure if frame_structure is not None else candidate.reactant.structure,
+            charge_state=charge_state_for_job(candidate.reactant.job),
         )
 
     def show_path(self, key: str) -> None:
@@ -2664,6 +2706,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     start_cartesian=start,
                     end_cartesian=[float(value) + float(step) for value, step in zip(start, hop)],
                     saddle_cartesian=preview.saddle_cartesian,
+                    copies=preview.copies,
                 )
                 if preview.mode_angle_deg is not None:
                     self._card_notes = (
@@ -2701,6 +2744,18 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         initial_energy = images[0].energy
         band_notes = self._band_mode_angle_notes(key, band, images)
+        structures = [self._image_structure(band.job.label, image) for image in images]
+        document = self._context.document()
+        copies = (
+            self._hop_copies_finder(
+                document,
+                key,
+                next((item for item in self.candidates() if item.key == key), None),
+                frame_structure=structures[0],
+            )
+            if document is not None and structures
+            else None
+        )
         view.set_neb_preview(
             image_rows=[
                 EnergyBarrierPreviewImageRow(
@@ -2712,11 +2767,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                 )
                 for number, (image, distance) in enumerate(zip(images, distances), start=1)
             ],
-            structures=[self._image_structure(band.job.label, image) for image in images],
+            structures=structures,
             path_name=lambda: self._band_name(key, band),
             provenance=lambda job_id=band.job.id: export_provenance(
                 self._context.document(), (job_id,)
             ),
+            copies=copies,
         )
         return band_notes
 

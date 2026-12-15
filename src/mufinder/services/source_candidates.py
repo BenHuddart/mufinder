@@ -71,6 +71,7 @@ from mufinder.science.energy_barriers import (
     enumerate_distinct_muon_paths,
     equivalent_path_indexes,
     hop_endpoints_reachable,
+    hop_symmetry_copies,
     hop_symmetry_operations,
     magnetic_counterparts,
 )
@@ -3021,6 +3022,49 @@ def energy_barrier_hop_symmetry(
         return None
 
 
+def energy_barrier_hop_copies(
+    document: ProjectDocument | None,
+    frame_structure: Structure,
+    start_cartesian: Sequence[float],
+    end_cartesian: Sequence[float],
+    *,
+    charge_state: str | None,
+) -> tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...]:
+    """Return the symmetry copies of the hop ``start → end`` in ``frame_structure``'s cell.
+
+    The hop is drawn in ``frame_structure``'s frame (Å, the end unwrapped from the
+    start); the copies are
+    :func:`~mufinder.science.energy_barriers.hop_symmetry_copies` for the
+    project host and ``charge_state``, as (start, end) pairs in Å. Empty when there
+    is no host, the cell is not a supercell of it, or the symmetry cannot be found.
+    """
+
+    if document is None:
+        return ()
+    host_id = document.project.host_structure_id
+    host = document.structures.get(host_id) if host_id is not None else None
+    if host is None:
+        return ()
+    lattice = np.asarray(frame_structure.lattice_vectors, dtype=float)
+    try:
+        inverse = np.linalg.inv(lattice)
+        copies = hop_symmetry_copies(
+            pristine_structure=host,
+            frame_structure=frame_structure,
+            start_fractional=np.asarray(start_cartesian, dtype=float) @ inverse,
+            end_fractional=np.asarray(end_cartesian, dtype=float) @ inverse,
+            charge_state=charge_state,
+        )
+    except (ValueError, np.linalg.LinAlgError):  # EnergyBarrierError, or a malformed cell
+        return ()
+
+    def cartesian(fractional: Sequence[float]) -> tuple[float, float, float]:
+        point = np.asarray(fractional, dtype=float) @ lattice
+        return (float(point[0]), float(point[1]), float(point[2]))
+
+    return tuple((cartesian(start), cartesian(end)) for start, end in copies)
+
+
 def energy_barrier_magnetic_counterparts(
     document: ProjectDocument | None,
     site_key: str,
@@ -5104,6 +5148,7 @@ __all__ = [
     "energy_barrier_neb_source_candidates",
     "energy_barrier_neb_sources_by_job_id",
     "energy_barrier_path_preview_structure",
+    "energy_barrier_hop_copies",
     "energy_barrier_hop_symmetry",
     "energy_barrier_magnetic_counterparts",
     "energy_barrier_source_label",
