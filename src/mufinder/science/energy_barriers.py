@@ -41,6 +41,7 @@ from mufinder.science.lattice import (
     nearest_image_deltas,
     nearest_image_distance,
     nearest_image_distance_matrix,
+    nearest_image_within,
     shortest_translation_length,
     wrap_fractional,
 )
@@ -3017,7 +3018,8 @@ def _corridor_special_wyckoff_points(
     special_host_positions: list[tuple[float, float, float]] = []
     for seed in seed_host_points:
         nearby_dim12_ops: list[tuple[float, tuple[np.ndarray, np.ndarray]]] = []
-        seen_subspace_keys: list[tuple[int, np.ndarray, np.ndarray]] = []
+        seen_subspace_keys: list[tuple[int, np.ndarray]] = []
+        seen_subspace_positions: list[np.ndarray] = []
         for op in non_identity_ops:
             locus = project_to_symmetry_locus(seed, [op], host_lattice)
             if locus is None or locus.dimension >= 3 or locus.distance_ang > search_tol + 1e-9:
@@ -3026,14 +3028,22 @@ def _corridor_special_wyckoff_points(
             if locus.dimension in (1, 2):
                 pos_arr = np.asarray(locus.fractional_position, dtype=float)
                 proj_mat = locus.constraint_normals_cartesian.T @ locus.constraint_normals_cartesian
+                near_seen = (
+                    nearest_image_within(pos_arr, seen_subspace_positions, host_lattice, 1e-4)[0]
+                    if seen_subspace_positions
+                    else ()
+                )
                 duplicate_subspace = any(
                     dim_prev == locus.dimension
-                    and nearest_image_distance(pos_arr, pos_prev, host_lattice) <= 1e-4
+                    and bool(near)
                     and np.allclose(proj_mat, proj_prev, atol=1e-4)
-                    for dim_prev, pos_prev, proj_prev in seen_subspace_keys
+                    for (dim_prev, proj_prev), near in zip(
+                        seen_subspace_keys, near_seen, strict=True
+                    )
                 )
                 if not duplicate_subspace:
-                    seen_subspace_keys.append((locus.dimension, pos_arr, proj_mat))
+                    seen_subspace_keys.append((locus.dimension, proj_mat))
+                    seen_subspace_positions.append(pos_arr)
                     nearby_dim12_ops.append((locus.distance_ang, op))
 
         nearby_dim12_ops.sort(key=lambda item: item[0])
@@ -3050,7 +3060,7 @@ def _corridor_special_wyckoff_points(
     host_unique: list[np.ndarray] = []
     for pos in special_host_positions:
         arr = np.asarray(pos, dtype=float)
-        if any(nearest_image_distance(arr, prev, host_lattice) <= 1e-4 for prev in host_unique):
+        if host_unique and bool(np.any(nearest_image_within(arr, host_unique, host_lattice, 1e-4))):
             continue
         orbit = symmetry_orbit(
             arr, host_ops, lattice_vectors=host_lattice, tolerance=max(float(symprec), 1e-5)
@@ -3072,12 +3082,14 @@ def _corridor_special_wyckoff_points(
             host_dist = nearest_image_distance_matrix(orbit, host_positions, host_lattice)
             if bool(np.any(host_dist <= occupancy_tolerance_ang)):
                 continue
-        for member in orbit:
-            member_arr = np.asarray(member, dtype=float)
-            if not any(
-                nearest_image_distance(member_arr, prev, host_lattice) <= 1e-4
-                for prev in host_unique
-            ):
+        # Keep each member not within 1e-4 A of a kept site or of an earlier kept member.
+        members = np.asarray(orbit, dtype=float).reshape(-1, 3)
+        near_kept = np.any(nearest_image_within(members, host_unique, host_lattice, 1e-4), axis=1)
+        near_member = nearest_image_within(members, members, host_lattice, 1e-4)
+        kept_members: list[int] = []
+        for index, member_arr in enumerate(members):
+            if not near_kept[index] and not bool(np.any(near_member[index, kept_members])):
+                kept_members.append(index)
                 host_unique.append(member_arr)
 
     if not host_unique:
@@ -3843,20 +3855,21 @@ def discover_transition_state_candidates(
         )
     )
     deduplicated: list[TransitionStateCandidate] = []
+    kept_positions: list[Sequence[float]] = []
     for cand in raw_candidates:
-        match = next(
-            (
-                index
-                for index, kept in enumerate(deduplicated)
-                if nearest_image_distance(
-                    cand.fractional_position, kept.fractional_position, lattice
-                )
-                <= float(dedup_tolerance_ang)
-            ),
-            None,
+        matches = (
+            np.flatnonzero(
+                nearest_image_within(
+                    cand.fractional_position, kept_positions, lattice, float(dedup_tolerance_ang)
+                )[0]
+            )
+            if kept_positions
+            else ()
         )
+        match = int(matches[0]) if len(matches) else None
         if match is None:
             deduplicated.append(cand)
+            kept_positions.append(cand.fractional_position)
         elif _same_hop_position(deduplicated[match], cand, float(dedup_tolerance_ang)):
             deduplicated[match] = _merge_duplicate(deduplicated[match], cand)
         # Otherwise the duplicate is a periodic image of the kept point, a cell away

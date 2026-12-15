@@ -538,6 +538,32 @@ def nearest_image_distance_matrix(
     return distances
 
 
+def nearest_image_within(
+    left: Sequence[Sequence[float]] | np.ndarray,
+    right: Sequence[Sequence[float]] | np.ndarray,
+    lattice_vectors: Sequence[Sequence[float]] | np.ndarray,
+    tolerance: float,
+) -> np.ndarray:
+    """Whether ``nearest_image_distance(left[i], right[j], lattice) <= tolerance`` for every pair.
+
+    Measured by :func:`nearest_image_distance_matrix` and decided exactly as the
+    scalar helper decides it: a pair whose broadcast distance lies within
+    :data:`NEAR_TIE_RTOL` of ``tolerance`` is measured again one at a time. The
+    result is a boolean array of shape ``(len(left), len(right))``.
+    """
+
+    tolerance = float(tolerance)
+    left_array = np.asarray(left, dtype=float).reshape(-1, 3)
+    right_array = np.asarray(right, dtype=float).reshape(-1, 3)
+    distances = nearest_image_distance_matrix(left_array, right_array, lattice_vectors)
+    within = distances <= tolerance
+    for i, j in np.argwhere(np.abs(distances - tolerance) <= abs(tolerance) * NEAR_TIE_RTOL):
+        within[i, j] = (
+            nearest_image_distance(left_array[i], right_array[j], lattice_vectors) <= tolerance
+        )
+    return within
+
+
 def nearest_image_delta_matrix(
     left: Sequence[Sequence[float]] | np.ndarray,
     right: Sequence[Sequence[float]] | np.ndarray,
@@ -790,6 +816,7 @@ __all__ = [
     "nearest_image_deltas",
     "nearest_image_distance",
     "nearest_image_distance_matrix",
+    "nearest_image_within",
     "reduced_lattice",
     "shortest_translation_length",
     "sphere_summation_cells",
