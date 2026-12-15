@@ -22,14 +22,31 @@ Principles
 Logo
 ----
 
-``src/mufinder/assets/mufinder_logo.png`` is the canonical mark, with
-``mufinder_logo.ico`` as its Windows icon. Code reaches them only through
-``mufinder.branding``: ``logo_path()`` for the image and ``app_icon()`` for the
-platform's application icon. The logo appears as the application icon (window,
-dock, task switcher), on the splash screen, and beside the title at the top of
-the home page.
-A new placement stays subtle; a new logo source is added to
-``mufinder.branding``, not referenced directly from a widget.
+The red muon sits on the compass dial. Its spin forms the single black
+needle pointing northeast. The lettering is outlined in the SVGs, so
+viewing the logo requires no installed fonts.
+
+Choose the drawing for the output size in pixels.
+
+* **64 px and up** — ``branding/mufinder_logo.svg`` is the master for the
+  welcome page, splash screen, documentation and large desktop icons.
+* **32–63 px** — ``branding/mufinder_logo_small.svg`` keeps the letters,
+  arcs and diamonds with heavier strokes.
+* **Below 32 px** — ``branding/mufinder_logo_tiny.svg`` uses four short
+  marks in place of the letters and omits the arcs and shadow.
+
+Windows and Linux use the transparent circular mark. On macOS the compass
+sits on a rounded parchment square (``branding/macos_tile.svg``). Only the
+desktop icon uses this tile.
+
+After editing the SVGs, run ``make logos`` and commit the generated PNG,
+ICO and ICNS in ``src/mufinder/assets/`` with the drawings.
+The documentation uses the master SVG and the ICO favicon. The Windows
+installer uses the same ICO, and the macOS bundle uses the ICNS
+with standard and Retina representations.
+
+Widgets use ``mufinder.branding.logo_path()`` for the 1024 px PNG and
+``mufinder.branding.app_icon()`` for the multi-size desktop icon.
 
 Colour
 ------

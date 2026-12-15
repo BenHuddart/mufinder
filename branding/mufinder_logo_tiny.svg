@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"
+     viewBox="0 0 256 256" shape-rendering="geometricPrecision"
+     role="img" aria-labelledby="title description">
+  <title id="title">MuFinder</title>
+  <desc id="description">A red muon marked μ sits on a white compass dial with four short marks and two red diamonds.
+    The muon spin forms the single black needle pointing northeast.</desc>
+
+  <circle id="rim" cx="128" cy="128" r="125" fill="#e02020"/>
+  <circle id="dial" cx="128" cy="128" r="111" fill="#fff"/>
+  <path id="ticks" fill="#000" d="M121 22H135V40H121Z M216 121H234V135H216Z M121 216H135V234H121Z M22 121H40V135H22Z"/>
+  <g transform="rotate(135 128 128)"><path fill="#e02020" d="M128 19l7 13 -7 13 -7 -13Z"/></g>
+  <g transform="rotate(315 128 128)"><path fill="#e02020" d="M128 19l7 13 -7 13 -7 -13Z"/></g>
+  <g id="spin" transform="rotate(45 128 128)">
+    <path fill="#fff" stroke="#fff" stroke-linejoin="round" stroke-width="9"
+          d="M128 -39 165 43 138 27V230H118V27L91 43Z"/>
+    <path fill="#000" d="M128 -39 165 43 138 27V230H118V27L91 43Z"/>
+  </g>
+  <g id="particle" transform="translate(128 128) scale(1.035) translate(-128 -128)">
+    <circle id="muon" cx="128" cy="128" r="74" fill="#e02020"/>
+    <path id="shade" fill="#a71919" d="M56.52149 147.15261A74 74 0 0 0 147.15261 199.47851
+          A74 74 0 0 0 199.47851 108.84739C199 185 113 217 56.52149 147.15261Z"/>
+    <path id="mu" fill="#000"
+          d="M94 92C94 87.5 95.8 85.5 100 84L110 80.5C113 79.45 114 81 114 85
+             V128C114 138 117 142 125 142C133 142 139 137 142 131
+             V92C142 87.5 143.8 85.5 148 84L158 80.5C161 79.45 162 81 162 85
+             V134C162 143 167 144 173 139C179 134 183 138 181 144
+             C178 153 172 158 162 158C152 158 146 154 144 146
+             C135 155 126 158 117 158Q113 158 109 156
+             C109 161 113 165 113 170C113 176 109 180 102 180
+             C95 180 91 176 91 170C91 165 94 159 94 145Z"/>
+  </g>
+</svg>

@@ -28,4 +28,11 @@ def windows_icon_path() -> str:
 def app_icon() -> QIcon:
     """Return the packaged MuFinder application icon."""
 
-    return QIcon(windows_icon_path() if sys.platform.startswith("win") else logo_path())
+    if sys.platform == "darwin":
+        return QIcon(str(files("mufinder.assets").joinpath("mufinder_logo.icns")))
+
+    # Qt can use the embedded ICO frames on Linux as well as Windows.
+    icon = QIcon(windows_icon_path())
+    if not sys.platform.startswith("win"):
+        icon.addFile(logo_path())
+    return icon

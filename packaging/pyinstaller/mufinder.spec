@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 from pathlib import Path
 
-from PIL import Image
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 
 project_root = Path.cwd()
 src_root = project_root / "src"
 build_root = project_root / "packaging" / "build"
-logo_source = src_root / "mufinder" / "assets" / "mufinder_logo.png"
+assets_root = src_root / "mufinder" / "assets"
 
 if str(src_root) not in sys.path:
     sys.path.insert(0, str(src_root))
@@ -47,18 +47,7 @@ def _optional_collect_submodules(module_name: str):
 def _build_icon(extension: str) -> str:
     build_root.mkdir(parents=True, exist_ok=True)
     output = build_root / f"mufinder{extension}"
-    with Image.open(logo_source) as image:
-        icon = image.convert("RGBA")
-        if extension == ".ico":
-            icon.save(
-                output,
-                format="ICO",
-                sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-            )
-        elif extension == ".icns":
-            icon.save(output, format="ICNS")
-        else:
-            raise ValueError(f"Unsupported icon extension: {extension}")
+    shutil.copyfile(assets_root / f"mufinder_logo{extension}", output)
     return str(output)
 
 
