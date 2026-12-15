@@ -535,7 +535,8 @@ The UEP in the chooser
 The ``Choose transition state`` window uses the UEP (the unperturbed
 electrostatic potential from the latest completed UEP source job on the host)
 for the ``UEP (frozen host)`` readout on the card, ``Snap to UEP``, the
-``ΔUEP`` curve on the hop profile and UEP-based candidates in discovery. It is
+``ΔUEP`` curve on the hop profile and the UEP that discovery samples at each
+candidate. It is
 the potential a bare positive muon would feel in the frozen pristine host:
 nothing relaxes around the muon and no electron goes with it. It is an aid
 for choosing a starting geometry, not a barrier; a barrier comes from the

@@ -56,7 +56,7 @@ from mufinder.castep_io.ts_parser import (
     TransitionStateParseError,
     parse_transition_state_file,
 )
-from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
+from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.castep_io.types import AtomicPosition, PositionBlock, ValueWithUnit
 from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
@@ -802,9 +802,18 @@ def _uep_source_lattice(cell_path: Path | None, source: Structure) -> tuple[tupl
     if cell_path is not None:
         try:
             lattice = parse_cell_file(cell_path, geometry_only=True).lattice_vectors
-        except (OSError, CellParseError):
+        except (OSError, ValueError):
             pass
     return tuple(tuple(float(v) for v in row) for row in lattice)
+
+
+def _uep_cell_mtime(cell_path: Path | None) -> int | None:
+    """When the UEP source's ``.cell`` last changed, so a new one is read again."""
+
+    try:
+        return cell_path.stat().st_mtime_ns if cell_path is not None else None
+    except OSError:
+        return None
 
 
 def _load_uep_field_from_spec(spec: _UepSourceSpec) -> UepField | None:
@@ -856,6 +865,11 @@ def _ts_discovery_worker_entry(
 def _enumerate_hop_candidates(
     spec: _ExplorerHopDiscoverySpec, uep_field: UepField | None
 ) -> TransitionStateDiscovery:
+    if uep_field is not None and not uep_registered(
+        uep_field.lattice_vectors, spec.reactant.lattice_vectors
+    ):
+        # The field as loaded is in another cell than its job's records said: no UEP.
+        uep_field = None
     return discover_transition_state_candidates(
         pristine_structure=spec.host,
         reactant_structure=spec.reactant,
@@ -6005,6 +6019,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             den_stat.st_mtime_ns,
             den_stat.st_size,
             castep_stat.st_mtime_ns,
+            _uep_cell_mtime(cell_path),
         )
         return _UepSourceSpec(
             sig=sig,

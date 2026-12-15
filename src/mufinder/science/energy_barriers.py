@@ -2290,13 +2290,11 @@ def _uep_supercell_matrix(
 
     base = np.asarray(uep_lattice, dtype=float)
     target = np.asarray(lattice, dtype=float)
-    try:
-        matrix = np.rint(target @ np.linalg.inv(base))
-    except np.linalg.LinAlgError:
+    detection = detect_supercell_matrix_from_lattices(base, target)
+    if not detection.is_supercell:
         return None
-    if round(float(np.linalg.det(matrix))) <= 0:
-        return None
-    if not np.allclose(matrix @ base, target, atol=_UEP_REGISTRATION_TOLERANCE_ANG):
+    matrix = np.asarray(detection.matrix, dtype=float)
+    if not np.allclose(matrix @ base, target, rtol=0.0, atol=_UEP_REGISTRATION_TOLERANCE_ANG):
         return None
     return matrix
 

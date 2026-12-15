@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from matplotlib.colors import to_hex
 import numpy as np
@@ -2577,7 +2578,8 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
     document.calculations[uep_def.id] = uep_def
 
     load_calls: list[tuple[int, Path]] = []
-    sentinel_field = object()
+    # A loaded field in the host's cell, the cell the hop is in.
+    sentinel_field = SimpleNamespace(lattice_vectors=document.structures[host_id].lattice_vectors)
     seen_fields: list[object] = []
 
     def _spy_load_uep_source(*, den_fmt_path, **_kwargs):
