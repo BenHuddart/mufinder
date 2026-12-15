@@ -23,6 +23,7 @@ REQUIRED_AGENT_DOCS = (
     "docs/quality_and_automation.rst",
     "docs/compatibility_policy.rst",
     "docs/ui_text.rst",
+    "REVIEW.md",
 )
 
 INDEXED_DOCS = (
