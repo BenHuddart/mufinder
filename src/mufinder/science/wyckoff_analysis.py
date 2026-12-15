@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 import copy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -1242,20 +1242,9 @@ def _prune_to_closed_subgroup(
     identity = (np.eye(3, dtype=float), np.zeros(3, dtype=float))
     active = list(entries)
 
-    def _find_index(
-        target: tuple[np.ndarray, np.ndarray],
-        items: Sequence[tuple[tuple[np.ndarray, np.ndarray], list[int], float]],
-    ) -> int | None:
-        return next(
-            (
-                idx
-                for idx, (op, _perm, _err) in enumerate(items)
-                if _same_operation_mod_lattice(op, target)
-            ),
-            None,
-        )
-
     while len(active) > 1:
+        # ``active`` changes only between passes, so one lookup serves a pass.
+        lookup = _OperationLookup(op for op, _perm, _err in active)
         # 1. Remove any element whose inverse is absent from the retained set.
         dropped_inverse = False
         next_active: list[tuple[tuple[np.ndarray, np.ndarray], list[int], float]] = []
@@ -1265,7 +1254,7 @@ def _prune_to_closed_subgroup(
                 continue
             rot_inv = np.linalg.inv(op[0])
             inv_op = (rot_inv, -(rot_inv @ op[1]))
-            if _find_index(inv_op, active) is not None:
+            if lookup.find(inv_op) is not None:
                 next_active.append((op, perm, err))
             else:
                 dropped_inverse = True
@@ -1278,7 +1267,7 @@ def _prune_to_closed_subgroup(
         for idx_a, (op_a, _perm_a, _err_a) in enumerate(active):
             for idx_b, (op_b, _perm_b, _err_b) in enumerate(active):
                 product = (op_a[0] @ op_b[0], op_a[0] @ op_b[1] + op_a[1])
-                if _find_index(product, active) is None:
+                if lookup.find(product) is None:
                     missing_pair = (idx_a, idx_b)
                     break
             if missing_pair is not None:
@@ -1315,6 +1304,67 @@ def _same_operation_mod_lattice(
     return bool(np.all(np.abs(delta - np.rint(delta)) <= tol))
 
 
+def _rotation_key(rotation: np.ndarray) -> bytes | None:
+    """The integer matrix nearest ``rotation``, or ``None`` when it is not near one.
+
+    ``_same_operation_mod_lattice`` lets two equal rotations differ per entry by at most
+    1e-6 + 1e-5 * |entry| (``np.allclose``'s ``atol`` and default ``rtol``). Two matrices
+    within 0.25 of integer matrices with entries up to 1e4 that differ by that much round
+    to the same integers, since 0.25 + 0.25 + 1e-6 + 1e-5 * (1e4 + 0.25) < 1; so
+    operations with different keys are never equal.
+    """
+
+    matrix = np.asarray(rotation, dtype=float)
+    rounded = np.rint(matrix)
+    if not (np.all(np.abs(matrix - rounded) <= 0.25) and np.all(np.abs(rounded) <= 1e4)):
+        return None
+    return rounded.astype(np.int64).tobytes()
+
+
+class _OperationLookup:
+    """Operations found modulo lattice translations without comparing every one.
+
+    ``find`` returns what scanning the operations in order with
+    ``_same_operation_mod_lattice`` returns, the first equal one or ``None``, but
+    compares only those whose rotation has the target's key (see ``_rotation_key``)
+    and those without a key. A target without a key is compared with every operation.
+    """
+
+    def __init__(self, operations: Iterable[tuple[np.ndarray, np.ndarray]] = ()) -> None:
+        self._operations: list[tuple[np.ndarray, np.ndarray]] = []
+        self._by_rotation: dict[bytes, list[int]] = {}
+        self._unkeyed: list[int] = []
+        for operation in operations:
+            self.add(operation)
+
+    def add(self, operation: tuple[np.ndarray, np.ndarray]) -> None:
+        index = len(self._operations)
+        self._operations.append(operation)
+        key = _rotation_key(operation[0])
+        if key is None:
+            self._unkeyed.append(index)
+        else:
+            self._by_rotation.setdefault(key, []).append(index)
+
+    def find(self, target: tuple[np.ndarray, np.ndarray]) -> int | None:
+        key = _rotation_key(target[0])
+        candidates: Iterable[int]
+        if key is None:
+            candidates = range(len(self._operations))
+        elif self._unkeyed:
+            candidates = sorted((*self._by_rotation.get(key, ()), *self._unkeyed))
+        else:
+            candidates = self._by_rotation.get(key, ())
+        return next(
+            (
+                index
+                for index in candidates
+                if _same_operation_mod_lattice(self._operations[index], target)
+            ),
+            None,
+        )
+
+
 def _close_operation_group(
     operations: Sequence[tuple[np.ndarray, np.ndarray]],
 ) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -1323,6 +1373,7 @@ def _close_operation_group(
     group: list[tuple[np.ndarray, np.ndarray]] = [
         (np.eye(3, dtype=float), np.zeros(3, dtype=float))
     ]
+    lookup = _OperationLookup(group)
 
     def add_if_new(rotation: np.ndarray, translation: np.ndarray) -> bool:
         rot_clean = (
@@ -1332,14 +1383,14 @@ def _close_operation_group(
         )
         trans_clean = np.asarray(_wrap_fractional_clean(translation), dtype=float)
         candidate = (rot_clean, trans_clean)
-        for existing in group:
-            if _same_operation_mod_lattice(existing, candidate):
-                return False
+        if lookup.find(candidate) is not None:
+            return False
         if len(group) >= _GROUP_CLOSURE_MAX_ORDER:
             raise ValueError(
                 "Symmetry operations did not close into a finite crystallographic group."
             )
         group.append(candidate)
+        lookup.add(candidate)
         return True
 
     for rotation, translation in operations:
@@ -1546,17 +1597,11 @@ def symmetrize_structure_to_operations(
         )
 
     # Verify the closed subgroup's atom permutations form a valid group action.
+    lookup = _OperationLookup(valid_group)
     for idx_a, (rot_a, trans_a) in enumerate(valid_group):
         for idx_b, (rot_b, trans_b) in enumerate(valid_group):
             product = (rot_a @ rot_b, rot_a @ trans_b + trans_a)
-            product_idx = next(
-                (
-                    idx_c
-                    for idx_c, op_c in enumerate(valid_group)
-                    if _same_operation_mod_lattice(op_c, product)
-                ),
-                None,
-            )
+            product_idx = lookup.find(product)
             if product_idx is None:
                 raise ValueError("Retained symmetry operations do not form a closed group.")
             perm_a = permutations[idx_a]
