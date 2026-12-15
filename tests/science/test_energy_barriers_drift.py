@@ -35,11 +35,13 @@ from tests.support.symmetry_hosts import (
     magnetic_cof2_host,
 )
 
-DRIFTS_ANG = (0.003, 0.01, 0.05, 0.2, 0.3)
-#: Direction name: (unit direction, the product's drift as a fraction of the reactant's).
+#: Direction name: (unit direction, the product's drift as a fraction of the reactant's,
+#: the drifts in Å it is swept over). Each sweep starts at 0.003 Å, past the 1e-4
+#: fractional tolerance (about 0.001 Å), and the two together cover 0.003-0.3 Å. Each
+#: drift costs a discovery per hop, so neither direction runs all five.
 DIRECTIONS = {
-    "along c": ((0.0, 0.0, 1.0), 1.0),
-    "generic": ((0.31, -0.57, 0.76), 0.5),
+    "along c": ((0.0, 0.0, 1.0), 1.0, (0.003, 0.05, 0.3)),
+    "generic": ((0.31, -0.57, 0.76), 0.5, (0.003, 0.01, 0.2)),
 }
 _GD_Z = 0.0715606
 #: Host name: (host factory, supercell repeats, two muon sites in host coordinates).
@@ -68,7 +70,7 @@ def _cells(host_name: str):
 
 
 def _drift_vector(direction: str, magnitude: float) -> np.ndarray:
-    unit, _product = DIRECTIONS[direction]
+    unit, _product, _drifts = DIRECTIONS[direction]
     vector = np.asarray(unit, dtype=float)
     return magnitude * vector / np.linalg.norm(vector)
 
@@ -113,8 +115,8 @@ def test_hops_and_their_candidates_do_not_depend_on_a_rigid_drift(
     lengths, hops = _signature(host, cells[first], cells[second], charge)
     assert lengths
 
-    _unit, product_fraction = DIRECTIONS[direction]
-    for magnitude in DRIFTS_ANG:
+    _unit, product_fraction, drifts = DIRECTIONS[direction]
+    for magnitude in drifts:
         drift = _drift_vector(direction, magnitude)
         drifted_lengths, drifted_hops = _signature(
             host,
@@ -196,8 +198,8 @@ def test_hops_from_locally_relaxed_cells_do_not_depend_on_a_rigid_translation(
     lengths, hops = _signature(host, relaxed[first], relaxed[second], "positive_muon")
     assert lengths
 
-    _unit, product_fraction = DIRECTIONS[direction]
-    for magnitude in DRIFTS_ANG:
+    _unit, product_fraction, drifts = DIRECTIONS[direction]
+    for magnitude in drifts:
         drift = _drift_vector(direction, magnitude)
         reactant = rigidly_drifted(relaxed[first], drift)
         assert _same_translation(
@@ -225,8 +227,8 @@ def test_hops_between_the_relaxed_tetragonal_cells_do_not_depend_on_a_rigid_tran
     lengths, hops = _signature(host, cells[first], cells[second], "positive_muon")
     assert lengths
 
-    _unit, product_fraction = DIRECTIONS[direction]
-    for magnitude in DRIFTS_ANG:
+    _unit, product_fraction, drifts = DIRECTIONS[direction]
+    for magnitude in drifts:
         drift = _drift_vector(direction, magnitude)
         drifted_lengths, drifted_hops = _signature(
             host,
@@ -267,8 +269,8 @@ def test_the_candidate_order_does_not_depend_on_a_rigid_translation(hop_index, d
     lattice = np.asarray(cell.lattice_vectors, dtype=float)
     ordered = _ordered_candidates(host, cell, cell, hop_index, np.zeros(3))
 
-    _unit, product_fraction = DIRECTIONS[direction]
-    for magnitude in DRIFTS_ANG:
+    _unit, product_fraction, drifts = DIRECTIONS[direction]
+    for magnitude in drifts:
         drift = _drift_vector(direction, magnitude)
         drifted = _ordered_candidates(
             host,
@@ -312,7 +314,12 @@ def test_a_hop_between_images_of_one_site_matches_its_own_site_at_both_ends(char
 
     paths = _paths(host, site, site, charge)
     assert paths
+    # One hop of each length (muonium has seven, of four lengths): each costs a discovery.
+    lengths: set[float] = set()
     for path in paths:
+        if round(path.length_ang, 3) in lengths:
+            continue
+        lengths.add(round(path.length_ang, 3))
         discovery = eb.discover_transition_state_candidates(
             pristine_structure=host,
             reactant_structure=site,

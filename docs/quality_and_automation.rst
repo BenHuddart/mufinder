@@ -183,7 +183,7 @@ Test cost
   new test.
 - A test that needs more than about a second locally says why in a comment,
   and uses the smallest structure and grid that still shows the behaviour.
-- ``--timeout=90`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
+- ``--timeout=60`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
   test that runs longer fails with a stack dump. The screenshot-rendering test
   turns it off and limits its renderer by the number of scenes instead. CI
   runners are about three times slower than a typical development machine, so
@@ -288,7 +288,7 @@ job has its input folder on disk and nothing runs) and puts each job in its
 state.
 
 ``tests/app/test_job_table_baseline.py`` runs one contract against every
-registered table, one test per clause: every removal entry point (the row's
+registered table, one test per clause and table: every removal entry point (the row's
 control, Remove selected, Delete, Backspace, the row menu) asks before anything
 changes and declining changes nothing; Cancel, Escape or Enter at the file
 question changes nothing; removing a running job cancels it first and the
@@ -305,6 +305,9 @@ Configure selected the selection, and a completed row's dialog is read-only.
 The page is compared before and after: rows and their values, the selection,
 the count label, the jobs, cancellation requests, the files under ``files/``,
 the stored form and definitions, and whether the project has unsaved changes.
+A clause's variants (its entry points, keys or answers) run as subtests in one
+scene: each sets the selection it starts from and otherwise leaves the page
+as it found it.
 
 ``tests/app/test_parameter_dialog_baseline.py`` opens each workflow's
 parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
