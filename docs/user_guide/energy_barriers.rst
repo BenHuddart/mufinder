@@ -235,7 +235,8 @@ The viewer
   until MuFinder closes, in the popped-out viewer too; with no hop shown the box
   is unavailable.
 
-  ``Show copies``, off when the page opens, also draws the hop's symmetry
+  ``Show copies``, after ``Pop out`` (on a line of its own where the row has no
+  room), is off when the page opens. Ticked, it also draws the hop's symmetry
   copies as thin, faint arrows under the hop's own. A copy is the hop, start to
   end in that order, moved by one of the operations that group the hops (see
   `Which symmetry is used`_), so a hop run the other way is a copy only when an

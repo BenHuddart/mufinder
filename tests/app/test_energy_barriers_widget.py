@@ -3901,13 +3901,12 @@ def test_clip_to_hop_takes_tab_after_reset_view_and_space_toggles_it(qapp) -> No
 
     QTest.keyClick(check, Qt.Key.Key_Tab)
 
-    # Show copies follows Clip, then Pop out.
+    assert widget._popout_viewer_button.hasFocus()
+    # Show copies comes after Pop out.
+    QTest.keyClick(widget._popout_viewer_button, Qt.Key.Key_Tab)
     assert widget._show_copies_check.hasFocus()
     QTest.keyClick(widget._show_copies_check, Qt.Key.Key_Space)
     assert widget._show_copies_check.isChecked()
-    QTest.keyClick(widget._show_copies_check, Qt.Key.Key_Tab)
-
-    assert widget._popout_viewer_button.hasFocus()
     widget.close()
 
 

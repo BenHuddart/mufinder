@@ -1918,8 +1918,10 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer.set_compact_chrome(True)
         viewer.set_interaction_hint_as_tooltip(True)
         viewer.add_control_widget(self._clip_to_hop_check)
-        viewer.add_control_widget(self._show_copies_check)
         viewer.add_control_widget(self._popout_viewer_button)
+        # After Pop out, so Clip and Pop out keep the first line at the smallest
+        # window and Show copies wraps onto its own.
+        viewer.add_control_widget(self._show_copies_check)
         viewer.add_control_widget(self._band_controls)
         column_layout = self._viewer_column.layout()
         column_layout.replaceWidget(self._preview_viewer_placeholder, viewer)
