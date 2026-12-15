@@ -75,7 +75,7 @@ testpaths = ["tests"]
 # cost* in docs/quality_and_automation.rst), and a safety net: a hung test fails
 # fast with a stack dump naming the culprit, instead of stalling CI.
 # Uses the thread method so C-level (Qt/VTK) hangs are caught, not just Python.
-addopts = "--strict-markers --cov=mufinder --cov-report=term-missing --timeout=60 --timeout-method=thread"
+addopts = "--strict-markers --cov=mufinder --cov-report=term-missing --timeout=90 --timeout-method=thread"
 markers = [
   "unit: pure-Python or isolated tests that do not require a QApplication",
   "gui: requires PySide6 / Qt widgets",

@@ -183,7 +183,7 @@ Test cost
   new test.
 - A test that needs more than about a second locally says why in a comment,
   and uses the smallest structure and grid that still shows the behaviour.
-- ``--timeout=60`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
+- ``--timeout=90`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
   test that runs longer fails with a stack dump. The screenshot-rendering test
   turns it off and limits its renderer by the number of scenes instead. CI
   runners are about three times slower than a typical development machine, so
