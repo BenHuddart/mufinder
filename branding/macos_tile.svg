@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>MuFinder macOS icon background</title>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fffaf2"/>
+      <stop offset="1" stop-color="#ede0ce"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#paper)" stroke="#c4ad8f" stroke-width="2"
+        d="M389 101H635C739 101 791 101 841 129
+           C866 143 881 158 895 183C923 233 923 285 923 389
+           V635C923 739 923 791 895 841C881 866 866 881 841 895
+           C791 923 739 923 635 923H389C285 923 233 923 183 895
+           C158 881 143 866 129 841C101 791 101 739 101 635
+           V389C101 285 101 233 129 183C143 158 158 143 183 129
+           C233 101 285 101 389 101Z"/>
+</svg>

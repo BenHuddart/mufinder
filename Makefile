@@ -32,11 +32,14 @@ FILES ?= \
 	tests/app/test_convergence_widget.py \
 	tests/app/main_window
 
-.PHONY: install test test-shard coverage test-fast harness screenshots screenshots-shard docs lint format quality
+.PHONY: logos install test test-shard coverage test-fast harness screenshots screenshots-shard docs lint format quality
 
 # Equivalent: uv sync --extra dev --extra scientific-backends
 install:
 	$(PYTHON) -m pip install -e ".[dev,scientific-backends]"
+
+logos:
+	$(PYTHON) scripts/build_logo_assets.py
 
 test:
 	$(PYTHON) -m pytest $(PYTEST_XDIST) $(PYTEST_ARGS)
