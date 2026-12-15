@@ -37,6 +37,7 @@ from mufinder.science.energy_barriers import (
     snap_locus_to_max_clearance,
     snap_locus_to_uep_optimum,
     transverse_imaginary_nudge_direction,
+    uep_registered,
 )
 from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
 from mufinder.science.quantum_phonons import parse_phonon_path, structure_from_phonon_calculation
@@ -1104,6 +1105,92 @@ def test_clearance_profile_uep_profile_and_locus_evaluation_and_snapping() -> No
     assert uep_prof.unit == "eV"
     assert uep_prof.values[0] == pytest.approx(0.0, abs=1e-12)
     assert all(np.isfinite(uep_prof.values))
+
+
+def _si2_supercell_hop() -> tuple[Structure, SymmetryLocus, tuple, tuple]:
+    """A 2×1×1 supercell of the Si2 UEP fixture's cell, a hop in it and a line locus."""
+
+    lattice = np.asarray(si2_uep_field().lattice_vectors, dtype=float)
+    supercell_lattice = lattice.copy()
+    supercell_lattice[0] *= 2.0
+    supercell = host_structure(
+        label="Si2 2×1×1",
+        lattice=supercell_lattice.tolist(),
+        species=("Si",) * 4,
+        positions=((0, 0, 0), (0.5, 0, 0), (0.125, 0.25, 0.25), (0.625, 0.25, 0.25)),
+    )
+    start, end = (0.25, 0.5, 0.5), (0.375, 0.75, 0.75)
+    mid = (np.asarray(start) + np.asarray(end)) / 2.0
+    locus = SymmetryLocus(
+        dimension=1,
+        fractional_position=tuple(mid),
+        cartesian_position_ang=tuple(mid @ supercell_lattice),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 0.0, 1.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        operation_count=1,
+    )
+    return supercell, locus, start, end
+
+
+def test_uep_in_a_registered_supercell_keeps_its_values() -> None:
+    """Profile, readout and snap in a supercell of the UEP's cell, pinned to their values."""
+
+    field = si2_uep_field()
+    supercell, locus, start, end = _si2_supercell_hop()
+    assert uep_registered(field.lattice_vectors, supercell.lattice_vectors)
+
+    profile = hop_uep_profile(
+        field, start, end, n_points=7, lattice_vectors=supercell.lattice_vectors
+    )
+    assert profile.values == pytest.approx(
+        [-9.219730094, -9.170948645, -9.137506171, -9.137334856]
+        + [-9.137506171, -9.170948645, -9.219730094],
+        abs=1e-8,
+    )
+    readout = evaluate_locus_position(
+        locus, (0.3,), supercell, start_fractional=start, end_fractional=end, uep_field=field
+    )
+    assert readout.uep_potential_ev == pytest.approx(-9.019788953860303, abs=1e-9)
+    snapped = snap_locus_to_uep_optimum(
+        locus, supercell, field, start_fractional=start, end_fractional=end
+    )
+    assert snapped.cartesian_position_ang == pytest.approx(
+        (3.369330625, 3.369330625, 4.941765137), abs=1e-8
+    )
+    assert snapped.uep_potential_ev == pytest.approx(-0.2979742424342826, abs=1e-9)
+
+
+def test_uep_in_an_unregistered_cell_is_refused() -> None:
+    """A cell that is no supercell of the UEP's cell is never read in the field."""
+
+    field = si2_uep_field()
+    supercell, locus, start, end = _si2_supercell_hop()
+    lattice = np.asarray(supercell.lattice_vectors, dtype=float)
+    lattice[2] *= 1.3
+    unregistered = Structure(
+        label="Not a supercell",
+        lattice_vectors=lattice.tolist(),
+        species=list(supercell.species),
+        fractional_positions=[list(p) for p in supercell.fractional_positions],
+    )
+    assert not uep_registered(field.lattice_vectors, unregistered.lattice_vectors)
+    # Near a cell is not the cell: a 10 % longer vector is no identity supercell.
+    assert not uep_registered(np.diag([5.0, 5.0, 5.5]), np.diag([5.0, 5.0, 5.0]))
+    assert uep_registered(np.diag([5.0, 5.0, 5.0]), np.diag([10.0, 5.0, 5.0]))
+    assert uep_registered(np.diag([5.0, 5.0, 5.0]), np.diag([10.0009, 5.0, 5.0]))
+    assert not uep_registered(np.diag([5.0, 5.0, 5.0]), np.diag([10.0011, 5.0, 5.0]))
+
+    with pytest.raises(EnergyBarrierError, match="not registered"):
+        hop_uep_profile(field, start, end, n_points=7, lattice_vectors=unregistered.lattice_vectors)
+    with pytest.raises(EnergyBarrierError, match="not registered"):
+        evaluate_locus_position(
+            locus, (0.3,), unregistered, start_fractional=start, end_fractional=end, uep_field=field
+        )
+    with pytest.raises(EnergyBarrierError, match="not registered"):
+        snap_locus_to_uep_optimum(
+            locus, unregistered, field, start_fractional=start, end_fractional=end
+        )
 
 
 def test_clip_plane_to_cell_mesh_handles_cube_hexagon_triangle_oblique_and_miss() -> None:

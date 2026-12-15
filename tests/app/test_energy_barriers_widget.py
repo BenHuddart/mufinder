@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from matplotlib.colors import to_hex
 import numpy as np
@@ -2577,7 +2578,8 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
     document.calculations[uep_def.id] = uep_def
 
     load_calls: list[tuple[int, Path]] = []
-    sentinel_field = object()
+    # A loaded field in the host's cell, the cell the hop is in.
+    sentinel_field = SimpleNamespace(lattice_vectors=document.structures[host_id].lattice_vectors)
     seen_fields: list[object] = []
 
     def _spy_load_uep_source(*, den_fmt_path, **_kwargs):
@@ -2635,6 +2637,116 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
         # 4. Subsequent refreshes hit the UEP cache (no second disk parse).
         controller.refresh_view()
         assert len(load_calls) == 1
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("closed_by", ["muonium", "unregistered cell", "supercell source"])
+def test_uep_is_not_loaded_or_offered_for_a_hop_it_does_not_apply_to(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_by: str
+) -> None:
+    """A muonium hop, or a UEP run on a cell the hop's supercell is not built from, gets
+    no UEP: none is loaded, discovery is run without it and the explorer shows none."""
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.domain.enums import JobStatus, WorkflowStage
+    from mufinder.domain.models import CalculationDefinition, Structure
+    from mufinder.domain.workflows import UEP_SOURCE_CALC_TYPE
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+    from tests.support.energy_barriers import muonium_hops
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    host_id = document.project.host_structure_id
+    uep_structure_id = host_id
+    uep_dir = tmp_path / "uep_closed"
+    uep_dir.mkdir()
+    if closed_by == "muonium":
+        muonium_hops(document, definition)
+    elif closed_by == "supercell source":
+        # The UEP row ran on a 2×1×1 supercell of the host; the hop is in one host cell.
+        (uep_dir / "uep.cell").write_text(
+            "%BLOCK LATTICE_CART\n10.0 0.0 0.0\n0.0 5.0 0.0\n0.0 0.0 5.0\n%ENDBLOCK LATTICE_CART\n"
+            "%BLOCK POSITIONS_FRAC\nSi 0.0 0.0 0.0\nSi 0.5 0.0 0.0\n%ENDBLOCK POSITIONS_FRAC\n",
+            encoding="utf-8",
+        )
+    else:
+        host = document.structures[host_id]
+        stretched = Structure(
+            label="host stretched",
+            origin="pristine_relaxation",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 6.5]],
+            species=list(host.species),
+            fractional_positions=[list(p) for p in host.fractional_positions],
+            parent_structure_id=host_id,
+        )
+        document.structures[stretched.id] = stretched
+        uep_structure_id = stretched.id
+
+    (uep_dir / "uep.den_fmt").write_text("dummy", encoding="utf-8")
+    (uep_dir / "uep.castep").write_text("dummy", encoding="utf-8")
+    uep_job = service.add_job(
+        document, label="uep", workflow_stage=WorkflowStage.UEP, calc_type=UEP_SOURCE_CALC_TYPE
+    )
+    uep_job.status = JobStatus.COMPLETED
+    uep_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source_set",
+        input_structure_ids=[uep_structure_id],
+        parameters={"job_ids_by_label": {"uep": str(uep_job.id)}},
+    )
+    document.calculations[uep_def.id] = uep_def
+
+    load_calls: list[Path] = []
+    seen_fields: list[object] = []
+
+    def _spy_load_uep_source(*, den_fmt_path, **_kwargs):
+        load_calls.append(Path(den_fmt_path))
+        return object()
+
+    def _spy_enumerate(**kwargs):
+        seen_fields.append(kwargs.get("uep_field"))
+        return ()
+
+    monkeypatch.setattr(eb_mod, "load_uep_source", _spy_load_uep_source)
+    monkeypatch.setattr(eb_mod, "UepField", lambda _source: object())
+    monkeypatch.setattr(
+        eb_mod, "discover_transition_state_candidates", _as_discovery(_spy_enumerate)
+    )
+
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: widget,
+        job_output_directory=lambda job: (
+            uep_dir if job.id == uep_job.id else output_root / job.label
+        ),
+    )
+    controller.bind_view(widget)
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        qapp.processEvents()
+        explorer = widget.transition_state_explorer
+        expected = (
+            eb_mod.UEP_MUONIUM_REASON if closed_by == "muonium" else eb_mod.UEP_UNREGISTERED_REASON
+        )
+        assert load_calls == []
+        assert seen_fields == [None]
+        assert explorer._uep_field is None
+        assert not explorer.is_uep_busy()
+        assert explorer.profile_plot.uep_axes is None
+        assert explorer._snap_uep_button.toolTip() == expected
     finally:
         widget.close()
         widget.deleteLater()

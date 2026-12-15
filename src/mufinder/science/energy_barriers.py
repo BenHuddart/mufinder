@@ -2278,20 +2278,60 @@ def _in_corridor(
     return (s_min <= reaction_coord <= s_max) and (lateral <= corridor_radius_ang + 1e-9)
 
 
+#: How far (Å) a supercell's lattice vectors may sit from whole multiples of the UEP
+#: field's: the precision CASTEP prints a cell to, not a structural tolerance.
+_UEP_REGISTRATION_TOLERANCE_ANG = 1e-3
+
+
+def _uep_supercell_matrix(
+    uep_lattice: Sequence[Sequence[float]], lattice: Sequence[Sequence[float]]
+) -> np.ndarray | None:
+    """The integer matrix taking the UEP field's cell to ``lattice``, ``None`` if there is none."""
+
+    base = np.asarray(uep_lattice, dtype=float)
+    target = np.asarray(lattice, dtype=float)
+    detection = detect_supercell_matrix_from_lattices(base, target)
+    if not detection.is_supercell:
+        return None
+    matrix = np.asarray(detection.matrix, dtype=float)
+    if not np.allclose(matrix @ base, target, rtol=0.0, atol=_UEP_REGISTRATION_TOLERANCE_ANG):
+        return None
+    return matrix
+
+
+def uep_registered(
+    uep_lattice: Sequence[Sequence[float]], lattice: Sequence[Sequence[float]]
+) -> bool:
+    """Whether ``lattice`` is a supercell of the UEP field's ``uep_lattice``.
+
+    A UEP is read in a hop's cell only then: whole multiples of the field's cell
+    vectors give the cell's to CASTEP's printed precision, and its points map into
+    the field's cell by that matrix. Any other cell has no registration to the field.
+    """
+
+    return _uep_supercell_matrix(uep_lattice, lattice) is not None
+
+
 def _uep_cartesian_points(
     points_fractional: np.ndarray,
     lattice: np.ndarray,
     uep_field: UepField,
 ) -> np.ndarray:
-    """Map fractional coordinates in ``lattice`` into Cartesian coordinates for ``uep_field``."""
+    """Map fractional coordinates in ``lattice`` into Cartesian coordinates for ``uep_field``.
+
+    Raises :class:`EnergyBarrierError` when ``lattice`` is not a supercell of the
+    field's cell (see :func:`uep_registered`).
+    """
 
     uep_lattice = lattice_matrix(uep_field.lattice_vectors, error=EnergyBarrierError)
-    detection = detect_supercell_matrix_from_lattices(uep_lattice, lattice)
-    if detection.is_supercell:
-        matrix = np.asarray(detection.matrix, dtype=float)
-        host_frac = np.asarray(points_fractional, dtype=float).reshape(-1, 3) @ matrix
-        return fractional_to_cartesian(host_frac, uep_lattice, error=EnergyBarrierError)
-    return fractional_to_cartesian(points_fractional, lattice, error=EnergyBarrierError)
+    matrix = _uep_supercell_matrix(uep_lattice, lattice)
+    if matrix is None:
+        raise EnergyBarrierError(
+            "The UEP field's cell is not registered to this supercell: "
+            "the cell is not a supercell of the field's cell."
+        )
+    host_frac = np.asarray(points_fractional, dtype=float).reshape(-1, 3) @ matrix
+    return fractional_to_cartesian(host_frac, uep_lattice, error=EnergyBarrierError)
 
 
 _UEP_EVAL_CHUNK_SIZE = 8

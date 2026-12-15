@@ -3473,7 +3473,20 @@ Controller summary
        whose Site catalogue endpoint pickers (``accepted_kinds="stopping_sites"``)
        call ``generate_paths``, and the non-modal ``ChooseTransitionStateDialog``
        embedding ``TransitionStateExplorerWidget``, whose candidate loci are
-       discovered only while it is open, for its hop. It binds view signals
+       discovered only while it is open, for its hop. One gate,
+       ``uep_closed_reason``, decides per hop whether the explorer gets the
+       UEP at all (card readout, ``Snap to UEP``, the profile curve and the
+       UEP discovery samples at candidates): only for a positive muon, and only when the
+       hop's supercell is an integer supercell, to 0.001 Å, of the cell the UEP
+       source job ran on (read from the job's ``.cell``, else the structure it
+       was configured on; ``uep_registered`` in
+       ``mufinder.science.energy_barriers``, which also refuses to read a field
+       in any other cell). A closed hop gets no
+       field and its reason as ``ExplorerHopOption.uep_unavailable``, and no
+       UEP is loaded for it; discovery also drops a loaded field its hop's
+       cell is not registered to. The project records no revision of a host
+       structure, so the source's membership of the host (its own structure
+       or one derived from it) stands for "this host as it is now". It binds view signals
        through ``bind_view``. The explorer's and the card's saddle actions
        delegate through ``EnergyBarriersDeps`` to
        ``MuonRelaxationController``'s row-keyed entry points (the
