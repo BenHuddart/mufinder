@@ -1992,20 +1992,25 @@ def test_mnsi_powder_average_is_flat_in_field_direction(mnsi_sites) -> None:
     assert (lower, upper) == pytest.approx((89.0, 206.6), abs=2.0)
 
 
-def test_powder_in_a_field_warns_for_the_largest_grain_field() -> None:
+def test_powder_in_a_field_warns_for_the_largest_grain_field(monkeypatch) -> None:
+    from mufinder.science import polarisation_simulation as ps_mod
+
     # 0.3 T internal across a 0.3 T applied field: a grain with its internal field along the
-    # applied one sees 0.6 T (~81.3 MHz). Over 500 μs that exceeds MAX_TIME_POINTS Nyquist (65.5 MHz).
+    # applied one sees 0.6 T (~81.3 MHz). The cap is lowered sixteenfold, and the end time with
+    # it, so the grid's Nyquist limit stays at 65.5 MHz and the 4800-orientation sweep stays
+    # quick: at the real cap of 65,536 points over 500 μs it takes close to a minute in CI.
+    monkeypatch.setattr(ps_mod, "MAX_TIME_POINTS", 4096)
     site = _field((0.3, 0.0, 0.3), applied=(0.0, 0.0, 0.3))
     settings = PolarisationSettings(
         geometry="longitudinal",
         polycrystalline=True,
         include_nuclear_fields=False,
-        end_time_us=500.0,
+        end_time_us=31.25,
     )
 
     simulation = simulate_polarisation(settings, [site], lattice_vectors=CUBIC)
 
-    assert simulation.time_points == MAX_TIME_POINTS
+    assert simulation.time_points == 4096
     assert any("600 mT" in warning for warning in simulation.warnings)
     assert simulation.static.parameters["sphere_points_converged"] is False
     assert any("4800-orientation limit" in warning for warning in simulation.warnings)
