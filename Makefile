@@ -20,6 +20,8 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist worksteal
 # (pytest-split's default path) when that file exists, and by test count when
 # it does not. CI restores the file from its cache and passes
 # --store-durations --clean-durations, which rewrite it with this group's tests.
+# CI always passes SHARDS (eight test shards, four screenshot shares); this
+# default serves local runs of test-shard and screenshots-shard alike.
 SHARDS ?= 4
 SHARD ?= 1
 

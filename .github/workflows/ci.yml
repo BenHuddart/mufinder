@@ -37,9 +37,10 @@ jobs:
       - name: Run ruff
         run: make lint
 
-  # The suite is split into four groups that run on separate runners. Each
+  # The suite is split into eight groups that run on separate runners. Each
   # shard uploads its coverage data; the `tests` job below combines them and
-  # enforces the coverage gate. Keep `--splits` (SHARDS) and the matrix in step.
+  # enforces the coverage gate. Keep `--splits` (SHARDS), the matrix and the job
+  # name in step. The screenshot shards below are a separate count.
   # The split balances the groups by the per-test durations main last recorded
   # (restored from the Actions cache); each shard records its own tests'
   # durations and uploads them with its coverage data, and on main the `tests`
@@ -61,13 +62,13 @@ jobs:
           lookup-only: true
 
   test-shard:
-    name: tests (shard ${{ matrix.shard }}/4)
+    name: tests (shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
     needs: test-durations
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -111,7 +112,7 @@ jobs:
 
       - name: Run test shard
         run: |
-          make test-shard SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
+          make test-shard SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=auto PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
           mv .test_durations .test_durations.shard-${{ matrix.shard }}
 
       - name: Upload coverage data and test durations

@@ -32,7 +32,7 @@ README, the pull-request template and CI refer to its targets. Pass
   suite (``pytest-split``) and writes that group's coverage data to
   ``.coverage.shard-n`` with no report and no gate. ``make coverage`` combines
   every ``.coverage.shard-*`` file and enforces the gate. CI runs the suite this
-  way, as four shards. The shards deselect the tests marked ``screenshots``,
+  way, as eight shards. The shards deselect the tests marked ``screenshots``,
   which render the documentation screenshots, since CI renders those in its
   own jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
@@ -122,23 +122,25 @@ Test-suite performance
 
 CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
 
-- **Sharded CI runs.** CI splits the suite into four groups with
-  ``pytest-split`` and runs each on its own runner, so a CI run takes about a
-  quarter of the suite's run time plus one runner's setup. Coverage is
-  measured per shard and combined before the gate, so the threshold applies to
-  the whole suite exactly as in ``make test``. Each shard uploads its
-  ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact, and the
-  ``tests`` job deletes them once the gate passes (see `Automation policy`_).
+- **Sharded CI runs.** CI splits the suite into eight groups with
+  ``pytest-split`` and runs each on its own runner, so a CI run takes about an
+  eighth of the suite's run time plus one runner's setup, and waits for its
+  slowest shard. Identical tests run up to about twice as slowly on some
+  runners as on others, so smaller shards also shorten the wait for an unlucky
+  one. Coverage is measured per shard and combined before the gate, so the
+  threshold applies to the whole suite exactly as in ``make test``. Each shard
+  uploads its ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact,
+  and the ``tests`` job deletes them once the gate passes (see `Automation policy`_).
 - **Recorded durations.** ``--splitting-algorithm least_duration`` balances
   the groups by each test's recorded duration, read from ``.test_durations``;
   a test with no recorded duration counts as the average. The
   ``test-durations`` job picks the newest ``test-durations-*`` entry of the
   GitHub Actions cache once per run, and every shard restores that entry, so
-  all four split from the same file (a shard whose entry has gone fails rather
+  all eight split from the same file (a shard whose entry has gone fails rather
   than split differently). Each shard records the durations of the tests it
   ran (``--store-durations --clean-durations``) and uploads them in its
   ``coverage-shard-n`` artifact.
-  On ``main`` the ``tests`` job merges the four parts into one file and saves
+  On ``main`` the ``tests`` job merges the eight parts into one file and saves
   it to the cache, so every run on ``main`` refreshes the durations and pull
   requests read ``main``'s. With no file, as for ``make test-shard`` run
   locally or when the cache is empty, the split goes by test count.
@@ -1131,7 +1133,7 @@ continuous integration and tag-driven publishing:
 
   - ``make lint``: ``ruff check`` and ``ruff format --check`` (see `Code
     formatting`_)
-  - ``make test-shard SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners,
+  - ``make test-shard SHARD=n SHARDS=8 PYTEST_WORKERS=auto`` on eight runners,
     each distributed with ``pytest-xdist`` using ``--dist worksteal``, then
     ``make coverage`` in the required ``tests`` job, which combines the shards'
     coverage data and enforces the threshold. ``tests`` fails if any shard
