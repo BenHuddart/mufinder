@@ -2326,7 +2326,7 @@ def test_marking_a_grouped_site_as_a_transition_state_keeps_its_siblings(
             "Sibling site 'Sibling custom' keeps its name",
             "Sibling site '4e · site 3' → 'Sib three'",
         } <= set(details)
-        assert not any("loses its site" in line for line in details)
+        assert not any(line.startswith("Loses its site:") for line in details)
         custom = document.stopping_sites[project.custom.id]
         noted = document.stopping_sites[project.noted.id]
         assert (custom.name, noted.name, noted.notes) == (

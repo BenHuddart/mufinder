@@ -523,7 +523,7 @@ def site_reclassification_impact(
         subject = "It"
         clauses.insert(0, "returns ungrouped")
     if clauses == ["returns ungrouped"]:
-        sentences = ["It returns ungrouped; no downstream rows change."]
+        sentences = ["It returns ungrouped; no downstream row changes status."]
     elif clauses:
         joined = (
             clauses[0]
@@ -532,7 +532,7 @@ def site_reclassification_impact(
         )
         sentences = [f"{subject} {joined}."]
     else:
-        sentences = ["No downstream rows change."]
+        sentences = ["No downstream row changes status."]
 
     if shown_hop_key and shown_hop_key in {
         row.key for row in downstream.stale if row.page == "Energy Barriers"

@@ -4691,7 +4691,7 @@ def test_reclassifying_a_grouped_catalogued_site_keeps_its_siblings(
             "Sibling sites become ungrouped relaxations and keep their notes and the rows that "
             "use them"
         ) in details
-        assert not any("loses its site" in line for line in details)
+        assert not any(line.startswith("Loses its site:") for line in details)
         site = document.stopping_sites[grouped["site"].id]
         assert site.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
         chooser.service.save_project(document)
@@ -4890,7 +4890,7 @@ def test_a_hop_with_a_completed_band_keeps_it_when_its_site_is_reclassified(
         assert chooser.controller.reclassify_site_as_transition_state("source-key", hop.product.key)
         qapp.processEvents()
 
-        assert asked[0]["detail"] == "No downstream rows change."
+        assert asked[0]["detail"] == "No downstream row changes status."
         assert asked[0]["detailed_text"].splitlines()[-1] == (
             "Completed downstream results are kept"
         )
