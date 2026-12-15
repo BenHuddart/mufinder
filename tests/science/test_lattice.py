@@ -37,6 +37,7 @@ from mufinder.science.lattice import (
     nearest_image_delta_matrix,
     nearest_image_deltas,
     nearest_image_distance_matrix,
+    nearest_image_within,
     reciprocal_to_cartesian,
     reduced_lattice,
     shortest_translation_length,
@@ -408,6 +409,35 @@ def test_nearest_image_distance_matrix_matches_the_scalar_helper(lattice) -> Non
         assert matrix[i, j] == pytest.approx(
             nearest_image_distance(right[j], left[i], lattice), rel=1e-12
         )
+
+
+@pytest.mark.parametrize(
+    "lattice", [_CUBIC, _TRICLINIC, _SKEWED], ids=["cubic", "triclinic", "skewed"]
+)
+def test_nearest_image_within_decides_as_the_scalar_helper(lattice) -> None:
+    rng = np.random.default_rng(12)
+    left = rng.uniform(-1.5, 2.5, size=(7, 3))
+    right = rng.uniform(-1.5, 2.5, size=(5, 3))
+    # A tolerance equal to one pair's scalar distance is a tie the broadcast distance
+    # may miss in the last bit; it is decided as the scalar helper decides it.
+    tolerance = nearest_image_distance(left[2], right[3], lattice)
+
+    within = nearest_image_within(left, right, lattice, tolerance)
+
+    assert within.shape == (7, 5)
+    assert within[2, 3]
+    for i, j in np.ndindex(within.shape):
+        assert within[i, j] == (nearest_image_distance(left[i], right[j], lattice) <= tolerance)
+    assert nearest_image_within(left, [], lattice, tolerance).shape == (7, 0)
+
+
+def test_nearest_image_within_decides_a_tiny_tolerance_as_the_scalar_helper() -> None:
+    # Roundoff in the broadcast distance scales with the coordinates, not the tolerance:
+    # here it puts the pair inside 1e-7 A, where the scalar distance is just outside.
+    a, b = (0.02, 0.75, 0.25), (0.020000025, 0.75, 0.25)
+
+    assert nearest_image_distance(a, b, _SKEWED) > 1e-7
+    assert not nearest_image_within([a], [b], _SKEWED, 1e-7)[0, 0]
 
 
 @pytest.mark.parametrize(
