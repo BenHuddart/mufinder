@@ -885,13 +885,15 @@ def test_a_page_switch_asks_the_page_for_its_size_hint_once(qapp) -> None:
             _settle()
             assert 1 <= stack.size_hints <= 2
 
-        # Room a page asks for, but can do without, still reaches the area's hint.
-        before = area.sizeHint().height()
-        stack.currentWidget().layout().addSpacerItem(
-            QSpacerItem(0, 500, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
-        )
-        _settle()
-        assert area.sizeHint().height() >= before + 500
+        # Room a page asks for, but can do without, still reaches the area's hint,
+        # from the shown page or from one hidden behind it.
+        for page, room in ((stack.currentWidget(), 500), (stack.widget(1), 1000)):
+            before = area.sizeHint().height()
+            page.layout().addSpacerItem(
+                QSpacerItem(0, room, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+            )
+            _settle()
+            assert area.sizeHint().height() >= before + room - 500
     finally:
         splitter.hide()
         splitter.deleteLater()

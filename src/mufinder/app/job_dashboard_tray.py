@@ -107,14 +107,20 @@ class _PageHolder(QWidget):
 
     The page's size hint walks its whole layout, and the splitter and layouts
     around the area ask for it many times in each layout pass, so it is kept
-    until :meth:`forget_page_hint` (on each of the page's layout requests and
-    page switches).
+    for the rest of the pass of the event loop it was asked in, or until
+    :meth:`forget_page_hint` (on each of the page's layout requests and page
+    switches). A page hidden in a stack changes the stack's hint without a
+    layout request, so the hint is never kept longer than that pass.
     """
 
     def __init__(self, page: QWidget) -> None:
         super().__init__()
         self.page = page
         self._page_hint: QSize | None = None
+        self._forget_timer = QTimer(self)
+        self._forget_timer.setSingleShot(True)
+        self._forget_timer.setInterval(0)
+        self._forget_timer.timeout.connect(self.forget_page_hint)
         page.setParent(self)
 
     def forget_page_hint(self) -> None:
@@ -132,6 +138,7 @@ class _PageHolder(QWidget):
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
         if self._page_hint is None:
             self._page_hint = self.page.sizeHint()
+            self._forget_timer.start()
         return self._page_hint.expandedTo(self.minimumSizeHint())
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
