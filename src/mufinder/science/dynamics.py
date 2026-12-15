@@ -46,6 +46,11 @@ _MAX_ALPHA_N = 700.0
 _GRID_TOLERANCE = 1e-6
 # Poll interval (in recursion steps) for cooperative cancellation in _exact.
 _EXACT_STOP_POLL_INTERVAL = 256
+# Longest dot product _exact passes to the maths library in one call. OpenBLAS
+# splits a dot product of more than 10,000 elements across threads, and on a busy
+# machine each step then waits on the other threads, so a step sums pieces no
+# longer than this instead.
+_EXACT_DOT_PIECE = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +119,7 @@ def calculate_dynamic_polarisation(
     at zero. ``collision_rate_per_us`` is ``ν``; zero returns the static trace.
 
     ``method="exact"`` (the default) evaluates the discrete recursion in
-    ``O(N²)`` with one dot product per step; it has no tuning parameter and no
+    ``O(N²)`` with a few dot products per step; it has no tuning parameter and no
     wrap-around error. ``method="fft"`` costs ``O(N log N)`` and suits very
     long grids; ``alpha`` is its damping exponent per step, ``10/N`` by default.
     When ``should_stop`` is given and returns ``True``, raises
@@ -168,12 +173,22 @@ def _exact(
     should_stop: Callable[[], bool] | None = None,
 ) -> np.ndarray:
     damped, kernel = _recursion_terms(static, rate_step)
+    count = damped.size
+    piece = _EXACT_DOT_PIECE
+    # Reversed once, so step n is a dot of two contiguous slices,
+    # K_n … K_1 against G_0 … G_{n−1}.
+    reversed_kernel = kernel[::-1].copy()
     dynamic = np.empty_like(damped)
     dynamic[0] = damped[0]
-    for n in range(1, damped.size):
+    for n in range(1, count):
         if should_stop is not None and n % _EXACT_STOP_POLL_INTERVAL == 0 and should_stop():
             raise PolarisationCancelledError("dynamic polarisation calculation cancelled")
-        dynamic[n] = damped[n] + np.dot(kernel[1 : n + 1], dynamic[n - 1 :: -1])
+        offset = count - 1 - n
+        total = 0.0
+        for start in range(0, n, piece):
+            stop = min(start + piece, n)
+            total += np.dot(reversed_kernel[offset + start : offset + stop], dynamic[start:stop])
+        dynamic[n] = damped[n] + total
     return dynamic
 
 

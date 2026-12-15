@@ -454,8 +454,9 @@ form of the integral equation of Allodi and De Renzi, Phys. Scr. **89**, 115201
 - ``method="exact"`` (the default) evaluates their recursion (Eq. 13a). With grid
   step ``τ``, ``q = e^{−ντ}``, ``λ = 1 − q`` and ``H_n = qⁿ G⁽⁰⁾_n`` it is
   ``G_n = H_n + (λ/q) Σ_{k=1}^{n} H_k G_{n−k}``. It costs ``O(N²)`` but each step
-  is one dot product, so 4096 points take a few milliseconds. It has no tuning
-  parameter and no wrap-around error.
+  is a few vectorised dot products, so 4096 points take a few milliseconds and
+  20,001 points about a tenth of a second. It has no tuning parameter and no
+  wrap-around error.
 - ``method="fft"`` solves the same recursion with a discrete Fourier transform
   (their Eq. 20). It zero-pads to ``2N`` and damps the sequences by
   ``e^{−αn}``, with ``α = 10/N`` by default (their Table 1). It suits very long

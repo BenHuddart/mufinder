@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pytest
 
+from mufinder.science import dynamics
 from mufinder.science.dynamics import (
     DynamicPolarisationResult,
     calculate_dynamic_polarisation,
@@ -59,6 +60,50 @@ def test_array_and_callable_static_inputs_agree() -> None:
     from_callable = calculate_dynamic_polarisation(_gaussian_kt, times, 1.0)
 
     np.testing.assert_array_equal(from_array.polarisation, from_callable.polarisation)
+
+
+def _plain_recursion(static: np.ndarray, rate_step: float) -> np.ndarray:
+    """``G_n = qⁿ G⁽⁰⁾_n + Σ_{k=1..n} λ q^{k−1} G⁽⁰⁾_k G_{n−k}``, one whole dot per step."""
+
+    q = np.exp(-rate_step)
+    steps = np.arange(static.size)
+    damped = static * q**steps
+    kernel = np.zeros_like(static)
+    kernel[1:] = -np.expm1(-rate_step) * q ** (steps[1:] - 1) * static[1:]
+    dynamic = np.empty_like(static)
+    dynamic[0] = damped[0]
+    for n in range(1, static.size):
+        dynamic[n] = damped[n] + np.dot(kernel[1 : n + 1], dynamic[n - 1 :: -1])
+    return dynamic
+
+
+@pytest.mark.parametrize(("points", "piece"), [(1025, 64), (5001, None)])
+def test_exact_sums_short_dot_products_that_match_the_plain_recursion(
+    monkeypatch: pytest.MonkeyPatch, points: int, piece: int | None
+) -> None:
+    # A threaded BLAS stalls on a busy machine once one dot product is long enough to
+    # split, so no single dot may exceed the piece length. Summing in pieces only
+    # reorders the additions: each value is a sum of at most N terms of size ≤ 1, so
+    # the rounding difference is at most about N ε ≈ 1e-12 at 5,001 points.
+    if piece is not None:
+        monkeypatch.setattr(dynamics, "_EXACT_DOT_PIECE", piece)
+    longest = 0
+    plain_dot = np.dot
+
+    def counting_dot(left: np.ndarray, right: np.ndarray) -> float:
+        nonlocal longest
+        longest = max(longest, left.size)
+        return plain_dot(left, right)
+
+    times = np.linspace(0.0, 20.0, points)
+    static = _gaussian_kt(times)
+    expected = _plain_recursion(static, 5.0 * (times[1] - times[0]))
+    monkeypatch.setattr(dynamics.np, "dot", counting_dot)
+
+    result = calculate_dynamic_polarisation(static, times, 5.0).polarisation
+
+    assert longest == dynamics._EXACT_DOT_PIECE < points
+    np.testing.assert_allclose(result, expected, rtol=0.0, atol=1e-12)
 
 
 def test_exact_and_fft_agree_on_4096_points() -> None:
