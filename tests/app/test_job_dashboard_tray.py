@@ -893,7 +893,8 @@ def test_a_page_switch_asks_the_page_for_its_size_hint_once(qapp) -> None:
                 QSpacerItem(0, room, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
             )
             _settle()
-            assert area.sizeHint().height() >= before + room - 500
+            # The stack's hint is its tallest page's: each spacer adds 500 to it.
+            assert area.sizeHint().height() >= before + 500
     finally:
         splitter.hide()
         splitter.deleteLater()
