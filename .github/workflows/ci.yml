@@ -40,9 +40,30 @@ jobs:
   # The suite is split into four groups that run on separate runners. Each
   # shard uploads its coverage data; the `tests` job below combines them and
   # enforces the coverage gate. Keep `--splits` (SHARDS) and the matrix in step.
+  # The split balances the groups by the per-test durations main last recorded
+  # (restored from the Actions cache); each shard records its own tests'
+  # durations and uploads them with its coverage data, and on main the `tests`
+  # job merges them and saves them to the cache for the next run.
+  # Every shard of a run, re-runs included, must split from the same file or
+  # tests would run twice or not at all, so this job picks the cache entry once.
+  test-durations:
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.lookup.outputs.cache-matched-key }}
+    steps:
+      - name: Find the newest recorded test durations
+        id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: .test_durations
+          key: test-durations-${{ github.run_id }}
+          restore-keys: test-durations-
+          lookup-only: true
+
   test-shard:
     name: tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    needs: test-durations
     strategy:
       fail-fast: false
       matrix:
@@ -79,14 +100,27 @@ jobs:
           uv sync --locked --extra dev --extra scientific-backends
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      - name: Run test shard
-        run: make test-shard SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto PYTEST_ARGS=--durations=25
+      # With no cache entry, as on the first run, the split goes by test count.
+      - name: Restore the recorded test durations
+        if: needs.test-durations.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .test_durations
+          key: ${{ needs.test-durations.outputs.key }}
+          fail-on-cache-miss: true
 
-      - name: Upload coverage data
+      - name: Run test shard
+        run: |
+          make test-shard SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
+          mv .test_durations .test_durations.shard-${{ matrix.shard }}
+
+      - name: Upload coverage data and test durations
         uses: actions/upload-artifact@v6
         with:
           name: coverage-shard-${{ matrix.shard }}
-          path: .coverage.shard-${{ matrix.shard }}
+          path: |
+            .coverage.shard-${{ matrix.shard }}
+            .test_durations.shard-${{ matrix.shard }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
@@ -131,6 +165,18 @@ jobs:
 
       - name: Combine coverage and enforce the gate
         run: make coverage
+
+      # Each shard recorded only the tests it ran, so the union covers the suite.
+      - name: Merge the recorded test durations
+        if: github.ref == 'refs/heads/main'
+        run: jq -s add .test_durations.shard-* > .test_durations
+
+      - name: Save the recorded test durations
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .test_durations
+          key: test-durations-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Kept on failure so "Re-run failed jobs" can download them again. Pull
       # requests from forks and from Dependabot get a read-only token and leave
