@@ -2824,13 +2824,24 @@ class _LabellingStubJudge(_StubJudge):
 
 
 def _drag_the_line_candidate(explorer, qapp, judge) -> None:
+    """Drag the line candidate three steps, with the label lookup still pending after.
+
+    The widget looks the label up once the position has been still for its debounce
+    interval, so on a slow runner a step that takes longer than that would count as a
+    pause. The interval is lengthened for the drag and put back after the last step,
+    which restarts the pending lookup with the widget's own interval.
+    """
     exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
     _show_candidates(explorer, qapp, (exchange, replace(line, site_judge=judge), idpp))
     explorer._candidates_table.selectRow(1)
     qapp.processEvents()
+    timer = explorer._label_debounce_timer
+    interval = timer.interval()
+    timer.setInterval(600_000)
     for _step in range(3):
         explorer._u_slider.setValue(explorer._u_slider.value() + 5)
         qapp.processEvents()
+    timer.setInterval(interval)
 
 
 def test_dragging_judges_each_step_and_looks_the_label_up_once_it_settles(explorer, qapp) -> None:
@@ -2839,12 +2850,13 @@ def test_dragging_judges_each_step_and_looks_the_label_up_once_it_settles(explor
     table = explorer._candidates_table
 
     # Each step judges the verdict; none waits on the host-symmetry search for a label.
-    assert judge.labels and not any(judge.labels)
+    assert len(judge.labels) == 3 and not any(judge.labels)
+    assert explorer._label_debounce_timer.isActive()
     assert table.item(1, 1).text() == "Exchange plane"
     assert table.item(1, 0).text().startswith("8g")
 
     assert pump_until(lambda: table.item(1, 0).text().startswith("8j"), timeout=2.0)
-    assert judge.labels[-1] is True
+    assert judge.labels == [False, False, False, True]
     assert explorer.active_candidate_state().position_symmetry.labelled
 
 
