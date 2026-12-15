@@ -543,11 +543,13 @@ relaxed transition state or an NEB band.
 
 So the window offers the UEP only:
 
-- for a positive muon. A muonium hop gets none of it: the readout and the
-  curve are absent, ``Snap to UEP`` is disabled and discovery runs without it;
-- when the UEP is registered to the hop's supercell: the supercell is built from
-  the cell the UEP source job ran on (that cell repeated a whole number of times
-  along each axis), and that cell is the host's structure or one derived from it.
+- for a positive muon. A muonium hop, or one whose charge state is not known,
+  gets none of it: the readout and the curve are absent, ``Snap to UEP`` is
+  disabled and discovery runs without it;
+- when the UEP is registered to the hop's supercell: the supercell is a whole
+  supercell of the cell the UEP source job ran on (including any supercell its
+  row asked for), to within 0.001 Å, and the job was configured on the host's
+  structure or one derived from it.
   Otherwise the UEP is not used at all for the hop, rather than read at
   positions in a cell it was not calculated in.
 

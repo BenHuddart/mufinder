@@ -56,9 +56,9 @@ from mufinder.castep_io.ts_parser import (
     TransitionStateParseError,
     parse_transition_state_file,
 )
+from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.types import AtomicPosition, PositionBlock, ValueWithUnit
 from mufinder.domain.charge_states import (
-    MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
     muon_charge_state_label,
@@ -785,13 +785,26 @@ def uep_closed_reason(
 
     if spec is None:
         return ""
-    if canonical_charge_state(charge_state) == MUONIUM_CHARGE_STATE:
+    if canonical_charge_state(charge_state) != POSITIVE_MUON_CHARGE_STATE:
         return UEP_MUONIUM_REASON
     if not spec.source_lattice or hop_lattice is None:
         return UEP_UNREGISTERED_REASON
     if not uep_registered(spec.source_lattice, hop_lattice):
         return UEP_UNREGISTERED_REASON
     return ""
+
+
+def _uep_source_lattice(cell_path: Path | None, source: Structure) -> tuple[tuple[float, ...], ...]:
+    """The cell the UEP source job ran on: its own ``.cell``, which holds any supercell
+    the row asked for, else the structure it was configured on."""
+
+    lattice: Sequence[Sequence[float]] = source.lattice_vectors
+    if cell_path is not None:
+        try:
+            lattice = parse_cell_file(cell_path, geometry_only=True).lattice_vectors
+        except (OSError, CellParseError):
+            pass
+    return tuple(tuple(float(v) for v in row) for row in lattice)
 
 
 def _load_uep_field_from_spec(spec: _UepSourceSpec) -> UepField | None:
@@ -5998,7 +6011,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             den_path=den_path,
             castep_path=castep_path,
             cell_path=cell_path,
-            source_lattice=tuple(tuple(float(v) for v in row) for row in source.lattice_vectors),
+            source_lattice=_uep_source_lattice(cell_path, source),
         )
 
     def _cached_uep_field(self, spec: _UepSourceSpec | None) -> tuple[bool, UepField | None]:

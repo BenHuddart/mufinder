@@ -924,10 +924,12 @@ def test_a_hop_the_uep_is_not_offered_for_shows_none_of_it(explorer, qapp) -> No
     # A profile still being worked out for this hop when the muonium hop is chosen.
     hold.clear()
     calls.clear()
-    explorer._u_slider.setValue(150)
-    assert pump_until(lambda: bool(calls))
-    explorer._hop_combo.setCurrentIndex(1)
-    hold.set()
+    try:
+        explorer._u_slider.setValue(150)
+        assert pump_until(lambda: bool(calls))
+        explorer._hop_combo.setCurrentIndex(1)
+    finally:
+        hold.set()
     assert pump_until(lambda: not explorer.is_uep_busy())
     qapp.processEvents()
     assert explorer.profile_plot.uep_axes is None

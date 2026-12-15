@@ -2641,7 +2641,7 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
         qapp.processEvents()
 
 
-@pytest.mark.parametrize("closed_by", ["muonium", "unregistered cell"])
+@pytest.mark.parametrize("closed_by", ["muonium", "unregistered cell", "supercell source"])
 def test_uep_is_not_loaded_or_offered_for_a_hop_it_does_not_apply_to(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_by: str
 ) -> None:
@@ -2651,21 +2651,29 @@ def test_uep_is_not_loaded_or_offered_for_a_hop_it_does_not_apply_to(
     import mufinder.app.workflow_controllers.energy_barriers as eb_mod
     from mufinder.domain.enums import JobStatus, WorkflowStage
     from mufinder.domain.models import CalculationDefinition, Structure
-    from mufinder.domain.workflows import MUONIUM_RELAXATION_CALC_TYPE, UEP_SOURCE_CALC_TYPE
+    from mufinder.domain.workflows import UEP_SOURCE_CALC_TYPE
     from mufinder.services.project_service import ProjectService
     from tests.app.workflow_controllers.test_energy_barriers import (
         _neb_controller,
         _seed_energy_barriers_document,
     )
+    from tests.support.energy_barriers import muonium_hops
 
     service = ProjectService()
-    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
     host_id = document.project.host_structure_id
     uep_structure_id = host_id
+    uep_dir = tmp_path / "uep_closed"
+    uep_dir.mkdir()
     if closed_by == "muonium":
-        for job in document.jobs.values():
-            if job.workflow_stage == WorkflowStage.MUON_RELAXATION:
-                job.calc_type = MUONIUM_RELAXATION_CALC_TYPE
+        muonium_hops(document, definition)
+    elif closed_by == "supercell source":
+        # The UEP row ran on a 2×1×1 supercell of the host; the hop is in one host cell.
+        (uep_dir / "uep.cell").write_text(
+            "%BLOCK LATTICE_CART\n10.0 0.0 0.0\n0.0 5.0 0.0\n0.0 0.0 5.0\n%ENDBLOCK LATTICE_CART\n"
+            "%BLOCK POSITIONS_FRAC\nSi 0.0 0.0 0.0\nSi 0.5 0.0 0.0\n%ENDBLOCK POSITIONS_FRAC\n",
+            encoding="utf-8",
+        )
     else:
         host = document.structures[host_id]
         stretched = Structure(
@@ -2679,8 +2687,6 @@ def test_uep_is_not_loaded_or_offered_for_a_hop_it_does_not_apply_to(
         document.structures[stretched.id] = stretched
         uep_structure_id = stretched.id
 
-    uep_dir = tmp_path / "uep_closed"
-    uep_dir.mkdir()
     (uep_dir / "uep.den_fmt").write_text("dummy", encoding="utf-8")
     (uep_dir / "uep.castep").write_text("dummy", encoding="utf-8")
     uep_job = service.add_job(

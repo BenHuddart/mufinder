@@ -3477,9 +3477,11 @@ Controller summary
        ``uep_closed_reason``, decides per hop whether the explorer gets the
        UEP at all (card readout, ``Snap to UEP``, the profile curve and UEP
        candidates in discovery): only for a positive muon, and only when the
-       hop's supercell is a supercell of the cell the UEP source job ran on
-       (``uep_registered`` in ``mufinder.science.energy_barriers``, which
-       also refuses to read a field in any other cell). A closed hop gets no
+       hop's supercell is an integer supercell, to 0.001 Å, of the cell the UEP
+       source job ran on (read from the job's ``.cell``, else the structure it
+       was configured on; ``uep_registered`` in
+       ``mufinder.science.energy_barriers``, which also refuses to read a field
+       in any other cell). A closed hop gets no
        field and its reason as ``ExplorerHopOption.uep_unavailable``, and no
        UEP is loaded for it. The project records no revision of a host
        structure, so the source's membership of the host (its own structure

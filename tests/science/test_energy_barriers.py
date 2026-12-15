@@ -1175,6 +1175,9 @@ def test_uep_in_an_unregistered_cell_is_refused() -> None:
         fractional_positions=[list(p) for p in supercell.fractional_positions],
     )
     assert not uep_registered(field.lattice_vectors, unregistered.lattice_vectors)
+    # Near a cell is not the cell: a 10 % longer vector is no identity supercell.
+    assert not uep_registered(np.diag([5.0, 5.0, 5.5]), np.diag([5.0, 5.0, 5.0]))
+    assert uep_registered(np.diag([5.0, 5.0, 5.0]), np.diag([10.0, 5.0, 5.0]))
 
     with pytest.raises(EnergyBarrierError, match="not registered"):
         hop_uep_profile(field, start, end, n_points=7, lattice_vectors=unregistered.lattice_vectors)
