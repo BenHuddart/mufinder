@@ -1298,23 +1298,43 @@ def _same_operation_mod_lattice(
     *,
     tol: float = 1e-6,
 ) -> bool:
-    if not np.allclose(left[0], right[0], atol=tol):
+    if not _entries_close(left[0], right[0], tol):
         return False
-    delta = left[1] - right[1]
-    return bool(np.all(np.abs(delta - np.rint(delta)) <= tol))
+    delta = np.asarray(left[1], dtype=float) - np.asarray(right[1], dtype=float)
+    return bool((np.abs(delta - np.rint(delta)) <= tol).all())
+
+
+def _entries_close(left: np.ndarray, right: np.ndarray, atol: float) -> bool:
+    """``np.allclose(left, right, atol=atol)`` with its default ``rtol``, without its overhead.
+
+    Each entry passes when ``|left - right| <= atol + 1e-5 * |right|``, the test
+    ``np.allclose`` makes for finite ``right``. ``np.allclose`` also treats equal
+    infinities as close and never an infinite ``right`` otherwise, so when ``right``
+    has a non-finite entry it decides.
+    """
+
+    left_values = np.asarray(left, dtype=float)
+    right_values = np.asarray(right, dtype=float)
+    bound = atol + 1e-5 * np.abs(right_values)
+    if not np.isfinite(bound).all():
+        return bool(np.allclose(left_values, right_values, atol=atol))
+    return bool((np.abs(left_values - right_values) <= bound).all())
 
 
 def _rotation_key(rotation: np.ndarray) -> bytes | None:
     """The integer matrix nearest ``rotation``, or ``None`` when it is not near one.
 
-    ``_same_operation_mod_lattice`` lets two equal rotations differ per entry by at most
-    1e-6 + 1e-5 * |entry| (``np.allclose``'s ``atol`` and default ``rtol``). Two matrices
-    within 0.25 of integer matrices with entries up to 1e4 that differ by that much round
-    to the same integers, since 0.25 + 0.25 + 1e-6 + 1e-5 * (1e4 + 0.25) < 1; so
-    operations with different keys are never equal.
+    ``_same_operation_mod_lattice`` calls two rotations equal when every entry passes
+    ``|left - right| <= 1e-6 + 1e-5 * |right|`` (see ``_entries_close``); the target is
+    ``right``. Two matrices within 0.25 of integer matrices with entries up to 1e4 that
+    pass it round to the same integers, since 0.25 + 0.25 + 1e-6 + 1e-5 * (1e4 + 0.25) < 1;
+    so operations with different keys are never equal. A matrix with a non-finite entry
+    has no key.
     """
 
     matrix = np.asarray(rotation, dtype=float)
+    if not np.isfinite(matrix).all():
+        return None
     rounded = np.rint(matrix)
     if not (np.all(np.abs(matrix - rounded) <= 0.25) and np.all(np.abs(rounded) <= 1e4)):
         return None
@@ -1378,7 +1398,7 @@ def _close_operation_group(
     def add_if_new(rotation: np.ndarray, translation: np.ndarray) -> bool:
         rot_clean = (
             np.rint(rotation).astype(float)
-            if np.allclose(rotation, np.rint(rotation), atol=1e-6)
+            if _entries_close(rotation, np.rint(rotation), 1e-6)
             else np.asarray(rotation, dtype=float)
         )
         trans_clean = np.asarray(_wrap_fractional_clean(translation), dtype=float)

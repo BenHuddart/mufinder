@@ -1201,6 +1201,44 @@ def _magnetic_results() -> list[object]:
     return results
 
 
+def _tolerance_edge_results() -> list[int | None]:
+    """Targets at and around the edges of the comparison, each found in a small group."""
+
+    def rotation(entry: tuple[int, int], value: float, base: float = 1.0) -> np.ndarray:
+        matrix = np.diag([base, 1.0, 1.0])
+        matrix[entry] = value
+        return matrix
+
+    zero = np.zeros(3)
+    lookup = wyckoff_analysis._OperationLookup(
+        [
+            (np.eye(3), zero),
+            (rotation((0, 0), 3.0), zero),
+            (rotation((2, 2), np.inf), zero),
+            (rotation((2, 2), np.nan), zero),
+        ]
+    )
+    targets = [
+        # The absolute term alone, where the target's entry is zero, and just past it.
+        (rotation((0, 1), 1e-6), zero),
+        (rotation((0, 1), 1.0001e-6), zero),
+        # The relative term uses the target's entry: the same distance passes above 3, fails below.
+        (rotation((0, 0), 3.0 + 3.1e-5), zero),
+        (rotation((0, 0), 3.0 - 3.1e-5), zero),
+        (rotation((0, 0), 1.0 + 1.1e-5), zero),
+        (rotation((0, 0), 1.0 + 1.2e-5), zero),
+        # Translations modulo the lattice, at and past the tolerance.
+        (np.eye(3), np.array([1e-6, 0.0, 0.0])),
+        (np.eye(3), np.array([1.0 - 1e-6, 0.0, -2.0])),
+        (np.eye(3), np.array([2e-6, 0.0, 0.0])),
+        # Non-finite entries: equal infinities are close, nothing else is.
+        (rotation((2, 2), np.inf), zero),
+        (rotation((2, 2), -np.inf), zero),
+        (rotation((2, 2), np.nan), zero),
+    ]
+    return [lookup.find(target) for target in targets]
+
+
 class _ScanLookup:
     """The plain scan the operation lookup replaces: the first operation in order that
     ``_same_operation_mod_lattice`` calls equal to the target. Vectorised over the stack
@@ -1247,10 +1285,11 @@ def _assert_identical(found: object, expected: object) -> None:
         assert found == expected
 
 
-@pytest.mark.parametrize("results", [_cubic_results, _magnetic_results])
+@pytest.mark.parametrize("results", [_cubic_results, _magnetic_results, _tolerance_edge_results])
 def test_operations_are_found_as_a_scan_of_the_group_finds_them(monkeypatch, results) -> None:
-    # The closed group (in order), the pruned subgroup, the spin-preserving subgroup and
-    # the symmetrised structure are exactly what a scan of every operation gives.
+    # The closed group (in order), the pruned subgroup, the spin-preserving subgroup, the
+    # symmetrised structure and the verdicts at the tolerance edges are exactly what a
+    # scan of every operation with ``np.allclose``'s test gives.
     found = results()
     monkeypatch.setattr(wyckoff_analysis, "_OperationLookup", _ScanLookup)
     _assert_identical(found, results())
