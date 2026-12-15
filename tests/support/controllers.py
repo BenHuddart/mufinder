@@ -21,7 +21,8 @@ live here:
   and an optional ``job_id``).
 - ``no_artifacts`` and ``completed_castep_result`` are the parsed-output
   carriers a completion hands ``build_result`` and ``validate_artifacts``.
-- ``muon_host_document`` creates a project with a one-atom Si host structure.
+- ``muon_host_document`` creates a project with a one-atom Si host structure (cubic, or
+  ``ORTHORHOMBIC_LATTICE`` where the host's symmetry does not matter).
 - ``job_with_status`` registers a job with a given status and returns its id.
 - ``FakeRelaxationView`` and ``pristine_sync_definition`` stand in for the
   Pristine Relaxation widget and a registered definition; the UEP tests compare
@@ -486,13 +487,20 @@ def stub_muon_deps(**overrides) -> MuonRelaxationDeps:
     return MuonRelaxationDeps(**base)
 
 
-def muon_host_document(service: ProjectService, tmp_path: Path):
+#: An orthorhombic one-atom host (eight operations) for a test that stages a muon
+#: row but does not depend on the host's symmetry. On the cubic host, staging
+#: closes a group of 48 operations per supercell translation, which takes seconds.
+ORTHORHOMBIC_LATTICE = ((4.0, 0.0, 0.0), (0.0, 4.4, 0.0), (0.0, 0.0, 4.8))
+
+
+def muon_host_document(service: ProjectService, tmp_path: Path, *, lattice_vectors=None):
     from mufinder.domain.models import Structure
 
     document = service.create_project(tmp_path / "p.mufinder", "P")
+    cubic = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
     host = Structure(
         label="Host",
-        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        lattice_vectors=[list(row) for row in lattice_vectors] if lattice_vectors else cubic,
         species=["Si"],
         fractional_positions=[[0.0, 0.0, 0.0]],
     )

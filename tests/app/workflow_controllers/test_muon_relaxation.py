@@ -33,6 +33,7 @@ from mufinder.app.workflow_config_codecs import (
 
 from tests.support.jobs import set_job_state
 from tests.support.controllers import (
+    ORTHORHOMBIC_LATTICE,
     FakeRelaxationView,
     FakeRowState,
     RecordingBackend,
@@ -4017,7 +4018,7 @@ def test_stage_transition_state_rescales_kpoints_without_reference_lattice_and_r
     from mufinder.services.stopping_sites import create_transition_state_site
 
     service = ProjectService()
-    document, host = muon_host_document(service, tmp_path)
+    document, host = muon_host_document(service, tmp_path, lattice_vectors=ORTHORHOMBIC_LATTICE)
     # Recommended k-point grid WITHOUT stored recommended_kpoint_lattice.
     document.project.recommended_kpoint_grid = [4, 4, 4]
     document.project.recommended_kpoint_lattice = None
@@ -4495,7 +4496,7 @@ def _row_keyed_controller(tmp_path: Path):
     from mufinder.services.stopping_sites import create_transition_state_site
 
     service = ProjectService()
-    document, host = muon_host_document(service, tmp_path)
+    document, host = muon_host_document(service, tmp_path, lattice_vectors=ORTHORHOMBIC_LATTICE)
     record = create_transition_state_site(
         document, (0.5, 0.5, 0.5), charge_state="positive_muon", label="ts"
     )

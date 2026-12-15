@@ -12,7 +12,10 @@ A clause that does not apply to a table is named in that table's
 ``not_applicable`` with the reason, and is reported as skipped with it. A
 clause a table does not meet yet is in ``KNOWN_DIVERGENCES`` for that table
 alone, as a strict expected failure naming its issue: when the divergence is
-fixed the test passes, the strict mark fails, and the entry must go.
+fixed the test passes, the strict mark fails, and the entry must go. The
+variants of one clause (its entry points, keys or answers) run as subtests in
+one scene, since each leaves the page as it found it
+(:func:`each_variant`).
 ``test_every_job_table_is_registered`` fails when a page gains a table with a
 row menu that is in neither ``JOB_TABLES`` nor ``NOT_JOB_TABLES``.
 """
@@ -20,6 +23,7 @@ row menu that is in neither ``JOB_TABLES`` nor ``NOT_JOB_TABLES``.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 import pytest
 from PySide6.QtCore import Qt
@@ -99,7 +103,8 @@ NOT_JOB_TABLES: dict[str, str] = {
 }
 
 
-#: Each clause, with the variants its test runs (none: one case per table).
+#: Each clause, with the variants its test runs (none: one case per table). A clause's
+#: variants share one scene, so each must leave the page as it found it.
 CLAUSES: dict[str, tuple[str, ...]] = {
     "removal_asks_first": REMOVAL_ENTRY_POINTS,
     "file_question_cancel_changes_nothing": ("cancel", "escape", "enter"),
@@ -125,30 +130,51 @@ CLAUSES: dict[str, tuple[str, ...]] = {
 
 
 def cases(clause: str) -> list:
-    """One case per registered table (and variant), marked as the registry says."""
+    """One case per registered table, marked as the registry says for the whole clause.
 
-    variants = CLAUSES[clause]
+    A clause with variants expects its divergence in each variant instead
+    (:func:`each_variant`).
+    """
+
     params = []
     for name, entry in JOB_TABLES.items():
-        for variant in variants or (None,):
-            key = clause if variant is None else f"{clause}:{variant}"
-            marks = []
-            reason = entry.not_applicable.get(key) or entry.not_applicable.get(clause)
-            if reason:
-                marks.append(pytest.mark.skip(reason=f"not applicable: {reason}"))
-            elif (key, name) in KNOWN_DIVERGENCES or (clause, name) in KNOWN_DIVERGENCES:
-                divergence = KNOWN_DIVERGENCES.get((key, name)) or KNOWN_DIVERGENCES[(clause, name)]
-                # Only a failed assertion is the divergence; an error is a broken test.
-                marks.append(
-                    pytest.mark.xfail(strict=True, raises=AssertionError, reason=divergence)
-                )
-            values = (name,) if variant is None else (name, variant)
-            params.append(
-                pytest.param(
-                    *values, marks=marks, id=name if variant is None else f"{name}-{variant}"
+        marks = []
+        reason = entry.not_applicable.get(clause)
+        if reason:
+            marks.append(pytest.mark.skip(reason=f"not applicable: {reason}"))
+        elif (clause, name) in KNOWN_DIVERGENCES and not CLAUSES[clause]:
+            # Only a failed assertion is the divergence; an error is a broken test.
+            marks.append(
+                pytest.mark.xfail(
+                    strict=True, raises=AssertionError, reason=KNOWN_DIVERGENCES[(clause, name)]
                 )
             )
+        params.append(pytest.param(name, marks=marks, id=name))
     return params
+
+
+def each_variant(subtests, clause: str, name: str, check: Callable[[str], None]) -> None:
+    """Run ``check`` for each variant of ``clause`` on table ``name``, each as a subtest.
+
+    The variants share the scene the test opened: building it is most of a case's
+    cost, and every variant clause leaves the page as it found it. A variant the
+    registry names as not applicable is skipped. One with a divergence, its own or
+    the clause's, must fail its assertion and fails the test if it passes, as a
+    strict expected failure does.
+    """
+
+    entry = JOB_TABLES[name]
+    for variant in CLAUSES[clause]:
+        key = f"{clause}:{variant}"
+        with subtests.test(variant):
+            reason = entry.not_applicable.get(key)
+            if reason:
+                pytest.skip(f"not applicable: {reason}")
+            if (key, name) not in KNOWN_DIVERGENCES and (clause, name) not in KNOWN_DIVERGENCES:
+                check(variant)
+                continue
+            with pytest.raises(AssertionError):
+                check(variant)
 
 
 @pytest.fixture(autouse=True)
@@ -176,30 +202,31 @@ def _assert_unchanged(before, after, *, when: str = "") -> None:
 # ------------------------------------------------------------------- removal
 
 
-@pytest.mark.parametrize(("name", "via"), cases("removal_asks_first"))
+@pytest.mark.parametrize("name", cases("removal_asks_first"))
 def test_every_removal_entry_point_asks_first_and_declining_changes_nothing(
-    window, tmp_path, monkeypatch, name, via
+    window, tmp_path, monkeypatch, subtests, name
 ) -> None:
     # The question is the shared confirmation, whose safe button is the default and
     # the Escape choice (tests/app/test_workflow_table_utils.py checks that box).
     scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
-    asked = answer_questions(scene, monkeypatch, confirm=False)
-    trigger = start_removal(scene, [0], via, monkeypatch)
-    before = snapshot(scene)
 
-    trigger()
+    def check(via: str) -> None:
+        asked = answer_questions(scene, monkeypatch, confirm=False)
+        trigger = start_removal(scene, [0], via, monkeypatch)
+        before = snapshot(scene)
 
-    assert asked.confirmations, "removed without the shared confirmation"
-    _assert_unchanged(before, asked.confirmations[0]["page"], when="as it asked")
-    _assert_unchanged(before, snapshot(scene), when="after declining")
+        trigger()
+
+        assert asked.confirmations, "removed without the shared confirmation"
+        _assert_unchanged(before, asked.confirmations[0]["page"], when="as it asked")
+        _assert_unchanged(before, snapshot(scene), when="after declining")
+
+    each_variant(subtests, "removal_asks_first", name, check)
 
 
-@pytest.mark.parametrize(
-    ("name", "answer"),
-    cases("file_question_cancel_changes_nothing"),
-)
+@pytest.mark.parametrize("name", cases("file_question_cancel_changes_nothing"))
 def test_cancel_escape_or_enter_at_the_file_question_leaves_the_page_as_it_was(
-    window, tmp_path, monkeypatch, name, answer
+    window, tmp_path, monkeypatch, subtests, name
 ) -> None:
     scene = _open(window, tmp_path, monkeypatch, name, "failed", READY)
     if scene.entry.fixed_rows is None:
@@ -208,14 +235,18 @@ def test_cancel_escape_or_enter_at_the_file_question_leaves_the_page_as_it_was(
         scene.entry.add_rows(window, 1)
         QApplication.processEvents()
         require(scene.table.rowCount() == rows + 1, f"{name}: no row was added")
-    asked = answer_questions(scene, monkeypatch, files=(answer,))
-    trigger = start_removal(scene, [0], "Delete", monkeypatch)
-    before = snapshot(scene)
 
-    trigger()
+    def check(answer: str) -> None:
+        asked = answer_questions(scene, monkeypatch, files=(answer,))
+        trigger = start_removal(scene, [0], "Delete", monkeypatch)
+        before = snapshot(scene)
 
-    assert asked.questions, "no question about the job folder, which holds the job's inputs"
-    _assert_unchanged(before, snapshot(scene))
+        trigger()
+
+        assert asked.questions, "no question about the job folder, which holds the job's inputs"
+        _assert_unchanged(before, snapshot(scene))
+
+    each_variant(subtests, "file_question_cancel_changes_nothing", name, check)
 
 
 @pytest.mark.parametrize("name", cases("running_job_cancelled_before_record_goes"))
@@ -329,22 +360,27 @@ def test_a_right_click_opens_the_row_menu(window, tmp_path, monkeypatch, name) -
     assert menu is not None and menu.actions
 
 
-@pytest.mark.parametrize(("name", "key"), cases("menu_opens_from_keyboard"))
+@pytest.mark.parametrize("name", cases("menu_opens_from_keyboard"))
 def test_the_keyboard_opens_the_row_menu_for_the_current_row(
-    window, tmp_path, monkeypatch, name, key
+    window, tmp_path, monkeypatch, subtests, name
 ) -> None:
     scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
-    install_fake_menus(monkeypatch)
-    # The current row is outside the selection: the menu is about the current row.
-    select_rows(scene, [0], current=1)
 
-    if key == "Menu":
-        press_on_table(scene, Qt.Key.Key_Menu)
-    else:
-        press_on_table(scene, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    def check(key: str) -> None:
+        # A fresh record of menus, so a menu the other key opened is not counted.
+        install_fake_menus(monkeypatch)
+        # The current row is outside the selection: the menu is about the current row.
+        select_rows(scene, [0], current=1)
 
-    assert [menu for menu in FakeMenu.instances if menu.shown], f"{key} showed no menu"
-    assert selected_table_rows(scene.table) == (1,)
+        if key == "Menu":
+            press_on_table(scene, Qt.Key.Key_Menu)
+        else:
+            press_on_table(scene, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+
+        assert [menu for menu in FakeMenu.instances if menu.shown], f"{key} showed no menu"
+        assert selected_table_rows(scene.table) == (1,)
+
+    each_variant(subtests, "menu_opens_from_keyboard", name, check)
 
 
 @pytest.mark.parametrize("name", cases("menu_on_row_outside_selection"))
@@ -449,38 +485,42 @@ def test_run_menu_entries_are_disabled_with_a_reason_when_no_row_can_run(
     }
 
 
-@pytest.mark.parametrize(("name", "via"), cases("blank_rows_run_nothing"))
+@pytest.mark.parametrize("name", cases("blank_rows_run_nothing"))
 def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
-    window, tmp_path, monkeypatch, name, via, messages
+    window, tmp_path, monkeypatch, subtests, name, messages
 ) -> None:
     scene = _open(window, tmp_path, monkeypatch, name, READY, READY)
     scene.table.item(0, 0).setText("")
     QApplication.processEvents()
-    select_rows(scene, [0])
-    runs = len(scene.submitted)
-    shown = len(messages)
 
-    if via == "button":
-        button = page_button(scene, RUN_SELECTED_LOCAL_TEXT)
-        require(button is not None, f"{name} has no {RUN_SELECTED_LOCAL_TEXT}")
-        if not button.isEnabled():
-            assert button.toolTip(), f"{RUN_SELECTED_LOCAL_TEXT} is disabled with no reason"
-            return
-        click(button)
-    else:
-        install_fake_menus(monkeypatch)
-        menu = right_click(scene, 0)
-        require(menu is not None, f"{name}: no row menu")
-        action = menu_action(menu, RUN_LOCAL_ACTION_TEXT)
-        require(action is not None, menu.texts())
-        if not action.enabled:
-            assert action.tooltip, "Run Local is disabled with no reason"
-            return
-        action.triggered.emit()
-        QApplication.processEvents()
+    def check(via: str) -> None:
+        select_rows(scene, [0])
+        runs = len(scene.submitted)
+        shown = len(messages)
 
-    assert len(scene.submitted) == runs, [job.label for job in scene.submitted[-1]]
-    assert len(messages) > shown, "nothing said why"
+        if via == "button":
+            button = page_button(scene, RUN_SELECTED_LOCAL_TEXT)
+            require(button is not None, f"{name} has no {RUN_SELECTED_LOCAL_TEXT}")
+            if not button.isEnabled():
+                assert button.toolTip(), f"{RUN_SELECTED_LOCAL_TEXT} is disabled with no reason"
+                return
+            click(button)
+        else:
+            install_fake_menus(monkeypatch)
+            menu = right_click(scene, 0)
+            require(menu is not None, f"{name}: no row menu")
+            action = menu_action(menu, RUN_LOCAL_ACTION_TEXT)
+            require(action is not None, menu.texts())
+            if not action.enabled:
+                assert action.tooltip, "Run Local is disabled with no reason"
+                return
+            action.triggered.emit()
+            QApplication.processEvents()
+
+        assert len(scene.submitted) == runs, [job.label for job in scene.submitted[-1]]
+        assert len(messages) > shown, "nothing said why"
+
+    each_variant(subtests, "blank_rows_run_nothing", name, check)
 
 
 # ------------------------------------------------------------------- configuring
