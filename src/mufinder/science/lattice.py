@@ -548,7 +548,8 @@ def nearest_image_within(
 
     Measured by :func:`nearest_image_distance_matrix` and decided exactly as the
     scalar helper decides it: a pair whose broadcast distance lies within
-    :data:`NEAR_TIE_RTOL` of ``tolerance`` is measured again one at a time. The
+    :data:`NEAR_TIE_RTOL` of ``tolerance`` (or of 1 Angstrom, for a smaller
+    tolerance) is measured again one at a time. The
     result is a boolean array of shape ``(len(left), len(right))``.
     """
 
@@ -557,7 +558,10 @@ def nearest_image_within(
     right_array = np.asarray(right, dtype=float).reshape(-1, 3)
     distances = nearest_image_distance_matrix(left_array, right_array, lattice_vectors)
     within = distances <= tolerance
-    for i, j in np.argwhere(np.abs(distances - tolerance) <= abs(tolerance) * NEAR_TIE_RTOL):
+    # Roundoff in the broadcast distance scales with the coordinates, so the band is
+    # never narrower than NEAR_TIE_RTOL of an Angstrom.
+    band = max(abs(tolerance), 1.0) * NEAR_TIE_RTOL
+    for i, j in np.argwhere(np.abs(distances - tolerance) <= band):
         within[i, j] = (
             nearest_image_distance(left_array[i], right_array[j], lattice_vectors) <= tolerance
         )

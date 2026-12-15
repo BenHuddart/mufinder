@@ -431,6 +431,15 @@ def test_nearest_image_within_decides_as_the_scalar_helper(lattice) -> None:
     assert nearest_image_within(left, [], lattice, tolerance).shape == (7, 0)
 
 
+def test_nearest_image_within_decides_a_tiny_tolerance_as_the_scalar_helper() -> None:
+    # Roundoff in the broadcast distance scales with the coordinates, not the tolerance:
+    # here it puts the pair inside 1e-7 A, where the scalar distance is just outside.
+    a, b = (0.02, 0.75, 0.25), (0.020000025, 0.75, 0.25)
+
+    assert nearest_image_distance(a, b, _SKEWED) > 1e-7
+    assert not nearest_image_within([a], [b], _SKEWED, 1e-7)[0, 0]
+
+
 @pytest.mark.parametrize(
     "lattice", [_CUBIC, _TRICLINIC, _SKEWED], ids=["cubic", "triclinic", "skewed"]
 )
