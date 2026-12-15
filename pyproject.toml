@@ -58,7 +58,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-"mufinder.assets" = ["*.png", "*.ico", "*.yaml", "fonts/*.ttf", "fonts/*.txt", "shell/*.sh"]
+"mufinder.assets" = ["*.png", "*.ico", "*.icns", "*.yaml", "fonts/*.ttf", "fonts/*.txt", "shell/*.sh"]
 "mufinder.data" = ["*.ini"]
 
 [tool.ruff]

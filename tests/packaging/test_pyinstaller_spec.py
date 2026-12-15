@@ -31,13 +31,14 @@ def test_pyproject_packages_runtime_assets_and_science_data() -> None:
     pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
 
     assert (
-        '"mufinder.assets" = ["*.png", "*.ico", "*.yaml", "fonts/*.ttf", "fonts/*.txt", "shell/*.sh"]'
+        '"mufinder.assets" = ["*.png", "*.ico", "*.icns", "*.yaml", "fonts/*.ttf", "fonts/*.txt", "shell/*.sh"]'
         in pyproject_text
     )
     assert '"mufinder.data" = ["*.ini"]' in pyproject_text
 
     assets_root = repo_root / "src" / "mufinder" / "assets"
-    assert (assets_root / "mufinder_logo.png").is_file()
+    for suffix in ("png", "ico", "icns"):
+        assert (assets_root / f"mufinder_logo.{suffix}").is_file()
 
     # Bundled fonts must ship so typography is identical on every platform.
     fonts_root = assets_root / "fonts"
@@ -96,12 +97,15 @@ def test_pyinstaller_spec_bundles_magnetic_field_backend_modules() -> None:
     assert '_module_is_available("lfclib")' in spec_text
 
 
-def test_pyinstaller_spec_builds_windows_icon() -> None:
+def test_pyinstaller_spec_uses_the_platform_icons() -> None:
     spec_text = _pyinstaller_spec_text()
 
     assert 'build_root = project_root / "packaging" / "build"' in spec_text
     assert 'exe_icon = _build_icon(".ico") if sys.platform.startswith("win") else None' in spec_text
     assert "icon=exe_icon" in spec_text
+    assert 'shutil.copyfile(assets_root / f"mufinder_logo{extension}", output)' in spec_text
+    assert 'bundle_icon = _build_icon(".icns") if sys.platform == "darwin" else None' in spec_text
+    assert "icon=bundle_icon" in spec_text
 
 
 def test_windows_installer_uses_application_icon() -> None:
