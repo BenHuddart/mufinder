@@ -30,6 +30,13 @@ rather than padding them.
      - known limitations (documented, not fixed)
      - adjacent problems noticed but deliberately NOT touched -->
 
+## Reviews
+
+<!-- Each review finding and what was done with it, as REVIEW.md sets out:
+     fixed (with the commit), documented as a limit, filed as an issue, or
+     declined in one line. Say which reviewer ran and how many rounds.
+     Delete this section if no review ran. -->
+
 ## Verification
 
 <!-- What the new tests pin, not just that tests exist. Call out end-to-end

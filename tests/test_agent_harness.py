@@ -40,6 +40,7 @@ PR_TEMPLATE_SECTIONS = (
     "## Why",
     "## What changed",
     "## Reviewer notes",
+    "## Reviews",
     "## Verification",
     "## Gates",
 )
