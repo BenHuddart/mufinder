@@ -42,7 +42,8 @@ Read anything you need to. Report a problem only when it is one of these:
    not do.
 5. **Not what it says.** The change does not do what its description claims.
 6. **More than was asked.** Code, options, guards or text that the stated change does not
-   need, or a clearly simpler way to get the same result.
+   need, or a clearly simpler way to get the same result, or a new widget or main-window
+   test for behaviour a lower-layer test already decides.
 7. **Poor scaling.** See *Performance* below.
 
 Do not report:
@@ -65,7 +66,7 @@ Do not report:
 
 | Finding | Action |
 |---|---|
-| Clears the bar and comes from the diff | Fix it, with a test that fails without the fix. |
+| Clears the bar and comes from the diff | Fix it, with a test that fails without the fix, at the lowest layer that shows the problem. |
 | Same on `main` | Open an issue. Leave this change alone. |
 | Real, but reached only by an unusual route | Document the limit in the user guide or the pull request. Do not add a guard. |
 | Asks for more caveats in app text | Decline. The app states a concise verdict; the user guide carries the caveats. |

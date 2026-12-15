@@ -1752,7 +1752,9 @@ def test_convergence_examiner_at_its_minimum_size_keeps_usable_panels(
 ) -> None:
     # With the app's theme, the docked plot at the dialog's minimum size gets at least the
     # height at which the layout settles; each redraw (a pointer move) leaves the panels be.
-    scale = light_theme_at_text_scale
+    # A layout that settles does so within about six redraws, and one that does not drifts
+    # by far more than the tolerance between the last ten of twenty, so twenty redraws
+    # decide it; each costs about 0.1 s.
     dialog = _cof2_examiner("cutoff", stress=True)
     try:
         dialog.show()
@@ -1767,7 +1769,7 @@ def test_convergence_examiner_at_its_minimum_size_keeps_usable_panels(
         assert canvas.mapTo(dialog, canvas.rect().bottomLeft()).y() < dialog.height()
         panels = (dialog._energy_ax, dialog._force_ax)
         heights = []
-        for _ in range(200 if scale == 1.0 else 20):
+        for _ in range(20):
             canvas.draw()
             heights.append([axes.bbox.height for axes in panels])
 

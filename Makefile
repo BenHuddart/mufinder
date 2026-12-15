@@ -16,6 +16,10 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist worksteal
 # test-shard runs group SHARD and writes its coverage data to
 # .coverage.shard-SHARD with no report and no gate; `make coverage` combines
 # every shard's data and enforces the threshold from [tool.coverage.report].
+# The split balances the groups by the per-test durations in .test_durations
+# (pytest-split's default path) when that file exists, and by test count when
+# it does not. CI restores the file from its cache and passes
+# --store-durations --clean-durations, which rewrite it with this group's tests.
 SHARDS ?= 4
 SHARD ?= 1
 

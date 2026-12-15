@@ -5,10 +5,9 @@ other agents read it directly). Its rules are binding; linked docs give the rati
 
 ## What MuFinder is
 
-A PySide6 desktop application for muon stopping-site workflows with CASTEP. A project starts from a
-host crystal structure and moves through supercells, convergence testing, pristine relaxation, UEP
-screening, site generation, muon relaxation and analysis, magnetic fields, quantum corrections and
-energy barriers. Jobs run locally or on a cluster and are tracked in a job dashboard.
+A PySide6 desktop application for muon stopping-site workflows with CASTEP. A project starts from a host crystal structure
+and moves through supercells, convergence testing, pristine relaxation, UEP screening, site generation, muon relaxation and
+analysis, magnetic fields, quantum corrections and energy barriers. Jobs run locally or on a cluster and are tracked in a job dashboard.
 
 ## Where to read first
 
@@ -111,10 +110,11 @@ and keep computation, validation and state mutation in `services`, `workflow` or
 
 ## Tests
 
-- Tests mirror `src/mufinder/` (`tests/app`, `tests/services`, ...). Reuse factories and fixtures
-  in `tests/support/` and `tests/conftest.py`; do not define local copies.
-- Write behaviour tests through public entry points; no `*_coverage.py` files (close gaps in sibling tests).
-- Every feature covers its normal path, validation and failure modes, and persistence.
+- Tests mirror `src/mufinder/` (`tests/app`, `tests/services`, ...). Reuse factories and fixtures in `tests/support/` and `tests/conftest.py`; do not define local copies.
+- Write behaviour tests through public entry points at the lowest layer that shows the behaviour: `science`, `services` or
+  `workflow` before a widget, a widget before `MainWindow`. No `*_coverage.py` files (close gaps in sibling tests).
+- Every feature covers its normal path, validation and failure modes, and persistence. Add a case to an existing
+  parametrised test before writing a new test; see *Test cost* in `docs/quality_and_automation.rst`.
 - `tests/test_agent_harness.py` enforces the structural and UI rules in `docs/quality_and_automation.rst`
   (*Agent harness checks*); run `make harness` after changing `AGENTS.md`, UI, layout, text, boundaries or docs.
 

@@ -124,14 +124,21 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
 
 - **Sharded CI runs.** CI splits the suite into four groups with
   ``pytest-split`` and runs each on its own runner, so a CI run takes about a
-  quarter of the suite's run time plus one runner's setup. With no stored
-  durations, ``--splitting-algorithm least_duration`` deals the tests out one
-  at a time in test-ID order, which keeps the groups within a few seconds of
-  each other; each group then runs in collection order. Coverage is
+  quarter of the suite's run time plus one runner's setup. Coverage is
   measured per shard and combined before the gate, so the threshold applies to
   the whole suite exactly as in ``make test``. Each shard uploads its
   ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact, and the
   ``tests`` job deletes them once the gate passes (see `Automation policy`_).
+- **Recorded durations.** ``--splitting-algorithm least_duration`` balances
+  the groups by each test's recorded duration, read from ``.test_durations``;
+  a test with no recorded duration counts as the average. Each shard restores
+  the newest ``test-durations-*`` entry of the GitHub Actions cache before it
+  runs, records the durations of the tests it ran (``--store-durations
+  --clean-durations``) and uploads them in its ``coverage-shard-n`` artifact.
+  On ``main`` the ``tests`` job merges the four parts into one file and saves
+  it to the cache, so every run on ``main`` refreshes the durations and pull
+  requests read ``main``'s. With no file, as for ``make test-shard`` run
+  locally or when the cache is empty, the split goes by test count.
 - **Work-stealing workers.** ``make test`` and ``make test-shard`` run
   ``pytest-xdist`` with ``--dist worksteal``: an idle worker takes queued tests
   from a busy one, so a handful of slow tests at the end does not leave one
@@ -160,6 +167,24 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   phases are listed at the end of every CI shard log. Check that list when CI time
   creeps up; locally, ``make test PYTEST_ARGS="--no-cov --durations=25"``
   gives the same report.
+
+Test cost
+~~~~~~~~~
+
+- A test below the app layer runs in about 10 ms; a widget test costs tens of
+  times that.
+- A regression test goes at the lowest layer that reproduces the bug. A widget
+  or main-window test is for a bug in the wiring itself: a signal not
+  connected, a control not updated, a confirmation not shown.
+- A new case for behaviour that already has a test is a new parameter, not a
+  new test.
+- A test that needs more than about a second locally says why in a comment,
+  and uses the smallest structure and grid that still shows the behaviour.
+- ``--timeout=60`` in ``[tool.pytest.ini_options]`` fails any test that runs
+  longer than 60 seconds, with a stack dump. CI runners are about three times
+  slower than a typical development machine, so keep a test well under that
+  locally. The *Slow-test report* above lists the slowest tests of each CI
+  shard.
 
 Test layout
 -----------
