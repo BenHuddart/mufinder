@@ -5,10 +5,22 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QSettings, QSize, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDockWidget, QPushButton, QScrollArea, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDockWidget,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpacerItem,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 import pytest
 
 from mufinder.app import workflow_table_utils
@@ -838,9 +850,54 @@ def test_the_page_minimum_follows_the_page(qapp) -> None:
     area.deleteLater()
 
 
-def test_a_page_that_trades_height_for_width_is_laid_out_at_the_area_height(qapp) -> None:
-    from PySide6.QtWidgets import QLabel, QVBoxLayout
+class _CountingStack(QStackedWidget):
+    """A page stack that counts how often it is asked for its size hint."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.size_hints = 0
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        self.size_hints += 1
+        return super().sizeHint()
+
+
+def test_a_page_switch_asks_the_page_for_its_size_hint_once(qapp) -> None:
+    # The splitter round the area asks for its size hint many times in each
+    # layout pass; the page's own hint, a walk of every page, is asked once.
+    stack = _CountingStack()
+    for name in ("first", "second", "third"):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel(name))
+        stack.addWidget(page)
+    splitter = QSplitter()
+    splitter.addWidget(QLabel("navigator"))
+    area = ClippablePageArea(stack)
+    splitter.addWidget(area)
+    splitter.resize(600, 400)
+    splitter.show()
+    _settle()
+    try:
+        for index in (1, 2, 0):
+            stack.size_hints = 0
+            stack.setCurrentIndex(index)
+            _settle()
+            assert 1 <= stack.size_hints <= 2
+
+        # Room a page asks for, but can do without, still reaches the area's hint.
+        before = area.sizeHint().height()
+        stack.currentWidget().layout().addSpacerItem(
+            QSpacerItem(0, 500, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+        )
+        _settle()
+        assert area.sizeHint().height() >= before + 500
+    finally:
+        splitter.hide()
+        splitter.deleteLater()
+
+
+def test_a_page_that_trades_height_for_width_is_laid_out_at_the_area_height(qapp) -> None:
     page = QWidget()
     layout = QVBoxLayout(page)
     label = QLabel("word " * 400)

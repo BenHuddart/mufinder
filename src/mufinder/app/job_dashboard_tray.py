@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QToolButton,
     QWidget,
 )
@@ -103,12 +104,23 @@ class _PageHolder(QWidget):
     It has no layout, so a page whose layout trades height for width is laid
     out at its minimum height, as it would be directly in a splitter, rather
     than at the taller height a scroll area would give it.
+
+    The page's size hint walks its whole layout, and the splitter and layouts
+    around the area ask for it many times in each layout pass, so it is kept
+    until :meth:`forget_page_hint` (on each of the page's layout requests and
+    page switches).
     """
 
     def __init__(self, page: QWidget) -> None:
         super().__init__()
         self.page = page
+        self._page_hint: QSize | None = None
         page.setParent(self)
+
+    def forget_page_hint(self) -> None:
+        """Ask the page for its size hint again next time: its layout has changed."""
+
+        self._page_hint = None
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
         hint = self.page.minimumSizeHint()
@@ -118,7 +130,9 @@ class _PageHolder(QWidget):
         )
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
-        return self.page.sizeHint().expandedTo(self.minimumSizeHint())
+        if self._page_hint is None:
+            self._page_hint = self.page.sizeHint()
+        return self._page_hint.expandedTo(self.minimumSizeHint())
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         self.page.setGeometry(self.rect())
@@ -155,6 +169,8 @@ class ClippablePageArea(QScrollArea):
         page.show()
         # The page's minimum changes as pages come and go; this area's follows.
         page.installEventFilter(self)
+        if isinstance(page, QStackedWidget):
+            page.currentChanged.connect(lambda _index: self._holder.forget_page_hint())
         # Whatever moves a scroll bar (focus on a hidden control, a key), the page stays put.
         for bar in (self.verticalScrollBar(), self.horizontalScrollBar()):
             bar.valueChanged.connect(lambda value, bar=bar: value and bar.setValue(0))
@@ -244,6 +260,7 @@ class ClippablePageArea(QScrollArea):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
         if watched is self._holder.page and event.type() == QEvent.Type.LayoutRequest:
+            self._holder.forget_page_hint()
             self._holder.updateGeometry()
             self.updateGeometry()
             # The area sizes the holder again on a layout request of its own.
