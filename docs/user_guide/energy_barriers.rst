@@ -235,6 +235,18 @@ The viewer
   until MuFinder closes, in the popped-out viewer too; with no hop shown the box
   is unavailable.
 
+  ``Show copies``, off when the page opens, also draws the hop's symmetry
+  copies as thin, faint arrows under the hop's own. A copy is the hop, start to
+  end in that order, moved by one of the operations that group the hops (see
+  `Which symmetry is used`_), so a hop run the other way is a copy only when an
+  operation reverses it. Only copies with both ends inside the displayed
+  supercell are drawn, each once; the hop itself is not counted. The box's
+  tooltip gives the count, for example "12 copies of this hop". A hop Add hops
+  found is not a hop under the symmetry has no copies. With a band, the copies
+  are of its hop, straight from start to end. ``Clip`` keeps the atoms near the
+  hop only, not near its copies. Like ``Clip``, the choice holds until MuFinder
+  closes.
+
 The step card
   Names the current hop in full, with its length and its charge state beside
   the name (or under it when the card is narrow), then shows what each route
@@ -621,7 +633,11 @@ counterpart's host-cell fractional position, up to three and then "and N
 more". Its tooltip gives every missing counterpart's host-cell position, its
 fractional position in the site's supercell (which tells apart two
 counterparts a propagation vector places in different host cells) and its
-distance from the site. A counterpart is
+distance from the site. A relaxation started from a counterpart's host-cell
+position puts the muon in the first host cell of the supercell; for muonium in
+a host whose magnetic cell is larger than its chemical cell, that position may
+not be the counterpart, so start the relaxation from the supercell position the
+tooltip gives. A counterpart is
 in the catalogue when a relaxed equilibrium site of the same charge state, from
 the same host and in the same supercell, lies within 0.1 Å of it or of an image
 of it under the hop operations, after any rigid drift of each relaxed cell's

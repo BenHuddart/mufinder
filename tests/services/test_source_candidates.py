@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+import numpy as np
 import pytest
 
 from mufinder.domain.charge_states import (
@@ -51,6 +52,7 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_source_candidates,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_path_preview_structure,
+    energy_barrier_hop_copies,
     energy_barrier_hop_symmetry,
     energy_barrier_source_label,
     enumerate_energy_barrier_source_candidates,
@@ -915,6 +917,41 @@ def test_hop_symmetry_follows_the_host_spins_and_charge_state(document: ProjectD
     assert energy_barrier_hop_symmetry(document, "missing") is None
     assert energy_barrier_hop_symmetry(document, "") is None
     assert energy_barrier_hop_symmetry(None, str(reactant.id)) is None
+
+
+def test_hop_copies_are_the_science_copies_in_angstrom(document: ProjectDocument) -> None:
+    from mufinder.science.energy_barriers import hop_cartesian_vector, hop_symmetry_copies
+
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    candidate = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id)
+    )[0]
+    frame = candidate.reactant.structure
+    lattice = np.asarray(frame.lattice_vectors, dtype=float)
+    start = np.asarray(candidate.path.start_fractional) @ lattice
+    end = start + hop_cartesian_vector(
+        candidate.path.start_fractional, candidate.path.end_fractional, lattice
+    )
+
+    copies = energy_barrier_hop_copies(
+        document, frame, start, end, charge_state=POSITIVE_MUON_CHARGE_STATE
+    )
+
+    expected = hop_symmetry_copies(
+        pristine_structure=_host(document),
+        frame_structure=frame,
+        start_fractional=start @ np.linalg.inv(lattice),
+        end_fractional=end @ np.linalg.inv(lattice),
+    )
+    assert copies
+    assert np.allclose(np.asarray(copies), np.asarray(expected) @ lattice)
+    # No copies without a host, or for a cell that is not a supercell of it.
+    singular = replace(frame, lattice_vectors=[[1.0, 0.0, 0.0]] * 3)
+    assert energy_barrier_hop_copies(document, singular, start, end, charge_state=None) == ()
+    assert energy_barrier_hop_copies(None, frame, start, end, charge_state=None) == ()
+    document.project.host_structure_id = None
+    assert energy_barrier_hop_copies(document, frame, start, end, charge_state=None) == ()
 
 
 def test_energy_barrier_form_state_readers(document: ProjectDocument) -> None:

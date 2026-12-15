@@ -2146,7 +2146,10 @@ defined by two of these modules, and a pinned count may only fall.
        so hop listing, stored-hop matching, NEB
        endpoint alignment, transition-state candidates, saddle seeds, mode
        rotation, the Quantum Corrections principal axes, magnetic
-       counterparts (``magnetic_counterparts``) and catalogue matches and
+       counterparts (``magnetic_counterparts``), the viewer's symmetry copies of a
+       hop (``hop_symmetry_copies``, reached through
+       ``energy_barrier_hop_copies`` in ``mufinder.services.source_candidates``)
+       and catalogue matches and
        candidates (``catalogue_site_matches``, ``catalogue_site_candidates``)
        use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
        operations by spin itself. Those operations are the pristine host's. In
@@ -2158,7 +2161,7 @@ defined by two of these modules, and a pinned count may only fall.
        the one frame rule they are applied under: each relaxed cell's rigid host
        drift is taken out before an operation acts on its muon, and a hop's positions,
        its transition-state candidates, its preview supercell
-       (``energy_barrier_path_preview_structure``) and both NEB endpoints and the
+       (``energy_barrier_path_preview_structure``), its symmetry copies, and both NEB endpoints and the
        intermediate image are in the hop's initial endpoint cell's frame, the
        pristine host moved by that cell's drift. A saved transition state and a
        magnetic counterpart are in the pristine frame, where a new relaxation starts.

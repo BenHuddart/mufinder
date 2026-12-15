@@ -742,6 +742,77 @@ def hop_endpoints_reachable(
     return reachable
 
 
+#: Whole-cell steps tried round each copy's start, so a copy whose start lies on a
+#: cell face is kept where its end lies in the cell too.
+_NEIGHBOUR_CELL_STEPS = np.asarray(
+    [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)], dtype=float
+)
+
+
+def hop_symmetry_copies(
+    *,
+    pristine_structure: Structure,
+    frame_structure: Structure,
+    start_fractional: Sequence[float],
+    end_fractional: Sequence[float],
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+    tol: float = 1e-4,
+) -> tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...]:
+    """Return the symmetry copies of the directed hop ``start → end`` that lie in the cell.
+
+    ``start_fractional`` and ``end_fractional`` are the hop's ends in
+    ``frame_structure``'s fractional coordinates, the end unwrapped from the start.
+    Each operation of :func:`hop_symmetry_operations` for ``charge_state`` maps the
+    start and the end, in order, onto a copy; the operations act with
+    ``frame_structure``'s rigid host drift taken out (:func:`cell_host_drift`), so
+    the copies are in its frame. A copy is kept at each whole-cell translation that
+    puts both its ends in the closed cell, within ``tol`` in each fractional
+    coordinate. Copies within ``tol`` of one another are one, and the hop itself
+    and its whole-cell translations are left out; a reversed hop is a copy only
+    when an operation maps the hop onto it. Ordered by start, then end. Empty when
+    the host symmetry cannot be detected.
+    """
+
+    symmetry = hop_symmetry_operations(
+        pristine_structure,
+        frame_structure,
+        charge_state=charge_state,
+        symprec=symprec,
+        tolerate_strain=False,
+    )
+    if symmetry is None:
+        return ()
+    rotations, translations = _operations_in_frame(
+        symmetry.operations, cell_host_drift(pristine_structure, frame_structure)
+    )
+    start = np.asarray(start_fractional, dtype=float).reshape(3)
+    end = np.asarray(end_fractional, dtype=float).reshape(3)
+    image_starts = rotations @ start + translations
+    image_ends = rotations @ end + translations
+    shifts = -np.floor(image_starts)[:, None, :] + _NEIGHBOUR_CELL_STEPS[None, :, :]
+    starts = (image_starts[:, None, :] + shifts).reshape(-1, 3)
+    ends = (image_ends[:, None, :] + shifts).reshape(-1, 3)
+    inside = np.all((starts >= -tol) & (starts <= 1.0 + tol), axis=1) & np.all(
+        (ends >= -tol) & (ends <= 1.0 + tol), axis=1
+    )
+    starts, ends = starts[inside], ends[inside]
+    offsets = starts - start
+    itself = np.all(np.abs(offsets - np.rint(offsets)) <= tol, axis=1) & np.all(
+        np.abs((ends - starts) - (end - start)) <= tol, axis=1
+    )
+    copies = np.concatenate([starts, ends], axis=1)[~itself]
+    duplicate = np.zeros(len(copies), dtype=bool)
+    if len(copies) > 1:
+        for first, second in cKDTree(copies).query_pairs(float(tol), p=np.inf):
+            duplicate[max(first, second)] = True
+    kept = sorted(
+        (tuple(float(value) + 0.0 for value in row) for row in copies[~duplicate]),
+        key=lambda row: tuple(round(value, 6) for value in row),
+    )
+    return tuple((row[:3], row[3:]) for row in kept)
+
+
 def magnetic_counterparts(
     *,
     pristine_structure: Structure,
