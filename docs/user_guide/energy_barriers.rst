@@ -1031,8 +1031,9 @@ It uses the Site catalogue's ``Mark as transition state`` (see
 :doc:`/user_guide/structural_relaxation_analysis`): the question, ``Reclassify
 'Site 2' as a transition state?`` with ``Reclassify as transition state`` and
 ``Cancel`` (the default, which Escape chooses), lists the same changes, and
-says when the hop the window shows goes stale itself (``The hop shown, 'Site 1
-→ Site 2 · 2.5 Å', will go stale: a hop needs a stopping site at each end.``).
+says when the hop the window shows goes stale itself (``The hop shown will go
+stale.``): a hop needs a stopping site at each end, so a hop from or to a site
+reclassified as a transition state reads stale unless it keeps its NEB job.
 ``Cancel`` changes nothing. Once it is accepted, the site keeps its record, its
 custom name and notes, its classification in the other charge state and its
 completed results; sibling sites of its grouping become ungrouped relaxations,

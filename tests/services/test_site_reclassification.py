@@ -54,6 +54,15 @@ from tests.support.energy_barriers import (
 from tests.support.muon_sites import host_project, two_site_project
 
 
+def _short(detail: str) -> str:
+    """The confirmation's main text is at most two short sentences; the details carry the rest."""
+
+    assert detail
+    assert len(detail) <= 200, detail
+    assert detail.count(". ") + 1 <= 2 and detail.endswith("."), detail
+    return detail
+
+
 def _grouped_project(tmp_path: Path):
     _service, doc, host = host_project(tmp_path, "Reclassify")
     low_a, _low_b, _high, workspace = two_site_project(doc, host)
@@ -100,28 +109,29 @@ def test_a_grouped_site_s_confirmation_names_its_workspace_sibling_pin_and_hop(
     assert preview.sibling_site_names == ("4b · site 2",)
     assert preview.endpoint_hop_keys == ("hop-1",)
     impact = site_reclassification_impact(doc, preview)
-    assert impact.detail == (
-        "It takes the default name '2a · TS 1'; its notes are kept. This detaches the site "
-        "from 1 analysis workspace ('Analysis'), clears the entire grouping (including sibling "
-        "sites) in 'Analysis', and clears the pinned Muon Sites summary for the positive "
-        "muon; site names taken from that summary revert to their defaults. 1 sibling site "
-        "loses the grouping and becomes an ungrouped relaxation, keeping its notes and the "
-        "rows that use it; it takes the default name of an ungrouped relaxation. 1 "
-        "downstream row reads stale; completed results are kept."
+    assert _short(impact.detail) == (
+        "This detaches the site from 1 analysis workspace, clears 1 grouping and the pinned "
+        "summary, and changes 1 downstream row."
     )
     assert impact.names.splitlines() == [
+        "This site takes the default name '2a · TS 1' and keeps its notes",
+        "Leaves analysis workspace: 'Analysis'",
+        "Clears the grouping in 'Analysis', sibling sites included",
+        "Clears the pinned Muon Sites summary for the positive muon; site names taken from it "
+        "revert to their defaults",
+        "Sibling site becomes an ungrouped relaxation and keeps its notes and the rows that use it",
         "Sibling site '4b · site 2' → 'high'",
         "Reads stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
+        "Completed downstream results are kept",
     ]
     # Only the hop a window shows is said to go stale.
     shown = site_reclassification_impact(doc, preview, shown_hop_key="hop-1")
-    assert shown.detail.endswith(
-        "The hop shown, '8c · site 1 → 4b · site 2', will go stale: a hop needs a stopping "
-        "site at each end."
+    assert _short(shown.detail) == (
+        "This detaches the site from 1 analysis workspace, clears 1 grouping and the pinned "
+        "summary, and changes 1 downstream row. The hop shown will go stale."
     )
-    assert (
-        "will go stale"
-        not in site_reclassification_impact(doc, preview, shown_hop_key="hop-2").detail
+    assert "will go stale" not in _short(
+        site_reclassification_impact(doc, preview, shown_hop_key="hop-2").detail
     )
 
 
@@ -180,26 +190,25 @@ def test_the_confirmation_says_what_reclassifying_really_changes(tmp_path: Path)
     assert state() == snapshot
     # Nor is anything written to disk, the provenance journal included.
     assert (journal.read_bytes() if journal.exists() else b"") == on_disk
-    assert impact.detail == (
-        "Its custom name and notes are kept. This detaches the site from 2 analysis "
-        "workspaces ('Cluster set', 'Other analysis'), clears the entire grouping (including "
-        "sibling sites) in 'Cluster set', and clears the pinned Muon Sites summary for the "
-        "positive muon; site names taken from that summary revert to their defaults. 2 "
-        "sibling sites lose the grouping and become ungrouped relaxations, each keeping its "
-        "notes, any custom name and the rows that use it; 1 without a custom name takes the "
-        "default name of an ungrouped relaxation. Default transition-state names are "
-        "numbered in order, relaxed first and then by energy, so 1 other transition state "
-        "is renumbered. 3 downstream rows read stale and 1 downstream row changes status; "
-        "completed results are kept. The hop shown, 'siteA → Mid custom · 1.25 Å', will go "
-        "stale: a hop needs a stopping site at each end."
+    assert _short(impact.detail) == (
+        "This detaches the site from 2 analysis workspaces, clears 1 grouping and the pinned "
+        "summary, and changes 4 downstream rows. The hop shown will go stale."
     )
     assert impact.names.splitlines() == [
+        "This site keeps its custom name and notes",
+        "Leaves analysis workspaces: 'Cluster set', 'Other analysis'",
+        "Clears the grouping in 'Cluster set', sibling sites included",
+        "Clears the pinned Muon Sites summary for the positive muon; site names taken from it "
+        "revert to their defaults",
+        "Sibling sites become ungrouped relaxations and keep their notes and the rows that "
+        "use them",
         "Sibling site 'Sibling custom' keeps its name",
         "Sibling site '4e · site 3' → 'Sib three'",
         "Renamed '8c · TS 1' → '8c · TS 2'",
         "Reads stale: Hyperfine Coupling: 'Mid custom'",
         "Reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
         "Changes status: Magnetic Fields: 'B scan': ready → failed",
+        "Completed downstream results are kept",
     ]
 
     outcome = set_stopping_site_kind(document, site.id, "transition_state")
@@ -319,19 +328,17 @@ def test_marking_a_transition_state_back_says_what_really_changes(tmp_path: Path
 
     impact = site_reclassification_impact(document, preview)
 
-    assert impact.detail == (
-        "Its custom name and notes are kept. It returns as an ungrouped relaxation and does "
-        "not rejoin its analysis workspaces, grouping or pinned summary; sibling sites keep "
-        "the names they have now. Default transition-state names are numbered in order, "
-        "relaxed first and then by energy, so 1 other transition state is renumbered. 3 "
-        "downstream rows no longer read stale and 1 downstream row changes status; completed "
-        "results are kept."
-    )
+    assert _short(impact.detail) == "It returns ungrouped and changes 4 downstream rows."
     assert impact.names.splitlines() == [
+        "This site keeps its custom name and notes",
+        "Returns as an ungrouped relaxation and does not rejoin its analysis workspaces, "
+        "grouping or pinned summary",
+        "Sibling sites keep the names they have now",
         "Renamed '8c · TS 2' → '8c · TS 1'",
         "No longer reads stale: Hyperfine Coupling: 'Mid custom'",
         "No longer reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
         "Changes status: Magnetic Fields: 'B scan': failed → ready",
+        "Completed downstream results are kept",
     ]
     names_before = {record.id: record.name for record in stopping_sites(document)}
 
@@ -378,12 +385,15 @@ def test_marking_a_hop_s_own_site_back_names_every_hop_it_brings_back(tmp_path: 
 
     impact = site_reclassification_impact(document, preview)
 
-    assert impact.detail.endswith(
-        "3 downstream rows no longer read stale; completed results are kept."
-    )
+    assert _short(impact.detail) == "It returns ungrouped and changes 3 downstream rows."
     # The hops as the Hops table names them now, with the site a transition state.
     assert impact.names.splitlines() == [
-        "No longer reads stale: Energy Barriers: 'siteA → 8c · TS 1 · 2.5 Å' (3 hops)"
+        "This site takes the default name 'siteB' and keeps its notes",
+        "Returns as an ungrouped relaxation and does not rejoin its analysis workspaces, "
+        "grouping or pinned summary",
+        "Sibling sites keep the names they have now",
+        "No longer reads stale: Energy Barriers: 'siteA → 8c · TS 1 · 2.5 Å' (3 hops)",
+        "Completed downstream results are kept",
     ]
     set_stopping_site_kind(document, final.id, "stopping_site")
     assert not any(
@@ -412,13 +422,15 @@ def test_marking_a_linked_saddle_back_names_the_links_that_read_stale(tmp_path: 
 
     # The linked hop without a job and the link held only in the NEB definition read
     # stale; 'hop-band', with a band, keeps its status and is not named.
-    assert impact.names.splitlines() == [
+    assert _short(impact.detail) == "It returns ungrouped and changes 6 downstream rows."
+    assert impact.names.splitlines()[3:] == [
         "Renamed '8c · TS 2' → '8c · TS 1'",
         "Reads stale: Energy Barriers: 'siteA → siteB · 2.5 Å'",
         "Reads stale: Energy Barriers: 'neb-only · 2.5 Å'",
         "No longer reads stale: Hyperfine Coupling: 'Mid custom'",
         "No longer reads stale: Energy Barriers: 2 of 3 hops named 'siteA → Mid custom · 1.25 Å'",
         "Changes status: Magnetic Fields: 'B scan': failed → ready",
+        "Completed downstream results are kept",
     ]
     outcome = set_stopping_site_kind(document, site.id, "stopping_site")
     assert "energy_barriers_saddle:neb-only" in outcome.marked_stale_rows
@@ -701,7 +713,29 @@ def test_a_sibling_kept_stale_by_a_row_keeps_its_name_as_the_confirmation_says(
     impact = site_reclassification_impact(document, preview)
     set_stopping_site_kind(document, project.site.id, "transition_state")
 
-    assert "Sibling site 'Sibling custom' keeps its name" in impact.names.splitlines()
+    assert _short(impact.detail) == (
+        "This detaches the site from 1 analysis workspace, clears 1 grouping and the pinned "
+        "summary, and changes 1 downstream row."
+    )
+    details = impact.names.splitlines()
+    assert details[:5] == [
+        "This site takes the default name '24h · TS 1' and keeps its notes",
+        "Leaves analysis workspace: 'Cluster set'",
+        "Clears the grouping in 'Cluster set', sibling sites included",
+        "Clears the pinned Muon Sites summary for the positive muon; site names taken from it "
+        "revert to their defaults",
+        "Sibling sites become ungrouped relaxations and keep their notes and the rows that "
+        "use them",
+    ]
+    # The siblings in the catalogue's order.
+    assert set(details[5:7]) == {
+        "Sibling site '4e · site 2' → 'Sib three'",
+        "Sibling site 'Sibling custom' keeps its name",
+    }
+    assert details[7:] == [
+        "Changes status: Magnetic Fields: 'Sib field': stale → ready",
+        "Completed downstream results are kept",
+    ]
     custom = document.stopping_sites[project.custom.id]
     assert (custom.origin_kind, custom.stale_reason, custom.name, custom.name_is_custom) == (
         STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
@@ -741,7 +775,12 @@ def test_a_sibling_grouped_by_two_analyses_keeps_the_name_its_row_s_analysis_gav
     impact = site_reclassification_impact(document, preview)
     set_stopping_site_kind(document, project.site.id, "transition_state")
 
+    assert _short(impact.detail) == (
+        "This detaches the site from 2 analysis workspaces, clears 2 groupings and the pinned "
+        "summary, and removes 3 other site records."
+    )
     assert "Sibling site 'Sibling custom' keeps its name" in impact.names.splitlines()
+    assert "Removed site record '4c · site 1'" in impact.names.splitlines()
     (custom,) = [
         r
         for r in document.stopping_sites.values()

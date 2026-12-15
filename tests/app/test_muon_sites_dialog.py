@@ -1850,8 +1850,8 @@ def test_reclassify_button_confirms_reclassifies_roundtrip_and_disables_ineligib
     assert len(prompts) == 1
     assert prompts[0][0] == MARK_AS_TRANSITION_STATE_TEXT
     assert prompts[0][3] == MARK_AS_TRANSITION_STATE_TEXT
-    assert "pinned Muon Sites summary" in prompts[0][2]
-    assert "1 downstream row reads stale" in prompts[0][2]
+    assert "clears 1 grouping and the pinned summary" in prompts[0][2]
+    assert "changes 1 downstream row" in prompts[0][2]
     assert not dialog.changed
     assert project.doc.stopping_sites[pinned_site.id].origin_kind != (
         STOPPING_SITE_TRANSITION_STATE_ORIGIN
@@ -2146,13 +2146,20 @@ def test_reclassify_confirmation_uses_deduplicated_preview_and_mentions_sibling_
     dialog = _dialog(project.doc, site_id=pinned_site.id)
     dialog.reclassify_button.click()
     assert len(captured) == 1
-    assert "entire grouping (including sibling sites) in 'Analysis'" in captured[0]
-    assert "pinned Muon Sites summary for the positive muon" in captured[0]
-    assert "1 downstream row reads stale" in captured[0]
-    # The details name the sibling site and the row once, the hop by its name on its page.
-    assert names[0].splitlines() == [
+    assert captured[0] == (
+        "This detaches the site from 1 analysis workspace, clears 1 grouping and the pinned "
+        "summary, and changes 1 downstream row."
+    )
+    # The details name the grouping, the pin, the sibling site and the row once, the hop
+    # by its name on its page.
+    assert names[0].splitlines()[2:] == [
+        "Clears the grouping in 'Analysis', sibling sites included",
+        "Clears the pinned Muon Sites summary for the positive muon; site names taken from it "
+        "revert to their defaults",
+        "Sibling site becomes an ungrouped relaxation and keeps its notes and the rows that use it",
         "Sibling site '4b · site 2' → 'high'",
         "Reads stale: Energy Barriers: '8c · site 1 → 4b · site 2'",
+        "Completed downstream results are kept",
     ]
     dialog.reject()
 
@@ -2292,6 +2299,7 @@ def test_marking_a_grouped_site_as_a_transition_state_keeps_its_siblings(
 
     from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
     from mufinder.services.project_service import ProjectService
+    from mufinder.services.site_reclassification import site_reclassification_impact
     from tests.support.energy_barriers import grouped_siblings_project
 
     project = grouped_siblings_project(ProjectService(), tmp_path)
@@ -2300,16 +2308,25 @@ def test_marking_a_grouped_site_as_a_transition_state_keeps_its_siblings(
     dialog.pinned_only_box.setChecked(False)
     try:
         assert dialog.select_site(project.site.id)
+        expected = site_reclassification_impact(
+            document,
+            preview_stopping_site_kind_change(document, project.site.id, "transition_state"),
+        )
         dialog.reclassify_button.click()
 
         (prompt,) = confirmed_destructive_actions
-        detail = prompt["detail"]
+        # The catalogue shows the shared confirmation's text as it is.
+        assert (prompt["detail"], prompt["detailed_text"]) == (expected.detail, expected.names)
+        details = prompt["detailed_text"].splitlines()
         assert (
-            "2 sibling sites lose the grouping and become ungrouped relaxations, each keeping "
-            "its notes, any custom name and the rows that use it; 1 without a custom name "
-            "takes the default name of an ungrouped relaxation."
-        ) in detail
-        assert "lose their site" not in detail and "loses its site" not in detail
+            "Sibling sites become ungrouped relaxations and keep their notes and the rows that "
+            "use them"
+        ) in details
+        assert {
+            "Sibling site 'Sibling custom' keeps its name",
+            "Sibling site '4e · site 3' → 'Sib three'",
+        } <= set(details)
+        assert not any(line.startswith("Loses its site:") for line in details)
         custom = document.stopping_sites[project.custom.id]
         noted = document.stopping_sites[project.noted.id]
         assert (custom.name, noted.name, noted.notes) == (

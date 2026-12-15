@@ -494,26 +494,29 @@ To reclassify a site between equilibrium stopping sites and transition states,
 select it and click ``Mark as transition state`` or ``Mark as stopping site``.
 MuFinder asks for confirmation first (with ``Cancel`` as the default). The
 question is worded from the change made on a copy of the project, so it says
-what reclassifying really does: whether the site keeps its name or takes a
-default one, the analysis workspaces it leaves, the groupings cleared, the
-Muon Sites summary pins cleared (site names taken from a cleared summary go
-back to their defaults), the sibling sites that lose the grouping and become
-ungrouped relaxations (each keeps its notes, any custom name and the rows that
-use it; one without a custom name takes the default name of an ungrouped
-relaxation), other transition states renumbered (default
-transition-state names are numbered relaxed first, then by energy), and how
-many downstream rows read stale, no longer read stale, change status or lose
-their site, each as its own page shows it. Marking a transition state as a
-stopping site is no undo: the question says the site returns as an ungrouped
-relaxation that does not rejoin its analysis workspaces, grouping or pinned
-summary, and that sibling sites keep the names they have now. The box's details name each of these once: the sibling
-sites with their new names (``Sibling site '4e · site 3' → 'mu_3'``, or
-``keeps its name``), the sites renamed, and the rows, a Magnetic Fields
-row with its status change (for example ``ready → failed``) and an Energy
-Barriers hop by its name and length as the Hops table shows it (``2 of 3 hops
-named …`` when more hops share that name). A hop with an
-NEB job in the page's active definition, or a finished band, keeps its status
-and is not counted. Nothing is written while the question is open. Completed downstream
+what reclassifying really does. Its text gives the headline in counts: the
+analysis workspaces the site leaves, the groupings and the pinned summary it
+clears, the other site records it removes and the downstream rows that change
+(for example ``This detaches the site from 2 analysis workspaces, clears 1
+grouping and the pinned summary, and changes 4 downstream rows.``). The box's
+details name each change once, one per line: whether the site keeps its name
+or takes a default one, the analysis workspaces it leaves, the groupings
+cleared, the Muon Sites summary pins cleared (site names taken from a cleared
+summary go back to their defaults), the sibling sites that lose the grouping
+and become ungrouped relaxations (each keeps its notes, any custom name and the
+rows that use it; ``Sibling site '4e · site 3' → 'mu_3'``, or ``keeps its
+name``), the other sites renamed, and each downstream row that reads stale, no
+longer reads stale, changes status or loses its site, as its own page shows
+it: a Magnetic Fields row with its status change (for example ``ready →
+failed``) and an Energy Barriers hop by its name and length as the Hops table
+shows it (``2 of 3 hops named …`` when more hops share that name). A hop with
+an NEB job in the page's active definition, or a finished band, keeps its
+status and is not counted. Default transition-state names are numbered relaxed
+first and then by energy, so reclassifying a site can renumber the other
+transition states. Marking a transition state as a stopping site is no undo:
+the site returns as an ungrouped relaxation that does not rejoin its analysis
+workspaces, grouping or pinned summary, and sibling sites keep the names they
+have now. Nothing is written while the question is open. Completed downstream
 results are kept, and the site keeps its record, its notes and any custom
 name. The Energy Barriers ``Choose transition state`` window
 asks the same question for its ``Reclassify site as transition state…``
