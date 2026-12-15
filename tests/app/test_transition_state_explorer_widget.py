@@ -15,6 +15,10 @@ from PySide6.QtWidgets import QComboBox, QPushButton, QSlider, QWidget
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.workflow_controllers.energy_barriers import (
+    UEP_MUONIUM_REASON,
+    UEP_UNREGISTERED_REASON,
+)
 from mufinder.app.table_keyboard import screen_tab_order
 from mufinder.app.theme import (
     THEME_DARK,
@@ -847,6 +851,99 @@ def test_uep_profile_and_snap_run_off_gui_thread_and_discard_stale_results(explo
     assert explorer.active_candidate_state().cartesian_position_ang[0] == pytest.approx(
         expected_x, abs=1e-4
     )
+
+
+def test_a_hop_the_uep_is_not_offered_for_shows_none_of_it(explorer, qapp) -> None:
+    """A muonium hop or an unregistered cell: no readout, snap, profile curve or worker,
+    and a late reply for the hop shown before is dropped."""
+
+    host = _cubic_host(5.0)
+    plane_cand = make_transition_state_candidate(
+        dim=2,
+        frac=(0.5, 0.5, 0.45),
+        start=(0.5, 0.25, 0.25),
+        end=(0.5, 0.75, 0.25),
+        wyckoff="8j",
+        sym="m",
+    )
+    calls: list[int] = []
+    hold = threading.Event()
+    hold.set()
+
+    class _CountingUepField(_AnalyticUepField):
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            calls.append(1)
+            hold.wait(timeout=2.0)
+            return super().potential(points)
+
+    field: Any = _CountingUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: -((r[1] - 2.5) ** 2) + (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+    )
+
+    def _hop(key: str, reason: str = "") -> ExplorerHopOption:
+        return ExplorerHopOption(
+            key=key,
+            label=key,
+            start_fractional=(0.5, 0.25, 0.25),
+            end_fractional=(0.5, 0.75, 0.25),
+            structure=host,
+            candidates=(plane_cand,),
+            uep_unavailable=reason,
+        )
+
+    # The positive-muon hop takes the default field; the muonium hop has none of it.
+    explorer.set_hops(
+        [_hop("hop-plus"), _hop("hop-mu", UEP_MUONIUM_REASON)],
+        selected_key="hop-mu",
+        uep_field=field,
+    )
+    qapp.processEvents()
+    assert explorer._uep_field is None
+    assert not explorer.is_uep_busy()
+    assert calls == []
+    assert not explorer._snap_uep_button.isEnabled()
+    assert explorer._snap_uep_button.toolTip() == UEP_MUONIUM_REASON
+    assert explorer.profile_plot.uep_axes is None
+    assert "UEP" not in explorer._metrics_label.text()
+    assert unnamed_controls(explorer, buddy_addresses(explorer)) == []
+
+    # Discovery answering for the muonium hop neither sets nor clears the default field.
+    explorer.set_hop_candidates("hop-mu", (plane_cand,), uep_field=None, update_uep_field=True)
+    assert explorer._uep_field is None
+    assert calls == []
+
+    explorer._hop_combo.setCurrentIndex(0)
+    assert pump_until(
+        lambda: not explorer.is_uep_busy() and explorer.profile_plot.uep_axes is not None
+    )
+    assert explorer._uep_field is field
+    assert explorer._snap_uep_button.isEnabled()
+    assert "UEP (frozen host)" in explorer._metrics_label.text()
+
+    # A profile still being worked out for this hop when the muonium hop is chosen.
+    hold.clear()
+    calls.clear()
+    explorer._u_slider.setValue(150)
+    assert pump_until(lambda: bool(calls))
+    explorer._hop_combo.setCurrentIndex(1)
+    hold.set()
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    qapp.processEvents()
+    assert explorer.profile_plot.uep_axes is None
+    assert "UEP" not in explorer._metrics_label.text()
+    assert not explorer._snap_uep_button.isEnabled()
+
+    # A cell the UEP source is not registered to says so instead.
+    explorer.set_hops(
+        [_hop("hop-plus"), _hop("hop-cell", UEP_UNREGISTERED_REASON)],
+        selected_key="hop-cell",
+        uep_field=field,
+    )
+    qapp.processEvents()
+    assert explorer._uep_field is None
+    assert explorer._snap_uep_button.toolTip() == UEP_UNREGISTERED_REASON
+    assert explorer.profile_plot.uep_axes is None
 
 
 def test_oblique_plane_fractional_edit_does_not_jump_again_on_commit(explorer, qapp) -> None:

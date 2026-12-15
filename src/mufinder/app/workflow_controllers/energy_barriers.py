@@ -58,6 +58,7 @@ from mufinder.castep_io.ts_parser import (
 )
 from mufinder.castep_io.types import AtomicPosition, PositionBlock, ValueWithUnit
 from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
     muon_charge_state_label,
@@ -101,6 +102,7 @@ from mufinder.science.energy_barriers import (
     prepare_transition_state_structures,
     seeded_intermediate_structure,
     unwrapped_hop_endpoints,
+    uep_registered,
 )
 from mufinder.science.lattice import lattice_matrix, nearest_image_delta, wrap_fractional
 from mufinder.science.spin_symmetry import (
@@ -701,6 +703,8 @@ class _UepSourceSpec:
     den_path: Path
     castep_path: Path
     cell_path: Path | None
+    #: The cell of the structure the UEP source job ran on.
+    source_lattice: tuple[tuple[float, ...], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -760,6 +764,34 @@ class _TsDiscoveryMailbox:
             items = list(self._items)
             self._items.clear()
             return items
+
+
+#: Why the UEP is not offered for a hop, as the explorer's tooltips say it.
+UEP_MUONIUM_REASON = "UEP applies to a positive muon only."
+UEP_UNREGISTERED_REASON = "The UEP source does not match this supercell."
+
+
+def uep_closed_reason(
+    spec: _UepSourceSpec | None,
+    charge_state: str | None,
+    hop_lattice: Sequence[Sequence[float]] | None,
+) -> str:
+    """Why the UEP is not offered for a hop; ``""`` when it is, or when there is none.
+
+    The UEP is the potential a bare positive muon sees in the frozen host, read in the
+    hop's cell only when that cell is a supercell of the source's cell. The one gate
+    for every use of it in the explorer: card readout, snap, profile and discovery.
+    """
+
+    if spec is None:
+        return ""
+    if canonical_charge_state(charge_state) == MUONIUM_CHARGE_STATE:
+        return UEP_MUONIUM_REASON
+    if not spec.source_lattice or hop_lattice is None:
+        return UEP_UNREGISTERED_REASON
+    if not uep_registered(spec.source_lattice, hop_lattice):
+        return UEP_UNREGISTERED_REASON
+    return ""
 
 
 def _load_uep_field_from_spec(spec: _UepSourceSpec) -> UepField | None:
@@ -4340,6 +4372,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                 except ValueError:
                     preview_structure = None
                 charge_state = charge_state_for_job(cand.reactant.job)
+                # The UEP is offered for this hop or for none of its uses.
+                uep_reason = uep_closed_reason(
+                    uep_spec, charge_state, cand.reactant.structure.lattice_vectors
+                )
+                hop_uep_spec = None if uep_reason else uep_spec
+                hop_uep = cached_uep if uep_cached and not uep_reason else None
                 cached_discovery: TransitionStateDiscovery | None = None
                 if host is not None and preview_structure is not None:
                     cache_key = self._ts_candidates_cache_key(
@@ -4349,7 +4387,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         start_fractional=cand.path.start_fractional,
                         end_fractional=cand.path.end_fractional,
                         charge_state=charge_state,
-                        uep_sig=uep_sig,
+                        uep_sig=hop_uep_spec.sig if hop_uep_spec is not None else None,
                     )
                     self._explorer_hop_specs[cand.key] = _ExplorerHopDiscoverySpec(
                         hop_key=cand.key,
@@ -4360,8 +4398,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                         start_fractional=cand.path.start_fractional,
                         end_fractional=cand.path.end_fractional,
                         charge_state=charge_state,
-                        uep_spec=uep_spec,
-                        uep_field=cached_uep if uep_cached else None,
+                        uep_spec=hop_uep_spec,
+                        uep_field=hop_uep,
                     )
                     cached_discovery = self._ts_candidates_cache.get(cache_key)
                 cached_candidates: tuple[TransitionStateCandidate, ...] = ()
@@ -4392,7 +4430,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                         symmetry_label=(
                             cached_discovery.symmetry_label if cached_discovery is not None else ""
                         ),
-                        uep_field=cached_uep if uep_cached else None,
+                        uep_field=hop_uep,
+                        uep_unavailable=uep_reason,
                     )
                 )
             explorer.set_hops(
@@ -4407,7 +4446,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 if (
                     sel_spec is not None
                     and sel_spec.cache_key in self._ts_candidates_cache
-                    and uep_cached
+                    and self._cached_uep_field(sel_spec.uep_spec)[0]
                 ):
                     self._applied_explorer_hop_state = (
                         selected_after_hops,
@@ -5911,7 +5950,7 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         if host is None:
             return None
-        candidates: list[tuple[Job, Path, Path, Path | None]] = []
+        candidates: list[tuple[Job, Path, Path, Path | None, Structure]] = []
         for job in document.jobs.values():
             if job.workflow_stage != WorkflowStage.UEP or job.calc_type != UEP_SOURCE_CALC_TYPE:
                 continue
@@ -5929,12 +5968,18 @@ class EnergyBarriersController(CompletedRowEditsController):
             cell_path = folder / f"{seed}.cell"
             if den_path.is_file() and castep_path.is_file():
                 candidates.append(
-                    (job, den_path, castep_path, cell_path if cell_path.is_file() else None)
+                    (
+                        job,
+                        den_path,
+                        castep_path,
+                        cell_path if cell_path.is_file() else None,
+                        document.structures[source_id],
+                    )
                 )
         if not candidates:
             return None
         candidates.sort(key=lambda item: item[0].completed_at or item[0].created_at, reverse=True)
-        job, den_path, castep_path, cell_path = candidates[0]
+        job, den_path, castep_path, cell_path, source = candidates[0]
         try:
             den_stat = den_path.stat()
             castep_stat = castep_path.stat()
@@ -5953,6 +5998,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             den_path=den_path,
             castep_path=castep_path,
             cell_path=cell_path,
+            source_lattice=tuple(tuple(float(v) for v in row) for row in source.lattice_vectors),
         )
 
     def _cached_uep_field(self, spec: _UepSourceSpec | None) -> tuple[bool, UepField | None]:

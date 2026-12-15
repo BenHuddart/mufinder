@@ -430,8 +430,8 @@ The ``Choose transition state`` window
   dimension-adaptive sliders (or the fixed point) with ``Save transition
   state``, then the fractional edits with ``Snap to max clearance`` and ``Snap
   to UEP``. Beside that column, running its full height, are the 3D corridor
-  viewer with symmetry planes/axes/points and optional UEP isosurface, and
-  below it the live clearance and UEP profile plot, which keeps its height
+  viewer with symmetry planes/axes/points, and
+  below it the live clearance and UEP profile plot (see `The UEP in the chooser`_), which keeps its height
   while the viewer takes any height the window gains (drag the divider between
   them to change that). The viewer does not move as the selected candidate
   changes between a point, a line and a plane. All of this sits
@@ -529,8 +529,31 @@ uncertainty of about 0.001–0.003 Å. On this page MuFinder:
   drift taken out, so a band from drifted cells still matches a saddle relaxed in
   the pristine supercell.
 
-The UEP sampled along a hop and at its candidates is read at the positions as
-given, without the drift taken out.
+The UEP in the chooser
+~~~~~~~~~~~~~~~~~~~~~~
+
+The ``Choose transition state`` window uses the UEP (the unperturbed
+electrostatic potential from the latest completed UEP source job on the host)
+for the ``UEP (frozen host)`` readout on the card, ``Snap to UEP``, the
+``ΔUEP`` curve on the hop profile and UEP-based candidates in discovery. It is
+the potential a bare positive muon would feel in the frozen pristine host:
+nothing relaxes around the muon and no electron goes with it. It is an aid
+for choosing a starting geometry, not a barrier; a barrier comes from the
+relaxed transition state or an NEB band.
+
+So the window offers the UEP only:
+
+- for a positive muon. A muonium hop gets none of it: the readout and the
+  curve are absent, ``Snap to UEP`` is disabled and discovery runs without it;
+- when the UEP is registered to the hop's supercell: the supercell is built from
+  the cell the UEP source job ran on (that cell repeated a whole number of times
+  along each axis), and that cell is the host's structure or one derived from it.
+  Otherwise the UEP is not used at all for the hop, rather than read at
+  positions in a cell it was not calculated in.
+
+``Snap to UEP``'s tooltip says which of the two applies. The UEP sampled along
+a hop and at its candidates is read at the positions as given, without the
+drift taken out.
 
 Which symmetry is used
 ~~~~~~~~~~~~~~~~~~~~~~

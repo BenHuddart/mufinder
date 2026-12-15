@@ -121,6 +121,9 @@ _LABEL_DEBOUNCE_MS = 150
 _WORKER_POLL_INTERVAL_MS = 15
 _UEP_CACHE_MAX_SIZE = 64
 _SNAP_UEP_LABEL = "Snap to UEP"
+#: The UEP named as a quantity: the potential of the frozen pristine host.
+_UEP_QUANTITY_LABEL = "UEP (frozen host)"
+_UEP_LEGEND_LABEL = "ΔUEP (frozen host, meV)"
 _SNAP_UEP_BUSY_LABEL = "Snapping to UEP…"
 
 _CONFIRMED_SADDLE_VERDICTS = frozenset(
@@ -615,6 +618,8 @@ class ExplorerHopOption:
     structure: Structure | None = None
     candidates: tuple[TransitionStateCandidate, ...] = ()
     uep_field: UepField | None = None
+    #: Why the UEP is not offered for this hop; ``""`` when it is or there is none.
+    uep_unavailable: str = ""
     #: What the hop's symmetry search found, once its candidates are discovered.
     hop_symmetry: HopSymmetry | None = None
     #: Which operations the search used, once its candidates are discovered.
@@ -1501,10 +1506,10 @@ class _HopProfilePlot(QWidget):
                 color=series.stress,
                 linewidth=1.6,
                 linestyle="-",
-                label="ΔUEP (meV)",
+                label=_UEP_LEGEND_LABEL,
             )
             handles.append(uep_line)
-            labels.append("ΔUEP (meV)")
+            labels.append(_UEP_LEGEND_LABEL)
             uep_axes.set_ylabel("ΔUEP (meV)", color=series.stress, fontsize="small")
             uep_axes.tick_params(axis="y", colors=series.stress)
             if (
@@ -2260,6 +2265,8 @@ class TransitionStateExplorerWidget(QWidget):
         return self._default_structure
 
     def _resolve_hop_uep_field(self, hop: ExplorerHopOption | None) -> UepField | None:
+        if hop is not None and hop.uep_unavailable:
+            return None
         if hop is not None and hop.uep_field is not None:
             return hop.uep_field
         return self._default_uep_field
@@ -2385,6 +2392,12 @@ class TransitionStateExplorerWidget(QWidget):
 
         candidate_tuple = tuple(candidates)
         sites = dict(catalogue_sites or {})
+        if update_uep_field and any(
+            hop.key == hop_key and hop.uep_unavailable for hop in self._hops
+        ):
+            # A hop the UEP is not offered for neither sets nor clears it for the others.
+            update_uep_field = False
+            uep_field = None
         was_unavailable = bool(hop_key) and self._unavailable_hop_key == hop_key
         if was_unavailable:
             self._unavailable_hop_key = ""
@@ -2587,7 +2600,8 @@ class TransitionStateExplorerWidget(QWidget):
         if structure is not None:
             self._structure = structure
         if update_uep_field or uep_field is not None:
-            self._uep_field = uep_field
+            active = self._active_hop()
+            self._uep_field = None if active is not None and active.uep_unavailable else uep_field
         if start_fractional is not None and end_fractional is not None:
             self._set_active_endpoints(start_fractional, end_fractional)
 
@@ -3218,8 +3232,11 @@ class TransitionStateExplorerWidget(QWidget):
         if self._uep_snap_busy:
             self._snap_uep_button.setToolTip("Searching the active locus for the UEP optimum…")
         elif not has_uep:
+            active_hop = self._active_hop()
             self._snap_uep_button.setToolTip(
-                "Load a UEP potential on the UEP page to snap to the UEP optimum."
+                active_hop.uep_unavailable
+                if active_hop is not None and active_hop.uep_unavailable
+                else "Load a UEP potential on the UEP page to snap to the UEP optimum."
             )
         elif not has_active:
             self._snap_uep_button.setToolTip("Select a candidate locus to snap to the UEP optimum.")
@@ -3810,7 +3827,9 @@ class TransitionStateExplorerWidget(QWidget):
         )
         summary_parts = [f"Clearance {clearance_text} Å", f"{PATH_BEND_HEADER} {angle_text}"]
         if state.uep_potential_ev is not None and math.isfinite(state.uep_potential_ev):
-            summary_parts.append(f"UEP {state.uep_potential_ev * MEV_PER_EV:+.0f} meV")
+            summary_parts.append(
+                f"{_UEP_QUANTITY_LABEL} {state.uep_potential_ev * MEV_PER_EV:+.0f} meV"
+            )
         self._metrics_label.setText("  ·  ".join(summary_parts))
         site = state.site
         below_floor = _state_below_floor(state)
