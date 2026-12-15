@@ -131,10 +131,13 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``tests`` job deletes them once the gate passes (see `Automation policy`_).
 - **Recorded durations.** ``--splitting-algorithm least_duration`` balances
   the groups by each test's recorded duration, read from ``.test_durations``;
-  a test with no recorded duration counts as the average. Each shard restores
-  the newest ``test-durations-*`` entry of the GitHub Actions cache before it
-  runs, records the durations of the tests it ran (``--store-durations
-  --clean-durations``) and uploads them in its ``coverage-shard-n`` artifact.
+  a test with no recorded duration counts as the average. The
+  ``test-durations`` job picks the newest ``test-durations-*`` entry of the
+  GitHub Actions cache once per run, and every shard restores that entry, so
+  all four split from the same file (a shard whose entry has gone fails rather
+  than split differently). Each shard records the durations of the tests it
+  ran (``--store-durations --clean-durations``) and uploads them in its
+  ``coverage-shard-n`` artifact.
   On ``main`` the ``tests`` job merges the four parts into one file and saves
   it to the cache, so every run on ``main`` refreshes the durations and pull
   requests read ``main``'s. With no file, as for ``make test-shard`` run
@@ -180,11 +183,12 @@ Test cost
   new test.
 - A test that needs more than about a second locally says why in a comment,
   and uses the smallest structure and grid that still shows the behaviour.
-- ``--timeout=60`` in ``[tool.pytest.ini_options]`` fails any test that runs
-  longer than 60 seconds, with a stack dump. CI runners are about three times
-  slower than a typical development machine, so keep a test well under that
-  locally. The *Slow-test report* above lists the slowest tests of each CI
-  shard.
+- ``--timeout=60`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
+  test that runs longer fails with a stack dump. The screenshot-rendering test
+  turns it off and limits its renderer by the number of scenes instead. CI
+  runners are about three times slower than a typical development machine, so
+  keep a test well under that locally. The *Slow-test report* above lists the
+  slowest tests of each CI shard.
 
 Test layout
 -----------
