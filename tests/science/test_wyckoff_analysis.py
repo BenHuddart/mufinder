@@ -8,7 +8,7 @@ special flags, and match distances.
 
 from __future__ import annotations
 
-from itertools import combinations
+from itertools import combinations, permutations, product
 from uuid import UUID
 
 import numpy as np
@@ -1112,3 +1112,217 @@ def test_filter_and_symmetrize_refuse_operations_swapping_distinct_castep_specie
     assert sym.fractional_positions[0] == pytest.approx([0.1, 0.2, 0.3], abs=1e-12)
     assert sym.fractional_positions[1] == pytest.approx([0.9, 0.8, 0.7], abs=1e-12)
     assert sym.fractional_positions[2] == pytest.approx([0.5, 0.5, 0.5], abs=1e-12)
+
+
+# Finding symmetry operations modulo lattice translations.
+
+
+def _cubic_operations_about_cube_centre() -> list[tuple[np.ndarray, np.ndarray]]:
+    """The 48 operations of m-3m about (1/2, 1/2, 1/2): what staging a transition state at
+    a cube centre closes."""
+
+    operations = []
+    for columns in permutations(range(3)):
+        for signs in product((1.0, -1.0), repeat=3):
+            rotation = np.zeros((3, 3))
+            rotation[range(3), columns] = signs
+            operations.append(_about_cube_centre(rotation))
+    return operations
+
+
+def _about_cube_centre(rotation: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    centre = np.full(3, 0.5)
+    return rotation, centre - rotation @ centre
+
+
+def _noisy_cubic_muon_cell() -> Structure:
+    return Structure(
+        label="Cubic Si + mu",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.003, 0.998, 0.001], [0.502, 0.497, 0.501]],
+    )
+
+
+def _afm_cof2_muon_cell() -> tuple[Structure, list[tuple[np.ndarray, np.ndarray]]]:
+    """Antiferromagnetic CoF2 with a muon near 4d, and its 16 space-group operations."""
+
+    host = _cof2_host()
+    ops = symmetry_operations(spglib_cell(host), symprec=1e-3)
+    assert ops is not None
+    positions = [list(position) for position in host.fractional_positions]
+    positions[2][0] += 0.004
+    positions.append([0.006, 0.495, 0.254])
+    structure = Structure(
+        label="AFM CoF2 + Mu",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=positions,
+        properties={"atomic_spins": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]},
+    )
+    return structure, [(np.array(rot), np.array(trans)) for rot, trans in zip(*ops, strict=True)]
+
+
+def _cubic_results() -> list[object]:
+    operations = _cubic_operations_about_cube_centre()
+    # C4z, C3 about [111] and inversion: the closure finds the other 45 in its own order.
+    generators = [
+        _about_cube_centre(np.array(rotation, dtype=float))
+        for rotation in (
+            [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+            [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
+            -np.eye(3),
+        )
+    ]
+    closed = wyckoff_analysis._close_operation_group(generators)
+    # Drop every fifth operation so the pruning has inverses and products to find missing.
+    entries = [
+        (operation, [index], (0.37 * index) % 1.0)
+        for index, operation in enumerate(closed)
+        if index == 0 or index % 5
+    ]
+    structure = _noisy_cubic_muon_cell()
+    return [
+        closed,
+        wyckoff_analysis._prune_to_closed_subgroup(entries),
+        symmetrize_structure_to_operations(structure, operations),
+    ]
+
+
+def _magnetic_results() -> list[object]:
+    structure, operations = _afm_cof2_muon_cell()
+    results: list[object] = [wyckoff_analysis._close_operation_group(operations)]
+    for preserve_muon_spin in (False, True):
+        results.append(
+            wyckoff_analysis.closed_spin_preserving_subgroup(
+                structure, operations, preserve_muon_spin=preserve_muon_spin
+            )
+        )
+    return results
+
+
+def _tolerance_edge_results() -> list[int | None]:
+    """Targets at and around the edges of the comparison, each found in a small group."""
+
+    def rotation(entry: tuple[int, int], value: float, base: float = 1.0) -> np.ndarray:
+        matrix = np.diag([base, 1.0, 1.0])
+        matrix[entry] = value
+        return matrix
+
+    zero = np.zeros(3)
+    lookup = wyckoff_analysis._OperationLookup(
+        [
+            (np.eye(3), zero),
+            (rotation((0, 0), 3.0), zero),
+            (rotation((2, 2), np.inf), zero),
+            (rotation((2, 2), np.nan), zero),
+        ]
+    )
+    targets = [
+        # The absolute term alone, where the target's entry is zero, and just past it.
+        (rotation((0, 1), 1e-6), zero),
+        (rotation((0, 1), 1.0001e-6), zero),
+        # The relative term uses the target's entry: the same distance passes above 3, fails below.
+        (rotation((0, 0), 3.0 + 3.1e-5), zero),
+        (rotation((0, 0), 3.0 - 3.1e-5), zero),
+        (rotation((0, 0), 1.0 + 1.1e-5), zero),
+        (rotation((0, 0), 1.0 + 1.2e-5), zero),
+        # Translations modulo the lattice, at and past the tolerance.
+        (np.eye(3), np.array([1e-6, 0.0, 0.0])),
+        (np.eye(3), np.array([1.0 - 1e-6, 0.0, -2.0])),
+        (np.eye(3), np.array([2e-6, 0.0, 0.0])),
+        # Non-finite entries: equal infinities are close, nothing else is.
+        (rotation((2, 2), np.inf), zero),
+        (rotation((2, 2), -np.inf), zero),
+        (rotation((2, 2), np.nan), zero),
+    ]
+    return [lookup.find(target) for target in targets]
+
+
+class _ScanLookup:
+    """The plain scan the operation lookup replaces: the first operation in order that
+    ``_same_operation_mod_lattice`` calls equal to the target. Vectorised over the stack
+    with the same ``np.isclose`` and translation test, so it costs little."""
+
+    def __init__(self, operations=()) -> None:
+        self._operations = list(operations)
+        self._stacks: tuple[np.ndarray, np.ndarray] | None = None
+
+    def add(self, operation) -> None:
+        self._operations.append(operation)
+        self._stacks = None
+
+    def find(self, target) -> int | None:
+        if not self._operations:
+            return None
+        if self._stacks is None:
+            self._stacks = (
+                np.array([operation[0] for operation in self._operations]),
+                np.array([operation[1] for operation in self._operations]),
+            )
+        rotations, translations = self._stacks
+        delta = translations - target[1]
+        same = np.isclose(rotations, target[0], atol=1e-6).all(axis=(1, 2)) & np.all(
+            np.abs(delta - np.rint(delta)) <= 1e-6, axis=1
+        )
+        hits = np.flatnonzero(same)
+        return int(hits[0]) if hits.size else None
+
+
+def _assert_identical(found: object, expected: object) -> None:
+    if isinstance(found, Structure):
+        assert isinstance(expected, Structure)
+        assert found.species == expected.species
+        assert np.array_equal(found.fractional_positions, expected.fractional_positions)
+    elif isinstance(found, np.ndarray):
+        assert np.array_equal(found, expected)
+    elif isinstance(found, (list, tuple)):
+        assert isinstance(expected, (list, tuple))
+        assert len(found) == len(expected)
+        for found_item, expected_item in zip(found, expected, strict=True):
+            _assert_identical(found_item, expected_item)
+    else:
+        assert found == expected
+
+
+@pytest.mark.parametrize("results", [_cubic_results, _magnetic_results, _tolerance_edge_results])
+def test_operations_are_found_as_a_scan_of_the_group_finds_them(monkeypatch, results) -> None:
+    # The closed group (in order), the pruned subgroup, the spin-preserving subgroup, the
+    # symmetrised structure and the verdicts at the tolerance edges are exactly what a
+    # scan of every operation with ``np.allclose``'s test gives.
+    found = results()
+    monkeypatch.setattr(wyckoff_analysis, "_OperationLookup", _ScanLookup)
+    _assert_identical(found, results())
+
+
+def test_a_rotation_off_the_integers_is_compared_with_every_operation() -> None:
+    oblique_turn = np.array([[0.6, -0.8, 0.0], [0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
+    near_identity = np.eye(3) + 5e-7
+    lookup = wyckoff_analysis._OperationLookup(
+        [(np.eye(3), np.zeros(3)), (oblique_turn, np.zeros(3))]
+    )
+    # Off the integers, both ways: found by comparing with everything, in order.
+    assert lookup.find((oblique_turn, np.array([1.0, 0.0, -2.0]))) == 1
+    lookup.add((near_identity + 0.3, np.zeros(3)))
+    assert lookup.find((near_identity + 0.3, np.zeros(3))) == 2
+    # Within tolerance of an integer rotation: the first equal operation, translation mod 1.
+    assert lookup.find((near_identity, np.array([0.0, 1.0, 1e-7]))) == 0
+    assert lookup.find((np.eye(3), np.array([0.5, 0.0, 0.0]))) is None
+
+
+def test_staging_a_cubic_site_compares_few_operations(monkeypatch) -> None:
+    # A scan of the 48-operation group made about 400,000 comparisons here.
+    structure = _noisy_cubic_muon_cell()
+    operations = _cubic_operations_about_cube_centre()
+    calls = 0
+    compare = wyckoff_analysis._same_operation_mod_lattice
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return compare(*args, **kwargs)
+
+    monkeypatch.setattr(wyckoff_analysis, "_same_operation_mod_lattice", counted)
+    symmetrized = symmetrize_structure_to_operations(structure, operations)
+    assert len(wyckoff_analysis.closed_spin_preserving_subgroup(symmetrized, operations)) == 48
+    assert calls < 20_000
