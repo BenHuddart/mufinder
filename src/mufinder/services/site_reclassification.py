@@ -22,7 +22,6 @@ from mufinder.domain.models import (
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     SiteKind,
-    StoppingSite,
 )
 from mufinder.domain.text import plural
 from mufinder.services.energy_barrier_hops import (
@@ -115,8 +114,9 @@ def site_reclassification_offer(
 class SiteReclassificationImpact:
     """What a confirmation says reclassifying a site changes.
 
-    ``detail`` is the box's text, in sentences; ``names`` lists what it changes by
-    name, one per line, for the box's details.
+    ``detail`` is the box's text: at most two short sentences giving the headline
+    consequences as counts, and whether the hop a window shows goes stale; ``names``
+    lists what it changes by name, one per line, for the box's details.
     """
 
     detail: str
@@ -349,37 +349,6 @@ def _row_lines(
     return lines
 
 
-def _siblings_sentence(siblings: list[tuple[StoppingSite, StoppingSite]]) -> str:
-    """Say that ``siblings`` (each before and after) leave the grouping as the same sites."""
-
-    count = len(siblings)
-    one = count == 1
-    custom = sum(1 for old, _new in siblings if old.name_is_custom)
-    renamed = sum(1 for old, new in siblings if new.name != old.name)
-    kept = ["notes", "the rows that use it"]
-    if custom == count:
-        kept.insert(0, "custom name")
-    elif custom:
-        kept.insert(1, "any custom name")
-    sentence = (
-        f"{plural(count, 'sibling site loses', 'sibling sites lose')} the grouping and "
-        f"{'becomes an ungrouped relaxation' if one else 'become ungrouped relaxations'}, "
-        f"{'keeping' if one else 'each keeping'} its {', '.join(kept[:-1])} and {kept[-1]}"
-    )
-    if renamed == count:
-        sentence += (
-            "; it takes the default name of an ungrouped relaxation"
-            if one
-            else "; they take the default names of ungrouped relaxations"
-        )
-    elif renamed:
-        sentence += (
-            f"; {renamed} without a custom name "
-            f"{'takes' if renamed == 1 else 'take'} the default name of an ungrouped relaxation"
-        )
-    return sentence
-
-
 def site_reclassification_impact(
     document: ProjectDocument,
     preview: SiteKindChangePreview,
@@ -394,9 +363,10 @@ def site_reclassification_impact(
     site's own name, the analysis workspaces it leaves, the groupings and summary
     pins cleared, the sibling sites that become ungrouped relaxations (the same sites,
     with their notes, custom names and rows), any site record removed, the other sites
-    renamed, and the downstream rows that read stale or lose their site. ``names``
-    lists them, each once, for the box's details. With ``shown_hop_key``, the hop a
-    window shows, the detail says when that hop itself goes stale.
+    renamed, and the downstream rows that read stale or lose their site. ``detail``
+    counts the headline ones; ``names`` lists them all, each once, for the box's
+    details. With ``shown_hop_key``, the hop a window shows, the detail says when that
+    hop itself goes stale.
     """
 
     record = document.stopping_sites.get(preview.site_id)
@@ -406,18 +376,17 @@ def site_reclassification_impact(
         document, preview.site_id, preview.target_kind
     )
     after_record = after.stopping_sites.get(preview.site_id)
-    parts: list[str] = []
     names: list[str] = []
 
     new_name = after_record.name if after_record is not None else record.name
     if record.name_is_custom or new_name == record.name:
-        parts.append(
-            "Its custom name and notes are kept."
+        names.append(
+            "This site keeps its custom name and notes"
             if record.name_is_custom
-            else "Its name and notes are kept."
+            else "This site keeps its name and notes"
         )
     else:
-        parts.append(f"It takes the default name '{new_name}'; its notes are kept.")
+        names.append(f"This site takes the default name '{new_name}' and keeps its notes")
 
     # Records the change removes.
     replaced = [
@@ -444,45 +413,53 @@ def site_reclassification_impact(
         and after.stopping_sites[old_id].name != old.name
     ]
 
+    # The main text's clauses: counts and categories only; the details name them.
+    clauses: list[str] = []
     if preview.target_kind == SITE_KIND_TRANSITION_STATE:
         workspaces = preview.detached_workspace_names
         grouped = preview.cleared_grouped_workspace_names
         pins = tuple(
             dict.fromkeys(muon_charge_state_label(charge) for charge in preview.cleared_pin_charges)
         )
-        clauses: list[str] = []
         if workspaces:
             clauses.append(
-                f"detaches the site from {plural(len(workspaces), 'analysis workspace')} "
-                f"({_quoted(workspaces)})"
+                f"detaches the site from {plural(len(workspaces), 'analysis workspace')}"
             )
+            names.append(
+                f"Leaves {'analysis workspace' if len(workspaces) == 1 else 'analysis workspaces'}: "
+                f"{_quoted(workspaces)}"
+            )
+        cleared = []
         if grouped:
-            clauses.append(
-                f"clears the entire {'grouping' if len(grouped) == 1 else 'groupings'} "
-                f"(including sibling sites) in {_quoted(grouped)}"
+            cleared.append(plural(len(grouped), "grouping"))
+            names.append(
+                f"Clears the {'grouping' if len(grouped) == 1 else 'groupings'} in "
+                f"{_quoted(grouped)}, sibling sites included"
             )
         if pins:
-            clauses.append(f"clears the pinned Muon Sites summary for the {' and '.join(pins)}")
-        if clauses:
-            joined = (
-                clauses[0]
-                if len(clauses) == 1
-                else f"{', '.join(clauses[:-1])}{',' if len(clauses) > 2 else ''} and {clauses[-1]}"
+            cleared.append("the pinned summary")
+            names.append(
+                f"Clears the pinned Muon Sites summary for the {' and '.join(pins)}; site "
+                "names taken from it revert to their defaults"
             )
-            pin_clause = (
-                "; site names taken from that summary revert to their defaults" if pins else ""
-            )
-            parts.append(f"This {joined}{pin_clause}.")
+        if cleared:
+            clauses.append(f"clears {' and '.join(cleared)}")
     else:
         # Not an undo of becoming a transition state.
-        parts.append(
-            "It returns as an ungrouped relaxation and does not rejoin its analysis "
-            "workspaces, grouping or pinned summary; sibling sites keep the names they "
-            "have now."
+        names.append(
+            "Returns as an ungrouped relaxation and does not rejoin its analysis "
+            "workspaces, grouping or pinned summary"
         )
+        names.append("Sibling sites keep the names they have now")
 
     if siblings:
-        parts.append(f"{_siblings_sentence(siblings)}.")
+        names.append(
+            "Sibling site becomes an ungrouped relaxation and keeps its notes and the rows "
+            "that use it"
+            if len(siblings) == 1
+            else "Sibling sites become ungrouped relaxations and keep their notes and the "
+            "rows that use them"
+        )
         for old, new in siblings:
             names.append(
                 f"Sibling site '{old.name}' → '{new.name}'"
@@ -493,10 +470,7 @@ def site_reclassification_impact(
     # Records the change removes: a stale sibling no row uses, or a sibling whose
     # relaxation another analysis still groups or another sibling stands for.
     if replaced:
-        parts.append(
-            f"{plural(len(replaced), 'other site record is', 'other site records are')} "
-            "removed with the groupings cleared."
-        )
+        clauses.append(f"removes {plural(len(replaced), 'other site record')}")
     for old in replaced:
         # A record standing for the same relaxation may carry them on (a handed-on id).
         heirs = [
@@ -525,69 +499,46 @@ def site_reclassification_impact(
             line += f" ({' and '.join(lost_parts)} not carried over)"
         names.append(line)
 
-    renumbered = [
-        (old, new)
-        for old, new in renamed
-        if old.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN and not old.name_is_custom
-    ]
-    other_renamed = [pair for pair in renamed if pair not in renumbered]
-    if renumbered:
-        parts.append(
-            "Default transition-state names are numbered in order, relaxed first and then "
-            f"by energy, so {plural(len(renumbered), 'other transition state is', 'other transition states are')} "
-            "renumbered."
-        )
-    if other_renamed:
-        parts.append(f"{plural(len(other_renamed), 'other site is', 'other sites are')} renamed.")
     names.extend(f"Renamed '{old.name}' → '{new.name}'" for old, new in renamed)
 
     downstream = _downstream_changes(document, after, outcome)
-    counts = []
-    if downstream.stale:
-        counts.append(
-            plural(len(downstream.stale), "downstream row reads", "downstream rows read") + " stale"
-        )
-    if downstream.recovered:
-        counts.append(
-            plural(
-                len(downstream.recovered),
-                "downstream row no longer reads",
-                "downstream rows no longer read",
-            )
-            + " stale"
-        )
-    if downstream.changed:
-        counts.append(
-            plural(len(downstream.changed), "downstream row changes", "downstream rows change")
-            + " status"
-        )
-    if downstream.lost:
-        counts.append(
-            plural(
-                len(downstream.lost),
-                "downstream row loses its site",
-                "downstream rows lose their site",
-            )
-        )
-    if counts:
-        joined = counts[0] if len(counts) == 1 else f"{', '.join(counts[:-1])} and {counts[-1]}"
-        parts.append(f"{joined}; completed results are kept.")
-    else:
-        parts.append("Completed downstream results are kept.")
+    changed_rows = (
+        len(downstream.stale)
+        + len(downstream.recovered)
+        + len(downstream.changed)
+        + len(downstream.lost)
+    )
+    if changed_rows:
+        clauses.append(f"changes {plural(changed_rows, 'downstream row')}")
     label_counts = downstream.hop_label_counts
     names.extend(_row_lines("Reads stale", downstream.stale, label_counts))
     names.extend(_row_lines("No longer reads stale", downstream.recovered, label_counts))
     names.extend(_row_lines("Changes status", downstream.changed, label_counts))
     names.extend(_row_lines("Loses its site", downstream.lost, label_counts))
+    names.append("Completed downstream results are kept")
+
+    if preview.target_kind == SITE_KIND_TRANSITION_STATE:
+        subject = "This"
+    else:
+        subject = "It"
+        clauses.insert(0, "returns ungrouped")
+    if clauses == ["returns ungrouped"]:
+        sentences = ["It returns ungrouped; no downstream rows change."]
+    elif clauses:
+        joined = (
+            clauses[0]
+            if len(clauses) == 1
+            else f"{', '.join(clauses[:-1])}{',' if len(clauses) > 2 else ''} and {clauses[-1]}"
+        )
+        sentences = [f"{subject} {joined}."]
+    else:
+        sentences = ["No downstream rows change."]
 
     if shown_hop_key and shown_hop_key in {
         row.key for row in downstream.stale if row.page == "Energy Barriers"
     }:
-        label = _hop_labels(document, [shown_hop_key])[shown_hop_key]
-        parts.append(
-            f"The hop shown, '{label}', will go stale: a hop needs a stopping site at each end."
-        )
-    return SiteReclassificationImpact(detail=" ".join(parts), names="\n".join(names))
+        sentences.append("The hop shown will go stale.")
+    return SiteReclassificationImpact(detail=" ".join(sentences), names="\n".join(names))
 
 
 __all__ = [

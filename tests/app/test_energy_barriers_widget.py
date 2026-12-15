@@ -4652,7 +4652,8 @@ def test_reclassifying_a_grouped_catalogued_site_keeps_its_siblings(
     from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
     from mufinder.services.magnetic_field_rows import magnetic_field_row_status_detail
     from mufinder.services.project_service import ProjectService
-    from mufinder.services.stopping_sites import stopping_sites
+    from mufinder.services.site_reclassification import site_reclassification_impact
+    from mufinder.services.stopping_sites import preview_stopping_site_kind_change, stopping_sites
     from tests.support.energy_barriers import group_site_with_siblings
 
     grouped = {}
@@ -4670,16 +4671,27 @@ def test_reclassifying_a_grouped_catalogued_site_keeps_its_siblings(
         explorer._candidates_table.selectRow(_matched_row(explorer))
         qapp.processEvents()
         confirmed_destructive_actions.clear()
+        expected = site_reclassification_impact(
+            document,
+            preview_stopping_site_kind_change(document, grouped["site"].id, "transition_state"),
+            shown_hop_key=explorer.selected_hop_key(),
+        )
 
         explorer._reclassify_site_button.click()
         qapp.processEvents()
 
         (question,) = confirmed_destructive_actions
-        assert (
-            "each keeping its notes, any custom name and the rows that use it"
-            in (question["detail"])
+        # The chooser shows the Site catalogue's confirmation as it is.
+        assert (question["detail"], question["detailed_text"]) == (
+            expected.detail,
+            expected.names,
         )
-        assert "loses its site" not in question["detail"]
+        details = question["detailed_text"].splitlines()
+        assert (
+            "Sibling sites become ungrouped relaxations and keep their notes and the rows that "
+            "use them"
+        ) in details
+        assert not any("loses its site" in line for line in details)
         site = document.stopping_sites[grouped["site"].id]
         assert site.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
         chooser.service.save_project(document)
@@ -4815,10 +4827,7 @@ def test_reclassifying_the_shown_hop_s_site_says_it_goes_stale(
         assert chooser.controller.reclassify_site_as_transition_state("source-key", hop.product.key)
         qapp.processEvents()
 
-        assert (
-            f"The hop shown, '{name} · 2.5 Å', will go stale: a hop needs a stopping site at "
-            "each end." in asked[0]["detail"]
-        )
+        assert asked[0]["detail"] == "This changes 1 downstream row. The hop shown will go stale."
         names = asked[0]["detailed_text"].splitlines()
         assert f"Reads stale: Energy Barriers: '{name} · 2.5 Å'" in names
         assert explorer.selected_hop_key() == "source-key"
@@ -4881,8 +4890,10 @@ def test_a_hop_with_a_completed_band_keeps_it_when_its_site_is_reclassified(
         assert chooser.controller.reclassify_site_as_transition_state("source-key", hop.product.key)
         qapp.processEvents()
 
-        assert "will go stale" not in asked[0]["detail"]
-        assert "Completed downstream results are kept." in asked[0]["detail"]
+        assert asked[0]["detail"] == "No downstream rows change."
+        assert asked[0]["detailed_text"].splitlines()[-1] == (
+            "Completed downstream results are kept"
+        )
         after = chooser.controller.hop_projection("source-key")
         assert (after.band_key, after.band_job_id) == (before.band_key, before.band_job_id)
         assert after.row_state.status == before.row_state.status
