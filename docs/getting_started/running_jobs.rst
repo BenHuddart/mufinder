@@ -1663,7 +1663,7 @@ Host keys and connection checks
     be a real server change or a security problem, and to verify the new
     fingerprint with the cluster administrators before trusting it.
   - **Authentication failed**: the username and password, or for a key the
-    reason: no key was accepted (check the username, SSH key path and key
+    reason: the server did not accept the sign-in (check the username, SSH key path and key
     passphrase), the key file could not be read (check the SSH key path), the
     key file needs a passphrase (enter it when asked), or the key file could not
     be opened with the passphrase entered (a wrong passphrase and a damaged file

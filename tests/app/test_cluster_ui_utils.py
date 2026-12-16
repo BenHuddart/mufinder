@@ -146,7 +146,7 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
         (
             _config(),
             SSHAuthenticationError("bad key"),
-            "Authentication failed for alice@glamdring.physics.ox.ac.uk: no SSH key was accepted.",
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk: the server did not accept the sign-in.",
             ("Check the username, SSH key path and key passphrase in Setup > HPC clusters.",),
         ),
         (
@@ -181,7 +181,7 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
             _jump_key_config(),
             SSHAuthenticationError("refused", endpoint="jump"),
             "Authentication failed for the jump host phys-user@bastion.physics.ox.ac.uk: "
-            "no SSH key was accepted.",
+            "the server did not accept the sign-in.",
             (
                 "Check the username, SSH key path and key passphrase under Jump host in "
                 "Setup > HPC clusters.",
@@ -368,7 +368,7 @@ def test_connection_failures_warning_names_each_cluster_unless_its_line_starts_w
     )
 
     assert combined.summary.splitlines()[1:] == [
-        "A: Authentication failed for alice@glamdring.physics.ox.ac.uk: no SSH key was accepted.",
+        "A: Authentication failed for alice@glamdring.physics.ox.ac.uk: the server did not accept the sign-in.",
         "Retired is not set up.",
     ]
 

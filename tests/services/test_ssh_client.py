@@ -30,7 +30,7 @@ from mufinder.services.ssh_client import (
     trusted_host_lookup_name,
     trusted_host_settings_prefix,
 )
-from tests.support.ssh_server import KEY_PASSPHRASE, LocalSSHServer, unused_port, write_key
+from tests.support.ssh_server import KEY_PASSPHRASE, LocalSSHServer, write_key
 
 
 class _FakeTransport:
@@ -1518,18 +1518,29 @@ def key_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     return {path.name: path for path in [*paths, damaged]}
 
 
+class _KeylessAgent:
+    """An SSH agent stand-in holding no keys, or ``keys``."""
+
+    keys: list[paramiko.PKey] = []
+
+    def get_keys(self) -> list[paramiko.PKey]:
+        return self.keys
+
+
 @pytest.fixture
 def start_ssh_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN201
     """Start :class:`LocalSSHServer` objects, closed after the test.
 
     Paramiko also tries agent keys and keys in ``~/.ssh``, so the test gets an
-    empty home folder and no agent.
+    empty home folder and an agent with no keys.
     """
 
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.setattr(paramiko.client, "Agent", _KeylessAgent)
     servers: list[LocalSSHServer] = []
 
     def start(**kwargs) -> LocalSSHServer:  # noqa: ANN003
@@ -1573,6 +1584,8 @@ def _local_config(port: int, key_path: Path | str) -> ClusterConfig:
         ("rsa_pem_encrypted", True, "wrong", SignInFailure.PASSPHRASE_NOT_ACCEPTED, False),
         ("ecdsa_openssh_encrypted", True, "wrong", SignInFailure.PASSPHRASE_NOT_ACCEPTED, False),
         ("rsa_pem_encrypted", False, KEY_PASSPHRASE, SignInFailure.REFUSED, False),
+        # Paramiko reads the private key beside a configured certificate.
+        ("rsa_pem_encrypted-cert.pub", False, None, SignInFailure.PASSPHRASE_NEEDED, True),
         ("missing", True, None, SignInFailure.KEY_UNREADABLE, False),
         ("missing", True, "server-password", SignInFailure.KEY_UNREADABLE, False),
         ("damaged", False, None, SignInFailure.KEY_UNREADABLE, False),
@@ -1628,13 +1641,9 @@ def test_keys_the_server_accepts_still_sign_in(
         (Path.home() / ".ssh").mkdir()
         (Path.home() / ".ssh" / "id_ed25519").write_bytes(path.read_bytes())
     if source == "agent":
-        agent_key = paramiko.ECDSAKey.from_private_key_file(str(path))
-
-        class _Agent:
-            def get_keys(self) -> list[paramiko.PKey]:
-                return [agent_key]
-
-        monkeypatch.setattr(paramiko.client, "Agent", _Agent)
+        monkeypatch.setattr(
+            _KeylessAgent, "keys", [paramiko.ECDSAKey.from_private_key_file(str(path))]
+        )
     connection = _trusting_connection(_local_config(server.port, key_path), target=server)
 
     connection.connect(credentials=SSHCredentials(target_secret=secret))
@@ -1644,7 +1653,8 @@ def test_keys_the_server_accepts_still_sign_in(
 
 
 def test_a_closed_port_keeps_the_network_advice(start_ssh_server, key_files) -> None:
-    connection = SSHConnection(_local_config(unused_port(), key_files["rsa_pem"]))
+    closed = start_ssh_server(listening=False)
+    connection = SSHConnection(_local_config(closed.port, key_files["rsa_pem"]))
 
     with pytest.raises(SSHTransportError) as exc_info:
         connection.connect()
@@ -1692,7 +1702,7 @@ def test_a_failure_through_a_jump_host_names_its_endpoint(
     target = start_ssh_server(accepted_keys=() if failing == "target" else (key,))
     servers: dict[str, LocalSSHServer | int] = {"jump": jump, "target": target}
     if error is SSHTransportError:
-        servers[failing] = unused_port()
+        servers[failing] = start_ssh_server(listening=False).port
     elif error is SSHProtocolBannerError:
         servers[failing] = start_ssh_server(speaks_ssh=False).port
     config = _local_jump_config(servers["jump"], servers["target"], key)

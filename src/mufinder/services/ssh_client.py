@@ -230,7 +230,8 @@ def _key_file_failure(paramiko, key_path: str, passphrase: str | None) -> SignIn
 
     if not key_path:
         return SignInFailure.REFUSED
-    path = str(Path(key_path).expanduser())
+    # Paramiko reads the private key beside a configured certificate.
+    path = str(Path(key_path).expanduser()).removesuffix("-cert.pub")
     key_types = [
         getattr(paramiko, name)
         for name in ("RSAKey", "DSSKey", "ECDSAKey", "Ed25519Key")

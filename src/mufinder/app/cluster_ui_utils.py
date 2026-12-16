@@ -350,7 +350,7 @@ def _sign_in_warning(config: ClusterConfig, exc: SSHAuthenticationError, raw: st
             raw,
         )
     return WarningText(
-        f"{failed}: no SSH key was accepted.",
+        f"{failed}: the server did not accept the sign-in.",
         (f"Check the username, SSH key path and key passphrase {where}.",),
         raw,
     )

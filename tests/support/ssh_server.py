@@ -101,7 +101,9 @@ def _relay(channel: paramiko.Channel, sock: socket.socket) -> None:
 class LocalSSHServer:
     """An SSH server on 127.0.0.1 that accepts ``accepted_keys`` and ``password``.
 
-    With ``speaks_ssh`` false it answers each connection as a web server would.
+    With ``speaks_ssh`` false it answers each connection as a web server would;
+    with ``listening`` false it holds its port without listening, so a
+    connection to it is refused.
     """
 
     def __init__(
@@ -110,16 +112,27 @@ class LocalSSHServer:
         accepted_keys: tuple[Path, ...] = (),
         password: str | None = None,
         speaks_ssh: bool = True,
+        listening: bool = True,
     ) -> None:
         self.accepted_keys = {public_key_blob(path) for path in accepted_keys}
         self.password = password
         self.speaks_ssh = speaks_ssh
         self.passwords_tried: list[str] = []
         self.host_key = paramiko.RSAKey.generate(2048)
-        self._listener = socket.create_server(("127.0.0.1", 0))
-        self.port = self._listener.getsockname()[1]
         self._transports: list[paramiko.Transport] = []
-        threading.Thread(target=self._serve, daemon=True).start()
+        self._threads: list[threading.Thread] = []
+        if listening:
+            self._listener = socket.create_server(("127.0.0.1", 0))
+            self._start(self._serve)
+        else:
+            self._listener = socket.socket()
+            self._listener.bind(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
+
+    def _start(self, target, *args) -> None:  # noqa: ANN001
+        thread = threading.Thread(target=target, args=args, daemon=True)
+        self._threads.append(thread)
+        thread.start()
 
     def _serve(self) -> None:
         while True:
@@ -142,25 +155,25 @@ class LocalSSHServer:
             except (paramiko.SSHException, EOFError, OSError):
                 continue
             self._transports.append(transport)
-            threading.Thread(target=self._accept, args=(transport, server), daemon=True).start()
+            self._start(self._accept, transport, server)
 
-    @staticmethod
-    def _accept(transport: paramiko.Transport, server: _Server) -> None:
+    def _accept(self, transport: paramiko.Transport, server: _Server) -> None:
         while transport.is_active():
             channel = transport.accept(0.5)
             sock = server.forwards.pop(channel.get_id(), None) if channel is not None else None
             if sock is not None:
-                threading.Thread(target=_relay, args=(channel, sock), daemon=True).start()
+                self._start(_relay, channel, sock)
 
     def close(self) -> None:
+        """Stop serving and wait for the server's threads to end."""
+
+        try:
+            # Wakes the blocked accept, which closing alone does not.
+            self._listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self._listener.close()
         for transport in self._transports:
             transport.close()
-
-
-def unused_port() -> int:
-    """Return a port on 127.0.0.1 that nothing listens on."""
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+        for thread in self._threads:
+            thread.join(5)
