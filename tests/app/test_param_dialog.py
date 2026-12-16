@@ -590,6 +590,16 @@ def test_parameter_dialog_reset_restores_parameter_default(qapp) -> None:
     assert dialog.collect_values()["xc_functional"] == "PBE"
 
 
+def test_read_only_missing_functional_is_unknown(qapp) -> None:
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", read_only=True, values={}
+    )
+    row = dialog._rows["xc_functional"]
+    assert isinstance(row.cells[1], QLabel)
+    assert row.cells[1].text() == "Unknown"
+    assert "xc_functional" not in dialog.collect_values()
+
+
 def test_parameter_dialog_read_only_disables_editing_controls(qapp) -> None:
     dialog = ParameterDialog(
         specs=_dialog_specs(),
@@ -3090,14 +3100,12 @@ def test_parameter_dialog_read_only_unseeded_exclusive_group_keeps_radios_unchec
     grid_row = dialog._rows["kpoint_mp_grid"]
     spacing_row = dialog._rows["kpoint_mp_spacing"]
     assert grid_row.radio is not None and spacing_row.radio is not None
-    assert grid_row.editor is not None and spacing_row.editor is not None
+    assert grid_row.editor is None and spacing_row.editor is None
 
     assert not grid_row.radio.isChecked()
     assert not spacing_row.radio.isChecked()
     assert not grid_row.radio.isEnabled()
     assert not spacing_row.radio.isEnabled()
-    assert not grid_row.editor.isEnabled()
-    assert not spacing_row.editor.isEnabled()
     collected = dialog.collect_values()
     assert "kpoint_mp_grid" not in collected
     assert "kpoint_mp_spacing" not in collected

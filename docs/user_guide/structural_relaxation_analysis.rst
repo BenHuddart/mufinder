@@ -34,6 +34,14 @@ An analysis workspace needs:
   that differ in any of these asks first (``Different calculations``), with
   ``Cancel`` the default; ``Use them anyway`` goes on.
 
+If several saved relaxations claim the same ``.castep`` file, MuFinder warns
+you when you open the project and offers only the latest submission. If the submission times
+tie, none of those entries is offered. The saved results stay in the project.
+
+For both pristine and muon relaxations, ``Configured…`` shows ``Unknown`` for
+a parameter missing from the recorded settings. A catalogue default cannot
+tell you which value the job used.
+
 Running the workflow
 ~~~~~~~~~~~~~~~~~~~~
 
