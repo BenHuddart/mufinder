@@ -4987,3 +4987,40 @@ def test_evaluate_path_barriers_words_an_excluded_zpe_as_the_page_and_keeps_its_
         "with the host fixed ⚠ (|F_μ| over tolerance)."
     ) in notes
     assert not any(_SADDLE_ORDER_CLAIM.search(note) for note in notes)
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_conflicting_saved_relaxation_outputs(document: ProjectDocument, tied: bool) -> None:
+    definition = _relaxation_definition(
+        document,
+        [
+            {"label": "old"},
+            {"label": "new", "supercell_matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]]},
+        ],
+    )
+    old, old_run = _completed_relaxation(document, label="old", definition=definition)
+    new, new_run = _completed_relaxation(document, label="new", definition=definition)
+    if tied:
+        new.created_at = old.created_at
+    old.completed_at = new.created_at
+    filename = "files/shared/seed.castep"
+    document.results[old_run.result_id].output_files = [filename]
+    document.results[new_run.result_id].output_files = [str(document.project_root / filename)]
+    service = ProjectService()
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+    runs = {run.job_id: run for run in document.runs.values()}
+    sources = completed_muon_relaxation_sources(
+        document,
+        [
+            (job.label, POSITIVE_MUON_CHARGE_STATE, None, job)
+            for job in (document.jobs[new.id], document.jobs[old.id])
+        ],
+        run_for_job=runs.get,
+        total_energy_for_job=lambda _: -1.0,
+    )
+    assert [source.job_label for source in sources] == ([] if tied else ["new"])
+    if not tied:
+        assert sources[0].folded_fractional_position == (0.5, 0.5, 0.5)
+    assert any(filename in warning for warning in document.integrity_warnings)
+    service.save_project(document)

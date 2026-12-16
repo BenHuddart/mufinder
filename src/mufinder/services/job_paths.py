@@ -29,8 +29,9 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Job
 from mufinder.domain.workflows import (
+    DEFINITION_JOB_MAPPINGS,
     JOB_IDS_BY_LABEL,
     QUANTUM_SINGLEPOINT_JOB_MAPPING as QUANTUM_SINGLEPOINT_JOB_MAPPING,
     STANDARD_JOB_OUTPUT_SUFFIXES,
@@ -425,23 +426,44 @@ def job_seed_name(job: Job, output_directory: Callable[[Job], Path | None]) -> s
     return job.label
 
 
-def _job_recency_key(job: Job) -> tuple[float, float]:
-    """Return ``(latest_event_timestamp, created_timestamp)`` for folder-ownership ordering."""
+def unique_input_owner(jobs: Iterable[Job]) -> UUID | None:
+    """Identify the last submission, falling back to creation for unsubmitted jobs.
 
-    timestamps = [
-        stamp.timestamp()
-        for stamp in (job.created_at, job.submitted_at, job.started_at, job.completed_at)
-        if stamp is not None
-    ]
-    latest = max(timestamps, default=0.0)
-    created = job.created_at.timestamp() if job.created_at is not None else 0.0
-    return latest, created
+    A check can stamp both start and completion long after another job wrote
+    the inputs. Neither event is evidence that the files changed hands.
+    """
+
+    latest = None
+    owner = None
+    for job in jobs:
+        stamp = (job.submitted_at or job.created_at).timestamp()
+        if latest is None or stamp > latest:
+            latest, owner = stamp, job.id
+        elif stamp == latest:
+            owner = None
+    return owner
 
 
 def normalized_dir_key(path: Path) -> str:
     """Return ``path`` as a folder-ownership key: absolute and case-normalized."""
 
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+def job_path_bindings(document: ProjectDocument) -> tuple[tuple[object, ...], ...]:
+    """Return the definition fields that can change the seed associated with a job."""
+
+    names = (
+        *DEFINITION_JOB_MAPPINGS,
+        "job_seed_names_by_label",
+        QUANTUM_SINGLEPOINT_SEED_MAPPING,
+        "job_labels",
+        "output_directory",
+    )
+    return tuple(
+        (definition.id, *(definition.parameters.get(name) for name in names))
+        for definition in document.calculations.values()
+    )
 
 
 def folder_seed_owners(
@@ -456,19 +478,49 @@ def folder_seed_owners(
     no one's.
     """
 
-    best: dict[tuple[str, str], tuple[tuple[float, float], UUID | None]] = {}
+    groups: dict[tuple[str, str], list[Job]] = {}
     for candidate in jobs:
         candidate_dir = output_directory(candidate)
-        if candidate_dir is None:
+        if candidate_dir is not None:
+            key = (normalized_dir_key(candidate_dir), seed_name(candidate))
+            groups.setdefault(key, []).append(candidate)
+    return {key: unique_input_owner(group) for key, group in groups.items()}
+
+
+def conflicting_relaxation_outputs(document: ProjectDocument) -> dict[str, set[UUID]]:
+    """Map each multiply claimed CASTEP output to the jobs excluded from analysis.
+
+    Only current runs compete. An earlier attempt of a job that now has a
+    separate output must not disqualify the current result.
+    """
+
+    latest: dict[UUID, CalculationRun] = {}
+    for run in document.runs.values():
+        if run.job_id is None:
             continue
-        key = (normalized_dir_key(candidate_dir), seed_name(candidate))
-        recency = _job_recency_key(candidate)
-        previous = best.get(key)
-        if previous is None or recency > previous[0]:
-            best[key] = (recency, candidate.id)
-        elif recency == previous[0]:
-            best[key] = (recency, None)
-    return {key: owner for key, (_recency, owner) in best.items()}
+        previous = latest.get(run.job_id)
+        if previous is None or run.run_index > previous.run_index:
+            latest[run.job_id] = run
+
+    claims: dict[str, dict[UUID, Job]] = {}
+    for job_id, run in latest.items():
+        job = document.jobs.get(job_id)
+        if job is None or not is_muon_relaxation_calc_type(job.calc_type) or run.result_id is None:
+            continue
+        result = document.results.get(run.result_id)
+        if result is None:
+            continue
+        for filename in result.output_files:
+            if filename.endswith(".castep"):
+                path = normalized_dir_key(document.project_root / filename)
+                claims.setdefault(path, {})[job.id] = job
+
+    conflicts: dict[str, set[UUID]] = {}
+    for path, jobs in claims.items():
+        if len(jobs) > 1:
+            owner = unique_input_owner(jobs.values())
+            conflicts[path] = {key for key in jobs if key != owner}
+    return conflicts
 
 
 def job_output_files(project_root: Path, output_dir: Path | None, seed_name: str) -> list[str]:

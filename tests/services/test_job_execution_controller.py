@@ -1710,9 +1710,14 @@ def _active_local_job(service, document, label: str, status: JobStatus):
 
 
 @pytest.mark.parametrize("status", ["submitting", "queued", "running"])
-def test_local_job_with_no_process_and_no_output_is_stopped(tmp_path: Path, status) -> None:
+@pytest.mark.parametrize("has_directory", [False, True])
+def test_local_job_with_no_process_and_no_output_is_stopped(
+    tmp_path: Path, status, has_directory: bool
+) -> None:
     service, document = _document(tmp_path)
-    controller = _controller(document=document, service=service, output_dir=tmp_path)
+    controller = _controller(
+        document=document, service=service, output_dir=tmp_path if has_directory else None
+    )
     job, run = _active_local_job(service, document, "orphan", status)
     controller.active_run_by_job[job.id] = run.id
 
@@ -1728,6 +1733,59 @@ def test_local_job_with_no_process_and_no_output_is_stopped(tmp_path: Path, stat
     assert run.status == JobStatus.ENDED and run.completed_at is not None
     assert job.id not in controller.active_run_by_job
     assert [record.action for record in document.provenance][-1] == "job_stopped"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_local_job_without_process_cannot_take_replacement_output(
+    tmp_path: Path, direct: bool
+) -> None:
+    service, document = _document(tmp_path)
+    controller = _controller(document=document, service=service, output_dir=tmp_path)
+    old, run = _active_local_job(service, document, "shared", "running")
+    new, _ = _active_local_job(service, document, "shared", "running")
+    old.submitted_at = new.submitted_at - timedelta(minutes=1)
+    (tmp_path / "shared.castep").write_bytes(_COMPLETE_OUTPUT.read_bytes())
+
+    if direct:
+        update = controller.apply_evidence(
+            old.id,
+            JobEvidence(
+                checked_at=utc_now(),
+                process=ProcessState.NONE,
+                output=OutputState.COMPLETE,
+                parsed=CastepResult(completed=True),
+            ),
+        )
+    else:
+        update, replacement = controller.check_local_jobs()
+        assert replacement.job is new and replacement.finished is not None
+    assert update.job is old and update.changed and update.finished is None
+    assert old.end_reason == EndReason.INTERRUPTED
+    assert run.status == JobStatus.ENDED and run.result_id is None
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_local_checks_resolve_ownership_once_per_batch(tmp_path: Path, manual: bool) -> None:
+    from unittest.mock import Mock
+
+    service, document = _document(tmp_path)
+    directory = Mock(return_value=tmp_path)
+    controller = JobExecutionController(
+        document_getter=lambda: document,
+        project_service=service,
+        local_runner=FakeLocalRunner(),
+        cluster_runner=FakeClusterRunner(),
+        job_output_directory=directory,
+        job_seed_name=lambda job: job.label,
+    )
+    for i in range(10):
+        _interrupted_local_job(service, document, str(i))
+    if manual:
+        controller.check_now(list(document.jobs))
+    else:
+        controller.check_local_jobs(include_interrupted=True)
+    # One ownership pass, plus the availability check and the actual read.
+    assert directory.call_count <= 3 * len(document.jobs)
 
 
 def test_local_job_the_runner_holds_is_left_alone(tmp_path: Path) -> None:
@@ -1904,6 +1962,66 @@ def _seen(scheduler: SchedulerState, output: OutputState = OutputState.NOT_LOOKE
     fields.setdefault("remote_job_id", _REMOTE_ID)
     fields.setdefault("remote_directory", _REMOTE_DIR)
     return JobEvidence(checked_at=utc_now(), scheduler=scheduler, output=output, **fields)
+
+
+def test_cluster_replies_share_seed_index_but_recheck_current_folders(tmp_path: Path) -> None:
+    from unittest.mock import Mock
+
+    from mufinder.domain.models import CalculationDefinition
+
+    service, document = _document(tmp_path)
+    seeds = {}
+    definition = CalculationDefinition(parameters={"job_seed_names_by_label": seeds})
+    document.calculations[definition.id] = definition
+    jobs = [_cluster_running_job(service, document, str(i)) for i in range(10)]
+    other = _cluster_running_job(service, document, "replacement")
+    folders = {job.id: tmp_path / job.label for job in document.jobs.values()}
+    directory = Mock(side_effect=lambda job: folders[job.id])
+    seeds[other.label] = jobs[0].label
+    seed = Mock(side_effect=lambda job: seeds.get(job.label, job.label))
+    controller = JobExecutionController(
+        document_getter=lambda: document,
+        project_service=service,
+        local_runner=FakeLocalRunner(),
+        cluster_runner=FakeClusterRunner(),
+        job_output_directory=directory,
+        job_seed_name=seed,
+    )
+    checked_at = utc_now()
+
+    def check(job):
+        return controller.apply_evidence(
+            job.id,
+            JobEvidence(
+                checked_at=checked_at,
+                scheduler=SchedulerState.COMPLETED,
+                output=OutputState.COMPLETE,
+                parsed=_COMPLETE,
+                remote_job_id=job.remote_job_id or "",
+                remote_directory=job.remote_directory or "",
+            ),
+        )
+
+    for job in jobs:
+        assert check(job).finished is not None
+    assert directory.call_count <= 2 * len(jobs)
+    assert seed.call_count <= 4 * len(jobs)
+    # A competing job moves into the folder while replies are still arriving.
+    folders[other.id] = folders[jobs[0].id]
+    other.submitted_at = checked_at + timedelta(seconds=1)
+    assert check(jobs[0]).finished is None
+    assert check(other).finished is not None
+    seeds[other.label] = jobs[1].label
+    folders[other.id] = folders[jobs[1].id]
+    assert check(jobs[1]).finished is None
+    assert check(jobs[0]).finished is not None
+    # A new submission in the same pass must be indexed too.
+    added = _cluster_running_job(service, document, "added")
+    added.label = jobs[1].label
+    added.submitted_at = other.submitted_at + timedelta(seconds=1)
+    folders[added.id] = folders[other.id]
+    assert check(other).finished is None
+    assert check(added).finished is not None
 
 
 def _cancelled_unsent(tmp_path: Path, *, remote_job_id: str | None = _REMOTE_ID):
@@ -2922,3 +3040,64 @@ def test_progress_is_requested_for_jobs_with_somewhere_to_look(tmp_path: Path) -
     assert [[target.job_id for target in batch] for batch in runner.progress_requests] == [[job.id]]
     assert controller.read_cluster_progress([nowhere.id]) == [nowhere.id]
     assert len(runner.progress_requests) == 1
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+@pytest.mark.parametrize("tied", [True, False])
+def test_cancelled_job_cannot_recover_replacement_output(
+    tmp_path: Path, old_first: bool, tied: bool
+) -> None:
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.domain.models import MuonSite
+    from mufinder.services.site_relaxations import record_site_relaxation
+
+    controller, _, document, old, ended = _ended_cluster_setup(tmp_path, "cancelled")
+    old.workflow_stage = WorkflowStage.MUON_RELAXATION
+    old.calc_type = "castep_positivemuon_relaxation"
+    old.dismissed_at = utc_now()
+    old.submitted_at = old.created_at
+    new = make_job(
+        old.label,
+        workflow_stage=old.workflow_stage,
+        calc_type=old.calc_type,
+        status="running",
+        execution_target="scarf",
+        remote_job_id="5555",
+        remote_directory=_REMOTE_DIR,
+    )
+    new.submitted_at = old.submitted_at if tied else old.submitted_at + timedelta(seconds=1)
+    document.jobs[new.id] = new
+    run = _tracked_run(controller, document, new, "running")
+    site = MuonSite()
+    document.sites[site.id] = site
+    for job in [old, new] if old_first else [new, old]:
+        target = controller.check_target(job, on_request=True)
+        expected = job is new and not tied
+        assert target is not None and target.read_output is expected
+        update = controller.apply_evidence(
+            job.id,
+            _seen(
+                SchedulerState.COMPLETED,
+                OutputState.COMPLETE,
+                parsed=_COMPLETE,
+                remote_job_id=job.remote_job_id,
+                on_request=True,
+            ),
+        )
+        assert (update.finished is not None) is expected
+        if update.finished is not None:
+            record_site_relaxation(
+                document, site, run, job, total_energy_eV=-1.0, fractional_position=(0.2, 0.3, 0.4)
+            )
+            result = Result(calculation_run_id=run.id, result_type=job.calc_type)
+            document.results[result.id] = result
+            controller.complete_job_with_result(
+                job, result=result, warnings=[], convergence_achieved=True
+            )
+    service = ProjectService()
+    service.save_project(document)
+    reopened = service.load_project(document.project_root)
+    assert reopened.jobs[old.id].status == JobStatus.ENDED
+    assert reopened.jobs[new.id].status == (JobStatus.ACTIVE if tied else JobStatus.COMPLETED)
+    assert set(reopened.runs) == {ended.id, run.id}
+    assert reopened.sites[site.id].relaxation_run_id == (None if tied else run.id)

@@ -1918,6 +1918,8 @@ def test_a_finished_cluster_job_whose_result_cannot_be_recorded_fails_with_the_r
     service = ProjectService()
     doc = service.create_project(tmp_path / "record_fails.mufinder", "RecordFails")
     job = add_dashboard_job(service, doc, "f0", JobStatus.DEFINED)
+    # The retrieval must have an owned destination before recording can fail.
+    (doc.project_root / "files" / job.workflow_stage.value / job.label).mkdir(parents=True)
     job.execution_target = "SCARF"
     job.remote_job_id = "4127731"
     job.remote_directory = "/remote/f0"

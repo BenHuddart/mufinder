@@ -94,7 +94,11 @@ from mufinder.science.spglib_compat import (
 )
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.services.hessian_wording import hessian_verdict_wording
-from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING, job_seed_name
+from mufinder.services.job_paths import (
+    QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    job_seed_name,
+    conflicting_relaxation_outputs,
+)
 from mufinder.services.job_results import parse_numeric, total_energy_for_job
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -4901,7 +4905,7 @@ def completed_muon_relaxation_sources(
     if document is None:
         return []
     sources: list[CompletedRelaxationAnalysisSource] = []
-    seen: set[UUID] = set()
+    seen = {job_id for ids in conflicting_relaxation_outputs(document).values() for job_id in ids}
     rows_by_job = muon_relaxation_rows_by_job(document)
     site_by_run_id = {
         site.relaxation_run_id: site

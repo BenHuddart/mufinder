@@ -1203,13 +1203,21 @@ class ParameterDialog(QDialog):
 
             locked = self._is_locked_name(name)
             editor: ParamEditorBase | None = None
-            if locked:
+            if (
+                self._read_only
+                and self._seeded_from_values
+                and not locked
+                and name not in self._values
+                and not self._is_untouched_mixed(name)
+            ):
+                value_widget: QWidget = QLabel("Unknown", self._table_widget)
+            elif locked:
                 raw_locked = self._locked_values.get(name, "Variable (set by workflow)")
                 if isinstance(raw_locked, bool):
                     value_text = "TRUE" if raw_locked else "FALSE"
                 else:
                     value_text = str(raw_locked)
-                value_widget: QWidget = QLabel(value_text, self._table_widget)
+                value_widget = QLabel(value_text, self._table_widget)
                 value_widget.setEnabled(False)
             else:
                 editor = create_param_editor(
