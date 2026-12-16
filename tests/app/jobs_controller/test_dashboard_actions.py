@@ -27,7 +27,7 @@ from mufinder.domain.models import CalculationRun, ProvenanceRecord
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import job_stage_key, job_stage_name
-from mufinder.services.ssh_client import SSHAuthenticationError, SSHCredentials
+from mufinder.services.ssh_client import SSHAuthenticationError, SSHCredentials, SignInFailure
 from tests.support.jobs import make_job, set_job_state
 from mufinder.domain.text import plural
 from tests.support.cluster_ssh import FakeSSH
@@ -1009,10 +1009,37 @@ def test_main_window_disconnected_refresh_prompts_password_for_password_cluster(
     window.close()
 
 
+@pytest.mark.parametrize(
+    ("first_error", "prompts"),
+    [
+        (SSHAuthenticationError("SSH key authentication failed: private key is encrypted"), True),
+        # An encrypted PEM key: Paramiko's error is not an authentication failure.
+        (
+            SSHAuthenticationError(
+                "SSH authentication failed: encountered RSA key, expected OPENSSH key",
+                reason=SignInFailure.PASSPHRASE_NEEDED,
+                secret_may_help=True,
+            ),
+            True,
+        ),
+        # A passphrase cannot help with a missing key file, so none is asked for.
+        (
+            SSHAuthenticationError(
+                "SSH authentication failed: No such file or directory",
+                reason=SignInFailure.KEY_UNREADABLE,
+                secret_may_help=False,
+            ),
+            False,
+        ),
+    ],
+    ids=["encrypted", "encrypted-pem", "missing-key-file"],
+)
 def test_main_window_disconnected_refresh_prompts_passphrase_for_key_cluster(
     main_window,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    first_error: SSHAuthenticationError,
+    prompts: bool,
 ) -> None:
     window = main_window
     service = ProjectService()
@@ -1051,7 +1078,7 @@ def test_main_window_disconnected_refresh_prompts_passphrase_for_key_cluster(
     def _connect(config, password=None):
         connect_calls.append((config.name, password))
         if password is None:
-            raise SSHAuthenticationError("SSH key authentication failed: private key is encrypted")
+            raise first_error
         window._cluster_runner._connected = True
         window._cluster_runner._connected_cluster_name = config.name
 
@@ -1075,11 +1102,22 @@ def test_main_window_disconnected_refresh_prompts_passphrase_for_key_cluster(
         lambda _parent, title, *_args, **_kwargs: warnings.append(title),
     )
 
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, *_args, **_kwargs: warnings.append(title),
+    )
+
     window._jobs._on_refresh_cluster_queue()
 
-    assert connect_calls == [("Redwood", None), ("Redwood", "secret-passphrase")]
-    assert refresh_calls == ["refresh"]
-    assert warnings == []
+    if prompts:
+        assert connect_calls == [("Redwood", None), ("Redwood", "secret-passphrase")]
+        assert refresh_calls == ["refresh"]
+        assert warnings == []
+    else:
+        assert connect_calls == [("Redwood", None)]
+        assert refresh_calls == []
+        assert warnings == ["Queue refresh failed"]
     window.close()
 
 

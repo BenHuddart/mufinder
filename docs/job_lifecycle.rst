@@ -1002,7 +1002,8 @@ actions:
        ``Inspect…``'s slot. ``JobsController`` first connects to each cluster
        ``JobExecutionController.check_now_waits_for_connection`` names, through
        the connect path ``Refresh queue`` uses (asking for credentials when the
-       profile needs them), then checks; a cluster it cannot reach is named in a
+       profile needs them or a sign-in failed in a way a passphrase or password
+       can change), then checks; a cluster it cannot reach is named in a
        warning and its jobs are left as they were. Active jobs and settled ended
        jobs are not offered it: the automatic checks and ``Refresh queue`` cover
        them.

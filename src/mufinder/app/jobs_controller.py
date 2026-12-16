@@ -3123,7 +3123,10 @@ class JobsController(QObject):
             return config.name, None
         except Exception as exc:  # noqa: BLE001
             auth_method = config.auth_method.strip().lower()
-            needs_credentials = auth_method == "password" or isinstance(exc, SSHAuthenticationError)
+            # Ask only when a password or passphrase could change the outcome.
+            needs_credentials = auth_method == "password" or (
+                isinstance(exc, SSHAuthenticationError) and exc.secret_may_help
+            )
             if not needs_credentials:
                 return config.name, format_cluster_connection_error(config, exc)
         credentials = prompt_for_cluster_credentials(self._parent(), config)

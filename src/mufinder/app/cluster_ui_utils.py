@@ -27,6 +27,7 @@ from mufinder.services.ssh_client import (
     SSHProtocolBannerError,
     SSHTransportError,
     SSHUnknownHostKeyError,
+    SignInFailure,
 )
 
 
@@ -273,21 +274,15 @@ def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> Wa
         )
 
     if isinstance(exc, SSHAuthenticationError):
-        check = (
-            "Check the username and password in Setup > HPC clusters."
-            if config.auth_method == "password"
-            else "Check the username, SSH key path and key passphrase in Setup > HPC clusters."
-        )
-        return WarningText(
-            f"Authentication failed for {config.username}@{config.hostname}.", (check,), raw
-        )
+        return _sign_in_warning(config, exc, raw)
 
     if isinstance(exc, SSHProtocolBannerError):
+        host = "jump host name" if exc.endpoint == "jump" else "cluster hostname"
         return WarningText(
             f"{exc.hostname}:{exc.port} accepted the connection but is not answering as an "
             "SSH server.",
             (
-                "Check the cluster hostname and SSH port in Setup > HPC clusters.",
+                f"Check the {host} and SSH port in Setup > HPC clusters.",
                 "Check VPN or network access.",
                 "Try again: the login node may have closed the connection under load.",
             ),
@@ -295,17 +290,70 @@ def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> Wa
         )
 
     if isinstance(exc, SSHTransportError):
-        return WarningText(
-            f"Could not establish an SSH session to {config.hostname}:{config.port}.",
-            (
+        if exc.endpoint == "jump":
+            checks: tuple[str, ...] = (
+                "Check VPN or network access.",
+                "Check the jump host name and port in Setup > HPC clusters.",
+                "Check that the jump host's SSH service is available.",
+            )
+        elif config.jump_host_enabled:
+            # The jump host was reached, so the network to it is not in question.
+            checks = (
+                "Check the hostname and port in Setup > HPC clusters.",
+                "Check that the cluster's SSH service is available.",
+            )
+        else:
+            checks = (
                 "Check VPN or network access.",
                 "Check the hostname, port and proxy settings in Setup > HPC clusters.",
                 "Check that the cluster's SSH service is available.",
-            ),
+            )
+        return WarningText(
+            f"Could not establish an SSH session to {endpoint_label(config, exc.endpoint)}.",
+            checks,
             raw,
         )
 
     return WarningText(f"Could not connect to {config.name}.", (), raw)
+
+
+def _sign_in_warning(config: ClusterConfig, exc: SSHAuthenticationError, raw: str) -> WarningText:
+    """Return the warning for a sign-in to the endpoint ``exc`` names that failed."""
+
+    if exc.endpoint == "jump":
+        username, hostname = config.jump_username, config.jump_hostname
+        method, key_path = config.jump_auth_method, config.jump_key_path
+        who = f"the jump host {username}@{hostname}"
+        where = "under Jump host in Setup > HPC clusters"
+    else:
+        username, hostname = config.username, config.hostname
+        method, key_path = config.auth_method, config.key_path
+        who = f"{username}@{hostname}"
+        where = "in Setup > HPC clusters"
+    failed = f"Authentication failed for {who}"
+    if method.strip().lower() == "password":
+        return WarningText(f"{failed}.", (f"Check the username and password {where}.",), raw)
+    key_file = f"the SSH key file {key_path.strip()}"
+    path_check = f"Check the SSH key path {where}."
+    if exc.reason is SignInFailure.KEY_UNREADABLE:
+        return WarningText(f"{failed}: {key_file} could not be read.", (path_check,), raw)
+    if exc.reason is SignInFailure.PASSPHRASE_NEEDED:
+        return WarningText(
+            f"{failed}: {key_file} needs a passphrase.",
+            ("Enter the key passphrase when MuFinder asks for a password or passphrase.",),
+            raw,
+        )
+    if exc.reason is SignInFailure.PASSPHRASE_NOT_ACCEPTED:
+        return WarningText(
+            f"{failed}: {key_file} could not be opened with the passphrase entered.",
+            ("Check the key passphrase.", path_check),
+            raw,
+        )
+    return WarningText(
+        f"{failed}: the server did not accept the sign-in.",
+        (f"Check the username, SSH key path and key passphrase {where}.",),
+        raw,
+    )
 
 
 def cluster_not_set_up_warning(name: str) -> WarningText:
