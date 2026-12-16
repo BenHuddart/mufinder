@@ -18,7 +18,8 @@ shared homes, styling, UI text case, confirmations, constants. Do not report tho
 see such a rule broken and the gates passed, report it once as a gap in the harness.
 
 The review covers what no test can decide: whether the change is correct, and whether it
-is in proportion to what was asked.
+is in proportion to what was asked. It may also suggest a better way to do the same thing,
+under *Suggestions* below.
 
 ## Before you start
 
@@ -42,8 +43,8 @@ Read anything you need to. Report a problem only when it is one of these:
    not do.
 5. **Not what it says.** The change does not do what its description claims.
 6. **More than was asked.** Code, options, guards or text that the stated change does not
-   need, or a clearly simpler way to get the same result, or a new widget or main-window
-   test for behaviour a lower-layer test already decides.
+   need, or a new widget or main-window test for behaviour a lower-layer test already
+   decides.
 7. **Poor scaling.** See *Performance* below.
 
 Do not report:
@@ -62,6 +63,36 @@ Do not report:
 - Problems that are the same on `main` go in a separate list headed "Also on main", one
   line each. They become issues, not fixes in this change.
 
+## Suggestions
+
+A finding says the change is wrong. A suggestion says it works, but there is a better way
+to do what it does: a better algorithm, less work, or a simpler design. List suggestions
+under their own heading, after the findings, in the first round only. Give at most two;
+"None" is a normal result.
+
+Each suggestion gives:
+
+- the code it replaces, by file and line, and the specific alternative;
+- the gain: a measured time or an operation count at a realistic input size, or the code,
+  state or concept it removes;
+- what it costs or risks, and how to check that the results stay the same.
+
+Leave out a suggestion without a concrete gain, and one that reopens a decision recorded in
+the pull request. A cost that the diff makes worse in a way *Performance* lists is a
+finding, not a suggestion.
+
+The author gives each suggestion one outcome:
+
+| Outcome | When |
+|---|---|
+| Adopt | The author has confirmed the gain, behaviour stays the same, and the rewrite stays within the code this change already touches. A speed gain must substantially shorten a wait of more than about 200 ms; a simplification must leave less to maintain. |
+| File an issue | It is worth doing, but is larger than this change. |
+| Decline | Anything else. Give the reason or the measurement in one line. |
+
+A suggestion never blocks a merge, and its outcome is not argued again in a later round.
+The author is judging criticism of their own approach, so whoever merges the change reads
+the reasons for the declined ones first.
+
 ## What the author does with a finding
 
 | Finding | Action |
@@ -72,8 +103,8 @@ Do not report:
 | Asks for more caveats in app text | Decline. The app states a concise verdict; the user guide carries the caveats. |
 | Does not clear the bar | Decline in one line. |
 
-Choose the plainest fix. Record the outcome of every finding in the pull request body
-under a "Reviews" heading.
+Choose the plainest fix. Record the outcome of every finding and every suggestion in the
+pull request body under a "Reviews" heading.
 
 Ask the maintainer before fixing when the fix needs a new behaviour rule, reverses a
 decision recorded in the pull request, or is larger than the problem it answers.
@@ -81,9 +112,9 @@ decision recorded in the pull request, or is larger than the problem it answers.
 ## Rounds
 
 1. One full review of the change.
-2. If the author made fixes, one more review of the fix commits only
-   (`git diff <reviewed commit>..HEAD`). It asks two things: is each fix correct, and did
-   it break anything.
+2. If the author made fixes or adopted a suggestion, one more review of those commits only
+   (`git diff <reviewed commit>..HEAD`). It asks two things: is each one correct, and did
+   it break anything. It makes no new suggestions.
 3. No further rounds unless the maintainer asks. What remains is listed as follow-ups in
    the pull request.
 

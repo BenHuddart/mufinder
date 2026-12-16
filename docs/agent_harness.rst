@@ -59,7 +59,7 @@ Use these documents as the first stop for common tasks:
 - :doc:`/job_lifecycle` is the job state-transition contract.
 - :doc:`/ui_text` is the style for every string the application shows.
 - ``REVIEW.md`` at the repository root says what a review reports, what the author does
-  with each finding and when the review stops.
+  with each finding and suggestion, and when the review stops.
 
 Executable guardrails
 ---------------------
