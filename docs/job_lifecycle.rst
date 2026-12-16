@@ -556,8 +556,8 @@ connection state (``is_connected``, ``connected_cluster_name``,
 No GUI-thread call blocks on the worker. High-level flows are fire-and-forget
 with a purpose-built signal (``connect_async`` / ``connect_finished``,
 ``check_remote_dirs`` / ``remote_dirs_checked``, ``check_jobs`` /
-``job_checked`` and ``queue_checked``, ``cancel`` / ``job_cancelled``,
-``submit_batch`` with its progress signals). Low-level helpers use
+``job_checked`` and ``queue_checked``, ``cancel`` / ``job_cancelled`` and
+``cancels_failed``, ``submit_batch`` with its progress signals). Low-level helpers use
 ``ClusterController.operation_finished(request_id, kind, result, error)``,
 which fires on every exit path so a control disabled while an operation is
 pending is always re-enabled (an operation still queued when the window closes
@@ -573,6 +573,15 @@ connection retried.
   emits ``job_cancelled``; with no scheduler job ID nothing is sent or
   emitted. ``cancel_scheduler_job(remote_job_id)`` sends it and emits nothing,
   for a job the project already shows ``cancelled``.
+
+  ``ClusterController.cancel`` takes the ``(job_id, remote_job_id)`` pairs of
+  one cancel request and makes them in order as one task on the worker. Each
+  cancel the scheduler takes emits ``job_cancelled`` as it is made. Those that
+  raise, because the scheduler refused or the connection was lost, are
+  collected and emitted together as ``cancels_failed`` (``(job_id,
+  remote_job_id, error)`` each) once the last has been tried, so one request
+  gives at most one warning, whatever the jobs' order. Closing skips the
+  cancels of a request not yet made, as it skips queued work.
 - ``check_jobs(targets)`` reports evidence; see :ref:`cluster-checks`.
 - ``scheduler_job_is_active`` guards the deletion of an old run's folder before
   a resubmission. An ``sacct`` failure other than disabled accounting is an
@@ -609,8 +618,8 @@ waits for the worker, and it waits a bounded time at most:
 
 A busy dialog, ``Closing the cluster connection…``, appears once the wait
 lasts more than a moment (``mufinder.app.blocking_call.wait_for_event``).
-While closing, a failed check and a failed late cancel of an abandoned batch's
-job are not reported, and once the connection is closed under the worker the
+While closing, a failed check, a failed cancel and a failed late cancel of an
+abandoned batch's job are not reported, and once the connection is closed under the worker the
 evidence of a check still running is dropped, since a closed connection can
 look like a missing file. The project is saved before the wait, and again
 after it when a job's result or a cut-off submission's note arrived during it
@@ -969,7 +978,15 @@ actions:
        ID on the connected cluster (``can_cancel_on_cluster``); any other
        cluster job is cancelled in the project, the status bar says so, and the
        job records that its scheduler was not told (see :ref:`awaiting-answer`).
-       A job being submitted is cancelled through the worker.
+       A job being submitted is cancelled through the worker. A cancel the
+       scheduler refuses, or that a lost connection ends, leaves the job
+       ``active``, since it may still be queued or running, and ``Cancel``
+       tries again. The cancels of one request that failed are named in one
+       ``Cluster cancellation failed`` warning
+       (``cluster_ui_utils.cancel_failures_warning``), with each raw error under
+       Details, and the status bar says how many failed. The scheduler may
+       have refused because the job had already ended, so the warning says
+       only that a job still queued or running carries on.
    * - ``Inspect…``
      - ``ended`` other than ``cancelled`` (the failed-job dialog, see
        :ref:`job-failure-reasons`), and running pristine and muon relaxations
@@ -1098,7 +1115,9 @@ state: nothing is left to cancel.
      - ``job_cancelled`` from the finished process, or a local check that finds
        no process (``interrupted``)
    * - cluster, scheduler job ID on the connected cluster
-     - ``active``, the cancel sent through the worker; ``Cancel`` sends it again
+     - ``active``, the cancel sent through the worker; ``Cancel`` sends it
+       again. A cancel that fails is named in a warning, and the job waits on,
+       ``active``, in the Job Dashboard
      - ``job_cancelled`` from the worker, or a check the scheduler answers with
        ``cancelled``, ``completed``, ``timed_out`` or ``failed``
    * - cluster, not connected or no scheduler job ID

@@ -81,6 +81,7 @@ from mufinder.domain.models import (
 from mufinder.app.cluster_submission_dialog import ClusterSubmissionDialog
 from mufinder.app.cluster_ui_utils import (
     WarningText,
+    cancel_failures_warning,
     cluster_not_set_up_warning,
     connection_failures_warning,
     format_cluster_connection_error,
@@ -315,6 +316,7 @@ class JobsController(QObject):
         self._cluster_runner.abandoned_job_cancel_failed.connect(
             self._on_abandoned_cluster_job_cancel_failed
         )
+        self._cluster_runner.cancels_failed.connect(self._on_cluster_cancels_failed)
         # Emitted while the window closes; the close saves what it records.
         self._cluster_runner.submission_cut_off.connect(
             lambda job_id: self._job_execution.note_submission_cut_off(job_id)
@@ -1818,9 +1820,8 @@ class JobsController(QObject):
         cancelled = 0
         uncontacted: dict[str, str] = {}
         project_only = 0
-        # Local jobs first: a failed cluster cancel's warning runs the event loop, where a
-        # killed local job's freed slot would start a queued job still to be cancelled.
-        for job in sorted(jobs, key=lambda job: job.execution_target != "local"):
+        on_cluster: list[tuple[UUID, str]] = []
+        for job in jobs:
             if job.status != JobStatus.ACTIVE:
                 continue
             if job.execution_target == "local":
@@ -1837,18 +1838,13 @@ class JobsController(QObject):
                 project_only += 1
                 continue
             else:
-                try:
-                    self._cluster_runner.cancel(job.id, (job.remote_job_id or "").strip())
-                except Exception as exc:  # noqa: BLE001
-                    show_detailed_warning(
-                        self._parent(),
-                        "Cluster cancellation failed",
-                        f"'{job.label}' was not cancelled: the request to cancel scheduler job "
-                        f"{(job.remote_job_id or '').strip()} on {job.execution_target} failed.",
-                        details=str(exc),
-                    )
-                    continue
+                on_cluster.append((job.id, (job.remote_job_id or "").strip()))
             cancelled += 1
+        # One request, after every local job is cancelled: the cancels the scheduler
+        # refuses come back in one warning, whose event loop would let a killed local
+        # job's freed slot start a queued job still to be cancelled.
+        if on_cluster:
+            self._cluster_runner.cancel(on_cluster)
 
         requested = f"Cancellation requested for {plural(cancelled, 'job')}"
         if project_only:
@@ -2984,6 +2980,24 @@ class JobsController(QObject):
                 "Check the command paths in Setup > HPC clusters.",
             ),
             details=message,
+        )
+
+    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str]]) -> None:
+        """Say which cancels of one request the cluster did not make; the jobs stay active."""
+
+        jobs = self._document.jobs if self._document is not None else {}
+        named: list[tuple[str, str, str]] = []
+        cluster = ""
+        for job_id, remote_job_id, error in failures:
+            job = jobs.get(job_id)
+            named.append((f"'{job.label}'" if job is not None else "a job", remote_job_id, error))
+            cluster = cluster or (job.execution_target.strip() if job is not None else "")
+        cluster = cluster or self._cluster_runner.connected_cluster_name or "the cluster"
+        self._deps.status_bar().showMessage(
+            f"Could not cancel {plural(len(failures), 'job')} on {cluster}"
+        )
+        show_detailed_warning(
+            self._parent(), "Cluster cancellation failed", *cancel_failures_warning(cluster, named)
         )
 
     def _on_abandoned_cluster_job_cancel_failed(

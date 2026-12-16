@@ -482,3 +482,53 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
 
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "trust")
     assert ui_module.prompt_to_trust_host_key(None, _config(), exc) is True
+
+
+@pytest.mark.parametrize(
+    ("failures", "summary", "details"),
+    [
+        pytest.param(
+            [("'c0'", "412770", "scancel: error ")],
+            "Could not cancel 'c0' (scheduler job 412770) on SCARF. If it is still queued or "
+            "running, it carries on.",
+            "scancel: error",
+            id="one",
+        ),
+        # A job still being submitted has no scheduler job ID to name.
+        pytest.param(
+            [("'s0'", "", "Cluster connection is not active.")],
+            "Could not cancel 's0' on SCARF. If it is still queued or running, it carries on.",
+            "Cluster connection is not active.",
+            id="no-scheduler-job-id",
+        ),
+        pytest.param(
+            [("'c0'", "1", "refused"), ("a job", "2", "lost")],
+            "Could not cancel 2 jobs on SCARF. Any of them still queued or running carries on.\n"
+            "'c0' (scheduler job 1)\na job (scheduler job 2)",
+            "'c0' (scheduler job 1)\nrefused\n\na job (scheduler job 2)\nlost",
+            id="several",
+        ),
+    ],
+)
+def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_details(
+    failures, summary, details
+) -> None:
+    warning = ui_module.cancel_failures_warning("SCARF", failures)
+
+    assert warning.summary == summary
+    assert warning.details == details
+    assert warning.checks[0] == "Use Cancel in the Job Dashboard to try again."
+    assert warning.checks[1].startswith("Use Refresh queue in the status bar to see")
+
+
+def test_cancel_failures_warning_names_the_first_few_jobs_and_counts_the_rest() -> None:
+    failures = [(f"'c{index}'", str(index), "lost") for index in range(8)]
+
+    warning = ui_module.cancel_failures_warning("SCARF", failures)
+
+    lines = warning.summary.splitlines()
+    assert lines[0].startswith("Could not cancel 8 jobs on SCARF.")
+    assert lines[1:] == [f"'c{index}' (scheduler job {index})" for index in range(5)] + [
+        "and 3 more"
+    ]
+    assert "'c7' (scheduler job 7)\nlost" in warning.details

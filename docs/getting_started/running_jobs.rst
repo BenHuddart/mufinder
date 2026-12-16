@@ -774,6 +774,17 @@ for the current row.
    check finds its complete output or you run it again. A job whose
    submission was cut off when MuFinder closed is treated the same way.
 
+   If the scheduler refuses the cancel, or the connection drops while it is
+   asked, a ``Cluster cancellation failed`` warning names the job and its
+   scheduler job ID, with the scheduler's own message under ``Details``, and
+   the status bar says the cancel failed. Jobs cancelled together share one
+   warning. The job stays active, since it may still be queued or running, so
+   ``Cancel`` can try again, and ``Refresh queue`` shows whether it is still on
+   the cluster. A scheduler may also refuse to cancel a job that has just
+   ended; the next check then settles it as usual. A job whose row you
+   removed stays on the Job Dashboard in the same way until its cancel is
+   confirmed.
+
 ``Inspect…``
    Shows why a failed or stopped job failed (see `When a job fails`_). On a
    running relaxation it opens the progress dialog (see `Watching a

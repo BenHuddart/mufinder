@@ -687,7 +687,7 @@ def test_a_check_finds_an_unsent_cancel_still_running_so_cancel_reaches_the_sche
     assert row_actions(window, job_row(window, job.id)) == ("Cancel", "", "")
 
     sent: list[tuple] = []
-    monkeypatch.setattr(window._cluster_runner, "cancel", lambda *args: sent.append(args))
+    monkeypatch.setattr(window._cluster_runner, "cancel", sent.extend)
     window._jobs.cancel_jobs([job])
 
     assert sent == [(job.id, "700")]
@@ -728,7 +728,7 @@ def test_a_cancel_the_scheduler_confirmed_never_offers_check_now(
     monkeypatch.setattr(
         window._cluster_runner,
         "cancel",
-        lambda job_id, _remote: window._jobs._on_cluster_job_cancelled(job_id),
+        lambda requests: [window._jobs._on_cluster_job_cancelled(job_id) for job_id, _ in requests],
     )
 
     window._jobs.cancel_jobs([job])

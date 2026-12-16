@@ -20,7 +20,8 @@ the window open.
 
 Two asynchronous styles are used:
 
-* **Fire-and-forget with forwarded signals** (``check_jobs``, ``cancel``,
+* **Fire-and-forget with forwarded signals** (``check_jobs``,
+  ``cancel``/``job_cancelled`` and ``cancels_failed``,
   ``connect_async``/``connect_finished``,
   ``check_remote_dirs``/``remote_dirs_checked``,
   ``check_remote_files``/``remote_files_checked``,
@@ -42,7 +43,7 @@ Two asynchronous styles are used:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from itertools import count
 import threading
@@ -201,6 +202,9 @@ class ClusterController(QObject):
     # job_id, remote_job_id, error: a job submitted after its batch was
     # abandoned could not be cancelled on the scheduler.
     abandoned_job_cancel_failed = Signal(object, str, str)
+    # [(job_id, remote_job_id, error)]: the cancels of one :meth:`cancel`
+    # request that failed, reported once the last of them was tried.
+    cancels_failed = Signal(object)
     # job_id: closing cut off this job's submit, or gave up waiting for it, so
     # whether the scheduler took the job is unknown. Emitted by shutdown.
     submission_cut_off = Signal(object)
@@ -209,6 +213,8 @@ class ClusterController(QObject):
     _check_finished = Signal()
     # Internal: a late cancel failed on the worker; forwarded unless closing.
     _late_cancel_failed = Signal(object, str, str)
+    # Internal: cancels of one request failed on the worker; forwarded unless closing.
+    _cancels_failed = Signal(object)
     # Internal: marshals a fire-and-forget callable onto the worker thread.
     _async_task = Signal(object)
     # Internal: marshals the closing disconnect onto the worker thread.
@@ -277,6 +283,7 @@ class ClusterController(QObject):
         self._runner.connection_status_changed.connect(self._on_connection_status_changed)
         self._check_finished.connect(self._on_check_finished)
         self._late_cancel_failed.connect(self._forward_late_cancel_failed)
+        self._cancels_failed.connect(self._forward_cancels_failed)
         # Connected before any outside listener, so a job stops counting as
         # being submitted before its result is applied.
         self.job_submit_finished.connect(self._on_job_submit_finished)
@@ -340,7 +347,7 @@ class ClusterController(QObject):
             self._late_cancel_failed.emit(job_id, remote_job_id, str(exc))
 
     # While closing, a failure is no news and a warning would hold the window
-    # open, so the two failure signals are dropped as they arrive. Evidence
+    # open, so the three failure signals are dropped as they arrive. Evidence
     # gathered once the connection was closed under the worker may be the
     # closed connection's doing, so it is dropped too; the next check looks again.
     @Slot(str)
@@ -352,6 +359,11 @@ class ClusterController(QObject):
     def _forward_late_cancel_failed(self, job_id: Any, remote_job_id: str, error: str) -> None:
         if not self._closing:
             self.abandoned_job_cancel_failed.emit(job_id, remote_job_id, error)
+
+    @Slot(object)
+    def _forward_cancels_failed(self, failures: Any) -> None:
+        if not self._closing:
+            self.cancels_failed.emit(failures)
 
     @Slot(object, object)
     def _forward_job_checked(self, job_id: Any, evidence: Any) -> None:
@@ -503,8 +515,31 @@ class ClusterController(QObject):
         batch = list(targets)
         self._async_task.emit(lambda: self._runner.read_geometry_progress(batch))
 
-    def cancel(self, job_id: Any, remote_job_id: str = "") -> None:
-        self._async_task.emit(lambda: self._runner.cancel(job_id, remote_job_id))
+    def cancel(self, requests: Iterable[tuple[Any, str]]) -> None:
+        """Cancel ``(job_id, remote_job_id)`` pairs on the scheduler, in order, on the worker.
+
+        Each cancel the scheduler takes is reported by ``job_cancelled`` as it
+        is made. Those that fail, because the scheduler refused or the
+        connection was lost, are reported together by :attr:`cancels_failed`
+        once the last one has been tried, so one request gives one report.
+        """
+
+        batch = [(job_id, str(remote_job_id or "")) for job_id, remote_job_id in requests]
+        if batch:
+            self._async_task.emit(lambda: self._run_cancel(batch))
+
+    def _run_cancel(self, requests: list[tuple[Any, str]]) -> None:
+        failures: list[tuple[Any, str, str]] = []
+        for job_id, remote_job_id in requests:
+            # Closing skips the cancels not yet made, as it skips queued work.
+            if self._tasks.closing.is_set():
+                break
+            try:
+                self._runner.cancel(job_id, remote_job_id)
+            except Exception as exc:  # noqa: BLE001 - reported to the GUI
+                failures.append((job_id, remote_job_id.strip(), str(exc) or type(exc).__name__))
+        if failures:
+            self._cancels_failed.emit(failures)
 
     def connect_async(self, config: ClusterConfig, *, credentials: SSHCredentials) -> None:
         """Connect on the worker thread; result is delivered via connect_finished.

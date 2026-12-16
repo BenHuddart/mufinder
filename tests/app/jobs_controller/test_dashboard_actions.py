@@ -29,6 +29,7 @@ from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import job_stage_key, job_stage_name
 from mufinder.services.ssh_client import SSHAuthenticationError, SSHCredentials
 from tests.support.jobs import make_job, set_job_state
+from mufinder.domain.text import plural
 from tests.support.cluster_ssh import FakeSSH
 from tests.support.qt import pump_until
 from mufinder.services.cluster_status import ClusterConnectionTone
@@ -1719,7 +1720,7 @@ def test_cancelling_a_job_that_is_still_being_submitted_goes_to_the_cluster(
     window._document = doc
     monkeypatch.setattr(window._cluster_runner, "is_submitting", lambda job_id: job_id == job.id)
     requested: list[tuple] = []
-    monkeypatch.setattr(window._cluster_runner, "cancel", lambda *args: requested.append(args))
+    monkeypatch.setattr(window._cluster_runner, "cancel", requested.extend)
 
     window._jobs.cancel_jobs([job])
 
@@ -1749,7 +1750,7 @@ def test_cancel_reports_jobs_the_cluster_was_and_was_not_asked_about_separately(
     window._cluster_runner._connected_cluster_name = "SCARF"
     window._document = doc
     requested: list[tuple] = []
-    monkeypatch.setattr(window._cluster_runner, "cancel", lambda *args: requested.append(args))
+    monkeypatch.setattr(window._cluster_runner, "cancel", requested.extend)
 
     window._jobs.cancel_jobs(jobs)
 
@@ -1761,42 +1762,112 @@ def test_cancel_reports_jobs_the_cluster_was_and_was_not_asked_about_separately(
     window.close()
 
 
-def test_cancel_cancels_local_jobs_before_a_failed_cluster_cancel_warns(
-    main_window, tmp_path, monkeypatch
-):
-    # Issue 111: the warning runs the event loop, where a killed local job's freed
-    # slot would start a queued local job still to be cancelled.
-    window = main_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "cancel_order.mufinder", "CancelOrder")
-    cluster_job = add_dashboard_job(service, doc, "c0", JobStatus.DEFINED)
-    cluster_job.execution_target = "SCARF"
-    service.submit_job(cluster_job)
-    cluster_job.remote_job_id = "412770"
-    local_jobs = [add_dashboard_job(service, doc, label, "running") for label in "ab"]
+class _RefusingScheduler:
+    """A scheduler that refuses to cancel the scheduler job IDs in ``refused``.
+
+    Its ``cancel`` runs on the cluster worker thread, as a real scheduler's does.
+    """
+
+    def __init__(self, refused: set[str]) -> None:
+        self.refused = refused
+        self.cancels: list[str] = []
+
+    def cancel(self, _ssh, remote_job_id: str) -> None:
+        self.cancels.append(remote_job_id)
+        if remote_job_id in self.refused:
+            raise RuntimeError(f"scancel: error: Kill job error on job id {remote_job_id}")
+
+
+def _cluster_jobs_on_scarf(window, service, doc, count: int) -> list:
+    jobs = []
+    for index in range(count):
+        job = add_dashboard_job(service, doc, f"c{index}", JobStatus.DEFINED)
+        job.execution_target = "SCARF"
+        service.submit_job(job)
+        job.remote_job_id = f"41277{index}"
+        jobs.append(job)
     window._cluster_runner._connected = True
     window._cluster_runner._connected_cluster_name = "SCARF"
     window._document = doc
+    return jobs
+
+
+@pytest.mark.parametrize(
+    ("count", "refused", "connected", "failed"),
+    [
+        pytest.param(1, {"412770"}, True, [0], id="one-refused"),
+        pytest.param(3, {"412770", "412772"}, True, [0, 2], id="some-of-several-refused"),
+        pytest.param(2, set(), False, [0, 1], id="connection-dropped"),
+    ],
+)
+def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
+    main_window, tmp_path, monkeypatch, count, refused, connected, failed
+):
+    # Issue 377: the cancel is made on the cluster worker, whose failure went unreported.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "cancel_refused.mufinder", "CancelRefused")
+    jobs = _cluster_jobs_on_scarf(window, service, doc, count)
+    runner = window._cluster_runner._runner
+    scheduler = _RefusingScheduler(refused)
+    runner._ssh = FakeSSH()
+    runner._ssh.is_connected = connected
+    runner._scheduler = scheduler
+    warnings: list[tuple] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, summary, checks=(), details=None: warnings.append(
+            (title, summary, tuple(checks), details, window.statusBar().currentMessage())
+        ),
+    )
+
+    window._jobs.cancel_jobs(jobs)
+
+    requested = f"Cancellation requested for {plural(count, 'job')}"
+    assert window.statusBar().currentMessage() == requested
+    assert pump_until(lambda: bool(warnings))
+    assert not pump_until(lambda: len(warnings) > 1, timeout=0.2)
+    title, summary, checks, details, status = warnings[0]
+    assert title == "Cluster cancellation failed"
+    for index in failed:
+        assert f"'c{index}' (scheduler job 41277{index})" in summary
+    assert details
+    assert checks
+    # The status bar no longer says the cancel went ahead.
+    assert status == f"Could not cancel {plural(len(failed), 'job')} on SCARF"
+    assert window.statusBar().currentMessage() == status
+    for index, job in enumerate(jobs):
+        if index in failed:
+            # It may still be running, so it stays active and Cancel is offered again.
+            assert job.status == JobStatus.ACTIVE
+        else:
+            assert job_status_word(job) == "cancelled"
+    assert scheduler.cancels == ([job.remote_job_id for job in jobs] if connected else [])
+    window.close()
+
+
+def test_cancel_cancels_local_jobs_before_the_cluster_ones(main_window, tmp_path, monkeypatch):
+    # Issue 111: a killed local job's freed slot must not start a queued local job
+    # still to be cancelled, so every local job is cancelled before a cluster
+    # cancel can report back.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "cancel_order.mufinder", "CancelOrder")
+    (cluster_job,) = _cluster_jobs_on_scarf(window, service, doc, 1)
+    local_jobs = [add_dashboard_job(service, doc, label, "running") for label in "ab"]
     events: list[str] = []
-
-    def _refuse(*_args) -> None:
-        events.append("cluster c0")
-        raise RuntimeError("connection lost")
-
-    monkeypatch.setattr(window._cluster_runner, "cancel", _refuse)
+    monkeypatch.setattr(
+        window._cluster_runner, "cancel", lambda requests: events.append(f"cluster {requests}")
+    )
     labels = {job.id: job.label for job in local_jobs}
     monkeypatch.setattr(
         window._local_runner, "cancel", lambda job_id: events.append(f"local {labels[job_id]}")
     )
-    monkeypatch.setattr(
-        jobs_controller_module,
-        "show_detailed_warning",
-        lambda _parent, title, _message, *_args, **_kwargs: events.append(title),
-    )
 
     window._jobs.cancel_jobs([local_jobs[0], cluster_job, local_jobs[1]])
 
-    assert events == ["local a", "local b", "cluster c0", "Cluster cancellation failed"]
+    assert events == ["local a", "local b", f"cluster {[(cluster_job.id, '412770')]}"]
     window.close()
 
 
