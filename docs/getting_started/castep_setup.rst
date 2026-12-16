@@ -141,18 +141,21 @@ visible. Until one is installed, MuFinder uses a small built-in keyword set:
 - Recovering parameters from imported relaxations is less complete (see
   :doc:`/user_guide/relaxation_import`).
 
-MuFinder says so in three places, each in two short sentences: some
-parameters are hidden, some results may not load, and setting the catalog up
-takes a minute or two. When a configured catalog was skipped, each also gives
-the reason.
+MuFinder says so in three places, each briefly. When a configured catalog was
+skipped, each also gives the reason.
 
-- At startup, a prompt headed ``No CASTEP keyword catalog`` offers ``Open
-  CASTEP setup…`` or ``Not now``; tick ``Don't show this again`` to stop it
-  appearing at later launches.
+- At startup, a prompt headed ``No CASTEP keyword catalog`` says that some
+  parameters are hidden, that some results may not load, and that setting the
+  catalog up takes a minute or two. It offers ``Open CASTEP setup…`` or ``Not
+  now``; tick ``Don't show this again`` to stop it appearing at later
+  launches.
 - Before a local or cluster submission, a ``No CASTEP keyword catalog``
-  question offers ``Open CASTEP setup…``, ``Submit anyway`` or ``Cancel``.
-  ``Submit anyway`` silences it for the rest of the session.
-- The status-bar indicator's tooltip (see `What the status bar shows`_).
+  question says that some of the jobs' results may not load and that setting
+  the catalog up first takes a minute or two. It offers ``Open CASTEP
+  setup…``, ``Submit anyway`` or ``Cancel``. ``Submit anyway`` silences it for
+  the rest of the session.
+- The status-bar indicator's tooltip says that some parameters are hidden and
+  some results may not load (see `What the status bar shows`_).
 
 Limitations
 -----------
