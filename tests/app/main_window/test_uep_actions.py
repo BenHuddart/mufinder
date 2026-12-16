@@ -188,7 +188,7 @@ def test_uep_deleted_row_does_not_reinherit_stale_status(
     monkeypatch.setattr(
         window._jobs,
         "cancel_jobs",
-        lambda jobs: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
+        lambda jobs, **_kw: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
     )
     service = ProjectService()
     doc = service.create_project(tmp_path / "uep_deleted_stale.mufinder", "UepDeletedStale")
@@ -565,7 +565,7 @@ def test_switching_uep_source_structure_updates_row_states_and_survives_reopen(
         monkeypatch.setattr(
             window._jobs,
             "cancel_jobs",
-            lambda jobs: cancelled.append([job.id for job in jobs]),
+            lambda jobs, **_kw: cancelled.append([job.id for job in jobs]),
         )
         _choose_source_structure(window, relaxed_a, qapp)
         assert window._uep_controller.jobs_for_keys(["source_03"]) == []

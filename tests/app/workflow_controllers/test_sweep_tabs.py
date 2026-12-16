@@ -538,6 +538,46 @@ def test_a_remove_sweep_whose_save_fails_says_so_in_its_status(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_sweep_whose_job_cancel_is_declined_says_the_job_stays_active(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    # Issue 382: Remove sweep goes whatever Cancel's reconnect question is answered;
+    # the question says so, and the status says the job was left active.
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    window._jobs.check_timer.stop()
+    job = jobs[page.finished[0]]
+    set_job_state(job, "running")
+    job.execution_target = "SCARF"
+    job.remote_job_id = "4242"
+    window._refresh_jobs_table()
+    offered: list[str] = []
+
+    def choose(_parent, title, *_args, default, detail="", **_kwargs):
+        if title == "Cluster not connected":
+            offered.append(detail)
+            return "keep"
+        return default
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", choose)
+
+    _menu_action(page, 0, "Remove sweep").trigger()
+
+    assert len(offered) == 1
+    assert offered[0].endswith(
+        "\n\nThe row is removed whichever you choose. If you don't cancel, the job stays "
+        "active in the Job Dashboard."
+    )
+    assert _tab_names(page) == ["Sweep 2"]
+    assert job.status == JobStatus.ACTIVE and job.id in window._document.jobs
+    assert (
+        window.statusBar()
+        .currentMessage()
+        .startswith("Removed sweep 'sweep'; left 1 job active in the Job Dashboard")
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
 def test_delete_and_backspace_do_not_remove_a_sweep(
     main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
 ) -> None:

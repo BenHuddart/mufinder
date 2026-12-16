@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 
 import mufinder.app.main_window as main_window_module
@@ -2285,6 +2285,36 @@ def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
     assert pump_until(lambda: on_scarf.status == JobStatus.ENDED)
     assert sent == [("SCARF", "412770")]
     window.close()
+
+
+def test_closing_the_window_while_cancel_connects_asks_and_cancels_nothing_more(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # The window closes while Cancel's reconnect is connecting: the connection is
+    # closed under it and fails, and nothing more is asked, connected to or cancelled.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "close_connecting.mufinder", "CloseConnecting")
+    on_redwood = _cluster_job(service, doc, "r0", "Redwood", "500")
+    on_glamdring = _cluster_job(service, doc, "g0", "Glamdring", "300")
+    window._document = doc
+    closing = window._cluster_runner._tasks.closing
+
+    def connect_until_closed():
+        # Connecting while the window closes; closing ends the connection attempt.
+        if closing.wait(10):
+            cluster_worker.failing.add("Redwood")
+
+    cluster_worker.connect_hook = connect_until_closed
+    cluster_worker.answers = ["reconnect", "keep"]
+    QTimer.singleShot(0, window.close)
+
+    window._jobs.cancel_jobs([on_redwood, on_glamdring])
+
+    assert len(cluster_worker.questions) == 1
+    assert cluster_worker.events == [("connect", "Redwood")]
+    for job in (on_redwood, on_glamdring):
+        assert job.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(job)
 
 
 def test_no_cluster_check_is_queued_while_cancel_asks_again(

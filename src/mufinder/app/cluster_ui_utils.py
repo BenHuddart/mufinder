@@ -516,6 +516,20 @@ def reconnect_to_cancel_question(
     )
 
 
+def removal_goes_ahead_note(rows: int, jobs: int) -> str:
+    """Return the line ``Cancel``'s reconnect question ends with when rows are being removed.
+
+    The removal was confirmed before the question, so ``rows`` go whatever the
+    answer; ``jobs`` are those the question asks about.
+    """
+
+    removed = "The row is removed" if rows == 1 else "The rows are removed"
+    stays = "the job stays" if jobs == 1 else "the jobs stay"
+    return (
+        f"{removed} whichever you choose. If you don't cancel, {stays} active in the Job Dashboard."
+    )
+
+
 def prompt_to_trust_host_key(parent, config: ClusterConfig, exc: SSHUnknownHostKeyError) -> bool:
     """Prompt the user to trust an unknown SSH host key."""
 

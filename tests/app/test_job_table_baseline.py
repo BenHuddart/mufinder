@@ -268,6 +268,8 @@ def test_removing_a_running_job_cancels_it_first_and_says_so(
     assert "cancel" in said, f"the confirmation does not say the job will be cancelled: {said!r}"
     # Asked for while the job's record and its folder are both still there.
     assert scene.cancelled == [(job.id, True, True)]
+    # As a removal of one row, so Cancel's reconnect question can say the row goes.
+    assert scene.cancel_rows == [1]
     assert job.id not in scene.document.jobs
     assert scene.jobs[1].id in scene.document.jobs
 
@@ -431,6 +433,26 @@ def test_cancel_from_the_menu_asks_before_anything_changes(
     assert asked.confirmations, "cancelled without a confirmation"
     _assert_unchanged(before, asked.confirmations[0]["page"])
     _assert_unchanged(before, snapshot(scene))
+
+
+@pytest.mark.parametrize("name", cases("cancel_asks_first"))
+def test_cancel_from_the_menu_is_a_cancel_not_a_removal(
+    window, tmp_path, monkeypatch, name
+) -> None:
+    # Cancel's reconnect question says a row goes only when a removal takes it.
+    scene = _open(window, tmp_path, monkeypatch, name, "running", "failed")
+    answer_questions(scene, monkeypatch, confirm=True)
+    install_fake_menus(monkeypatch)
+    (running,) = scene.rows_with("running")
+    select_rows(scene, [running])
+
+    menu = right_click(scene, running)
+    require(menu is not None, f"{name}: no row menu")
+    menu_action(menu, CANCEL_ACTION_TEXT).triggered.emit()
+    QApplication.processEvents()
+
+    assert [job_id for job_id, *_ in scene.cancelled] == [scene.jobs[running].id]
+    assert scene.cancel_rows == [0]
 
 
 # ------------------------------------------------------------------- running

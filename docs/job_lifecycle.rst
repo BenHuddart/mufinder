@@ -1025,7 +1025,20 @@ actions:
        job is looked at again: one that ended or left the project is skipped,
        after ``Reconnect and cancel`` one whose cluster is connected again is
        cancelled there without connecting, and nothing more is done once the
-       project is closed or replaced. Until the question is settled, no check
+       project is closed or replaced, or once the window is closing
+       (``ClusterController.closing``): then nothing more is asked, connected
+       to or cancelled, and the jobs stay as they are. When a removal calls
+       ``cancel_jobs`` (``removing_rows``, the number of rows it takes with
+       the jobs, passed through the controller context's ``cancel_jobs`` by
+       ``WorkflowJobController.clean_up_removed_rows``), every question,
+       also one asked again, ends with ``The row is removed whichever you
+       choose. If you don't cancel, the job stays active in the Job
+       Dashboard.`` (``The rows are removed`` and ``the jobs stay`` for
+       several), since the removal was confirmed before it; ``cancel_jobs``
+       returns how many jobs were left so, and the removal's status says
+       ``left N jobs active in the Job Dashboard``
+       (``WorkflowJobController.with_jobs_left_active``). A plain cancel passes
+       no rows and shows neither. Until the question is settled, no check
        of cluster jobs is queued: neither the one a new connection starts
        (``_on_cluster_connection_status_changed``), also for a connection that
        completes after its wait timed out, nor the minute's, which still

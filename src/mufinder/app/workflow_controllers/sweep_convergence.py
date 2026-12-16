@@ -1301,7 +1301,7 @@ class SweepConvergenceController(WorkflowJobController):
             status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
         self._context.refresh_jobs_table()
         self.refresh_view()
-        status = _with_jobs_left(status, left, shared)
+        status = self.with_jobs_left_active(_with_jobs_left(status, left, shared))
         # Saved once the page shows the sweeps that are left; not when every row stayed.
         if gone or removed:
             self.autosave_after_removal()

@@ -814,9 +814,16 @@ for the current row.
    just ended; the next check then settles it as usual.
 
    Removing a row cancels its active jobs in the same way, once the removal's
-   own questions are answered. A job whose row you removed stays on the Job
-   Dashboard until its cancel is confirmed: after a failed cancel, or when you
-   answered ``Don't cancel``, it stays active there with ``Cancel``.
+   own questions are answered. The removal is already confirmed, so the
+   question then also says the row is removed whichever you choose and that a
+   job you don't cancel stays active in the Job Dashboard. A job whose row you
+   removed stays on the Job Dashboard until its cancel is confirmed: after a
+   failed cancel, or when you answered ``Don't cancel``, it stays active there
+   with ``Cancel``, and the removal's status bar message says how many jobs it
+   left active.
+
+   If you close MuFinder while ``Cancel`` is connecting, nothing more is asked
+   or cancelled; the jobs stay as they were.
 
 ``Inspect…``
    Shows why a failed or stopped job failed (see `When a job fails`_). On a
@@ -901,7 +908,8 @@ from sight. It belongs to no row any more: ``Resubmit…`` is greyed out.
   finds it cancelled, finished or failed; then it goes.
 - A cluster job with a scheduler job ID whose cluster is set up but not
   connected is offered a reconnect, as ``Cancel`` above offers it, once the
-  removal's own questions are answered. The row goes whatever you answer:
+  removal's own questions are answered; the question says the row goes
+  whatever you answer:
   after ``Reconnect and cancel`` the job waits as on the connected cluster;
   after ``Cancel in project only`` as in the next item; after ``Don't
   cancel`` it stays active with ``Cancel`` on the Job Dashboard.

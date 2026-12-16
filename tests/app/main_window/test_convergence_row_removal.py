@@ -291,7 +291,7 @@ def _run(
     page.controller.refresh_view()
     cancelled: list[tuple[Any, bool, bool]] = []
 
-    def _cancel(to_cancel) -> None:
+    def _cancel(to_cancel, **_kw) -> None:
         for each in to_cancel:
             folder = (
                 window._document.project_root / "files" / page.controller.output_folder / each.label

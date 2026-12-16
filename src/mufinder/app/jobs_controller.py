@@ -86,6 +86,7 @@ from mufinder.app.cluster_ui_utils import (
     connection_failures_warning,
     format_cluster_connection_error,
     reconnect_to_cancel_question,
+    removal_goes_ahead_note,
     show_detailed_warning,
 )
 from mufinder.app.keyword_catalog_guard import KeywordCatalogGuard
@@ -1878,8 +1879,8 @@ class JobsController(QObject):
     def _cluster_workflow_directory_fragment(self, jobs: list[Job]) -> str:
         return cluster_workflow_directory_fragment(jobs)
 
-    def cancel_jobs(self, jobs: list[Job]) -> None:
-        """Cancel the active ``jobs``, every route's one cancel.
+    def cancel_jobs(self, jobs: list[Job], *, removing_rows: int = 0) -> int:
+        """Cancel the active ``jobs``, every route's one cancel; return how many were left active.
 
         Local jobs are cancelled first, then a cluster job the project can only
         cancel in the project (no scheduler job ID, or a cluster that is not
@@ -1889,12 +1890,16 @@ class JobsController(QObject):
         cancels must reach it before a reconnect closes its connection. The
         jobs on clusters that are set up but not connected are then offered a
         reconnect (:meth:`_cancel_after_reconnecting`). The status bar says
-        what each job came to.
+        what each job came to. ``removing_rows`` counts the rows a confirmed
+        removal is taking away with these jobs (none for a plain cancel): the
+        question then says the rows go whatever the answer. The return value
+        counts the jobs the user chose not to cancel, so a removal can say they
+        stay active.
         """
 
         document = self._document
         if document is None:
-            return
+            return 0
         plan = self._job_execution.plan_cancel(jobs, self._cluster_names_set_up())
         for job in plan.local:
             self._local_runner.cancel(job.id)
@@ -1914,7 +1919,9 @@ class JobsController(QObject):
         if plan.needs_connection:
             self._cancel_offers_open += 1
             try:
-                self._cancel_after_reconnecting(document, plan.needs_connection, tally)
+                self._cancel_after_reconnecting(
+                    document, plan.needs_connection, tally, removing_rows=removing_rows
+                )
             finally:
                 self._cancel_offers_open -= 1
         held: list[str] = []
@@ -1923,6 +1930,7 @@ class JobsController(QObject):
         message = tally.message(held)
         if message:
             self._deps.status_bar().showMessage(message)
+        return tally.kept
 
     def _cluster_names_set_up(self) -> list[str]:
         return [config.name for config in load_cluster_configs(self._settings)]
@@ -1932,6 +1940,8 @@ class JobsController(QObject):
         document: ProjectDocument,
         groups: Mapping[str, Sequence[Job]],
         tally: _CancelTally,
+        *,
+        removing_rows: int = 0,
     ) -> None:
         """Offer to reconnect to the clusters of ``groups`` and cancel their jobs there.
 
@@ -1953,12 +1963,18 @@ class JobsController(QObject):
         completes after its wait timed out) nor the minute's: on the worker
         it would run ahead of the cancels still to come, and could read into a
         removed row's folder before its removal ends. The next minute's check
-        follows.
+        follows. With ``removing_rows``, each question ends by saying the
+        rows go whatever the answer. Once the window is closing
+        (``ClusterController.closing``) nothing more is asked, connected to or
+        cancelled, and the jobs stay as they are.
         """
 
         set_up = self._cluster_names_set_up()
         failure: WarningText | None = None
         while groups:
+            if self._cluster_runner.closing:
+                return
+            jobs_asked = sum(len(group) for group in groups.values())
             question = reconnect_to_cancel_question(
                 [(name, [f"'{job.label}'" for job in group]) for name, group in groups.items()],
                 failure,
@@ -1974,12 +1990,14 @@ class JobsController(QObject):
                 ],
                 default="keep",
                 escape="keep",
-                # The checks of a failed connection as bullets, then what project only means.
+                # The checks of a failed connection as bullets, then what project only
+                # means, then, for a removal, that the rows go whatever the answer.
                 detail="\n\n".join(
                     part
                     for part in (
                         "\n".join(f"• {check}" for check in question.checks[:-1]),
                         question.checks[-1],
+                        removal_goes_ahead_note(removing_rows, jobs_asked) if removing_rows else "",
                     )
                     if part
                 ),
@@ -2010,7 +2028,7 @@ class JobsController(QObject):
             unreached: dict[str, Sequence[Job]] = {}
             for target, group in groups.items():
                 name, warning = self._reconnect_to_cluster(target)
-                if self._document is not document:
+                if self._document is not document or self._cluster_runner.closing:
                     return
                 if warning is not None:
                     failures.append((name, warning))

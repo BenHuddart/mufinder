@@ -421,8 +421,10 @@ class Scene:
 
     ``jobs`` holds each row's job (``None`` for a ready row) in table order;
     ``cancelled`` records each job whose cancellation was asked for, as
-    ``(job id, still in the project, its folder still on disk)``, and
-    ``submitted`` each batch of jobs handed to the local runner.
+    ``(job id, still in the project, its folder still on disk)``,
+    ``cancel_rows`` each cancel request's ``removing_rows`` (the rows a removal
+    takes with its jobs; 0 for a plain cancel), and ``submitted`` each batch of
+    jobs handed to the local runner.
     """
 
     window: MainWindow
@@ -433,6 +435,7 @@ class Scene:
     jobs: list[Job | None]
     cancelled: list[tuple[Any, bool, bool]]
     submitted: list[list[Job]]
+    cancel_rows: list[int] = field(default_factory=list)
 
     def __repr__(self) -> str:
         return f"Scene({self.entry.name}, {self.states})"
@@ -525,14 +528,17 @@ def open_job_table(
     window._jobs.check_timer.stop()
     submitted = fake_local_submission(window, monkeypatch)
     cancelled: list[tuple[Any, bool, bool]] = []
+    cancel_rows: list[int] = []
 
-    def _cancel(jobs: list[Job]) -> None:
+    def _cancel(jobs: list[Job], *, removing_rows: int = 0) -> int:
+        cancel_rows.append(removing_rows)
         for job in jobs:
             folder = window._job_output_directory(job)
             cancelled.append(
                 (job.id, job.id in document.jobs, bool(folder is not None and folder.exists()))
             )
             set_job_state(job, "cancelled")
+        return 0
 
     monkeypatch.setattr(window._jobs, "cancel_jobs", _cancel)
     window.resize(*WINDOW_SIZE)
@@ -587,7 +593,7 @@ def open_job_table(
         )
         jobs = [by_id[job_id] for job_id in listed]
         states = tuple(str(job_state_word(job)) for job in jobs if job is not None)
-    scene = Scene(window, service, document, entry, states, jobs, cancelled, submitted)
+    scene = Scene(window, service, document, entry, states, jobs, cancelled, submitted, cancel_rows)
     _assert_rows_show_their_states(scene)
     if window._project_service.unsaved_changes(document) is not UnsavedChanges.NONE:
         window._project_service.save_project(document)

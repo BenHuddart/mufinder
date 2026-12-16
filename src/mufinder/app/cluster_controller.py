@@ -779,6 +779,12 @@ class ClusterController(QObject):
         return self._results_while_closing
 
     @property
+    def closing(self) -> bool:
+        """Whether :meth:`shutdown` has begun: the window is closing."""
+
+        return self._closing
+
+    @property
     def worker_abandoned(self) -> bool:
         """Whether :meth:`shutdown` gave up on a worker that did not stop."""
 
