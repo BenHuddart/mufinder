@@ -1407,9 +1407,10 @@ class JobsController(QObject):
         """Report a dispatched cluster submission and record what was submitted.
 
         Warns about the plan's missing input directories and every failed
-        submission (``labels`` are the submitted jobs' labels), lists the jobs skipped because their remote directory
-        already exists, then records the submitted jobs in the journal, autosaves
-        and shows the status-bar summary (``success_message`` when given).
+        submission (``labels`` are the submitted jobs' labels), lists the jobs
+        skipped because their remote directory already exists, then records the
+        submitted jobs in the journal, autosaves and shows the status-bar summary
+        (``success_message`` when given).
         """
 
         if plan.missing:
@@ -2260,7 +2261,8 @@ class JobsController(QObject):
         """
 
         subject = f"'{jobs[0].label}'" if len(jobs) == 1 else plural(len(jobs), "job")
-        lines = [START_AGAIN_LINE]
+        # Asked only when no job has a checkpoint, so it names none.
+        lines = ["Start again deletes the previous output and rebuilds the inputs from the row."]
         output_note = unretrieved_output_note(list(jobs), action="Starting again")
         if output_note:
             lines.append(output_note)

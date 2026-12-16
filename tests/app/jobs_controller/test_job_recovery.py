@@ -2828,6 +2828,11 @@ def test_starting_again_over_unretrieved_output_asks_first_and_cancel_changes_no
         "Start 'conv_ecut_300' again?",
         "Start again",
     )
+    # It has no checkpoint, so what starting again deletes names none.
+    assert detail.startswith(
+        "Start again deletes the previous output and rebuilds the inputs from the row.\n\n"
+    )
+    assert "checkpoint" not in detail
     assert (
         "Its output may still be on alpha and has not been retrieved. Starting again does not "
         "retrieve it"
