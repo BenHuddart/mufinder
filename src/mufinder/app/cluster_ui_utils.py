@@ -358,6 +358,50 @@ def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> 
     return WarningText("\n".join(lines), checks, "\n\n".join(sections))
 
 
+#: How many jobs :func:`cancel_failures_warning` names on screen; Details names them all.
+CANCEL_FAILURES_SHOWN = 5
+
+
+def cancel_failures_warning(cluster: str, failures: Sequence[tuple[str, str, str]]) -> WarningText:
+    """Return the warning for the cancels ``cluster`` did not make.
+
+    Each failure is ``(job, scheduler job ID, error)``, where ``job`` is how
+    the text names the job (its quoted label). A job may have ended before its
+    cancel reached the scheduler, so the warning says only that a job still
+    queued or running carries on. Details gives each job's raw error.
+    """
+
+    named = [f"{job} (scheduler job {remote})" if remote else job for job, remote, _ in failures]
+    errors = [error.strip() for _, _, error in failures]
+    if len(failures) == 1:
+        return WarningText(
+            f"Could not cancel {named[0]} on {cluster}. If it is still queued or running, "
+            "it carries on.",
+            (
+                "Use Cancel in the Job Dashboard to try again.",
+                "Use Refresh queue in the status bar to see whether it is still queued or running.",
+            ),
+            errors[0],
+        )
+    shown = named[:CANCEL_FAILURES_SHOWN]
+    if len(named) > len(shown):
+        shown.append(f"and {len(named) - len(shown)} more")
+    return WarningText(
+        "\n".join(
+            [
+                f"Could not cancel {len(failures)} jobs on {cluster}. Any of them still queued "
+                "or running carries on.",
+                *shown,
+            ]
+        ),
+        (
+            "Use Cancel in the Job Dashboard to try again.",
+            "Use Refresh queue in the status bar to see which are still queued or running.",
+        ),
+        "\n\n".join(f"{name}\n{error}" for name, error in zip(named, errors, strict=True)),
+    )
+
+
 def prompt_to_trust_host_key(parent, config: ClusterConfig, exc: SSHUnknownHostKeyError) -> bool:
     """Prompt the user to trust an unknown SSH host key."""
 

@@ -199,9 +199,7 @@ def _connect(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> tuple[list,
     cancels: list[tuple[UUID, str]] = []
     targets: list = []
     runner = window._cluster_runner
-    monkeypatch.setattr(
-        runner, "cancel", lambda job_id, remote_job_id="": cancels.append((job_id, remote_job_id))
-    )
+    monkeypatch.setattr(runner, "cancel", cancels.extend)
     monkeypatch.setattr(
         runner,
         "check_jobs",
@@ -379,6 +377,30 @@ def test_a_cluster_jobs_record_waits_for_the_schedulers_cancel(
 
     assert job.id not in main_window._document.jobs
     assert not _on_dashboard(main_window, job)
+
+
+def test_a_waiting_cluster_job_whose_cancel_failed_is_named_and_can_be_cancelled_again(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _row(main_window, tmp_path, monkeypatch, "cutoff", target=CLUSTER, remote_job_id="4242")
+    cancels, _targets = _connect(main_window, monkeypatch)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        "mufinder.app.jobs_controller.show_detailed_warning",
+        lambda _parent, _title, summary, *_args, **_kwargs: warnings.append(summary),
+    )
+    row.remove()
+
+    main_window._cluster_runner.cancels_failed.emit([(row.job.id, "4242", "scancel failed")])
+
+    # Its row has gone, so the warning names it and says it may still be running.
+    assert warnings == [
+        f"Could not cancel '{row.job.label}' (scheduler job 4242) on {CLUSTER}. If it is "
+        "still queued or running, it carries on."
+    ]
+    _assert_waiting(row)
+    main_window._jobs.cancel_jobs([row.job])
+    assert cancels == [(row.job.id, "4242")] * 2
 
 
 @pytest.mark.parametrize(
