@@ -118,7 +118,12 @@ from mufinder.app.workflow_controllers import (
     planned_job_spec,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
-from mufinder.app.cluster_controller import ClusterController
+from mufinder.app.cluster_controller import (
+    CANCEL_CONNECTION_LOST,
+    CANCEL_NOT_CONNECTED,
+    CANCEL_REFUSED,
+    ClusterController,
+)
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
 from mufinder.services.cluster_submission_planner import (
     ClusterSubmissionPlan,
@@ -1902,7 +1907,9 @@ class JobsController(QObject):
         for job in plan.project_only:
             self._record_cancel(job.id, scheduler_told=False)
         if plan.on_cluster:
-            self._cluster_runner.cancel([(job.id, remote) for job, remote in plan.on_cluster])
+            self._cluster_runner.cancel(
+                [(job.id, remote, job.execution_target) for job, remote in plan.on_cluster]
+            )
         tally = _CancelTally(requested=len(plan.local) + len(plan.on_cluster))
         tally.add_project_only(plan.project_only)
         if plan.needs_connection:
@@ -2018,7 +2025,7 @@ class JobsController(QObject):
                 # Their cluster dropped again at once: the worker reports the cancels it
                 # cannot make.
                 requests = [
-                    (job.id, (job.remote_job_id or "").strip())
+                    (job.id, (job.remote_job_id or "").strip(), job.execution_target)
                     for jobs_left in left.values()
                     for job in jobs_left
                 ]
@@ -2061,7 +2068,9 @@ class JobsController(QObject):
             self._record_cancel(job.id, scheduler_told=False)
         tally.add_project_only(plan.project_only)
         if plan.on_cluster:
-            self._cluster_runner.cancel([(job.id, remote) for job, remote in plan.on_cluster])
+            self._cluster_runner.cancel(
+                [(job.id, remote, job.execution_target) for job, remote in plan.on_cluster]
+            )
             tally.requested += len(plan.on_cluster)
         return dict(plan.needs_connection)
 
@@ -3188,32 +3197,45 @@ class JobsController(QObject):
             details=message,
         )
 
-    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str, bool]]) -> None:
+    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str, str]]) -> None:
         """Say which cancels of one request the cluster did not make; the jobs stay active.
 
         When the connection was lost, the status bar shows it as lost before
         the warning opens, and the warning says that ``Cancel`` offers to
-        reconnect. While a cancel is offering a reconnect, its status message
-        says this one too, once it is done.
+        reconnect. A cancel that found MuFinder connected to another cluster
+        sent nothing; the warning says MuFinder is not connected to the job's
+        cluster, and no cluster is shown as lost. While a cancel is offering
+        a reconnect, its status message says this one too, once it is done.
         """
 
         jobs = self._document.jobs if self._document is not None else {}
         named: list[tuple[str, str, str]] = []
         cluster = ""
-        lost = False
-        for job_id, remote_job_id, error, connection_lost in failures:
+        reasons: set[str] = set()
+        for job_id, remote_job_id, error, why in failures:
             job = jobs.get(job_id)
             named.append((f"'{job.label}'" if job is not None else "a job", remote_job_id, error))
             cluster = cluster or (job.execution_target.strip() if job is not None else "")
-            lost = lost or connection_lost
+            reasons.add(why)
+        # A lost connection says the most about what to do next, then another cluster.
+        why = next(
+            (
+                reason
+                for reason in (CANCEL_CONNECTION_LOST, CANCEL_NOT_CONNECTED)
+                if reason in reasons
+            ),
+            CANCEL_REFUSED,
+        )
         cluster = cluster or self._cluster_runner.connected_cluster_name or "the cluster"
         connected = (self._cluster_runner.connected_cluster_name or "").strip().casefold()
-        if lost and cluster.casefold() != connected:
+        if why == CANCEL_CONNECTION_LOST and cluster.casefold() != connected:
             self._cluster_lost_names.add(cluster.casefold())
             self.sync_cluster_status_widgets()
         message = f"Could not cancel {plural(len(failures), 'job')} on {cluster}"
-        if lost:
+        if why == CANCEL_CONNECTION_LOST:
             message += ": the connection was lost"
+        elif why == CANCEL_NOT_CONNECTED:
+            message += f": MuFinder is not connected to {cluster}"
         if self._cancel_offers_open:
             self._held_cancel_reports.append(message)
         else:
@@ -3221,7 +3243,7 @@ class JobsController(QObject):
         show_detailed_warning(
             self._parent(),
             "Cluster cancellation failed",
-            *cancel_failures_warning(cluster, named, connection_lost=lost),
+            *cancel_failures_warning(cluster, named, why=why),
         )
 
     def _on_abandoned_cluster_job_cancel_failed(

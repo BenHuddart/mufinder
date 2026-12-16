@@ -10,6 +10,11 @@ from PySide6.QtCore import Qt
 
 import mufinder.app.cluster_ui_utils as ui_module
 from mufinder.app import workflow_table_utils
+from mufinder.app.cluster_controller import (
+    CANCEL_CONNECTION_LOST,
+    CANCEL_NOT_CONNECTED,
+    CANCEL_REFUSED,
+)
 from mufinder.domain.cluster import ClusterConfig
 import mufinder.services.keychain as keychain_module
 from mufinder.services.keychain import KeychainCredentialError, KeychainCredentialIssue
@@ -590,14 +595,14 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
 
 
 @pytest.mark.parametrize(
-    ("failures", "summary", "details", "lost"),
+    ("failures", "summary", "details", "why"),
     [
         pytest.param(
             [("'c0'", "412770", "scancel: error ")],
             "Could not cancel 'c0' (scheduler job 412770) on SCARF. If it is still queued or "
             "running, it carries on.",
             "scancel: error",
-            False,
+            CANCEL_REFUSED,
             id="one",
         ),
         # A job still being submitted has no scheduler job ID to name.
@@ -605,7 +610,7 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
             [("'s0'", "", "Cluster connection is not active.")],
             "Could not cancel 's0' on SCARF. If it is still queued or running, it carries on.",
             "Cluster connection is not active.",
-            False,
+            CANCEL_REFUSED,
             id="no-scheduler-job-id",
         ),
         pytest.param(
@@ -613,7 +618,7 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
             "Could not cancel 2 jobs on SCARF. Any of them still queued or running carries on.\n"
             "'c0' (scheduler job 1)\na job (scheduler job 2)",
             "'c0' (scheduler job 1)\nrefused\n\na job (scheduler job 2)\nlost",
-            False,
+            CANCEL_REFUSED,
             id="several",
         ),
         # Issue 382: the warning says the connection was lost and that Cancel reconnects.
@@ -622,7 +627,7 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
             "The connection to SCARF was lost, so 'c0' (scheduler job 412770) was not "
             "cancelled. If it is still queued or running, it carries on.",
             "EOFError",
-            True,
+            CANCEL_CONNECTION_LOST,
             id="one-connection-lost",
         ),
         pytest.param(
@@ -631,21 +636,30 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
             "queued or running carries on.\n'c0' (scheduler job 1)\n'c1' (scheduler job 2)",
             "'c0' (scheduler job 1)\nEOFError\n\n'c1' (scheduler job 2)\n"
             "Cluster connection is not active.",
-            True,
+            CANCEL_CONNECTION_LOST,
             id="several-connection-lost",
+        ),
+        # Connected to another cluster by the time the cancel ran: nothing was sent.
+        pytest.param(
+            [("'c0'", "412770", "Not connected to SCARF (connected to Redwood)")],
+            "MuFinder is not connected to SCARF, so 'c0' (scheduler job 412770) was not "
+            "cancelled. If it is still queued or running, it carries on.",
+            "Not connected to SCARF (connected to Redwood)",
+            CANCEL_NOT_CONNECTED,
+            id="one-not-connected",
         ),
     ],
 )
 def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_details(
-    failures, summary, details, lost
+    failures, summary, details, why
 ) -> None:
-    warning = ui_module.cancel_failures_warning("SCARF", failures, connection_lost=lost)
+    warning = ui_module.cancel_failures_warning("SCARF", failures, why=why)
 
     assert warning.summary == summary
     assert warning.details == details
     assert warning.checks[0] == (
         "Use Cancel in the Job Dashboard again: it offers to reconnect to SCARF first."
-        if lost
+        if why != CANCEL_REFUSED
         else "Use Cancel in the Job Dashboard to try again."
     )
     assert warning.checks[1].startswith("Use Refresh queue in the status bar to see")

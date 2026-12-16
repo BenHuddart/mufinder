@@ -803,7 +803,11 @@ for the current row.
    message under ``Details``, and the status bar says the cancel failed. If
    the connection drops while the cancel is asked, the status bar shows the
    connection as lost before the warning opens, and the warning says the
-   connection was lost; use ``Cancel`` again, which offers to reconnect. Jobs
+   connection was lost; use ``Cancel`` again, which offers to reconnect. A
+   cancel is only ever sent to the job's own cluster: if MuFinder is connected
+   to another cluster by the time the cancel is made (a connection you gave up
+   waiting for that completed later), nothing is sent, and the warning says
+   MuFinder is not connected to the job's cluster; use ``Cancel`` again. Jobs
    cancelled together share one warning. The job stays active, since it may
    still be queued or running, and ``Refresh queue`` shows whether it is
    still on the cluster. A scheduler may also refuse to cancel a job that has

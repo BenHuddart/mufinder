@@ -11,6 +11,11 @@ from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import make_message_box_resizable
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
+from mufinder.app.cluster_controller import (
+    CANCEL_CONNECTION_LOST,
+    CANCEL_NOT_CONNECTED,
+    CANCEL_REFUSED,
+)
 from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.text import listed, plural
 from mufinder.services.keychain import (
@@ -412,27 +417,33 @@ CANCEL_FAILURES_SHOWN = 5
 
 
 def cancel_failures_warning(
-    cluster: str, failures: Sequence[tuple[str, str, str]], *, connection_lost: bool = False
+    cluster: str, failures: Sequence[tuple[str, str, str]], *, why: str = CANCEL_REFUSED
 ) -> WarningText:
     """Return the warning for the cancels ``cluster`` did not make.
 
     Each failure is ``(job, scheduler job ID, error)``, where ``job`` is how
     the text names the job (its quoted label). A job may have ended before its
     cancel reached the scheduler, so the warning says only that a job still
-    queued or running carries on. Details gives each job's raw error.
-    ``connection_lost`` says the connection to ``cluster`` was lost: the
-    warning says so, and that ``Cancel`` offers to reconnect.
+    queued or running carries on. Details gives each job's raw error. ``why``
+    is the reason ``ClusterController.cancels_failed`` gives: for
+    ``CANCEL_CONNECTION_LOST`` the warning says the connection to ``cluster``
+    was lost, for ``CANCEL_NOT_CONNECTED`` that MuFinder is not connected to
+    it; both say that ``Cancel`` offers to reconnect.
     """
 
     named = [f"{job} (scheduler job {remote})" if remote else job for job, remote, _ in failures]
     errors = [error.strip() for _, _, error in failures]
     one = len(failures) == 1
-    if connection_lost:
+    if why in (CANCEL_CONNECTION_LOST, CANCEL_NOT_CONNECTED):
+        because = (
+            f"The connection to {cluster} was lost"
+            if why == CANCEL_CONNECTION_LOST
+            else f"MuFinder is not connected to {cluster}"
+        )
         what = (
-            f"The connection to {cluster} was lost, so {named[0]} was not cancelled."
+            f"{because}, so {named[0]} was not cancelled."
             if one
-            else f"The connection to {cluster} was lost, so {len(failures)} jobs were not "
-            "cancelled."
+            else f"{because}, so {len(failures)} jobs were not cancelled."
         )
         again = f"Use Cancel in the Job Dashboard again: it offers to reconnect to {cluster} first."
     else:

@@ -12,7 +12,12 @@ from mufinder.castep_io.geometry_progress import parse_geometry_progress
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.cluster import ClusterConfig
 from mufinder.services.cluster_retrieval import RetrievalResult
-from mufinder.services.cluster_runner import CheckTarget, ClusterJobRunner, QueueCheckSnapshot
+from mufinder.services.cluster_runner import (
+    CheckTarget,
+    ClusterJobRunner,
+    NotConnectedToClusterError,
+    QueueCheckSnapshot,
+)
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.job_artifacts import ParsedJobArtifacts, RetrievalFlags
 from mufinder.services.scheduler import SchedulerJobInfo
@@ -1631,7 +1636,17 @@ def test_check_is_silent_when_never_connected(qapp, tmp_path: Path) -> None:
 # --- cancel and geometry progress ----------------------------------------------
 
 
-def test_cancel_asks_the_scheduler_and_reports_the_job(qapp) -> None:
+@pytest.mark.parametrize(
+    ("job_cluster", "sent"),
+    [
+        ("alpha", True),
+        (" ALPHA ", True),
+        # A scheduler job ID names a job only on its own cluster: nothing is sent
+        # to another cluster's scheduler, whose job of that ID may be another one.
+        ("beta", False),
+    ],
+)
+def test_cancel_asks_the_scheduler_of_the_jobs_cluster_only(qapp, job_cluster, sent) -> None:
     cancelled_remote: list[str] = []
 
     class _Recording(_FakeScheduler):
@@ -1639,22 +1654,34 @@ def test_cancel_asks_the_scheduler_and_reports_the_job(qapp) -> None:
             cancelled_remote.append(job_id)
 
     runner, _checked, _snapshots, _failures = _checking_runner(_Recording())
+    runner._config = ClusterConfig(name="alpha", hostname="alpha.example")
     cancelled: list[object] = []
     runner.job_cancelled.connect(cancelled.append)
+    runner.connection_status_changed.connect(cancelled.append)
     job_id = uuid4()
 
-    runner.cancel(job_id, " 100 ")
+    if sent:
+        runner.cancel(job_id, " 100 ", job_cluster)
+    else:
+        with pytest.raises(NotConnectedToClusterError, match="Not connected to beta"):
+            runner.cancel(job_id, " 100 ", job_cluster)
 
-    assert cancelled_remote == ["100"]
-    assert cancelled == [job_id]
+    assert cancelled_remote == (["100"] if sent else [])
+    assert cancelled == ([job_id] if sent else [])
+    # The connection to the other cluster stays open.
+    assert runner.connected_cluster_name == "alpha"
 
 
 def test_cancel_without_a_scheduler_id_reports_nothing(qapp) -> None:
     runner, _checked, _snapshots, _failures = _checking_runner()
+    runner._config = ClusterConfig(name="alpha", hostname="alpha.example")
     cancelled: list[object] = []
     runner.job_cancelled.connect(cancelled.append)
 
-    runner.cancel(uuid4())
+    # A job still being submitted has no ID yet: nothing is sent or reported,
+    # whichever cluster is connected.
+    runner.cancel(uuid4(), "", "alpha")
+    runner.cancel(uuid4(), "", "beta")
 
     assert cancelled == []
 
@@ -1706,7 +1733,7 @@ def test_a_failed_cancel_closes_the_connection_only_when_the_transport_died(
 
     with pytest.raises((EOFError, RuntimeError, ConnectionError)):
         if method == "cancel":
-            runner.cancel(uuid4(), "100")
+            runner.cancel(uuid4(), "100", "alpha")
         else:
             runner.cancel_scheduler_job("100")
 
@@ -1720,7 +1747,7 @@ def test_a_failed_cancel_closes_the_connection_only_when_the_transport_died(
 
 def test_cancel_requires_a_connection(qapp) -> None:
     with pytest.raises(ConnectionError):
-        ClusterJobRunner().cancel(uuid4(), "100")
+        ClusterJobRunner().cancel(uuid4(), "100", "alpha")
 
 
 def test_reads_geometry_progress_of_its_targets(qapp, tmp_path: Path) -> None:

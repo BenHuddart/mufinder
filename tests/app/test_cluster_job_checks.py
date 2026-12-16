@@ -695,7 +695,7 @@ def test_a_check_finds_an_unsent_cancel_still_running_so_cancel_reaches_the_sche
     monkeypatch.setattr(window._cluster_runner, "cancel", sent.extend)
     window._jobs.cancel_jobs([job])
 
-    assert sent == [(job.id, "700")]
+    assert sent == [(job.id, "700", "SCARF")]
 
 
 @pytest.mark.parametrize("press", ["check_now", "refresh_queue"])
@@ -733,7 +733,9 @@ def test_a_cancel_the_scheduler_confirmed_never_offers_check_now(
     monkeypatch.setattr(
         window._cluster_runner,
         "cancel",
-        lambda requests: [window._jobs._on_cluster_job_cancelled(job_id) for job_id, _ in requests],
+        lambda requests: [
+            window._jobs._on_cluster_job_cancelled(job_id) for job_id, *_ in requests
+        ],
     )
 
     window._jobs.cancel_jobs([job])

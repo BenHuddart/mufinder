@@ -19,6 +19,7 @@ from uuid import UUID
 import pytest
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.cluster_controller import CANCEL_REFUSED
 from mufinder.app.main_window import MainWindow
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
@@ -210,7 +211,7 @@ def _local_cancels(
 def _connect(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> tuple[list, list]:
     """Connect to the cluster; return the cancels and the check targets sent to its worker."""
 
-    cancels: list[tuple[UUID, str]] = []
+    cancels: list[tuple[UUID, str, str]] = []
     targets: list = []
     runner = window._cluster_runner
     monkeypatch.setattr(runner, "cancel", cancels.extend)
@@ -381,7 +382,7 @@ def test_a_cluster_jobs_record_waits_for_the_schedulers_cancel(
 
     row.remove()
 
-    assert cancels == [(job.id, "4242")]
+    assert cancels == [(job.id, "4242", CLUSTER)]
     _assert_waiting(row)
     # A check asks the scheduler only: the removed folder is never downloaded into.
     main_window._job_execution.check_cluster_jobs()
@@ -405,7 +406,9 @@ def test_a_waiting_cluster_job_whose_cancel_failed_is_named_and_can_be_cancelled
     )
     row.remove()
 
-    main_window._cluster_runner.cancels_failed.emit([(row.job.id, "4242", "scancel failed", False)])
+    main_window._cluster_runner.cancels_failed.emit(
+        [(row.job.id, "4242", "scancel failed", CANCEL_REFUSED)]
+    )
 
     # Its row has gone, so the warning names it and says it may still be running.
     assert warnings == [
@@ -414,7 +417,7 @@ def test_a_waiting_cluster_job_whose_cancel_failed_is_named_and_can_be_cancelled
     ]
     _assert_waiting(row)
     main_window._jobs.cancel_jobs([row.job])
-    assert cancels == [(row.job.id, "4242")] * 2
+    assert cancels == [(row.job.id, "4242", CLUSTER)] * 2
 
 
 @pytest.mark.parametrize(
@@ -537,7 +540,7 @@ def test_removing_a_row_offers_to_reconnect_once_its_questions_are_answered(
     if offer == "keep":
         assert reconnected == {}
     else:
-        assert reconnected["cancels"] == [(row.job.id, "4242")]
+        assert reconnected["cancels"] == [(row.job.id, "4242", CLUSTER)]
         main_window._cluster_runner.job_cancelled.emit(row.job.id)
         assert row.job.id not in main_window._document.jobs
 
@@ -581,7 +584,7 @@ def test_check_now_that_finds_an_uncontacted_job_running_makes_it_active_with_ca
 
     # Cancel on the dashboard now reaches the scheduler; its answer deletes the record.
     run_button(main_window, job_row(main_window, job.id)).click()
-    assert cancels == [(job.id, "4242")]
+    assert cancels == [(job.id, "4242", CLUSTER)]
     assert job.id in main_window._document.jobs
     main_window._cluster_runner.job_cancelled.emit(job.id)
     assert job.id not in main_window._document.jobs

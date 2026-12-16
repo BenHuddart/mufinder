@@ -570,22 +570,30 @@ connection retried.
 - ``submit`` validates the local folder and seed, creates the remote folder,
   uploads ``.cell`` and ``.param``, regenerates ``run.sh`` on script-based queues on every submission, submits
   and returns the scheduler job ID.
-- ``cancel(job_id, remote_job_id)`` sends the scheduler cancel command and
-  emits ``job_cancelled``; with no scheduler job ID nothing is sent or
-  emitted. ``cancel_scheduler_job(remote_job_id)`` sends it and emits nothing,
+- ``cancel(job_id, remote_job_id, cluster_name)`` sends the scheduler cancel
+  command and emits ``job_cancelled``; with no scheduler job ID nothing is
+  sent or emitted. A scheduler job ID names a job only on its own cluster, so
+  a cancel that finds the runner connected to another cluster than
+  ``cluster_name`` (one connected after the cancel was asked for, such as a
+  connect that ran after ``Cancel`` stopped waiting for it) sends nothing and
+  raises ``NotConnectedToClusterError``; names compare as
+  ``JobExecutionController`` compares a job's cluster with the connected one.
+  ``cancel_scheduler_job(remote_job_id)`` sends it and emits nothing,
   for a job the project already shows ``cancelled``. Either, failing on a
   transport that died, closes the connection as ``check_jobs`` does
   (``connection_status_changed(False)``) before it raises; a cancel the
   scheduler refuses on a live connection leaves it open.
 
-  ``ClusterController.cancel`` takes the ``(job_id, remote_job_id)`` pairs of
-  one cancel request and makes them in order as one task on the worker. Each
-  cancel the scheduler takes emits ``job_cancelled`` as it is made. Those that
-  raise, because the scheduler refused or the connection was lost, are
-  collected and emitted together as ``cancels_failed`` (``(job_id,
-  remote_job_id, error, connection_lost)`` each, ``connection_lost`` true when
-  the runner was no longer connected after the failure) once the last has
-  been tried, so one request gives at most one warning, whatever the jobs'
+  ``ClusterController.cancel`` takes the ``(job_id, remote_job_id, cluster)``
+  requests of one cancel request, ``cluster`` being the job's
+  ``execution_target``, and makes them in order as one task on the worker.
+  Each cancel the scheduler takes emits ``job_cancelled`` as it is made. Those
+  that raise are collected and emitted together as ``cancels_failed``
+  (``(job_id, remote_job_id, error, why)`` each; ``why`` is
+  ``CANCEL_NOT_CONNECTED`` when the worker was connected to another cluster
+  and sent nothing, ``CANCEL_CONNECTION_LOST`` when the runner was no longer
+  connected after the failure, and ``CANCEL_REFUSED`` otherwise) once the last
+  has been tried, so one request gives at most one warning, whatever the jobs'
   order, and it reaches the GUI thread after the disconnect. Closing skips the
   cancels of a request not yet made, as it skips queued work.
 
@@ -1033,6 +1041,12 @@ actions:
        Details, and the status bar says how many failed. When the connection
        was lost, the cluster is marked lost in the status bar before the warning
        opens, and the warning says so and that ``Cancel`` offers to reconnect.
+       When the worker had connected to another cluster by the time the cancel
+       ran, nothing was sent; the warning and the status bar say MuFinder is
+       not connected to the job's cluster, no cluster is marked lost, and
+       ``Cancel`` again offers to reconnect to it. When one request's failures
+       differ, the warning reads as a lost connection if any was, else as
+       another cluster if any was, else as a refusal.
        While ``Cancel``'s question or connection is open, a failure's status
        message waits and is added to the request's own. The scheduler may
        have refused because the job had already ended, so the warning says

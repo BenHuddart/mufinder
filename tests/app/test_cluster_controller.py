@@ -20,9 +20,15 @@ import pytest
 from PySide6.QtCore import QObject, QThread, Signal
 
 from mufinder.app import cluster_controller
-from mufinder.app.cluster_controller import ClusterController, _Batch
+from mufinder.app.cluster_controller import (
+    CANCEL_CONNECTION_LOST,
+    CANCEL_NOT_CONNECTED,
+    CANCEL_REFUSED,
+    ClusterController,
+    _Batch,
+)
 from mufinder.castep_io.geometry_progress import parse_geometry_progress
-from mufinder.services.cluster_runner import CheckTarget
+from mufinder.services.cluster_runner import CheckTarget, NotConnectedToClusterError
 from mufinder.services.job_progress import REMOTE_READ_CHUNK_BYTES
 from tests.support.cluster_ssh import GrowingOutputSSH
 from tests.support.qt import pump_until
@@ -171,11 +177,13 @@ class _FakeRunner(QObject):
     def forget_progress(self) -> None:
         self.calls.append(("forget_progress",))
 
-    def cancel(self, job_id, remote_job_id="") -> None:
+    def cancel(self, job_id, remote_job_id, cluster_name) -> None:
         self.threads["cancel"] = QThread.currentThread()
         self.calls.append(("cancel", job_id, remote_job_id))
         if self.on_cancel is not None:
             self.on_cancel()
+        if cluster_name != "SCARF":  # the cluster this stand-in is connected to
+            raise NotConnectedToClusterError(f"Not connected to {cluster_name}")
         if remote_job_id == "eof":
             # As paramiko can when the connection drops: an error with no message.
             self.is_connected = False
@@ -316,7 +324,7 @@ def test_async_calls_run_on_worker_thread(controller) -> None:
     gui_thread = QThread.currentThread()
 
     ctrl.check_jobs(["job-1"])
-    ctrl.cancel([("job-7", "4242")])
+    ctrl.cancel([("job-7", "4242", "SCARF")])
     ctrl.forget_progress()
 
     assert pump_until(lambda: ("forget_progress",) in fake.calls)
@@ -1292,22 +1300,32 @@ def test_the_cancels_of_one_request_that_fail_are_reported_together(controller) 
     reports: list[object] = []
     ctrl.cancels_failed.connect(reports.append)
 
-    ctrl.cancel([("a", "1"), ("b", "2"), ("c", "3"), ("d", "eof")])
+    ctrl.cancel(
+        [
+            ("a", "1", "SCARF"),
+            ("b", "2", "SCARF"),
+            ("c", "3", "SCARF"),
+            ("e", "5", "Redwood"),
+            ("d", "eof", "SCARF"),
+        ]
+    )
 
     assert pump_until(lambda: bool(reports))
     assert not pump_until(lambda: len(reports) > 1, timeout=0.2)
     # An error with no message is named by its type, so Details is never empty.
-    # Each says whether the connection was gone after it: a refusal leaves it open.
+    # Each says why: a refusal leaves the connection open, a cancel for another
+    # cluster than the connected one is not sent, and a drop loses the connection.
     assert reports == [
         [
-            ("a", "1", "scancel refused 1", False),
-            ("c", "3", "scancel refused 3", False),
-            ("d", "eof", "EOFError", True),
+            ("a", "1", "scancel refused 1", CANCEL_REFUSED),
+            ("c", "3", "scancel refused 3", CANCEL_REFUSED),
+            ("e", "5", "Not connected to Redwood", CANCEL_NOT_CONNECTED),
+            ("d", "eof", "EOFError", CANCEL_CONNECTION_LOST),
         ]
     ]
     # The one the scheduler took is reported as it is made, before the failures.
     assert cancelled == ["b"]
-    assert [call[1] for call in fake.calls if call[0] == "cancel"] == ["a", "b", "c", "d"]
+    assert [call[1] for call in fake.calls if call[0] == "cancel"] == ["a", "b", "c", "e", "d"]
 
 
 def test_closing_stops_a_cancel_request_between_its_jobs(controller) -> None:
@@ -1315,7 +1333,7 @@ def test_closing_stops_a_cancel_request_between_its_jobs(controller) -> None:
     # As each cancel was its own queued task, closing skips the ones not yet made.
     fake.on_cancel = ctrl._tasks.closing.set
 
-    ctrl.cancel([("a", "1"), ("b", "2")])
+    ctrl.cancel([("a", "1", "SCARF"), ("b", "2", "SCARF")])
     # The closing disconnect's queue runs even while closing: once this marker
     # has run, the cancel request has finished.
     done = threading.Event()
@@ -1336,7 +1354,7 @@ def test_a_cancel_failure_arriving_while_closing_is_not_reported(controller, pat
     if path == "abandoned batch":
         worker = threading.Thread(target=lambda: ctrl._run_cancel_abandoned("a", "JOB-1"))
     else:
-        worker = threading.Thread(target=lambda: ctrl._run_cancel([("a", "JOB-1")]))
+        worker = threading.Thread(target=lambda: ctrl._run_cancel([("a", "JOB-1", "SCARF")]))
     worker.start()
     worker.join()
 
