@@ -1042,7 +1042,8 @@ The dialog's buttons act on the job directly:
 
 With several jobs selected, the dialog is ``Failed jobs``: it lists the jobs
 under each headline, at most six headlines (each cut to one line) and twelve
-jobs, and counts the rest; ``Details`` holds each job's report under its name.
+jobs, and counts the rest; on a screen too short for the list, the list scrolls
+and the buttons stay in view. ``Details`` holds each job's report under its name.
 ``Resubmit…`` runs all their rows again; ``Continue relaxation…`` and ``Open
 folder`` act on one job, so they are offered only when one job is selected.
 

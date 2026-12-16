@@ -6,7 +6,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from PySide6.QtWidgets import QLabel
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtWidgets import QAbstractScrollArea, QLabel
 
 from mufinder.app.failed_job_dialog import (
     CAUSES_SHOWN,
@@ -283,16 +284,20 @@ def _long_report(**fields) -> FailedJobReport:
 
 
 def _assert_text_fits(dialog: FailedJobDialog) -> None:
+    def box(label: QLabel) -> QRect:
+        # Labels in the list of jobs sit in a scroll area, so compare in the dialog's terms.
+        return QRect(label.mapTo(dialog, QPoint(0, 0)), label.size())
+
     labels = sorted(
         (label for label in dialog.findChildren(QLabel) if label.isVisible()),
-        key=lambda label: label.y(),
+        key=lambda label: box(label).y(),
     )
     for label in labels:
         assert label.height() >= label.heightForWidth(label.width()), label.text()
     # A fact's label and value share a row; text in the same column never overlaps.
     for index, upper in enumerate(labels):
         for lower in labels[index + 1 :]:
-            a, b = upper.geometry(), lower.geometry()
+            a, b = box(upper), box(lower)
             if a.right() < b.left() or b.right() < a.left():
                 continue
             assert a.bottom() < b.top(), (upper.text(), lower.text())
@@ -354,4 +359,90 @@ def test_the_minimum_height_never_exceeds_the_screen(qapp) -> None:
     screen_height = dialog.screen().availableGeometry().height()
     assert dialog.layout().totalHeightForWidth(dialog.width()) > screen_height
     assert dialog.minimumHeight() == screen_height
+    dialog.close()
+
+
+class _ShortScreen:
+    """A screen whose available height is that of a laptop at a large text scale."""
+
+    height = 400
+
+    def availableGeometry(self) -> QRect:  # noqa: N802 - Qt's name
+        return QRect(0, 0, 1200, self.height)
+
+
+def _many_causes() -> list[FailedJobReport]:
+    error = "Error in keyword block: keyword_{} not recognised by the parameter reader"
+    return [
+        _report(f"mu_site_{index}", headline=error.format(index % 12), details=(("Log", "x"),))
+        for index in range(24)
+    ]
+
+
+def _job_list(dialog: FailedJobDialog) -> QAbstractScrollArea:
+    (area,) = (
+        child
+        for child in dialog.findChildren(QAbstractScrollArea)
+        if child is not dialog.details_view
+    )
+    return area
+
+
+@pytest.mark.parametrize("details_open", [False, True], ids=["details-closed", "details-open"])
+def test_many_jobs_fit_a_short_screen_with_the_buttons_clear_of_the_text(
+    qapp, monkeypatch: pytest.MonkeyPatch, details_open: bool
+) -> None:
+    monkeypatch.setattr(FailedJobDialog, "screen", lambda _self: _ShortScreen())
+    dialog = _dialog(_many_causes())
+    dialog.show()
+    if details_open:
+        dialog.details_toggle.click()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+
+    # The list gives way, so everything fits the screen and nothing overlaps.
+    assert dialog.minimumHeight() <= _ShortScreen.height
+    assert dialog.layout().minimumSize().height() <= _ShortScreen.height
+    dialog.resize(dialog.minimumWidth(), _ShortScreen.height)
+    qapp.processEvents()
+    buttons_top = dialog.close_button.mapTo(dialog, dialog.close_button.rect().topLeft()).y()
+    job_list = _job_list(dialog)
+    assert job_list.geometry().bottom() < dialog.details_toggle.geometry().top()
+    assert dialog.details_toggle.geometry().bottom() < buttons_top
+    if details_open:
+        assert dialog.details_view.geometry().bottom() < buttons_top
+    else:
+        assert job_list.verticalScrollBar().isVisible()
+    dialog.close()
+
+
+def test_many_jobs_on_a_tall_screen_show_the_whole_list_without_scrolling(qapp) -> None:
+    dialog = _dialog(_many_causes())
+    dialog.show()
+    dialog.resize(dialog.sizeHint())
+    qapp.processEvents()
+
+    job_list = _job_list(dialog)
+    assert not job_list.verticalScrollBar().isVisible()
+    dialog.details_toggle.click()
+    qapp.processEvents()
+    assert not job_list.verticalScrollBar().isVisible()
+    dialog.close()
+
+
+def test_a_fact_label_is_level_with_the_first_line_of_a_wrapped_value(qapp) -> None:
+    dialog = _dialog([_long_report()])
+    dialog.show()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+
+    labels = {label.text(): label for label in dialog.findChildren(QLabel)}
+    name = labels["Reason"]
+    (value,) = (label for text, label in labels.items() if text.startswith("sbatch: error"))
+    assert value.height() > 2 * value.fontMetrics().lineSpacing()  # The value wraps.
+    assert name.y() == value.y()
+    # Its text is drawn at its top: the label is not stretched to the row with its text centred.
+    assert name.height() == name.sizeHint().height() or (
+        name.alignment() & Qt.AlignmentFlag.AlignTop
+    )
     dialog.close()
