@@ -64,12 +64,20 @@ def test_dashboard_tooltip_names_resubmit_only_where_the_row_offers_it(
     job.end_reason = EndReason.NODE_FAILURE
     job.execution_target = "SCARF"
     job.remote_directory = "/work/oom"
-    monkeypatch.setattr(window._jobs, "can_resubmit", lambda _job: can_resubmit)
+    asked: list[object] = []
+    monkeypatch.setattr(
+        window._jobs, "can_resubmit", lambda job: asked.append(job.id) or can_resubmit
+    )
 
     item = _status_item(window)
 
     assert item.text() == "failed · node fail"
     assert ("'Resubmit…' to run it again" in item.toolTip()) is can_resubmit
+    # The tooltip and the row's Resubmit slot share one answer per refresh: the
+    # rule can be costly.
+    asked.clear()
+    window._job_dashboard.refresh()
+    assert asked == [job.id]
     window.close()
 
 

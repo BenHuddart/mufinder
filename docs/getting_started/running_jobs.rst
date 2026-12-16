@@ -1109,8 +1109,10 @@ job whose row offers ``Resubmit…``, a ``walltime`` row reads *Ran out of time*
 and *To run it again: 'Resubmit…' with a longer 'Maximum runtime'*, and a
 ``memory`` row *Ran out of memory* and *To run it again, request either more
 memory per core or more cores per job, so each process holds less*. A failure
-with no recognised cause points at ``Inspect…`` for the job's logs. The
-recorded message, the logs and the longer advice are in the dialog.
+with no recognised cause but a recorded message points at ``Inspect…`` for the
+job's logs. A cause quoted from the recorded message (a CASTEP error, a refused
+submission) is shown as recorded, however long. The recorded message, the logs
+and the longer advice are in the dialog.
 
 .. _resubmit-continue-or-start-again:
 
