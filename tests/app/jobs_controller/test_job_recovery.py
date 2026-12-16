@@ -2057,12 +2057,16 @@ def test_main_window_start_again_skips_a_job_whose_output_cannot_be_cleared(
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, _title, text, **_kw: warnings.append(text),
+        lambda _parent, _title, text, _checks=(), details=None: warnings.append(
+            f"{text}\n{details or ''}"
+        ),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, _title, text, **_kw: warnings.append(text),
+        lambda _parent, _title, text, _checks=(), details=None: warnings.append(
+            f"{text}\n{details or ''}"
+        ),
     )
 
     def _locked(_directory: Path) -> None:
@@ -2668,7 +2672,9 @@ def _wire_scheduler(window, monkeypatch: pytest.MonkeyPatch, answer) -> dict[str
         monkeypatch.setattr(
             module,
             "show_detailed_warning",
-            lambda _parent, title, text, **_kwargs: recorded["warnings"].append(f"{title}: {text}"),
+            lambda _parent, title, text, _checks=(), details=None: recorded["warnings"].append(
+                f"{title}: {text}\n{details or ''}"
+            ),
         )
     return recorded
 
@@ -2823,6 +2829,11 @@ def test_starting_again_over_unretrieved_output_asks_first_and_cancel_changes_no
         "Start 'conv_ecut_300' again?",
         "Start again",
     )
+    # It has no checkpoint, so what starting again deletes names none.
+    assert detail.startswith(
+        "Start again deletes the previous output and rebuilds the inputs from the row.\n\n"
+    )
+    assert "checkpoint" not in detail
     assert (
         "Its output may still be on alpha and has not been retrieved. Starting again does not "
         "retrieve it"
@@ -3159,7 +3170,7 @@ def test_continue_relaxation_preserves_grouping_when_write_job_inputs_fails(
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, _text, **_kwargs: warnings.append(title),
+        lambda _parent, title, _text, *_args, **_kwargs: warnings.append(title),
     )
     monkeypatch.setattr(
         jobs_controller_module,

@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
 from mufinder.app.cluster_connection_check import ClusterConnectionCheck
 from mufinder.app.cluster_ui_utils import (
     format_cluster_connection_error,
-    make_message_box_resizable,
     prompt_for_cluster_credentials,
     prompt_to_trust_host_key,
     show_detailed_warning,
@@ -566,10 +565,7 @@ class CastepSetupDialog(QDialog):
 
         def _on_failed(exc: object) -> None:
             show_detailed_warning(
-                self,
-                "Cluster connection failed",
-                format_cluster_connection_error(config, exc),
-                informative_text="Open Details for the full SSH connection error and recovery guidance.",
+                self, "Cluster connection failed", *format_cluster_connection_error(config, exc)
             )
 
         check.succeeded.connect(_on_succeeded)
@@ -798,10 +794,7 @@ class CastepSetupDialog(QDialog):
             return
 
         if exit_code != 0 or output_path is None or not output_path.exists():
-            self._show_generation_error(
-                self._generation_log.strip()
-                or "CASTEP keyword generation did not complete successfully."
-            )
+            self._show_generation_error(self._generation_log)
             self._progress_label.setText("Generation failed.")
             self._discard_generation_scratch()
             return
@@ -832,9 +825,7 @@ class CastepSetupDialog(QDialog):
         self._generation_worker = None
         self._discard_generation_scratch()
         self._progress_label.setText("Generation failed.")
-        self._show_generation_error(
-            message.strip() or "CASTEP keyword generation did not complete successfully."
-        )
+        self._show_generation_error(message)
 
     def _on_cluster_generation_cancelled(self) -> None:
         self._set_generation_running(False)
@@ -859,20 +850,9 @@ class CastepSetupDialog(QDialog):
             self._progress_label.setText("Generation failed.")
 
     def _show_generation_error(self, message: str) -> None:
-        text = message.strip() or "CASTEP keyword generation did not complete successfully."
-        lines = [line.strip() for line in text.replace("\r", "\n").splitlines() if line.strip()]
-        summary = lines[0] if lines else text
-        if len(summary) > 240:
-            summary = f"{summary[:239]}…"
-
-        if len(lines) <= 1 and len(text) <= 240:
-            QMessageBox.warning(self, "Generation failed", summary)
-            return
-
-        box = make_message_box_resizable(QMessageBox(self))
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Generation failed")
-        box.setText(summary)
-        box.setInformativeText("Open Details to view the full cluster log and traceback.")
-        box.setDetailedText(text)
-        box.exec()
+        show_detailed_warning(
+            self,
+            "Generation failed",
+            "CASTEP keyword generation did not complete successfully.",
+            details=message,
+        )

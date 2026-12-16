@@ -176,10 +176,9 @@ def folder_outcome_status(done: str, *, deleted: int = 0, archived: int = 0, kep
 
 
 class KeptFoldersMessage(NamedTuple):
-    """Why folders were kept: the line to show, what to do next, and a line per folder."""
+    """Why folders were kept: the line to show and a line per folder."""
 
     summary: str
-    instruction: str
     details: str
 
 
@@ -196,8 +195,38 @@ def kept_folders_message(kept: Sequence[KeptFolder]) -> KeptFoldersMessage:
     reason = one if len(folders) == 1 else several
     lines = "\n".join(f"- '{folder.name}': {folder.because[0]}." for folder in folders)
     if len(reasons) == 1 and reason:
-        which = "which one" if len(folders) == 1 else "which ones"
-        return KeptFoldersMessage(
-            f"MuFinder kept {count} because {reason}.", f"Open Details to see {which}.", lines
-        )
-    return KeptFoldersMessage(f"MuFinder kept {count}.", "Open Details to see why.", lines)
+        return KeptFoldersMessage(f"MuFinder kept {count} because {reason}.", lines)
+    return KeptFoldersMessage(f"MuFinder kept {count}.", lines)
+
+
+def submission_failures_summary(lines: Sequence[str], labels: Sequence[str]) -> str:
+    """Return one sentence on jobs that failed to submit, with the reason when they share one.
+
+    ``lines`` are the ``- <label>: <reason>`` lines the submission paths write,
+    one per job; they go in full under Details. ``labels`` are the labels of
+    the jobs submitted, which tell where a label that itself holds ``": "``
+    ends. The reason is quoted only when every job has the same one and it
+    is a short single line. A line naming no job, MuFinder's own note such as
+    a submission that stopped responding, follows as it stands.
+    """
+
+    known = sorted({label for label in labels if label}, key=len, reverse=True)
+    failed: list[tuple[str, str]] = []
+    notes: list[str] = []
+    for line in lines:
+        text = line.strip().removeprefix("- ")
+        label = next((label for label in known if text.startswith(f"{label}:")), None)
+        if label is not None:
+            failed.append((label, text[len(label) + 1 :].strip().rstrip(".")))
+        elif text:
+            notes.append(text if text.endswith(".") else f"{text}.")
+    parts: list[str] = []
+    if failed:
+        who = f"'{failed[0][0]}'" if len(failed) == 1 else plural(len(failed), "job")
+        reasons = {reason for _label, reason in failed}
+        reason = failed[0][1]
+        if len(reasons) == 1 and reason and "\n" not in reason and len(reason) <= 160:
+            parts.append(f"{who} failed to submit: {reason}.")
+        else:
+            parts.append(f"{who} failed to submit.")
+    return " ".join(parts + notes)

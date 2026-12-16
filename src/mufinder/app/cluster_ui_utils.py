@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import NamedTuple
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import make_message_box_resizable
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
 from mufinder.domain.cluster import ClusterConfig
+from mufinder.domain.text import listed
 from mufinder.services.keychain import (
     KeychainCredentialError,
     credential_store_for_display,
@@ -25,36 +30,43 @@ from mufinder.services.ssh_client import (
 )
 
 
+class WarningText(NamedTuple):
+    """A warning in the shape :func:`show_detailed_warning` lays out.
+
+    ``summary`` says what happened, in MuFinder's words; ``checks`` are what to
+    try, as short bullets; ``details`` is the raw error or a long list.
+    """
+
+    summary: str
+    checks: tuple[str, ...] = ()
+    details: str = ""
+
+
 def show_detailed_warning(
     parent,
     title: str,
-    message: str,
-    *,
-    informative_text: str = "Open Details to inspect the full error message.",
+    summary: str,
+    checks: Sequence[str] = (),
     details: str | None = None,
 ) -> None:
-    """Show a compact warning with expandable details for long messages.
+    """Show ``summary``, then ``checks`` as bullets, with ``details`` collapsed under Details.
 
-    ``details`` fills Details instead of the message, so a one-line message need not
-    repeat itself there.
+    The summary and checks are always on screen, so they are MuFinder's own
+    short text; raw exception text and long lists go in ``details``, kept
+    whole. The arguments after ``title`` are a :class:`WarningText`'s fields,
+    so a built warning is shown with ``show_detailed_warning(parent, title, *warning)``.
     """
-
-    text = message.strip()
-    lines = [line.strip() for line in text.replace("\r", "\n").splitlines() if line.strip()]
-    summary = lines[0] if lines else text
-    if len(summary) > 240:
-        summary = f"{summary[:239]}…"
-
-    if details is None and len(lines) <= 1 and len(text) <= 240:
-        QMessageBox.warning(parent, title, summary)
-        return
 
     box = make_message_box_resizable(QMessageBox(parent))
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
-    box.setText(summary)
-    box.setInformativeText(informative_text)
-    box.setDetailedText(text if details is None else details)
+    # Job labels and scheduler errors are shown literally, never read as rich text.
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(summary.strip())
+    if checks:
+        box.setInformativeText("\n".join(f"• {check}" for check in checks))
+    if details and details.strip():
+        box.setDetailedText(details.strip())
     box.exec()
 
 
@@ -127,7 +139,7 @@ def show_keychain_credentials_missing(
     """Show setup guidance for missing system keyring credentials."""
 
     store = credential_store_for_display()
-    lines = [f"MuFinder could not read the required {store.name} password entries."]
+    lines: list[str] = []
     for issue in exc.issues:
         label = "Physics/bastion" if issue.endpoint == "jump" else "Glamdring"
         lines.append(f"- {label}: {issue.command}")
@@ -136,8 +148,9 @@ def show_keychain_credentials_missing(
     show_detailed_warning(
         parent,
         f"Missing {store.short_name} passwords",
+        f"MuFinder could not read the required {store.name} password entries.",
+        ("Store them with the setup commands under Details, then connect again.",),
         "\n".join(lines),
-        informative_text=f"Open Details for the exact {store.name} setup commands.",
     )
 
 
@@ -221,53 +234,128 @@ def _prompt_for_endpoint_secret(
     return True, raw_passphrase.strip()
 
 
-def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> str:
-    """Return a user-facing cluster connection error with clear next steps."""
+def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> WarningText:
+    """Return why connecting to ``config`` failed, what to check, and the raw error.
 
-    if isinstance(exc, SSHUnknownHostKeyError):
-        endpoint = endpoint_label(config, exc.endpoint)
-        return (
-            f"The SSH host key for {endpoint} is not trusted yet.\n\n"
-            f"Fingerprint: {exc.fingerprint_sha256}\n"
-            f"Algorithm: {exc.algorithm}\n\n"
-            "Review the fingerprint carefully and trust it only if it matches the cluster documentation "
-            "or a fingerprint from your system administrator."
+    A host key warning keeps its fingerprints and security advice in the
+    summary and checks, which are always on screen.
+    """
+
+    raw = str(exc).strip()
+    key = exc if isinstance(exc, SSHUnknownHostKeyError) else exc.__cause__
+    if isinstance(key, SSHUnknownHostKeyError):
+        endpoint = endpoint_label(config, key.endpoint)
+        # A key the user declined to trust arrives as the cause of a cancellation.
+        what = (
+            f"The SSH host key for {endpoint} is not trusted yet."
+            if key is exc
+            else f"The connection was cancelled because the SSH host key for {endpoint} "
+            "was not trusted."
+        )
+        return WarningText(
+            f"{what}\n\nFingerprint: {key.fingerprint_sha256}\nAlgorithm: {key.algorithm}",
+            (
+                "Trust it only if it matches the cluster documentation or a fingerprint "
+                "from your system administrator.",
+            ),
+            raw,
         )
 
     if isinstance(exc, SSHHostKeyMismatchError):
         endpoint = endpoint_label(config, exc.endpoint)
-        return (
-            f"The SSH host key for {endpoint} does not match the key previously trusted.\n\n"
+        return WarningText(
+            f"The SSH host key for {endpoint} does not match the key previously trusted. "
+            "This can indicate a real server change or a security problem.\n\n"
             f"Stored: {exc.expected_fingerprint_sha256} ({exc.expected_algorithm})\n"
-            f"Presented: {exc.presented_fingerprint_sha256} ({exc.presented_algorithm})\n\n"
-            "This can indicate a real server change or a security problem. Verify the new fingerprint with "
-            "the cluster administrators before trusting it."
+            f"Presented: {exc.presented_fingerprint_sha256} ({exc.presented_algorithm})",
+            ("Verify the new fingerprint with the cluster administrators before trusting it.",),
+            raw,
         )
 
     if isinstance(exc, SSHAuthenticationError):
-        auth_hint = (
-            "Check the username/password pair in Setup > HPC clusters."
+        check = (
+            "Check the username and password in Setup > HPC clusters."
             if config.auth_method == "password"
-            else "Check the username, SSH key path, and key passphrase in Setup > HPC clusters."
+            else "Check the username, SSH key path and key passphrase in Setup > HPC clusters."
         )
-        return f"Authentication failed for {config.username}@{config.hostname}.\n\n{exc}\n\n{auth_hint}"
+        return WarningText(
+            f"Authentication failed for {config.username}@{config.hostname}.", (check,), raw
+        )
 
     if isinstance(exc, SSHProtocolBannerError):
-        return (
-            f"{exc}\n\n"
-            "This usually means the configured host and port are reachable, but that endpoint is not "
-            "answering as an SSH server. Check the cluster hostname and SSH port in Setup > HPC clusters, "
-            "confirm VPN/network access, and try again in case the login node closed the connection under load."
+        return WarningText(
+            f"{exc.hostname}:{exc.port} accepted the connection but is not answering as an "
+            "SSH server.",
+            (
+                "Check the cluster hostname and SSH port in Setup > HPC clusters.",
+                "Check VPN or network access.",
+                "Try again: the login node may have closed the connection under load.",
+            ),
+            raw,
         )
 
     if isinstance(exc, SSHTransportError):
-        return (
-            f"Could not establish an SSH session to {config.hostname}:{config.port}.\n\n"
-            f"{exc}\n\n"
-            "Check VPN/network access, hostname, port, proxy settings, and cluster SSH availability."
+        return WarningText(
+            f"Could not establish an SSH session to {config.hostname}:{config.port}.",
+            (
+                "Check VPN or network access.",
+                "Check the hostname, port and proxy settings in Setup > HPC clusters.",
+                "Check that the cluster's SSH service is available.",
+            ),
+            raw,
         )
 
-    return str(exc).strip() or "Unknown cluster connection failure."
+    return WarningText(f"Could not connect to {config.name}.", (), raw)
+
+
+def cluster_not_set_up_warning(name: str) -> WarningText:
+    """Return the warning for a cluster a job names that has no profile in Setup > HPC clusters."""
+
+    return WarningText(f"{name} is not set up.", ("Add it in Setup > HPC clusters.",))
+
+
+def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> WarningText:
+    """Combine the connection failures of several clusters into one warning.
+
+    One failure is shown as it is. With several, the summary says how many
+    and gives each cluster one line, the first paragraph of its own summary
+    (so a changed host key keeps its security sentence on screen), named
+    unless the line starts with the name. One check points to Test
+    connection, which shows the same checks, naming the clusters it helps
+    with unless that is all of them; it is left out when none has checks or
+    a profile (:func:`cluster_not_set_up_warning`).
+    Details holds, per cluster, its name, its whole summary with any
+    fingerprints, its checks and its raw error.
+    """
+
+    if len(failures) == 1:
+        return failures[0][1]
+    lines = [f"Could not connect to {len(failures)} clusters."]
+    sections: list[str] = []
+    for name, warning in failures:
+        first = warning.summary.split("\n\n", 1)[0].strip()
+        lines.append(first if first.startswith(f"{name} ") else f"{name}: {first}")
+        sections.append(
+            "\n".join(
+                [name, warning.summary.strip()]
+                + [f"• {check}" for check in warning.checks]
+                + ([warning.details.strip()] if warning.details.strip() else [])
+            )
+        )
+    # Test connection shows the same checks, so it is named only for failures that have some.
+    testable = [
+        name
+        for name, warning in failures
+        if warning.checks and warning != cluster_not_set_up_warning(name)
+    ]
+    where = "Use Test connection in Setup > HPC clusters to see what to check for"
+    if not testable:
+        checks: tuple[str, ...] = ()
+    elif len(testable) == len(failures):
+        checks = (f"{where} each one.",)
+    else:
+        checks = (f"{where} {listed(testable)}.",)
+    return WarningText("\n".join(lines), checks, "\n\n".join(sections))
 
 
 def prompt_to_trust_host_key(parent, config: ClusterConfig, exc: SSHUnknownHostKeyError) -> bool:

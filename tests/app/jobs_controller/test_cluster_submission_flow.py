@@ -914,12 +914,12 @@ def test_main_window_submit_jobs_on_cluster_persists_last_submission_defaults(
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: warnings.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: warnings.append(title),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: warnings.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: warnings.append(title),
     )
 
     window._jobs.submit_jobs_on_cluster([job])
@@ -998,16 +998,19 @@ def test_main_window_submit_jobs_on_cluster_connection_failure_warns(
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
-    warnings: list[str] = []
+    warnings: list[tuple[str, str, str | None]] = []
     monkeypatch.setattr(
-        main_window_module.QMessageBox,
-        "warning",
-        lambda _parent, title, _message: warnings.append(title),
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, summary, _checks=(), details=None: warnings.append(
+            (title, summary, details)
+        ),
     )
 
     window._jobs.submit_jobs_on_cluster([job])
 
-    assert warnings == ["Cluster connection failed"]
+    # The raw error is kept under Details, never as the summary.
+    assert warnings == [("Cluster connection failed", "Could not connect to alpha.", "boom")]
     window.close()
 
 
@@ -1070,12 +1073,12 @@ def test_main_window_submit_jobs_on_cluster_blocks_unsafe_remote_labels(
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: warnings.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: warnings.append(title),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: warnings.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: warnings.append(title),
     )
 
     window._jobs.submit_jobs_on_cluster([job])
@@ -1510,12 +1513,12 @@ def test_main_window_submit_jobs_on_cluster_does_not_submit_a_job_whose_director
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: warnings.append((title, message)),
+        lambda _parent, title, message, *_args, **_kwargs: warnings.append((title, message)),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: warnings.append((title, message)),
+        lambda _parent, title, message, *_args, **_kwargs: warnings.append((title, message)),
     )
 
     window._jobs.submit_jobs_on_cluster([unchecked, checked])
@@ -1529,8 +1532,8 @@ def test_main_window_submit_jobs_on_cluster_does_not_submit_a_job_whose_director
     assert warnings == [
         (
             "Cluster submission failed",
-            "Some jobs failed to submit:\n- conv_ecut_300: not submitted because its remote directory "
-            "could not be checked (SFTP stat failed)",
+            "'conv_ecut_300' failed to submit: not submitted because its remote directory "
+            "could not be checked (SFTP stat failed).",
         )
     ]
     assert window.statusBar().currentMessage() == "Submitted 1 cluster job on alpha"
@@ -2499,25 +2502,31 @@ def test_main_window_warns_when_a_late_submitted_job_cannot_be_cancelled(
     main_window, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
-    warnings: list[tuple[str, str]] = []
+    warnings: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: warnings.append((title, message)),
+        lambda _parent, title, message, _checks=(), details=None: warnings.append(
+            (title, message, details)
+        ),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: warnings.append((title, message)),
+        lambda _parent, title, message, _checks=(), details=None: warnings.append(
+            (title, message, details)
+        ),
     )
 
     window._cluster_runner.abandoned_job_cancel_failed.emit(uuid4(), "4242", "scancel failed")
 
     assert len(warnings) == 1
-    title, message = warnings[0]
+    title, message, details = warnings[0]
     assert title == "Cluster cancellation failed"
+    # What to do stays on screen with the scheduler job ID; the raw error is under Details.
     assert "scheduler job 4242" in message
-    assert "scancel failed" in message
+    assert message.endswith("Cancel it on the cluster.")
+    assert details == "scancel failed"
     window.close()
 
 

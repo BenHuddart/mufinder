@@ -80,6 +80,9 @@ from mufinder.domain.models import (
 )
 from mufinder.app.cluster_submission_dialog import ClusterSubmissionDialog
 from mufinder.app.cluster_ui_utils import (
+    WarningText,
+    cluster_not_set_up_warning,
+    connection_failures_warning,
     format_cluster_connection_error,
     show_detailed_warning,
 )
@@ -88,6 +91,7 @@ from mufinder.app.export_dialogs import open_containing_folder
 from mufinder.app.failed_job_dialog import FailedJobAction, FailedJobDialog
 from mufinder.domain.text import (
     plural,
+    submission_failures_summary,
 )
 from mufinder.app.adapter_common import inherited_project_default_names
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
@@ -175,6 +179,13 @@ _DASHBOARD_ACTION_LABELS: dict[str, str] = {
     "inspect": "inspecting jobs",
     "dismiss": "dismissing jobs",
 }
+
+
+#: What ``Start again`` does, as a line of the ``Run again`` question.
+START_AGAIN_LINE = (
+    "Start again deletes the previous output, including the checkpoint, and rebuilds "
+    "the inputs from the row."
+)
 
 
 def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
@@ -567,24 +578,21 @@ class JobsController(QObject):
         updates, requested = self._job_execution.check_now(
             [job_id for job_id in job_ids if job_id not in waiting_ids]
         )
-        failed_names: list[str] = []
-        failures: list[str] = []
+        failures: list[tuple[str, WarningText]] = []
         for target, ids in waiting.items():
             name, failure = self._reconnect_to_cluster(target)
             if failure is not None:
-                failed_names.append(name)
-                failures.append(failure)
+                failures.append((name, failure))
                 continue
             more_updates, more_requested = self._job_execution.check_now(ids)
             updates += more_updates
             requested += more_requested
         if failures:
-            self._deps.status_bar().showMessage("Failed to connect to " + ", ".join(failed_names))
+            self._deps.status_bar().showMessage(
+                "Failed to connect to " + ", ".join(name for name, _failure in failures)
+            )
             show_detailed_warning(
-                self._parent(),
-                "Check now failed",
-                "Some clusters could not be connected to:\n" + "\n".join(failures),
-                informative_text="Open Details to inspect the full connection failures.",
+                self._parent(), "Check now failed", *connection_failures_warning(failures)
             )
         if not updates and not requested:
             if not failures:
@@ -902,11 +910,8 @@ class JobsController(QObject):
         show_detailed_warning(
             self._parent(),
             "Jobs not started",
-            text,
-            informative_text=(
-                "No files were changed. Remove the row and add it again to give the job a folder "
-                "of its own."
-            ),
+            f"{text} No files were changed.",
+            ("Remove the row and add it again to give the job a folder of its own.",),
             details="\n".join(
                 f"{job.label}: {job_directory_label(project_root, directory)}"
                 for job in refused
@@ -1046,8 +1051,8 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Local submission failed",
-                "Some jobs failed to submit:\n" + "\n".join(outcome.failed_messages),
-                informative_text="Open Details to inspect the full submission failures.",
+                submission_failures_summary(outcome.failed_messages, [job.label for job in jobs]),
+                details="\n".join(outcome.failed_messages),
             )
 
         if outcome.submitted_count:
@@ -1066,9 +1071,10 @@ class JobsController(QObject):
         show_detailed_warning(
             self._parent(),
             "Previous output not cleared",
-            "These jobs were not resubmitted because their previous output, "
-            "including any checkpoint, could not be cleared:\n" + "\n".join(errors),
-            informative_text="Close any program using these files, then resubmit.",
+            f"{plural(len(errors), 'job was', 'jobs were')} not resubmitted because the "
+            "previous output, including any checkpoint, could not be cleared.",
+            ("Close any program using these files, then resubmit.",),
+            details="\n".join(errors),
         )
 
     def submit_jobs_on_cluster(
@@ -1192,6 +1198,7 @@ class JobsController(QObject):
                         replace(plan, items=[]),
                         submitted_jobs=[],
                         failed_submit=failed_submit,
+                        labels=[job.label for job in jobs],
                         cluster_name=selected_cluster.name,
                         success_message=success_message,
                     )
@@ -1221,6 +1228,7 @@ class JobsController(QObject):
             plan,
             submitted_jobs=submitted_jobs,
             failed_submit=failed_submit,
+            labels=[job.label for job in jobs],
             cluster_name=selected_cluster.name,
             success_message=success_message,
         )
@@ -1376,8 +1384,13 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Unsafe job labels",
-                unsafe_job_labels_message(invalid_labels),
-                informative_text="Remote paths and scheduler commands use these labels directly.",
+                f"{plural(len(invalid_labels), 'job label')} cannot be used on a cluster, "
+                "because remote paths and scheduler commands use the labels directly.",
+                (
+                    "Rename the jobs using only letters, numbers, dot, underscore and hyphen, "
+                    "then submit again.",
+                ),
+                details=unsafe_job_labels_message(invalid_labels),
             )
             return None
         return eligible_jobs, seed_name_by_job
@@ -1388,15 +1401,17 @@ class JobsController(QObject):
         *,
         submitted_jobs: list[Job],
         failed_submit: list[str],
+        labels: Sequence[str],
         cluster_name: str,
         success_message: Callable[[int, str], str] | None,
     ) -> None:
         """Report a dispatched cluster submission and record what was submitted.
 
         Warns about the plan's missing input directories and every failed
-        submission, lists the jobs skipped because their remote directory
-        already exists, then records the submitted jobs in the journal, autosaves
-        and shows the status-bar summary (``success_message`` when given).
+        submission (``labels`` are the submitted jobs' labels), lists the jobs
+        skipped because their remote directory already exists, then records the
+        submitted jobs in the journal, autosaves and shows the status-bar summary
+        (``success_message`` when given).
         """
 
         if plan.missing:
@@ -1410,8 +1425,8 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Cluster submission failed",
-                "Some jobs failed to submit:\n" + "\n".join(failed_submit),
-                informative_text="Open Details to inspect the full submission failures.",
+                submission_failures_summary(failed_submit, labels),
+                details="\n".join(failed_submit),
             )
         if plan.skipped:
             QMessageBox.information(
@@ -1463,8 +1478,7 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Cluster connection failed",
-                format_cluster_connection_error(cluster, exc),
-                informative_text="Open Details for the full connection error and recovery guidance.",
+                *format_cluster_connection_error(cluster, exc),
             )
             return False
         if not reusing_connection:
@@ -1829,8 +1843,9 @@ class JobsController(QObject):
                     show_detailed_warning(
                         self._parent(),
                         "Cluster cancellation failed",
-                        str(exc),
-                        informative_text="Open Details to inspect the full cancellation error.",
+                        f"'{job.label}' was not cancelled: the request to cancel scheduler job "
+                        f"{(job.remote_job_id or '').strip()} on {job.execution_target} failed.",
+                        details=str(exc),
                     )
                     continue
             cancelled += 1
@@ -2107,13 +2122,9 @@ class JobsController(QObject):
         show_detailed_warning(
             self._parent(),
             "Relaxation not continued",
-            text,
-            informative_text=(
-                "A continued relaxation keeps the inputs its run used, so it needs the job's "
-                ".cell and .param. Nothing was submitted or changed. Run the row and choose "
-                "'Start again' "
-                "to rebuild the inputs from the row."
-            ),
+            f"{text} A continued relaxation keeps the inputs its run used, so it needs the "
+            "job's .cell and .param. Nothing was submitted or changed.",
+            ("Run the row and choose 'Start again' to rebuild the inputs from the row.",),
             details=details or None,
         )
 
@@ -2208,22 +2219,20 @@ class JobsController(QObject):
             if self._relaxation_controller(job.workflow_stage) is not None
         ]
         if relaxations:
-            inputs_line = (
-                "Continue keeps the previous run's files and inputs and resumes from the "
-                "checkpoint; a setting changed on the row since then applies, a changed "
-                "project default does not. Start again deletes the previous run's output, "
-                "including the checkpoint, and rebuilds the inputs from the row's current "
-                "settings."
-            )
+            choices = [
+                "• Continue keeps the previous run's files and inputs and resumes from the "
+                "checkpoint. A setting changed on the row applies; a changed project default does not.",
+                f"• {START_AGAIN_LINE}",
+            ]
             if len(relaxations) < count:
-                inputs_line += " Other jobs rebuild their inputs from the row either way."
+                choices.append("Other jobs rebuild their inputs from the row either way.")
         else:
-            inputs_line = (
-                "Continue keeps the previous run's files and resumes from the checkpoint. "
-                "Start again deletes the previous run's output, including the checkpoint. "
-                "Either way the inputs are rebuilt from the row's current settings."
-            )
-        lines = [checkpoint_line([probes[job.id] for job in continuable]), inputs_line]
+            choices = [
+                "• Continue keeps the previous run's files, rebuilds the inputs from the row "
+                "and resumes from the checkpoint.",
+                f"• {START_AGAIN_LINE}",
+            ]
+        lines = [checkpoint_line([probes[job.id] for job in continuable]), "\n".join(choices)]
         others = len(ended_jobs) - count
         if others:
             lines.append(
@@ -2257,16 +2266,13 @@ class JobsController(QObject):
         """
 
         subject = f"'{jobs[0].label}'" if len(jobs) == 1 else plural(len(jobs), "job")
-        lines: list[str] = []
+        # Asked only when no job has a checkpoint, so it names none.
+        lines = ["Start again deletes the previous output and rebuilds the inputs from the row."]
         output_note = unretrieved_output_note(list(jobs), action="Starting again")
         if output_note:
             lines.append(output_note)
         if analysis_note:
             lines.append(analysis_note)
-        lines.append(
-            "Starting again deletes the previous run's output and rebuilds the "
-            "inputs from the row's current settings."
-        )
         return workflow_table_utils.confirm_destructive(
             self._parent(),
             "Run again",
@@ -2971,11 +2977,13 @@ class JobsController(QObject):
         show_detailed_warning(
             self._parent(),
             "Queue polling failed",
+            f"Could not check the queue on {name or 'the cluster'}.",
             (
-                f"{message}\n\n"
-                "Check VPN/network access, SSH trust, authentication, and scheduler command paths."
+                "Check VPN or network access.",
+                "Check that the SSH host key is trusted and the sign-in details are right.",
+                "Check the command paths in Setup > HPC clusters.",
             ),
-            informative_text="Open Details to inspect the full polling failure.",
+            details=message,
         )
 
     def _on_abandoned_cluster_job_cancel_failed(
@@ -2990,12 +2998,9 @@ class JobsController(QObject):
         show_detailed_warning(
             self._parent(),
             "Cluster cancellation failed",
-            (
-                f"{label} was submitted after the cluster stopped responding, and "
-                f"cancelling scheduler job {remote_job_id} failed. Cancel it on the cluster.\n\n"
-                f"{error}"
-            ),
-            informative_text="Open Details to inspect the full cancellation error.",
+            f"{label} was submitted after the cluster stopped responding, and "
+            f"cancelling scheduler job {remote_job_id} failed. Cancel it on the cluster.",
+            details=error,
         )
 
     def _connect_to_cluster_with_trust(
@@ -3036,8 +3041,8 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Queue refresh failed",
-                str(exc),
-                informative_text="Open Details to inspect the full queue refresh error.",
+                "Could not refresh the queue.",
+                details=str(exc),
             )
 
     def _connected_to_a_monitored_cluster(self) -> bool:
@@ -3060,13 +3065,11 @@ class JobsController(QObject):
             return
 
         refreshed: list[str] = []
-        failures: list[str] = []
-        failed_names: list[str] = []
+        failures: list[tuple[str, WarningText]] = []
         for target in target_clusters:
             name, failure = self._reconnect_to_cluster(target)
             if failure is not None:
-                failed_names.append(name)
-                failures.append(failure)
+                failures.append((name, failure))
                 continue
             self._request_queue_poll()
             refreshed.append(name)
@@ -3078,20 +3081,17 @@ class JobsController(QObject):
 
         if failures:
             self._deps.status_bar().showMessage(
-                "Failed to check queue on " + ", ".join(failed_names)
+                "Failed to check queue on " + ", ".join(name for name, _failure in failures)
             )
             show_detailed_warning(
-                self._parent(),
-                "Queue refresh failed",
-                "Some clusters could not be refreshed:\n" + "\n".join(failures),
-                informative_text="Open Details to inspect the full queue refresh failures.",
+                self._parent(), "Queue refresh failed", *connection_failures_warning(failures)
             )
 
-    def _reconnect_to_cluster(self, target: str) -> tuple[str, str | None]:
+    def _reconnect_to_cluster(self, target: str) -> tuple[str, WarningText | None]:
         """Connect to cluster ``target`` as ``Refresh Queue`` does, asking for credentials if needed.
 
-        Returns the cluster's configured name and ``None`` once connected, or a
-        ``- <name>: <reason>`` line saying why it could not be.
+        Returns the cluster's configured name and ``None`` once connected, or
+        the warning saying why it could not be.
         """
 
         config = next(
@@ -3103,7 +3103,7 @@ class JobsController(QObject):
             None,
         )
         if config is None:
-            return target, f"- {target}: cluster is not configured. Set it in Setup > HPC clusters."
+            return target, cluster_not_set_up_warning(target)
         try:
             self._connect_to_cluster_with_trust(config, credentials=SSHCredentials())
             return config.name, None
@@ -3111,24 +3111,18 @@ class JobsController(QObject):
             auth_method = config.auth_method.strip().lower()
             needs_credentials = auth_method == "password" or isinstance(exc, SSHAuthenticationError)
             if not needs_credentials:
-                return (
-                    config.name,
-                    f"- {config.name}: {format_cluster_connection_error(config, exc)}",
-                )
+                return config.name, format_cluster_connection_error(config, exc)
         credentials = prompt_for_cluster_credentials(self._parent(), config)
         if credentials is None:
-            return (
-                config.name,
-                f"- {config.name}: credentials required for reconnect. Enter them when prompted.",
+            return config.name, WarningText(
+                f"No credentials were entered for {config.name}.",
+                ("Enter them when prompted to reconnect.",),
             )
         try:
             self._connect_to_cluster_with_trust(config, credentials=credentials)
             return config.name, None
         except Exception as retry_exc:  # noqa: BLE001
-            return (
-                config.name,
-                f"- {config.name}: {format_cluster_connection_error(config, retry_exc)}",
-            )
+            return config.name, format_cluster_connection_error(config, retry_exc)
 
     def _refreshable_cluster_targets(self) -> list[str]:
         # The clusters of active jobs and of ended jobs whose output may still be there.

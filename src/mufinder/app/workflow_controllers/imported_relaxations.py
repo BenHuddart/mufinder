@@ -751,10 +751,7 @@ class ImportedRelaxationsController:
             QMessageBox.warning(parent, title, f"{summary}\n\n- {lines[0]}")
             return
         show_detailed_warning(
-            parent,
-            title,
-            summary + "\n" + "\n".join(f"- {line}" for line in lines),
-            informative_text="Open Details to see each one.",
+            parent, title, summary, details="\n".join(f"- {line}" for line in lines)
         )
 
     @staticmethod

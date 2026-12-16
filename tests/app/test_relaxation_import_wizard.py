@@ -2219,14 +2219,14 @@ class TestNativeRemovalRefusals:
         monkeypatch.setattr(
             main_window_module,
             "show_detailed_warning",
-            lambda _parent, _title, message, **kwargs: boxes.append(
+            lambda _parent, _title, message, *_args, **kwargs: boxes.append(
                 f"{message}\n{kwargs.get('details', '')}"
             ),
         )
         monkeypatch.setattr(
             jobs_controller_module,
             "show_detailed_warning",
-            lambda _parent, _title, message, **kwargs: boxes.append(
+            lambda _parent, _title, message, *_args, **kwargs: boxes.append(
                 f"{message}\n{kwargs.get('details', '')}"
             ),
         )
@@ -2346,19 +2346,19 @@ class TestABatchSharingItsFolder:
         boxes: list[str] = []
         monkeypatch.setattr(
             "mufinder.app.main_window.show_detailed_warning",
-            lambda _parent, _title, message, **kwargs: boxes.append(
+            lambda _parent, _title, message, *_args, **kwargs: boxes.append(
                 f"{message}\n{kwargs.get('details', '')}"
             ),
         )
         monkeypatch.setattr(
             "mufinder.app.jobs_controller.show_detailed_warning",
-            lambda _parent, _title, message, **kwargs: boxes.append(
+            lambda _parent, _title, message, *_args, **kwargs: boxes.append(
                 f"{message}\n{kwargs.get('details', '')}"
             ),
         )
         monkeypatch.setattr(
             "mufinder.app.workflow_controllers.imported_relaxations.show_detailed_warning",
-            lambda _parent, _title, message, **kwargs: boxes.append(
+            lambda _parent, _title, message, *_args, **kwargs: boxes.append(
                 f"{message}\n{kwargs.get('details', '')}"
             ),
         )
