@@ -12,6 +12,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import make_message_box_resizable
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
 from mufinder.domain.cluster import ClusterConfig
+from mufinder.domain.text import listed
 from mufinder.services.keychain import (
     KeychainCredentialError,
     credential_store_for_display,
@@ -319,9 +320,10 @@ def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> 
     One failure is shown as it is. With several, the summary says how many
     and gives each cluster one line, the first paragraph of its own summary
     (so a changed host key keeps its security sentence on screen), named
-    unless the line names it already. One check points to Test connection,
-    which shows each set-up cluster's own checks; it is left out when no
-    failing cluster has a profile (:func:`cluster_not_set_up_warning`).
+    unless the line starts with the name. One check points to Test
+    connection, which shows the same checks, naming the clusters it helps
+    with unless that is all of them; it is left out when none has checks or
+    a profile (:func:`cluster_not_set_up_warning`).
     Details holds, per cluster, its name, its whole summary with any
     fingerprints, its checks and its raw error.
     """
@@ -332,7 +334,7 @@ def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> 
     sections: list[str] = []
     for name, warning in failures:
         first = warning.summary.split("\n\n", 1)[0].strip()
-        lines.append(first if name in first else f"{name}: {first}")
+        lines.append(first if first.startswith(f"{name} ") else f"{name}: {first}")
         sections.append(
             "\n".join(
                 [name, warning.summary.strip()]
@@ -340,16 +342,19 @@ def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> 
                 + ([warning.details.strip()] if warning.details.strip() else [])
             )
         )
-    set_up = [name for name, warning in failures if warning != cluster_not_set_up_warning(name)]
-    if not set_up:
+    # Test connection shows the same checks, so it is named only for failures that have some.
+    testable = [
+        name
+        for name, warning in failures
+        if warning.checks and warning != cluster_not_set_up_warning(name)
+    ]
+    where = "Use Test connection in Setup > HPC clusters to see what to check for"
+    if not testable:
         checks: tuple[str, ...] = ()
-    elif len(set_up) == len(failures):
-        checks = ("Use Test connection in Setup > HPC clusters to see what to check for each one.",)
+    elif len(testable) == len(failures):
+        checks = (f"{where} each one.",)
     else:
-        checks = (
-            "Use Test connection in Setup > HPC clusters to see what to check for each one "
-            "that is set up.",
-        )
+        checks = (f"{where} {listed(testable)}.",)
     return WarningText("\n".join(lines), checks, "\n\n".join(sections))
 
 

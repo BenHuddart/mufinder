@@ -227,8 +227,8 @@ def test_connection_failures_warning_gives_each_cluster_one_line_and_keeps_the_r
         "Retired is not set up."
     )
     assert combined.checks == (
-        "Use Test connection in Setup > HPC clusters to see what to check for each one "
-        "that is set up.",
+        "Use Test connection in Setup > HPC clusters to see what to check for Redwood and "
+        "Glamdring.",
     )
     assert combined.details == "\n\n".join(
         [
@@ -242,27 +242,47 @@ def test_connection_failures_warning_gives_each_cluster_one_line_and_keeps_the_r
     assert "Presented: SHA256:new (ssh-rsa)" in combined.details
 
 
+def _failure(name: str, kind: str) -> tuple[str, ui_module.WarningText]:
+    if kind == "missing":
+        return name, ui_module.cluster_not_set_up_warning(name)
+    exc = SSHTransportError("down") if kind == "transport" else ConnectionError("SFTP failed")
+    return name, ui_module.format_cluster_connection_error(_config(), exc)
+
+
 @pytest.mark.parametrize(
-    ("profiles", "checks"),
+    ("kinds", "checks"),
     [
         (
-            (True, True),
+            ("transport", "transport"),
             ("Use Test connection in Setup > HPC clusters to see what to check for each one.",),
         ),
-        ((False, False), ()),
+        # A failure with no checks of its own is not promised any.
+        (
+            ("transport", "generic"),
+            ("Use Test connection in Setup > HPC clusters to see what to check for A.",),
+        ),
+        (("missing", "missing"), ()),
+        (("generic", "missing"), ()),
     ],
 )
-def test_connection_failures_warning_points_to_test_connection_only_for_set_up_clusters(
-    profiles, checks
+def test_connection_failures_warning_points_to_test_connection_only_where_it_helps(
+    kinds, checks
 ) -> None:
-    failures = [
-        (name, ui_module.format_cluster_connection_error(_config(), SSHTransportError("down")))
-        if has_profile
-        else (name, ui_module.cluster_not_set_up_warning(name))
-        for name, has_profile in zip(("A", "B"), profiles, strict=True)
-    ]
+    failures = [_failure(name, kind) for name, kind in zip(("A", "B"), kinds, strict=True)]
 
     assert ui_module.connection_failures_warning(failures).checks == checks
+
+
+def test_connection_failures_warning_names_each_cluster_unless_its_line_starts_with_it() -> None:
+    auth = ui_module.format_cluster_connection_error(_config(), SSHAuthenticationError("no"))
+    combined = ui_module.connection_failures_warning(
+        [("A", auth), ("Retired", ui_module.cluster_not_set_up_warning("Retired"))]
+    )
+
+    assert combined.summary.splitlines()[1:] == [
+        "A: Authentication failed for alice@glamdring.physics.ox.ac.uk.",
+        "Retired is not set up.",
+    ]
 
 
 def test_prompt_for_cluster_credentials_collects_jump_then_target(monkeypatch) -> None:
