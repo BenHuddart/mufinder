@@ -78,6 +78,10 @@ def test_dashboard_tooltip_names_resubmit_only_where_the_row_offers_it(
     asked.clear()
     window._job_dashboard.refresh()
     assert asked == [job.id]
+    # A progress change does not ask again: only an active row redraws for it.
+    asked.clear()
+    window._job_dashboard.refresh_job_status(job.id)
+    assert asked == []
     window.close()
 
 

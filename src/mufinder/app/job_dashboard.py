@@ -835,22 +835,22 @@ class JobDashboard(QWidget):
         return lines
 
     def refresh_job_status(self, job_id: UUID) -> None:
-        """Redraw the status cell of ``job_id``'s row, if it has one."""
+        """Redraw the status cell of ``job_id``'s row, if it has one and is active.
+
+        Progress shows only beside an active job. An ended job's progress is
+        cleared by the refresh that follows it, which redraws the whole row.
+        """
 
         document = self._deps.document()
         job = document.jobs.get(job_id) if document is not None else None
-        if job is None:
+        if job is None or job.status != JobStatus.ACTIVE:
             return
         for row in range(self.table.rowCount()):
             if self.job_id_at_row(row) == job_id:
                 item = self.table.item(row, self.STATUS_COLUMN)
                 if item is not None:
-                    self._apply_status_cell(
-                        item,
-                        job,
-                        now=utc_now(),
-                        can_resubmit=self.action_applies("resubmit", job),
-                    )
+                    # An active job is never resubmitted, so the rule is not asked.
+                    self._apply_status_cell(item, job, now=utc_now(), can_resubmit=False)
                 break
 
     def _on_progress_changed(self, job_id: UUID, _progress: GeometryProgress | None) -> None:
