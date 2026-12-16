@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, fields, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -35,7 +37,7 @@ from mufinder.services.job_monitoring import (
     job_status_word,
     submission_cut_off_message,
 )
-from mufinder.services.job_paths import folder_seed_owners
+from mufinder.services.job_paths import folder_seed_owners, job_path_bindings
 from mufinder.services.job_reconcile import (
     Decision,
     JobEvidence,
@@ -352,6 +354,10 @@ class JobExecutionController:
         # Cluster jobs that evidence changed since the last check summary, in
         # the order they changed.
         self._changed_by_checks: dict[UUID, None] = {}
+        self._seed_index_key: tuple[int, datetime, int, tuple[tuple[object, ...], ...]] | None = (
+            None
+        )
+        self._jobs_by_seed: dict[str, list[UUID]] = {}
 
     def track_waiting_removals(self, awaits_removal: Callable[[UUID], bool]) -> None:
         """Read which jobs are waiting removals from ``awaits_removal``.
@@ -482,6 +488,7 @@ class JobExecutionController:
                 continue
             job.remote_job_id = None
             job.remote_directory = None
+            self._seed_index_key = None
             job.num_processes = max(1, int(num_cores))
             self._create_active_run(document, job)
 
@@ -544,6 +551,7 @@ class JobExecutionController:
         job.num_processes = max(1, int(request.num_processes))
         job.execution_target = request.execution_target
         job.remote_directory = request.remote_target
+        self._seed_index_key = None
         run = self._create_active_run(document, job)
         return PreparedClusterSubmission(
             job=job, run=run, submit_kwargs=_cluster_submit_kwargs(request)
@@ -847,6 +855,7 @@ class JobExecutionController:
                     continue
                 try:
                     self._project_service.reset_failed_job(job)
+                    self._seed_index_key = None
                 except ValueError:
                     continue
                 self._active_run_by_job.pop(job.id, None)
@@ -888,6 +897,7 @@ class JobExecutionController:
                     for run_id in run_ids:
                         document.runs[run_id].result_id = None
                 self._project_service.reset_completed_job(job)
+                self._seed_index_key = None
                 self._active_run_by_job.pop(job.id, None)
                 reset_jobs.append(job)
                 if document is not None:
@@ -922,6 +932,7 @@ class JobExecutionController:
                 if job.status != JobStatus.ENDED or job_is_imported(job):
                     continue
                 self._project_service.prepare_job_continuation(job)
+                self._seed_index_key = None
                 self._active_run_by_job.pop(job.id, None)
                 continued_jobs.append(job)
                 if document is not None:
@@ -1043,17 +1054,24 @@ class JobExecutionController:
         active_ids = self._local_runner.active_job_ids()
         now = utc_now()
         updates: list[LifecycleUpdate] = []
+        owners = None
         for job in checked:
+            directory = None
+            if job.id not in pending_ids and job.id not in active_ids:
+                if owners is None:
+                    owners = self._output_owners(document)
+                if job.id in owners:
+                    directory = self._job_output_directory(job)
             evidence = local_job_evidence(
                 job,
                 pending_ids=pending_ids,
                 active_ids=active_ids,
-                output_dir=self._job_output_directory(job),
+                output_dir=directory,
                 seed_name=self._job_seed_name(job),
                 now=now,
                 on_request=job.status == JobStatus.ENDED,
             )
-            update = self.apply_evidence(job.id, evidence)
+            update = self._apply_evidence(job, evidence)
             if update.changed or update.finished is not None:
                 updates.append(update)
         return updates
@@ -1072,6 +1090,17 @@ class JobExecutionController:
         job = self._job_for_id(job_id)
         if job is None:
             return LifecycleUpdate()
+        if evidence.output != OutputState.NOT_LOOKED and not self._awaits_removal(job_id):
+            if not self._owns_returned_output(job, evidence.checked_at):
+                if is_cluster_job(job):
+                    return LifecycleUpdate(job=job)
+                evidence = replace(evidence, output=OutputState.ABSENT, parsed=None, artifacts=None)
+        return self._apply_evidence(job, evidence)
+
+    def _apply_evidence(self, job: Job, evidence: JobEvidence) -> LifecycleUpdate:
+        """Apply evidence whose output has already passed the ownership check."""
+
+        job_id = job.id
         cluster = is_cluster_job(job)
         if cluster:
             evidence = replace(evidence, submitting=self._is_submitting(job_id))
@@ -1080,10 +1109,6 @@ class JobExecutionController:
             return LifecycleUpdate(job=job)
         if self._awaits_removal(job_id):
             decision = _waiting_removal_decision(job, evidence, decision)
-        elif evidence.output != OutputState.NOT_LOOKED:
-            document = self._document_getter()
-            if document is None or job.id not in self._output_owners(document):
-                return LifecycleUpdate(job=job)
         stamped = cluster and self._note_check(job, evidence, decision)
         if (decision.status, decision.activity) == (job.status, job.activity):
             return LifecycleUpdate(job=job, stamped=stamped)
@@ -1290,8 +1315,32 @@ class JobExecutionController:
     # ------------------------------------------------------------------
     # Cluster checks
     # ------------------------------------------------------------------
+    def _owns_returned_output(self, job: Job, checked_at: datetime) -> bool:
+        """Recheck the current folders and submission times of jobs sharing this seed.
+
+        All replies to one queue command share a timestamp. Index their possible
+        competitors once, rebuilding on project or batch changes, additions,
+        removals and seed changes. Never cache the ownership decision itself.
+        """
+
+        document = self._document_getter()
+        if document is None:
+            return False
+        key = (id(document), checked_at, len(document.jobs), job_path_bindings(document))
+        if key != self._seed_index_key:
+            by_seed: dict[str, list[UUID]] = {}
+            for candidate in document.jobs.values():
+                by_seed.setdefault(self._job_seed_name(candidate), []).append(candidate.id)
+            self._jobs_by_seed = by_seed
+            # A definition can remap its seeds in place between replies.
+            self._seed_index_key = deepcopy(key)
+        ids = self._jobs_by_seed.get(self._job_seed_name(job), ())
+        candidates = (document.jobs[peer] for peer in ids if peer in document.jobs)
+        owners = folder_seed_owners(candidates, self._job_output_directory, self._job_seed_name)
+        return job.id in owners.values()
+
     def _output_owners(self, document: ProjectDocument) -> set[UUID]:
-        """Resolve once per batch, then afresh when output arrives."""
+        """Resolve folder ownership once for a synchronous batch."""
 
         owners = folder_seed_owners(
             document.jobs.values(), self._job_output_directory, self._job_seed_name
@@ -1327,6 +1376,7 @@ class JobExecutionController:
             remote_dir = self._remote_directory_for_job(job).strip()
             if remote_dir:
                 job.remote_directory = remote_dir
+                self._seed_index_key = None
         if not remote_dir:
             return None
         output_dir = self._job_output_directory(job)
@@ -1538,6 +1588,7 @@ class JobExecutionController:
             return [], 0
         updates: list[LifecycleUpdate] = []
         cluster_ids: list[UUID] = []
+        owners = None
         now = utc_now()
         for job_id in dict.fromkeys(job_ids):
             job = document.jobs.get(job_id)
@@ -1546,16 +1597,18 @@ class JobExecutionController:
             if is_cluster_job(job):
                 cluster_ids.append(job_id)
                 continue
+            if owners is None:
+                owners = self._output_owners(document)
             evidence = local_job_evidence(
                 job,
                 pending_ids=(),
                 active_ids=(),
-                output_dir=self._job_output_directory(job),
+                output_dir=self._job_output_directory(job) if job_id in owners else None,
                 seed_name=self._job_seed_name(job),
                 now=now,
                 on_request=True,
             )
-            updates.append(self.apply_evidence(job_id, evidence))
+            updates.append(self._apply_evidence(job, evidence))
         requested = self.check_cluster_jobs(cluster_ids, on_request=True) if cluster_ids else 0
         return updates, requested
 

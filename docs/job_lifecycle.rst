@@ -280,7 +280,9 @@ Local job check
 no process for the job, its output folder: ``<seed>_farm001.castep`` when a
 task-farmed run wrote one, otherwise ``<seed>.castep``. A file last written
 before the job's ``submitted_at`` belongs to an earlier run and counts as no
-output.
+output. The local check resolves folder ownership once for the batch. A missing
+folder, a tie or another submission owning the files counts as absent output.
+The runner can still establish that the process has stopped.
 
 - A job the runner holds stays active.
 - A job with no process and complete output is returned as ``finished``: the
@@ -406,7 +408,9 @@ When jobs share a folder and CASTEP seed, only the most recent submission
 can retrieve its output. MuFinder uses the creation time when there is no
 submission time. A tie leaves ownership unresolved. Starting, checking,
 dismissing or completing a job cannot transfer ownership. The scheduler
-can still report on each job independently.
+can still report on each job independently. Replies from one queue check
+share an index of jobs by seed. MuFinder checks the current directories and
+submission times of jobs with the same seed before accepting a result.
 
 ``JobExecutionController.apply_evidence`` then:
 

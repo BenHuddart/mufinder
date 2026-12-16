@@ -31,6 +31,7 @@ from mufinder.domain.charge_states import (
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job
 from mufinder.domain.workflows import (
+    DEFINITION_JOB_MAPPINGS,
     JOB_IDS_BY_LABEL,
     QUANTUM_SINGLEPOINT_JOB_MAPPING as QUANTUM_SINGLEPOINT_JOB_MAPPING,
     STANDARD_JOB_OUTPUT_SUFFIXES,
@@ -447,6 +448,22 @@ def normalized_dir_key(path: Path) -> str:
     """Return ``path`` as a folder-ownership key: absolute and case-normalized."""
 
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+def job_path_bindings(document: ProjectDocument) -> tuple[tuple[object, ...], ...]:
+    """Return the definition fields that can change the seed associated with a job."""
+
+    names = (
+        *DEFINITION_JOB_MAPPINGS,
+        "job_seed_names_by_label",
+        QUANTUM_SINGLEPOINT_SEED_MAPPING,
+        "job_labels",
+        "output_directory",
+    )
+    return tuple(
+        (definition.id, *(definition.parameters.get(name) for name in names))
+        for definition in document.calculations.values()
+    )
 
 
 def folder_seed_owners(
