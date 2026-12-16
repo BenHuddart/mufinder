@@ -1002,7 +1002,8 @@ why.``, or ``CASTEP`` when the job's ``.err`` file names a CASTEP error. A
 process that exited with an error and wrote nothing records ``Process exited
 with code 1.``; under a CASTEP error that says nothing more, so the line reads
 ``CASTEP`` there too. The
-Journal quotes the same line. The recorded message itself is kept whole, and
+Journal gives the cause's sentence followed by the line of the message that
+says what happened, an exit-code line included. The recorded message itself is kept whole, and
 the ``Failed job`` dialog shows it under ``Details``.
 
 To read the diagnosis, click the row's ``Inspect…`` (``Inspect failure`` in a
