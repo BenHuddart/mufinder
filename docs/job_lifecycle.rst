@@ -1041,10 +1041,13 @@ actions:
        project is closed or replaced, or once the window is closing
        (``ClusterController.closing``): then nothing more is asked, connected
        to or cancelled (no credentials or host key either), and the jobs stay
-       as they are; a removal whose question was open then stops before it
-       changes anything (``cancel_jobs`` raises ``BlockingCallCancelled``), so
-       it neither removes files nor saves the project after the window's own
-       save question. When a removal calls
+       as they are; a removal whose question was open then stops
+       (``cancel_jobs`` raises ``BlockingCallCancelled``) and saves nothing
+       after the window's own save question. Its cancels are asked for before
+       any row changes, so it stops with every row, job record and file as it
+       was, except for an item whose cancel ``JobFileCleanup.execute`` asks
+       for only at its own turn (its folder was not on disk when the
+       questions were asked): the rows before it have gone by then. When a removal calls
        ``cancel_jobs`` (``removing_rows``, the number of rows it takes with
        the jobs, passed through the controller context's ``cancel_jobs`` by
        ``WorkflowJobController.clean_up_removed_rows``), every question,

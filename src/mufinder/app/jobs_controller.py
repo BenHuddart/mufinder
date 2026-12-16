@@ -3288,6 +3288,10 @@ class JobsController(QObject):
     ) -> None:
         trusted_endpoints: set[str] = set()
         while True:
+            if self._cluster_runner.closing:
+                # Nothing more is connected once the window is closing, also after a
+                # credentials prompt or host-key question that the close outlasted.
+                raise ConnectionError("The window closed before MuFinder could connect.")
             error = self.await_cluster_connect(config, credentials=credentials)
             if error is None:
                 return

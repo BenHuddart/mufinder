@@ -2341,25 +2341,60 @@ def test_closing_the_window_while_cancel_connects_asks_and_cancels_nothing_more(
             )
         cluster_worker.failing.add("Redwood")
 
-    def close_once_connecting():
-        # Closes only once the worker is inside the connect, as when the user closes
-        # the window while its progress shows.
-        if connecting.is_set():
-            window.close()
-        else:
-            QTimer.singleShot(10, close_once_connecting)
+    # Closes only once the worker is inside the connect, as when the user closes the
+    # window while its progress shows; stopped whatever happens, so it outlives no test.
+    poll = QTimer()
+    poll.setInterval(10)
 
+    def close_once_connecting():
+        if connecting.is_set():
+            poll.stop()
+            window.close()
+
+    poll.timeout.connect(close_once_connecting)
     cluster_worker.connect_hook = connect_until_closed
     cluster_worker.answers = ["reconnect", "keep"]
-    QTimer.singleShot(0, close_once_connecting)
-
-    window._jobs.cancel_jobs([on_redwood, on_glamdring])
+    poll.start()
+    try:
+        window._jobs.cancel_jobs([on_redwood, on_glamdring])
+    finally:
+        poll.stop()
 
     assert len(cluster_worker.questions) == 1
     assert prompts == []
     assert cluster_worker.events == [("connect", "Redwood")]
     for job in (on_redwood, on_glamdring):
         assert job.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(job)
+
+
+def test_closing_the_window_at_cancels_credentials_prompt_connects_nothing_more(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # The window closes while the password is asked for: the reconnect does not try again.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "close_at_prompt.mufinder", "CloseAtPrompt")
+    job = _cluster_job(service, doc, "r0", "Redwood", "500")
+    window._document = doc
+    redwood = replace(_cluster("Redwood"), auth_method="password")
+    monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _s: [redwood])
+    cluster_worker.failing.add("Redwood")
+    cluster_worker.answers = ["reconnect", "keep"]
+
+    def close_while_asking(_parent, _config):
+        window.close()
+        cluster_worker.failing.discard("Redwood")
+        return SSHCredentials()
+
+    monkeypatch.setattr(
+        jobs_controller_module, "prompt_for_cluster_credentials", close_while_asking
+    )
+
+    window._jobs.cancel_jobs([job])
+
+    assert cluster_worker.events == [("connect", "Redwood")]
+    assert len(cluster_worker.questions) == 1
+    assert job.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(job)
 
 
 def test_no_cluster_check_is_queued_while_cancel_asks_again(

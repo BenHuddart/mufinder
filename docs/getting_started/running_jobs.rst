@@ -824,7 +824,9 @@ for the current row.
 
    If you close MuFinder while ``Cancel`` is connecting, nothing more is asked
    or cancelled; the jobs stay as they were. A removal waiting on that
-   ``Cancel`` stops too, with its rows and files as they were.
+   ``Cancel`` stops too and saves nothing; its rows and files stay as they
+   were, unless a row's folder vanished while the removal asked its
+   questions, when the rows before that one have already gone.
 
 ``Inspect…``
    Shows why a failed or stopped job failed (see `When a job fails`_). On a
