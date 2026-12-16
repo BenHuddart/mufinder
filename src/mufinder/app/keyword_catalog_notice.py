@@ -3,7 +3,8 @@
 Several places tell the user which keyword metadata the session is running on:
 the status bar, the CASTEP setup dialog, the parameter dialog, and the warnings
 shown at startup and at submission. They all take their text from here so the
-explanation of what a keyword catalog is, and why it matters, stays consistent.
+short account of what the limited built-in set means stays consistent. The longer
+explanation, with an example, is in ``docs/getting_started/castep_setup.rst``.
 """
 
 from __future__ import annotations
@@ -15,12 +16,12 @@ from mufinder.castep_io.schema import (
 )
 
 
-LIMITED_CATALOG_EXPLANATION = (
-    "MuFinder reads the list of keywords your CASTEP version understands from a keyword catalog "
-    "(castep_keywords.json). The catalog is generated from CASTEP itself, so it is not shipped with "
-    "MuFinder. Without one, MuFinder falls back to a small built-in set: fewer parameters are offered, "
-    "and results can fail to load when CASTEP writes a keyword that the built-in set does not list "
-    "(for example QUANTISATION_AXIS after a Hubbard U calculation)."
+NO_CATALOG_HEADLINE = "No CASTEP keyword catalog"
+LIMITED_CATALOG_EFFECT = "Some parameters are hidden, and some results may not load."
+STARTUP_PROMPT_SUMMARY = f"{LIMITED_CATALOG_EFFECT} Setting it up takes a minute or two."
+SUBMISSION_PROMPT_TEXT = "These jobs will be submitted without a CASTEP keyword catalog."
+SUBMISSION_PROMPT_SUMMARY = (
+    "Some of their results may not load. Setting the catalog up first takes a minute or two."
 )
 CATALOG_SETUP_HINT = (
     "Open Setup > CASTEP to generate the catalog from your cluster or a local CASTEP, "
@@ -80,12 +81,17 @@ def catalog_status_line(status: KeywordCatalogStatus) -> str:
 
 
 def catalog_detail_text(status: KeywordCatalogStatus) -> str:
-    """Return the full explanation, including why a configured catalog was skipped."""
+    """Return the status-bar tooltip text, including why a configured catalog was skipped."""
 
     parts = [catalog_source_description(status)]
     if status.issue:
         parts.append(status.issue)
     if status.is_starter:
-        parts.append(LIMITED_CATALOG_EXPLANATION)
-        parts.append(CATALOG_SETUP_HINT)
+        parts.append(LIMITED_CATALOG_EFFECT)
     return "\n\n".join(parts)
+
+
+def catalog_prompt_text(status: KeywordCatalogStatus, summary: str) -> str:
+    """Return a prompt's explanation: why a configured catalog was skipped, then ``summary``."""
+
+    return f"{status.issue}\n\n{summary}" if status.issue else summary

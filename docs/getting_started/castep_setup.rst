@@ -128,24 +128,31 @@ hover it for the catalog's path and counts.
 Without a catalog
 -----------------
 
-Running without a catalog is allowed, never blocked, but MuFinder makes it
-visible. Without a catalog:
+The catalog is generated from your own CASTEP, so MuFinder does not include
+one. Running without a catalog is allowed, never blocked, but MuFinder makes it
+visible. Until one is installed, MuFinder uses a small built-in keyword set:
 
-- Parameter dialogs offer only a small built-in subset of CASTEP parameters,
-  and say so.
-- Results can fail to load when CASTEP writes a keyword outside that subset.
-  For example, CASTEP writes ``QUANTISATION_AXIS`` into ``-out.cell`` after a
-  Hubbard U calculation, which makes the relaxed structure unreadable in the
-  workflows that parse an output cell (UEP, pristine relaxation, muon
-  relaxation). With a catalog loaded the same file loads.
+- Parameter dialogs offer only that subset of CASTEP parameters, and say so.
+- A ``.cell`` file read for its settings, such as a job's input, fails to load
+  when it carries a keyword outside that subset. Relaxed structures still load:
+  only their geometry is read from ``-out.cell``, so a keyword CASTEP echoes
+  there, such as ``QUANTISATION_AXIS`` after a Hubbard U calculation, is
+  skipped (see :doc:`/castep/cell_syntax`).
 - Recovering parameters from imported relaxations is less complete (see
   :doc:`/user_guide/relaxation_import`).
-- At startup a prompt, ``CASTEP keyword catalog needed``, offers ``Open CASTEP
-  setup…`` or ``Not now``; tick ``Don't show this again`` to dismiss it
-  permanently.
-- Before a local or cluster submission, a ``No CASTEP keyword catalog`` warning
-  offers ``Open CASTEP setup…``, ``Submit anyway`` or ``Cancel``. ``Submit
-  anyway`` silences the warning for the rest of the session.
+
+MuFinder says so in three places, each in two short sentences: some
+parameters are hidden, some results may not load, and setting the catalog up
+takes a minute or two. When a configured catalog was skipped, each also gives
+the reason.
+
+- At startup, a prompt headed ``No CASTEP keyword catalog`` offers ``Open
+  CASTEP setup…`` or ``Not now``; tick ``Don't show this again`` to stop it
+  appearing at later launches.
+- Before a local or cluster submission, a ``No CASTEP keyword catalog``
+  question offers ``Open CASTEP setup…``, ``Submit anyway`` or ``Cancel``.
+  ``Submit anyway`` silences it for the rest of the session.
+- The status-bar indicator's tooltip (see `What the status bar shows`_).
 
 Limitations
 -----------
