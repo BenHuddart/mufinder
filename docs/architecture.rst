@@ -331,7 +331,10 @@ defined by two of these modules, and a pinned count may only fall.
        each kind of SSH connection failure (host key not trusted or changed,
        authentication, not answering as SSH, no session), keeping a host key's
        fingerprints and advice in the summary and checks, and
-       ``connection_failures_warning`` combines several clusters' failures.
+       ``connection_failures_warning`` combines several clusters' failures:
+       one line each on screen, and each cluster's full summary, checks and
+       raw error under ``Details`` (``cluster_not_set_up_warning`` marks a
+       cluster with no profile).
        Also the cluster credential prompts and the host-key trust question.
    * - ``mufinder.app.eliding_label``
      - The single-line label that elides instead of widening its parent

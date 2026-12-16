@@ -206,26 +206,63 @@ def test_a_declined_host_key_still_says_why_the_connection_stopped() -> None:
     assert warning.details == str(declined)
 
 
-def test_connection_failures_warning_keeps_each_summary_on_screen() -> None:
+def test_connection_failures_warning_gives_each_cluster_one_line_and_keeps_the_rest() -> None:
     mismatch = ui_module.format_cluster_connection_error(_config(), _host_key_mismatch())
     transport = ui_module.format_cluster_connection_error(
         _config(), SSHTransportError("network down")
     )
-    lost = ui_module.WarningText("No credentials were entered for SCARF.", ("Enter them.",))
+    missing = ui_module.cluster_not_set_up_warning("Retired")
 
     assert ui_module.connection_failures_warning([("Redwood", mismatch)]) == mismatch
     combined = ui_module.connection_failures_warning(
-        [("Redwood", mismatch), ("Glamdring", transport), ("SCARF", lost)]
+        [("Redwood", mismatch), ("Glamdring", transport), ("Retired", missing)]
     )
 
-    assert combined.summary.startswith("Could not connect to 3 clusters.\n\n")
-    assert f"Redwood: {mismatch.summary}" in combined.summary
-    assert "Presented: SHA256:new (ssh-rsa)" in combined.summary
-    assert combined.checks == mismatch.checks + transport.checks + ("Enter them.",)
-    assert (
-        combined.details
-        == "Redwood:\nSSH host key mismatch for glamdring.physics.ox.ac.uk:22.\n\nGlamdring:\nnetwork down"
+    # One line each: the security sentence stays on screen, the fingerprints go to Details.
+    assert combined.summary == (
+        "Could not connect to 3 clusters.\n"
+        "Redwood: The SSH host key for glamdring.physics.ox.ac.uk:22 does not match the key "
+        "previously trusted. This can indicate a real server change or a security problem.\n"
+        "Glamdring: Could not establish an SSH session to glamdring.physics.ox.ac.uk:22.\n"
+        "Retired is not set up."
     )
+    assert combined.checks == (
+        "Use Test connection in Setup > HPC clusters to see what to check for each one "
+        "that is set up.",
+    )
+    assert combined.details == "\n\n".join(
+        [
+            f"Redwood\n{mismatch.summary}\n• {mismatch.checks[0]}\n{mismatch.details}",
+            "Glamdring\n"
+            + "\n".join([transport.summary, *(f"• {check}" for check in transport.checks)])
+            + "\nnetwork down",
+            "Retired\nRetired is not set up.\n• Add it in Setup > HPC clusters.",
+        ]
+    )
+    assert "Presented: SHA256:new (ssh-rsa)" in combined.details
+
+
+@pytest.mark.parametrize(
+    ("profiles", "checks"),
+    [
+        (
+            (True, True),
+            ("Use Test connection in Setup > HPC clusters to see what to check for each one.",),
+        ),
+        ((False, False), ()),
+    ],
+)
+def test_connection_failures_warning_points_to_test_connection_only_for_set_up_clusters(
+    profiles, checks
+) -> None:
+    failures = [
+        (name, ui_module.format_cluster_connection_error(_config(), SSHTransportError("down")))
+        if has_profile
+        else (name, ui_module.cluster_not_set_up_warning(name))
+        for name, has_profile in zip(("A", "B"), profiles, strict=True)
+    ]
+
+    assert ui_module.connection_failures_warning(failures).checks == checks
 
 
 def test_prompt_for_cluster_credentials_collects_jump_then_target(monkeypatch) -> None:

@@ -307,26 +307,50 @@ def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> Wa
     return WarningText(f"Could not connect to {config.name}.", (), raw)
 
 
+def cluster_not_set_up_warning(name: str) -> WarningText:
+    """Return the warning for a cluster a job names that has no profile in Setup > HPC clusters."""
+
+    return WarningText(f"{name} is not set up.", ("Add it in Setup > HPC clusters.",))
+
+
 def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> WarningText:
     """Combine the connection failures of several clusters into one warning.
 
-    One failure is shown as it is. With several, the summary names each
-    cluster with its own summary (so host key fingerprints stay on screen),
-    the checks are those of every failure once each, and Details holds each
-    cluster's raw error under its name.
+    One failure is shown as it is. With several, the summary says how many
+    and gives each cluster one line, the first paragraph of its own summary
+    (so a changed host key keeps its security sentence on screen), named
+    unless the line names it already. One check points to Test connection,
+    which shows each set-up cluster's own checks; it is left out when no
+    failing cluster has a profile (:func:`cluster_not_set_up_warning`).
+    Details holds, per cluster, its name, its whole summary with any
+    fingerprints, its checks and its raw error.
     """
 
     if len(failures) == 1:
         return failures[0][1]
-    summary = "\n\n".join(
-        [f"Could not connect to {len(failures)} clusters."]
-        + [f"{name}: {warning.summary}" for name, warning in failures]
-    )
-    checks = tuple(dict.fromkeys(check for _name, warning in failures for check in warning.checks))
-    details = "\n\n".join(
-        f"{name}:\n{warning.details}" for name, warning in failures if warning.details
-    )
-    return WarningText(summary, checks, details)
+    lines = [f"Could not connect to {len(failures)} clusters."]
+    sections: list[str] = []
+    for name, warning in failures:
+        first = warning.summary.split("\n\n", 1)[0].strip()
+        lines.append(first if name in first else f"{name}: {first}")
+        sections.append(
+            "\n".join(
+                [name, warning.summary.strip()]
+                + [f"• {check}" for check in warning.checks]
+                + ([warning.details.strip()] if warning.details.strip() else [])
+            )
+        )
+    set_up = [name for name, warning in failures if warning != cluster_not_set_up_warning(name)]
+    if not set_up:
+        checks: tuple[str, ...] = ()
+    elif len(set_up) == len(failures):
+        checks = ("Use Test connection in Setup > HPC clusters to see what to check for each one.",)
+    else:
+        checks = (
+            "Use Test connection in Setup > HPC clusters to see what to check for each one "
+            "that is set up.",
+        )
+    return WarningText("\n".join(lines), checks, "\n\n".join(sections))
 
 
 def prompt_to_trust_host_key(parent, config: ClusterConfig, exc: SSHUnknownHostKeyError) -> bool:

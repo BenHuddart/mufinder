@@ -81,6 +81,7 @@ from mufinder.domain.models import (
 from mufinder.app.cluster_submission_dialog import ClusterSubmissionDialog
 from mufinder.app.cluster_ui_utils import (
     WarningText,
+    cluster_not_set_up_warning,
     connection_failures_warning,
     format_cluster_connection_error,
     show_detailed_warning,
@@ -3102,9 +3103,7 @@ class JobsController(QObject):
             None,
         )
         if config is None:
-            return target, WarningText(
-                f"{target} is not set up.", ("Add it in Setup > HPC clusters.",)
-            )
+            return target, cluster_not_set_up_warning(target)
         try:
             self._connect_to_cluster_with_trust(config, credentials=SSHCredentials())
             return config.name, None

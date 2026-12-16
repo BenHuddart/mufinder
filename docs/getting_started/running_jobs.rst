@@ -1641,7 +1641,10 @@ Host keys and connection checks
     settings, and whether the cluster's SSH service is available.
 
   When ``Check now`` or ``Refresh queue`` cannot reach several clusters, one
-  warning names each cluster with its reason.
+  warning gives each cluster a line with its reason (a changed host key keeps
+  its security sentence) and points to ``Test connection`` in ``Setup > HPC
+  clusters``, which shows the checks for a cluster that has a profile. Each
+  cluster's fingerprints, checks and SSH error are under ``Details``.
 - Connection checks (``Test connection`` and the pre-flight check before
   cluster keyword generation) run behind a cancellable progress dialog, so an
   unreachable or slow host never freezes the window. Unknown-host-key prompts
