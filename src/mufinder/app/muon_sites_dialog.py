@@ -49,6 +49,7 @@ from uuid import UUID
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QStandardItemModel
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -737,6 +738,10 @@ class MuonSitesDialog(StructureViewerDialog):
         self.survey = CellSurveyWidget(
             page, caption="The site in the host cell", viewer_name="Site Catalogue Structure"
         )
+        # Give Qt an OpenGL surface before exec(). Adding the first GL child
+        # after show can recreate the native window and end the modal loop.
+        # This child stays hidden, so the real viewer still waits for paint.
+        QOpenGLWidget(self.survey).hide()
         self.hold_viewer(self.survey)
         # The viewer is built after the first paint, last in the Tab chain until reordered.
         self.survey.viewer_created.connect(lambda: set_screen_tab_order(self))
