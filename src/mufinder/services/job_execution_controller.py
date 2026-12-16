@@ -35,6 +35,7 @@ from mufinder.services.job_monitoring import (
     job_status_word,
     submission_cut_off_message,
 )
+from mufinder.services.job_paths import folder_seed_owners
 from mufinder.services.job_reconcile import (
     Decision,
     JobEvidence,
@@ -1079,6 +1080,10 @@ class JobExecutionController:
             return LifecycleUpdate(job=job)
         if self._awaits_removal(job_id):
             decision = _waiting_removal_decision(job, evidence, decision)
+        elif evidence.output != OutputState.NOT_LOOKED:
+            document = self._document_getter()
+            if document is None or job.id not in self._output_owners(document):
+                return LifecycleUpdate(job=job)
         stamped = cluster and self._note_check(job, evidence, decision)
         if (decision.status, decision.activity) == (job.status, job.activity):
             return LifecycleUpdate(job=job, stamped=stamped)
@@ -1285,8 +1290,21 @@ class JobExecutionController:
     # ------------------------------------------------------------------
     # Cluster checks
     # ------------------------------------------------------------------
+    def _output_owners(self, document: ProjectDocument) -> set[UUID]:
+        """Resolve once per batch, then afresh when output arrives."""
+
+        owners = folder_seed_owners(
+            document.jobs.values(), self._job_output_directory, self._job_seed_name
+        )
+        return {owner for owner in owners.values() if owner is not None}
+
     def check_target(
-        self, job: Job, *, on_request: bool = False, read_output: bool = True
+        self,
+        job: Job,
+        *,
+        on_request: bool = False,
+        read_output: bool = True,
+        output_owners: set[UUID] | None = None,
     ) -> CheckTarget | None:
         """Return where to look for cluster ``job``, or ``None`` when there is nowhere.
 
@@ -1315,6 +1333,9 @@ class JobExecutionController:
         waiting = self._awaits_removal(job.id)
         if output_dir is None and not waiting and not awaits_cluster_answer(job):
             return None
+        if output_owners is None:
+            document = self._document_getter()
+            output_owners = self._output_owners(document) if document is not None else set()
         return CheckTarget(
             job_id=job.id,
             remote_job_id=remote_job_id,
@@ -1328,7 +1349,10 @@ class JobExecutionController:
                 else RetrievalFlags()
             ),
             on_request=on_request,
-            read_output=read_output and output_dir is not None and not waiting,
+            read_output=read_output
+            and output_dir is not None
+            and not waiting
+            and job.id in output_owners,
         )
 
     def check_targets_for(self, job_ids: Sequence[UUID]) -> list[CheckTarget]:
@@ -1338,7 +1362,8 @@ class JobExecutionController:
         if document is None:
             return []
         jobs = (document.jobs.get(job_id) for job_id in job_ids)
-        targets = (self.check_target(job) for job in jobs if job is not None)
+        owners = self._output_owners(document)
+        targets = (self.check_target(job, output_owners=owners) for job in jobs if job is not None)
         return [target for target in targets if target is not None]
 
     def read_cluster_progress(self, job_ids: Sequence[UUID]) -> list[UUID]:
@@ -1385,6 +1410,7 @@ class JobExecutionController:
             else {JobStatus.ACTIVE}
         )
         targets: list[CheckTarget] = []
+        owners = None
         for job in document.jobs.values():
             if wanted is not None and job.id not in wanted:
                 continue
@@ -1392,7 +1418,9 @@ class JobExecutionController:
                 continue
             if self._is_submitting(job.id):
                 continue
-            target = self.check_target(job, on_request=on_request)
+            if owners is None:
+                owners = self._output_owners(document)
+            target = self.check_target(job, on_request=on_request, output_owners=owners)
             if target is not None and (on_request or target.remote_job_id):
                 targets.append(target)
         if targets or wanted is None:
@@ -1417,6 +1445,7 @@ class JobExecutionController:
         if document is None or not self._cluster_runner.is_connected:
             return 0
         targets: list[CheckTarget] = []
+        owners = None
         for job in document.jobs.values():
             if not self._connected_to_cluster_of(job) or self._is_submitting(job.id):
                 continue
@@ -1429,7 +1458,11 @@ class JobExecutionController:
                     continue
             elif job.status != JobStatus.ACTIVE:
                 continue
-            target = self.check_target(job, on_request=True, read_output=read_output)
+            if owners is None:
+                owners = self._output_owners(document)
+            target = self.check_target(
+                job, on_request=True, read_output=read_output, output_owners=owners
+            )
             if target is not None:
                 targets.append(target)
         self._cluster_runner.check_jobs(targets, refresh=True)

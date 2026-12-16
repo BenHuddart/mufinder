@@ -1162,9 +1162,13 @@ def test_recorded_parameters_do_not_attribute_newer_jobs_shared_folder_to_older_
         calc_type="castep_pristine_relaxation",
     )
     set_job_state(job_600, "completed")
+    # A late check of the older submission cannot transfer input ownership.
+    from mufinder.domain.models import utc_now
+
+    job_500.started_at = job_500.completed_at = utc_now()
     def_600.parameters["job_ids_by_label"] = {"row1": str(job_600.id)}
     (shared_dir / "pristine_relax_row1.param").write_text(
-        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 600 eV\n",
+        "TASK : GEOMETRYOPTIMIZATION\nCUT_OFF_ENERGY : 600 eV\nXC_FUNCTIONAL : PBE\n",
         encoding="utf-8",
     )
     (shared_dir / "pristine_relax_row1.cell").write_text(
@@ -1204,6 +1208,7 @@ def test_recorded_parameters_do_not_attribute_newer_jobs_shared_folder_to_older_
     view.form_state["rows"][0]["params"] = {"cut_off_energy": ValueWithUnit(600.0, "eV")}
     state_600 = controller.build_states()["row1"]
     assert state_600.ran_parameters is not None
+    assert state_600.ran_parameters["xc_functional"] == "PBE"
     assert state_600.ran_parameters["cut_off_energy"] == ValueWithUnit(600.0, "eV")
 
 

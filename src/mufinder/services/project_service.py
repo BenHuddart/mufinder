@@ -71,7 +71,7 @@ from mufinder.persistence.migrations import (
 )
 from mufinder.persistence.project_codec import normalized_xc_functional
 from mufinder.services import site_generation_service, supercell_assets
-from mufinder.services.job_paths import job_output_directory
+from mufinder.services.job_paths import conflicting_relaxation_outputs, job_output_directory
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.perf_trace import PerfTrace
 from mufinder.services.relaxed_structure_spins import (
@@ -979,6 +979,11 @@ class ProjectService:
         }
 
         document.integrity_warnings = self.validate_document(document)
+        for path, excluded in conflicting_relaxation_outputs(document).items():
+            labels = ", ".join(sorted(document.jobs[key].label for key in excluded))
+            document.integrity_warnings.append(
+                f"Multiple relaxations claim {path}. Excluded from analysis: {labels}."
+            )
         if magnetic_finalization_warning is not None:
             document.integrity_warnings.append(magnetic_finalization_warning)
         self.settle_ui_state(document)

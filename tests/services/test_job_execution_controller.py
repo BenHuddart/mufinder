@@ -2922,3 +2922,64 @@ def test_progress_is_requested_for_jobs_with_somewhere_to_look(tmp_path: Path) -
     assert [[target.job_id for target in batch] for batch in runner.progress_requests] == [[job.id]]
     assert controller.read_cluster_progress([nowhere.id]) == [nowhere.id]
     assert len(runner.progress_requests) == 1
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+@pytest.mark.parametrize("tied", [True, False])
+def test_cancelled_job_cannot_recover_replacement_output(
+    tmp_path: Path, old_first: bool, tied: bool
+) -> None:
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.domain.models import MuonSite
+    from mufinder.services.site_relaxations import record_site_relaxation
+
+    controller, _, document, old, ended = _ended_cluster_setup(tmp_path, "cancelled")
+    old.workflow_stage = WorkflowStage.MUON_RELAXATION
+    old.calc_type = "castep_positivemuon_relaxation"
+    old.dismissed_at = utc_now()
+    old.submitted_at = old.created_at
+    new = make_job(
+        old.label,
+        workflow_stage=old.workflow_stage,
+        calc_type=old.calc_type,
+        status="running",
+        execution_target="scarf",
+        remote_job_id="5555",
+        remote_directory=_REMOTE_DIR,
+    )
+    new.submitted_at = old.submitted_at if tied else old.submitted_at + timedelta(seconds=1)
+    document.jobs[new.id] = new
+    run = _tracked_run(controller, document, new, "running")
+    site = MuonSite()
+    document.sites[site.id] = site
+    for job in [old, new] if old_first else [new, old]:
+        target = controller.check_target(job, on_request=True)
+        expected = job is new and not tied
+        assert target is not None and target.read_output is expected
+        update = controller.apply_evidence(
+            job.id,
+            _seen(
+                SchedulerState.COMPLETED,
+                OutputState.COMPLETE,
+                parsed=_COMPLETE,
+                remote_job_id=job.remote_job_id,
+                on_request=True,
+            ),
+        )
+        assert (update.finished is not None) is expected
+        if update.finished is not None:
+            record_site_relaxation(
+                document, site, run, job, total_energy_eV=-1.0, fractional_position=(0.2, 0.3, 0.4)
+            )
+            result = Result(calculation_run_id=run.id, result_type=job.calc_type)
+            document.results[result.id] = result
+            controller.complete_job_with_result(
+                job, result=result, warnings=[], convergence_achieved=True
+            )
+    service = ProjectService()
+    service.save_project(document)
+    reopened = service.load_project(document.project_root)
+    assert reopened.jobs[old.id].status == JobStatus.ENDED
+    assert reopened.jobs[new.id].status == (JobStatus.ACTIVE if tied else JobStatus.COMPLETED)
+    assert set(reopened.runs) == {ended.id, run.id}
+    assert reopened.sites[site.id].relaxation_run_id == (None if tied else run.id)

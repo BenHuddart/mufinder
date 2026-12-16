@@ -402,10 +402,19 @@ When the queue command fails, every target is reported with scheduler
 No job changes state; active cluster rows go stale and the status bar reads
 ``Connection to <name> lost`` in red while that cluster has active jobs.
 
+When jobs share a folder and CASTEP seed, only the most recent submission
+can retrieve its output. MuFinder uses the creation time when there is no
+submission time. A tie leaves ownership unresolved. Starting, checking,
+dismissing or completing a job cannot transfer ownership. The scheduler
+can still report on each job independently.
+
 ``JobExecutionController.apply_evidence`` then:
 
 - drops evidence about a job being submitted or about another submission of
   it;
+- checks ownership again before accepting local or downloaded output, so a
+  replacement submitted during a check cannot give the old job a new run
+  or change the site's relaxation link;
 - applies a change through the primitives. An active job's activity follows
   the decision; ``running`` stamps the run's start. An ``ended`` decision
   closes the active run and records ``job_stopped`` for ``walltime`` or
