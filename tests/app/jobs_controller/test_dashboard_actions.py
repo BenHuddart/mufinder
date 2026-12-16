@@ -2127,6 +2127,14 @@ def test_cancel_reconnects_cluster_by_cluster_after_the_connected_one(
     monkeypatch.setattr(window._local_runner, "cancel", lambda _job_id: gui.append("local a"))
     cluster_worker.on_question = lambda: gui.append("question")
     cluster_worker.answers = ["reconnect"]
+    reconnect = window._jobs._reconnect_to_cluster
+
+    def minute_check_falls_due(target):
+        # Neither this nor the check a new connection starts runs ahead of its cancels.
+        window._jobs.check_jobs()
+        return reconnect(target)
+
+    monkeypatch.setattr(window._jobs, "_reconnect_to_cluster", minute_check_falls_due)
 
     window._jobs.cancel_and_dismiss(
         [on_redwood[0].id, local.id, on_glamdring.id, on_scarf.id, no_id.id, on_redwood[1].id], []
@@ -2153,6 +2161,7 @@ def test_cancel_reconnects_cluster_by_cluster_after_the_connected_one(
         ("connect", "Glamdring"),
         ("cancel", "300"),
     ]
+    assert not pump_until(lambda: len(cluster_worker.events) > 6, timeout=0.2)
     assert cancel_not_sent_to_cluster(no_id)
     window.close()
 

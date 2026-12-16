@@ -1999,9 +1999,10 @@ class JobsController(QObject):
             failures: list[tuple[str, WarningText]] = []
             unreached: dict[str, Sequence[Job]] = {}
             for target, group in groups.items():
-                # The check a new connection starts would be queued on the worker
-                # ahead of these cancels, and a removed row's folder may be read
-                # into before its removal ends; the minute's check follows instead.
+                # The check a new connection starts, or the minute's check if it
+                # falls due meanwhile, would be queued on the worker ahead of these
+                # cancels, and a removed row's folder may be read into before its
+                # removal ends; the next minute's check follows instead.
                 self._reconnecting_to_cancel = True
                 try:
                     name, warning = self._reconnect_to_cluster(target)
@@ -3378,12 +3379,15 @@ class JobsController(QObject):
         and stopped otherwise. On project open a local job stopped as
         ``interrupted`` is also completed when its folder now holds complete
         output from its run. Cluster jobs are asked about on the worker, unless
-        an earlier check is still running there; their evidence arrives later.
+        an earlier check is still running there, or ``Cancel`` is reconnecting
+        (the check would be queued ahead of its cancels); their evidence
+        arrives later.
         """
 
         if self._document is None:
             return
-        self._job_execution.check_cluster_jobs(skip_if_busy=True)
+        if not self._reconnecting_to_cancel:
+            self._job_execution.check_cluster_jobs(skip_if_busy=True)
         stopped = settled = 0
         local_updates = self._job_execution.check_local_jobs(include_interrupted=project_opened)
         for update in local_updates:

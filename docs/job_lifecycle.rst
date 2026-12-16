@@ -1018,9 +1018,10 @@ actions:
        cancelled there without connecting, and nothing more is done once the
        project is closed or replaced. A connection made for a cancel does not
        start the check a connection otherwise starts
-       (``_on_cluster_connection_status_changed``), so that check is never
-       queued on the worker ahead of the cancels and never reads a removed
-       row's folder before its removal ends; the minute's check follows. The
+       (``_on_cluster_connection_status_changed``), and the minute's check
+       leaves cluster jobs alone while it is made, so no check is queued on
+       the worker ahead of the cancels or reads a removed row's folder before
+       its removal ends; the next minute's check follows. The
        status bar gives one message for the request, with what each job came
        to.
 
