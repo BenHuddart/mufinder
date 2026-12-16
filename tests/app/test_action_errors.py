@@ -22,6 +22,8 @@ from tests.support.job_tables import JOB_TABLES, open_job_table
 from tests.support.qt import answer_next_message_box, pump_until, select_table_rows
 from tests.support.row_menu import install_fake_menu
 
+GUIDANCE = action_errors.UNEXPECTED_ERROR_GUIDANCE
+
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
@@ -42,10 +44,10 @@ def test_run_guarded_action_reports_error_logs_traceback_and_recovers(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    shown: list[tuple[object, str, str, str, str]] = []
+    shown: list[tuple[object, str, str, tuple[str, ...], str]] = []
 
-    def fake_warning(parent, title, message, *, informative_text="", details=None):
-        shown.append((parent, title, message, informative_text, details or ""))
+    def fake_warning(parent, title, summary, checks=(), details=None):
+        shown.append((parent, title, summary, tuple(checks), details or ""))
 
     monkeypatch.setattr("mufinder.app.cluster_ui_utils.show_detailed_warning", fake_warning)
 
@@ -59,13 +61,14 @@ def test_run_guarded_action_reports_error_logs_traceback_and_recovers(
 
     assert result is None
     assert len(shown) == 1
-    recorded_parent, title, summary, informative, details = shown[0]
+    recorded_parent, title, summary, checks, details = shown[0]
     assert recorded_parent is parent
     assert title == "Unexpected error"
-    assert summary == "An unexpected error occurred while testing an action."
-    assert "MuFinder remains usable" in informative
-    assert "Open Details to inspect the error." in informative
-    assert "written to the log" not in informative
+    assert summary == (
+        "An unexpected error occurred while testing an action. The action did not complete, "
+        "and MuFinder remains usable."
+    )
+    assert checks == ()
     assert "RuntimeError: kaboom" in details
     assert "Traceback (most recent call last):" in details
     assert any(
@@ -120,7 +123,7 @@ def test_report_unexpected_action_error_reentrancy_guard_blocks_stacked_dialogs(
             "handling the first error", RuntimeError("first")
         )
 
-    assert shown == ["An unexpected error occurred while handling the first error."]
+    assert shown == [f"An unexpected error occurred while handling the first error. {GUIDANCE}"]
     assert len(caplog.records) == 2
 
 
@@ -132,7 +135,7 @@ def test_report_unexpected_action_error_on_worker_thread_logs_without_touching_w
     shown: list[str] = []
     monkeypatch.setattr(
         "mufinder.app.cluster_ui_utils.show_detailed_warning",
-        lambda _parent, _title, message, **_kwargs: shown.append(message),
+        lambda _parent, _title, message, *_args, **_kwargs: shown.append(message),
     )
 
     def worker() -> None:
@@ -159,7 +162,7 @@ def test_install_unexpected_error_hook_catches_qt_slot_exception_and_restores_ho
     shown: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "mufinder.app.cluster_ui_utils.show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: shown.append((title, message)),
+        lambda _parent, title, message, *_args, **_kwargs: shown.append((title, message)),
     )
 
     hook = action_errors.install_unexpected_error_hook(qapp)
@@ -177,7 +180,7 @@ def test_install_unexpected_error_hook_catches_qt_slot_exception_and_restores_ho
             button.click()
             QApplication.processEvents()
 
-        assert shown == [("Unexpected error", "An unexpected error occurred.")]
+        assert shown == [("Unexpected error", f"An unexpected error occurred. {GUIDANCE}")]
         assert any(record.exc_info is not None for record in caplog.records)
 
         # A later click still runs cleanly.
@@ -212,7 +215,7 @@ def test_row_context_menu_action_and_delete_shortcut_report_unexpected_errors(
     shown: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "mufinder.app.cluster_ui_utils.show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: shown.append((title, message)),
+        lambda _parent, title, message, *_args, **_kwargs: shown.append((title, message)),
     )
 
     table = workflow_table_utils.create_workflow_table(("Label",))
@@ -238,7 +241,10 @@ def test_row_context_menu_action_and_delete_shortcut_report_unexpected_errors(
         inspect_action.triggered.emit()
 
     assert shown == [
-        ("Unexpected error", "An unexpected error occurred while running 'Inspect failure'.")
+        (
+            "Unexpected error",
+            f"An unexpected error occurred while running 'Inspect failure'. {GUIDANCE}",
+        )
     ]
 
     shown.clear()
@@ -247,7 +253,9 @@ def test_row_context_menu_action_and_delete_shortcut_report_unexpected_errors(
     )
     with caplog.at_level(logging.ERROR):
         delete_shortcut.activated.emit()
-    assert shown == [("Unexpected error", "An unexpected error occurred while removing rows.")]
+    assert shown == [
+        ("Unexpected error", f"An unexpected error occurred while removing rows. {GUIDANCE}")
+    ]
 
 
 def test_unexpected_error_in_page_action_shows_message_logs_and_keeps_app_usable(
@@ -327,7 +335,7 @@ def test_dashboard_action_unexpected_error_shows_message_and_keeps_dashboard_usa
     shown: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "mufinder.app.cluster_ui_utils.show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: shown.append((title, message)),
+        lambda _parent, title, message, *_args, **_kwargs: shown.append((title, message)),
     )
     monkeypatch.setattr(
         window._jobs,
@@ -338,7 +346,9 @@ def test_dashboard_action_unexpected_error_shows_message_and_keeps_dashboard_usa
     with caplog.at_level(logging.ERROR):
         window._jobs.handle_dashboard_action("check_now", [job.id])
 
-    assert shown == [("Unexpected error", "An unexpected error occurred while checking jobs.")]
+    assert shown == [
+        ("Unexpected error", f"An unexpected error occurred while checking jobs. {GUIDANCE}")
+    ]
     assert any("checking jobs" in record.getMessage() for record in caplog.records)
 
 
@@ -350,7 +360,7 @@ def test_unexpected_error_hook_worker_thread_does_not_attribute_gui_action_and_p
     shown: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "mufinder.app.cluster_ui_utils.show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: shown.append((title, message)),
+        lambda _parent, title, message, *_args, **_kwargs: shown.append((title, message)),
     )
 
     try:

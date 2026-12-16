@@ -1758,10 +1758,7 @@ class ClusterSetupDialog(QDialog):
 
         def _on_failed(exc: object) -> None:
             show_detailed_warning(
-                self,
-                "Connection failed",
-                format_cluster_connection_error(config, exc),
-                informative_text="Open Details for the full SSH connection error and recovery guidance.",
+                self, "Connection failed", *format_cluster_connection_error(config, exc)
             )
 
         check.succeeded.connect(_on_succeeded)

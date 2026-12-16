@@ -287,12 +287,12 @@ def test_a_fresh_start_into_a_protected_directory_is_dropped(
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, _title, text, **_kw: failures.append(text),
+        lambda _parent, _title, text, *_args, **_kw: failures.append(text),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, _title, text, **_kw: failures.append(text),
+        lambda _parent, _title, text, *_args, **_kw: failures.append(text),
     )
 
     window._jobs.submit_jobs_on_cluster(

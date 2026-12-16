@@ -50,10 +50,8 @@ _PARTIAL_COUNT_RE = re.compile(r"\s+\(\d+ of \d+\)$")
 
 #: Window title of the unexpected-error dialog.
 UNEXPECTED_ERROR_TITLE = "Unexpected error"
-#: Informative guidance shown under the action summary.
-UNEXPECTED_ERROR_GUIDANCE = (
-    "The action did not complete, and MuFinder remains usable. Open Details to inspect the error."
-)
+#: What the unexpected-error box says after naming the action.
+UNEXPECTED_ERROR_GUIDANCE = "The action did not complete, and MuFinder remains usable."
 
 
 def action_label_from_text(text: str) -> str:
@@ -149,8 +147,7 @@ def report_unexpected_action_error(
         show_detailed_warning(
             resolved_parent,
             UNEXPECTED_ERROR_TITLE,
-            summary,
-            informative_text=UNEXPECTED_ERROR_GUIDANCE,
+            f"{summary} {UNEXPECTED_ERROR_GUIDANCE}",
             details=details,
         )
     finally:

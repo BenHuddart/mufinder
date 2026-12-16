@@ -1166,7 +1166,9 @@ job while its cluster is not connected), MuFinder asks once, in ``Run again``:
    Submits nothing and changes no job.
 
 The question says which jobs have a checkpoint and which could not be checked,
-and how many other jobs in the selection start again whatever the answer.
+gives ``Continue`` and ``Start again`` a line each saying what they keep, delete
+and rebuild, and says how many other jobs in the selection start again whatever
+the answer.
 
 Nothing is cleared or changed until the submission is accepted. The answer is
 applied only after the submission dialog is accepted (and, for a cluster, the
@@ -1632,6 +1634,25 @@ Host keys and connection checks
   bastion trust records are stored separately from Glamdring trust records. A
   host key that differs from the trusted one stops the connection and shows the
   stored and presented fingerprints.
+- A connection that fails says why in one sentence and lists what to check,
+  with the SSH library's own error under ``Details``:
+
+  - **Host key not trusted yet**: the fingerprint and algorithm, and to trust
+    the key only if it matches the cluster documentation or a fingerprint from
+    your system administrator.
+  - **Host key changed**: the stored and presented fingerprints, that this can
+    be a real server change or a security problem, and to verify the new
+    fingerprint with the cluster administrators before trusting it.
+  - **Authentication failed**: the username and password, or the username, SSH
+    key path and key passphrase, in ``Setup > HPC clusters``.
+  - **Not answering as an SSH server** (the host and port accept a connection
+    but send no SSH banner): the hostname and SSH port, VPN or network access,
+    and trying again, since a busy login node can close the connection.
+  - **No SSH session**: VPN or network access, the hostname, port and proxy
+    settings, and whether the cluster's SSH service is available.
+
+  When ``Check now`` or ``Refresh queue`` cannot reach several clusters, one
+  warning names each cluster with its reason.
 - Connection checks (``Test connection`` and the pre-flight check before
   cluster keyword generation) run behind a cancellable progress dialog, so an
   unreachable or slow host never freezes the window. Unknown-host-key prompts

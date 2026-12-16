@@ -923,7 +923,7 @@ def test_main_window_disconnected_refresh_attempts_active_cluster_targets(
     monkeypatch.setattr(
         main_window_module.QMessageBox,
         "warning",
-        lambda _parent, title, _message: warnings.append(title),
+        lambda _parent, title, *_args, **_kwargs: warnings.append(title),
     )
 
     window._jobs._on_refresh_cluster_queue()
@@ -997,7 +997,7 @@ def test_main_window_disconnected_refresh_prompts_password_for_password_cluster(
     monkeypatch.setattr(
         main_window_module.QMessageBox,
         "warning",
-        lambda _parent, title, _message: warnings.append(title),
+        lambda _parent, title, *_args, **_kwargs: warnings.append(title),
     )
 
     window._jobs._on_refresh_cluster_queue()
@@ -1071,7 +1071,7 @@ def test_main_window_disconnected_refresh_prompts_passphrase_for_key_cluster(
     monkeypatch.setattr(
         main_window_module.QMessageBox,
         "warning",
-        lambda _parent, title, _message: warnings.append(title),
+        lambda _parent, title, *_args, **_kwargs: warnings.append(title),
     )
 
     window._jobs._on_refresh_cluster_queue()
@@ -1091,12 +1091,12 @@ def test_main_window_cluster_poll_failed_shows_detailed_warning(
     monkeypatch.setattr(
         main_window_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: warnings.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: warnings.append(title),
     )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: warnings.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: warnings.append(title),
     )
 
     window._jobs._on_cluster_poll_failed("Queue polling failed for alpha: timeout")
@@ -1791,7 +1791,7 @@ def test_cancel_cancels_local_jobs_before_a_failed_cluster_cancel_warns(
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, _message, **_kwargs: events.append(title),
+        lambda _parent, title, _message, *_args, **_kwargs: events.append(title),
     )
 
     window._jobs.cancel_jobs([local_jobs[0], cluster_job, local_jobs[1]])
@@ -1944,11 +1944,11 @@ def test_dashboard_check_now_that_cannot_connect_says_why_and_checks_nothing(
     job = _ended_with_output_left(window, tmp_path, reason=EndReason.INTERRUPTED)
     # SCARF is not configured, so there is nothing to connect to.
     monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _settings: [])
-    warnings: list[tuple[str, str]] = []
+    warnings: list[tuple[str, str, tuple[str, ...]]] = []
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, text, **_kwargs: warnings.append((title, text)),
+        lambda _parent, title, text, checks, _details: warnings.append((title, text, checks)),
     )
     infos: list[str] = []
     monkeypatch.setattr(
@@ -1966,8 +1966,8 @@ def test_dashboard_check_now_that_cannot_connect_says_why_and_checks_nothing(
     assert warnings == [
         (
             "Check now failed",
-            "Some clusters could not be connected to:\n- SCARF: cluster is not configured. "
-            "Set it in Setup > HPC clusters.",
+            "SCARF is not set up.",
+            ("Add it in Setup > HPC clusters.",),
         )
     ]
     assert infos == []

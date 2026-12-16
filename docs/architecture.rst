@@ -322,6 +322,17 @@ defined by two of these modules, and a pinned count may only fall.
        submissions and removals, and the Job Dashboard dispatch through it;
        ``mufinder.main`` installs the fallback hook for ``app.exec()`` and
        uninstalls it when the event loop ends.
+   * - ``mufinder.app.cluster_ui_utils``
+     - The one warning box with a ``Details`` section
+       (``show_detailed_warning``): a short summary in MuFinder's words, the
+       things to check as bullets, and the raw error or a long list collapsed
+       under ``Details``, never leading the message. ``WarningText`` carries
+       those three parts; ``format_cluster_connection_error`` builds one for
+       each kind of SSH connection failure (host key not trusted or changed,
+       authentication, not answering as SSH, no session), keeping a host key's
+       fingerprints and advice in the summary and checks, and
+       ``connection_failures_warning`` combines several clusters' failures.
+       Also the cluster credential prompts and the host-key trust question.
    * - ``mufinder.app.eliding_label``
      - The single-line label that elides instead of widening its parent
        (``ElidingLabel``, at the end or, for a path, in the middle), the

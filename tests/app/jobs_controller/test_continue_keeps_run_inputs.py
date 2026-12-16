@@ -535,7 +535,7 @@ def _capture_warnings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
-        lambda _parent, title, text, **_kwargs: warnings.append((title, text)),
+        lambda _parent, title, text, *_args, **_kwargs: warnings.append((title, text)),
     )
     return warnings
 
@@ -598,7 +598,9 @@ def test_continue_is_refused_when_the_jobs_inputs_are_missing(
     assert warnings == [
         (
             "Relaxation not continued",
-            f"'{ran.job.label}' was not continued because its input files could not be read.",
+            f"'{ran.job.label}' was not continued because its input files could not be read. "
+            "A continued relaxation keeps the inputs its run used, so it needs the job's .cell "
+            "and .param. Nothing was submitted or changed.",
         )
     ]
     assert ran.job.status is JobStatus.ENDED

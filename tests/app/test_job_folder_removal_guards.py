@@ -62,19 +62,19 @@ class _Project:
         )
         monkeypatch.setattr(
             "mufinder.app.main_window.show_detailed_warning",
-            lambda _parent, title, text, **kwargs: (
+            lambda _parent, title, text, *_args, **kwargs: (
                 self.boxes if title == "Folders kept" else self.warned
             ).append(f"{text}\n{kwargs.get('details', '')}"),
         )
         monkeypatch.setattr(
             "mufinder.app.jobs_controller.show_detailed_warning",
-            lambda _parent, title, text, **kwargs: (
+            lambda _parent, title, text, *_args, **kwargs: (
                 self.boxes if title == "Folders kept" else self.warned
             ).append(f"{text}\n{kwargs.get('details', '')}"),
         )
         monkeypatch.setattr(
             "mufinder.app.workflow_controllers.imported_relaxations.show_detailed_warning",
-            lambda _parent, title, text, **kwargs: (
+            lambda _parent, title, text, *_args, **kwargs: (
                 self.boxes if title == "Folders kept" else self.warned
             ).append(f"{text}\n{kwargs.get('details', '')}"),
         )
@@ -1002,7 +1002,7 @@ class TestTheBoxAndTheBarFit:
 
         box = shown[0]
         assert box.text() == "MuFinder kept 15 folders because other jobs use them."
-        assert box.informativeText() == "Open Details to see which ones."
+        assert box.informativeText() == ""
         assert box.sizeHint().height() < self.SCREEN_HEIGHT
         assert box.text() not in box.detailedText()
         assert all(name in box.detailedText() for name in names)
@@ -1309,7 +1309,6 @@ class TestABatchWithMissingRecords:
             + "\n".join(
                 f"- {item.label}: its job is no longer an imported one" for item in outcome.imported
             )
-            + "\n"
         ]
         assert _tree(project.files) == before
         assert set(project.document.sites) == sites_before

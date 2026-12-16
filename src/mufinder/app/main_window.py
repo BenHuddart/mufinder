@@ -2710,13 +2710,7 @@ class MainWindow(QMainWindow):
 
         if kept:
             message = kept_folders_message(kept)
-            show_detailed_warning(
-                self,
-                title,
-                message.summary,
-                informative_text=message.instruction,
-                details=message.details,
-            )
+            show_detailed_warning(self, title, message.summary, details=message.details)
 
     def _refresh_muon_relaxation_rows(self) -> None:
         self._muon_relaxation_controller.refresh_view()

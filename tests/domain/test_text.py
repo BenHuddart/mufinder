@@ -9,6 +9,7 @@ from mufinder.domain.text import (
     folder_phrase,
     listed,
     kept_folders_message,
+    submission_failures_summary,
     natural_sort_key,
     plural,
     space_group_text,
@@ -113,7 +114,6 @@ def test_kept_folders_message_says_why_for_one_folder() -> None:
 
     assert kept_folders_message([KeptFolder("a", reasons)]) == (
         "MuFinder kept 1 folder because another job uses it.",
-        "Open Details to see which one.",
         "- 'a': another job uses it.",
     )
 
@@ -124,7 +124,6 @@ def test_kept_folders_message_sorts_and_agrees_for_several() -> None:
 
     assert kept_folders_message(kept) == (
         "MuFinder kept 2 folders because other jobs use them.",
-        "Open Details to see which ones.",
         "- 'Mu_2': another job uses it.\n- 'Mu_10': another job uses it.",
     )
 
@@ -134,9 +133,37 @@ def test_kept_folders_message_with_mixed_reasons_says_each_thing_once() -> None:
 
     assert kept_folders_message(kept) == (
         "MuFinder kept 2 folders.",
-        "Open Details to see why.",
         "- 'a': one.\n- 'b': other.",
     )
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (
+            ["- mu_1: sbatch: error: Invalid account"],
+            "'mu_1' failed to submit: sbatch: error: Invalid account.",
+        ),
+        (
+            ["- mu_1: Permission denied.", "- mu_2: Permission denied."],
+            "2 jobs failed to submit: Permission denied.",
+        ),
+        (["- mu_1: Permission denied", "- mu_2: Disk full"], "2 jobs failed to submit."),
+        (["- mu_1: line one\nline two", "- mu_2: line one\nline two"], "2 jobs failed to submit."),
+        ([f"- mu_{i}: {'x' * 161}" for i in range(2)], "2 jobs failed to submit."),
+        (
+            [
+                "- mu_1: timed out",
+                "- Cluster submission stopped responding after 3 minutes; 2 pending jobs were "
+                "cancelled.",
+            ],
+            "'mu_1' failed to submit: timed out. Cluster submission stopped responding after "
+            "3 minutes; 2 pending jobs were cancelled.",
+        ),
+    ],
+)
+def test_submission_failures_summary_counts_and_names_a_shared_reason(lines, expected) -> None:
+    assert submission_failures_summary(lines) == expected
 
 
 def test_kept_folders_message_with_a_reason_only_for_one_folder() -> None:

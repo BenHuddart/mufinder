@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 from PySide6.QtCore import Qt
 
 import mufinder.app.cluster_ui_utils as ui_module
@@ -56,168 +59,195 @@ def _keychain_config() -> ClusterConfig:
     )
 
 
-def test_show_detailed_warning_uses_simple_warning_for_short_message(monkeypatch) -> None:
-    captured: list[tuple[object, str, str]] = []
-    monkeypatch.setattr(
-        ui_module.QMessageBox,
-        "warning",
-        lambda parent, title, text: captured.append((parent, title, text)),
-    )
+class _FakeBox:
+    """Records what :func:`show_detailed_warning` puts in its message box."""
 
-    ui_module.show_detailed_warning(None, "Short", "one-line summary")
+    shown: dict[str, object] = {}
 
-    assert captured == [(None, "Short", "one-line summary")]
+    class Icon:
+        Warning = "warning"
+
+    def __init__(self, parent) -> None:
+        _FakeBox.shown = {"parent": parent}
+
+    def setSizeGripEnabled(self, enabled: bool) -> None:  # noqa: N802 - Qt API
+        self.shown["size_grip"] = enabled
+
+    def setWindowFlag(self, flag, enabled: bool) -> None:  # noqa: N802 - Qt API
+        self.shown["window_flag"] = (flag, enabled)
+
+    def setIcon(self, icon) -> None:  # noqa: N802 - Qt API
+        self.shown["icon"] = icon
+
+    def setWindowTitle(self, title: str) -> None:  # noqa: N802 - Qt API
+        self.shown["title"] = title
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self.shown["summary"] = text
+
+    def setInformativeText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self.shown["checks"] = text
+
+    def setDetailedText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self.shown["details"] = text
+
+    def exec(self) -> int:
+        self.shown["executed"] = True
+        return 0
 
 
-def test_show_detailed_warning_uses_expandable_dialog_for_long_message(monkeypatch) -> None:
-    events: dict[str, object] = {}
-
-    class _FakeBox:
-        class Icon:
-            Warning = "warning"
-
-        def __init__(self, parent) -> None:
-            events["parent"] = parent
-
-        def setSizeGripEnabled(self, enabled: bool) -> None:  # noqa: N802 - Qt API
-            events["size_grip"] = enabled
-
-        def setWindowFlag(self, flag, enabled: bool) -> None:  # noqa: N802 - Qt API
-            events["window_flag"] = (flag, enabled)
-
-        def setIcon(self, icon) -> None:  # noqa: N802 - Qt API
-            events["icon"] = icon
-
-        def setWindowTitle(self, title: str) -> None:  # noqa: N802 - Qt API
-            events["title"] = title
-
-        def setText(self, text: str) -> None:  # noqa: N802 - Qt API
-            events["summary"] = text
-
-        def setInformativeText(self, text: str) -> None:  # noqa: N802 - Qt API
-            events["info"] = text
-
-        def setDetailedText(self, text: str) -> None:  # noqa: N802 - Qt API
-            events["details"] = text
-
-        def exec(self) -> int:
-            events["executed"] = True
-            return 0
-
+@pytest.mark.parametrize(
+    ("checks", "details", "expected_checks", "expected_details"),
+    [
+        ((), None, None, None),
+        (("Check VPN.", "Try again."), "raw\nerror", "• Check VPN.\n• Try again.", "raw\nerror"),
+        ((), "  \n", None, None),
+    ],
+)
+def test_show_detailed_warning_shows_summary_checks_and_collapsed_details(
+    monkeypatch, checks, details, expected_checks, expected_details
+) -> None:
     monkeypatch.setattr(ui_module, "QMessageBox", _FakeBox)
 
-    long_text = "first line\nsecond line\n" + ("x" * 260)
-    ui_module.show_detailed_warning(
-        parent="parent",
-        title="Long",
-        message=long_text,
-        informative_text="Open details for full traceback.",
+    ui_module.show_detailed_warning("parent", "Title", " Summary.\n\nMore. ", checks, details)
+
+    shown = _FakeBox.shown
+    assert shown["title"] == "Title"
+    # The summary is shown whole, never cut to its first line.
+    assert shown["summary"] == "Summary.\n\nMore."
+    assert shown.get("checks") == expected_checks
+    assert shown.get("details") == expected_details
+    assert shown["size_grip"] is True
+    assert shown["window_flag"] == (Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
+    assert shown["executed"] is True
+
+
+def _unknown_host_key() -> SSHUnknownHostKeyError:
+    return SSHUnknownHostKeyError(
+        hostname="glamdring.physics.ox.ac.uk",
+        port=22,
+        algorithm="ssh-ed25519",
+        fingerprint_sha256="SHA256:new",
+        key_base64="AAA",
     )
 
-    assert events["title"] == "Long"
-    assert events["summary"] == "first line"
-    assert events["info"] == "Open details for full traceback."
-    assert str(events["details"]).startswith("first line")
-    assert events["size_grip"] is True
-    assert events["window_flag"] == (Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
-    assert events["executed"] is True
+
+def _host_key_mismatch() -> SSHHostKeyMismatchError:
+    return SSHHostKeyMismatchError(
+        hostname="glamdring.physics.ox.ac.uk",
+        port=22,
+        expected_algorithm="ssh-ed25519",
+        expected_fingerprint_sha256="SHA256:old",
+        presented_algorithm="ssh-rsa",
+        presented_fingerprint_sha256="SHA256:new",
+    )
 
 
-def test_show_detailed_warning_truncates_long_single_line_summary(monkeypatch) -> None:
-    events: dict[str, object] = {}
-
-    class _FakeBox:
-        class Icon:
-            Warning = "warning"
-
-        def __init__(self, _parent) -> None:
-            pass
-
-        def setSizeGripEnabled(self, _enabled: bool) -> None:  # noqa: N802 - Qt API
-            return
-
-        def setWindowFlag(self, _flag, _enabled: bool) -> None:  # noqa: N802 - Qt API
-            return
-
-        def setIcon(self, _icon) -> None:  # noqa: N802 - Qt API
-            return
-
-        def setWindowTitle(self, _title: str) -> None:  # noqa: N802 - Qt API
-            return
-
-        def setText(self, text: str) -> None:  # noqa: N802 - Qt API
-            events["summary"] = text
-
-        def setInformativeText(self, _text: str) -> None:  # noqa: N802 - Qt API
-            return
-
-        def setDetailedText(self, _text: str) -> None:  # noqa: N802 - Qt API
-            return
-
-        def exec(self) -> int:
-            return 0
-
-    monkeypatch.setattr(ui_module, "QMessageBox", _FakeBox)
-
-    ui_module.show_detailed_warning(None, "Long", "x" * 260)
-
-    summary = str(events["summary"])
-    assert summary.endswith("…")
-    assert len(summary) == 240
-
-
-def test_format_cluster_connection_error_for_all_structured_errors() -> None:
-    unknown = ui_module.format_cluster_connection_error(
-        _config(),
-        SSHUnknownHostKeyError(
-            hostname="glamdring.physics.ox.ac.uk",
-            port=22,
-            algorithm="ssh-ed25519",
-            fingerprint_sha256="SHA256:new",
-            key_base64="AAA",
+@pytest.mark.parametrize(
+    ("auth_method", "exc", "summary", "checks"),
+    [
+        (
+            "key",
+            _unknown_host_key(),
+            "The SSH host key for glamdring.physics.ox.ac.uk:22 is not trusted yet.\n\n"
+            "Fingerprint: SHA256:new\nAlgorithm: ssh-ed25519",
+            (
+                "Trust it only if it matches the cluster documentation or a fingerprint from "
+                "your system administrator.",
+            ),
         ),
-    )
-    mismatch = ui_module.format_cluster_connection_error(
-        _config(),
-        SSHHostKeyMismatchError(
-            hostname="glamdring.physics.ox.ac.uk",
-            port=22,
-            expected_algorithm="ssh-ed25519",
-            expected_fingerprint_sha256="SHA256:old",
-            presented_algorithm="ssh-ed25519",
-            presented_fingerprint_sha256="SHA256:new",
+        (
+            "key",
+            _host_key_mismatch(),
+            "The SSH host key for glamdring.physics.ox.ac.uk:22 does not match the key "
+            "previously trusted. This can indicate a real server change or a security "
+            "problem.\n\nStored: SHA256:old (ssh-ed25519)\nPresented: SHA256:new (ssh-rsa)",
+            ("Verify the new fingerprint with the cluster administrators before trusting it.",),
         ),
-    )
-    auth_password = ui_module.format_cluster_connection_error(
-        _config(auth_method="password"),
-        SSHAuthenticationError("bad password"),
-    )
-    auth_key = ui_module.format_cluster_connection_error(
-        _config(auth_method="key"),
-        SSHAuthenticationError("bad key"),
-    )
+        (
+            "password",
+            SSHAuthenticationError("bad password"),
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk.",
+            ("Check the username and password in Setup > HPC clusters.",),
+        ),
+        (
+            "key",
+            SSHAuthenticationError("bad key"),
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk.",
+            ("Check the username, SSH key path and key passphrase in Setup > HPC clusters.",),
+        ),
+        (
+            "key",
+            SSHProtocolBannerError(
+                hostname="glamdring.physics.ox.ac.uk",
+                port=22,
+                details="Error reading SSH protocol banner",
+            ),
+            "glamdring.physics.ox.ac.uk:22 accepted the connection but is not answering as "
+            "an SSH server.",
+            (
+                "Check the cluster hostname and SSH port in Setup > HPC clusters.",
+                "Check VPN or network access.",
+                "Try again: the login node may have closed the connection under load.",
+            ),
+        ),
+        (
+            "key",
+            SSHTransportError("network down"),
+            "Could not establish an SSH session to glamdring.physics.ox.ac.uk:22.",
+            (
+                "Check VPN or network access.",
+                "Check the hostname, port and proxy settings in Setup > HPC clusters.",
+                "Check that the cluster's SSH service is available.",
+            ),
+        ),
+        ("key", RuntimeError("socket closed"), "Could not connect to Redwood.", ()),
+    ],
+)
+def test_format_cluster_connection_error_by_kind(auth_method, exc, summary, checks) -> None:
+    warning = ui_module.format_cluster_connection_error(_config(auth_method=auth_method), exc)
+
+    assert warning.summary == summary
+    assert warning.checks == checks
+    assert len(warning.checks) <= 3
+    # The raw error never leads the message, and is kept whole under Details.
+    assert warning.details == str(exc).strip()
+    assert not warning.summary.startswith(str(exc).strip())
+
+
+def test_no_message_fills_its_second_line_with_open_details() -> None:
+    """Qt's Show Details… button says it already; a message says what to do instead."""
+
+    source = Path(ui_module.__file__).resolve().parents[1]
+    offenders = [
+        str(path.relative_to(source))
+        for path in source.rglob("*.py")
+        if "Open Details to" in path.read_text(encoding="utf-8")
+    ]
+
+    assert offenders == []
+
+
+def test_connection_failures_warning_keeps_each_summary_on_screen() -> None:
+    mismatch = ui_module.format_cluster_connection_error(_config(), _host_key_mismatch())
     transport = ui_module.format_cluster_connection_error(
-        _config(),
-        SSHTransportError("network down"),
+        _config(), SSHTransportError("network down")
     )
-    banner = ui_module.format_cluster_connection_error(
-        _config(),
-        SSHProtocolBannerError(
-            hostname="glamdring.physics.ox.ac.uk",
-            port=22,
-            details="Error reading SSH protocol banner",
-        ),
-    )
-    fallback = ui_module.format_cluster_connection_error(_config(), RuntimeError(""))
+    lost = ui_module.WarningText("No credentials were entered for SCARF.", ("Enter them.",))
 
-    assert "not trusted yet" in unknown
-    assert "does not match the key previously trusted" in mismatch
-    assert "username/password pair" in auth_password
-    assert "SSH key path" in auth_key
-    assert "Could not establish an SSH session" in transport
-    assert "not answering as an SSH server" in banner
-    assert "hostname and SSH port" in banner
-    assert fallback == "Unknown cluster connection failure."
+    assert ui_module.connection_failures_warning([("Redwood", mismatch)]) == mismatch
+    combined = ui_module.connection_failures_warning(
+        [("Redwood", mismatch), ("Glamdring", transport), ("SCARF", lost)]
+    )
+
+    assert combined.summary.startswith("Could not connect to 3 clusters.\n\n")
+    assert f"Redwood: {mismatch.summary}" in combined.summary
+    assert "Presented: SHA256:new (ssh-rsa)" in combined.summary
+    assert combined.checks == mismatch.checks + transport.checks + ("Enter them.",)
+    assert (
+        combined.details
+        == "Redwood:\nSSH host key mismatch for glamdring.physics.ox.ac.uk:22.\n\nGlamdring:\nnetwork down"
+    )
 
 
 def test_prompt_for_cluster_credentials_collects_jump_then_target(monkeypatch) -> None:
@@ -304,7 +334,7 @@ def test_prompt_for_cluster_credentials_reports_missing_keychain_entry(monkeypat
     monkeypatch.setattr(
         ui_module,
         "show_detailed_warning",
-        lambda _parent, title, message, **_kwargs: warnings.append((title, message)),
+        lambda _parent, title, _summary, _checks, details: warnings.append((title, details)),
     )
 
     credentials = ui_module.prompt_for_cluster_credentials(None, _keychain_config())
@@ -381,22 +411,20 @@ def test_prompt_for_cluster_credentials_reports_missing_linux_keyring_entry(monk
     monkeypatch.setattr(
         ui_module,
         "show_detailed_warning",
-        lambda _parent, title, message, **kwargs: warnings.append(
-            (title, message, kwargs["informative_text"])
+        lambda _parent, title, summary, checks, details: warnings.append(
+            (title, summary, checks, details)
         ),
     )
 
     credentials = ui_module.prompt_for_cluster_credentials(None, _keychain_config())
 
     assert credentials is None
-    title, message, informative = warnings[0]
+    title, summary, checks, details = warnings[0]
     assert title == "Missing keyring passwords"
-    assert message.startswith(
-        "MuFinder could not read the required system keyring password entries."
-    )
-    assert command in message
-    assert "sudo apt install libsecret-tools" in message
-    assert informative == "Open Details for the exact system keyring setup commands."
+    assert summary == "MuFinder could not read the required system keyring password entries."
+    assert checks == ("Store them with the setup commands under Details, then connect again.",)
+    assert command in details
+    assert "sudo apt install libsecret-tools" in details
 
 
 def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
