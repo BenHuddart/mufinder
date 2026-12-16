@@ -59,67 +59,31 @@ def _keychain_config() -> ClusterConfig:
     )
 
 
-class _FakeBox:
-    """Records what :func:`show_detailed_warning` puts in its message box."""
-
-    shown: dict[str, object] = {}
-
-    class Icon:
-        Warning = "warning"
-
-    def __init__(self, parent) -> None:
-        _FakeBox.shown = {"parent": parent}
-
-    def setSizeGripEnabled(self, enabled: bool) -> None:  # noqa: N802 - Qt API
-        self.shown["size_grip"] = enabled
-
-    def setWindowFlag(self, flag, enabled: bool) -> None:  # noqa: N802 - Qt API
-        self.shown["window_flag"] = (flag, enabled)
-
-    def setIcon(self, icon) -> None:  # noqa: N802 - Qt API
-        self.shown["icon"] = icon
-
-    def setWindowTitle(self, title: str) -> None:  # noqa: N802 - Qt API
-        self.shown["title"] = title
-
-    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
-        self.shown["summary"] = text
-
-    def setInformativeText(self, text: str) -> None:  # noqa: N802 - Qt API
-        self.shown["checks"] = text
-
-    def setDetailedText(self, text: str) -> None:  # noqa: N802 - Qt API
-        self.shown["details"] = text
-
-    def exec(self) -> int:
-        self.shown["executed"] = True
-        return 0
-
-
 @pytest.mark.parametrize(
     ("checks", "details", "expected_checks", "expected_details"),
     [
-        ((), None, None, None),
+        ((), None, "", ""),
         (("Check VPN.", "Try again."), "raw\nerror", "• Check VPN.\n• Try again.", "raw\nerror"),
-        ((), "  \n", None, None),
+        ((), "  \n", "", ""),
     ],
 )
 def test_show_detailed_warning_shows_summary_checks_and_collapsed_details(
-    monkeypatch, checks, details, expected_checks, expected_details
+    qapp, monkeypatch, checks, details, expected_checks, expected_details
 ) -> None:
-    monkeypatch.setattr(ui_module, "QMessageBox", _FakeBox)
+    shown: list[ui_module.QMessageBox] = []
+    monkeypatch.setattr(ui_module.QMessageBox, "exec", lambda box: shown.append(box) or 0)
 
-    ui_module.show_detailed_warning("parent", "Title", " Summary.\n\nMore. ", checks, details)
+    ui_module.show_detailed_warning(None, "Title", " 'Site <b>'\n\nMore. ", checks, details)
 
-    shown = _FakeBox.shown
-    assert shown["title"] == "Title"
-    # The summary is shown whole, never cut to its first line.
-    assert shown["summary"] == "Summary.\n\nMore."
-    assert shown.get("checks") == expected_checks
-    assert shown.get("details") == expected_details
-    assert shown["size_grip"] is True
-    assert shown["window_flag"] == (Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
-    assert shown["executed"] is True
+    (box,) = shown
+    assert box.windowTitle() == "Title"
+    # The summary is shown whole and literally, never cut to its first line or read as HTML.
+    assert box.text() == "'Site <b>'\n\nMore."
+    assert box.textFormat() == Qt.TextFormat.PlainText
+    assert box.informativeText() == expected_checks
+    assert box.detailedText() == expected_details
+    assert box.isSizeGripEnabled()
+    box.deleteLater()
 
 
 def _unknown_host_key() -> SSHUnknownHostKeyError:
@@ -226,6 +190,20 @@ def test_no_message_fills_its_second_line_with_open_details() -> None:
     ]
 
     assert offenders == []
+
+
+def test_a_declined_host_key_still_says_why_the_connection_stopped() -> None:
+    declined = ConnectionError("Connection cancelled because the SSH host key was not trusted.")
+    declined.__cause__ = _unknown_host_key()
+
+    warning = ui_module.format_cluster_connection_error(_config(), declined)
+
+    assert warning.summary == (
+        "The connection was cancelled because the SSH host key for "
+        "glamdring.physics.ox.ac.uk:22 was not trusted.\n\n"
+        "Fingerprint: SHA256:new\nAlgorithm: ssh-ed25519"
+    )
+    assert warning.details == str(declined)
 
 
 def test_connection_failures_warning_keeps_each_summary_on_screen() -> None:

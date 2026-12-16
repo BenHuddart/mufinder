@@ -150,7 +150,7 @@ def test_kept_folders_message_with_mixed_reasons_says_each_thing_once() -> None:
         ),
         (["- mu_1: Permission denied", "- mu_2: Disk full"], "2 jobs failed to submit."),
         (["- mu_1: line one\nline two", "- mu_2: line one\nline two"], "2 jobs failed to submit."),
-        ([f"- mu_{i}: {'x' * 161}" for i in range(2)], "2 jobs failed to submit."),
+        ([f"- mu_{i}: {'x' * 161}" for i in (1, 2)], "2 jobs failed to submit."),
         (
             [
                 "- mu_1: timed out",
@@ -160,10 +160,20 @@ def test_kept_folders_message_with_mixed_reasons_says_each_thing_once() -> None:
             "'mu_1' failed to submit: timed out. Cluster submission stopped responding after "
             "3 minutes; 2 pending jobs were cancelled.",
         ),
+        # An exception with no text leaves an empty reason: the job still counts.
+        (["- mu_1: ", "- mu_2: Permission denied"], "2 jobs failed to submit."),
+        (["- mu_1: ", "- mu_2: "], "2 jobs failed to submit."),
+        # A label holding ": " is told apart by the submitted labels, the longest first.
+        (
+            ["- Site: apical: Permission denied"],
+            "'Site: apical' failed to submit: Permission denied.",
+        ),
     ],
 )
 def test_submission_failures_summary_counts_and_names_a_shared_reason(lines, expected) -> None:
-    assert submission_failures_summary(lines) == expected
+    labels = ["mu_1", "mu_2", "Site", "Site: apical"]
+
+    assert submission_failures_summary(lines, labels) == expected
 
 
 def test_kept_folders_message_with_a_reason_only_for_one_folder() -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import NamedTuple
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
 
 from mufinder.app import workflow_table_utils
@@ -58,6 +59,8 @@ def show_detailed_warning(
     box = make_message_box_resizable(QMessageBox(parent))
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
+    # Job labels and scheduler errors are shown literally, never read as rich text.
+    box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText(summary.strip())
     if checks:
         box.setInformativeText("\n".join(f"• {check}" for check in checks))
@@ -238,12 +241,18 @@ def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> Wa
     """
 
     raw = str(exc).strip()
-    if isinstance(exc, SSHUnknownHostKeyError):
-        endpoint = endpoint_label(config, exc.endpoint)
+    key = exc if isinstance(exc, SSHUnknownHostKeyError) else exc.__cause__
+    if isinstance(key, SSHUnknownHostKeyError):
+        endpoint = endpoint_label(config, key.endpoint)
+        # A key the user declined to trust arrives as the cause of a cancellation.
+        what = (
+            f"The SSH host key for {endpoint} is not trusted yet."
+            if key is exc
+            else f"The connection was cancelled because the SSH host key for {endpoint} "
+            "was not trusted."
+        )
         return WarningText(
-            f"The SSH host key for {endpoint} is not trusted yet.\n\n"
-            f"Fingerprint: {exc.fingerprint_sha256}\n"
-            f"Algorithm: {exc.algorithm}",
+            f"{what}\n\nFingerprint: {key.fingerprint_sha256}\nAlgorithm: {key.algorithm}",
             (
                 "Trust it only if it matches the cluster documentation or a fingerprint "
                 "from your system administrator.",

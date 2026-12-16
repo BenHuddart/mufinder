@@ -197,6 +197,8 @@ def test_connection_check_fails_when_trust_declined(qapp) -> None:
     assert len(recorder.failures) == 1
     assert isinstance(recorder.failures[0], ConnectionError)
     assert "host key was not trusted" in str(recorder.failures[0])
+    # The declined key travels with it, so the warning can name it.
+    assert isinstance(recorder.failures[0].__cause__, SSHUnknownHostKeyError)
     parent.close()
 
 

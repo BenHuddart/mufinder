@@ -213,7 +213,12 @@ class ClusterConnectionCheck(QObject):
                     self._progress.show()
                 self._start_attempt()
                 return
-            exc = ConnectionError("Connection cancelled because the SSH host key was not trusted.")
+            declined = ConnectionError(
+                "Connection cancelled because the SSH host key was not trusted."
+            )
+            # The warning names the key the user declined, as a submission's does.
+            declined.__cause__ = exc
+            exc = declined
         self._finish()
         self.failed.emit(exc)
 

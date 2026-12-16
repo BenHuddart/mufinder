@@ -1050,7 +1050,7 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Local submission failed",
-                submission_failures_summary(outcome.failed_messages),
+                submission_failures_summary(outcome.failed_messages, [job.label for job in jobs]),
                 details="\n".join(outcome.failed_messages),
             )
 
@@ -1197,6 +1197,7 @@ class JobsController(QObject):
                         replace(plan, items=[]),
                         submitted_jobs=[],
                         failed_submit=failed_submit,
+                        labels=[job.label for job in jobs],
                         cluster_name=selected_cluster.name,
                         success_message=success_message,
                     )
@@ -1226,6 +1227,7 @@ class JobsController(QObject):
             plan,
             submitted_jobs=submitted_jobs,
             failed_submit=failed_submit,
+            labels=[job.label for job in jobs],
             cluster_name=selected_cluster.name,
             success_message=success_message,
         )
@@ -1398,13 +1400,14 @@ class JobsController(QObject):
         *,
         submitted_jobs: list[Job],
         failed_submit: list[str],
+        labels: Sequence[str],
         cluster_name: str,
         success_message: Callable[[int, str], str] | None,
     ) -> None:
         """Report a dispatched cluster submission and record what was submitted.
 
         Warns about the plan's missing input directories and every failed
-        submission, lists the jobs skipped because their remote directory
+        submission (``labels`` are the submitted jobs' labels), lists the jobs skipped because their remote directory
         already exists, then records the submitted jobs in the journal, autosaves
         and shows the status-bar summary (``success_message`` when given).
         """
@@ -1420,7 +1423,7 @@ class JobsController(QObject):
             show_detailed_warning(
                 self._parent(),
                 "Cluster submission failed",
-                submission_failures_summary(failed_submit),
+                submission_failures_summary(failed_submit, labels),
                 details="\n".join(failed_submit),
             )
         if plan.skipped:

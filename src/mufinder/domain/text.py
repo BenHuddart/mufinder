@@ -199,23 +199,25 @@ def kept_folders_message(kept: Sequence[KeptFolder]) -> KeptFoldersMessage:
     return KeptFoldersMessage(f"MuFinder kept {count}.", lines)
 
 
-def submission_failures_summary(lines: Sequence[str]) -> str:
+def submission_failures_summary(lines: Sequence[str], labels: Sequence[str]) -> str:
     """Return one sentence on jobs that failed to submit, with the reason when they share one.
 
     ``lines`` are the ``- <label>: <reason>`` lines the submission paths write,
-    one per job; they go in full under Details. The reason is quoted only when
-    every job has the same one and it is a short single line. A line of
-    another form, MuFinder's own note such as a submission that stopped
-    responding, follows as it stands.
+    one per job; they go in full under Details. ``labels`` are the labels of
+    the jobs submitted, which tell where a label that itself holds ``": "``
+    ends. The reason is quoted only when every job has the same one and it
+    is a short single line. A line naming no job, MuFinder's own note such as
+    a submission that stopped responding, follows as it stands.
     """
 
+    known = sorted({label for label in labels if label}, key=len, reverse=True)
     failed: list[tuple[str, str]] = []
     notes: list[str] = []
     for line in lines:
-        text = line.strip().removeprefix("- ").strip()
-        label, separator, reason = text.partition(": ")
-        if separator and reason.strip():
-            failed.append((label.strip(), reason.strip().rstrip(".")))
+        text = line.strip().removeprefix("- ")
+        label = next((label for label in known if text.startswith(f"{label}:")), None)
+        if label is not None:
+            failed.append((label, text[len(label) + 1 :].strip().rstrip(".")))
         elif text:
             notes.append(text if text.endswith(".") else f"{text}.")
     parts: list[str] = []
@@ -223,7 +225,7 @@ def submission_failures_summary(lines: Sequence[str]) -> str:
         who = f"'{failed[0][0]}'" if len(failed) == 1 else plural(len(failed), "job")
         reasons = {reason for _label, reason in failed}
         reason = failed[0][1]
-        if len(reasons) == 1 and "\n" not in reason and len(reason) <= 160:
+        if len(reasons) == 1 and reason and "\n" not in reason and len(reason) <= 160:
             parts.append(f"{who} failed to submit: {reason}.")
         else:
             parts.append(f"{who} failed to submit.")
