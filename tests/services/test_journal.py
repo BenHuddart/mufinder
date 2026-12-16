@@ -15,6 +15,7 @@ from mufinder.domain.models import Project, ProvenanceRecord
 from mufinder.services import site_generation_service
 from mufinder.services.project_document import ProjectDocument
 from tests.support.symmetry_hosts import cof2_host
+from tests.support.launcher_messages import OPEN_MPI_ABORT_NOTICE
 from tests.support.journal import (
     barrier_record,
     generation_record,
@@ -1458,13 +1459,33 @@ def test_a_late_failure_keeps_its_card_but_does_not_reopen_a_completed_job() -> 
     assert entries[0].job_rows[0].status == "completed"
 
 
-def test_a_walltime_stop_does_not_say_its_reason_twice() -> None:
-    summary = "The scheduler stopped the job when it reached its walltime limit."
-    record = _outcome("job_stopped", uuid4(), failure_reason="walltime", error_message=summary)
+_WALLTIME_SUMMARY = "The scheduler stopped the job when it reached its walltime limit."
 
-    body = build_journal("Walltime", [record]).days[0].entries[0].body
 
-    assert body == f"Positive muon relaxation Site 1 stopped on this computer. {summary}"
+@pytest.mark.parametrize(
+    ("action", "failure_reason", "error_message", "why"),
+    [
+        # A walltime stop does not say its reason twice.
+        ("job_stopped", "walltime", _WALLTIME_SUMMARY, _WALLTIME_SUMMARY),
+        # A launcher notice is never quoted: only the line that says what happened.
+        ("job_failed", "unknown", OPEN_MPI_ABORT_NOTICE, "CASTEP stopped without saying why."),
+        ("job_failed", "castep_error", OPEN_MPI_ABORT_NOTICE, "CASTEP stopped with an error."),
+        (
+            "job_failed",
+            "unknown",
+            f"SCF did not converge\n{OPEN_MPI_ABORT_NOTICE}",
+            "SCF did not converge.",
+        ),
+    ],
+    ids=["walltime", "abort-notice", "castep-error-abort-notice", "line-after-abort-notice"],
+)
+def test_a_failure_entry_says_why_in_one_line(action, failure_reason, error_message, why) -> None:
+    record = _outcome(action, uuid4(), failure_reason=failure_reason, error_message=error_message)
+
+    body = build_journal("Why", [record]).days[0].entries[0].body
+
+    verb = "stopped" if action == "job_stopped" else "failed"
+    assert body == f"Positive muon relaxation Site 1 {verb} on this computer. {why}"
 
 
 def test_a_submission_with_a_job_lacking_an_id_forms_no_batch() -> None:

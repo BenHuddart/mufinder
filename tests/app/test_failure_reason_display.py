@@ -13,6 +13,7 @@ from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
 from tests.support.jobs import set_job_state
+from tests.support.launcher_messages import OPEN_MPI_ABORT_NOTICE
 from tests.support.main_window import capture_failed_job_dialogs
 
 _SLURM_TIMEOUT = (
@@ -101,14 +102,39 @@ def test_dashboard_tooltip_adds_the_recorded_message(qapp, tmp_path: Path) -> No
     window.close()
 
 
-def test_dashboard_undiagnosed_failure_shows_its_message(qapp, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        ("process exited with code 1", "process exited with code 1"),
+        (OPEN_MPI_ABORT_NOTICE, "CASTEP stopped without saying why."),
+        (f"SCF did not converge\n{OPEN_MPI_ABORT_NOTICE}", "SCF did not converge"),
+    ],
+    ids=["one-line", "abort-notice", "line-after-abort-notice"],
+)
+def test_dashboard_undiagnosed_failure_shows_its_message(
+    qapp, tmp_path: Path, message: str, shown: str
+) -> None:
     window, _doc, job = _window_with_job(tmp_path, label="odd", status="failed")
-    job.error_message = "process exited with code 1"
+    job.error_message = message
 
     item = _status_item(window)
 
-    assert item.text() == "failed · process exited with code 1"
-    assert item.toolTip() == "process exited with code 1\n\nUse Inspect to see the job's logs."
+    assert item.text() == f"failed · {shown}"
+    assert item.toolTip() == f"{shown}\n\nUse Inspect to see the job's logs."
+    window.close()
+
+
+def test_dashboard_tooltip_leaves_out_a_launcher_notice_under_a_known_cause(
+    qapp, tmp_path: Path
+) -> None:
+    window, _doc, job = _window_with_job(tmp_path, label="bad_param", status="failed")
+    job.end_reason = EndReason.CASTEP_ERROR
+    job.error_message = OPEN_MPI_ABORT_NOTICE
+
+    item = _status_item(window)
+
+    assert item.text() == "failed · CASTEP"
+    assert item.toolTip() == "CASTEP stopped with an error."
     window.close()
 
 

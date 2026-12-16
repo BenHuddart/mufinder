@@ -16,7 +16,11 @@ from mufinder.domain.workflows import (
     QUANTUM_PHONON_CALC_TYPE,
     STAGE_SPECS,
 )
-from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
+from mufinder.services.failure_diagnosis import (
+    FAILURE_REASON_SUMMARIES,
+    NO_STATED_CAUSE,
+    failure_message_line,
+)
 from mufinder.services.journal.model import JournalEntry, JournalJobRow, JournalJobTable
 from mufinder.services.journal.formatting import (
     _WORKFLOW_ROUTES,
@@ -508,14 +512,20 @@ def _job_summary_text(record: ProvenanceRecord) -> str:
 
 
 def _failure_text(record: ProvenanceRecord) -> str:
-    """Why a job did not complete: its diagnosed reason and the recorded message."""
+    """Why a job did not complete: its diagnosed reason and the recorded message.
+
+    Only the line of the message that says what happened is quoted (see
+    :func:`~mufinder.services.failure_diagnosis.failure_message_line`).
+    """
 
     parts: list[str] = []
     try:
         parts.append(FAILURE_REASON_SUMMARIES[EndReason(_text_param(record, "failure_reason"))])
     except (KeyError, ValueError):
         pass
-    error_message = _text_param(record, "error_message")
+    error_message = failure_message_line(
+        _text_param(record, "error_message"), fallback="" if parts else NO_STATED_CAUSE
+    )
     if error_message:
         sentence = error_message.rstrip(".") + "."
         # A walltime stop records the reason's own summary as its message.

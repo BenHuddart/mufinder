@@ -83,6 +83,7 @@ from mufinder.domain.models import Job, as_aware_utc, utc_now
 from mufinder.domain.text import plural
 from mufinder.services.failure_diagnosis import (
     OUT_OF_MEMORY_NEXT_STEP,
+    failure_message_line,
     failure_reason_summary,
     failure_status_reason,
 )
@@ -845,11 +846,14 @@ class JobDashboard(QWidget):
         """
 
         summary = failure_reason_summary(job.end_reason)
-        message = (job.error_message or "").strip()
-        if job.end_reason in (None, EndReason.UNKNOWN) and message:
-            if check_now_reason:
-                return message
-            return f"{message}\n\nUse Inspect to see the job's logs."
+        if job.end_reason in (None, EndReason.UNKNOWN):
+            message = failure_message_line(job.error_message)
+            if message:
+                if check_now_reason:
+                    return message
+                return f"{message}\n\nUse Inspect to see the job's logs."
+        # A launcher notice under a known cause adds nothing to its summary.
+        message = failure_message_line(job.error_message, fallback="")
         parts = [summary]
         if message and message != summary:
             parts.append(message)
