@@ -95,7 +95,7 @@ def _failed_job(
     return job
 
 
-def test_inspect_shows_the_failed_job_dialog_with_the_log_excerpt(
+def test_inspect_shows_the_failed_job_dialog_with_its_details(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
@@ -113,10 +113,11 @@ def test_inspect_shows_the_failed_job_dialog_with_the_log_excerpt(
 
     (dialog,) = dialogs
     (report,) = dialog._reports
-    assert report.headline == "CASTEP stopped with an error."
-    assert "Recorded message: process failed" in report.notes
-    assert "[job_failed.err]" in report.log_excerpt
-    assert "2: fatal error" in dialog.log_view.toPlainText()
+    # The CASTEP error file's line is the headline; the message is in Details.
+    assert report.headline == "line 1"
+    assert ("Recorded message", "process failed") in report.details
+    assert "From job_failed.err\nline 1" in dialog.details_view.toPlainText()
+    assert "2: fatal error" in dialog.details_view.toPlainText()
     # Resubmit runs the job's workflow row, and this job has none.
     assert dialog.resubmit_button is None
     assert dialog.continue_button is None

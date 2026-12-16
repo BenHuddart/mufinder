@@ -392,8 +392,8 @@ def _failed_job(ctx):
     from tests.app.test_failed_job_dialog import _dialog, _report
 
     reports = [
-        _report(log_excerpt="line 1\nline 2", output_directory=ctx.tmp),
-        _report("Muon_relax_0009", notes=("A note.",)),
+        _report(details=(("Log excerpt", "line 1\nline 2"),), output_directory=ctx.tmp),
+        _report("Muon_relax_0009", facts=(("Output folder", "Not found"),)),
     ]
     return _dialog(reports, can_resubmit=True, can_continue=True)
 
