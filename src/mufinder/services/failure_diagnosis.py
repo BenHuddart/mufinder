@@ -501,7 +501,10 @@ def failed_job_report(
     folder = (
         output_directory if output_directory is not None and output_directory.is_dir() else None
     )
-    log_files = failure_log_files(job, folder, seed_name) if folder is not None else []
+    # Logs older than the submission are an earlier run's, not this one's.
+    has_logs = folder is not None and any(
+        _is_fresh(path, job.submitted_at) for path in failure_log_files(job, folder, seed_name)
+    )
 
     facts: list[tuple[str, str]] = []
     if diagnosis.reason == EndReason.OUT_OF_MEMORY:
@@ -512,7 +515,7 @@ def failed_job_report(
             facts.append(("Reason", reason))
     # A job that was never submitted has no output to look for.
     if diagnosis.reason != EndReason.SUBMISSION:
-        facts.extend(_output_folder_facts(job, folder is not None, bool(log_files)))
+        facts.extend(_output_folder_facts(job, folder is not None, has_logs))
 
     lead, steps = _next_steps(job, diagnosis.reason, can_resubmit, can_continue)
 
@@ -733,6 +736,15 @@ def _modified_since(path: Path, not_before: datetime | None) -> bool:
     modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
     threshold = not_before if not_before.tzinfo is not None else not_before.replace(tzinfo=UTC)
     return modified >= threshold - _FRESHNESS_SLACK
+
+
+def _is_fresh(path: Path, not_before: datetime | None) -> bool:
+    """Return whether ``path`` is readable and was written since ``not_before``."""
+
+    try:
+        return _modified_since(path, not_before)
+    except OSError:
+        return False
 
 
 def _fresh_log_text(path: Path, not_before: datetime | None) -> str | None:

@@ -534,6 +534,26 @@ def test_report_for_a_cluster_job_without_an_output_folder_points_at_the_remote_
     )
 
 
+def test_a_cluster_job_whose_only_logs_are_an_earlier_runs_names_its_cluster_folder(
+    tmp_path: Path,
+) -> None:
+    # A continuation reuses its folder; the previous run's scheduler log is not this run's.
+    job = _job()
+    job.execution_target = "SCARF"
+    job.remote_directory = "/work/user/job_failed"
+    job.submitted_at = datetime.now(tz=UTC)
+    stale = _write(tmp_path / "slurm-1111.out", "old run\n")
+    an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
+    os.utime(stale, (an_hour_ago, an_hour_ago))
+
+    report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
+
+    assert report.facts == (("Cluster folder", "/work/user/job_failed on SCARF"),)
+
+    os.utime(stale)  # Written by this run: the logs are here.
+    assert failed_job_report(job, FailureDiagnosis(), tmp_path, job.label).facts == ()
+
+
 def test_a_job_mufinder_lost_track_of_says_so_in_plain_words() -> None:
     assert failure_reason_label(EndReason.INTERRUPTED) == "lost track"
     assert failure_status_reason(EndReason.INTERRUPTED, "any message") == "lost track"

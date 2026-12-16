@@ -1011,16 +1011,18 @@ workflow table's right-click menu). The ``Failed job`` dialog shows, in order:
    context around the failure lines of each error file in the output folder
    (``<seed>.err``, ``<seed>.NNNN.err`` and scheduler ``slurm-*.out`` files).
 
-For a ``memory`` job, CASTEP's estimate is read from the last complete
-estimate table in ``<seed>_farm001.castep`` (a task-farmed run) or
-``<seed>.castep``, off the main window's thread; an output older than the
-submission is ignored. It is CASTEP's own figure, and real use is often
-higher. CASTEP runs one process on each core, so each process gets more memory
-from either of two requests in the cluster submission dialog that
-``Resubmit…`` opens: more ``Memory per core``, or more ``Processor cores per
-job`` so that each process holds a smaller share of the calculation (beyond one
-process per k-point, CASTEP splits the plane-wave data). Where that dialog
-shows ``Balanced choices``, they list core counts that suit the k-point count.
+For a ``memory`` job, CASTEP's estimate is read from
+``<seed>_farm001.castep`` (a task-farmed run) or ``<seed>.castep``, off the main
+window's thread. Only the last run in the output counts, and only if it printed
+a complete estimate table; an output older than the submission is ignored. It
+is CASTEP's own figure, and real use is often higher. CASTEP runs one process
+on each core, and the cluster submission dialog that ``Resubmit…`` opens offers
+two remedies: request more memory for each core (``Memory per CPU (GB)`` on a
+SLURM cluster, ``Memory per core (GB)`` on an ``addqueue`` cluster), or request
+more ``Processor cores per job``, which leaves each process's memory as it was
+but gives each a smaller share of the calculation to hold (beyond one process
+per k-point, CASTEP splits the plane-wave data). Where that dialog shows
+``Balanced choices``, they list core counts that suit the k-point count.
 
 The dialog is never smaller than its wrapped text needs at its current width,
 nor taller than the screen.

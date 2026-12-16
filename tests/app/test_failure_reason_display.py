@@ -8,6 +8,7 @@ import pytest
 
 from mufinder.app.job_dashboard import JobDashboard
 from mufinder.app.main_window import MainWindow
+from mufinder.domain.models import Job
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_STEPS
 from mufinder.services.project_service import ProjectService
@@ -254,8 +255,20 @@ def test_inspect_quotes_castep_memory_estimate_for_an_out_of_memory_job(
 
     # A cluster job the dialog can resubmit is told what to request.
     job.execution_target = "SCARF"
-    monkeypatch.setattr(main_window._jobs, "can_resubmit", lambda _job: True)
-    main_window._jobs.inspect_failed_jobs([job])
+    asked: list[Job] = []
+    monkeypatch.setattr(
+        main_window._jobs, "can_resubmit", lambda candidate: asked.append(candidate) or True
+    )
+    other = ProjectService().add_job(
+        doc,
+        label="oom_2",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    set_job_state(other, "failed")
+    main_window._jobs.inspect_failed_jobs([job, other])
 
-    (report,) = dialogs[0]._reports
-    assert (report.next_steps_lead, report.next_steps) == OUT_OF_MEMORY_STEPS
+    first, _second = dialogs[0]._reports
+    assert (first.next_steps_lead, first.next_steps) == OUT_OF_MEMORY_STEPS
+    # The dialog's Resubmit… is settled by the first job that has a row, as before.
+    assert asked == [job]
