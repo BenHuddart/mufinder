@@ -82,7 +82,7 @@ from mufinder.services.uep_results import forget_uep_source_jobs
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 from tests.support.controllers import make_context
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
-from tests.support.pyvista_fakes import FakePyVistaCanvas
+from tests.support.pyvista_fakes import count_created_interactors
 from tests.support.qt import open_and_take_focus
 from tests.support.uep_results import store_grouped_uep_search
 
@@ -749,16 +749,11 @@ def test_enter_closes_and_escape_cancels(qapp, project) -> None:
 
 
 def test_catalogue_stays_modal_through_deferred_opengl_startup(qapp, project, monkeypatch) -> None:
-    # Give the fake plotter the window type of an OpenGL interactor without
-    # drawing into it (the offscreen platform need not support rendering).
-    ensure_plotter = FakePyVistaCanvas.ensure_plotter
-
-    def with_gl_child(canvas):
-        if canvas.plotter is None:
-            QOpenGLWidget(canvas).hide()
-        return ensure_plotter(canvas)
-
-    monkeypatch.setattr(FakePyVistaCanvas, "ensure_plotter", with_gl_child)
+    # Create real GL children during interactor construction without asking
+    # the offscreen platform to draw into them.
+    count_created_interactors(
+        monkeypatch, while_constructing=lambda parent: QOpenGLWidget(parent).hide()
+    )
     parent = QPushButton()
     parent.show()
 
