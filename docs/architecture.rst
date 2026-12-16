@@ -499,7 +499,10 @@ defined by two of these modules, and a pinned count may only fall.
        gone. While open, the dialog compares ``stopping_sites_state`` once a
        second and reloads its rows when a record changed, keeping the filters
        and selection; it stores the filters only when the user changed them,
-       so a visit that changes nothing saves nothing. The survey's viewer is
+       so a visit that changes nothing saves nothing. A hidden
+       ``QOpenGLWidget`` in the survey lets Qt choose the dialog's surface
+       before ``exec()``, so adding the OpenGL interactor does not recreate
+       the window and end the modal loop. The survey's viewer is
        built after the dialog's first paint
        (``CellSurveyWidget.viewer_created``) and the dialog then resets its Tab
        order.

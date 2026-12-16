@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QStandardItemModel
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -81,7 +82,8 @@ from mufinder.services.uep_results import forget_uep_source_jobs
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 from tests.support.controllers import make_context
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
-from tests.support.qt import open_and_take_focus, pump_until
+from tests.support.pyvista_fakes import count_created_interactors
+from tests.support.qt import open_and_take_focus
 from tests.support.uep_results import store_grouped_uep_search
 
 
@@ -746,16 +748,40 @@ def test_enter_closes_and_escape_cancels(qapp, project) -> None:
     assert dialog.result() == QDialog.DialogCode.Rejected
 
 
-def test_the_3d_view_is_made_only_once_the_dialog_is_shown(qapp, project) -> None:
-    dialog = MuonSitesDialog(project.doc)
-    assert dialog.survey.viewer is None
+def test_catalogue_stays_modal_through_deferred_opengl_startup(qapp, project, monkeypatch) -> None:
+    # Create real GL children during interactor construction without asking
+    # the offscreen platform to draw into them.
+    count_created_interactors(
+        monkeypatch, while_constructing=lambda parent: QOpenGLWidget(parent).hide()
+    )
+    parent = QPushButton()
+    parent.show()
 
-    dialog.show()
+    def visit():
+        dialog = MuonSitesDialog(project.doc, parent=parent)
+        assert dialog.survey.viewer is None
+        observations = []
 
-    assert pump_until(lambda: dialog.survey.viewer is not None)
-    assert dialog.survey.highlighted_marker() == 0
-    dialog.reject()
-    assert dialog.viewers_shut_down()
+        def select_and_close():
+            observations.append(QApplication.activeModalWidget() is dialog)
+            observations.append(dialog.survey.highlighted_marker())
+            dialog.table.selectRow(1)
+            observations.append(dialog.survey.highlighted_marker())
+            dialog.close_button.click()
+
+        # Let Qt return to the modal loop after constructing the viewer.
+        dialog.survey.viewer_created.connect(lambda: QTimer.singleShot(0, dialog, select_and_close))
+        QTimer.singleShot(5000, dialog, dialog.reject)
+        dialog.exec()
+        assert observations == [True, 0, 1]
+        assert dialog.viewers_shut_down()
+        assert dialog.survey.viewer is None
+        assert QApplication.activeModalWidget() is None
+        assert parent.isEnabled()
+        dialog.deleteLater()
+
+    visit()
+    visit()
 
 
 # --- the controller ---------------------------------------------------------------
