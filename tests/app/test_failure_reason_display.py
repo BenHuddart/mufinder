@@ -6,15 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from mufinder.app.job_dashboard import JobDashboard
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.models import Job
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_STEPS
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
-from tests.support.jobs import make_job, set_job_state
-from tests.support.launcher_messages import OPEN_MPI_ABORT_NOTICE
+from tests.support.jobs import set_job_state
 from tests.support.main_window import capture_failed_job_dialogs
 
 _SLURM_TIMEOUT = (
@@ -53,53 +51,25 @@ def test_dashboard_status_names_the_failure_reason(qapp, tmp_path: Path) -> None
     item = _status_item(window)
 
     assert item.text() == "stopped · walltime"
-    # The summary is not repeated when it is also the recorded message; the
-    # tooltip ends with what to do next.
-    assert item.toolTip() == (
-        "The scheduler stopped the job when it reached its walltime limit.\n\n"
-        + JobDashboard._WALLTIME_NEXT_STEP
-    )
+    # A local job has no runtime to raise, so the cause stands alone.
+    assert item.toolTip() == "Ran out of time"
     window.close()
 
 
-@pytest.mark.parametrize(
-    ("stage", "next_step"),
-    [
-        (WorkflowStage.MUON_RELAXATION, JobDashboard._RESUMABLE_WALLTIME_NEXT_STEP),
-        (WorkflowStage.PRISTINE_RELAXATION, JobDashboard._RESUMABLE_WALLTIME_NEXT_STEP),
-        (WorkflowStage.CONVERGENCE_CUTOFF, JobDashboard._WALLTIME_NEXT_STEP),
-    ],
-)
-def test_walltime_tooltip_says_resubmit_runs_the_row_again(
-    qapp, tmp_path: Path, stage: WorkflowStage, next_step: str
+@pytest.mark.parametrize("can_resubmit", [True, False])
+def test_dashboard_tooltip_names_resubmit_only_where_the_row_offers_it(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, can_resubmit: bool
 ) -> None:
-    """Resubmit runs the job's row again; only a relaxation can continue from its checkpoint."""
-
-    window, _doc, job = _window_with_job(tmp_path, label="timed_out", status="stopped")
-    job.workflow_stage = stage
-    job.end_reason = EndReason.WALLTIME
-
-    assert JobDashboard.failure_tooltip(job).endswith(next_step)
-    assert next_step.startswith("Resubmit to run its row again")
-    window.close()
-
-
-def test_dashboard_tooltip_adds_the_recorded_message(qapp, tmp_path: Path) -> None:
     window, _doc, job = _window_with_job(tmp_path, label="oom", status="failed")
-    job.end_reason = EndReason.OUT_OF_MEMORY
-    job.error_message = "Scheduler reported the job as OUT_OF_MEMORY."
+    job.end_reason = EndReason.NODE_FAILURE
+    job.execution_target = "SCARF"
+    job.remote_directory = "/work/oom"
+    monkeypatch.setattr(window._jobs, "can_resubmit", lambda _job: can_resubmit)
 
     item = _status_item(window)
 
-    assert item.text() == "failed · memory"
-    assert item.toolTip() == (
-        "The job ran out of memory and the scheduler killed it.\n\n"
-        "Scheduler reported the job as OUT_OF_MEMORY.\n\n"
-        "To run it again, change the request in the cluster submission dialog: ask for "
-        "more memory per core, or for more processor cores per job so that each process "
-        "holds a smaller share of the calculation. Where the dialog shows 'Balanced "
-        "choices', they list core counts that suit the k-point count."
-    )
+    assert item.text() == "failed · node fail"
+    assert ("'Resubmit…' to run it again" in item.toolTip()) is can_resubmit
     window.close()
 
 
@@ -112,32 +82,6 @@ def test_dashboard_undiagnosed_failure_shows_its_message(qapp, tmp_path: Path) -
     assert item.text() == "failed · process exited with code 1"
     assert item.toolTip() == "process exited with code 1\n\nUse Inspect to see the job's logs."
     window.close()
-
-
-@pytest.mark.parametrize(
-    ("reason", "message", "tooltip"),
-    [
-        (
-            EndReason.UNKNOWN,
-            OPEN_MPI_ABORT_NOTICE,
-            "CASTEP stopped without saying why.\n\nUse Inspect to see the job's logs.",
-        ),
-        (
-            EndReason.UNKNOWN,
-            f"SCF did not converge\n{OPEN_MPI_ABORT_NOTICE}",
-            "SCF did not converge\n\nUse Inspect to see the job's logs.",
-        ),
-        # Under a known cause the launcher's notice adds nothing to the summary.
-        (EndReason.CASTEP_ERROR, OPEN_MPI_ABORT_NOTICE, "CASTEP stopped with an error."),
-    ],
-    ids=["abort-notice", "line-after-abort-notice", "castep-error-abort-notice"],
-)
-def test_failure_tooltip_quotes_only_the_line_that_says_what_happened(
-    reason: EndReason, message: str, tooltip: str
-) -> None:
-    job = make_job("bad_param", status=JobStatus.ENDED, end_reason=reason, error_message=message)
-
-    assert JobDashboard.failure_tooltip(job) == tooltip
 
 
 def test_dashboard_active_job_has_no_failure_tooltip(qapp, tmp_path: Path) -> None:

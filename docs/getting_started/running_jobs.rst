@@ -36,7 +36,8 @@ To submit jobs from a workflow page:
    running or completed.``) or a page's own reason, such as an invalid sweep
    value.
 4. Fill in the submission dialog (see `Local submission`_ and
-   `Cluster submission`_) and click ``OK``.
+   `Cluster submission`_) and click its accept button, which names the
+   submission: ``Run 6 jobs`` locally, ``Submit 6 jobs`` on a cluster.
 
 The same actions are in a row's right-click menu, which opens the same menu in
 every workflow table, in this order: ``Run local``, ``Run on cluster``,
@@ -166,7 +167,8 @@ settings for this submission.
    gateway ``Jump host password or key passphrase``, unless a matching
    connection is already active or the system keyring option supplies them (see
    `Cluster profiles and connections`_).
-6. Click ``OK``. It stays disabled while a request is certain to fail (see
+6. Click ``Submit 6 jobs`` (the button counts the jobs being submitted). It
+   stays disabled while a request is certain to fail (see
    :ref:`cluster-submission-checks`).
 
 MuFinder uploads the generated ``.cell`` / ``.param`` inputs and submits them to
@@ -200,7 +202,10 @@ the cluster's scheduler.
   use the label directly. Remote job directories are deleted recursively over
   SFTP, never through a remote shell command.
 - When a matching cluster connection is already active, submission reuses it
-  and does not ask for a password or passphrase again.
+  and does not ask for a password or passphrase again. A new connection is
+  reported in the status bar (*"Connected to SCARF as alice"*) and the
+  submission carries on; a connection that fails stops it with a warning that
+  says why (see `Host keys and connection checks`_).
 
 .. _cluster-submission-checks:
 
@@ -211,15 +216,15 @@ The dialog blocks a request that is certain to fail or be refused, warns about
 one that would run but waste resources, and only hints where the judgement
 rests on an estimate. A block is shown in the error colour on its own line
 directly under the field it is about, which carries it as its accessible
-description too, and ``OK`` stays disabled until the field is corrected;
+description too, and the submit button stays disabled until the field is corrected;
 ``Enter`` does not submit past it. The block clears as soon as the request
 fits.
 
 The dialog opens showing all its settings where the screen has room. On a
 screen too short for them, the dialog is no taller than the screen, the
-``Submission Settings`` scroll, and ``OK`` and ``Cancel`` stay at the bottom; a
-block that appears is scrolled into view, so the reason ``OK`` is disabled is
-never out of sight.
+``Submission settings`` scroll, and the submit button and ``Cancel`` stay at the
+bottom; a block that appears is scrolled into view, so the reason the submit
+button is disabled is never out of sight.
 
 .. list-table::
    :header-rows: 1
@@ -264,7 +269,7 @@ cluster profile is out of date.* (*Correct the cluster profile in Setup > HPC
 clusters if it is out of date.* where the dialog cannot open the profile). A
 block about the request alone, such as a walltime that is not readable, does
 not. A missing cluster, username, working directory, SLURM walltime or
-password is still asked for when ``OK`` is clicked.
+password is still asked for when the submit button is clicked.
 
 .. _cluster-node-memory:
 
@@ -330,7 +335,7 @@ before the dialog opens, behind a busy indicator when it takes a while.
   count times its farms. Picking an entry sets ``Processor cores per job``; the
   list shows the entry the core count matches.
 - When the core count is not balanced for every job, a note under the list
-  says so. It is advice only: ``OK`` stays enabled, and the task-farm checks
+  says so. It is advice only: the submit button stays enabled, and the task-farm checks
   are unchanged.
 
 The count is the number of symmetry-distinct points of the Monkhorst-Pack grid
@@ -373,8 +378,8 @@ may still place them on larger nodes.
 
 Changing ``Processor cores per job`` rebuilds the list and keeps the chosen
 processes per node. If that number no longer fits the new total, the entry is
-shown as ``(not possible)``, a block under it says why, and ``OK`` stays
-disabled until another split is picked or the total fits again. MuFinder never
+shown as ``(not possible)``, a block under it says why, and the submit button
+stays disabled until another split is picked or the total fits again. MuFinder never
 rounds the request. The choice is remembered with the other last-used
 submission settings; a project saved before the option existed starts on
 ``Scheduler decides``. SLURM submissions are unchanged.
@@ -608,8 +613,10 @@ Each row has these columns:
 ``Status``
    The job's state with its reason or progress beside it:
    ``failed · SCF did not converge``, ``stopped · walltime``, ``running · step
-   12 of 100``. Hold the pointer over the cell for the full explanation and for
-   when and how the status was last checked. A small clock on the row means the
+   12 of 100``. Hold the pointer over the cell for when and how the status was
+   last checked; for a failed or stopped job the tooltip first gives the cause
+   and at most one short next step, in the words of the ``Failed job`` dialog
+   (see `When a job fails`_). A small clock on the row means the
    status of an active cluster job could not be confirmed; the tooltip says
    why. The cluster is not connected, the job has not been checked for a
    while, no scheduler job ID was recorded for it, or MuFinder lost track of
@@ -1095,11 +1102,15 @@ logs.
 
 MuFinder never resubmits a failed job by itself: the cause tells you whether to
 raise the walltime or memory request, continue from the checkpoint, or fix the
-input. A ``walltime`` row's tooltip ends with that next step: ``Resubmit…`` to
-run its row again (continuing from its checkpoint or starting again, for a job
-that can continue), with a longer walltime in the cluster submission dialog if
-needed. A ``memory`` row's tooltip ends with the two routes above, from
-"To run it again" onwards.
+input. A row's ``Status`` tooltip gives the cause as the ``Failed job``
+dialog's headline, then at most one next step on one line, taken from the
+dialog's *What to do* and naming only an action the row offers. On a cluster
+job whose row offers ``Resubmit…``, a ``walltime`` row reads *Ran out of time*
+and *To run it again: 'Resubmit…' with a longer 'Maximum runtime'*, and a
+``memory`` row *Ran out of memory* and *To run it again, request either more
+memory per core or more cores per job, so each process holds less*. A failure
+with no recognised cause points at ``Inspect…`` for the job's logs. The
+recorded message, the logs and the longer advice are in the dialog.
 
 .. _resubmit-continue-or-start-again:
 

@@ -32,6 +32,7 @@ from mufinder.services.job_progress import castep_output_names
 from mufinder.services.job_monitoring import (
     # Compatibility alias, see the ledger in docs/compatibility_policy.rst.
     RESULT_NOT_RECORDED_PREFIX,  # noqa: F401
+    check_now_reason,
     has_unretrieved_cluster_output,
     is_cluster_job,
     job_status_word,
@@ -66,7 +67,7 @@ FAILURE_REASON_LABELS: dict[EndReason, str] = {
     EndReason.SUBMISSION: "submit",
 }
 
-#: One-sentence explanation of each cause, for tooltips and the Inspect dialog.
+#: One-sentence explanation of each cause, for the Journal and recorded messages.
 FAILURE_REASON_SUMMARIES: dict[EndReason, str] = {
     EndReason.WALLTIME: "The scheduler stopped the job when it reached its walltime limit.",
     EndReason.OUT_OF_MEMORY: "The job ran out of memory and the scheduler killed it.",
@@ -83,17 +84,6 @@ UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 #: What a recorded message says when it holds only an MPI launcher's
 #: boilerplate (see :func:`failure_message_line`).
 NO_STATED_CAUSE = "CASTEP stopped without saying why."
-
-#: What to change before running an out-of-memory job again, in the cluster
-#: submission dialog's own words, for the dashboard tooltip (the failed-job
-#: dialog has :data:`OUT_OF_MEMORY_STEPS`). The dialog's balanced choices, shown when it knows the k-point count,
-#: already allow for task farms.
-OUT_OF_MEMORY_NEXT_STEP = (
-    "To run it again, change the request in the cluster submission dialog: ask for "
-    "more memory per core, or for more processor cores per job so that each process "
-    "holds a smaller share of the calculation. Where the dialog shows 'Balanced "
-    "choices', they list core counts that suit the k-point count."
-)
 
 #: The failed-job dialog's headline for each cause: a few words, no period,
 #: read after its title (``mu_site_4 failed``). A CASTEP error with an error
@@ -125,6 +115,9 @@ OUT_OF_MEMORY_STEPS = (
 
 #: Where a cluster job's output may still be, as a next step.
 CHECK_NOW_STEP = "'Check now' on its row in the Job Dashboard fetches its output"
+
+#: The Status tooltip's next step for a failure with no recognised cause.
+INSPECT_LOGS_STEP = "Use Inspect to see the job's logs."
 
 #: Bytes read from the end of each log. Scheduler kill messages are the last
 #: thing a log receives, and a CASTEP error file is a few lines long.
@@ -580,6 +573,56 @@ def _next_steps(
     if reason == EndReason.NODE_FAILURE and can_resubmit:
         return "", ("'Resubmit…' to run it again",)
     return "", ()
+
+
+def failure_next_step(job: Job, *, can_resubmit: bool) -> str:
+    """Return the failed-job dialog's next steps for ``job`` as one line, or empty.
+
+    The steps :func:`failed_job_report` gives for ``job``'s recorded cause,
+    with no ``Continue relaxation…`` (the Job Dashboard's rows do not offer
+    it): a lead and one step read as one sentence (``To run it again:
+    'Resubmit…' with a longer 'Maximum runtime'``), and two choices are
+    joined with ``or``. ``can_resubmit`` says whether ``Resubmit…`` applies
+    to ``job``, so that no step names an action its row does not offer.
+    """
+
+    lead, steps = _next_steps(job, job.end_reason, can_resubmit, False)
+    if not steps:
+        return ""
+    if len(steps) == 1:
+        return f"{lead} {steps[0]}" if lead else steps[0]
+    choices = " or ".join(steps)
+    return f"{lead.removesuffix(':')} {choices}" if lead else choices
+
+
+def failure_tooltip(job: Job, *, can_resubmit: bool) -> str:
+    """Return the Job Dashboard Status tooltip's account of why ended ``job`` did not finish.
+
+    The cause, then at most one next step. The cause is the failed-job
+    dialog's headline for the recorded cause and message
+    (:func:`failure_headline`; no log is read), with the refusal after a
+    submission that could not be made. The next step is
+    :func:`failure_next_step`; a failure with no recognised cause but a
+    recorded message points at Inspect instead. A job whose row offers
+    ``Check now`` for a reason the cause does not give
+    (:func:`~mufinder.services.job_monitoring.check_now_reason`) has no next
+    step here: the tooltip's line on ``Check now`` follows and names it.
+    Longer advice, the recorded message and the logs are in the failed-job
+    dialog.
+    """
+
+    reason = job.end_reason
+    cause = failure_headline(FailureDiagnosis(reason=reason), job.error_message)
+    if reason == EndReason.SUBMISSION:
+        refusal = failure_message_line(job.error_message, fallback="")
+        if refusal:
+            cause = f"{cause}: {refusal}"
+    step = ""
+    if not check_now_reason(job):
+        step = failure_next_step(job, can_resubmit=can_resubmit)
+        if not step and reason in (None, EndReason.UNKNOWN) and (job.error_message or "").strip():
+            step = INSPECT_LOGS_STEP
+    return "\n\n".join(part for part in (cause, step) if part)
 
 
 def castep_memory_report(

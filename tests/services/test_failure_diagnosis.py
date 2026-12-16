@@ -16,6 +16,7 @@ from mufinder.services.failure_diagnosis import (
     FAILURE_REASON_SUMMARIES,
     CHECK_NOW_STEP,
     FAILURE_HEADLINES,
+    INSPECT_LOGS_STEP,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
     NO_STATED_CAUSE,
     NO_STATED_CAUSE_HEADLINE,
@@ -31,6 +32,7 @@ from mufinder.services.failure_diagnosis import (
     failure_log_files,
     failure_reason_label,
     failure_reason_summary,
+    failure_tooltip,
     find_failure_log_files,
     castep_memory_report,
     group_reports_by_headline,
@@ -38,6 +40,7 @@ from mufinder.services.failure_diagnosis import (
     read_error_contexts,
     read_log_tail,
 )
+from mufinder.services.job_monitoring import RESULT_NOT_RECORDED_PREFIX
 from tests.support.castep_output import RUN_BANNER, memory_run_text
 from tests.support.launcher_messages import (
     EXECUTABLE_NOT_FOUND,
@@ -750,6 +753,148 @@ def test_next_steps_name_only_what_applies_to_the_job(
 
     assert (report.next_steps_lead, report.next_steps) == (lead, steps)
     assert len(report.next_steps) <= 2
+
+
+#: The most words the cause and next step of a Status tooltip may take.
+_TOOLTIP_WORD_LIMIT = 25
+
+_RESUBMIT_FOR_LONGER = "To run it again: 'Resubmit…' with a longer 'Maximum runtime'"
+_RESULT_NOT_RECORDED = f"{RESULT_NOT_RECORDED_PREFIX}: disk full"
+
+
+_TOOLTIP_CASES = [
+    (EndReason.WALLTIME, True, True, _SLURM_TIMEOUT, "Ran out of time", _RESUBMIT_FOR_LONGER),
+    # A row that does not offer Resubmit is not pointed at it.
+    (EndReason.WALLTIME, True, False, _SLURM_TIMEOUT, "Ran out of time", ""),
+    (
+        EndReason.OUT_OF_MEMORY,
+        True,
+        True,
+        "Scheduler reported the job as OUT_OF_MEMORY.",
+        "Ran out of memory",
+        "To run it again, request either more memory per core or more cores per job, "
+        "so each process holds less",
+    ),
+    (EndReason.OUT_OF_MEMORY, False, True, None, "Ran out of memory", ""),
+    (
+        EndReason.NODE_FAILURE,
+        True,
+        True,
+        "Scheduler reported the job as NODE_FAIL.",
+        "A compute node failed",
+        "'Resubmit…' to run it again",
+    ),
+    (EndReason.CASTEP_ERROR, True, True, "SCF did not converge", "SCF did not converge", ""),
+    # Under a known cause the launcher's notice adds nothing to it.
+    (
+        EndReason.CASTEP_ERROR,
+        False,
+        True,
+        OPEN_MPI_ABORT_NOTICE,
+        "CASTEP stopped with an error",
+        "",
+    ),
+    (
+        EndReason.OUTPUT_UNAVAILABLE,
+        True,
+        True,
+        MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
+        "Output could not be retrieved",
+        CHECK_NOW_STEP,
+    ),
+    (EndReason.INTERRUPTED, True, True, None, "MuFinder lost track of the job", CHECK_NOW_STEP),
+    (EndReason.INTERRUPTED, False, True, None, "MuFinder lost track of the job", ""),
+    (
+        EndReason.SUBMISSION,
+        True,
+        True,
+        f"sbatch: error: Invalid account\n{OPEN_MPI_ABORT_NOTICE}",
+        "Could not be submitted: sbatch: error: Invalid account",
+        "",
+    ),
+    (EndReason.SUBMISSION, True, True, None, "Could not be submitted", ""),
+    (
+        EndReason.UNKNOWN,
+        False,
+        True,
+        "process exited with code 1",
+        "process exited with code 1",
+        INSPECT_LOGS_STEP,
+    ),
+    (
+        EndReason.UNKNOWN,
+        False,
+        True,
+        OPEN_MPI_ABORT_NOTICE,
+        NO_STATED_CAUSE_HEADLINE,
+        INSPECT_LOGS_STEP,
+    ),
+    (
+        EndReason.UNKNOWN,
+        False,
+        True,
+        f"SCF did not converge\n{OPEN_MPI_ABORT_NOTICE}",
+        "SCF did not converge",
+        INSPECT_LOGS_STEP,
+    ),
+    (EndReason.UNKNOWN, False, True, None, UNDIAGNOSED_HEADLINE, ""),
+    # The tooltip's line on Check now, which follows, names the next step.
+    (
+        EndReason.UNKNOWN,
+        True,
+        True,
+        _RESULT_NOT_RECORDED,
+        _RESULT_NOT_RECORDED,
+        "",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("reason", "cluster", "can_resubmit", "message", "cause", "step"),
+    _TOOLTIP_CASES,
+    ids=[
+        "walltime",
+        "walltime-no-resubmit",
+        "memory",
+        "memory-local",
+        "node-failure",
+        "castep-error",
+        "castep-error-abort-notice",
+        "output-unavailable",
+        "lost-track-cluster",
+        "lost-track-local",
+        "submission",
+        "submission-no-reason",
+        "unknown",
+        "unknown-abort-notice",
+        "unknown-line-after-abort-notice",
+        "unknown-no-message",
+        "result-not-recorded",
+    ],
+)
+def test_status_tooltip_gives_the_cause_and_at_most_one_short_next_step(
+    reason, cluster, can_resubmit, message, cause, step
+) -> None:
+    """The cause is the failed-job dialog's headline and the step its next steps, on one line."""
+
+    job = _cluster_job(reason) if cluster else _job()
+    job.end_reason = reason
+    job.error_message = message
+
+    tooltip = failure_tooltip(job, can_resubmit=can_resubmit)
+
+    assert tooltip == "\n\n".join(part for part in (cause, step) if part)
+    assert len(tooltip.split()) <= _TOOLTIP_WORD_LIMIT
+    if not can_resubmit:
+        assert "Resubmit" not in tooltip
+
+
+def test_every_failure_cause_has_a_status_tooltip_case() -> None:
+    covered = {case[0] for case in _TOOLTIP_CASES}
+
+    # A cancelled job's tooltip has no cause to give.
+    assert covered == set(EndReason) - {EndReason.CANCELLED}
 
 
 def test_a_submission_failure_gives_its_reason_and_no_folders(tmp_path: Path) -> None:

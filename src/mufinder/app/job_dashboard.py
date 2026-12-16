@@ -81,17 +81,11 @@ from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job, as_aware_utc, utc_now
 from mufinder.domain.text import plural
-from mufinder.services.failure_diagnosis import (
-    OUT_OF_MEMORY_NEXT_STEP,
-    failure_message_line,
-    failure_reason_summary,
-    failure_status_reason,
-)
+from mufinder.services.failure_diagnosis import failure_status_reason, failure_tooltip
 from mufinder.services.job_monitoring import (
     awaits_cluster_answer,
     check_now_reason,
     has_unretrieved_cluster_output,
-    job_resumes_from_checkpoint,
     job_status_counts,
     job_status_word,
     job_where_text,
@@ -259,15 +253,6 @@ class JobDashboard(QWidget):
     MENU_ACTIONS = tuple(
         (ACTION_TEXTS[kind], kind)
         for kind in ("cancel", "inspect", "check_now", "resubmit", "dismiss")
-    )
-
-    _WALLTIME_NEXT_STEP = (
-        "Resubmit to run its row again, with a longer walltime in the cluster "
-        "submission dialog if needed."
-    )
-    _RESUMABLE_WALLTIME_NEXT_STEP = (
-        "Resubmit to run its row again, continuing from its checkpoint or starting again, "
-        "with a longer walltime in the cluster submission dialog if needed."
     )
 
     def __init__(
@@ -772,8 +757,9 @@ class JobDashboard(QWidget):
         """Show the job's state with its reason or progress inline.
 
         The cell reads ``failed · SCF did not converge``, ``stopped · walltime``
-        or ``running · step 12 of 100``. Its tooltip explains the failure and
-        carries the last check's age and source; an active cluster job whose
+        or ``running · step 12 of 100``. Its tooltip gives a failure's cause and
+        at most one next step (:func:`failure_tooltip`), then the last check's
+        age and source; an active cluster job whose
         status may be out of date gets a small icon, with the reason in the
         tooltip.
         """
@@ -784,7 +770,9 @@ class JobDashboard(QWidget):
         reason = check_now_reason(job)
         if job.status == JobStatus.ENDED and job.end_reason != EndReason.CANCELLED:
             detail = failure_status_reason(job.end_reason, job.error_message)
-            tooltip_parts.append(self.failure_tooltip(job, check_now_reason=reason))
+            tooltip_parts.append(
+                failure_tooltip(job, can_resubmit=self.action_applies("resubmit", job))
+            )
         elif job.activity == JobActivity.RUNNING:
             progress = self._progress.progress_for(job.id)
             detail = progress_status_text(progress)
@@ -836,36 +824,6 @@ class JobDashboard(QWidget):
         if stale_reason is not None:
             lines.append(f"Stale: {stale_reason}")
         return lines
-
-    @classmethod
-    def failure_tooltip(cls, job: Job, *, check_now_reason: str = "") -> str:
-        """Return the status tooltip's explanation of why ``job`` ended.
-
-        ``check_now_reason`` is what the tooltip goes on to say about
-        ``Check now``; when there is one, it replaces the pointer to Inspect.
-        """
-
-        summary = failure_reason_summary(job.end_reason)
-        if job.end_reason in (None, EndReason.UNKNOWN):
-            message = failure_message_line(job.error_message)
-            if message:
-                if check_now_reason:
-                    return message
-                return f"{message}\n\nUse Inspect to see the job's logs."
-        # A launcher notice under a known cause adds nothing to its summary.
-        message = failure_message_line(job.error_message, fallback="")
-        parts = [summary]
-        if message and message != summary:
-            parts.append(message)
-        if job.end_reason == EndReason.WALLTIME:
-            parts.append(
-                cls._RESUMABLE_WALLTIME_NEXT_STEP
-                if job_resumes_from_checkpoint(job)
-                else cls._WALLTIME_NEXT_STEP
-            )
-        elif job.end_reason == EndReason.OUT_OF_MEMORY:
-            parts.append(OUT_OF_MEMORY_NEXT_STEP)
-        return "\n\n".join(parts)
 
     def refresh_job_status(self, job_id: UUID) -> None:
         """Redraw the status cell of ``job_id``'s row, if it has one."""

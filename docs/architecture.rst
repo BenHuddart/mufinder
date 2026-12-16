@@ -1356,7 +1356,7 @@ defined by two of these modules, and a pinned count may only fall.
        node list must meet before it is saved (``node_group_issues``). The
        setup dialog only translates its table cells to and from
        ``ClusterQueue`` and ``ClusterNodeGroup`` records, and the submission
-       dialog only shows each check's block under its field and disables OK
+       dialog only shows each check's block under its field and disables its submit button
        while there is one. Resolving a queue's overrides onto its profile is
        ``ClusterConfig.for_queue`` in ``mufinder.domain.cluster``.
    * - ``mufinder.services.kpoint_parallelism``

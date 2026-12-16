@@ -222,6 +222,23 @@ def test_cluster_submission_dialog_compacts_large_job_summary(qapp) -> None:
     dialog.close()
 
 
+@pytest.mark.parametrize(("count", "text"), [(1, "Submit 1 job"), (6, "Submit 6 jobs")])
+def test_cluster_submission_dialog_accept_button_names_the_submission(
+    qapp, count: int, text: str
+) -> None:
+    dialog = ClusterSubmissionDialog(
+        job_labels=[f"job_{index}" for index in range(count)],
+        cluster_configs=[_jump_password_config()],
+    )
+
+    submit = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
+    assert submit.text() == text
+    assert [box.title() for box in dialog.findChildren(dialog_module.QGroupBox)] == [
+        "Submission settings"
+    ]
+    dialog.close()
+
+
 def test_cluster_submission_dialog_password_auth_hint_has_vertical_headroom(qapp) -> None:
     dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=_configs())
 
