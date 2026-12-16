@@ -1938,7 +1938,7 @@ def _cluster(name: str) -> ClusterConfig:
 
 @pytest.fixture
 def cluster_worker(main_window, monkeypatch):
-    """The cluster worker's connects and cancels, in the order the worker made them.
+    """The cluster worker's connects, cancels and checks, in the order the worker made them.
 
     Every cluster in ``failing`` refuses to connect; ``connect_hook`` runs on
     each connect. A cancel of a scheduler job ID in ``dropping`` loses the
@@ -1983,8 +1983,12 @@ def cluster_worker(main_window, monkeypatch):
             raise EOFError()
         runner.job_cancelled.emit(job_id)
 
+    def check_jobs(targets, *, refresh=False):  # on the cluster worker
+        state.events.append(("check",))
+
     monkeypatch.setattr(runner, "connect_to_cluster", connect)
     monkeypatch.setattr(runner, "cancel", cancel)
+    monkeypatch.setattr(runner, "check_jobs", check_jobs)
 
     def ask(_parent, title, text, choices, *, default, escape, detail="", **_kwargs):
         state.questions.append(
@@ -2153,9 +2157,19 @@ def test_cancel_reconnects_cluster_by_cluster_after_the_connected_one(
     window.close()
 
 
-@pytest.mark.parametrize("change", ["ended", "removed", "connected", "project replaced"])
+@pytest.mark.parametrize(
+    ("change", "answer"),
+    [
+        ("ended", "reconnect"),
+        ("removed", "reconnect"),
+        ("connected", "reconnect"),
+        # The cluster is not contacted, as answered, though it came back.
+        ("connected", "project"),
+        ("project replaced", "reconnect"),
+    ],
+)
 def test_cancel_looks_at_each_job_again_after_its_question(
-    main_window, tmp_path, cluster_worker, change
+    main_window, tmp_path, cluster_worker, change, answer
 ):
     window = main_window
     service = ProjectService()
@@ -2177,11 +2191,14 @@ def test_cancel_looks_at_each_job_again_after_its_question(
             window._document = service.create_project(tmp_path / "other.mufinder", "Other")
 
     cluster_worker.on_question = meanwhile
-    cluster_worker.answers = ["reconnect"]
+    cluster_worker.answers = [answer]
 
     window._jobs.cancel_jobs([job])
 
-    if change == "connected":
+    if answer == "project":
+        assert not pump_until(lambda: bool(cluster_worker.events), timeout=0.2)
+        assert cancel_not_sent_to_cluster(job)
+    elif change == "connected":
         # Its cluster came back: cancelled there, without connecting again.
         assert pump_until(lambda: bool(cluster_worker.events))
         assert cluster_worker.events == [("cancel", "412770")]

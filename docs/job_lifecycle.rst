@@ -1014,10 +1014,15 @@ actions:
        never got. A failed connection asks again, starting with its warning,
        for the clusters it failed for. After each question and connection each
        job is looked at again: one that ended or left the project is skipped,
-       one whose cluster is connected again is cancelled there (unless the
-       answer was ``Don't cancel``), and nothing more is done once the project
-       is closed or replaced. The status bar gives one message for the request,
-       with what each job came to.
+       after ``Reconnect and cancel`` one whose cluster is connected again is
+       cancelled there without connecting, and nothing more is done once the
+       project is closed or replaced. A connection made for a cancel does not
+       start the check a connection otherwise starts
+       (``_on_cluster_connection_status_changed``), so that check is never
+       queued on the worker ahead of the cancels and never reads a removed
+       row's folder before its removal ends; the minute's check follows. The
+       status bar gives one message for the request, with what each job came
+       to.
 
        A cancel the scheduler refuses, or that a lost connection ends, leaves
        the job ``active``, since it may still be queued or running, and

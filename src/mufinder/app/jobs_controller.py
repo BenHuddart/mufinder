@@ -345,6 +345,9 @@ class JobsController(QObject):
         # the cancel's own, which then says both.
         self._cancel_offers_open = 0
         self._held_cancel_reports: list[str] = []
+        # While Cancel reconnects, the connection's automatic check is not
+        # queued ahead of the cancels (see _cancel_after_reconnecting).
+        self._reconnecting_to_cancel = False
         self._cluster_status_tone = ClusterConnectionTone.NEUTRAL
         self._queue_refreshes_pending = 0
         # Every minute, check each active job: a local one against the local
@@ -1937,8 +1940,10 @@ class JobsController(QObject):
         connected to is asked about again, with why, so the user can try
         again or cancel in the project only without starting over. Each job is
         looked at again after every question and connection: one that ended or
-        left the project is skipped, and one whose cluster is connected again
-        is cancelled there. A project closed or replaced meanwhile ends it.
+        left the project is skipped, and after ``Reconnect and cancel`` one
+        whose cluster is connected again is cancelled there. A project closed
+        or replaced meanwhile ends it. A connection made here is not followed
+        by the automatic check a connection starts.
         """
 
         set_up = self._cluster_names_set_up()
@@ -1972,30 +1977,36 @@ class JobsController(QObject):
                 destructive=("project",),
                 icon=QMessageBox.Icon.Warning if failure else QMessageBox.Icon.Question,
             )
-            if choice not in {"reconnect", "project"}:
-                # Left as they are, even one whose cluster came back meanwhile.
-                if self._document is document:
-                    tally.add_kept(
-                        {
-                            name: still
-                            for name, group in groups.items()
-                            if (still := [job for job in group if self._still_active(job)])
-                        }
-                    )
-                return
-            groups = self._still_to_cancel(document, groups, set_up, tally)
-            if not groups:
-                return
-            if choice == "project":
-                for group in groups.values():
+            if choice != "reconnect":
+                # As answered, even for a job whose cluster came back meanwhile: the
+                # cluster is not contacted. Only a job that ended or went is skipped.
+                if self._document is not document:
+                    return
+                still = {
+                    name: kept
+                    for name, group in groups.items()
+                    if (kept := [job for job in group if self._still_active(job)])
+                }
+                if choice != "project":
+                    tally.add_kept(still)
+                    return
+                for group in still.values():
                     for job in group:
                         self._record_cancel(job.id, scheduler_told=False)
                     tally.add_project_only(group)
                 return
+            groups = self._still_to_cancel(document, groups, set_up, tally)
             failures: list[tuple[str, WarningText]] = []
             unreached: dict[str, Sequence[Job]] = {}
             for target, group in groups.items():
-                name, warning = self._reconnect_to_cluster(target)
+                # The check a new connection starts would be queued on the worker
+                # ahead of these cancels, and a removed row's folder may be read
+                # into before its removal ends; the minute's check follows instead.
+                self._reconnecting_to_cancel = True
+                try:
+                    name, warning = self._reconnect_to_cluster(target)
+                finally:
+                    self._reconnecting_to_cancel = False
                 if self._document is not document:
                     return
                 if warning is not None:
@@ -3062,7 +3073,7 @@ class JobsController(QObject):
         # table follows it at once instead of waiting for the next queue poll.
         if self._document is not None:
             self._deps.refresh_jobs_table()
-            if connected:
+            if connected and not self._reconnecting_to_cancel:
                 self._job_execution.check_cluster_jobs(skip_if_busy=True)
 
     def sync_cluster_status_widgets(self) -> None:

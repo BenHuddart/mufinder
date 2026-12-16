@@ -780,8 +780,9 @@ for the current row.
    ``Reconnect and cancel`` connects to each in turn, leaving the last one
    connected. If a connection fails, the question opens again with the reason
    and what to check, so you can try again or cancel in the project only. A
-   job that ends, or whose cluster comes back, while the question is open is
-   looked at again before anything is done.
+   job that ends while the question is open is left as it is, and after
+   ``Reconnect and cancel`` a job whose cluster came back meanwhile is
+   cancelled there without connecting again.
 
    A cluster job with no scheduler job ID, or whose cluster is not set up in
    ``Setup > HPC clusters``, is cancelled in the project only without a
