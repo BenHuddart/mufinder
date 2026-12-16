@@ -34,7 +34,9 @@ rather than padding them.
 
 <!-- Each review finding and what was done with it, as REVIEW.md sets out:
      fixed (with the commit), documented as a limit, filed as an issue, or
-     declined in one line. Say which reviewer ran and how many rounds.
+     declined in one line. List each suggestion too: adopted, filed as an
+     issue, or declined with the reason. Say which reviewer ran and how many
+     rounds.
      Delete this section if no review ran. -->
 
 ## Verification
