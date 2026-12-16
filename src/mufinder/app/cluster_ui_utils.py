@@ -12,7 +12,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import make_message_box_resizable
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
 from mufinder.domain.cluster import ClusterConfig
-from mufinder.domain.text import listed
+from mufinder.domain.text import listed, plural
 from mufinder.services.keychain import (
     KeychainCredentialError,
     credential_store_for_display,
@@ -230,9 +230,10 @@ def _prompt_for_endpoint_secret(
         f"Enter key passphrase for {username}@{hostname} if needed:",
         QLineEdit.EchoMode.Password,
     )
-    if not accepted or not raw_passphrase.strip():
-        return True, None
-    return True, raw_passphrase.strip()
+    # Cancel stops the connection; an empty answer connects without a passphrase.
+    if not accepted:
+        return False, None
+    return True, raw_passphrase.strip() or None
 
 
 def format_cluster_connection_error(config: ClusterConfig, exc: Exception) -> WarningText:
@@ -410,23 +411,42 @@ def connection_failures_warning(failures: Sequence[tuple[str, WarningText]]) -> 
 CANCEL_FAILURES_SHOWN = 5
 
 
-def cancel_failures_warning(cluster: str, failures: Sequence[tuple[str, str, str]]) -> WarningText:
+def cancel_failures_warning(
+    cluster: str, failures: Sequence[tuple[str, str, str]], *, connection_lost: bool = False
+) -> WarningText:
     """Return the warning for the cancels ``cluster`` did not make.
 
     Each failure is ``(job, scheduler job ID, error)``, where ``job`` is how
     the text names the job (its quoted label). A job may have ended before its
     cancel reached the scheduler, so the warning says only that a job still
     queued or running carries on. Details gives each job's raw error.
+    ``connection_lost`` says the connection to ``cluster`` was lost: the
+    warning says so, and that ``Cancel`` offers to reconnect.
     """
 
     named = [f"{job} (scheduler job {remote})" if remote else job for job, remote, _ in failures]
     errors = [error.strip() for _, _, error in failures]
-    if len(failures) == 1:
+    one = len(failures) == 1
+    if connection_lost:
+        what = (
+            f"The connection to {cluster} was lost, so {named[0]} was not cancelled."
+            if one
+            else f"The connection to {cluster} was lost, so {len(failures)} jobs were not "
+            "cancelled."
+        )
+        again = f"Use Cancel in the Job Dashboard again: it offers to reconnect to {cluster} first."
+    else:
+        what = (
+            f"Could not cancel {named[0]} on {cluster}."
+            if one
+            else f"Could not cancel {len(failures)} jobs on {cluster}."
+        )
+        again = "Use Cancel in the Job Dashboard to try again."
+    if one:
         return WarningText(
-            f"Could not cancel {named[0]} on {cluster}. If it is still queued or running, "
-            "it carries on.",
+            f"{what} If it is still queued or running, it carries on.",
             (
-                "Use Cancel in the Job Dashboard to try again.",
+                again,
                 "Use Refresh queue in the status bar to see whether it is still queued or running.",
             ),
             errors[0],
@@ -435,18 +455,53 @@ def cancel_failures_warning(cluster: str, failures: Sequence[tuple[str, str, str
     if len(named) > len(shown):
         shown.append(f"and {len(named) - len(shown)} more")
     return WarningText(
-        "\n".join(
-            [
-                f"Could not cancel {len(failures)} jobs on {cluster}. Any of them still queued "
-                "or running carries on.",
-                *shown,
-            ]
-        ),
+        "\n".join([f"{what} Any of them still queued or running carries on.", *shown]),
         (
-            "Use Cancel in the Job Dashboard to try again.",
+            again,
             "Use Refresh queue in the status bar to see which are still queued or running.",
         ),
         "\n\n".join(f"{name}\n{error}" for name, error in zip(named, errors, strict=True)),
+    )
+
+
+def reconnect_to_cancel_question(
+    groups: Sequence[tuple[str, Sequence[str]]], failure: WarningText | None = None
+) -> WarningText:
+    """Return the question offering to reconnect so the jobs' schedulers can cancel them.
+
+    ``groups`` gives each cluster that is not connected, in the order it is
+    connected to, with how the text names each of its jobs (the quoted
+    label). ``failure`` is why connecting failed last time; the question then
+    starts with it, keeps its checks and its raw error under Details, and says
+    the jobs were not cancelled. The last line says what cancelling in the
+    project only leaves behind.
+    """
+
+    names = [name for name, _jobs in groups]
+    jobs = [job for _name, group in groups for job in group]
+    where = listed(names)
+    them = jobs[0] if len(jobs) == 1 else plural(len(jobs), "job")
+    pronoun = ("it", "it") if len(jobs) == 1 else ("they", "them")
+    if len(groups) > 1:
+        on = f" ({listed([f'{len(group)} on {name}' for name, group in groups])})"
+    else:
+        on = f" on {where}"
+    project_only = (
+        f"Cancel in project only ends {pronoun[1]} in MuFinder alone: {pronoun[0]} may keep "
+        f"running on {where}. Check now can ask about {pronoun[1]} later."
+    )
+    if failure is None:
+        verb = "is" if len(names) == 1 else "are"
+        return WarningText(
+            f"{where} {verb} not connected. Reconnect to cancel {them} there"
+            f"{on if len(groups) > 1 else ''}?",
+            (project_only,),
+        )
+    was = "was" if len(jobs) == 1 else "were"
+    return WarningText(
+        f"{failure.summary.strip()}\n\n{them[0].upper()}{them[1:]}{on} {was} not cancelled.",
+        (*failure.checks, project_only),
+        failure.details,
     )
 
 

@@ -63,8 +63,22 @@ class RemovedRow:
     on_page: Callable[[], bool]
 
 
-def _answer_file_questions(monkeypatch: pytest.MonkeyPatch, answer: str = "delete") -> None:
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_args, **_kwargs: answer)
+def _answer_file_questions(
+    monkeypatch: pytest.MonkeyPatch, answer: str = "delete", offer: str = "project"
+) -> list[str]:
+    """Answer each file question with ``answer`` and Cancel's offer to reconnect with ``offer``.
+
+    Returns the titles of the questions asked, in order.
+    """
+
+    asked: list[str] = []
+
+    def choose(_parent, title: str, *_args, **_kwargs) -> str:
+        asked.append(title)
+        return offer if title == "Cluster not connected" else answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", choose)
+    return asked
 
 
 def _with_files(folder: Path, seed: str) -> Path:
@@ -391,7 +405,7 @@ def test_a_waiting_cluster_job_whose_cancel_failed_is_named_and_can_be_cancelled
     )
     row.remove()
 
-    main_window._cluster_runner.cancels_failed.emit([(row.job.id, "4242", "scancel failed")])
+    main_window._cluster_runner.cancels_failed.emit([(row.job.id, "4242", "scancel failed", False)])
 
     # Its row has gone, so the warning names it and says it may still be running.
     assert warnings == [
@@ -494,6 +508,38 @@ def test_a_cluster_job_that_cannot_be_contacted_is_cancelled_awaiting_a_check(
     assert _on_dashboard(main_window, job)
     actions = row_actions(main_window, job_row(main_window, job.id))
     assert actions[1:] == ("Check now", "✕")
+
+
+@pytest.mark.parametrize("page", SOME_PAGES)
+@pytest.mark.parametrize("offer", ["keep", "reconnect"])
+def test_removing_a_row_offers_to_reconnect_once_its_questions_are_answered(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str, offer: str
+) -> None:
+    # Issue 382: the row goes either way, as confirmed; the job waits on the
+    # dashboard until its cancel is confirmed, as after a cancel that failed.
+    row = _row(main_window, tmp_path, monkeypatch, page, target=CLUSTER, remote_job_id="4242")
+    asked = _answer_file_questions(monkeypatch, offer=offer)
+    reconnected: dict[str, list] = {}
+
+    def reconnect(target: str) -> tuple[str, None]:
+        reconnected["cancels"], _targets = _connect(main_window, monkeypatch)
+        return target, None
+
+    monkeypatch.setattr(main_window._jobs, "_reconnect_to_cluster", reconnect)
+
+    row.remove()
+
+    # Asked once, after the removal's own questions.
+    assert asked.count("Cluster not connected") == 1
+    assert asked[-1] == "Cluster not connected"
+    _assert_waiting(row)
+    assert not cancel_not_sent_to_cluster(row.job)
+    if offer == "keep":
+        assert reconnected == {}
+    else:
+        assert reconnected["cancels"] == [(row.job.id, "4242")]
+        main_window._cluster_runner.job_cancelled.emit(row.job.id)
+        assert row.job.id not in main_window._document.jobs
 
 
 @pytest.mark.parametrize(

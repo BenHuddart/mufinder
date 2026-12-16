@@ -75,6 +75,9 @@ class _FakeRunner(QObject):
         # Scheduler job IDs whose ``cancel`` fails; ``on_cancel`` runs before each cancel.
         self.cancel_refuses: set[str] = set()
         self.on_cancel = None
+        # A cancel of scheduler job "eof" drops the connection, as the runner
+        # closes one whose transport died.
+        self.is_connected = True
         # ``stall_in`` names the operation that sticks, as an SSH call can on a
         # real cluster: it waits for ``release`` (at most _STALL_SECONDS).
         # ``abort_releases`` makes ``abort_connection`` free it, as closing the
@@ -175,6 +178,7 @@ class _FakeRunner(QObject):
             self.on_cancel()
         if remote_job_id == "eof":
             # As paramiko can when the connection drops: an error with no message.
+            self.is_connected = False
             raise EOFError()
         if remote_job_id in self.cancel_refuses:
             raise ConnectionError(f"scancel refused {remote_job_id}")
@@ -1293,11 +1297,12 @@ def test_the_cancels_of_one_request_that_fail_are_reported_together(controller) 
     assert pump_until(lambda: bool(reports))
     assert not pump_until(lambda: len(reports) > 1, timeout=0.2)
     # An error with no message is named by its type, so Details is never empty.
+    # Each says whether the connection was gone after it: a refusal leaves it open.
     assert reports == [
         [
-            ("a", "1", "scancel refused 1"),
-            ("c", "3", "scancel refused 3"),
-            ("d", "eof", "EOFError"),
+            ("a", "1", "scancel refused 1", False),
+            ("c", "3", "scancel refused 3", False),
+            ("d", "eof", "EOFError", True),
         ]
     ]
     # The one the scheduler took is reported as it is made, before the failures.

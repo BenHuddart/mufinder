@@ -393,6 +393,23 @@ def test_prompt_for_cluster_credentials_collects_jump_then_target(monkeypatch) -
     assert "Redwood password" in prompts[1]
 
 
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (("secret ", True), SSHCredentials(target_secret="secret")),
+        # An empty answer means the key has no passphrase.
+        (("", True), SSHCredentials()),
+        # Issue 382: Cancel stops the connection instead of trying without a passphrase.
+        (("typed", False), None),
+    ],
+    ids=["passphrase", "empty", "cancel"],
+)
+def test_the_key_passphrase_prompt_answers(monkeypatch, answer, expected) -> None:
+    monkeypatch.setattr(ui_module.QInputDialog, "getText", lambda *_args, **_kwargs: answer)
+
+    assert ui_module.prompt_for_cluster_credentials(None, _config(auth_method="key")) == expected
+
+
 def test_prompt_for_cluster_credentials_can_skip_optional_key_prompt(monkeypatch) -> None:
     calls: list[str] = []
     monkeypatch.setattr(
@@ -573,13 +590,14 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
 
 
 @pytest.mark.parametrize(
-    ("failures", "summary", "details"),
+    ("failures", "summary", "details", "lost"),
     [
         pytest.param(
             [("'c0'", "412770", "scancel: error ")],
             "Could not cancel 'c0' (scheduler job 412770) on SCARF. If it is still queued or "
             "running, it carries on.",
             "scancel: error",
+            False,
             id="one",
         ),
         # A job still being submitted has no scheduler job ID to name.
@@ -587,6 +605,7 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
             [("'s0'", "", "Cluster connection is not active.")],
             "Could not cancel 's0' on SCARF. If it is still queued or running, it carries on.",
             "Cluster connection is not active.",
+            False,
             id="no-scheduler-job-id",
         ),
         pytest.param(
@@ -594,19 +613,106 @@ def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(
             "Could not cancel 2 jobs on SCARF. Any of them still queued or running carries on.\n"
             "'c0' (scheduler job 1)\na job (scheduler job 2)",
             "'c0' (scheduler job 1)\nrefused\n\na job (scheduler job 2)\nlost",
+            False,
             id="several",
+        ),
+        # Issue 382: the warning says the connection was lost and that Cancel reconnects.
+        pytest.param(
+            [("'c0'", "412770", "EOFError")],
+            "The connection to SCARF was lost, so 'c0' (scheduler job 412770) was not "
+            "cancelled. If it is still queued or running, it carries on.",
+            "EOFError",
+            True,
+            id="one-connection-lost",
+        ),
+        pytest.param(
+            [("'c0'", "1", "EOFError"), ("'c1'", "2", "Cluster connection is not active.")],
+            "The connection to SCARF was lost, so 2 jobs were not cancelled. Any of them still "
+            "queued or running carries on.\n'c0' (scheduler job 1)\n'c1' (scheduler job 2)",
+            "'c0' (scheduler job 1)\nEOFError\n\n'c1' (scheduler job 2)\n"
+            "Cluster connection is not active.",
+            True,
+            id="several-connection-lost",
         ),
     ],
 )
 def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_details(
-    failures, summary, details
+    failures, summary, details, lost
 ) -> None:
-    warning = ui_module.cancel_failures_warning("SCARF", failures)
+    warning = ui_module.cancel_failures_warning("SCARF", failures, connection_lost=lost)
 
     assert warning.summary == summary
     assert warning.details == details
-    assert warning.checks[0] == "Use Cancel in the Job Dashboard to try again."
+    assert warning.checks[0] == (
+        "Use Cancel in the Job Dashboard again: it offers to reconnect to SCARF first."
+        if lost
+        else "Use Cancel in the Job Dashboard to try again."
+    )
     assert warning.checks[1].startswith("Use Refresh queue in the status bar to see")
+
+
+@pytest.mark.parametrize(
+    ("groups", "failure", "summary", "checks", "details"),
+    [
+        pytest.param(
+            [("SCARF", ["'c0'"])],
+            None,
+            "SCARF is not connected. Reconnect to cancel 'c0' there?",
+            (
+                "Cancel in project only ends it in MuFinder alone: it may keep running on "
+                "SCARF. Check now can ask about it later.",
+            ),
+            "",
+            id="one-job",
+        ),
+        pytest.param(
+            [("SCARF", ["'c0'", "'c1'"])],
+            None,
+            "SCARF is not connected. Reconnect to cancel 2 jobs there?",
+            (
+                "Cancel in project only ends them in MuFinder alone: they may keep running on "
+                "SCARF. Check now can ask about them later.",
+            ),
+            "",
+            id="several-jobs",
+        ),
+        pytest.param(
+            [("Redwood", ["'r0'", "'r1'", "'r2'"]), ("SCARF", ["'c0'"])],
+            None,
+            "Redwood and SCARF are not connected. Reconnect to cancel 4 jobs there "
+            "(3 on Redwood and 1 on SCARF)?",
+            (
+                "Cancel in project only ends them in MuFinder alone: they may keep running on "
+                "Redwood and SCARF. Check now can ask about them later.",
+            ),
+            "",
+            id="several-clusters",
+        ),
+        pytest.param(
+            [("SCARF", ["'c0'", "'c1'"])],
+            ui_module.WarningText(
+                "Could not establish an SSH session to scarf.example:22.",
+                ("Check VPN or network access.",),
+                "timed out",
+            ),
+            "Could not establish an SSH session to scarf.example:22.\n\n"
+            "2 jobs on SCARF were not cancelled.",
+            (
+                "Check VPN or network access.",
+                "Cancel in project only ends them in MuFinder alone: they may keep running on "
+                "SCARF. Check now can ask about them later.",
+            ),
+            "timed out",
+            id="connection-failed",
+        ),
+    ],
+)
+def test_reconnect_to_cancel_question_names_the_clusters_and_their_jobs(
+    groups, failure, summary, checks, details
+) -> None:
+    question = ui_module.reconnect_to_cancel_question(groups, failure)
+
+    assert question == ui_module.WarningText(summary, checks, details)
 
 
 def test_cancel_failures_warning_names_the_first_few_jobs_and_counts_the_rest() -> None:

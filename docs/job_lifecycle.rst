@@ -526,7 +526,8 @@ Local runner behavior
   next pending job in the freed slot. A row removal therefore cancels its
   rows' jobs in one request once its folder checks are done and before any
   file or record changes, and ``cancel_jobs`` cancels local jobs before
-  cluster ones (see :doc:`/architecture`, Row removal).
+  cluster ones and before any question it asks (see :doc:`/architecture`, Row
+  removal).
 - A non-zero exit, missing ``.castep`` output, a parser failure or an
   unsuccessful CASTEP result emits ``job_failed``. A ``QProcess``
   ``FailedToStart`` error is reported at once as ``job_failed`` with *"The
@@ -572,16 +573,26 @@ connection retried.
 - ``cancel(job_id, remote_job_id)`` sends the scheduler cancel command and
   emits ``job_cancelled``; with no scheduler job ID nothing is sent or
   emitted. ``cancel_scheduler_job(remote_job_id)`` sends it and emits nothing,
-  for a job the project already shows ``cancelled``.
+  for a job the project already shows ``cancelled``. Either, failing on a
+  transport that died, closes the connection as ``check_jobs`` does
+  (``connection_status_changed(False)``) before it raises; a cancel the
+  scheduler refuses on a live connection leaves it open.
 
   ``ClusterController.cancel`` takes the ``(job_id, remote_job_id)`` pairs of
   one cancel request and makes them in order as one task on the worker. Each
   cancel the scheduler takes emits ``job_cancelled`` as it is made. Those that
   raise, because the scheduler refused or the connection was lost, are
   collected and emitted together as ``cancels_failed`` (``(job_id,
-  remote_job_id, error)`` each) once the last has been tried, so one request
-  gives at most one warning, whatever the jobs' order. Closing skips the
+  remote_job_id, error, connection_lost)`` each, ``connection_lost`` true when
+  the runner was no longer connected after the failure) once the last has
+  been tried, so one request gives at most one warning, whatever the jobs'
+  order, and it reaches the GUI thread after the disconnect. Closing skips the
   cancels of a request not yet made, as it skips queued work.
+
+  Every SSH call runs on the one worker thread, in the order it was queued, so
+  a connect queued after a cancel request runs once that request is done, and
+  after any submission, check or retrieval queued before it: connecting to
+  another cluster never cuts one of them off.
 - ``check_jobs(targets)`` reports evidence; see :ref:`cluster-checks`.
 - ``scheduler_job_is_active`` guards the deletion of an old run's folder before
   a resubmission. An ``sacct`` failure other than disabled accounting is an
@@ -974,17 +985,50 @@ actions:
    * - Action
      - Applies to
    * - ``Cancel``
-     - ``active``. The scheduler is asked only about a job with a scheduler job
-       ID on the connected cluster (``can_cancel_on_cluster``); any other
-       cluster job is cancelled in the project, the status bar says so, and the
-       job records that its scheduler was not told (see :ref:`awaiting-answer`).
-       A job being submitted is cancelled through the worker. A cancel the
-       scheduler refuses, or that a lost connection ends, leaves the job
-       ``active``, since it may still be queued or running, and ``Cancel``
-       tries again. The cancels of one request that failed are named in one
-       ``Cluster cancellation failed`` warning
+     - ``active``. Every route (the dashboard's button, menu and Delete key,
+       cancel and dismiss together, a workflow table's row menu and row
+       removal) goes through ``JobsController.cancel_jobs``, which takes
+       where each job's cancel goes from
+       ``JobExecutionController.plan_cancel``: a local job to the local
+       runner; a job the connected cluster can be asked about
+       (``can_cancel_on_cluster``: a scheduler job ID on the connected
+       cluster, or a job being submitted) to its scheduler through the worker;
+       a job with a scheduler job ID whose cluster is set up in ``Setup > HPC
+       clusters`` but not connected waits for a connection; any other cluster
+       job (no scheduler job ID, or no profile) is cancelled in the project,
+       the status bar says so, and the job records that its scheduler was not
+       told (see :ref:`awaiting-answer`). Local jobs are cancelled first, then
+       those in the project only, then one request to the connected cluster,
+       all before an event loop runs.
+
+       The jobs waiting for a connection are then offered a reconnect in one
+       ``Cluster not connected`` question (``confirm_choice``,
+       ``cluster_ui_utils.reconnect_to_cancel_question``) naming each cluster
+       and its number of jobs: ``Reconnect and cancel`` connects to each
+       cluster in turn through the ``Refresh queue`` path
+       (``_reconnect_to_cluster``: credentials, host keys and warnings) and
+       sends its jobs' cancels before connecting to the next; ``Cancel in
+       project only`` cancels them as a job with no profile; ``Don't cancel``,
+       the default and Escape, leaves them ``active`` and unchanged, as the one
+       answer that neither opens a connection nor records a cancel the cluster
+       never got. A failed connection asks again, starting with its warning,
+       for the clusters it failed for. After each question and connection each
+       job is looked at again: one that ended or left the project is skipped,
+       one whose cluster is connected again is cancelled there (unless the
+       answer was ``Don't cancel``), and nothing more is done once the project
+       is closed or replaced. The status bar gives one message for the request,
+       with what each job came to.
+
+       A cancel the scheduler refuses, or that a lost connection ends, leaves
+       the job ``active``, since it may still be queued or running, and
+       ``Cancel`` tries again. The cancels of one request that failed are named
+       in one ``Cluster cancellation failed`` warning
        (``cluster_ui_utils.cancel_failures_warning``), with each raw error under
-       Details, and the status bar says how many failed. The scheduler may
+       Details, and the status bar says how many failed. When the connection
+       was lost, the cluster is marked lost in the status bar before the warning
+       opens, and the warning says so and that ``Cancel`` offers to reconnect.
+       While ``Cancel``'s question or connection is open, a failure's status
+       message waits and is added to the request's own. The scheduler may
        have refused because the job had already ended, so the warning says
        only that a job still queued or running carries on.
    * - ``Inspect…``
@@ -1121,7 +1165,13 @@ state: nothing is left to cancel.
        ``active``, in the Job Dashboard
      - ``job_cancelled`` from the worker, or a check the scheduler answers with
        ``cancelled``, ``completed``, ``timed_out`` or ``failed``
-   * - cluster, not connected or no scheduler job ID
+   * - cluster, set up but not connected, with a scheduler job ID
+     - as ``Cancel`` answers its offer to reconnect: after ``Reconnect and
+       cancel``, as on the connected cluster above; after ``Cancel in project
+       only``, as in the next row; after ``Don't cancel``, ``active``, as after
+       a cancel that failed
+     - as for that answer
+   * - cluster, not set up or no scheduler job ID
      - ``ended`` ``cancelled`` in the project only (``mark_cancel_not_sent``),
        with ``Check now`` when it has a remote folder, and ``✕``
      - a check that settles the question as for any such job

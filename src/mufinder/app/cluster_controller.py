@@ -202,8 +202,10 @@ class ClusterController(QObject):
     # job_id, remote_job_id, error: a job submitted after its batch was
     # abandoned could not be cancelled on the scheduler.
     abandoned_job_cancel_failed = Signal(object, str, str)
-    # [(job_id, remote_job_id, error)]: the cancels of one :meth:`cancel`
-    # request that failed, reported once the last of them was tried.
+    # [(job_id, remote_job_id, error, connection_lost)]: the cancels of one
+    # :meth:`cancel` request that failed, reported once the last of them was
+    # tried. ``connection_lost`` is true when the connection was gone after it
+    # failed (the runner closes a dead transport), false for a refusal.
     cancels_failed = Signal(object)
     # job_id: closing cut off this job's submit, or gave up waiting for it, so
     # whether the scheduler took the job is unknown. Emitted by shutdown.
@@ -522,6 +524,8 @@ class ClusterController(QObject):
         is made. Those that fail, because the scheduler refused or the
         connection was lost, are reported together by :attr:`cancels_failed`
         once the last one has been tried, so one request gives one report.
+        The runner closes a connection whose transport died, so the
+        disconnect reaches the GUI thread before the report does.
         """
 
         batch = [(job_id, str(remote_job_id or "")) for job_id, remote_job_id in requests]
@@ -529,7 +533,7 @@ class ClusterController(QObject):
             self._async_task.emit(lambda: self._run_cancel(batch))
 
     def _run_cancel(self, requests: list[tuple[Any, str]]) -> None:
-        failures: list[tuple[Any, str, str]] = []
+        failures: list[tuple[Any, str, str, bool]] = []
         for job_id, remote_job_id in requests:
             # Closing skips the cancels not yet made, as it skips queued work.
             if self._tasks.closing.is_set():
@@ -537,7 +541,9 @@ class ClusterController(QObject):
             try:
                 self._runner.cancel(job_id, remote_job_id)
             except Exception as exc:  # noqa: BLE001 - reported to the GUI
-                failures.append((job_id, remote_job_id.strip(), str(exc) or type(exc).__name__))
+                error = str(exc) or type(exc).__name__
+                lost = not self._runner.is_connected
+                failures.append((job_id, remote_job_id.strip(), error, lost))
         if failures:
             self._cancels_failed.emit(failures)
 

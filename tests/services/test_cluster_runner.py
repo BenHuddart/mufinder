@@ -1678,6 +1678,46 @@ def test_cancel_scheduler_job_reports_no_job(qapp) -> None:
         ClusterJobRunner().cancel_scheduler_job("100")
 
 
+@pytest.mark.parametrize("method", ["cancel", "cancel_scheduler_job"])
+@pytest.mark.parametrize(
+    "fault",
+    ["dropped during the cancel", "dead before the cancel", "refused"],
+)
+def test_a_failed_cancel_closes_the_connection_only_when_the_transport_died(
+    qapp, method: str, fault: str
+) -> None:
+    # Issue 382: only a check noticed a dead transport, so the connection went on
+    # reading as live and every later cancel failed against it.
+    ssh = FakeSSH()
+
+    class _Failing(_FakeScheduler):
+        def cancel(self, _ssh, job_id: str) -> None:
+            if fault == "dropped during the cancel":
+                ssh.is_connected = False
+                raise EOFError()
+            raise RuntimeError(f"scancel: error: Kill job error on job id {job_id}")
+
+    runner, _checked, _snapshots, _failures = _checking_runner(_Failing(), ssh=ssh)
+    runner._config = ClusterConfig(name="alpha", hostname="alpha.example")
+    ssh.is_connected = fault != "dead before the cancel"
+    events: list[object] = []
+    runner.connection_status_changed.connect(events.append)
+    runner.job_cancelled.connect(events.append)
+
+    with pytest.raises((EOFError, RuntimeError, ConnectionError)):
+        if method == "cancel":
+            runner.cancel(uuid4(), "100")
+        else:
+            runner.cancel_scheduler_job("100")
+
+    if fault == "refused":
+        assert events == []
+        assert runner.is_connected and runner.connected_cluster_name == "alpha"
+    else:
+        assert events == [False]
+        assert runner._ssh is None and runner.connected_cluster_name is None
+
+
 def test_cancel_requires_a_connection(qapp) -> None:
     with pytest.raises(ConnectionError):
         ClusterJobRunner().cancel(uuid4(), "100")
