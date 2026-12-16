@@ -14,11 +14,14 @@ from mufinder.services.failure_diagnosis import (
     EXCERPT_TAIL_BYTES,
     FAILURE_REASON_LABELS,
     FAILURE_REASON_SUMMARIES,
+    CHECK_NOW_STEP,
+    FAILURE_HEADLINES,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
     NO_STATED_CAUSE,
-    OUT_OF_MEMORY_ADVICE,
-    OUT_OF_MEMORY_NEXT_STEP,
+    NO_STATED_CAUSE_HEADLINE,
+    OUT_OF_MEMORY_STEPS,
     RETRIEVAL_FAILURE_PREFIX,
+    UNDIAGNOSED_HEADLINE,
     UNDIAGNOSED_SUMMARY,
     failure_status_reason,
     FailureDiagnosis,
@@ -31,7 +34,7 @@ from mufinder.services.failure_diagnosis import (
     find_failure_log_files,
     castep_memory_report,
     group_reports_by_headline,
-    out_of_memory_advice,
+    out_of_memory_facts,
     read_error_contexts,
     read_log_tail,
 )
@@ -231,17 +234,55 @@ def _job(label: str = "job_failed", *, message: str | None = None) -> Job:
     )
 
 
-def test_headline_prefers_the_cause_then_the_recorded_message() -> None:
-    walltime = FailureDiagnosis(reason=EndReason.WALLTIME)
-    message = "CASTEP exited with status 1: SCF cycles did not converge"
+_SCF = "CASTEP exited with status 1: SCF cycles did not converge"
+_CASTEP_ERROR = FailureDiagnosis(
+    reason=EndReason.CASTEP_ERROR,
+    evidence="Error in keyword block: KEYWORD not recognised",
+    evidence_source="job.0001.err",
+)
 
-    assert failure_headline(walltime, message) == FAILURE_REASON_SUMMARIES[EndReason.WALLTIME]
-    assert failure_headline(FailureDiagnosis(), f"  {message}\n") == message
-    assert failure_headline(FailureDiagnosis(), "  ") == UNDIAGNOSED_SUMMARY
-    assert failure_headline(FailureDiagnosis(), None) == "No cause found in the logs."
-    # A launcher notice that says nothing about the cause is never the headline.
-    assert failure_headline(FailureDiagnosis(), OPEN_MPI_ABORT_NOTICE) == NO_STATED_CAUSE
-    assert NO_STATED_CAUSE == "CASTEP stopped without saying why."
+
+@pytest.mark.parametrize(
+    ("diagnosis", "message", "headline"),
+    [
+        (FailureDiagnosis(reason=EndReason.WALLTIME), _SCF, "Ran out of time"),
+        (FailureDiagnosis(reason=EndReason.OUT_OF_MEMORY), None, "Ran out of memory"),
+        # A CASTEP error is headed by its .err line, then the message's line, then its cause.
+        (_CASTEP_ERROR, OPEN_MPI_ABORT_NOTICE, "Error in keyword block: KEYWORD not recognised"),
+        (FailureDiagnosis(reason=EndReason.CASTEP_ERROR), f"{_SCF}\nmore", _SCF),
+        (
+            FailureDiagnosis(reason=EndReason.CASTEP_ERROR),
+            OPEN_MPI_ABORT_NOTICE,
+            "CASTEP stopped with an error",
+        ),
+        (FailureDiagnosis(), f"  {_SCF}\n", _SCF),
+        (FailureDiagnosis(), "  ", UNDIAGNOSED_HEADLINE),
+        (FailureDiagnosis(reason=EndReason.UNKNOWN), None, "No cause found in the logs"),
+        # A launcher notice that says nothing about the cause is never the headline.
+        (FailureDiagnosis(), OPEN_MPI_ABORT_NOTICE, NO_STATED_CAUSE_HEADLINE),
+    ],
+    ids=[
+        "cause",
+        "cause-without-message",
+        "castep-error-line",
+        "castep-error-message-line",
+        "castep-error-only",
+        "message-line",
+        "blank-message",
+        "nothing",
+        "abort-notice",
+    ],
+)
+def test_headline_is_the_most_specific_line_known(diagnosis, message, headline) -> None:
+    assert failure_headline(diagnosis, message) == headline
+
+
+def test_every_cause_has_a_short_headline() -> None:
+    for reason in set(EndReason) - {EndReason.UNKNOWN}:
+        headline = FAILURE_HEADLINES[reason]
+        assert len(headline.split()) <= 6
+        assert not headline.endswith(".")
+    assert NO_STATED_CAUSE_HEADLINE == NO_STATED_CAUSE.rstrip(".")
 
 
 def test_report_headed_by_a_line_of_the_message_keeps_the_whole_message(tmp_path: Path) -> None:
@@ -251,7 +292,7 @@ def test_report_headed_by_a_line_of_the_message_keeps_the_whole_message(tmp_path
     report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
 
     assert report.headline == "Error in parameters file"
-    assert report.notes == (f"Recorded message: {message.strip()}",)
+    assert report.details[0] == ("Recorded message", message.strip())
 
 
 def test_report_without_an_output_folder_says_so(tmp_path: Path) -> None:
@@ -260,8 +301,9 @@ def test_report_without_an_output_folder_says_so(tmp_path: Path) -> None:
     report = failed_job_report(job, FailureDiagnosis(), tmp_path / "gone", job.label)
 
     assert report.headline == "CASTEP exited with status 1: SCF cycles did not converge"
-    assert report.notes == ("The job's output folder was not found, so there are no logs to show.",)
-    assert report.log_excerpt == ""
+    assert report.facts == (("Output folder", "Not found"),)
+    # With no folder there is no log excerpt: the recorded message is all there is.
+    assert report.details == (("Recorded message", job.error_message),)
     assert report.output_directory is None
     assert (report.job_id, report.label, report.status) == (job.id, job.label, "failed")
 
@@ -275,10 +317,21 @@ def test_report_lists_the_message_the_evidence_and_the_log_excerpt(tmp_path: Pat
 
     report = failed_job_report(job, diagnosis, tmp_path, job.label)
 
-    assert report.headline == "CASTEP stopped with an error."
-    assert report.notes == ("Recorded message: process failed", "From job_failed.err: line 1")
-    assert report.log_excerpt.startswith("[job_failed.err]\n")
-    assert "2: fatal error" in report.log_excerpt
+    # The CASTEP error's own line heads the report, and Details names its file.
+    assert report.headline == "line 1"
+    assert report.facts == ()
+    assert [label for label, _text in report.details] == [
+        "Recorded message",
+        "From job_failed.err",
+        "Log excerpt",
+    ]
+    assert report.details[:2] == (
+        ("Recorded message", "process failed"),
+        ("From job_failed.err", "line 1"),
+    )
+    excerpt = report.details[2][1]
+    assert excerpt.startswith("[job_failed.err]\n")
+    assert "2: fatal error" in excerpt
     assert report.output_directory == tmp_path
 
 
@@ -291,8 +344,10 @@ def test_report_does_not_repeat_the_headline_or_the_message(tmp_path: Path) -> N
 
     report = failed_job_report(job, diagnosis, tmp_path, job.label)
 
-    assert report.notes == (f"Recorded message: {message}",)
-    assert report.log_excerpt == "No .err or SLURM output files were found in the output folder."
+    assert report.details == (
+        ("Recorded message", message),
+        ("Log excerpt", "No .err or SLURM output files were found in the output folder."),
+    )
 
 
 def test_reports_group_by_headline_in_first_seen_order(tmp_path: Path) -> None:
@@ -306,7 +361,7 @@ def test_reports_group_by_headline_in_first_seen_order(tmp_path: Path) -> None:
     groups = group_reports_by_headline(reports)
 
     assert [(headline, [r.label for r in members]) for headline, members in groups] == [
-        (FAILURE_REASON_SUMMARIES[EndReason.WALLTIME], ["a", "c"]),
+        ("Ran out of time", ["a", "c"]),
         ("exit 137", ["b"]),
     ]
 
@@ -370,7 +425,10 @@ def test_evidence_taken_from_the_recorded_message_is_not_repeated(tmp_path: Path
     report = failed_job_report(job, diagnosis, tmp_path, job.label)
 
     assert diagnosis.evidence_source == "failure message"
-    assert report.notes == (f"Recorded message: {message}",)
+    assert report.details == (
+        ("Recorded message", message),
+        ("Log excerpt", "No .err or SLURM output files were found in the output folder."),
+    )
 
 
 @pytest.mark.parametrize(
@@ -470,10 +528,30 @@ def test_report_for_a_cluster_job_without_an_output_folder_points_at_the_remote_
 
     report = failed_job_report(job, FailureDiagnosis(), tmp_path / "missing", job.label)
 
-    assert report.notes == (
-        "The job's output folder was not found, so there are no logs to show. "
-        "They may still be on SCARF in /work/user/job_failed.",
+    assert report.facts == (
+        ("Output folder", "Not found"),
+        ("Cluster folder", "/work/user/job_failed on SCARF"),
     )
+
+
+def test_a_cluster_job_whose_only_logs_are_an_earlier_runs_names_its_cluster_folder(
+    tmp_path: Path,
+) -> None:
+    # A continuation reuses its folder; the previous run's scheduler log is not this run's.
+    job = _job()
+    job.execution_target = "SCARF"
+    job.remote_directory = "/work/user/job_failed"
+    job.submitted_at = datetime.now(tz=UTC)
+    stale = _write(tmp_path / "slurm-1111.out", "old run\n")
+    an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
+    os.utime(stale, (an_hour_ago, an_hour_ago))
+
+    report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
+
+    assert report.facts == (("Cluster folder", "/work/user/job_failed on SCARF"),)
+
+    os.utime(stale)  # Written by this run: the logs are here.
+    assert failed_job_report(job, FailureDiagnosis(), tmp_path, job.label).facts == ()
 
 
 def test_a_job_mufinder_lost_track_of_says_so_in_plain_words() -> None:
@@ -497,68 +575,45 @@ def _oom_report(job: Job, folder: Path):
     return failed_job_report(job, _OOM, folder, job.label, memory_report=memory)
 
 
+_ESTIMATE = ("CASTEP's estimate", "780.6 MB per process (real use is often higher)")
+
+
 def test_out_of_memory_report_quotes_the_estimate_and_the_layout(tmp_path: Path) -> None:
     job = _job()
     _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8, kpoints=4))
 
     report = _oom_report(job, tmp_path)
 
-    assert report.headline == "The job ran out of memory and the scheduler killed it."
-    assert report.notes == (
-        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
-        "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
-        "processes.",
-        "CASTEP runs one process on each core. To run it again, change the request in "
-        "the cluster submission dialog: ask for more memory per core, or for more "
-        "processor cores per job so that each process holds a smaller share of the "
-        "calculation. Where the dialog shows 'Balanced choices', they list core counts "
-        "that suit the k-point count.",
-    )
+    assert report.headline == "Ran out of memory"
+    assert report.facts == (_ESTIMATE, ("Run", "4 k-points on 8 MPI processes"))
 
 
-def test_out_of_memory_report_with_the_estimate_only(tmp_path: Path) -> None:
-    job = _job()
-    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=None, kpoints=None))
-
-    note, advice = _oom_report(job, tmp_path).notes
-
-    assert note == (
-        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
-        "own estimate; real use is often higher."
-    )
-    assert advice == OUT_OF_MEMORY_ADVICE
-
-
-def test_out_of_memory_report_without_any_output_names_the_two_routes(tmp_path: Path) -> None:
-    job = _job()
-
-    assert castep_memory_report(tmp_path, job.label) is None
-    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_ADVICE,)
-
-
-def test_out_of_memory_report_killed_before_the_estimate_gives_the_layout(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("output", "facts"),
+    [
+        (memory_run_text(processes=None, kpoints=None), (_ESTIMATE,)),
+        # Killed before CASTEP printed its estimate: the layout alone.
+        (memory_run_text(kpoints=None, total=None), (("Run", "8 MPI processes"),)),
+        (None, ()),
+    ],
+    ids=["estimate-only", "layout-only", "no-output"],
+)
+def test_out_of_memory_report_gives_what_the_output_printed(
+    tmp_path: Path, output: str | None, facts
 ) -> None:
     job = _job()
-    _write(tmp_path / f"{job.label}.castep", memory_run_text(kpoints=None, total=None))
+    if output is not None:
+        _write(tmp_path / f"{job.label}.castep", output)
 
-    assert _oom_report(job, tmp_path).notes == (
-        "The run used 8 MPI processes.",
-        OUT_OF_MEMORY_ADVICE,
-    )
+    assert _oom_report(job, tmp_path).facts == facts
 
 
-def test_out_of_memory_report_without_an_output_folder_still_names_the_routes(
-    tmp_path: Path,
-) -> None:
+def test_out_of_memory_report_without_an_output_folder_says_so(tmp_path: Path) -> None:
     job = _job()
 
     report = failed_job_report(job, _OOM, tmp_path / "gone", job.label)
 
-    assert report.notes == (
-        OUT_OF_MEMORY_ADVICE,
-        "The job's output folder was not found, so there are no logs to show.",
-    )
+    assert report.facts == (("Output folder", "Not found"),)
 
 
 def test_out_of_memory_report_reads_the_first_farm_of_a_farmed_job(tmp_path: Path) -> None:
@@ -566,10 +621,10 @@ def test_out_of_memory_report_reads_the_first_farm_of_a_farmed_job(tmp_path: Pat
     _write(tmp_path / f"{job.label}.castep", RUN_BANNER)
     _write(tmp_path / f"{job.label}_farm001.castep", memory_run_text(processes=4, farms=2))
 
-    note, _advice = _oom_report(job, tmp_path).notes
-
-    assert "780.6 MB" in note
-    assert note.endswith("The run used 4 k-points on 4 MPI processes in 2 farms.")
+    assert _oom_report(job, tmp_path).facts == (
+        _ESTIMATE,
+        ("Run", "4 k-points on 4 MPI processes in 2 farms"),
+    )
 
 
 def test_out_of_memory_report_skips_a_farm_output_older_than_the_submission(
@@ -582,9 +637,7 @@ def test_out_of_memory_report_skips_a_farm_output_older_than_the_submission(
     os.utime(farm, (an_hour_ago, an_hour_ago))
     _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8))
 
-    note, _advice = _oom_report(job, tmp_path).notes
-
-    assert "on 8 MPI processes" in note
+    assert _oom_report(job, tmp_path).facts[1] == ("Run", "4 k-points on 8 MPI processes")
 
 
 def test_out_of_memory_report_ignores_an_output_older_than_the_submission(
@@ -596,24 +649,20 @@ def test_out_of_memory_report_ignores_an_output_older_than_the_submission(
     an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
     os.utime(output, (an_hour_ago, an_hour_ago))
 
-    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_ADVICE,)
+    assert _oom_report(job, tmp_path).facts == ()
 
 
-def test_out_of_memory_advice_counts_in_words() -> None:
+def test_out_of_memory_facts_count_in_words() -> None:
     one = CastepMemoryReport(kpoint_count=1, process_count=1)
 
-    assert out_of_memory_advice(one) == (
-        "The run used 1 k-point on 1 MPI process.",
-        OUT_OF_MEMORY_ADVICE,
-    )
-    assert out_of_memory_advice(None) == (OUT_OF_MEMORY_ADVICE,)
-    assert OUT_OF_MEMORY_ADVICE.endswith(OUT_OF_MEMORY_NEXT_STEP)
+    assert out_of_memory_facts(one) == (("Run", "1 k-point on 1 MPI process"),)
+    assert out_of_memory_facts(None) == ()
 
 
 @pytest.mark.parametrize(
     "reason", [reason for reason in EndReason if reason is not EndReason.OUT_OF_MEMORY]
 )
-def test_other_causes_get_no_memory_advice(tmp_path: Path, reason: EndReason) -> None:
+def test_other_causes_get_no_memory_facts(tmp_path: Path, reason: EndReason) -> None:
     job = _job()
     memory = CastepMemoryReport("780.6 MB", kpoint_count=4, process_count=8)
 
@@ -621,4 +670,109 @@ def test_other_causes_get_no_memory_advice(tmp_path: Path, reason: EndReason) ->
         job, FailureDiagnosis(reason=reason), tmp_path, job.label, memory_report=memory
     )
 
-    assert not any("memory" in note for note in report.notes)
+    assert not any("MB" in value or "k-point" in value for _name, value in report.facts)
+
+
+# --- What to do next ------------------------------------------------------------------
+
+
+def _cluster_job(reason: EndReason) -> Job:
+    job = _job()
+    job.end_reason = reason
+    job.execution_target = "SCARF"
+    job.remote_directory = "/work/user/job_failed"
+    return job
+
+
+_RESUBMIT_ONLY = {"can_resubmit": True, "can_continue": False}
+_BOTH = {"can_resubmit": True, "can_continue": True}
+_NEITHER = {"can_resubmit": False, "can_continue": False}
+
+
+@pytest.mark.parametrize(
+    ("reason", "cluster", "buttons", "lead", "steps"),
+    [
+        (EndReason.OUT_OF_MEMORY, True, _RESUBMIT_ONLY, *OUT_OF_MEMORY_STEPS),
+        # A local job has no memory or runtime request to change.
+        (EndReason.OUT_OF_MEMORY, False, _RESUBMIT_ONLY, "", ()),
+        (EndReason.OUT_OF_MEMORY, True, _NEITHER, "", ()),
+        (
+            EndReason.WALLTIME,
+            True,
+            _RESUBMIT_ONLY,
+            "To run it again:",
+            ("'Resubmit…' with a longer 'Maximum runtime'",),
+        ),
+        (
+            EndReason.WALLTIME,
+            True,
+            _BOTH,
+            "To run it again, either:",
+            (
+                "'Resubmit…' with a longer 'Maximum runtime'",
+                "'Continue relaxation…' to change its parameters as well",
+            ),
+        ),
+        (EndReason.WALLTIME, True, _NEITHER, "", ()),
+        (EndReason.NODE_FAILURE, True, _RESUBMIT_ONLY, "", ("'Resubmit…' to run it again",)),
+        # Output that may still be on the cluster is fetched, not run again.
+        (EndReason.OUTPUT_UNAVAILABLE, True, _BOTH, "", (CHECK_NOW_STEP,)),
+        (EndReason.INTERRUPTED, True, _NEITHER, "", (CHECK_NOW_STEP,)),
+        (EndReason.INTERRUPTED, False, _BOTH, "", ()),
+        # Nothing useful to add: the cause says what to fix.
+        (EndReason.CASTEP_ERROR, True, _BOTH, "", ()),
+        (EndReason.SUBMISSION, True, _BOTH, "", ()),
+        (EndReason.UNKNOWN, True, _BOTH, "", ()),
+    ],
+    ids=[
+        "memory",
+        "memory-local",
+        "memory-no-resubmit",
+        "walltime",
+        "walltime-continue",
+        "walltime-no-buttons",
+        "node-failure",
+        "output-unavailable",
+        "lost-track-cluster",
+        "lost-track-local",
+        "castep-error",
+        "submission",
+        "unknown",
+    ],
+)
+def test_next_steps_name_only_what_applies_to_the_job(
+    tmp_path: Path, reason, cluster, buttons, lead, steps
+) -> None:
+    job = _cluster_job(reason) if cluster else _job()
+    job.end_reason = reason
+
+    report = failed_job_report(job, FailureDiagnosis(reason=reason), tmp_path, job.label, **buttons)
+
+    assert (report.next_steps_lead, report.next_steps) == (lead, steps)
+    assert len(report.next_steps) <= 2
+
+
+def test_a_submission_failure_gives_its_reason_and_no_folders(tmp_path: Path) -> None:
+    job = _cluster_job(EndReason.SUBMISSION)
+    job.error_message = f"sbatch: error: Invalid account\n{OPEN_MPI_ABORT_NOTICE}"
+
+    report = failed_job_report(
+        job, FailureDiagnosis(reason=EndReason.SUBMISSION), tmp_path / "gone", job.label
+    )
+
+    assert report.headline == "Could not be submitted"
+    assert report.facts == (("Reason", "sbatch: error: Invalid account"),)
+
+
+def test_details_never_show_nul_characters(tmp_path: Path) -> None:
+    # Open MPI 5's launcher starts each of its notices with a NUL character.
+    message = f"\0{OPEN_MPI_ABORT_NOTICE}"
+    job = _job(message=message)
+    _write(tmp_path / f"{job.label}.err", "\0Error in parameters file\n")
+    diagnosis = diagnose_failure(message, failure_log_files(job, tmp_path, job.label))
+
+    report = failed_job_report(job, diagnosis, tmp_path, job.label)
+
+    assert report.headline == "Error in parameters file"
+    assert all("\0" not in text for _label, text in report.details)
+    assert report.details[0] == ("Recorded message", OPEN_MPI_ABORT_NOTICE.strip())

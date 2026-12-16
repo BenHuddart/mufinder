@@ -8,8 +8,9 @@ import pytest
 
 from mufinder.app.job_dashboard import JobDashboard
 from mufinder.app.main_window import MainWindow
+from mufinder.domain.models import Job
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
-from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE
+from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_STEPS
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
 from tests.support.jobs import make_job, set_job_state
@@ -177,10 +178,13 @@ def test_inspect_leads_with_the_cause_and_its_evidence(
     window._jobs.inspect_failed_jobs([job])
 
     (report,) = dialogs[0]._reports
-    assert report.headline == "The scheduler stopped the job when it reached its walltime limit."
-    assert report.notes == (f"From slurm-4242.out: {_SLURM_TIMEOUT}",)
-    assert "[slurm-4242.out]" in report.log_excerpt
+    assert report.headline == "Ran out of time"
+    assert report.details[0] == ("From slurm-4242.out", _SLURM_TIMEOUT)
+    assert report.details[1][0] == "Log excerpt"
+    assert "[slurm-4242.out]" in report.details[1][1]
     assert report.output_directory == output_dir
+    # A local job has no runtime to raise, so no advice names one.
+    assert report.next_steps == ()
     window.close()
 
 
@@ -196,8 +200,7 @@ def test_inspect_headlines_the_recorded_message_when_no_cause_is_found(
     (report,) = dialogs[0]._reports
     assert report.headline == "CASTEP exited with status 1: SCF cycles did not converge"
     assert report.output_directory is None
-    assert report.log_excerpt == ""
-    assert dialogs[0].log_toggle is None
+    assert report.details == (("Recorded message", job.error_message),)
     window.close()
 
 
@@ -211,8 +214,8 @@ def test_inspect_keeps_a_recorded_cause_the_logs_cannot_show(
     window._jobs.inspect_failed_jobs([job])
 
     (report,) = dialogs[0]._reports
-    assert report.headline == "MuFinder lost track of the job before it finished."
-    assert not any(note.startswith("From ") for note in report.notes)
+    assert report.headline == "MuFinder lost track of the job"
+    assert not any(label.startswith("From ") for label, _text in report.details)
     window.close()
 
 
@@ -240,11 +243,32 @@ def test_inspect_quotes_castep_memory_estimate_for_an_out_of_memory_job(
     main_window._jobs.inspect_failed_jobs([job])
 
     (report,) = dialogs[0]._reports
-    assert report.headline == "The job ran out of memory and the scheduler killed it."
-    assert report.notes == (
-        f"From slurm-4242.out: {oom_line}",
-        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
-        "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
-        "processes.",
-        OUT_OF_MEMORY_ADVICE,
+    assert report.headline == "Ran out of memory"
+    assert report.facts == (
+        ("CASTEP's estimate", "780.6 MB per process (real use is often higher)"),
+        ("Run", "4 k-points on 8 MPI processes"),
     )
+    assert report.details[0] == ("From slurm-4242.out", oom_line)
+    # The job has no workflow row to run again, so nothing says how to run it again.
+    assert report.next_steps == ()
+    dialogs.clear()
+
+    # A cluster job the dialog can resubmit is told what to request.
+    job.execution_target = "SCARF"
+    asked: list[Job] = []
+    monkeypatch.setattr(
+        main_window._jobs, "can_resubmit", lambda candidate: asked.append(candidate) or True
+    )
+    other = ProjectService().add_job(
+        doc,
+        label="oom_2",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    set_job_state(other, "failed")
+    main_window._jobs.inspect_failed_jobs([job, other])
+
+    first, _second = dialogs[0]._reports
+    assert (first.next_steps_lead, first.next_steps) == OUT_OF_MEMORY_STEPS
+    # The dialog's Resubmit… is settled by the first job that has a row, as before.
+    assert asked == [job]

@@ -107,6 +107,27 @@ Units and terms
 - Terms are spelled one way: ``k-point``, ``cutoff``, ``supercell`` and
   ``cluster`` (the menu is ``Setup > HPC clusters``).
 
+Messages about jobs and clusters
+--------------------------------
+
+A message that says why a job or a cluster operation went wrong takes this
+shape, in this order, and leaves out any part it has nothing for:
+
+1. **Headline**: one short line, the most specific cause known, with no final
+   period (``Ran out of memory``). Never raw log text over several lines.
+2. **Facts**: short label and value rows (``Run``, ``4 k-points on 32 MPI
+   processes``).
+3. **What to do**: at most two short bullets, each naming a button or field
+   that exists and applies to this job (``more memory per core``). A cause
+   with no useful advice has none.
+4. **Details**, collapsed at first: the recorded message in full, the log
+   lines that show the cause, and longer explanation. Text moved out of the
+   message goes here or into the user guide, never away.
+
+The failed-job dialog is the model: its report is built in
+``mufinder.services.failure_diagnosis`` (``FailedJobReport``), and the widget
+only lays it out.
+
 What not to show
 ----------------
 

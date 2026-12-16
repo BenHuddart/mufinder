@@ -993,49 +993,39 @@ only the notice's name (``MPI launcher error: prte-rmaps-base:alloc-error``).
 When nothing else is left the line reads ``CASTEP stopped without saying
 why.``, or ``CASTEP`` when the job's ``.err`` file names a CASTEP error. The
 Journal quotes the same line. The recorded message itself is kept whole, and
-the ``Failed job`` dialog shows it under the headline.
+the ``Failed job`` dialog shows it under ``Details``.
 
 To read the diagnosis, click the row's ``Inspect…`` (``Inspect failure`` in a
-workflow table's right-click menu). The ``Failed job`` dialog
-opens with a headline saying why the job did not finish:
+workflow table's right-click menu). The ``Failed job`` dialog shows, in order:
 
-1. the recognised cause, from the table below, when there is one;
-2. otherwise the line of the message the local runner or the scheduler
-   recorded that says what happened, as in the ``Status`` column, for example
-   ``CASTEP exited with status 1: SCF cycles did not converge``;
-3. otherwise ``No cause found in the logs.``
+1. **A headline**: a few words for a recognised cause (``Ran out of memory``);
+   for a CASTEP error, the error line of its ``.err`` file; otherwise the line
+   of the recorded message the ``Status`` column shows, or ``No cause found in
+   the logs``.
+2. **Facts**, as short rows: CASTEP's memory estimate and the run's k-points
+   and processes, why a submission was refused, a missing output folder, and
+   the folder on the cluster when no logs were retrieved.
+3. **What to do**, at most two bullets, only where one applies to the job.
+4. **Details**, collapsed at first: the recorded message in full, the log line
+   that shows the cause with its file (``From slurm-4242.out``), and the
+   context around the failure lines of each error file in the output folder
+   (``<seed>.err``, ``<seed>.NNNN.err`` and scheduler ``slurm-*.out`` files).
 
-Under the headline are the recorded message (when it is not the headline), the
-log line that shows the cause and the file it came from (``From
-slurm-4242.out: …``), and a note when the job's output folder no longer exists,
-in which case the recorded message is all there is. ``Log excerpt`` expands the
-context around the failure lines of each error file in the output folder
-(``<seed>.err``, ``<seed>.NNNN.err`` and scheduler ``slurm-*.out`` files).
-
-For a ``memory`` job, two more notes say what to change before running it
-again. The first quotes the memory per process CASTEP estimated for the run,
-from the estimate table in the job's ``<seed>_farm001.castep`` when the run was
-task farmed and ``<seed>.castep`` otherwise, and says that this is CASTEP's own
-estimate and that real use is often higher; it then gives the run's k-point and
-MPI process counts (and its farm count), so you can see how the k-points were
-split. The second says that CASTEP runs one process on each core and names the
-two routes, both changed in the cluster submission dialog: ask for more memory
-per core, or for more processor cores per job so that each process holds a
-smaller share of the calculation (beyond one process per k-point, CASTEP
-splits the plane-wave data instead). Where the dialog shows ``Balanced
-choices`` (it does when it knows the k-point count), they list core counts that
-suit the k-point count. Only the last run in the output counts, and only its
-complete estimate table (the one with the baseline row); an output written
-before the job was submitted is ignored. The output is read off the main
-window's thread, with a busy dialog if that takes long. Each figure appears
-only when the output printed it: a continued run that printed only a partial
-table gets no estimate (its k-point and process counts are still given), a job
-killed before CASTEP printed anything gets the second note alone, and a run on
-one core prints no process count. On a screen too short for the text, the
-dialog's minimum height stops at the screen's height.
+For a ``memory`` job, CASTEP's estimate is read from
+``<seed>_farm001.castep`` (a task-farmed run) or ``<seed>.castep``, off the main
+window's thread. Only the last run in the output counts, and only if it printed
+a complete estimate table; an output older than the submission is ignored. It
+is CASTEP's own figure, and real use is often higher. CASTEP runs one process
+on each core, and the cluster submission dialog that ``Resubmit…`` opens offers
+two remedies: request more memory for each core (``Memory per CPU (GB)`` on a
+SLURM cluster, ``Memory per core (GB)`` on an ``addqueue`` cluster), or request
+more ``Processor cores per job``, which leaves each process's memory as it was
+but gives each a smaller share of the calculation to hold (beyond one process
+per k-point, CASTEP splits the plane-wave data). Where that dialog shows
+``Balanced choices``, they list core counts that suit the k-point count.
 
 The dialog is never smaller than its wrapped text needs at its current width,
-so a narrow dialog grows taller rather than letting lines overlap.
+nor taller than the screen.
 
 The dialog's buttons act on the job directly:
 
@@ -1050,13 +1040,12 @@ The dialog's buttons act on the job directly:
   manager and keeps the dialog open.
 - ``Close`` does nothing further.
 
-With several jobs selected, the dialog is ``Failed jobs``: each headline is
-followed by one line per job that has it, ``Log excerpt`` holds each job's
-notes and excerpts under its name, and ``Resubmit…`` runs all their rows again. ``Continue relaxation…`` and
-``Open folder`` act on one job, so they are offered only when one job is
-selected.
-The out-of-memory notes for a ``memory`` job appear under that job's name in
-``Log excerpt``.
+With several jobs selected, the dialog is ``Failed jobs``: it lists the jobs
+under each headline, at most six headlines (each cut to one line) and twelve
+jobs, and counts the rest; on a screen too short for the list, the list scrolls
+and the buttons stay in view. ``Details`` holds each job's report under its name.
+``Resubmit…`` runs all their rows again; ``Continue relaxation…`` and ``Open
+folder`` act on one job, so they are offered only when one job is selected.
 
 The cause is recorded when the job fails or stops, from the failure message and
 the job's logs in its local output directory: the scheduler's ``*-<id>.out``
