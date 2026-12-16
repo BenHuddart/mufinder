@@ -238,6 +238,8 @@ def _job(label: str = "job_failed", *, message: str | None = None) -> Job:
 
 
 _SCF = "CASTEP exited with status 1: SCF cycles did not converge"
+#: The local runner's message for a process that exited non-zero with nothing on stderr.
+_EXIT_CODE_MESSAGE = "Process exited with code 1."
 _CASTEP_ERROR = FailureDiagnosis(
     reason=EndReason.CASTEP_ERROR,
     evidence="Error in keyword block: KEYWORD not recognised",
@@ -258,6 +260,15 @@ _CASTEP_ERROR = FailureDiagnosis(
             OPEN_MPI_ABORT_NOTICE,
             "CASTEP stopped with an error",
         ),
+        # The local runner's exit-code line says nothing more than the cause.
+        (
+            FailureDiagnosis(reason=EndReason.CASTEP_ERROR),
+            _EXIT_CODE_MESSAGE,
+            "CASTEP stopped with an error",
+        ),
+        # An .err line still heads it.
+        (_CASTEP_ERROR, _EXIT_CODE_MESSAGE, "Error in keyword block: KEYWORD not recognised"),
+        (FailureDiagnosis(), _EXIT_CODE_MESSAGE, _EXIT_CODE_MESSAGE),
         (FailureDiagnosis(), f"  {_SCF}\n", _SCF),
         (FailureDiagnosis(), "  ", UNDIAGNOSED_HEADLINE),
         (FailureDiagnosis(reason=EndReason.UNKNOWN), None, "No cause found in the logs"),
@@ -270,6 +281,9 @@ _CASTEP_ERROR = FailureDiagnosis(
         "castep-error-line",
         "castep-error-message-line",
         "castep-error-only",
+        "castep-error-exit-code",
+        "castep-error-line-exit-code",
+        "unknown-exit-code",
         "message-line",
         "blank-message",
         "nothing",
@@ -449,6 +463,8 @@ def test_evidence_taken_from_the_recorded_message_is_not_repeated(tmp_path: Path
         # A CASTEP error's own line is in its .err file, so the label stands in.
         (EndReason.CASTEP_ERROR, OPEN_MPI_ABORT_NOTICE, "CASTEP"),
         (EndReason.CASTEP_ERROR, OPEN_MPI_5_ABORT_WITHOUT_HELP_FILES, "CASTEP"),
+        (EndReason.CASTEP_ERROR, _EXIT_CODE_MESSAGE, "CASTEP"),
+        (EndReason.CASTEP_ERROR, "process exited with code 137", "CASTEP"),
         (None, f"\n{OPEN_MPI_ABORT_NOTICE}Error in parameters file\n", "Error in parameters file"),
         # The launcher's own causes come in the same ruled blocks and are shown.
         (
@@ -494,6 +510,8 @@ def test_evidence_taken_from_the_recorded_message_is_not_repeated(tmp_path: Path
         "abort-without-help-files",
         "castep-error-abort-notice",
         "castep-error-abort-without-help-files",
+        "castep-error-exit-code",
+        "castep-error-exit-code-lower-case",
         "line-after-abort-notice",
         "executable-not-found",
         "not-enough-slots",
@@ -792,7 +810,16 @@ _TOOLTIP_CASES = [
         True,
         OPEN_MPI_ABORT_NOTICE,
         "CASTEP stopped with an error",
-        "",
+        INSPECT_LOGS_STEP,
+    ),
+    # CASTEP's own line is in the dialog, so the generic cause points there.
+    (
+        EndReason.CASTEP_ERROR,
+        False,
+        True,
+        _EXIT_CODE_MESSAGE,
+        "CASTEP stopped with an error",
+        INSPECT_LOGS_STEP,
     ),
     (
         EndReason.OUTPUT_UNAVAILABLE,
@@ -837,6 +864,14 @@ _TOOLTIP_CASES = [
         "SCF did not converge",
         INSPECT_LOGS_STEP,
     ),
+    (
+        EndReason.UNKNOWN,
+        False,
+        True,
+        _EXIT_CODE_MESSAGE,
+        _EXIT_CODE_MESSAGE,
+        INSPECT_LOGS_STEP,
+    ),
     (EndReason.UNKNOWN, False, True, None, UNDIAGNOSED_HEADLINE, ""),
     # The tooltip's line on Check now, which follows, names the next step.
     (
@@ -861,6 +896,7 @@ _TOOLTIP_CASES = [
         "node-failure",
         "castep-error",
         "castep-error-abort-notice",
+        "castep-error-exit-code",
         "output-unavailable",
         "lost-track-cluster",
         "lost-track-local",
@@ -869,6 +905,7 @@ _TOOLTIP_CASES = [
         "unknown",
         "unknown-abort-notice",
         "unknown-line-after-abort-notice",
+        "unknown-exit-code",
         "unknown-no-message",
         "result-not-recorded",
     ],

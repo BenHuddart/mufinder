@@ -176,6 +176,8 @@ _MPICH_ABORT_LINE = re.compile(r"application called MPI_Abort\(", re.IGNORECASE)
 # Open MPI's per-component diagnostics: "[host][[job,rank],rank][file.c:266:function] text".
 _MPI_COMPONENT_LINE = re.compile(r"^\[[^\]]*\]\[\[\d+,\d+\],\d+\]\[[^\]]*\]")
 _SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+# The local runner's own line for a process that exited non-zero with nothing on stderr.
+_EXIT_CODE_LINE = re.compile(r"^process exited with code -?\d+\.?$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,16 +204,31 @@ def failure_status_reason(reason: EndReason | None, message: str | None) -> str:
 
     A CASTEP error, or a failure with no classified cause, says what happened
     in its recorded message (``SCF did not converge``), so the line of that
-    which says what happened is the reason (see :func:`failure_message_line`);
-    every other cause has its short label. Empty when nothing is known.
+    which says what happened is the reason (see :func:`failure_message_line`).
+    A CASTEP error whose message adds nothing to the cause
+    (:func:`castep_error_message_line`) and every other cause have their short
+    label. Empty when nothing is known.
     """
 
     if reason in (None, EndReason.UNKNOWN):
         return failure_message_line(message)
     if reason == EndReason.CASTEP_ERROR:
-        # CASTEP's own line is in its .err file; a launcher notice says nothing more.
-        return failure_message_line(message, fallback="") or failure_reason_label(reason)
+        return castep_error_message_line(message) or failure_reason_label(reason)
     return failure_reason_label(reason)
+
+
+def castep_error_message_line(message: str | None) -> str:
+    """Return the line of a CASTEP error's recorded message that adds to the cause, or empty.
+
+    CASTEP's own line is in its ``.err`` file. A recorded message that holds
+    only a launcher's notice, or only the local runner's exit-code line
+    (``Process exited with code 1.``), says nothing more than the cause, so
+    it gives nothing here. A failure with no recognised cause still shows the
+    exit-code line (:func:`failure_message_line`): there it is all that is known.
+    """
+
+    line = failure_message_line(message, fallback="")
+    return "" if _EXIT_CODE_LINE.match(line) else line
 
 
 def failure_message_line(message: str | None, *, fallback: str = NO_STATED_CAUSE) -> str:
@@ -420,7 +437,7 @@ def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> 
 
     A CASTEP error is headed by the line of its ``.err`` file that the
     diagnosis quotes; without one, by the line of the recorded message that
-    says what happened (see :func:`failure_message_line`), then by
+    adds to the cause (see :func:`castep_error_message_line`), then by
     ``CASTEP stopped with an error``. Every other recognised cause has its
     entry in :data:`FAILURE_HEADLINES`. Without a cause, the line of the
     recorded message says more than "no cause found": with no output folder
@@ -432,7 +449,7 @@ def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> 
     if reason == EndReason.CASTEP_ERROR:
         return (
             _one_line(diagnosis.evidence)
-            or failure_message_line(error_message, fallback="")
+            or castep_error_message_line(error_message)
             or FAILURE_HEADLINES[reason]
         )
     if reason is not None and reason != EndReason.UNKNOWN:
@@ -603,7 +620,8 @@ def failure_tooltip(job: Job, *, can_resubmit: bool) -> str:
     (:func:`failure_headline`; no log is read), with the refusal after a
     submission that could not be made. The next step is
     :func:`failure_next_step`; a failure with no recognised cause but a
-    recorded message points at Inspect instead. A job whose row offers
+    recorded message, and a CASTEP error with no line of its own (CASTEP's
+    line is in its ``.err`` file), point at Inspect instead. A job whose row offers
     ``Check now`` for a reason the cause does not give
     (:func:`~mufinder.services.job_monitoring.check_now_reason`) has no next
     step here: the tooltip's line on ``Check now`` follows and names it.
@@ -620,7 +638,13 @@ def failure_tooltip(job: Job, *, can_resubmit: bool) -> str:
     step = ""
     if not check_now_reason(job):
         step = failure_next_step(job, can_resubmit=can_resubmit)
-        if not step and reason in (None, EndReason.UNKNOWN) and (job.error_message or "").strip():
+        undiagnosed = reason in (None, EndReason.UNKNOWN) and bool(
+            (job.error_message or "").strip()
+        )
+        generic_castep_error = (
+            reason == EndReason.CASTEP_ERROR and cause == FAILURE_HEADLINES[EndReason.CASTEP_ERROR]
+        )
+        if not step and (undiagnosed or generic_castep_error):
             step = INSPECT_LOGS_STEP
     return "\n\n".join(part for part in (cause, step) if part)
 

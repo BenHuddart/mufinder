@@ -983,8 +983,8 @@ Why a job failed
 A failed or stopped row names its cause in the ``Status`` column, for example
 ``stopped · walltime`` or ``failed · memory``. A CASTEP error, or a failure with
 no recognised cause, shows the line of the recorded message that says what
-happened instead (``failed · SCF did not converge``). Hovering the cell shows a
-one-sentence explanation followed by that line.
+happened instead (``failed · SCF did not converge``). Hovering the cell shows the
+cause and at most one next step (see below).
 
 A local run that exits with an error records everything the process wrote to
 its error stream, and for an MPI run most of that is the launcher's notice. The line shown skips blank
@@ -998,7 +998,10 @@ a notice of its own is shown as the notice's first sentence, for example
 not launch the job.``; an install whose launcher help files are missing gives
 only the notice's name (``MPI launcher error: prte-rmaps-base:alloc-error``).
 When nothing else is left the line reads ``CASTEP stopped without saying
-why.``, or ``CASTEP`` when the job's ``.err`` file names a CASTEP error. The
+why.``, or ``CASTEP`` when the job's ``.err`` file names a CASTEP error. A
+process that exited with an error and wrote nothing records ``Process exited
+with code 1.``; under a CASTEP error that says nothing more, so the line reads
+``CASTEP`` there too. The
 Journal quotes the same line. The recorded message itself is kept whole, and
 the ``Failed job`` dialog shows it under ``Details``.
 
@@ -1109,8 +1112,9 @@ job whose row offers ``Resubmit…``, a ``walltime`` row reads *Ran out of time*
 and *To run it again: 'Resubmit…' with a longer 'Maximum runtime'*, and a
 ``memory`` row *Ran out of memory* and *To run it again, request either more
 memory per core or more cores per job, so each process holds less*. A failure
-with no recognised cause but a recorded message points at ``Inspect…`` for the
-job's logs. A cause quoted from the recorded message (a CASTEP error, a refused
+with no recognised cause but a recorded message, and a ``CASTEP`` failure whose
+recorded message has no line of CASTEP's own (*CASTEP stopped with an error*),
+point at ``Inspect…`` for the job's logs. A cause quoted from the recorded message (a CASTEP error, a refused
 submission) is shown as recorded, however long. The recorded message, the logs
 and the longer advice are in the dialog.
 
