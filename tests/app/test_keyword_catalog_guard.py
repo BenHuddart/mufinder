@@ -80,8 +80,11 @@ def test_status_button_flags_the_limited_set_and_opens_setup(
     button = harness.guard.status_button
 
     assert button.text() == "⚠ CASTEP keywords: limited built-in set"
-    assert "No keyword catalog is loaded" in button.toolTip()
-    assert "Click to open CASTEP setup." in button.toolTip()
+    assert button.toolTip() == (
+        "No keyword catalog is loaded; MuFinder is using its limited built-in keyword set.\n\n"
+        "Some parameters are hidden, and some results may not load.\n\n"
+        "Click to open CASTEP setup."
+    )
     assert button.property("catalogLimited") is True
     button.click()
     assert harness.setup_opened == 1
@@ -136,8 +139,13 @@ def test_startup_prompt_explains_and_opens_setup(qapp, monkeypatch: pytest.Monke
 
     prompt = harness.prompts[0]
     assert prompt["title"] == "CASTEP keyword catalog needed"
-    assert "castep_keywords.json" in prompt["informative_text"]
-    assert "QUANTISATION_AXIS" in prompt["informative_text"]
+    assert prompt["text"] == "No CASTEP keyword catalog"
+    # Two short sentences; the longer explanation, with an example, is in the user guide.
+    assert prompt["informative_text"] == (
+        "Some parameters are hidden, and some results may not load. "
+        "Setting it up takes a minute or two."
+    )
+    assert prompt["continue_label"] == "Not now"
     assert prompt["offer_skip"] is True
     assert harness.setup_opened == 1
     assert SKIP_STARTUP_PROMPT_KEY not in harness.settings.values
@@ -160,19 +168,30 @@ def test_startup_prompt_can_be_dismissed_for_good(qapp, monkeypatch: pytest.Monk
     assert len(harness.prompts) == 1
 
 
-def test_startup_prompt_says_why_a_configured_catalog_was_dropped(
+@pytest.mark.parametrize(
+    ("ask", "summary"),
+    [
+        (KeywordCatalogGuard.prompt_at_startup_if_needed, "Some parameters are hidden"),
+        (KeywordCatalogGuard.confirm_submission, "Some of their results may not load."),
+    ],
+)
+def test_prompts_say_why_a_configured_catalog_was_dropped(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    ask,
+    summary: str,
 ) -> None:
     corrupt = tmp_path / "castep_keywords.json"
     corrupt.write_text("{", encoding="utf-8")
     _use_catalog(monkeypatch, corrupt)
     harness = _Harness(monkeypatch, [(CHOICE_CANCEL, False)])
 
-    harness.guard.prompt_at_startup_if_needed()
+    ask(harness.guard)
 
-    assert "could not be used" in harness.prompts[0]["informative_text"]
+    reason, short = harness.prompts[0]["informative_text"].split("\n\n")
+    assert reason.startswith(f"The keyword catalog '{corrupt}' could not be used:")
+    assert short.startswith(summary)
     assert harness.setup_opened == 0
 
 
@@ -196,9 +215,14 @@ def test_submission_warning_allows_submitting_anyway_once_per_session(
     assert harness.guard.confirm_submission() is True
 
     assert len(harness.prompts) == 1
-    assert harness.prompts[0]["continue_label"] == "Submit anyway"
-    assert harness.prompts[0]["offer_skip"] is False
-    assert "may be unable to read the results" in harness.prompts[0]["informative_text"]
+    prompt = harness.prompts[0]
+    assert prompt["title"] == "No CASTEP keyword catalog"
+    assert prompt["text"] == "These jobs will be submitted without a CASTEP keyword catalog."
+    assert prompt["informative_text"] == (
+        "Some of their results may not load. Setting the catalog up first takes a minute or two."
+    )
+    assert prompt["continue_label"] == "Submit anyway"
+    assert prompt["offer_skip"] is False
 
 
 def test_submission_warning_cancel_blocks_and_asks_again(
@@ -321,7 +345,7 @@ def test_catalog_wording_for_each_origin() -> None:
     assert detail.index("No keyword catalog is loaded") < detail.index(
         "The configured keyword catalog is gone."
     )
-    assert detail.endswith("or to import an existing castep_keywords.json.")
+    assert detail.endswith("Some parameters are hidden, and some results may not load.")
 
 
 def test_guard_module_exports_choices() -> None:
