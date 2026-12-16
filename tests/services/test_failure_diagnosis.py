@@ -15,6 +15,7 @@ from mufinder.services.failure_diagnosis import (
     FAILURE_REASON_LABELS,
     FAILURE_REASON_SUMMARIES,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
+    NO_STATED_CAUSE,
     OUT_OF_MEMORY_ADVICE,
     OUT_OF_MEMORY_NEXT_STEP,
     RETRIEVAL_FAILURE_PREFIX,
@@ -35,11 +36,26 @@ from mufinder.services.failure_diagnosis import (
     read_log_tail,
 )
 from tests.support.castep_output import RUN_BANNER, memory_run_text
+from tests.support.launcher_messages import (
+    EXECUTABLE_NOT_FOUND,
+    NOT_ENOUGH_SLOTS,
+    NOT_ENOUGH_SLOTS_WITHOUT_HELP_FILES,
+    OPEN_MPI_5_ABORT_NOTICE,
+    OPEN_MPI_5_ABORT_WITHOUT_HELP_FILES,
+    OPEN_MPI_ABORT_NOTICE,
+    missing_help_notice,
+)
 
 
 _SLURM_TIMEOUT = (
     "slurmstepd: error: *** JOB 4242 ON node017 CANCELLED AT 2026-10-04T10:00:00 "
     "DUE TO TIME LIMIT ***"
+)
+
+
+_TCP_COMPONENT_LINE = (
+    "[node01][[37140,1],1][btl_tcp_endpoint.c:626:mca_btl_tcp_endpoint_recv_connect_ack] "
+    "received unexpected process identifier [[37140,1],0]"
 )
 
 
@@ -223,6 +239,19 @@ def test_headline_prefers_the_cause_then_the_recorded_message() -> None:
     assert failure_headline(FailureDiagnosis(), f"  {message}\n") == message
     assert failure_headline(FailureDiagnosis(), "  ") == UNDIAGNOSED_SUMMARY
     assert failure_headline(FailureDiagnosis(), None) == "No cause found in the logs."
+    # A launcher notice that says nothing about the cause is never the headline.
+    assert failure_headline(FailureDiagnosis(), OPEN_MPI_ABORT_NOTICE) == NO_STATED_CAUSE
+    assert NO_STATED_CAUSE == "CASTEP stopped without saying why."
+
+
+def test_report_headed_by_a_line_of_the_message_keeps_the_whole_message(tmp_path: Path) -> None:
+    message = f"Error in parameters file\n{OPEN_MPI_ABORT_NOTICE}"
+    job = _job(message=message)
+
+    report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
+
+    assert report.headline == "Error in parameters file"
+    assert report.notes == (f"Recorded message: {message.strip()}",)
 
 
 def test_report_without_an_output_folder_says_so(tmp_path: Path) -> None:
@@ -352,6 +381,66 @@ def test_evidence_taken_from_the_recorded_message_is_not_repeated(tmp_path: Path
         (EndReason.CASTEP_ERROR, None, "CASTEP"),
         (None, "  process exited with code 1\n", "process exited with code 1"),
         (None, None, ""),
+        # An MPI launcher's notice: rules, boilerplate and blank lines say nothing.
+        (None, OPEN_MPI_ABORT_NOTICE, NO_STATED_CAUSE),
+        (EndReason.UNKNOWN, OPEN_MPI_5_ABORT_NOTICE, NO_STATED_CAUSE),
+        (None, OPEN_MPI_5_ABORT_WITHOUT_HELP_FILES, NO_STATED_CAUSE),
+        # A CASTEP error's own line is in its .err file, so the label stands in.
+        (EndReason.CASTEP_ERROR, OPEN_MPI_ABORT_NOTICE, "CASTEP"),
+        (EndReason.CASTEP_ERROR, OPEN_MPI_5_ABORT_WITHOUT_HELP_FILES, "CASTEP"),
+        (None, f"\n{OPEN_MPI_ABORT_NOTICE}Error in parameters file\n", "Error in parameters file"),
+        # The launcher's own causes come in the same ruled blocks and are shown.
+        (
+            None,
+            EXECUTABLE_NOT_FOUND,
+            "mpirun was unable to find the specified executable file, and therefore "
+            "did not launch the job.",
+        ),
+        (
+            None,
+            NOT_ENOUGH_SLOTS,
+            "There are not enough slots available in the system to satisfy the 64 "
+            "slots that were requested by the application",
+        ),
+        (
+            None,
+            NOT_ENOUGH_SLOTS_WITHOUT_HELP_FILES,
+            "MPI launcher error: prte-rmaps-base:alloc-error",
+        ),
+        # A process killed by a signal is a cause, and a topic may hold spaces.
+        (
+            None,
+            missing_help_notice("prun:proc-aborted-strsignal"),
+            "MPI launcher error: prun:proc-aborted-strsignal",
+        ),
+        (
+            None,
+            missing_help_notice("prte-rmaps-base:binding not supported"),
+            "MPI launcher error: prte-rmaps-base:binding not supported",
+        ),
+        (None, "application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0\n", NO_STATED_CAUSE),
+        # Without an abort to explain the stop, a component's own line is all there is.
+        (None, _TCP_COMPONENT_LINE, _TCP_COMPONENT_LINE),
+    ],
+    ids=[
+        "walltime",
+        "castep-error-line",
+        "castep-error-blank",
+        "one-line",
+        "nothing",
+        "abort-notice",
+        "abort-notice-open-mpi-5",
+        "abort-without-help-files",
+        "castep-error-abort-notice",
+        "castep-error-abort-without-help-files",
+        "line-after-abort-notice",
+        "executable-not-found",
+        "not-enough-slots",
+        "not-enough-slots-without-help-files",
+        "killed-by-signal-without-help-files",
+        "topic-with-spaces-without-help-files",
+        "mpich-abort",
+        "component-line-without-abort",
     ],
 )
 def test_failure_status_reason_is_the_message_or_the_short_label(reason, message, expected) -> None:

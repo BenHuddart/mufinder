@@ -975,17 +975,34 @@ Why a job failed
 
 A failed or stopped row names its cause in the ``Status`` column, for example
 ``stopped · walltime`` or ``failed · memory``. A CASTEP error, or a failure with
-no recognised cause, shows the first line of the recorded message instead
-(``failed · SCF did not converge``). Hovering the cell shows a one-sentence
-explanation followed by the recorded failure message.
+no recognised cause, shows the line of the recorded message that says what
+happened instead (``failed · SCF did not converge``). Hovering the cell shows a
+one-sentence explanation followed by that line.
+
+A local run that exits with an error records everything the process wrote to
+its error stream, and for an MPI run most of that is the launcher's notice. The line shown skips blank
+lines, ruled lines, Open MPI's ``MPI_ABORT was invoked …`` notice with the
+launcher's report of the abort and its ``more processes have sent help
+message`` lines, MPICH's ``application called MPI_Abort`` line, and, after an
+abort, Open MPI's per-component warnings such as ``Unable to find reachable
+pairing between local and remote interfaces``. A cause the launcher states in
+a notice of its own is shown as the notice's first sentence, for example
+``mpirun was unable to find the specified executable file, and therefore did
+not launch the job.``; an install whose launcher help files are missing gives
+only the notice's name (``MPI launcher error: prte-rmaps-base:alloc-error``).
+When nothing else is left the line reads ``CASTEP stopped without saying
+why.``, or ``CASTEP`` when the job's ``.err`` file names a CASTEP error. The
+Journal quotes the same line. The recorded message itself is kept whole, and
+the ``Failed job`` dialog shows it under the headline.
 
 To read the diagnosis, click the row's ``Inspect…`` (``Inspect failure`` in a
 workflow table's right-click menu). The ``Failed job`` dialog
 opens with a headline saying why the job did not finish:
 
 1. the recognised cause, from the table below, when there is one;
-2. otherwise the message the local runner or the scheduler recorded, for
-   example ``CASTEP exited with status 1: SCF cycles did not converge``;
+2. otherwise the line of the message the local runner or the scheduler
+   recorded that says what happened, as in the ``Status`` column, for example
+   ``CASTEP exited with status 1: SCF cycles did not converge``;
 3. otherwise ``No cause found in the logs.``
 
 Under the headline are the recorded message (when it is not the headline), the

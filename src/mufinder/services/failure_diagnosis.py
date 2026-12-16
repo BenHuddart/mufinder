@@ -79,6 +79,10 @@ FAILURE_REASON_SUMMARIES: dict[EndReason, str] = {
 
 UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 
+#: What a recorded message says when it holds only an MPI launcher's
+#: boilerplate (see :func:`failure_message_line`).
+NO_STATED_CAUSE = "CASTEP stopped without saying why."
+
 #: What to change before running an out-of-memory job again, in the cluster
 #: submission dialog's own words, for the dashboard tooltip and the failed-job
 #: dialog. The dialog's balanced choices, shown when it knows the k-point count,
@@ -132,6 +136,26 @@ _SCHEDULER_PATTERNS: tuple[tuple[EndReason, re.Pattern[str]], ...] = (
 
 _CASTEP_ERR_NOISE = re.compile(r"^current trace stack", re.IGNORECASE)
 
+# An MPI launcher frames each of its notices with ruled lines.
+_RULED_LINE = re.compile(r"^[-=*_~#]{5,}$")
+# Open MPI's notice that a process called MPI_ABORT, and its launcher's own
+# report of the abort: in full, or as the topic name when its help file is missing.
+_MPI_ABORT_NOTICE = re.compile(r"^MPI_ABORT was invoked\b", re.IGNORECASE)
+_MPI_ABORT_REPORT = re.compile(r'calling\s+"abort"', re.IGNORECASE)
+_MISSING_HELP_FILE = re.compile(r"^Sorry!\s+You were supposed to get help about:$")
+# The topics of those two notices; other topics (a process killed by a signal) are causes.
+_ABORT_HELP_TOPIC = re.compile(r"(?:^|[:/ ])(?:proc-ordered-abort|mpi-abort)$")
+# Lines outside a ruled notice that say nothing about the cause: Open MPI's
+# help-aggregation lines after a notice, and MPICH's one-line abort notice.
+_LAUNCHER_HELP_LINE = re.compile(
+    r"more process(?:es)? (?:has|have) sent help message|Set MCA parameter\b.*to see all help",
+    re.IGNORECASE,
+)
+_MPICH_ABORT_LINE = re.compile(r"application called MPI_Abort\(", re.IGNORECASE)
+# Open MPI's per-component diagnostics: "[host][[job,rank],rank][file.c:266:function] text".
+_MPI_COMPONENT_LINE = re.compile(r"^\[[^\]]*\]\[\[\d+,\d+\],\d+\]\[[^\]]*\]")
+_SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+
 
 @dataclass(frozen=True, slots=True)
 class FailureDiagnosis:
@@ -156,15 +180,92 @@ def failure_status_reason(reason: EndReason | None, message: str | None) -> str:
     """Return the reason shown beside a failed or stopped job's status.
 
     A CASTEP error, or a failure with no classified cause, says what happened
-    in its recorded message (``SCF did not converge``), so the first line of
-    that is the reason; every other cause has its short label. Empty when
-    nothing is known.
+    in its recorded message (``SCF did not converge``), so the line of that
+    which says what happened is the reason (see :func:`failure_message_line`);
+    every other cause has its short label. Empty when nothing is known.
     """
 
-    lines = (message or "").strip().splitlines()
-    if lines and reason in (None, EndReason.UNKNOWN, EndReason.CASTEP_ERROR):
-        return lines[0].strip()
+    if reason in (None, EndReason.UNKNOWN):
+        return failure_message_line(message)
+    if reason == EndReason.CASTEP_ERROR:
+        # CASTEP's own line is in its .err file; a launcher notice says nothing more.
+        return failure_message_line(message, fallback="") or failure_reason_label(reason)
     return failure_reason_label(reason)
+
+
+def failure_message_line(message: str | None, *, fallback: str = NO_STATED_CAUSE) -> str:
+    """Return the one line of a recorded failure message that says what happened.
+
+    The local runner records a failed process's whole stderr, which for an MPI
+    run is mostly the launcher's notice. Blank and ruled lines, Open MPI's
+    ``MPI_ABORT`` notice with the launcher's report of the abort and its
+    help-aggregation lines, and MPICH's abort line are skipped; so are Open
+    MPI's per-component diagnostics when an abort explains the stop. A cause
+    the launcher prints in a ruled notice of its own (an executable it cannot
+    find, too few slots) is the first sentence of that notice. ``fallback``
+    when only boilerplate is left; empty when ``message`` is blank. The
+    recorded message itself is never changed.
+    """
+
+    text = (message or "").strip()
+    if not text:
+        return ""
+    parts = _message_parts(text)
+    aborted = any(kind == "abort" for kind, _line in parts)
+    for kind, line in parts:
+        if line and not (kind == "component" and aborted):
+            return line
+    return fallback
+
+
+def _message_parts(text: str) -> list[tuple[str, str]]:
+    """Split ``text`` into ``(kind, line)`` parts, in order.
+
+    ``kind`` is ``"abort"`` for an abort notice, ``"component"`` for an Open
+    MPI component diagnostic and ``"line"`` otherwise; ``line`` is empty for
+    text that says nothing. A ruled notice gives one part.
+    """
+
+    parts: list[tuple[str, str]] = []
+    notice: list[str] | None = None
+    for raw in text.splitlines():
+        # Open MPI 5's launcher starts each of its notices with a NUL character.
+        line = raw.replace("\0", "").strip()
+        if _RULED_LINE.match(line):
+            if notice is None:
+                notice = []
+            else:
+                parts.append(_notice_part(notice))
+                notice = None
+        elif notice is not None:
+            notice.append(line)
+        elif _MPICH_ABORT_LINE.search(line):
+            parts.append(("abort", ""))
+        elif _MPI_COMPONENT_LINE.match(line):
+            parts.append(("component", line))
+        elif line and not _LAUNCHER_HELP_LINE.search(line):
+            parts.append(("line", line))
+    if notice:
+        parts.append(_notice_part(notice))
+    return parts
+
+
+def _notice_part(lines: Sequence[str]) -> tuple[str, str]:
+    """Return the ``(kind, line)`` part for the lines of one ruled launcher notice."""
+
+    paragraphs = "\n".join(lines).strip().split("\n\n")
+    first = " ".join(paragraphs[0].split())
+    whole = " ".join(" ".join(lines).split())
+    if _MPI_ABORT_NOTICE.match(first) or _MPI_ABORT_REPORT.search(whole):
+        return ("abort", "")
+    content = [line for line in lines if line]
+    if len(content) > 1 and _MISSING_HELP_FILE.match(" ".join(content[0].split())):
+        # The topic is the next line, and may hold spaces (``binding not supported``).
+        topic = content[1]
+        if _ABORT_HELP_TOPIC.search(topic):
+            return ("abort", "")
+        return ("line", f"MPI launcher error: {topic}")
+    return ("line", _SENTENCE_BREAK.split(first, maxsplit=1)[0].rstrip(":"))
 
 
 def failure_reason_summary(reason: EndReason | None) -> str:
@@ -296,15 +397,16 @@ def read_log_tail(path: Path, max_bytes: int = LOG_TAIL_BYTES) -> str:
 def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> str:
     """Return the one line that says why a job failed.
 
-    The classified cause comes first. Without one, the message the runner or
-    scheduler recorded says more than "no cause found": with no output folder
-    (retrieval failed, the local folder was removed) it is all there is.
+    The classified cause comes first. Without one, the line of the message
+    the runner or scheduler recorded that says what happened (see
+    :func:`failure_message_line`) says more than "no cause found": with no
+    output folder (retrieval failed, the local folder was removed) it is all
+    there is.
     """
 
     if diagnosis.reason is not None:
         return diagnosis.summary
-    message = (error_message or "").strip()
-    return message or UNDIAGNOSED_SUMMARY
+    return failure_message_line(error_message) or UNDIAGNOSED_SUMMARY
 
 
 @dataclass(frozen=True, slots=True)

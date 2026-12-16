@@ -12,7 +12,8 @@ from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
-from tests.support.jobs import set_job_state
+from tests.support.jobs import make_job, set_job_state
+from tests.support.launcher_messages import OPEN_MPI_ABORT_NOTICE
 from tests.support.main_window import capture_failed_job_dialogs
 
 _SLURM_TIMEOUT = (
@@ -110,6 +111,32 @@ def test_dashboard_undiagnosed_failure_shows_its_message(qapp, tmp_path: Path) -
     assert item.text() == "failed · process exited with code 1"
     assert item.toolTip() == "process exited with code 1\n\nUse Inspect to see the job's logs."
     window.close()
+
+
+@pytest.mark.parametrize(
+    ("reason", "message", "tooltip"),
+    [
+        (
+            EndReason.UNKNOWN,
+            OPEN_MPI_ABORT_NOTICE,
+            "CASTEP stopped without saying why.\n\nUse Inspect to see the job's logs.",
+        ),
+        (
+            EndReason.UNKNOWN,
+            f"SCF did not converge\n{OPEN_MPI_ABORT_NOTICE}",
+            "SCF did not converge\n\nUse Inspect to see the job's logs.",
+        ),
+        # Under a known cause the launcher's notice adds nothing to the summary.
+        (EndReason.CASTEP_ERROR, OPEN_MPI_ABORT_NOTICE, "CASTEP stopped with an error."),
+    ],
+    ids=["abort-notice", "line-after-abort-notice", "castep-error-abort-notice"],
+)
+def test_failure_tooltip_quotes_only_the_line_that_says_what_happened(
+    reason: EndReason, message: str, tooltip: str
+) -> None:
+    job = make_job("bad_param", status=JobStatus.ENDED, end_reason=reason, error_message=message)
+
+    assert JobDashboard.failure_tooltip(job) == tooltip
 
 
 def test_dashboard_active_job_has_no_failure_tooltip(qapp, tmp_path: Path) -> None:
