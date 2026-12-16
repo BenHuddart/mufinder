@@ -15,8 +15,12 @@ from PySide6.QtCore import QObject, QSettings
 from PySide6.QtWidgets import QCheckBox, QMessageBox, QPushButton, QWidget
 
 from mufinder.app.keyword_catalog_notice import (
-    LIMITED_CATALOG_EXPLANATION,
+    NO_CATALOG_HEADLINE,
+    STARTUP_PROMPT_SUMMARY,
+    SUBMISSION_PROMPT_SUMMARY,
+    SUBMISSION_PROMPT_TEXT,
     catalog_detail_text,
+    catalog_prompt_text,
     catalog_short_label,
 )
 from mufinder.app.settings_values import read_bool_setting
@@ -76,14 +80,10 @@ class KeywordCatalogGuard(QObject):
         if read_bool_setting(self._settings, SKIP_STARTUP_PROMPT_KEY):
             return
 
-        text = "MuFinder is running without a CASTEP keyword catalog."
-        details = LIMITED_CATALOG_EXPLANATION
-        if status.issue:
-            details = f"{status.issue}\n\n{details}"
         choice, skip_in_future = self._show_choice(
             title="CASTEP keyword catalog needed",
-            text=text,
-            informative_text=f"{details}\n\nIt takes a minute or two to set up.",
+            text=NO_CATALOG_HEADLINE,
+            informative_text=catalog_prompt_text(status, STARTUP_PROMPT_SUMMARY),
             continue_label="Not now",
             offer_skip=True,
         )
@@ -100,16 +100,16 @@ class KeywordCatalogGuard(QObject):
         catalog up first, or cancel.
         """
 
-        if self._submission_acknowledged or not keyword_catalog_status().is_starter:
+        if self._submission_acknowledged:
+            return True
+        status = keyword_catalog_status()
+        if not status.is_starter:
             return True
 
         choice, _skip = self._show_choice(
-            title="No CASTEP keyword catalog",
-            text="These jobs will be submitted without a CASTEP keyword catalog.",
-            informative_text=(
-                "MuFinder may be unable to read the results if CASTEP writes a keyword that its limited "
-                "built-in set does not list. Setting the catalog up first takes a minute or two."
-            ),
+            title=NO_CATALOG_HEADLINE,
+            text=SUBMISSION_PROMPT_TEXT,
+            informative_text=catalog_prompt_text(status, SUBMISSION_PROMPT_SUMMARY),
             continue_label="Submit anyway",
             offer_skip=False,
         )
