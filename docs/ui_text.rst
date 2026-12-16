@@ -126,7 +126,9 @@ shape, in this order, and leaves out any part it has nothing for:
 
 The failed-job dialog is the model: its report is built in
 ``mufinder.services.failure_diagnosis`` (``FailedJobReport``), and the widget
-only lays it out.
+only lays it out. The Job Dashboard's ``Status`` tooltip is its short form,
+from the same module (``failure_tooltip``): the headline, then at most one
+next step on one line, naming only an action the row offers.
 
 What not to show
 ----------------

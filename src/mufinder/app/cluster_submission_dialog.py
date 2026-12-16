@@ -175,7 +175,7 @@ class ClusterSubmissionDialog(QDialog):
         self._summary_label.setWordWrap(True)
         layout.addWidget(self._summary_label)
 
-        form_group = QGroupBox("Submission Settings", self)
+        form_group = QGroupBox("Submission settings", self)
         form = QFormLayout(form_group)
         self._form = form
 
@@ -356,6 +356,9 @@ class ClusterSubmissionDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
+        submit_button = self._button_box.button(QDialogButtonBox.StandardButton.Ok)
+        if submit_button is not None:
+            submit_button.setText(f"Submit {plural(len(self._job_labels), 'job')}")
         layout.addWidget(self._button_box)
 
         self._button_box.accepted.connect(self._accept_if_valid)

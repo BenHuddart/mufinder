@@ -81,17 +81,11 @@ from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job, as_aware_utc, utc_now
 from mufinder.domain.text import plural
-from mufinder.services.failure_diagnosis import (
-    OUT_OF_MEMORY_NEXT_STEP,
-    failure_message_line,
-    failure_reason_summary,
-    failure_status_reason,
-)
+from mufinder.services.failure_diagnosis import failure_status_reason, failure_tooltip
 from mufinder.services.job_monitoring import (
     awaits_cluster_answer,
     check_now_reason,
     has_unretrieved_cluster_output,
-    job_resumes_from_checkpoint,
     job_status_counts,
     job_status_word,
     job_where_text,
@@ -259,15 +253,6 @@ class JobDashboard(QWidget):
     MENU_ACTIONS = tuple(
         (ACTION_TEXTS[kind], kind)
         for kind in ("cancel", "inspect", "check_now", "resubmit", "dismiss")
-    )
-
-    _WALLTIME_NEXT_STEP = (
-        "Resubmit to run its row again, with a longer walltime in the cluster "
-        "submission dialog if needed."
-    )
-    _RESUMABLE_WALLTIME_NEXT_STEP = (
-        "Resubmit to run its row again, continuing from its checkpoint or starting again, "
-        "with a longer walltime in the cluster submission dialog if needed."
     )
 
     def __init__(
@@ -585,8 +570,10 @@ class JobDashboard(QWidget):
             row, self.STAGE_COLUMN, QTableWidgetItem(job_stage_name(job.workflow_stage))
         )
 
+        # Asked once per row: the status tooltip and the Resubmit slot both follow it.
+        can_resubmit = self.action_applies("resubmit", job)
         status_item = QTableWidgetItem()
-        self._apply_status_cell(status_item, job, now=now)
+        self._apply_status_cell(status_item, job, now=now, can_resubmit=can_resubmit)
         self.table.setItem(row, self.STATUS_COLUMN, status_item)
 
         self.table.setItem(row, self.WHERE_COLUMN, QTableWidgetItem(job_where_text(job)))
@@ -596,9 +583,11 @@ class JobDashboard(QWidget):
             self.CORES_COLUMN,
             QTableWidgetItem("" if job.num_processes is None else str(job.num_processes)),
         )
-        self.table.setCellWidget(row, self.ACTION_COLUMN, self._make_action_cell(job, row=row))
+        self.table.setCellWidget(
+            row, self.ACTION_COLUMN, self._make_action_cell(job, row=row, can_resubmit=can_resubmit)
+        )
 
-    def _make_action_cell(self, job: Job, *, row: int) -> RowControlsCell:
+    def _make_action_cell(self, job: Job, *, row: int, can_resubmit: bool) -> RowControlsCell:
         """Build a row's three action slots (see :meth:`slot_actions`)."""
 
         buttons: list[RowSlotButton] = []
@@ -621,16 +610,20 @@ class JobDashboard(QWidget):
             )
             buttons.append(button)
         cell = RowControlsCell(*buttons)
-        self._apply_slot_actions(cell, job, row=row)
+        self._apply_slot_actions(cell, job, row=row, can_resubmit=can_resubmit)
         return cell
 
-    def _apply_slot_actions(self, cell: RowControlsCell, job: Job, *, row: int) -> None:
+    def _apply_slot_actions(
+        self, cell: RowControlsCell, job: Job, *, row: int, can_resubmit: bool
+    ) -> None:
         """Show in each of a row's slots the action ``job``'s state calls for, or nothing.
 
         ``Resubmit…`` follows the context menu's rule for ``job`` alone
         (:meth:`action_applies`): where it does not apply it is greyed out, with
-        the menu's reason (:meth:`resubmit_blocked_reason`) as its tooltip. A
-        slot keeps its width whatever it shows, so the column's width never changes.
+        the menu's reason (:meth:`resubmit_blocked_reason`) as its tooltip;
+        ``can_resubmit`` is that rule's answer, asked once per row for this slot
+        and the status tooltip. A slot keeps its width whatever it shows, so the
+        column's width never changes.
         """
 
         for button, kind in zip(cell.row_controls, self.slot_actions(job), strict=True):
@@ -641,7 +634,7 @@ class JobDashboard(QWidget):
                     button.setText(text)
                 name_row_control(button, ACTION_TEXTS[kind].rstrip("…"), job.label, row=row)
             if kind in {"cancel", "resubmit"}:
-                applies = kind == "cancel" or self.action_applies(kind, job)
+                applies = kind == "cancel" or can_resubmit
                 reason = "" if applies else self.resubmit_blocked_reason([job])
                 if button.isEnabled() != applies:
                     button.setEnabled(applies)
@@ -673,9 +666,10 @@ class JobDashboard(QWidget):
             self._apply_label_cell(label_item, job, now=now)
         self._set_row_item_text(row, self.STAGE_COLUMN, job_stage_name(job.workflow_stage))
 
+        can_resubmit = self.action_applies("resubmit", job)
         status_item = table.item(row, self.STATUS_COLUMN)
         if status_item is not None:
-            self._apply_status_cell(status_item, job, now=now)
+            self._apply_status_cell(status_item, job, now=now, can_resubmit=can_resubmit)
 
         self._set_row_item_text(row, self.WHERE_COLUMN, job_where_text(job))
         self._set_row_item_text(row, self.RUNTIME_COLUMN, self._runtime_text(job))
@@ -692,7 +686,7 @@ class JobDashboard(QWidget):
         }
         action_cell = table.cellWidget(row, self.ACTION_COLUMN)
         if action_cell is not None:
-            self._apply_slot_actions(action_cell, job, row=row)
+            self._apply_slot_actions(action_cell, job, row=row, can_resubmit=can_resubmit)
         return changed
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
@@ -768,12 +762,15 @@ class JobDashboard(QWidget):
 
     # ----------------------------------------------------------- status cell
 
-    def _apply_status_cell(self, item: QTableWidgetItem, job: Job, *, now) -> None:
+    def _apply_status_cell(
+        self, item: QTableWidgetItem, job: Job, *, now, can_resubmit: bool
+    ) -> None:
         """Show the job's state with its reason or progress inline.
 
         The cell reads ``failed · SCF did not converge``, ``stopped · walltime``
-        or ``running · step 12 of 100``. Its tooltip explains the failure and
-        carries the last check's age and source; an active cluster job whose
+        or ``running · step 12 of 100``. Its tooltip gives a failure's cause and
+        at most one next step (:func:`failure_tooltip`), then the last check's
+        age and source; an active cluster job whose
         status may be out of date gets a small icon, with the reason in the
         tooltip.
         """
@@ -784,7 +781,7 @@ class JobDashboard(QWidget):
         reason = check_now_reason(job)
         if job.status == JobStatus.ENDED and job.end_reason != EndReason.CANCELLED:
             detail = failure_status_reason(job.end_reason, job.error_message)
-            tooltip_parts.append(self.failure_tooltip(job, check_now_reason=reason))
+            tooltip_parts.append(failure_tooltip(job, can_resubmit=can_resubmit))
         elif job.activity == JobActivity.RUNNING:
             progress = self._progress.progress_for(job.id)
             detail = progress_status_text(progress)
@@ -837,48 +834,23 @@ class JobDashboard(QWidget):
             lines.append(f"Stale: {stale_reason}")
         return lines
 
-    @classmethod
-    def failure_tooltip(cls, job: Job, *, check_now_reason: str = "") -> str:
-        """Return the status tooltip's explanation of why ``job`` ended.
-
-        ``check_now_reason`` is what the tooltip goes on to say about
-        ``Check now``; when there is one, it replaces the pointer to Inspect.
-        """
-
-        summary = failure_reason_summary(job.end_reason)
-        if job.end_reason in (None, EndReason.UNKNOWN):
-            message = failure_message_line(job.error_message)
-            if message:
-                if check_now_reason:
-                    return message
-                return f"{message}\n\nUse Inspect to see the job's logs."
-        # A launcher notice under a known cause adds nothing to its summary.
-        message = failure_message_line(job.error_message, fallback="")
-        parts = [summary]
-        if message and message != summary:
-            parts.append(message)
-        if job.end_reason == EndReason.WALLTIME:
-            parts.append(
-                cls._RESUMABLE_WALLTIME_NEXT_STEP
-                if job_resumes_from_checkpoint(job)
-                else cls._WALLTIME_NEXT_STEP
-            )
-        elif job.end_reason == EndReason.OUT_OF_MEMORY:
-            parts.append(OUT_OF_MEMORY_NEXT_STEP)
-        return "\n\n".join(parts)
-
     def refresh_job_status(self, job_id: UUID) -> None:
-        """Redraw the status cell of ``job_id``'s row, if it has one."""
+        """Redraw the status cell of ``job_id``'s row, if it has one and is active.
+
+        Progress shows only beside an active job. An ended job's progress is
+        cleared by the refresh that follows it, which redraws the whole row.
+        """
 
         document = self._deps.document()
         job = document.jobs.get(job_id) if document is not None else None
-        if job is None:
+        if job is None or job.status != JobStatus.ACTIVE:
             return
         for row in range(self.table.rowCount()):
             if self.job_id_at_row(row) == job_id:
                 item = self.table.item(row, self.STATUS_COLUMN)
                 if item is not None:
-                    self._apply_status_cell(item, job, now=utc_now())
+                    # An active job is never resubmitted, so the rule is not asked.
+                    self._apply_status_cell(item, job, now=utc_now(), can_resubmit=False)
                 break
 
     def _on_progress_changed(self, job_id: UUID, _progress: GeometryProgress | None) -> None:

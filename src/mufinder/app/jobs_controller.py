@@ -1454,8 +1454,9 @@ class JobsController(QObject):
     ) -> bool:
         """Connect to ``cluster`` for a submission, reusing a matching open connection.
 
-        Returns ``False`` after telling the user why when there are no
-        credentials or the connection fails.
+        A new connection is reported in the status bar, and the submission
+        carries on. Returns ``False`` after telling the user why when there are
+        no credentials or the connection fails.
         """
 
         reusing_connection = can_reuse_cluster_connection(
@@ -1482,10 +1483,9 @@ class JobsController(QObject):
             )
             return False
         if not reusing_connection:
-            QMessageBox.information(
-                self._parent(),
-                "Cluster connection successful",
-                f"Connected to {cluster.name} as {cluster.username}.",
+            # The submission carries on, so success is reported without a box.
+            self._deps.status_bar().showMessage(
+                f"Connected to {cluster.name} as {cluster.username}"
             )
         return True
 

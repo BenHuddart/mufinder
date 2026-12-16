@@ -142,10 +142,15 @@ def test_main_window_submit_jobs_on_cluster_creates_run_and_calls_runner(
         lambda _parent, title, _message: infos.append(title),
     )
 
+    status_messages: list[str] = []
+    window.statusBar().messageChanged.connect(status_messages.append)
+
     window._jobs.submit_jobs_on_cluster([job])
 
     assert connect_calls == [("alpha", None)]
-    assert infos == ["Cluster connection successful"]
+    # A new connection is reported in the status bar, and the submission carries on.
+    assert infos == []
+    assert status_messages[0] == "Connected to alpha as alice"
     assert len(submit_calls) == 1
     assert submit_calls[0]["seed_name"] == job.label
     assert job_status_word(job) == "queued"
@@ -429,7 +434,7 @@ def test_main_window_resubmits_failed_cluster_job_through_its_row_with_rebuilt_i
 
     window._jobs._on_resubmit_from_dashboard([job.id])
 
-    assert infos == ["Cluster connection successful"]
+    assert infos == []
     # Asked before anything is cleared, and again just before the delete.
     assert asked_scheduler == ["old99123", "old99123"]
     assert deleted == ["/remote/work/conv_ecut_300"]
@@ -578,7 +583,7 @@ def test_main_window_resubmit_passes_updated_resources_to_runner(
 
     window._jobs._on_resubmit_from_dashboard([job.id])
 
-    assert infos == ["Cluster connection successful"]
+    assert infos == []
     assert len(submit_calls) == 1
     assert submit_calls[0]["walltime"] == "168:00:00"
     assert submit_calls[0]["mem_per_cpu_gb"] == 8.0
