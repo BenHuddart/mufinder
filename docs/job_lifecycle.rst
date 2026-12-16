@@ -589,7 +589,8 @@ connection retried.
   ``execution_target``, and makes them in order as one task on the worker.
   Each cancel the scheduler takes emits ``job_cancelled`` as it is made. Those
   that raise are collected and emitted together as ``cancels_failed``
-  (``(job_id, remote_job_id, error, why)`` each; ``why`` is
+  (``(job_id, remote_job_id, error, why, cluster)`` each, ``cluster`` being
+  the cluster the cancel was meant for; ``why`` is
   ``CANCEL_NOT_CONNECTED`` when the worker was connected to another cluster
   and sent nothing, ``CANCEL_CONNECTION_LOST`` when the runner was no longer
   connected after the failure, and ``CANCEL_REFUSED`` otherwise) once the last
@@ -1024,12 +1025,13 @@ actions:
        job is looked at again: one that ended or left the project is skipped,
        after ``Reconnect and cancel`` one whose cluster is connected again is
        cancelled there without connecting, and nothing more is done once the
-       project is closed or replaced. A connection made for a cancel does not
-       start the check a connection otherwise starts
-       (``_on_cluster_connection_status_changed``), and the minute's check
-       leaves cluster jobs alone while it is made, so no check is queued on
-       the worker ahead of the cancels or reads a removed row's folder before
-       its removal ends; the next minute's check follows. The
+       project is closed or replaced. Until the question is settled, no check
+       of cluster jobs is queued: neither the one a new connection starts
+       (``_on_cluster_connection_status_changed``), also for a connection that
+       completes after its wait timed out, nor the minute's, which still
+       checks local jobs. So no check runs on the worker ahead of the cancels
+       or reads a removed row's folder before its removal ends; the next
+       minute's check follows. The
        status bar gives one message for the request, with what each job came
        to.
 

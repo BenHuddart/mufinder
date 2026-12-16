@@ -211,8 +211,9 @@ class ClusterController(QObject):
     # job_id, remote_job_id, error: a job submitted after its batch was
     # abandoned could not be cancelled on the scheduler.
     abandoned_job_cancel_failed = Signal(object, str, str)
-    # [(job_id, remote_job_id, error, why)]: the cancels of one :meth:`cancel`
-    # request that failed, reported once the last of them was tried. ``why``
+    # [(job_id, remote_job_id, error, why, cluster)]: the cancels of one
+    # :meth:`cancel` request that failed, reported once the last of them was
+    # tried, with the cluster each was meant for. ``why``
     # is ``CANCEL_CONNECTION_LOST`` when the connection was gone after it
     # failed (the runner closes a dead transport), ``CANCEL_NOT_CONNECTED``
     # when the worker was connected to another cluster and sent nothing, and
@@ -550,7 +551,7 @@ class ClusterController(QObject):
             self._async_task.emit(lambda: self._run_cancel(batch))
 
     def _run_cancel(self, requests: list[tuple[Any, str, str]]) -> None:
-        failures: list[tuple[Any, str, str, str]] = []
+        failures: list[tuple[Any, str, str, str, str]] = []
         for job_id, remote_job_id, cluster in requests:
             # Closing skips the cancels not yet made, as it skips queued work.
             if self._tasks.closing.is_set():
@@ -558,11 +559,13 @@ class ClusterController(QObject):
             try:
                 self._runner.cancel(job_id, remote_job_id, cluster)
             except NotConnectedToClusterError as exc:
-                failures.append((job_id, remote_job_id.strip(), str(exc), CANCEL_NOT_CONNECTED))
+                failures.append(
+                    (job_id, remote_job_id.strip(), str(exc), CANCEL_NOT_CONNECTED, cluster)
+                )
             except Exception as exc:  # noqa: BLE001 - reported to the GUI
                 error = str(exc) or type(exc).__name__
                 why = CANCEL_REFUSED if self._runner.is_connected else CANCEL_CONNECTION_LOST
-                failures.append((job_id, remote_job_id.strip(), error, why))
+                failures.append((job_id, remote_job_id.strip(), error, why, cluster))
         if failures:
             self._cancels_failed.emit(failures)
 

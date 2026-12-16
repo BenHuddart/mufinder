@@ -1317,10 +1317,10 @@ def test_the_cancels_of_one_request_that_fail_are_reported_together(controller) 
     # cluster than the connected one is not sent, and a drop loses the connection.
     assert reports == [
         [
-            ("a", "1", "scancel refused 1", CANCEL_REFUSED),
-            ("c", "3", "scancel refused 3", CANCEL_REFUSED),
-            ("e", "5", "Not connected to Redwood", CANCEL_NOT_CONNECTED),
-            ("d", "eof", "EOFError", CANCEL_CONNECTION_LOST),
+            ("a", "1", "scancel refused 1", CANCEL_REFUSED, "SCARF"),
+            ("c", "3", "scancel refused 3", CANCEL_REFUSED, "SCARF"),
+            ("e", "5", "Not connected to Redwood", CANCEL_NOT_CONNECTED, "Redwood"),
+            ("d", "eof", "EOFError", CANCEL_CONNECTION_LOST, "SCARF"),
         ]
     ]
     # The one the scheduler took is reported as it is made, before the failures.

@@ -407,7 +407,7 @@ def test_a_waiting_cluster_job_whose_cancel_failed_is_named_and_can_be_cancelled
     row.remove()
 
     main_window._cluster_runner.cancels_failed.emit(
-        [(row.job.id, "4242", "scancel failed", CANCEL_REFUSED)]
+        [(row.job.id, "4242", "scancel failed", CANCEL_REFUSED, CLUSTER)]
     )
 
     # Its row has gone, so the warning names it and says it may still be running.

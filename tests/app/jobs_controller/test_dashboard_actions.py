@@ -17,6 +17,7 @@ from PySide6.QtTest import QTest
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
+from mufinder.app.cluster_controller import CANCEL_NOT_CONNECTED
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.journal_widget import JournalWidget
@@ -1899,6 +1900,37 @@ def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
     window.close()
 
 
+def test_a_cancel_meant_for_another_cluster_is_named_by_that_cluster(
+    main_window, tmp_path, monkeypatch
+):
+    # The failure names the cluster the cancel was meant for, also once its job has
+    # left the project (another project opened meanwhile), never the connected one.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "other_project.mufinder", "OtherProject")
+    window._document = doc
+    _connected_to(window, "Redwood")
+    warnings: list[tuple] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, summary, checks=(), details=None: warnings.append(summary),
+    )
+
+    window._cluster_runner.cancels_failed.emit(
+        [(uuid4(), "412770", "Not connected to SCARF", CANCEL_NOT_CONNECTED, "SCARF")]
+    )
+
+    assert warnings == [
+        "MuFinder is not connected to SCARF, so a job (scheduler job 412770) was not "
+        "cancelled. If it is still queued or running, it carries on."
+    ]
+    assert window.statusBar().currentMessage() == (
+        "Could not cancel 1 job on SCARF: MuFinder is not connected to SCARF"
+    )
+    window.close()
+
+
 def test_cancel_cancels_local_jobs_before_the_cluster_ones(main_window, tmp_path, monkeypatch):
     # Issue 111: a killed local job's freed slot must not start a queued local job
     # still to be cancelled, so every local job is cancelled before a cluster
@@ -2207,17 +2239,20 @@ def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
         def setInterval(self, msec: int) -> None:
             super().setInterval(50 if msec == 180_000 else msec)
 
-    monkeypatch.setattr(jobs_controller_module, "QTimer", _QuickWatchdog)
     long_work = threading.Event()
     window._cluster_runner._async_task.emit(lambda: long_work.wait(10))
     cluster_worker.answers = ["reconnect", "keep"]
+    try:
+        with monkeypatch.context() as quick:
+            quick.setattr(jobs_controller_module, "QTimer", _QuickWatchdog)
+            window._jobs.cancel_jobs([on_redwood])
 
-    window._jobs.cancel_jobs([on_redwood])
-
-    assert cluster_worker.questions[1].text.startswith("Could not connect to Redwood")
-    assert window._cluster_runner.connected_cluster_name == "SCARF"
-    window._jobs.cancel_jobs([on_scarf])
-    long_work.set()
+        assert cluster_worker.questions[1].text.startswith("Could not connect to Redwood")
+        assert window._cluster_runner.connected_cluster_name == "SCARF"
+        window._jobs.cancel_jobs([on_scarf])
+    finally:
+        # The worker is never left blocked for the next test, whatever failed here.
+        long_work.set()
 
     assert pump_until(lambda: bool(warnings))
     assert not pump_until(lambda: len(warnings) > 1, timeout=0.2)
@@ -2249,6 +2284,50 @@ def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
 
     assert pump_until(lambda: on_scarf.status == JobStatus.ENDED)
     assert sent == [("SCARF", "412770")]
+    window.close()
+
+
+def test_no_cluster_check_is_queued_while_cancel_asks_again(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # A connection that completes after its wait timed out, while the question is
+    # asked again, starts no check, and the minute's check leaves cluster jobs alone.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "late_check.mufinder", "LateCheck")
+    job = _cluster_job(service, doc, "r0", "Redwood", "500")
+    window._document = doc
+
+    class _QuickWatchdog(jobs_controller_module.QTimer):
+        def setInterval(self, msec: int) -> None:
+            super().setInterval(50 if msec == 180_000 else msec)
+
+    long_work = threading.Event()
+    window._cluster_runner._async_task.emit(lambda: long_work.wait(10))
+    seen_while_asked: list[tuple] = []
+
+    def while_asked_again():
+        if len(cluster_worker.questions) == 2:
+            long_work.set()
+            assert pump_until(lambda: window._cluster_runner.connected_cluster_name == "Redwood")
+            window._jobs.check_jobs()
+            # Anything queued meanwhile has reached the worker by now.
+            done = threading.Event()
+            window._cluster_runner._async_task.emit(done.set)
+            assert pump_until(done.is_set)
+            seen_while_asked.extend(cluster_worker.events)
+
+    cluster_worker.on_question = while_asked_again
+    cluster_worker.answers = ["reconnect", "keep"]
+    try:
+        with monkeypatch.context() as quick:
+            quick.setattr(jobs_controller_module, "QTimer", _QuickWatchdog)
+            window._jobs.cancel_jobs([job])
+    finally:
+        long_work.set()
+
+    assert seen_while_asked == [("connect", "Redwood")]
+    assert job.status == JobStatus.ACTIVE
     window.close()
 
 

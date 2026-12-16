@@ -347,12 +347,11 @@ class JobsController(QObject):
         self._cluster_last_connected_name: str | None = None
         self._cluster_lost_names: set[str] = set()
         # While Cancel offers to reconnect, a failed cancel's status waits for
-        # the cancel's own, which then says both.
+        # the cancel's own, which then says both, and no check of cluster jobs
+        # is queued: on the worker it would run ahead of the cancels still to
+        # come (see _cancel_after_reconnecting).
         self._cancel_offers_open = 0
         self._held_cancel_reports: list[str] = []
-        # While Cancel reconnects, the connection's automatic check is not
-        # queued ahead of the cancels (see _cancel_after_reconnecting).
-        self._reconnecting_to_cancel = False
         self._cluster_status_tone = ClusterConnectionTone.NEUTRAL
         self._queue_refreshes_pending = 0
         # Every minute, check each active job: a local one against the local
@@ -1949,8 +1948,12 @@ class JobsController(QObject):
         looked at again after every question and connection: one that ended or
         left the project is skipped, and after ``Reconnect and cancel`` one
         whose cluster is connected again is cancelled there. A project closed
-        or replaced meanwhile ends it. A connection made here is not followed
-        by the automatic check a connection starts.
+        or replaced meanwhile ends it. Until it returns, no check of cluster
+        jobs is queued, neither the one a new connection starts (also one that
+        completes after its wait timed out) nor the minute's: on the worker
+        it would run ahead of the cancels still to come, and could read into a
+        removed row's folder before its removal ends. The next minute's check
+        follows.
         """
 
         set_up = self._cluster_names_set_up()
@@ -2006,15 +2009,7 @@ class JobsController(QObject):
             failures: list[tuple[str, WarningText]] = []
             unreached: dict[str, Sequence[Job]] = {}
             for target, group in groups.items():
-                # The check a new connection starts, or the minute's check if it
-                # falls due meanwhile, would be queued on the worker ahead of these
-                # cancels, and a removed row's folder may be read into before its
-                # removal ends; the next minute's check follows instead.
-                self._reconnecting_to_cancel = True
-                try:
-                    name, warning = self._reconnect_to_cluster(target)
-                finally:
-                    self._reconnecting_to_cancel = False
+                name, warning = self._reconnect_to_cluster(target)
                 if self._document is not document:
                     return
                 if warning is not None:
@@ -3083,7 +3078,7 @@ class JobsController(QObject):
         # table follows it at once instead of waiting for the next queue poll.
         if self._document is not None:
             self._deps.refresh_jobs_table()
-            if connected and not self._reconnecting_to_cancel:
+            if connected and not self._cancel_offers_open:
                 self._job_execution.check_cluster_jobs(skip_if_busy=True)
 
     def sync_cluster_status_widgets(self) -> None:
@@ -3197,7 +3192,7 @@ class JobsController(QObject):
             details=message,
         )
 
-    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str, str]]) -> None:
+    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str, str, str]]) -> None:
         """Say which cancels of one request the cluster did not make; the jobs stay active.
 
         When the connection was lost, the status bar shows it as lost before
@@ -3212,10 +3207,11 @@ class JobsController(QObject):
         named: list[tuple[str, str, str]] = []
         cluster = ""
         reasons: set[str] = set()
-        for job_id, remote_job_id, error, why in failures:
+        for job_id, remote_job_id, error, why, meant_for in failures:
             job = jobs.get(job_id)
             named.append((f"'{job.label}'" if job is not None else "a job", remote_job_id, error))
-            cluster = cluster or (job.execution_target.strip() if job is not None else "")
+            # The cluster the cancel was meant for, even once its job left the project.
+            cluster = cluster or meant_for.strip()
             reasons.add(why)
         # A lost connection says the most about what to do next, then another cluster.
         why = next(
@@ -3401,14 +3397,14 @@ class JobsController(QObject):
         and stopped otherwise. On project open a local job stopped as
         ``interrupted`` is also completed when its folder now holds complete
         output from its run. Cluster jobs are asked about on the worker, unless
-        an earlier check is still running there, or ``Cancel`` is reconnecting
-        (the check would be queued ahead of its cancels); their evidence
-        arrives later.
+        an earlier check is still running there, or ``Cancel`` is offering to
+        reconnect (the check would be queued ahead of its cancels); their
+        evidence arrives later.
         """
 
         if self._document is None:
             return
-        if not self._reconnecting_to_cancel:
+        if not self._cancel_offers_open:
             self._job_execution.check_cluster_jobs(skip_if_busy=True)
         stopped = settled = 0
         local_updates = self._job_execution.check_local_jobs(include_interrupted=project_opened)
