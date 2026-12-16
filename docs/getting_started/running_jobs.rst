@@ -979,8 +979,8 @@ no recognised cause, shows the line of the recorded message that says what
 happened instead (``failed · SCF did not converge``). Hovering the cell shows a
 one-sentence explanation followed by that line.
 
-A local run records everything the process wrote to its error stream, and for
-an MPI run most of that is the launcher's notice. The line shown skips blank
+A local run that exits with an error records everything the process wrote to
+its error stream, and for an MPI run most of that is the launcher's notice. The line shown skips blank
 lines, ruled lines, Open MPI's ``MPI_ABORT was invoked …`` notice with the
 launcher's report of the abort and its ``more processes have sent help
 message`` lines, MPICH's ``application called MPI_Abort`` line, and, after an

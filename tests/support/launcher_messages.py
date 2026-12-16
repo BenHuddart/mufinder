@@ -99,12 +99,19 @@ available for use.
 {_RULE}
 """
 
-#: The same failure on an install whose launcher help files are missing.
-NOT_ENOUGH_SLOTS_WITHOUT_HELP_FILES = f"""{_RULE}
+
+def missing_help_notice(topic: str) -> str:
+    """Return the notice a launcher whose help files are missing prints for ``topic``."""
+
+    return f"""{_RULE}
 Sorry!  You were supposed to get help about:
-    prte-rmaps-base:alloc-error
+    {topic}
 But I couldn't open the help file:
     /usr/lib/x86_64-linux-gnu/prrte3/share/prte/help-prte-rmaps-base.txt: No such file or directory.
 Sorry!
 {_RULE}
 """
+
+
+#: Too few slots, on an install whose launcher help files are missing.
+NOT_ENOUGH_SLOTS_WITHOUT_HELP_FILES = missing_help_notice("prte-rmaps-base:alloc-error")

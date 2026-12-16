@@ -43,6 +43,7 @@ from tests.support.launcher_messages import (
     OPEN_MPI_5_ABORT_NOTICE,
     OPEN_MPI_5_ABORT_WITHOUT_HELP_FILES,
     OPEN_MPI_ABORT_NOTICE,
+    missing_help_notice,
 )
 
 
@@ -406,6 +407,17 @@ def test_evidence_taken_from_the_recorded_message_is_not_repeated(tmp_path: Path
             NOT_ENOUGH_SLOTS_WITHOUT_HELP_FILES,
             "MPI launcher error: prte-rmaps-base:alloc-error",
         ),
+        # A process killed by a signal is a cause, and a topic may hold spaces.
+        (
+            None,
+            missing_help_notice("prun:proc-aborted-strsignal"),
+            "MPI launcher error: prun:proc-aborted-strsignal",
+        ),
+        (
+            None,
+            missing_help_notice("prte-rmaps-base:binding not supported"),
+            "MPI launcher error: prte-rmaps-base:binding not supported",
+        ),
         (None, "application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0\n", NO_STATED_CAUSE),
         # Without an abort to explain the stop, a component's own line is all there is.
         (None, _TCP_COMPONENT_LINE, _TCP_COMPONENT_LINE),
@@ -425,6 +437,8 @@ def test_evidence_taken_from_the_recorded_message_is_not_repeated(tmp_path: Path
         "executable-not-found",
         "not-enough-slots",
         "not-enough-slots-without-help-files",
+        "killed-by-signal-without-help-files",
+        "topic-with-spaces-without-help-files",
         "mpich-abort",
         "component-line-without-abort",
     ],

@@ -142,7 +142,9 @@ _RULED_LINE = re.compile(r"^[-=*_~#]{5,}$")
 # report of the abort: in full, or as the topic name when its help file is missing.
 _MPI_ABORT_NOTICE = re.compile(r"^MPI_ABORT was invoked\b", re.IGNORECASE)
 _MPI_ABORT_REPORT = re.compile(r'calling\s+"abort"', re.IGNORECASE)
-_MISSING_HELP_FILE = re.compile(r"^Sorry!\s+You were supposed to get help about:\s*(\S+)")
+_MISSING_HELP_FILE = re.compile(r"^Sorry!\s+You were supposed to get help about:$")
+# The topics of those two notices; other topics (a process killed by a signal) are causes.
+_ABORT_HELP_TOPIC = re.compile(r"(?:^|[:/ ])(?:proc-ordered-abort|mpi-abort)$")
 # Lines outside a ruled notice that say nothing about the cause: Open MPI's
 # help-aggregation lines after a notice, and MPICH's one-line abort notice.
 _LAUNCHER_HELP_LINE = re.compile(
@@ -208,15 +210,10 @@ def failure_message_line(message: str | None, *, fallback: str = NO_STATED_CAUSE
     text = (message or "").strip()
     if not text:
         return ""
-    aborted = False
-    candidates: list[tuple[bool, str]] = []
-    for kind, line in _message_parts(text):
-        if kind == "abort":
-            aborted = True
-        elif line:
-            candidates.append((kind == "component", line))
-    for is_component, line in candidates:
-        if not (is_component and aborted):
+    parts = _message_parts(text)
+    aborted = any(kind == "abort" for kind, _line in parts)
+    for kind, line in parts:
+        if line and not (kind == "component" and aborted):
             return line
     return fallback
 
@@ -261,10 +258,11 @@ def _notice_part(lines: Sequence[str]) -> tuple[str, str]:
     whole = " ".join(" ".join(lines).split())
     if _MPI_ABORT_NOTICE.match(first) or _MPI_ABORT_REPORT.search(whole):
         return ("abort", "")
-    missing_help = _MISSING_HELP_FILE.match(whole)
-    if missing_help is not None:
-        topic = missing_help.group(1)
-        if "abort" in topic.lower():
+    content = [line for line in lines if line]
+    if len(content) > 1 and _MISSING_HELP_FILE.match(" ".join(content[0].split())):
+        # The topic is the next line, and may hold spaces (``binding not supported``).
+        topic = content[1]
+        if _ABORT_HELP_TOPIC.search(topic):
             return ("abort", "")
         return ("line", f"MPI launcher error: {topic}")
     return ("line", _SENTENCE_BREAK.split(first, maxsplit=1)[0].rstrip(":"))
