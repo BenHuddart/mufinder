@@ -819,11 +819,12 @@ for the current row.
    job you don't cancel stays active in the Job Dashboard. A job whose row you
    removed stays on the Job Dashboard until its cancel is confirmed: after a
    failed cancel, or when you answered ``Don't cancel``, it stays active there
-   with ``Cancel``, and the removal's status bar message says how many jobs it
-   left active.
+   with ``Cancel``. After ``Don't cancel``, the removal's status bar message
+   says how many jobs you left active.
 
    If you close MuFinder while ``Cancel`` is connecting, nothing more is asked
-   or cancelled; the jobs stay as they were.
+   or cancelled; the jobs stay as they were. A removal waiting on that
+   ``Cancel`` stops too, with its rows and files as they were.
 
 ``Inspect…``
    Shows why a failed or stopped job failed (see `When a job fails`_). On a

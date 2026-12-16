@@ -1027,7 +1027,11 @@ actions:
        cancelled there without connecting, and nothing more is done once the
        project is closed or replaced, or once the window is closing
        (``ClusterController.closing``): then nothing more is asked, connected
-       to or cancelled, and the jobs stay as they are. When a removal calls
+       to or cancelled (no credentials or host key either), and the jobs stay
+       as they are; a removal whose question was open then stops before it
+       changes anything (``cancel_jobs`` raises ``BlockingCallCancelled``), so
+       it neither removes files nor saves the project after the window's own
+       save question. When a removal calls
        ``cancel_jobs`` (``removing_rows``, the number of rows it takes with
        the jobs, passed through the controller context's ``cancel_jobs`` by
        ``WorkflowJobController.clean_up_removed_rows``), every question,
@@ -1035,7 +1039,8 @@ actions:
        choose. If you don't cancel, the job stays active in the Job
        Dashboard.`` (``The rows are removed`` and ``the jobs stay`` for
        several), since the removal was confirmed before it; ``cancel_jobs``
-       returns how many jobs were left so, and the removal's status says
+       returns how many jobs were left so (a cancel that fails is reported
+       on its own), and the removal's status says
        ``left N jobs active in the Job Dashboard``
        (``WorkflowJobController.with_jobs_left_active``). A plain cancel passes
        no rows and shows neither. Until the question is settled, no check

@@ -1292,7 +1292,7 @@ def test_remove_keys_cancels_active_magres_job_and_keeps_row_when_file_question_
     assert job_dir.is_dir()
 
     # Choosing delete cancels the active job, removes its folder and drops the row.
-    def _cancel(jobs) -> None:
+    def _cancel(jobs, **_kw) -> None:
         cancelled.append(list(jobs))
         for item in jobs:
             item.status = JobStatus.ENDED

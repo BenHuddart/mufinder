@@ -770,7 +770,7 @@ def test_energy_barriers_path_removal_cancels_a_running_job_before_its_record_go
     running.status = JobStatus.ACTIVE
     record_there: list[bool] = []
     # The cancel is confirmed at once, so the record goes with its path.
-    window.cancel_jobs = lambda cancelled: (
+    window.cancel_jobs = lambda cancelled, **_kw: (
         record_there.extend(
             job.id in document.jobs and (output_root / job.label).is_dir() for job in cancelled
         )

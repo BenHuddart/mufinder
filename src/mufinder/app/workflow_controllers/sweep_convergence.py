@@ -98,6 +98,7 @@ from mufinder.services.definition_mappings import sweep_definition_has_context
 from mufinder.workflow import StructureBridgeError, structure_to_spec
 from mufinder.workflow.types import JobSpec
 
+from mufinder.app.blocking_call import BlockingCallCancelled
 from mufinder.app.convergence_adapter import convergence_job_name, expand_convergence_jobs
 from mufinder.app.convergence_types import (
     ROWS_FROM_DEFINITION_FIELD,
@@ -1277,9 +1278,13 @@ class SweepConvergenceController(WorkflowJobController):
         shown = self.active_definition() is definition
         plan = [self.removal_cleanup_item(key, (definition, config), others=others) for key in keys]
         # The rows whose job stays with another sweep go too, with the sweep.
-        outcome = self.clean_up_removed_rows(
-            plan, rows_alongside=len(self.sweep_keys(definition)) - len(keys)
-        )
+        try:
+            outcome = self.clean_up_removed_rows(
+                plan, rows_alongside=len(self.sweep_keys(definition)) - len(keys)
+            )
+        except BlockingCallCancelled:
+            # The window closed while a cancel reconnected: nothing has changed.
+            return
         if outcome.cancelled:
             return
         removed: list[Any] = []

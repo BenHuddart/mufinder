@@ -578,6 +578,45 @@ def test_removing_a_sweep_whose_job_cancel_is_declined_says_the_job_stays_active
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_removal_the_closing_window_stops_at_its_cancel_changes_nothing(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    # The window closes while Remove sweep's cancel reconnects: the sweep, its job
+    # record and its folder stay, and nothing is saved.
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    window._jobs.check_timer.stop()
+    job = jobs[page.finished[0]]
+    set_job_state(job, "running")
+    job.execution_target = "SCARF"
+    job.remote_job_id = "4242"
+    window._refresh_jobs_table()
+    window._project_service.save_project(window._document)
+    folder = window._document.project_root / "files" / page.controller.output_folder / job.label
+    folder.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "delete")
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "reconnect")
+
+    def reconnect(target):
+        # As closing the window does: the connection is closed under the connect.
+        monkeypatch.setattr(window._cluster_runner, "_closing", True)
+        return target, None
+
+    monkeypatch.setattr(window._jobs, "_reconnect_to_cluster", reconnect)
+    saved: list[object] = []
+    monkeypatch.setattr(window._project_service, "save_project", saved.append)
+    first = page.controller.listed_sweeps()[0]
+
+    _menu_action(page, 0, "Remove sweep").trigger()
+
+    assert first.id in window._document.calculations
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert window._document.jobs.get(job.id) is job and job.status == JobStatus.ACTIVE
+    assert folder.is_dir()
+    assert saved == []
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
 def test_delete_and_backspace_do_not_remove_a_sweep(
     main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
 ) -> None:

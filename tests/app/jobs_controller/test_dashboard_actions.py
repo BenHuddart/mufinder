@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mufinder.services.job_monitoring import cancel_not_sent_to_cluster, job_status_word
+from dataclasses import replace
 import logging
 import threading
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,12 @@ from mufinder.domain.models import CalculationRun, ProvenanceRecord
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import job_stage_key, job_stage_name
-from mufinder.services.ssh_client import SSHAuthenticationError, SSHCredentials, SignInFailure
+from mufinder.services.ssh_client import (
+    SSHAuthenticationError,
+    SSHCredentials,
+    SSHUnknownHostKeyError,
+    SignInFailure,
+)
 from tests.support.jobs import make_job, set_job_state
 from mufinder.domain.text import plural
 from tests.support.cluster_ssh import FakeSSH
@@ -2287,31 +2293,70 @@ def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
     window.close()
 
 
+@pytest.mark.parametrize("asks", ["nothing", "password", "host_key"])
 def test_closing_the_window_while_cancel_connects_asks_and_cancels_nothing_more(
-    main_window, tmp_path, cluster_worker, monkeypatch
+    main_window, tmp_path, cluster_worker, monkeypatch, asks
 ):
     # The window closes while Cancel's reconnect is connecting: the connection is
-    # closed under it and fails, and nothing more is asked, connected to or cancelled.
+    # closed under it and fails, and nothing more is asked (no question, password or
+    # host key), connected to or cancelled.
     window = main_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "close_connecting.mufinder", "CloseConnecting")
     on_redwood = _cluster_job(service, doc, "r0", "Redwood", "500")
     on_glamdring = _cluster_job(service, doc, "g0", "Glamdring", "300")
     window._document = doc
+    redwood = _cluster("Redwood")
+    if asks == "password":
+        redwood = replace(redwood, auth_method="password")
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_cluster_configs",
+        lambda _settings: [redwood, _cluster("Glamdring")],
+    )
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "prompt_for_cluster_credentials",
+        lambda _parent, config: prompts.append(f"credentials {config.name}"),
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "prompt_to_trust_host_key",
+        lambda _parent, config, _error: prompts.append(f"host key {config.name}"),
+    )
     closing = window._cluster_runner._tasks.closing
+    connecting = threading.Event()
 
     def connect_until_closed():
         # Connecting while the window closes; closing ends the connection attempt.
-        if closing.wait(10):
-            cluster_worker.failing.add("Redwood")
+        connecting.set()
+        if closing.wait(10) and asks == "host_key":
+            raise SSHUnknownHostKeyError(
+                hostname="redwood.invalid",
+                port=22,
+                algorithm="ssh-ed25519",
+                fingerprint_sha256="SHA256:test",
+                key_base64="AAAA",
+            )
+        cluster_worker.failing.add("Redwood")
+
+    def close_once_connecting():
+        # Closes only once the worker is inside the connect, as when the user closes
+        # the window while its progress shows.
+        if connecting.is_set():
+            window.close()
+        else:
+            QTimer.singleShot(10, close_once_connecting)
 
     cluster_worker.connect_hook = connect_until_closed
     cluster_worker.answers = ["reconnect", "keep"]
-    QTimer.singleShot(0, window.close)
+    QTimer.singleShot(0, close_once_connecting)
 
     window._jobs.cancel_jobs([on_redwood, on_glamdring])
 
     assert len(cluster_worker.questions) == 1
+    assert prompts == []
     assert cluster_worker.events == [("connect", "Redwood")]
     for job in (on_redwood, on_glamdring):
         assert job.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(job)

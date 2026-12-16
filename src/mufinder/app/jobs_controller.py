@@ -27,7 +27,7 @@ from uuid import UUID
 from dataclasses import dataclass, field
 
 from mufinder.app.action_errors import run_guarded_action
-from mufinder.app.blocking_call import run_blocking_call
+from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
 from mufinder.app.job_dashboard import ClusterQueueStatus, JobDashboard
 import logging
 from mufinder.domain.models import Result
@@ -1894,7 +1894,9 @@ class JobsController(QObject):
         removal is taking away with these jobs (none for a plain cancel): the
         question then says the rows go whatever the answer. The return value
         counts the jobs the user chose not to cancel, so a removal can say they
-        stay active.
+        stay active. When the window closes while a removal's question or
+        reconnect is open, :class:`BlockingCallCancelled` is raised instead, so
+        the removal stops before anything changes.
         """
 
         document = self._document
@@ -1924,6 +1926,10 @@ class JobsController(QObject):
                 )
             finally:
                 self._cancel_offers_open -= 1
+            if removing_rows and self._cluster_runner.closing:
+                # The window closed meanwhile: the removal stops before it changes anything,
+                # so it neither saves the project nor touches files after the window went.
+                raise BlockingCallCancelled("the window closed while Cancel was reconnecting")
         held: list[str] = []
         if not self._cancel_offers_open:
             held, self._held_cancel_reports = self._held_cancel_reports, []
@@ -3285,6 +3291,9 @@ class JobsController(QObject):
             error = self.await_cluster_connect(config, credentials=credentials)
             if error is None:
                 return
+            if self._cluster_runner.closing:
+                # Nothing more is asked once the window is closing.
+                raise error
             if isinstance(error, SSHUnknownHostKeyError):
                 if error.endpoint in trusted_endpoints:
                     raise error
@@ -3365,7 +3374,8 @@ class JobsController(QObject):
         """Connect to cluster ``target`` as ``Refresh Queue`` does, asking for credentials if needed.
 
         Returns the cluster's configured name and ``None`` once connected, or
-        the warning saying why it could not be.
+        the warning saying why it could not be. Once the window is closing it
+        asks for no credentials or host key.
         """
 
         config = next(
@@ -3387,7 +3397,8 @@ class JobsController(QObject):
             needs_credentials = auth_method == "password" or (
                 isinstance(exc, SSHAuthenticationError) and exc.secret_may_help
             )
-            if not needs_credentials:
+            # Nothing more is asked once the window is closing.
+            if not needs_credentials or self._cluster_runner.closing:
                 return config.name, format_cluster_connection_error(config, exc)
         credentials = prompt_for_cluster_credentials(self._parent(), config)
         if credentials is None:

@@ -573,6 +573,35 @@ def test_removing_a_row_offers_to_reconnect_once_its_questions_are_answered(
         assert row.job.id not in main_window._document.jobs
 
 
+@pytest.mark.parametrize("page", SOME_PAGES)
+def test_a_removal_whose_reconnect_the_closing_window_ends_changes_nothing(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str
+) -> None:
+    # The window closes while the removal's reconnect connects: the removal stops
+    # before anything changes, so it neither saves over a Don't save nor removes files.
+    row = _row(main_window, tmp_path, monkeypatch, page, target=CLUSTER, remote_job_id="4242")
+    asked = _answer_file_questions(monkeypatch, offer="reconnect")
+    saved: list[object] = []
+    monkeypatch.setattr(main_window._project_service, "save_project", saved.append)
+
+    def reconnect(target: str) -> tuple[str, WarningText]:
+        # As closing the window does: the connection is closed under the connect.
+        monkeypatch.setattr(main_window._cluster_runner, "_closing", True)
+        return target, WarningText("Could not connect to SCARF.", (), "closed while connecting")
+
+    monkeypatch.setattr(main_window._jobs, "_reconnect_to_cluster", reconnect)
+
+    row.remove()
+
+    assert asked.count("Cluster not connected") == 1
+    assert row.on_page()
+    assert row.folder.exists()
+    assert main_window._document.jobs.get(row.job.id) is row.job
+    assert row.job.status == JobStatus.ACTIVE
+    assert not cancel_not_sent_to_cluster(row.job)
+    assert saved == []
+
+
 @pytest.mark.parametrize(
     "scheduler", [SchedulerState.CANCELLED, SchedulerState.COMPLETED, SchedulerState.FAILED]
 )

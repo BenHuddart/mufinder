@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from mufinder.app.blocking_call import BlockingCallCancelled
 from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
 from mufinder.app.workflow_table_utils import (
     CANCEL_ACTION_TEXT,
@@ -272,6 +273,31 @@ def test_removing_a_running_job_cancels_it_first_and_says_so(
     assert scene.cancel_rows == [1]
     assert job.id not in scene.document.jobs
     assert scene.jobs[1].id in scene.document.jobs
+
+
+@pytest.mark.parametrize("name", cases("running_job_cancelled_before_record_goes"))
+def test_a_removal_the_closing_window_stops_at_its_cancel_changes_nothing(
+    window, tmp_path, monkeypatch, name
+) -> None:
+    # Cancel raises BlockingCallCancelled when the window closes while a removal's
+    # reconnect is open: every table's removal then stops with its rows, job records
+    # and files as they were.
+    scene = _open(window, tmp_path, monkeypatch, name, "running", "failed")
+    answer_questions(scene, monkeypatch, files=("delete",))
+    stopped: list[int] = []
+
+    def closing_cancel(jobs, *, removing_rows: int = 0) -> int:
+        stopped.append(removing_rows)
+        raise BlockingCallCancelled("the window closed while Cancel was reconnecting")
+
+    monkeypatch.setattr(window._jobs, "cancel_jobs", closing_cancel)
+    select_rows(scene, [0])
+    before = snapshot(scene)
+
+    remove(scene, [0], "Delete", monkeypatch)
+
+    assert stopped == [1]
+    _assert_unchanged(before, snapshot(scene))
 
 
 @pytest.mark.parametrize("name", cases("every_question_before_any_change"))
