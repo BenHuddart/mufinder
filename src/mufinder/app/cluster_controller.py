@@ -537,7 +537,7 @@ class ClusterController(QObject):
             try:
                 self._runner.cancel(job_id, remote_job_id)
             except Exception as exc:  # noqa: BLE001 - reported to the GUI
-                failures.append((job_id, remote_job_id.strip(), str(exc)))
+                failures.append((job_id, remote_job_id.strip(), str(exc) or type(exc).__name__))
         if failures:
             self._cancels_failed.emit(failures)
 

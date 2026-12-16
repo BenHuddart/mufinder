@@ -173,6 +173,9 @@ class _FakeRunner(QObject):
         self.calls.append(("cancel", job_id, remote_job_id))
         if self.on_cancel is not None:
             self.on_cancel()
+        if remote_job_id == "eof":
+            # As paramiko can when the connection drops: an error with no message.
+            raise EOFError()
         if remote_job_id in self.cancel_refuses:
             raise ConnectionError(f"scancel refused {remote_job_id}")
         self.job_cancelled.emit(job_id)
@@ -1285,14 +1288,21 @@ def test_the_cancels_of_one_request_that_fail_are_reported_together(controller) 
     reports: list[object] = []
     ctrl.cancels_failed.connect(reports.append)
 
-    ctrl.cancel([("a", "1"), ("b", "2"), ("c", "3")])
+    ctrl.cancel([("a", "1"), ("b", "2"), ("c", "3"), ("d", "eof")])
 
     assert pump_until(lambda: bool(reports))
     assert not pump_until(lambda: len(reports) > 1, timeout=0.2)
-    assert reports == [[("a", "1", "scancel refused 1"), ("c", "3", "scancel refused 3")]]
+    # An error with no message is named by its type, so Details is never empty.
+    assert reports == [
+        [
+            ("a", "1", "scancel refused 1"),
+            ("c", "3", "scancel refused 3"),
+            ("d", "eof", "EOFError"),
+        ]
+    ]
     # The one the scheduler took is reported as it is made, before the failures.
     assert cancelled == ["b"]
-    assert [call[1] for call in fake.calls if call[0] == "cancel"] == ["a", "b", "c"]
+    assert [call[1] for call in fake.calls if call[0] == "cancel"] == ["a", "b", "c", "d"]
 
 
 def test_closing_stops_a_cancel_request_between_its_jobs(controller) -> None:
@@ -1301,9 +1311,13 @@ def test_closing_stops_a_cancel_request_between_its_jobs(controller) -> None:
     fake.on_cancel = ctrl._tasks.closing.set
 
     ctrl.cancel([("a", "1"), ("b", "2")])
+    # The closing disconnect's queue runs even while closing: once this marker
+    # has run, the cancel request has finished.
+    done = threading.Event()
+    ctrl._final_task.emit(done.set)
 
-    assert pump_until(lambda: ("cancel", "a", "1") in fake.calls)
-    assert not pump_until(lambda: ("cancel", "b", "2") in fake.calls, timeout=0.2)
+    assert done.wait(2.0)
+    assert [call for call in fake.calls if call[0] == "cancel"] == [("cancel", "a", "1")]
 
 
 @pytest.mark.parametrize("path", ["abandoned batch", "cancel request"])
