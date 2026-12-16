@@ -9,12 +9,14 @@ import pytest
 from PySide6.QtWidgets import QLabel
 
 from mufinder.app.failed_job_dialog import (
+    CAUSES_SHOWN,
+    JOB_LINES_IN_ALL,
     JOB_LINES_PER_CAUSE,
     FailedJobAction,
     FailedJobDialog,
     failure_title,
 )
-from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE, FailedJobReport
+from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_STEPS, FailedJobReport
 
 
 def _report(
@@ -22,8 +24,10 @@ def _report(
     *,
     headline: str = "CASTEP exited with status 1: SCF cycles did not converge",
     status: str = "failed",
-    notes: tuple[str, ...] = (),
-    log_excerpt: str = "",
+    facts: tuple[tuple[str, str], ...] = (),
+    next_steps_lead: str = "",
+    next_steps: tuple[str, ...] = (),
+    details: tuple[tuple[str, str], ...] = (),
     output_directory: Path | None = None,
 ) -> FailedJobReport:
     return FailedJobReport(
@@ -31,8 +35,10 @@ def _report(
         label=label,
         status=status,
         headline=headline,
-        notes=notes,
-        log_excerpt=log_excerpt,
+        facts=facts,
+        next_steps_lead=next_steps_lead,
+        next_steps=next_steps,
+        details=details,
         output_directory=output_directory,
     )
 
@@ -50,17 +56,50 @@ def _texts(dialog: FailedJobDialog) -> list[str]:
     return [label.text() for label in dialog.findChildren(QLabel)]
 
 
-def test_one_job_shows_its_headline_and_notes(qapp) -> None:
-    dialog = _dialog([_report(notes=("The job's output folder was not found.",))])
+_OOM_FACTS = (
+    ("CASTEP's estimate", "3128.4 MB per process (real use is often higher)"),
+    ("Run", "4 k-points on 32 MPI processes"),
+)
+
+
+def test_one_job_shows_headline_facts_and_next_steps_in_order(qapp) -> None:
+    lead, steps = OUT_OF_MEMORY_STEPS
+    dialog = _dialog(
+        [
+            _report(
+                "mu_site_4",
+                headline="Ran out of memory",
+                facts=_OOM_FACTS,
+                next_steps_lead=lead,
+                next_steps=steps,
+            )
+        ]
+    )
 
     assert dialog.windowTitle() == "Failed job"
-    assert _texts(dialog)[:3] == [
+    assert _texts(dialog) == [
+        "mu_site_4 failed",
+        "Ran out of memory",
+        "CASTEP's estimate",
+        "3128.4 MB per process (real use is often higher)",
+        "Run",
+        "4 k-points on 32 MPI processes",
+        "To run it again, request either:",
+        "• more memory per core\n• more cores per job, so each process holds less",
+    ]
+    # Nothing to put under Details, so there is no Details.
+    assert dialog.details_toggle is None
+    assert dialog.open_folder_button is None
+    dialog.close()
+
+
+def test_a_report_with_only_a_headline_shows_only_the_headline(qapp) -> None:
+    dialog = _dialog([_report()])
+
+    assert _texts(dialog) == [
         "Muon_relax_0008 failed",
         "CASTEP exited with status 1: SCF cycles did not converge",
-        "The job's output folder was not found.",
     ]
-    assert dialog.log_toggle is None
-    assert dialog.open_folder_button is None
     dialog.close()
 
 
@@ -125,19 +164,33 @@ def test_close_answers_no_action(qapp) -> None:
     assert dialog.action() is None
 
 
-def test_log_excerpt_is_collapsed_until_asked_for(qapp) -> None:
-    dialog = _dialog([_report(log_excerpt="[job.err]\n2: fatal error")])
+_DETAILS = (
+    ("Recorded message", "process failed\nwith more lines"),
+    ("From job.err", "fatal error"),
+    ("Log excerpt", "[job.err]\n2: fatal error"),
+)
+
+
+def test_details_are_collapsed_until_asked_for(qapp) -> None:
+    dialog = _dialog([_report(details=_DETAILS)])
     dialog.show()
 
-    assert dialog.log_toggle is not None
-    assert not dialog.log_view.isVisible()
-    assert dialog.log_view.isReadOnly()
-    assert dialog.log_view.toPlainText() == "[job.err]\n2: fatal error"
+    assert dialog.details_toggle is not None
+    assert dialog.details_toggle.text() == "Details"
+    assert not dialog.details_view.isVisible()
+    assert dialog.details_view.isReadOnly()
+    assert dialog.details_view.toPlainText() == (
+        "Recorded message\nprocess failed\nwith more lines\n\n"
+        "From job.err\nfatal error\n\n"
+        "Log excerpt\n[job.err]\n2: fatal error"
+    )
+    # The recorded message is in Details only, never under the headline.
+    assert "process failed" not in "\n".join(_texts(dialog))
 
-    dialog.log_toggle.click()
-    assert dialog.log_view.isVisible()
-    dialog.log_toggle.click()
-    assert not dialog.log_view.isVisible()
+    dialog.details_toggle.click()
+    assert dialog.details_view.isVisible()
+    dialog.details_toggle.click()
+    assert not dialog.details_view.isVisible()
     dialog.close()
 
 
@@ -148,9 +201,11 @@ def test_several_jobs_are_listed_one_per_line_under_their_cause(qapp) -> None:
             "a",
             headline=walltime,
             status="stopped",
-            notes=("The job's output folder was not found.",),
+            facts=(("Output folder", "Not found"),),
+            next_steps_lead="To run it again:",
+            next_steps=("'Resubmit…' with a longer 'Maximum runtime'",),
         ),
-        _report("b", headline="exit 137", log_excerpt="[b.err]\n1: error"),
+        _report("b", headline="exit 137", details=(("Log excerpt", "[b.err]\n1: error"),)),
         _report("c", headline=walltime, status="stopped"),
     ]
     dialog = _dialog(reports, can_continue=False)
@@ -158,8 +213,12 @@ def test_several_jobs_are_listed_one_per_line_under_their_cause(qapp) -> None:
     assert dialog.windowTitle() == "Failed jobs"
     assert _texts(dialog) == ["3 jobs failed or stopped", walltime, "• a\n• c", "exit 137", "• b"]
     assert dialog.open_folder_button is None
-    assert dialog.log_view.toPlainText() == (
-        "=== a ===\nThe job's output folder was not found.\n\n=== b ===\n[b.err]\n1: error"
+    # Each job's whole report is in Details under its name.
+    assert dialog.details_view.toPlainText() == (
+        f"=== a ===\n{walltime}\nOutput folder: Not found\nTo run it again:\n"
+        "• 'Resubmit…' with a longer 'Maximum runtime'\n\n"
+        "=== b ===\nexit 137\n\nLog excerpt\n[b.err]\n1: error\n\n"
+        f"=== c ===\n{walltime}"
     )
     dialog.close()
 
@@ -175,6 +234,25 @@ def test_a_long_cause_group_is_cut_with_a_count(qapp) -> None:
     dialog.close()
 
 
+def test_many_jobs_with_different_causes_list_a_few_and_count_the_rest(qapp) -> None:
+    long_error = "Error in keyword block: a_keyword_name not recognised by this build of CASTEP"
+    reports = [_report(f"job{index}", headline=f"{long_error} {index % 10}") for index in range(30)]
+
+    dialog = _dialog(reports)
+    texts = _texts(dialog)
+
+    causes = [text for text in texts[1:-1] if not text.startswith("•")]
+    jobs = [line for text in texts if text.startswith("•") for line in text.splitlines()]
+    # Three jobs per cause use up the job lines after four causes.
+    assert len(causes) == 4 <= CAUSES_SHOWN
+    # A cause is cut to one short line; its whole text is in Details.
+    assert all(len(cause) <= 70 and cause.endswith("…") for cause in causes)
+    assert len([line for line in jobs if line.startswith("• job")]) <= JOB_LINES_IN_ALL
+    assert texts[-1] == "…and 18 more jobs with other causes, listed under Details"
+    assert f"{long_error} 9" in dialog.details_view.toPlainText()
+    dialog.close()
+
+
 def test_title_names_the_status() -> None:
     assert failure_title([_report(status="stopped")]) == "Muon_relax_0008 stopped"
     assert failure_title([_report(), _report()]) == "2 jobs failed"
@@ -186,13 +264,22 @@ def test_needs_a_report(qapp) -> None:
         _dialog([])
 
 
-_LONG_NOTES = (
-    "From slurm-4242.out: slurmstepd: error: Detected 1 oom-kill event(s) in StepId=4242.0. "
-    "Some of your processes may have been killed by the cgroup out-of-memory handler.",
-    "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's own "
-    "estimate; real use is often higher. The run used 4 k-points on 8 MPI processes.",
-    OUT_OF_MEMORY_ADVICE,
+_LONG_FACTS = (
+    *_OOM_FACTS,
+    ("Cluster folder", "/work4/scarf/user/a_long_project_name/muon_relaxation/mu_site_4 on SCARF"),
+    ("Reason", "sbatch: error: Batch job submission failed: Invalid account or partition " * 2),
 )
+
+
+def _long_report(**fields) -> FailedJobReport:
+    lead, steps = OUT_OF_MEMORY_STEPS
+    return _report(
+        headline="Error in keyword block: a_keyword_name not recognised by this build " * 2,
+        facts=_LONG_FACTS,
+        next_steps_lead=lead,
+        next_steps=steps,
+        **fields,
+    )
 
 
 def _assert_text_fits(dialog: FailedJobDialog) -> None:
@@ -202,18 +289,19 @@ def _assert_text_fits(dialog: FailedJobDialog) -> None:
     )
     for label in labels:
         assert label.height() >= label.heightForWidth(label.width()), label.text()
-    for upper, lower in zip(labels, labels[1:], strict=False):
-        assert upper.geometry().bottom() < lower.geometry().top(), (upper.text(), lower.text())
+    # A fact's label and value share a row; text in the same column never overlaps.
+    for index, upper in enumerate(labels):
+        for lower in labels[index + 1 :]:
+            a, b = upper.geometry(), lower.geometry()
+            if a.right() < b.left() or b.right() < a.left():
+                continue
+            assert a.bottom() < b.top(), (upper.text(), lower.text())
 
 
 @pytest.mark.parametrize(
     "reports",
     [
-        [
-            _report(
-                headline="The job ran out of memory and the scheduler killed it.", notes=_LONG_NOTES
-            )
-        ],
+        [_long_report()],
         [
             _report(f"job{index}", headline=f"A long headline for cause {index} " * 4)
             for index in range(4)
@@ -235,19 +323,19 @@ def test_wrapped_text_never_overlaps_at_the_minimum_size(qapp, reports) -> None:
     dialog.close()
 
 
-def test_collapsing_the_log_excerpt_lets_the_dialog_shrink_again(qapp) -> None:
-    dialog = _dialog([_report(notes=_LONG_NOTES, log_excerpt="[job.err]\n2: fatal error")])
+def test_collapsing_the_details_lets_the_dialog_shrink_again(qapp) -> None:
+    dialog = _dialog([_long_report(details=_DETAILS)])
     dialog.show()
     qapp.processEvents()
     dialog.resize(dialog.minimumWidth(), 1)
     qapp.processEvents()
     collapsed = dialog.minimumHeight()
 
-    dialog.log_toggle.click()
+    dialog.details_toggle.click()
     qapp.processEvents()
     assert dialog.minimumHeight() > collapsed
 
-    dialog.log_toggle.click()
+    dialog.details_toggle.click()
     qapp.processEvents()
     dialog.resize(dialog.minimumWidth(), 1)
     qapp.processEvents()
@@ -257,7 +345,7 @@ def test_collapsing_the_log_excerpt_lets_the_dialog_shrink_again(qapp) -> None:
 
 
 def test_the_minimum_height_never_exceeds_the_screen(qapp) -> None:
-    dialog = _dialog([_report(notes=_LONG_NOTES * 40)])
+    dialog = _dialog([_report(facts=_LONG_FACTS * 40)])
     dialog.show()
     qapp.processEvents()
     dialog.resize(dialog.minimumWidth(), 1)

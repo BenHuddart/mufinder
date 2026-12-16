@@ -32,6 +32,7 @@ from mufinder.services.job_progress import castep_output_names
 from mufinder.services.job_monitoring import (
     # Compatibility alias, see the ledger in docs/compatibility_policy.rst.
     RESULT_NOT_RECORDED_PREFIX,  # noqa: F401
+    has_unretrieved_cluster_output,
     is_cluster_job,
     job_status_word,
 )
@@ -84,8 +85,8 @@ UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 NO_STATED_CAUSE = "CASTEP stopped without saying why."
 
 #: What to change before running an out-of-memory job again, in the cluster
-#: submission dialog's own words, for the dashboard tooltip and the failed-job
-#: dialog. The dialog's balanced choices, shown when it knows the k-point count,
+#: submission dialog's own words, for the dashboard tooltip (the failed-job
+#: dialog has :data:`OUT_OF_MEMORY_STEPS`). The dialog's balanced choices, shown when it knows the k-point count,
 #: already allow for task farms.
 OUT_OF_MEMORY_NEXT_STEP = (
     "To run it again, change the request in the cluster submission dialog: ask for "
@@ -94,9 +95,36 @@ OUT_OF_MEMORY_NEXT_STEP = (
     "choices', they list core counts that suit the k-point count."
 )
 
-#: The failed-job dialog's next-step note: CASTEP's figures are per process,
-#: the dialog's per core.
-OUT_OF_MEMORY_ADVICE = f"CASTEP runs one process on each core. {OUT_OF_MEMORY_NEXT_STEP}"
+#: The failed-job dialog's headline for each cause: a few words, no period,
+#: read after its title (``mu_site_4 failed``). A CASTEP error with an error
+#: file has that file's line instead (see :func:`failure_headline`).
+FAILURE_HEADLINES: dict[EndReason, str] = {
+    EndReason.WALLTIME: "Ran out of time",
+    EndReason.OUT_OF_MEMORY: "Ran out of memory",
+    EndReason.NODE_FAILURE: "A compute node failed",
+    EndReason.CASTEP_ERROR: "CASTEP stopped with an error",
+    EndReason.OUTPUT_UNAVAILABLE: "Output could not be retrieved",
+    EndReason.INTERRUPTED: "MuFinder lost track of the job",
+    EndReason.SUBMISSION: "Could not be submitted",
+    EndReason.CANCELLED: "Cancelled",
+}
+
+#: The dialog's headline when nothing says why the job failed.
+UNDIAGNOSED_HEADLINE = "No cause found in the logs"
+
+#: The dialog's headline when the recorded message holds only an MPI
+#: launcher's boilerplate.
+NO_STATED_CAUSE_HEADLINE = "CASTEP stopped without saying why"
+
+#: What to change before running an out-of-memory job again: the lead line
+#: and its two choices, in the cluster submission dialog's terms.
+OUT_OF_MEMORY_STEPS = (
+    "To run it again, request either:",
+    ("more memory per core", "more cores per job, so each process holds less"),
+)
+
+#: Where a cluster job's output may still be, as a next step.
+CHECK_NOW_STEP = "'Check now' on its row in the Job Dashboard fetches its output"
 
 #: Bytes read from the end of each log. Scheduler kill messages are the last
 #: thing a log receives, and a CASTEP error file is a few lines long.
@@ -395,29 +423,44 @@ def read_log_tail(path: Path, max_bytes: int = LOG_TAIL_BYTES) -> str:
 
 
 def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> str:
-    """Return the one line that says why a job failed.
+    """Return the failed-job dialog's headline: a few words saying why a job failed.
 
-    The classified cause comes first. Without one, the line of the message
-    the runner or scheduler recorded that says what happened (see
-    :func:`failure_message_line`) says more than "no cause found": with no
-    output folder (retrieval failed, the local folder was removed) it is all
-    there is.
+    A CASTEP error is headed by the line of its ``.err`` file that the
+    diagnosis quotes; without one, by the line of the recorded message that
+    says what happened (see :func:`failure_message_line`), then by
+    ``CASTEP stopped with an error``. Every other recognised cause has its
+    entry in :data:`FAILURE_HEADLINES`. Without a cause, the line of the
+    recorded message says more than "no cause found": with no output folder
+    (retrieval failed, the local folder was removed) it is all there is.
+    Always one line.
     """
 
-    if diagnosis.reason is not None:
-        return diagnosis.summary
-    return failure_message_line(error_message) or UNDIAGNOSED_SUMMARY
+    reason = diagnosis.reason
+    if reason == EndReason.CASTEP_ERROR:
+        return (
+            _one_line(diagnosis.evidence)
+            or failure_message_line(error_message, fallback="")
+            or FAILURE_HEADLINES[reason]
+        )
+    if reason is not None and reason != EndReason.UNKNOWN:
+        return FAILURE_HEADLINES[reason]
+    return (
+        failure_message_line(error_message, fallback=NO_STATED_CAUSE_HEADLINE)
+        or UNDIAGNOSED_HEADLINE
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class FailedJobReport:
     """What the failed-job dialog shows for one failed or stopped job.
 
-    ``notes`` are the lines under the headline (the recorded message when it
-    is not the headline, the log line that shows the cause, a missing output
-    folder). ``log_excerpt`` is the context around the failure lines of each
-    error log, empty when there is no output folder. ``output_directory`` is
-    set only when the folder exists.
+    In the order the dialog shows them: ``headline`` says why in a few words
+    (:func:`failure_headline`); ``facts`` are short ``(label, value)`` rows;
+    ``next_steps`` are at most two short bullets under ``next_steps_lead``,
+    each naming a button or field that applies to this job; ``details`` are
+    ``(label, text)`` sections for the collapsed ``Details``: the recorded
+    message in full, the log line that shows the cause and the log excerpt.
+    ``output_directory`` is set only when the folder exists.
     """
 
     job_id: UUID
@@ -425,8 +468,10 @@ class FailedJobReport:
     #: The job's status word: ``failed`` or ``stopped``.
     status: str
     headline: str
-    notes: tuple[str, ...]
-    log_excerpt: str
+    facts: tuple[tuple[str, str], ...]
+    next_steps_lead: str
+    next_steps: tuple[str, ...]
+    details: tuple[tuple[str, str], ...]
     output_directory: Path | None
 
 
@@ -437,6 +482,8 @@ def failed_job_report(
     seed_name: str,
     *,
     memory_report: CastepMemoryReport | None = None,
+    can_resubmit: bool = False,
+    can_continue: bool = False,
 ) -> FailedJobReport:
     """Build the failed-job dialog's report for ``job``.
 
@@ -445,35 +492,91 @@ def failed_job_report(
     when it has none) and ``seed_name`` its CASTEP seed, used to find its logs.
     ``memory_report`` is what its CASTEP output says about memory (see
     :func:`castep_memory_report`), quoted when the job ran out of memory.
+    ``can_resubmit`` and ``can_continue`` say whether the dialog offers
+    ``Resubmit…`` and ``Continue relaxation…`` for it, so that the next steps
+    name only buttons it has.
     """
 
-    headline = failure_headline(diagnosis, job.error_message)
-    message = (job.error_message or "").strip()
-    notes: list[str] = []
-    if message and message != headline:
-        notes.append(f"Recorded message: {message}")
-    # Evidence taken from the recorded message (or equal to it) is already shown.
-    if diagnosis.evidence and diagnosis.evidence not in f"{headline}\n{message}":
-        notes.append(f"From {diagnosis.evidence_source}: {diagnosis.evidence}")
+    message = _printable(job.error_message or "").strip()
     folder = (
         output_directory if output_directory is not None and output_directory.is_dir() else None
     )
+    log_files = failure_log_files(job, folder, seed_name) if folder is not None else []
+
+    facts: list[tuple[str, str]] = []
     if diagnosis.reason == EndReason.OUT_OF_MEMORY:
-        notes.extend(out_of_memory_advice(memory_report))
-    if folder is None:
-        notes.append(
-            "The job's output folder was not found, so there are no logs to show."
-            + _remote_logs_hint(job)
-        )
+        facts.extend(out_of_memory_facts(memory_report))
+    if diagnosis.reason == EndReason.SUBMISSION:
+        reason = failure_message_line(message, fallback="")
+        if reason:
+            facts.append(("Reason", reason))
+    # A job that was never submitted has no output to look for.
+    if diagnosis.reason != EndReason.SUBMISSION:
+        facts.extend(_output_folder_facts(job, folder is not None, bool(log_files)))
+
+    lead, steps = _next_steps(job, diagnosis.reason, can_resubmit, can_continue)
+
+    details: list[tuple[str, str]] = []
+    if message:
+        details.append(("Recorded message", message))
+    # Evidence taken from the recorded message is already there in full.
+    if diagnosis.evidence and diagnosis.evidence not in message:
+        details.append((f"From {diagnosis.evidence_source}", _printable(diagnosis.evidence)))
+    if folder is not None:
+        details.append(("Log excerpt", _printable(failure_log_excerpt(job, folder, seed_name))))
+
     return FailedJobReport(
         job_id=job.id,
         label=job.label,
         status=job_status_word(job),
-        headline=headline,
-        notes=tuple(notes),
-        log_excerpt=failure_log_excerpt(job, folder, seed_name) if folder is not None else "",
+        headline=failure_headline(diagnosis, message),
+        facts=tuple(facts),
+        next_steps_lead=lead,
+        next_steps=steps,
+        details=tuple(details),
         output_directory=folder,
     )
+
+
+def _output_folder_facts(job: Job, has_folder: bool, has_logs: bool) -> list[tuple[str, str]]:
+    """Return the facts saying where ``job``'s logs are not, and where they may be."""
+
+    facts: list[tuple[str, str]] = []
+    if not has_folder:
+        facts.append(("Output folder", "Not found"))
+    remote_directory = (job.remote_directory or "").strip()
+    if is_cluster_job(job) and remote_directory and not has_logs:
+        facts.append(("Cluster folder", f"{remote_directory} on {job.execution_target.strip()}"))
+    return facts
+
+
+def _next_steps(
+    job: Job, reason: EndReason | None, can_resubmit: bool, can_continue: bool
+) -> tuple[str, tuple[str, ...]]:
+    """Return the lead line and bullets saying what to do about ``job``, or empty.
+
+    Advice names only what applies: a cluster job whose output may still be
+    on the cluster is pointed at ``Check now``; the scheduler's limits apply
+    only to a cluster job the dialog can run again.
+    """
+
+    if has_unretrieved_cluster_output(job):
+        return "", (CHECK_NOW_STEP,)
+    if not is_cluster_job(job):
+        return "", ()
+    if reason == EndReason.OUT_OF_MEMORY and can_resubmit:
+        return OUT_OF_MEMORY_STEPS
+    if reason == EndReason.WALLTIME and can_resubmit and can_continue:
+        return "To run it again, either:", (
+            "'Resubmit…' with a longer 'Maximum runtime'",
+            "'Continue relaxation…' to change its parameters as well",
+        )
+    if reason == EndReason.WALLTIME and (can_resubmit or can_continue):
+        button = "'Resubmit…'" if can_resubmit else "'Continue relaxation…'"
+        return "To run it again:", (f"{button} with a longer 'Maximum runtime'",)
+    if reason == EndReason.NODE_FAILURE and can_resubmit:
+        return "", ("'Resubmit…' to run it again",)
+    return "", ()
 
 
 def castep_memory_report(
@@ -505,26 +608,25 @@ def castep_memory_report(
     return None
 
 
-def out_of_memory_advice(report: CastepMemoryReport | None) -> tuple[str, ...]:
-    """Return the failed-job dialog's notes for a job that ran out of memory.
+def out_of_memory_facts(report: CastepMemoryReport | None) -> tuple[tuple[str, str], ...]:
+    """Return the failed-job dialog's facts for a job that ran out of memory.
 
-    The first note quotes the memory per process CASTEP estimated for the run
-    and the run's k-point and process counts, each when the output printed it,
-    and is left out when it printed none. The last names the two ways to run
-    it again (:data:`OUT_OF_MEMORY_ADVICE`).
+    CASTEP's estimate of the memory per process and the run's k-point and
+    process counts, each when the output printed it.
     """
 
-    sentences: list[str] = []
+    facts: list[tuple[str, str]] = []
     if report is not None and report.memory_per_process:
-        sentences.append(
-            f"CASTEP estimated {report.memory_per_process} of memory per process for this "
-            "run. This is CASTEP's own estimate; real use is often higher."
+        facts.append(
+            (
+                "CASTEP's estimate",
+                f"{report.memory_per_process} per process (real use is often higher)",
+            )
         )
     layout = _parallel_layout(report)
     if layout:
-        sentences.append(f"The run used {layout}.")
-    figures = (" ".join(sentences),) if sentences else ()
-    return (*figures, OUT_OF_MEMORY_ADVICE)
+        facts.append(("Run", layout))
+    return tuple(facts)
 
 
 def _parallel_layout(report: CastepMemoryReport | None) -> str:
@@ -663,3 +765,15 @@ def _first_castep_error_line(text: str) -> str:
         if stripped and not _CASTEP_ERR_NOISE.match(stripped):
             return stripped
     return ""
+
+
+def _printable(text: str) -> str:
+    """Return ``text`` without NUL characters, which Open MPI 5 starts its notices with."""
+
+    return text.replace("\0", "")
+
+
+def _one_line(text: str) -> str:
+    """Return ``text`` on one line, its whitespace runs collapsed."""
+
+    return " ".join(_printable(text).split())

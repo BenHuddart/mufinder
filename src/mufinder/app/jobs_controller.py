@@ -1876,6 +1876,11 @@ class JobsController(QObject):
         failed_jobs = ended(failed_jobs)
         if not failed_jobs:
             return
+        continue_relaxation = (
+            self.continue_relaxation_for_job(failed_jobs[0]) if len(failed_jobs) == 1 else None
+        )
+        # Resubmit runs the jobs' rows, so jobs without one are not offered it.
+        resubmittable = {job.id: self.can_resubmit(job) for job in failed_jobs}
         reports = [
             failed_job_report(
                 job,
@@ -1883,16 +1888,14 @@ class JobsController(QObject):
                 self._deps.job_output_directory(job),
                 self._deps.job_seed_name(job),
                 memory_report=memory_reports.get(job.id),
+                can_resubmit=resubmittable[job.id],
+                can_continue=continue_relaxation is not None,
             )
             for job in failed_jobs
         ]
-        continue_relaxation = (
-            self.continue_relaxation_for_job(failed_jobs[0]) if len(failed_jobs) == 1 else None
-        )
         dialog = FailedJobDialog(
             reports,
-            # Resubmit runs the jobs' rows, so jobs without one are not offered it.
-            can_resubmit=any(self.can_resubmit(job) for job in failed_jobs),
+            can_resubmit=any(resubmittable.values()),
             can_continue=continue_relaxation is not None,
             open_folder=open_containing_folder,
             parent=self._parent(),

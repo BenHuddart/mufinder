@@ -1,12 +1,14 @@
 """Say why failed or stopped jobs did not finish, and offer what to do next.
 
 Opened by the dashboard's ``Inspect`` and a workflow table's ``Inspect
-Failure``. For one job the dialog shows its headline (the classified cause,
-else the recorded failure message, see
-:func:`~mufinder.services.failure_diagnosis.failure_headline`), the lines
-under it and a collapsible log excerpt. For several jobs it lists one line per
-job under each cause. The dialog performs no I/O beyond opening the output
-folder: the caller builds the reports and acts on :meth:`FailedJobDialog.action`.
+Failure``. For one job the dialog shows, in order, its headline (see
+:func:`~mufinder.services.failure_diagnosis.failure_headline`), its facts as
+label and value rows, what to do next, and a ``Details`` section collapsed at
+first. For several jobs it lists the jobs under each headline, and ``Details``
+holds each job's report under its name. The dialog performs no I/O beyond
+opening the output folder: the caller builds the reports (in
+:mod:`mufinder.services.failure_diagnosis`) and acts on
+:meth:`FailedJobDialog.action`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFormLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -28,14 +31,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.theme import style_hint_text, style_section_title
+from mufinder.app.theme import SPACING, form_spacing, style_hint_text, style_section_title
 from mufinder.domain.text import plural
 from mufinder.services.failure_diagnosis import FailedJobReport, group_reports_by_headline
 
 #: Job lines listed under one cause before the rest are counted.
 JOB_LINES_PER_CAUSE = 8
 
-LOG_EXCERPT_TEXT = "Log excerpt"
+#: Job lines listed under all causes together, so that many jobs with
+#: different causes still fit the screen; causes past it are counted.
+JOB_LINES_IN_ALL = 12
+
+#: Causes listed for several jobs; the jobs with other causes are counted.
+CAUSES_SHOWN = 6
+
+#: Characters of a cause shown above its jobs; the whole of it is in Details.
+CAUSE_CHARACTERS = 70
+
+DETAILS_TEXT = "Details"
 RESUBMIT_TEXT = "Resubmit…"
 CONTINUE_RELAXATION_TEXT = "Continue relaxation…"
 OPEN_FOLDER_TEXT = "Open folder"
@@ -64,7 +77,7 @@ def failure_title(reports: Sequence[FailedJobReport]) -> str:
 
 
 class FailedJobDialog(QDialog):
-    """Headline, notes and log excerpt for failed jobs, with the next actions.
+    """Headline, facts, next steps and details for failed jobs, with the next actions.
 
     ``can_resubmit`` offers ``Resubmit…`` and ``can_continue`` offers
     ``Continue relaxation…``; either closes the dialog with that
@@ -98,11 +111,11 @@ class FailedJobDialog(QDialog):
         else:
             self._add_job_groups(layout)
 
-        self._log_toggle: QToolButton | None = None
-        self._log_view: QPlainTextEdit | None = None
-        excerpt = self._log_excerpt_text()
-        if excerpt:
-            self._add_log_excerpt(layout, excerpt)
+        self._details_toggle: QToolButton | None = None
+        self._details_view: QPlainTextEdit | None = None
+        details = self._details_text()
+        if details:
+            self._add_details(layout, details)
 
         # Made with its parent: a box made without one and adopted by the layout later
         # can leave its added buttons out of the dialog's Tab path.
@@ -135,7 +148,7 @@ class FailedJobDialog(QDialog):
         for button in buttons.buttons():
             button.setAccessibleName(button.text().replace("&", "").rstrip("…"))
         # Spare height goes below the text, not between its lines; once the
-        # log excerpt is shown it takes the spare height instead.
+        # details are shown they take the spare height instead.
         self._spacer_index = layout.count()
         layout.addStretch(1)
         layout.addWidget(buttons)
@@ -178,42 +191,66 @@ class FailedJobDialog(QDialog):
         style_section_title(headline)
         headline.setAccessibleName(f"Cause: {report.headline}")
         layout.addWidget(headline)
-        for note in report.notes:
-            label = _wrapped_label(note)
-            style_hint_text(label)
-            layout.addWidget(label)
+        if report.facts:
+            facts = QFormLayout()
+            facts.setHorizontalSpacing(SPACING.md)
+            facts.setVerticalSpacing(form_spacing())
+            facts.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+            # A label stays level with the first line of a value that wraps.
+            facts.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            for name, value in report.facts:
+                label = QLabel(name)
+                style_hint_text(label)
+                facts.addRow(label, _wrapped_label(value))
+            layout.addSpacing(SPACING.sm)
+            layout.addLayout(facts)
+        if report.next_steps:
+            layout.addSpacing(SPACING.sm)
+            if report.next_steps_lead:
+                layout.addWidget(_wrapped_label(report.next_steps_lead))
+            layout.addWidget(_wrapped_label("\n".join(f"• {step}" for step in report.next_steps)))
 
     def _add_job_groups(self, layout: QVBoxLayout) -> None:
-        for headline, reports in group_reports_by_headline(self._reports):
-            cause = _wrapped_label(headline)
+        groups = group_reports_by_headline(self._reports)
+        budget = JOB_LINES_IN_ALL
+        shown_groups = 0
+        for headline, reports in groups[:CAUSES_SHOWN]:
+            if budget <= 0:
+                break
+            cause = _wrapped_label(_shortened(headline, CAUSE_CHARACTERS))
             font = cause.font()
             font.setBold(True)
             cause.setFont(font)
-            layout.addSpacing(4)
+            layout.addSpacing(SPACING.xs)
             layout.addWidget(cause)
-            lines = [f"• {report.label}" for report in reports[:JOB_LINES_PER_CAUSE]]
-            hidden = len(reports) - len(lines)
+            shown = reports[: min(JOB_LINES_PER_CAUSE, budget)]
+            budget -= len(shown)
+            shown_groups += 1
+            lines = [f"• {report.label}" for report in shown]
+            hidden = len(reports) - len(shown)
             if hidden > 0:
                 lines.append(f"…and {plural(hidden, 'more job')}")
-            jobs = _wrapped_label("\n".join(lines))
-            jobs.setContentsMargins(12, 0, 0, 0)
-            layout.addWidget(jobs)
+            layout.addWidget(_wrapped_label("\n".join(lines)))
+        others = sum(len(reports) for _headline, reports in groups[shown_groups:])
+        if others:
+            rest = _wrapped_label(
+                f"…and {plural(others, 'more job')} with other causes, listed under Details"
+            )
+            style_hint_text(rest)
+            layout.addSpacing(SPACING.xs)
+            layout.addWidget(rest)
 
-    def _log_excerpt_text(self) -> str:
+    def _details_text(self) -> str:
         if len(self._reports) == 1:
-            return self._reports[0].log_excerpt
-        # Several jobs list only their labels above, so each job's notes lead
-        # its section here.
-        return "\n\n".join(
-            "\n".join((f"=== {report.label} ===", *report.notes, report.log_excerpt)).rstrip()
-            for report in self._reports
-            if report.notes or report.log_excerpt
-        )
+            return _sections_text(self._reports[0].details)
+        # Several jobs list only their labels above, so each job's whole
+        # report is in Details under its name.
+        return "\n\n".join(_job_details_text(report) for report in self._reports)
 
-    def _add_log_excerpt(self, layout: QVBoxLayout, excerpt: str) -> None:
+    def _add_details(self, layout: QVBoxLayout, text: str) -> None:
         toggle = QToolButton()
-        toggle.setText(LOG_EXCERPT_TEXT)
-        toggle.setAccessibleName("Show the log excerpt")
+        toggle.setText(DETAILS_TEXT)
+        toggle.setAccessibleName("Show details")
         toggle.setCheckable(True)
         toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toggle.setArrowType(Qt.ArrowType.RightArrow)
@@ -221,38 +258,63 @@ class FailedJobDialog(QDialog):
 
         view = QPlainTextEdit()
         view.setReadOnly(True)
-        view.setAccessibleName(LOG_EXCERPT_TEXT)
+        view.setAccessibleName(DETAILS_TEXT)
         view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
-        view.setPlainText(excerpt)
+        view.setPlainText(text)
         view.setMinimumHeight(220)
         view.setVisible(False)
 
-        def show_excerpt(shown: bool) -> None:
+        def show_details(shown: bool) -> None:
             toggle.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
             view.setVisible(shown)
             layout.setStretch(self._spacer_index, 0 if shown else 1)
             self._fit_minimum_height()
             self.adjustSize()
 
-        toggle.toggled.connect(show_excerpt)
-        layout.addSpacing(6)
+        toggle.toggled.connect(show_details)
+        layout.addSpacing(SPACING.sm)
         layout.addWidget(toggle)
         layout.addWidget(view, 1)
-        self._log_toggle = toggle
-        self._log_view = view
+        self._details_toggle = toggle
+        self._details_view = view
 
     @property
-    def log_toggle(self) -> QToolButton | None:
-        """The ``Log excerpt`` disclosure button, ``None`` when there are no logs."""
+    def details_toggle(self) -> QToolButton | None:
+        """The ``Details`` disclosure button, ``None`` when there is nothing to show."""
 
-        return self._log_toggle
+        return self._details_toggle
 
     @property
-    def log_view(self) -> QPlainTextEdit | None:
-        """The read-only log excerpt, ``None`` when there are no logs."""
+    def details_view(self) -> QPlainTextEdit | None:
+        """The read-only details, ``None`` when there is nothing to show."""
 
-        return self._log_view
+        return self._details_view
+
+
+def _sections_text(sections: Sequence[tuple[str, str]]) -> str:
+    """Return ``(label, text)`` sections as plain text, each text under its label."""
+
+    return "\n\n".join(f"{label}\n{text}" for label, text in sections)
+
+
+def _job_details_text(report: FailedJobReport) -> str:
+    """Return one job's whole report as plain text, for the details of several jobs."""
+
+    summary = [report.headline, *(f"{name}: {value}" for name, value in report.facts)]
+    if report.next_steps_lead:
+        summary.append(report.next_steps_lead)
+    summary.extend(f"• {step}" for step in report.next_steps)
+    parts = [f"=== {report.label} ===\n" + "\n".join(summary)]
+    if report.details:
+        parts.append(_sections_text(report.details))
+    return "\n\n".join(parts)
+
+
+def _shortened(text: str, limit: int) -> str:
+    """Return ``text`` cut to at most ``limit`` characters, ending in ``…`` when cut."""
+
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def _wrapped_label(text: str) -> QLabel:
