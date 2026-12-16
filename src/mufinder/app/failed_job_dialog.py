@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStyle,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -209,6 +210,9 @@ class FailedJobDialog(QDialog):
         wanted = _list_height(area)
         # Capped at what the list needs, so spare height goes below it, not into it.
         area.setMaximumHeight(wanted)
+        # Never narrower than its lines, with room for the scroll bar it may show,
+        # so it never scrolls sideways.
+        area.setMinimumWidth(_list_width(area))
         # The rest of the dialog wraps no text, so its height is its size hint.
         item = layout.itemAt(layout.indexOf(area))
         given = max(item.sizeHint().height(), item.minimumSize().height())
@@ -256,6 +260,7 @@ class FailedJobDialog(QDialog):
         area.setAccessibleName("Failed jobs by cause")
         area.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         area.setMinimumHeight(2 * self.fontMetrics().lineSpacing())
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget(area)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -343,6 +348,15 @@ class FailedJobDialog(QDialog):
         """The read-only details, ``None`` when there is nothing to show."""
 
         return self._details_view
+
+
+def _list_width(area: QScrollArea) -> int:
+    """Return the width ``area`` needs to show its lines whole beside a vertical scroll bar."""
+
+    gutter = area.viewportMargins()
+    frame = 2 * area.frameWidth()
+    scroll_bar = area.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, area)
+    return area.widget().sizeHint().width() + gutter.left() + gutter.right() + frame + scroll_bar
 
 
 def _list_height(area: QScrollArea) -> int:

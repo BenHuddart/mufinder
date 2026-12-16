@@ -416,7 +416,14 @@ def test_many_jobs_fit_a_short_screen_with_the_buttons_clear_of_the_text(
     dialog.close()
 
 
-def test_many_jobs_on_a_tall_screen_show_the_whole_list_without_scrolling(qapp) -> None:
+class _TallScreen(_ShortScreen):
+    height = 2000
+
+
+def test_many_jobs_on_a_tall_screen_show_the_whole_list_without_scrolling(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FailedJobDialog, "screen", lambda _self: _TallScreen())
     dialog = _dialog(_many_causes())
     dialog.show()
     dialog.resize(dialog.sizeHint())
@@ -424,6 +431,7 @@ def test_many_jobs_on_a_tall_screen_show_the_whole_list_without_scrolling(qapp) 
 
     job_list = _job_list(dialog)
     assert not job_list.verticalScrollBar().isVisible()
+    assert not job_list.horizontalScrollBar().isVisible()
     dialog.details_toggle.click()
     qapp.processEvents()
     assert not job_list.verticalScrollBar().isVisible()
