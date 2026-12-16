@@ -799,7 +799,8 @@ for the current row.
    there. The status tooltip says why the row offers it. MuFinder asks the scheduler about the job and, when
    the scheduler no longer runs it, fetches its output. When the job's cluster
    is not connected, it connects first, as ``Refresh queue`` does, asking for
-   your password if the cluster profile needs one; a cluster it cannot reach
+   your password if the cluster profile needs one, or for a key passphrase when
+   one could help, as for an encrypted key file; a cluster it cannot reach
    is named in a warning and the job is left as it was. The row changes when
    the answer arrives: a calculation that finished on the cluster is completed
    from the retrieved output, so its result is used without running it again,
@@ -1661,13 +1662,26 @@ Host keys and connection checks
   - **Host key changed**: the stored and presented fingerprints, that this can
     be a real server change or a security problem, and to verify the new
     fingerprint with the cluster administrators before trusting it.
-  - **Authentication failed**: the username and password, or the username, SSH
-    key path and key passphrase, in ``Setup > HPC clusters``.
+  - **Authentication failed**: the username and password, or for a key the
+    reason: no key was accepted (check the username, SSH key path and key
+    passphrase), the key file could not be read (check the SSH key path), the
+    key file needs a passphrase (enter it when asked), or the key file could not
+    be opened with the passphrase entered (a wrong passphrase and a damaged file
+    look the same). A missing key file stops the sign-in before any other key
+    is tried. A server that ends the session during sign-in, as after too many
+    attempts, can instead read as no SSH session.
   - **Not answering as an SSH server** (the host and port accept a connection
     but send no SSH banner): the hostname and SSH port, VPN or network access,
     and trying again, since a busy login node can close the connection.
   - **No SSH session**: VPN or network access, the hostname, port and proxy
-    settings, and whether the cluster's SSH service is available.
+    settings, and whether the cluster's SSH service is available. When the
+    cluster is reached through a jump host that answered, it is the cluster's
+    hostname, port and SSH service.
+
+  For a cluster behind a jump host, each warning names the endpoint that failed:
+  a sign-in refused by the jump host names its username and host and gives the
+  checks for its own sign-in method, under ``Jump host`` in ``Setup > HPC
+  clusters``.
 
   When ``Check now`` or ``Refresh queue`` cannot reach several clusters, one
   warning gives each cluster a line with its reason (a changed host key keeps

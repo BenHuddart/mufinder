@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from mufinder.services.ssh_client import (
     SSHProtocolBannerError,
     SSHTransportError,
     SSHUnknownHostKeyError,
+    SignInFailure,
 )
 
 
@@ -29,6 +31,7 @@ def _config(*, auth_method: str = "key") -> ClusterConfig:
         port=22,
         username="alice",
         auth_method=auth_method,
+        key_path="~/.ssh/id_rsa",
     )
 
 
@@ -43,6 +46,12 @@ def _jump_config() -> ClusterConfig:
         jump_username="phys-user",
         jump_auth_method="password",
     )
+
+
+def _jump_key_config() -> ClusterConfig:
+    """A jump host that signs in with a key in front of a cluster that takes a password."""
+
+    return replace(_jump_config(), jump_auth_method="key", jump_key_path="~/.ssh/bastion_ed25519")
 
 
 def _keychain_config() -> ClusterConfig:
@@ -108,10 +117,10 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
 
 
 @pytest.mark.parametrize(
-    ("auth_method", "exc", "summary", "checks"),
+    ("config", "exc", "summary", "checks"),
     [
         (
-            "key",
+            _config(),
             _unknown_host_key(),
             "The SSH host key for glamdring.physics.ox.ac.uk:22 is not trusted yet.\n\n"
             "Fingerprint: SHA256:new\nAlgorithm: ssh-ed25519",
@@ -121,7 +130,7 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
             ),
         ),
         (
-            "key",
+            _config(),
             _host_key_mismatch(),
             "The SSH host key for glamdring.physics.ox.ac.uk:22 does not match the key "
             "previously trusted. This can indicate a real server change or a security "
@@ -129,19 +138,63 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
             ("Verify the new fingerprint with the cluster administrators before trusting it.",),
         ),
         (
-            "password",
+            _config(auth_method="password"),
             SSHAuthenticationError("bad password"),
             "Authentication failed for alice@glamdring.physics.ox.ac.uk.",
             ("Check the username and password in Setup > HPC clusters.",),
         ),
         (
-            "key",
+            _config(),
             SSHAuthenticationError("bad key"),
-            "Authentication failed for alice@glamdring.physics.ox.ac.uk.",
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk: no SSH key was accepted.",
             ("Check the username, SSH key path and key passphrase in Setup > HPC clusters.",),
         ),
         (
-            "key",
+            _config(),
+            SSHAuthenticationError("No such file", reason=SignInFailure.KEY_UNREADABLE),
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk: the SSH key file "
+            "~/.ssh/id_rsa could not be read.",
+            ("Check the SSH key path in Setup > HPC clusters.",),
+        ),
+        (
+            _config(),
+            SSHAuthenticationError("encrypted", reason=SignInFailure.PASSPHRASE_NEEDED),
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk: the SSH key file "
+            "~/.ssh/id_rsa needs a passphrase.",
+            ("Enter the key passphrase when MuFinder asks for a password or passphrase.",),
+        ),
+        (
+            _config(),
+            SSHAuthenticationError("Invalid key", reason=SignInFailure.PASSPHRASE_NOT_ACCEPTED),
+            "Authentication failed for alice@glamdring.physics.ox.ac.uk: the SSH key file "
+            "~/.ssh/id_rsa could not be opened with the passphrase entered.",
+            ("Check the key passphrase.", "Check the SSH key path in Setup > HPC clusters."),
+        ),
+        # The jump host has its own username and sign-in method, which the warning names.
+        (
+            _jump_config(),
+            SSHAuthenticationError("refused", endpoint="jump"),
+            "Authentication failed for the jump host phys-user@bastion.physics.ox.ac.uk.",
+            ("Check the username and password under Jump host in Setup > HPC clusters.",),
+        ),
+        (
+            _jump_key_config(),
+            SSHAuthenticationError("refused", endpoint="jump"),
+            "Authentication failed for the jump host phys-user@bastion.physics.ox.ac.uk: "
+            "no SSH key was accepted.",
+            (
+                "Check the username, SSH key path and key passphrase under Jump host in "
+                "Setup > HPC clusters.",
+            ),
+        ),
+        (
+            _jump_key_config(),
+            SSHAuthenticationError("refused"),
+            "Authentication failed for glam-user@glamdring.physics.ox.ac.uk.",
+            ("Check the username and password in Setup > HPC clusters.",),
+        ),
+        (
+            _config(),
             SSHProtocolBannerError(
                 hostname="glamdring.physics.ox.ac.uk",
                 port=22,
@@ -156,7 +209,7 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
             ),
         ),
         (
-            "key",
+            _config(),
             SSHTransportError("network down"),
             "Could not establish an SSH session to glamdring.physics.ox.ac.uk:22.",
             (
@@ -165,11 +218,46 @@ def _host_key_mismatch() -> SSHHostKeyMismatchError:
                 "Check that the cluster's SSH service is available.",
             ),
         ),
-        ("key", RuntimeError("socket closed"), "Could not connect to Redwood.", ()),
+        (
+            _jump_config(),
+            SSHTransportError("network down", endpoint="jump"),
+            "Could not establish an SSH session to jump host bastion.physics.ox.ac.uk:22.",
+            (
+                "Check VPN or network access.",
+                "Check the jump host name and port in Setup > HPC clusters.",
+                "Check that the jump host's SSH service is available.",
+            ),
+        ),
+        (
+            _jump_config(),
+            SSHTransportError("The jump host could not open a connection"),
+            "Could not establish an SSH session to glamdring.physics.ox.ac.uk:22.",
+            (
+                "Check the hostname and port in Setup > HPC clusters.",
+                "Check that the cluster's SSH service is available.",
+            ),
+        ),
+        (
+            _jump_config(),
+            SSHProtocolBannerError(
+                hostname="bastion.physics.ox.ac.uk",
+                port=22,
+                details="Error reading SSH protocol banner",
+                endpoint="jump",
+            ),
+            "bastion.physics.ox.ac.uk:22 accepted the connection but is not answering as "
+            "an SSH server.",
+            (
+                "Check the jump host name and SSH port in Setup > HPC clusters.",
+                "Check VPN or network access.",
+                "Try again: the login node may have closed the connection under load.",
+            ),
+        ),
+        (_config(), RuntimeError("socket closed"), "Could not connect to Redwood.", ()),
     ],
 )
-def test_format_cluster_connection_error_by_kind(auth_method, exc, summary, checks) -> None:
-    warning = ui_module.format_cluster_connection_error(_config(auth_method=auth_method), exc)
+def test_format_cluster_connection_error_by_kind(config, exc, summary, checks) -> None:
+    warning = ui_module.format_cluster_connection_error(config, exc)
 
     assert warning.summary == summary
     assert warning.checks == checks
@@ -280,7 +368,7 @@ def test_connection_failures_warning_names_each_cluster_unless_its_line_starts_w
     )
 
     assert combined.summary.splitlines()[1:] == [
-        "A: Authentication failed for alice@glamdring.physics.ox.ac.uk.",
+        "A: Authentication failed for alice@glamdring.physics.ox.ac.uk: no SSH key was accepted.",
         "Retired is not set up.",
     ]
 

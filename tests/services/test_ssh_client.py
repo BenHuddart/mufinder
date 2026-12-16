@@ -22,6 +22,7 @@ from mufinder.services.ssh_client import (
     SSHProtocolBannerError,
     SSHTransportError,
     SSHUnknownHostKeyError,
+    SignInFailure,
     TrustedHostKeyRecord,
     _decode_host_key,
     load_trusted_host_key,
@@ -29,16 +30,28 @@ from mufinder.services.ssh_client import (
     trusted_host_lookup_name,
     trusted_host_settings_prefix,
 )
+from tests.support.ssh_server import KEY_PASSPHRASE, LocalSSHServer, unused_port, write_key
 
 
 class _FakeTransport:
     def __init__(self) -> None:
         self.active = True
+        # Set once the key exchange is done, as a real transport's server key is.
+        self.negotiated = False
+        self.authenticated = False
         self.keepalive = None
         self.opened_channels: list[tuple[str, tuple[str, int], tuple[str, int], object]] = []
 
     def is_active(self) -> bool:
         return self.active
+
+    def is_authenticated(self) -> bool:
+        return self.authenticated
+
+    def get_remote_server_key(self):
+        if not self.negotiated:
+            raise _FakeParamiko.SSHException("No existing session")
+        return _FakeKey()
 
     def set_keepalive(self, interval: int) -> None:
         self.keepalive = interval
@@ -237,8 +250,10 @@ class _FakeSSHClient:
         expected = known.get(self._server_key.get_name()) if known is not None else None
         if expected is not None and expected.get_base64() != self._server_key.get_base64():
             raise _FakeParamiko.BadHostKeyException(hostname, self._server_key, expected)
+        self._transport.negotiated = True
         if self.fail_key and kwargs.get("password") is None:
             raise _FakeParamiko.AuthenticationException("key auth failed")
+        self._transport.authenticated = True
 
     def open_sftp(self):
         return self._sftp
@@ -264,6 +279,9 @@ class _FakeParamiko:
         return self._client
 
     class AuthenticationException(Exception):
+        pass
+
+    class PasswordRequiredException(AuthenticationException):
         pass
 
     class SSHException(Exception):
@@ -538,8 +556,13 @@ def test_ssh_connection_falls_back_to_password(monkeypatch: pytest.MonkeyPatch) 
     assert fake_paramiko._client.connect_calls[-1].get("password") == "secret"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [None, _FakeParamiko.SSHException("Invalid key")],
+    ids=["authentication-error", "key-file-error"],
+)
 def test_a_connect_aborted_during_key_auth_does_not_fall_back_to_a_password(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None
 ) -> None:
     fake_paramiko = _FakeParamiko(fail_key=True, system_host_keys={"example.org": _FakeKey()})
     _patch_paramiko(monkeypatch, fake_paramiko)
@@ -548,7 +571,12 @@ def test_a_connect_aborted_during_key_auth_does_not_fall_back_to_a_password(
 
     def connect_then_abort(**kwargs) -> None:
         connection.abort()
-        client_connect(**kwargs)
+        if error is None:
+            client_connect(**kwargs)
+        # Not a sign-in failure, though the fake's negotiated session is still open.
+        fake_paramiko._client.connect_calls.append(kwargs)
+        fake_paramiko._client.get_transport().negotiated = True
+        raise error
 
     monkeypatch.setattr(fake_paramiko._client, "connect", connect_then_abort)
 
@@ -596,7 +624,7 @@ def test_ssh_connection_key_auth_failure_without_password_is_structured(
         _FakeParamiko(fail_key=True, system_host_keys={"example.org": _FakeKey()}),
     )
 
-    with pytest.raises(SSHAuthenticationError, match="SSH key authentication failed"):
+    with pytest.raises(SSHAuthenticationError, match="SSH authentication failed"):
         SSHConnection(_config("key")).connect(password=None)
 
 
@@ -1249,6 +1277,36 @@ def test_ssh_connection_other_errors_are_transport_errors(
     assert str(exc_info.value) == message
 
 
+@pytest.mark.parametrize(
+    ("error", "session_open", "expected"),
+    [
+        # Paramiko's last key error, raised once the server has refused the key.
+        (_FakeParamiko.SSHException("Invalid key"), True, SSHAuthenticationError),
+        # The server ended the session during sign-in, as after too many attempts.
+        (_FakeParamiko.SSHException("Invalid key"), False, SSHTransportError),
+        # No answer within auth_timeout.
+        (
+            _FakeParamiko.AuthenticationException("Authentication timeout."),
+            True,
+            SSHAuthenticationError,
+        ),
+    ],
+    ids=["session-open", "session-closed", "auth-timeout"],
+)
+def test_an_error_while_signing_in_is_a_sign_in_failure_while_the_session_is_open(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, session_open: bool, expected: type
+) -> None:
+    fake_paramiko = _failing_connect_paramiko(error)
+    transport = fake_paramiko._client.get_transport()
+    transport.negotiated, transport.active = True, session_open
+    _patch_paramiko(monkeypatch, fake_paramiko)
+
+    with pytest.raises(ConnectionError) as exc_info:
+        SSHConnection(_config("key")).connect()
+
+    assert type(exc_info.value) is expected
+
+
 def test_ssh_connection_sftp_failure_closes_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
     class _SFTPFailClient(_FakeSSHClient):
         def open_sftp(self):
@@ -1436,3 +1494,221 @@ def test_abort_before_a_connect_finishes_leaves_it_unconnected(local_ssh_server)
         connection.connect(password="secret")
 
     assert not connection.is_connected
+
+
+@pytest.fixture(scope="module")
+def key_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Private keys of each type and format users have, by ``<kind>_<format>[_encrypted]``."""
+
+    folder = tmp_path_factory.mktemp("keys")
+    variants = [
+        (kind, key_format, encrypted)
+        for kind, key_format in (
+            ("rsa", "pem"),
+            ("rsa", "openssh"),
+            ("ecdsa", "pem"),
+            ("ecdsa", "openssh"),
+            ("ed25519", "openssh"),
+        )
+        for encrypted in (False, True)
+    ]
+    paths = [write_key(folder, *variant[:2], encrypted=variant[2]) for variant in variants]
+    damaged = folder / "damaged"
+    damaged.write_text("not a key\n")
+    return {path.name: path for path in [*paths, damaged]}
+
+
+@pytest.fixture
+def start_ssh_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN201
+    """Start :class:`LocalSSHServer` objects, closed after the test.
+
+    Paramiko also tries agent keys and keys in ``~/.ssh``, so the test gets an
+    empty home folder and no agent.
+    """
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    servers: list[LocalSSHServer] = []
+
+    def start(**kwargs) -> LocalSSHServer:  # noqa: ANN003
+        servers.append(LocalSSHServer(**kwargs))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+def _trusting_connection(config: ClusterConfig, **servers: LocalSSHServer) -> SSHConnection:
+    """Return a connection that trusts the host key of each endpoint's server."""
+
+    settings = _FakeSettings()
+    for endpoint, server in servers.items():
+        save_trusted_host_key(
+            settings,
+            config,
+            algorithm=server.host_key.get_name(),
+            key_base64=server.host_key.get_base64(),
+            endpoint=endpoint,
+        )
+    return SSHConnection(config, settings=settings)
+
+
+def _local_config(port: int, key_path: Path | str) -> ClusterConfig:
+    return replace(_config("key"), hostname="127.0.0.1", port=port, key_path=str(key_path))
+
+
+@pytest.mark.parametrize(
+    ("key", "accepted", "secret", "reason", "secret_may_help"),
+    [
+        # Paramiko goes on to read the file as the other key types and raises that error.
+        ("rsa_pem", False, None, SignInFailure.REFUSED, False),
+        ("rsa_openssh", False, None, SignInFailure.REFUSED, False),
+        ("ecdsa_openssh", False, None, SignInFailure.REFUSED, False),
+        ("ed25519_openssh", False, None, SignInFailure.REFUSED, True),
+        ("rsa_pem_encrypted", True, None, SignInFailure.PASSPHRASE_NEEDED, True),
+        ("ed25519_openssh_encrypted", True, None, SignInFailure.PASSPHRASE_NEEDED, True),
+        ("rsa_pem_encrypted", True, "wrong", SignInFailure.PASSPHRASE_NOT_ACCEPTED, False),
+        ("ecdsa_openssh_encrypted", True, "wrong", SignInFailure.PASSPHRASE_NOT_ACCEPTED, False),
+        ("rsa_pem_encrypted", False, KEY_PASSPHRASE, SignInFailure.REFUSED, False),
+        ("missing", True, None, SignInFailure.KEY_UNREADABLE, False),
+        ("missing", True, "server-password", SignInFailure.KEY_UNREADABLE, False),
+        ("damaged", False, None, SignInFailure.KEY_UNREADABLE, False),
+    ],
+)
+def test_a_failed_key_sign_in_says_why(
+    start_ssh_server, key_files, key, accepted, secret, reason, secret_may_help
+) -> None:
+    path = key_files[key] if key in key_files else key_files["rsa_pem"].with_name(key)
+    server = start_ssh_server(
+        accepted_keys=(path,) if accepted and path.exists() else (),
+        password="server-password",
+    )
+    connection = _trusting_connection(_local_config(server.port, path), target=server)
+
+    with pytest.raises(SSHAuthenticationError) as exc_info:
+        connection.connect(credentials=SSHCredentials(target_secret=secret))
+
+    assert (exc_info.value.endpoint, exc_info.value.reason) == ("target", reason)
+    assert exc_info.value.secret_may_help is secret_may_help
+    # A secret goes to the server as a password only after Paramiko's own sign-in failure.
+    assert server.passwords_tried == ([secret] if secret and secret_may_help else [])
+    if secret:
+        assert secret not in str(exc_info.value)
+    assert not connection.is_connected
+
+
+@pytest.mark.parametrize(
+    ("key", "secret", "source"),
+    [
+        ("rsa_pem", None, "file"),
+        ("rsa_pem_encrypted", KEY_PASSPHRASE, "file"),
+        ("rsa_openssh_encrypted", KEY_PASSPHRASE, "file"),
+        ("ecdsa_pem_encrypted", KEY_PASSPHRASE, "file"),
+        ("ecdsa_openssh", None, "file"),
+        ("ed25519_openssh_encrypted", KEY_PASSPHRASE, "file"),
+        # A server password entered in place of a passphrase.
+        ("ed25519_openssh", "server-password", "password"),
+        ("ed25519_openssh", None, "home"),
+        ("ecdsa_openssh", None, "agent"),
+    ],
+)
+def test_keys_the_server_accepts_still_sign_in(
+    start_ssh_server, key_files, monkeypatch: pytest.MonkeyPatch, key, secret, source
+) -> None:
+    path = key_files[key]
+    server = start_ssh_server(
+        accepted_keys=() if source == "password" else (path,), password="server-password"
+    )
+    # Agent and home-folder keys are tried after a configured key the server rejects.
+    key_path = key_files["rsa_pem"] if source in {"home", "agent"} else path
+    if source == "home":
+        (Path.home() / ".ssh").mkdir()
+        (Path.home() / ".ssh" / "id_ed25519").write_bytes(path.read_bytes())
+    if source == "agent":
+        agent_key = paramiko.ECDSAKey.from_private_key_file(str(path))
+
+        class _Agent:
+            def get_keys(self) -> list[paramiko.PKey]:
+                return [agent_key]
+
+        monkeypatch.setattr(paramiko.client, "Agent", _Agent)
+    connection = _trusting_connection(_local_config(server.port, key_path), target=server)
+
+    connection.connect(credentials=SSHCredentials(target_secret=secret))
+
+    assert connection.is_connected
+    connection.disconnect()
+
+
+def test_a_closed_port_keeps_the_network_advice(start_ssh_server, key_files) -> None:
+    connection = SSHConnection(_local_config(unused_port(), key_files["rsa_pem"]))
+
+    with pytest.raises(SSHTransportError) as exc_info:
+        connection.connect()
+
+    assert not isinstance(exc_info.value, SSHAuthenticationError)
+    assert exc_info.value.endpoint == "target"
+
+
+def _local_jump_config(
+    jump: LocalSSHServer | int, target: LocalSSHServer | int, key: Path
+) -> ClusterConfig:
+    """The cluster signs in with ``key``; the jump host with a password."""
+
+    def port(server: LocalSSHServer | int) -> int:
+        return server.port if isinstance(server, LocalSSHServer) else server
+
+    return replace(
+        _local_config(port(target), key),
+        jump_host_enabled=True,
+        jump_hostname="127.0.0.1",
+        jump_port=port(jump),
+        jump_username="phys-user",
+        jump_auth_method="password",
+    )
+
+
+@pytest.mark.parametrize(
+    ("failing", "jump_password", "error", "endpoint"),
+    [
+        (None, "jump-password", None, None),
+        ("jump", "wrong", SSHAuthenticationError, "jump"),
+        ("target", "jump-password", SSHAuthenticationError, "target"),
+        ("jump", "jump-password", SSHTransportError, "jump"),
+        # The cluster cannot be reached from the jump host.
+        ("target", "jump-password", SSHTransportError, "target"),
+        ("jump", "jump-password", SSHProtocolBannerError, "jump"),
+        ("target", "jump-password", SSHProtocolBannerError, "target"),
+    ],
+)
+def test_a_failure_through_a_jump_host_names_its_endpoint(
+    start_ssh_server, key_files, failing, jump_password, error, endpoint
+) -> None:
+    key = key_files["rsa_pem"]
+    jump = start_ssh_server(password="jump-password")
+    target = start_ssh_server(accepted_keys=() if failing == "target" else (key,))
+    servers: dict[str, LocalSSHServer | int] = {"jump": jump, "target": target}
+    if error is SSHTransportError:
+        servers[failing] = unused_port()
+    elif error is SSHProtocolBannerError:
+        servers[failing] = start_ssh_server(speaks_ssh=False).port
+    config = _local_jump_config(servers["jump"], servers["target"], key)
+    connection = _trusting_connection(
+        config,
+        **{name: server for name, server in servers.items() if isinstance(server, LocalSSHServer)},
+    )
+    credentials = SSHCredentials(jump_secret=jump_password)
+
+    if error is None:
+        connection.connect(credentials=credentials)
+        assert connection.is_connected
+        connection.disconnect()
+        return
+    with pytest.raises(error) as exc_info:
+        connection.connect(credentials=credentials)
+
+    assert exc_info.value.endpoint == endpoint
+    assert type(exc_info.value) is error

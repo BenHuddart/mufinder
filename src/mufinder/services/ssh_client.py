@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from enum import StrEnum
 import hashlib
 import logging
 import importlib
@@ -39,18 +40,54 @@ class SSHCredentials:
         return cls(target_secret=password, jump_secret=password)
 
 
+class SignInFailure(StrEnum):
+    """What is known about why signing in to an SSH server failed."""
+
+    #: The server did not accept the key or password offered.
+    REFUSED = "refused"
+    #: The configured key file is missing, unreadable or not a private key.
+    KEY_UNREADABLE = "key_unreadable"
+    #: The configured key file is encrypted and no passphrase was given.
+    PASSPHRASE_NEEDED = "passphrase_needed"
+    #: The key file is encrypted and did not open with the passphrase given:
+    #: the passphrase is wrong or the file is damaged, which look the same.
+    PASSPHRASE_NOT_ACCEPTED = "passphrase_not_accepted"
+
+
 class SSHAuthenticationError(ConnectionError):
-    """Raised when SSH authentication fails."""
+    """Raised when signing in to an SSH endpoint fails.
+
+    ``endpoint`` is ``"target"`` or ``"jump"``, ``reason`` a :class:`SignInFailure`.
+    ``secret_may_help`` is false when entering a password or passphrase and
+    connecting again cannot change the outcome, such as a missing key file.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        endpoint: str = "target",
+        reason: SignInFailure = SignInFailure.REFUSED,
+        secret_may_help: bool = True,
+    ) -> None:
+        self.endpoint = endpoint
+        self.reason = reason
+        self.secret_may_help = secret_may_help
+        super().__init__(message)
 
 
 class SSHTransportError(ConnectionError):
-    """Raised when the SSH transport or session cannot be established."""
+    """Raised when the SSH transport or session to ``endpoint`` cannot be established."""
+
+    def __init__(self, message: str, *, endpoint: str = "target") -> None:
+        self.endpoint = endpoint
+        super().__init__(message)
 
 
 class SSHProtocolBannerError(SSHTransportError):
     """Raised when the remote endpoint does not present an SSH banner."""
 
-    def __init__(self, *, hostname: str, port: int, details: str) -> None:
+    def __init__(self, *, hostname: str, port: int, details: str, endpoint: str = "target") -> None:
         self.hostname = hostname
         self.port = int(port)
         self.details = details.strip()
@@ -60,7 +97,7 @@ class SSHProtocolBannerError(SSHTransportError):
         )
         if self.details:
             message = f"{message}\n\nTechnical detail: {self.details}"
-        super().__init__(message)
+        super().__init__(message, endpoint=endpoint)
 
 
 class SSHUnknownHostKeyError(ConnectionError):
@@ -170,6 +207,51 @@ def _is_protocol_banner_error(exc: BaseException) -> bool:
     return "error reading ssh protocol banner" in detail or "ssh protocol banner" in detail
 
 
+def _signing_in(client) -> bool:
+    """Return whether ``client`` finished the key exchange and is open but not signed in."""
+
+    transport = client.get_transport()
+    if transport is None or not transport.is_active() or transport.is_authenticated():
+        return False
+    try:
+        # Raises until the key exchange is done, as when the server sends no banner.
+        transport.get_remote_server_key()
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def _key_file_failure(paramiko, key_path: str, passphrase: str | None) -> SignInFailure:
+    """Return what can be told of a failed key sign-in from the key file alone.
+
+    The file is opened as each key type Paramiko tries. The passphrase is only
+    used to open the file, never kept or shown.
+    """
+
+    if not key_path:
+        return SignInFailure.REFUSED
+    path = str(Path(key_path).expanduser())
+    key_types = [
+        getattr(paramiko, name)
+        for name in ("RSAKey", "DSSKey", "ECDSAKey", "Ed25519Key")
+        if hasattr(paramiko, name)
+    ]
+    encrypted = False
+    for password in ([passphrase] if passphrase else []) + [None]:
+        for key_type in key_types:
+            try:
+                key_type.from_private_key_file(path, password)
+            except paramiko.PasswordRequiredException:
+                encrypted = True
+            except Exception:  # noqa: BLE001 - any other failure means not this type or passphrase.
+                continue
+            else:
+                return SignInFailure.REFUSED
+    if not encrypted:
+        return SignInFailure.KEY_UNREADABLE
+    return SignInFailure.PASSPHRASE_NOT_ACCEPTED if passphrase else SignInFailure.PASSPHRASE_NEEDED
+
+
 def _format_exception_detail(exc: BaseException) -> str:
     text = str(exc).strip()
     if text:
@@ -236,12 +318,20 @@ class SSHConnection:
                 )
                 jump_transport = jump_client.get_transport()
                 if jump_transport is None or not jump_transport.is_active():
-                    raise SSHTransportError("Jump host transport is not active.")
-                jump_channel = jump_transport.open_channel(
-                    "direct-tcpip",
-                    (hostname, int(self._config.port)),
-                    ("127.0.0.1", 0),
-                )
+                    raise SSHTransportError("Jump host transport is not active.", endpoint="jump")
+                try:
+                    jump_channel = jump_transport.open_channel(
+                        "direct-tcpip",
+                        (hostname, int(self._config.port)),
+                        ("127.0.0.1", 0),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self._raise_if_aborted()
+                    # The jump host is signed in to; it is the cluster it cannot reach.
+                    raise SSHTransportError(
+                        "The jump host could not open a connection to "
+                        f"{hostname}:{self._config.port}: {_format_exception_detail(exc)}"
+                    ) from exc
 
             self._raise_if_aborted()
             client = self._connect_endpoint(
@@ -316,7 +406,7 @@ class SSHConnection:
                 if not secret:
                     label = "jump host" if endpoint == "jump" else "password"
                     raise SSHAuthenticationError(
-                        f"Password is required for {label} authentication."
+                        f"Password is required for {label} authentication.", endpoint=endpoint
                     )
                 client.connect(
                     **base_kwargs,
@@ -335,12 +425,12 @@ class SSHConnection:
                     key_kwargs["passphrase"] = secret
                 try:
                     client.connect(**base_kwargs, **key_kwargs)
-                except paramiko.AuthenticationException as key_error:
+                except paramiko.AuthenticationException:
                     self._raise_if_aborted()
                     if not secret:
-                        raise SSHAuthenticationError(
-                            f"SSH key authentication failed: {key_error}"
-                        ) from key_error
+                        raise
+                    # Only an error Paramiko itself calls an authentication failure
+                    # sends the secret on as a password.
                     client.connect(
                         **base_kwargs,
                         password=secret,
@@ -359,27 +449,40 @@ class SSHConnection:
                 presented_fingerprint_sha256=_host_key_fingerprint_sha256(exc.key),
                 endpoint=endpoint,
             ) from exc
-        except paramiko.AuthenticationException as exc:
-            raise SSHAuthenticationError(f"SSH authentication failed: {exc}") from exc
-        except ssh_exception_type as exc:
-            if _is_protocol_banner_error(exc):
-                raise SSHProtocolBannerError(
-                    hostname=hostname,
-                    port=port,
-                    details=str(exc),
-                ) from exc
-            raise SSHTransportError(f"SSH transport negotiation failed: {exc}") from exc
         except ConnectionError:
             raise
         except Exception as exc:  # noqa: BLE001
+            self._raise_if_aborted()
+            authentication_error = isinstance(exc, paramiko.AuthenticationException)
+            if authentication_error or _signing_in(client):
+                # Paramiko raises the last error it met while trying keys, often a
+                # failure to read the key file as another key type; the session it had
+                # negotiated, still open, shows that it was signing in that failed.
+                reason = (
+                    _key_file_failure(paramiko, key_path, secret)
+                    if auth_method != "password"
+                    else SignInFailure.REFUSED
+                )
+                raise SSHAuthenticationError(
+                    f"SSH authentication failed: {_format_exception_detail(exc)}",
+                    endpoint=endpoint,
+                    reason=reason,
+                    secret_may_help=authentication_error
+                    or reason is SignInFailure.PASSPHRASE_NEEDED,
+                ) from exc
             if _is_protocol_banner_error(exc):
                 raise SSHProtocolBannerError(
                     hostname=hostname,
                     port=port,
                     details=str(exc),
+                    endpoint=endpoint,
+                ) from exc
+            if isinstance(exc, ssh_exception_type):
+                raise SSHTransportError(
+                    f"SSH transport negotiation failed: {exc}", endpoint=endpoint
                 ) from exc
             raise SSHTransportError(
-                f"SSH connection failed: {_format_exception_detail(exc)}"
+                f"SSH connection failed: {_format_exception_detail(exc)}", endpoint=endpoint
             ) from exc
 
         transport = client.get_transport()
