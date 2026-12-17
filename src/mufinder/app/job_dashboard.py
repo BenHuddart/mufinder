@@ -335,6 +335,9 @@ class JobDashboard(QWidget):
         )
         self.table.horizontalHeaderItem(self.STATUS_COLUMN).setToolTip(STATUS_COLUMN_TOOLTIP)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        # A column wider than the viewport (a very long label) scrolls by pixels,
+        # so its end can be reached.
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.doubleClicked.connect(self._on_double_clicked)
         use_square_top_table_corners(self.table)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

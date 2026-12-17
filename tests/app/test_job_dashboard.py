@@ -3015,7 +3015,7 @@ def _content_width(table, column: int) -> int:
 @pytest.mark.parametrize("width", [1280, 1600])
 @pytest.mark.parametrize("long_reason", [False, True])
 def test_dashboard_columns_fit_their_contents_and_share_the_spare_width(
-    qapp, tmp_path: Path, width: int, long_reason: bool
+    designed_text_scale, tmp_path: Path, width: int, long_reason: bool
 ) -> None:
     service = ProjectService()
     doc = service.create_project(tmp_path / "columns.mufinder", "Columns")
@@ -3055,6 +3055,8 @@ def test_dashboard_columns_fit_their_contents_and_share_the_spare_width(
         ]
         assert cells == [("local", ""), ("SCARF", "4127731"), ("Redwood", "")]
 
+        # A column wider than the window scrolls by pixels, so its end can be reached.
+        assert table.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel
         widths = [table.columnWidth(column) for column in range(table.columnCount())]
         # The columns fill the viewport, with nothing to scroll.
         assert sum(widths) == table.viewport().width()
@@ -3075,6 +3077,36 @@ def test_dashboard_columns_fit_their_contents_and_share_the_spare_width(
             # A very long reason asks for no more than the cap, and is shortened.
             assert widths[status] < _content_width(table, status)
             assert widths[status] >= dashboard.STATUS_MAXIMUM_WIDTH
+    finally:
+        dashboard.close()
+
+
+def test_tab_scrolls_a_row_button_out_of_sight_into_view(designed_text_scale, tmp_path):
+    """A narrow dashboard scrolls sideways; Tab to a row's button brings the button into view."""
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "narrow.mufinder", "Narrow")
+    job = add_dashboard_job(service, doc, "x" * 57, "failed")
+    job.error_message = "SCF did not converge in 100 cycles, " * 8
+    dashboard = _standalone_dashboard(doc, width=900)
+    table = dashboard.table
+    try:
+        dashboard.activateWindow()
+        QTest.qWaitForWindowActive(dashboard)
+        dashboard.refresh()
+        _settle()
+        table.setCurrentCell(0, dashboard.LABEL_COLUMN)
+        table.setFocus(Qt.FocusReason.OtherFocusReason)
+        _settle()
+        assert table.horizontalScrollBar().value() == 0
+
+        _press(Qt.Key.Key_Tab)
+        _settle()
+
+        cell = table.cellWidget(0, dashboard.ACTION_COLUMN)
+        assert QApplication.focusWidget() is cell.row_controls[0]
+        assert table.viewport().rect().contains(cell.geometry())
+        assert [index.row() for index in table.selectionModel().selectedRows()] == [0]
     finally:
         dashboard.close()
 
