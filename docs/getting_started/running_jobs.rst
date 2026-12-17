@@ -1229,10 +1229,10 @@ Relaxation inputs, and those of a Quantum Corrections phonon job, contain
 ``CONTINUATION : DEFAULT``, so such a job run in its own folder resumes from
 the ``{seed}.check`` file its previous run left there. That includes the new
 job of an edited row, run locally in the folder the earlier job used; on a
-cluster a new job gets a new remote folder and nothing resumes. The comparison
-below uses the ``.cell`` and ``.param`` in the folder, so for a row that ran
-locally, then on a cluster, then locally again, choose ``Start again``: the
-cluster submission rewrote those files beside the older local checkpoint. When at least
+cluster a new job gets a new remote folder and nothing resumes. A job run
+locally resumes from the checkpoint in its local folder wherever it ran last: a
+cluster's checkpoint stays on the cluster, so a cluster job run locally with
+none in its folder starts from the beginning. When at least
 one of the jobs has a checkpoint, or its checkpoint could not be checked (a
 cluster job while its cluster is not connected), MuFinder asks once, in ``Run
 again``:
@@ -1275,7 +1275,12 @@ geometry optimisation settings and the cell and ionic constraints; a Quantum
 Corrections phonon job only with changes to the SCF cycles and the mixing. Any
 other difference, a setting removed since the run included, means the job
 cannot continue, and so does a run whose ``.cell`` or ``.param`` cannot be read
-(nothing to compare with). The values compare as CASTEP reads them, so
+(nothing to compare with). So does a job run locally whose folder's checkpoint
+is from a local run before its row's last cluster run: that submission
+rewrote the ``.cell`` and ``.param`` beside it, so they are not the
+checkpoint's. A setting the row set for the run and now leaves to the project
+default, or the reverse, is compared with the run's value like any setting on
+the row. The values compare as CASTEP reads them, so
 formatting, keyword aliases, units and order are never differences, and an
 unedited job always continues.
 

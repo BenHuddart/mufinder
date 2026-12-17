@@ -894,11 +894,22 @@ Every route that continues a job applies it:
   ``Continue relaxation…`` whose submission was cancelled, and whose inputs
   have not changed since, continues without a question. ``Continue`` writes,
   as for an ended relaxation, the project defaults the row inherits as the
-  folder's inputs hold them. The earlier job keeps its record. The folder's
-  ``.cell`` and ``.param`` stand for the checkpoint's run, so a row run on a
-  cluster in between (whose submission rewrites them beside an older local
-  checkpoint) can be compared with the wrong inputs; starting such a row again
-  is the safe choice.
+  folder's inputs hold them, but for a new job only those the row also
+  inherited for the run of the job that last ran in the folder
+  (``last_run_in_folder``, read in a definition binding that job by
+  ``RelaxationController.earlier_row_settings``), and none when that row is
+  not found: a setting set for the run and returned to the project default,
+  or the reverse, is compared. The earlier job keeps its record. An earlier
+  job of the row that awaits its cluster's answer, or may have output on its
+  cluster still to retrieve into the folder, does count as another job: the
+  accept step refuses to clear the folder (``Previous output not cleared``).
+- The submission passes where the jobs run (``target``). A job run locally is
+  probed in its local folder, wherever it ran last (``_checkpoint_probes``'s
+  ``local``): a cluster's checkpoint is never retrieved. When the job that last
+  ran in the folder ran on a cluster, the folder's ``.cell`` and ``.param`` are
+  that submission's, not the local checkpoint's, so the job cannot continue
+  (``CHECKPOINT_OLDER_THAN_INPUTS``, a reason of its own in
+  ``cannot_continue_lines``).
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
   ``+ Add parameter``), says in a line that changing another needs ``Start
@@ -1513,7 +1524,7 @@ the rerun changes it or the form's field results.
 ``prepare_jobs_for_resubmission`` on ``WorkflowControllerContext`` decides how
 the plan's ended jobs, and its ready jobs that would resume from a checkpoint
 (:ref:`continuation-changes`), run again and changes nothing. ``WorkflowJobController.submit``
-calls it before dispatch; ``JobsController`` asks what it must and returns a
+calls it before dispatch, with ``target`` (where the jobs run); ``JobsController`` asks what it must and returns a
 ``RunAgainPlan`` (``mufinder.app.workflow_submission``): the jobs that continue
 and the jobs that start again. ``None`` (the user cancelled) aborts the
 submission silently.

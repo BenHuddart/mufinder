@@ -756,7 +756,8 @@ changes`` reads ``No parameter changes.``:
   ``ready``, and its ``Run`` gives it a new job in the same folder and asks
   whether to continue from the checkpoint there when the edit is one of the
   settings below, or offers only ``Start again`` otherwise (see
-  :doc:`/getting_started/running_jobs`).
+  :doc:`/getting_started/running_jobs`). Returning a setting to the project
+  default, or setting one the row inherited, is such an edit.
 - Only what you change in the dialog changes on top of that: an edited value
   or an added advanced parameter, among the settings below. Resetting an
   edited parameter returns it to the run's value. Your edits are stored on the

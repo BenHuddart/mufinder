@@ -3160,7 +3160,7 @@ def test_start_again_end_to_end_clears_grouped_analysis_and_combines_unretrieved
     monkeypatch.setattr(
         window._jobs,
         "_checkpoint_probes",
-        lambda jobs: {item.id: CheckpointProbeResult.absent() for item in jobs},
+        lambda jobs, **_where: {item.id: CheckpointProbeResult.absent() for item in jobs},
     )
     confirmed: list[tuple] = []
     monkeypatch.setattr(

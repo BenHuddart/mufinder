@@ -40,8 +40,9 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_job_inputs
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_relaxation_calc_type
-from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
-from mufinder.domain.models import Job, MuonSite, Structure
+from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
+from mufinder.domain.models import Job, MuonSite, Structure, utc_now
+from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
 from mufinder.services.project_service import ProjectService
 from tests.support.main_window import fake_local_submission
 
@@ -879,6 +880,52 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
     ran.window.close()
 
 
+_DEFAULT_EDITS = {
+    # Set on the row for the run, then returned to the project default.
+    "cutoff-to-default": ({"cut_off_energy": ValueWithUnit(700.0, "eV")}, {}, "cutoff energy"),
+    "grid-to-default": ({"kpoint_mp_grid": (5, 5, 5)}, {}, "k-point grid"),
+    "spacing-to-default": ({"kpoint_mp_spacing": ValueWithUnit(0.04, "1/ang")}, {}, "k-point grid"),
+    "functional-to-default": ({"xc_functional": "PBESOL"}, {}, "functional"),
+    # Inherited for the run, then set on the row.
+    "cutoff-from-default": ({}, {"cut_off_energy": ValueWithUnit(700.0, "eV")}, "cutoff energy"),
+    "functional-from-default": ({}, {"xc_functional": "PBESOL"}, "functional"),
+}
+
+
+@pytest.mark.parametrize("workflow", ["pristine", "muon"])
+@pytest.mark.parametrize("edit", list(_DEFAULT_EDITS))
+def test_run_after_configure_between_a_row_setting_and_the_project_default_starts_again(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, edit: str
+) -> None:
+    """A setting the row set for its run and no longer sets, or the reverse, is a row edit.
+
+    Continuing would keep the checkpoint's value whatever the inputs say, so the
+    run's value is not written over the new one: the row is compared, and the
+    setting named.
+    """
+
+    ran_values, change, named = _DEFAULT_EDITS[edit]
+    ran = _run_rows(tmp_path, workflow, parameter_values=ran_values, defaults=(600.0, (4, 4, 6)))[
+        "row_1" if workflow == "pristine" else "positivemuon:Site 1"
+    ]
+    ran.service.set_recommended_xc_functional(ran.doc, "PBE")
+    ran.window._refresh_ui_after_project_change()
+    before = ran.inputs()
+    _configure_on_page(monkeypatch, ran, change, remove=tuple(ran_values))
+    asked = _capture_start_again(monkeypatch, False)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt[2].startswith(
+        f"'{ran.job.label}' cannot continue: its {named} changed since its run"
+    )
+    assert submitted == []
+    assert ran.inputs() == before
+    ran.window.close()
+
+
 def test_a_row_edited_again_after_starting_again_starts_again_in_its_folder(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -984,6 +1031,124 @@ def test_a_job_left_ready_to_continue_and_then_edited_starts_again_or_not_at_all
         assert submitted == []
         assert (ran.job_dir / f"{ran.seed}.check").is_file()
         assert ran.inputs() == before
+    ran.window.close()
+
+
+def _ran_again_on_a_cluster(ran: _Ran) -> None:
+    """The row's job ran again on a cluster, which was sent only its ``.cell`` and ``.param``."""
+
+    ran.job.execution_target = "Cluster A"
+    ran.job.remote_directory = "/scratch/pristine_relax_row_1"
+    ran.job.submitted_at = utc_now()
+
+
+@pytest.mark.parametrize("route", ["ended", "edited"])
+@pytest.mark.parametrize("start_again", [False, True])
+def test_a_local_run_after_a_cluster_run_cannot_continue_from_the_older_checkpoint(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, start_again: bool
+) -> None:
+    """The checkpoint in the folder is the earlier local run's, beside the cluster run's inputs.
+
+    Run locally, the job itself (or an edited row's new job) would resume from
+    it, so the inputs cannot be compared with the checkpoint's.
+    """
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _ran_again_on_a_cluster(ran)
+    if route == "edited":
+        # A change a continuation applies: only the older checkpoint blocks it.
+        _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
+    asked = _capture_start_again(monkeypatch, start_again)
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt[2].startswith(
+        "'pristine_relax_row_1' cannot continue: the checkpoint in its folder is from a local "
+        "run before its last cluster run, so it does not match the folder's input files.\n\n"
+    )
+    assert shown == []
+    assert (ran.job_dir / f"{ran.seed}.check").is_file() is not start_again
+    assert len(submitted) == int(start_again)
+    ran.window.close()
+
+
+def test_a_cluster_job_run_locally_without_a_local_checkpoint_starts_again_unasked(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cluster's checkpoint never reaches the local folder, so there is nothing to continue."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _ran_again_on_a_cluster(ran)
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    monkeypatch.setattr(
+        workflow_table_utils, "confirm_choice", lambda *_a, **_k: pytest.fail("asked")
+    )
+    monkeypatch.setattr(
+        workflow_table_utils, "confirm_destructive", lambda *_a, **_k: pytest.fail("asked")
+    )
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    assert submitted == [[ran.job]]
+    assert sorted(path.name for path in ran.job_dir.iterdir()) == [
+        f"{ran.seed}.cell",
+        f"{ran.seed}.param",
+    ]
+    ran.window.close()
+
+
+def _earlier_job_still_out(job: Job, state: str) -> None:
+    """Leave the row's earlier job running, or ended with its cluster still to answer."""
+
+    if state == "active":
+        job.status = JobStatus.ACTIVE
+        job.activity = JobActivity.RUNNING
+        job.end_reason = None
+        return
+    job.execution_target = "Cluster A"
+    job.remote_directory = "/scratch/pristine_relax_row_1"
+    job.submitted_at = utc_now()
+    if state == "output-not-retrieved":
+        job.end_reason = EndReason.OUTPUT_UNAVAILABLE
+    else:
+        job.end_reason = EndReason.CANCELLED
+        job.last_status_source = CANCEL_NOT_SENT_SOURCE
+
+
+@pytest.mark.parametrize("state", ["active", "output-not-retrieved", "cancel-not-sent"])
+def test_start_again_keeps_a_folder_the_rows_earlier_job_may_still_write(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """An edited row's new job does not clear the folder while the earlier job may still use it."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    _earlier_job_still_out(ran.job, state)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "start_again")
+    shown = _capture_warnings_shown(monkeypatch)
+    told: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module.QMessageBox,
+        "information",
+        lambda _parent, title, *_args, **_kwargs: told.append(title),
+    )
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    assert submitted == []
+    if state == "active":
+        # The row runs its running job, which cannot be submitted again.
+        assert (told, shown) == (["No eligible jobs"], [])
+    else:
+        assert (told, shown) == ([], ["Previous output not cleared"])
+    assert (ran.job_dir / f"{ran.seed}.check").is_file()
+    assert (ran.job_dir / f"{ran.seed}.castep").is_file()
     ran.window.close()
 
 

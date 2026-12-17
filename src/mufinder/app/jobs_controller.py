@@ -160,7 +160,9 @@ from mufinder.services.job_paths import (
     job_directory_label,
 )
 from mufinder.services.job_monitoring import (
+    awaits_cluster_answer,
     has_unretrieved_cluster_output,
+    is_cluster_job,
     job_is_imported,
     job_resumes_from_checkpoint,
     unretrieved_output_note,
@@ -249,6 +251,11 @@ def question_labels(jobs: Sequence[Job]) -> dict[UUID, str]:
     return labels
 
 
+#: Why a job about to run locally cannot continue: the checkpoint in its folder
+#: is from a local run, and a cluster run has rewritten the inputs beside it since.
+CHECKPOINT_OLDER_THAN_INPUTS: tuple[str, ...] = ("checkpoint older than its inputs",)
+
+
 def cannot_continue_lines(
     blocked: Sequence[tuple[Job, tuple[str, ...]]],
     labels: Mapping[UUID, str] | None = None,
@@ -256,8 +263,9 @@ def cannot_continue_lines(
     """Return the run-again question's line on jobs that cannot continue, and its details.
 
     ``blocked`` pairs each such job with the settings changed since its run
-    that a continuation would not apply, in the user's words, or with nothing
-    when its run's inputs could not be read or its new ones built. ``labels``
+    that a continuation would not apply, in the user's words, with nothing
+    when its run's inputs could not be read or its new ones built, or with
+    :data:`CHECKPOINT_OLDER_THAN_INPUTS`. ``labels``
     names the jobs (:func:`question_labels`). The details name each job's
     reason on a line of its own when there is more than one job.
     """
@@ -267,7 +275,10 @@ def cannot_continue_lines(
     def label(job: Job) -> str:
         return names_by_id.get(job.id, job.label)
 
-    changed = [(job, names) for job, names in blocked if names]
+    older = [job for job, names in blocked if names == CHECKPOINT_OLDER_THAN_INPUTS]
+    changed = [
+        (job, names) for job, names in blocked if names and names != CHECKPOINT_OLDER_THAN_INPUTS
+    ]
     unread = [job for job, names in blocked if not names]
     lines: list[str] = []
     if len(changed) == 1:
@@ -291,6 +302,17 @@ def cannot_continue_lines(
         lines.append(
             f"{plural(len(unread), 'job')} cannot continue: the input files of their runs could "
             "not be read or their new ones built, so they cannot be compared."
+        )
+    if len(older) == 1:
+        lines.append(
+            f"'{label(older[0])}' cannot continue: the checkpoint in its folder is from a local "
+            "run before its last cluster run, so it does not match the folder's input files."
+        )
+    elif older:
+        lines.append(
+            f"{plural(len(older), 'job')} cannot continue: the checkpoints in their folders are "
+            "from local runs before their last cluster runs, so they do not match the folders' "
+            "input files."
         )
     details = (
         "\n".join(
@@ -649,18 +671,24 @@ class JobsController(QObject):
         :meth:`JobFileCleanup.directory_ownership_refusals`). The jobs of
         earlier configurations of the job's own row do not count: a
         reconfigured row runs in the same folder, and starting it again there
-        is what discards the earlier run's checkpoint. Nor do a job's directory
+        is what discards the earlier run's checkpoint; unless the earlier job
+        is running (it is no sharer), awaits its cluster's answer or may still
+        have output there to retrieve into the folder. Nor do a job's directory
         companions (the singlepoint an older project ran in a Quantum
         Corrections phonon job's folder): they are not run, and the clean-up
         may clear the folder they share.
         """
 
         controllers = self._deps.workflow_controllers()
+        recorded = self._document.jobs if self._document is not None else {}
         companions = {
             sharer
             for job in jobs
             if (controller := owning_controller(controllers, job)) is not None
             for sharer in controller.folder_sharers(job)
+            if sharer == job.id
+            or (other := recorded.get(sharer)) is None
+            or not (awaits_cluster_answer(other) or has_unretrieved_cluster_output(other))
         }
         moved = [job for job in jobs if self._job_has_planned_move(job.id)]
         unmoved = [job for job in jobs if not self._job_has_planned_move(job.id)]
@@ -2307,7 +2335,9 @@ class JobsController(QObject):
             return None
         return controller.active_row_key_for_job(job)
 
-    def prepare_jobs_for_resubmission(self, jobs: Sequence[Job]) -> RunAgainPlan | None:
+    def prepare_jobs_for_resubmission(
+        self, jobs: Sequence[Job], *, target: str | None = None
+    ) -> RunAgainPlan | None:
         """Decide how ended jobs run again from their workflow row; change nothing yet.
 
         Bound into every controller's
@@ -2343,6 +2373,13 @@ class JobsController(QObject):
         ended job is, except that one the submission did not plan whose inputs
         have not changed continues without a question.
 
+        ``target`` (``"local"`` or ``"cluster"``) is where the jobs will run;
+        by default, where each last ran. A job run locally is asked about by the
+        checkpoint in its local folder, and cannot continue when the job that
+        last ran in that folder ran on a cluster
+        (:data:`CHECKPOINT_OLDER_THAN_INPUTS`): only the inputs go to a
+        cluster, so the checkpoint is from an earlier local run.
+
         Returns the :class:`RunAgainPlan` the accept step applies once the
         submission is accepted
         (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.accept_submission`), or ``None``
@@ -2375,14 +2412,26 @@ class JobsController(QObject):
                 return RunAgainPlan(start_again_job_ids=replaced, apply=self._apply_run_again)
             return RunAgainPlan()
 
+        local = {
+            job.id
+            for job in [*ended_jobs, *ready_jobs]
+            if target == "local" or (target is None and not is_cluster_job(job))
+        }
         resumable = [job for job in ended_jobs if job_resumes_from_checkpoint(job)]
-        probes = self._checkpoint_probes(resumable) if resumable else {}
+        probes = self._checkpoint_probes(resumable, local=local) if resumable else {}
         probes.update({job.id: CheckpointProbeResult.found() for job in ready_jobs})
         continuable = [
             job for job in resumable if probes[job.id].status != CheckpointProbeStatus.ABSENT
         ]
         continue_ids: frozenset[UUID] = frozenset()
         kept_inputs, blocked, unchanged = self._continuation_check([*continuable, *ready_jobs])
+        controllers = self._deps.workflow_controllers()
+        for job in (job for job in [*continuable, *ready_jobs] if job.id in local):
+            controller = owning_controller(controllers, job)
+            last = controller.last_run_in_folder(job) if controller is not None else None
+            if last is not None and is_cluster_job(last):
+                blocked[job.id] = CHECKPOINT_OLDER_THAN_INPUTS
+                unchanged -= {job.id}
         # A ready job of a row that already ran, unedited since it was made
         # ready to continue, continues without a second question.
         settled = frozenset(
@@ -2449,6 +2498,7 @@ class JobsController(QObject):
         old: JobInputTexts,
         *,
         rendered: JobInputTexts | None = None,
+        planned: Job | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
@@ -2458,6 +2508,11 @@ class JobsController(QObject):
         inherits rather than sets (cut-off, k-point grid, functional and their
         either-or partners) kept as ``old``, the run's inputs, hold them: a
         default adopted or changed since the run does not reach a continuation.
+        For ``planned``, an edited row's new job, only those the row inherited
+        for the earlier run too
+        (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.earlier_row_settings`)
+        are kept, and none when that row is not found: returning a setting to
+        the project default, or setting it on the row, is an edit.
         ``None`` when the row cannot be rendered.
         """
 
@@ -2469,7 +2524,13 @@ class JobsController(QObject):
             rendered = controller.render_row_inputs(key, values, advanced, already_stored=True)
         if rendered is None:
             return None
-        kept_names = inherited_project_default_names(set(values) | set(advanced))
+        names = set(values) | set(advanced)
+        earlier = controller.earlier_row_settings(planned) if planned is not None else ((), ())
+        kept_names = (
+            inherited_project_default_names(names | set(earlier[0]) | set(earlier[1]))
+            if earlier is not None
+            else frozenset()
+        )
         return overlay_job_inputs(rendered, old, kept_names), kept_names
 
     def _is_planned(self, job: Job) -> bool:
@@ -2539,7 +2600,13 @@ class JobsController(QObject):
         entry = planned_job_entry(self._deps.workflow_controllers(), job)
         key = entry.key if entry is not None else self._relaxation_row_key_for_job(job)
         result = (
-            self._kept_row_inputs(controller, key, old, rendered=planned)
+            self._kept_row_inputs(
+                controller,
+                key,
+                old,
+                rendered=planned,
+                planned=entry.job if entry is not None else None,
+            )
             if key is not None
             else None
         )
@@ -2778,12 +2845,16 @@ class JobsController(QObject):
             for controller in self._deps.workflow_controllers()
         )
 
-    def _checkpoint_probes(self, jobs: Sequence[Job]) -> dict[UUID, CheckpointProbeResult]:
+    def _checkpoint_probes(
+        self, jobs: Sequence[Job], *, local: Collection[UUID] = ()
+    ) -> dict[UUID, CheckpointProbeResult]:
         """Probe several jobs' ``{seed}.check`` files, with one remote round trip.
 
-        Per job this is exactly :meth:`_continue_relaxation_checkpoint_probe`;
-        every probed cluster path goes into a single remote check, so a batch
-        resubmission waits once rather than once per job.
+        Per job this is exactly :meth:`_continue_relaxation_checkpoint_probe`,
+        except that a job in ``local``, about to run locally, is probed in its
+        local folder wherever it last ran; every probed cluster path goes into
+        a single remote check, so a batch resubmission waits once rather than
+        once per job.
         """
 
         probes: dict[UUID, CheckpointProbeResult] = {}
@@ -2794,7 +2865,7 @@ class JobsController(QObject):
                 probes[job.id] = CheckpointProbeResult.absent()
                 continue
             seed_name = self._deps.job_seed_name(job)
-            if (job.execution_target or "").strip().casefold() == "local":
+            if job.id in local or (job.execution_target or "").strip().casefold() == "local":
                 output_dir = self._deps.job_output_directory(job)
                 if output_dir is None:
                     probes[job.id] = CheckpointProbeResult.unavailable(

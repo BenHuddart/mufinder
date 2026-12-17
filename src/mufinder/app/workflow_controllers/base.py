@@ -139,12 +139,12 @@ class WorkflowControllerContext:
     #: Decide how the plan's ended jobs run again (continue from their previous
     #: run's files, or start again), asking when there is something to lose,
     #: and change nothing yet. Called by :meth:`WorkflowJobController.submit`
-    #: before dispatch, with the plan's ended jobs and the ready jobs run locally
-    #: in a folder holding a checkpoint; the backends apply the
+    #: before dispatch, with the plan's ended jobs and the ready jobs that would
+    #: resume from a checkpoint, and ``target=`` where they run; the backends apply the
     #: returned :class:`~mufinder.app.workflow_submission.RunAgainPlan` once the
     #: submission dialog is accepted. ``None`` when the user cancels, which
     #: aborts the whole submission silently.
-    prepare_jobs_for_resubmission: Callable[[Sequence[Job]], RunAgainPlan | None]
+    prepare_jobs_for_resubmission: Callable[..., RunAgainPlan | None]
     show_info: Callable[[str, str], None]
     request_dashboard_flush: Callable[..., None]
     #: Saves the project, putting ``failure_message`` in the status bar when the
@@ -1173,6 +1173,19 @@ class WorkflowJobController:
             *(companion.id for companion in self.directory_companions(job)),
         }
 
+    def last_run_in_folder(self, job: Job) -> Job | None:
+        """Return the job that last ran in ``job``'s folder: the latest submitted of :meth:`folder_sharers`."""
+
+        document = self._context.document()
+        if document is None:
+            return None
+        ran = [
+            other
+            for job_id in self.folder_sharers(job)
+            if (other := document.jobs.get(job_id)) is not None and other.submitted_at is not None
+        ]
+        return max(ran, key=lambda other: other.submitted_at or other.created_at, default=None)
+
     def _row_job_ids(
         self,
         keys: Collection[str],
@@ -1910,7 +1923,9 @@ class WorkflowJobController:
         ]
         run_again: RunAgainPlan | None = None
         if ended_jobs or resuming:
-            run_again = self._context.prepare_jobs_for_resubmission([*ended_jobs, *resuming])
+            run_again = self._context.prepare_jobs_for_resubmission(
+                [*ended_jobs, *resuming], target=target
+            )
             if run_again is None:
                 return
 

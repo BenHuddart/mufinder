@@ -194,7 +194,7 @@ def test_a_ready_job_that_would_resume_from_a_checkpoint_is_decided_on(
         (folder / "ready.check").write_bytes(b"checkpoint")
     prepared: list[list[Job]] = []
 
-    def _prepare(jobs):
+    def _prepare(jobs, **_where):
         prepared.append(list(jobs))
         return RunAgainPlan()
 
@@ -310,7 +310,7 @@ def test_submit_resets_dismissed_job_before_dispatch(tmp_path: Path) -> None:
     prepared: list[list[Job]] = []
     start_again = start_again_by_reset(service)
 
-    def _prepare(jobs):
+    def _prepare(jobs, **_where):
         prepared.append(list(jobs))
         return start_again(jobs)
 
@@ -383,7 +383,7 @@ def test_submit_aborts_when_resubmission_preparation_is_cancelled(tmp_path: Path
     context = make_context(
         local_backend=local,
         infos=infos,
-        prepare_jobs_for_resubmission=lambda _jobs: None,
+        prepare_jobs_for_resubmission=lambda _jobs, **_where: None,
     )
     controller = _FakeController(
         context,
@@ -424,7 +424,7 @@ def test_submit_resets_every_ended_job_dismissed_or_not(tmp_path: Path) -> None:
     prepared: list[list[Job]] = []
     start_again = start_again_by_reset(service)
 
-    def _prepare(jobs):
+    def _prepare(jobs, **_where):
         prepared.append(list(jobs))
         return start_again(jobs)
 
@@ -1073,7 +1073,7 @@ def test_submit_starts_only_the_jobs_free_to_start_and_resets_none_of_the_others
             document=document,
             project_service=service,
             local_backend=local,
-            prepare_jobs_for_resubmission=lambda jobs: (
+            prepare_jobs_for_resubmission=lambda jobs, **_where: (
                 prepared.append(list(jobs)) or RunAgainPlan()
             ),
         ),
