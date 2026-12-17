@@ -613,9 +613,13 @@ Each row has these columns:
    in full. Jobs without a known muon charge state have no badge.
 
    When you cancel or resubmit a job, the confirmation shows its badge
-   and names the charge state. For several jobs it gives counts by charge
-   state. This lets you distinguish two runs of the same site even when
-   both are called ``Random Site 1``. The badge leaves the saved label, CASTEP seed
+   and names the charge state. This also applies when you reconnect to
+   cancel a job on a cluster. A cancellation prompt uses the row number
+   if the label is blank. For several jobs the prompt gives counts by
+   charge state, separately for jobs to cancel and jobs to dismiss.
+
+   This lets you distinguish two runs of the same site even when both are
+   called ``Random Site 1``. The badge leaves the saved label, CASTEP seed
    and scheduler job name unchanged.
 
 ``Stage``

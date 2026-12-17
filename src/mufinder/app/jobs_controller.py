@@ -21,6 +21,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 import contextlib
 from dataclasses import replace
 from functools import partial
+from html import escape
 from pathlib import Path
 import posixpath
 from uuid import UUID
@@ -32,7 +33,7 @@ from mufinder.app.job_dashboard import ClusterQueueStatus, JobDashboard
 import logging
 from mufinder.domain.models import Result
 from mufinder.app.cluster_ui_utils import prompt_for_cluster_credentials, prompt_to_trust_host_key
-from mufinder.app.theme import current_palette
+from mufinder.app.theme import charge_badge_html, current_palette
 from mufinder.app.workflow_controllers import merge_controller_result, validate_controller_artifacts
 from mufinder.castep_io.input_diff import (
     JobInputTexts,
@@ -2064,10 +2065,15 @@ class JobsController(QObject):
                 ],
                 failure,
             )
+            summary = question.summary
+            if jobs_asked == 1 and (charge := charges.get(cancelling[0].id)):
+                # A retry may include a connection error and the cluster name.
+                literal = escape(summary, quote=False).replace("\n", "<br>")
+                summary = f"{charge_badge_html(charge)} {literal}"
             choice = workflow_table_utils.confirm_choice(
                 self._parent(),
                 "Cluster not connected",
-                question.summary,
+                summary,
                 [
                     ("reconnect", "Reconnect and cancel"),
                     ("project", "Cancel in project only"),

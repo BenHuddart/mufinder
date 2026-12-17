@@ -38,10 +38,8 @@ def job_confirmation_label(job: Job, charges: Mapping[UUID, str]) -> str:
 
 
 def job_charge_summary(jobs: Sequence[Job], charges: Mapping[UUID, str]) -> str:
-    """Identify one job or give compact charge counts for a selection."""
+    """Count charges even when an action applies to just one job in a selection."""
 
-    if len(jobs) == 1 and jobs[0].id in charges:
-        return job_display_label(jobs[0], charges)
     states = [charges.get(job.id) for job in jobs]
     counts = [
         f"{states.count(key)} {symbol}"

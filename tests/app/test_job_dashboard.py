@@ -130,13 +130,21 @@ def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
     button.selection_snapshot_rows = (0, 1)
     button.clicked.emit()
     assert "1 μ⁺, 1 Mu" in details[0]
-    assert "Random Site 1 (muonium)" in details[0]
+    assert "row 2 (muonium)" in details[0]
     dashboard.run_menu_action("cancel", list(doc.jobs)[:2])
     assert prompts[-1][1] == "Cancel 1 μ⁺, 1 Mu."
     table.selectAll()
     dashboard.delete_selected()
     assert prompts[-1][0] == "Cancel 3 jobs?"
     assert prompts[-1][1] == "Cancel 1 μ⁺, 1 Mu, 1 other."
+
+    first, second, _ = doc.jobs.values()
+    first.label = "Site <b>A</b> & B"
+    set_job_state(second, "failed")
+    main_window._refresh_jobs_table()
+    select_table_rows(table, [0, 1])
+    dashboard.delete_selected()
+    assert prompts[-1][1].splitlines()[:2] == ["Cancel 1 μ⁺.", "Dismiss 1 Mu."]
 
 
 def test_main_window_runtime_column_updates_for_running_jobs(
@@ -3147,8 +3155,9 @@ def test_disconnected_active_cluster_job_gets_the_stale_icon(qapp, tmp_path: Pat
     window.close()
 
 
+@pytest.mark.parametrize("charge_suffix", ["", " (positive muon)"])
 def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
-    qapp, tmp_path: Path
+    qapp, tmp_path: Path, charge_suffix, monkeypatch
 ) -> None:
     window = MainWindow()
     try:
@@ -3158,6 +3167,9 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
         first.status = JobStatus.ACTIVE
         first.activity = JobActivity.RUNNING
         second = _add_job(service, doc, label="")
+        if charge_suffix:
+            second.workflow_stage = WorkflowStage.MUON_RELAXATION
+            second.calc_type = muon_relaxation_calc_type("positive_muon")
         second.status = JobStatus.ACTIVE
         second.activity = JobActivity.RUNNING
         window._document = doc
@@ -3178,7 +3190,8 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
             blank_row, window._job_dashboard.ACTION_COLUMN
         )
         shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
-        assert shown_names == ["Cancel row 2"]
+        actions = ["Cancel", "Inspect"] if charge_suffix else ["Cancel"]
+        assert shown_names == [f"{action} row 2{charge_suffix}" for action in actions]
 
         # Removing the first job shifts the blank row to row 1 and refreshes its accessible name.
         doc.jobs.pop(first.id)
@@ -3186,7 +3199,21 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
 
         cell = window._job_dashboard.table.cellWidget(0, window._job_dashboard.ACTION_COLUMN)
         shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
-        assert shown_names == ["Cancel row 1"]
+        assert shown_names == [f"{action} row 1{charge_suffix}" for action in actions]
+        if charge_suffix:
+            prompts = []
+            monkeypatch.setattr(
+                workflow_table_utils,
+                "confirm_destructive",
+                lambda _parent, _title, text, *_args: prompts.append(text) or False,
+            )
+            run_button(window, 0).click()
+            window._job_dashboard.run_menu_action("cancel", [second.id])
+            window._job_dashboard.table.selectRow(0)
+            window._job_dashboard.delete_selected()
+            assert len(prompts) == 3
+            assert all("row 1 (positive muon)" in text for text in prompts)
+            assert second.label == ""
     finally:
         window.close()
 

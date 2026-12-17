@@ -16,7 +16,7 @@ window to carry out (see :doc:`/job_lifecycle`, Dashboard).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html import escape
 from uuid import UUID
@@ -603,7 +603,7 @@ class JobDashboard(QWidget):
 
         label_item = QTableWidgetItem(job.label)
         label_item.setData(Qt.ItemDataRole.UserRole, str(job.id))
-        self._apply_label_cell(label_item, job, now=now)
+        self._apply_label_cell(label_item, job, row=row, now=now)
         self.table.setItem(row, self.LABEL_COLUMN, label_item)
         self.table.setItem(
             row, self.STAGE_COLUMN, QTableWidgetItem(job_stage_name(job.workflow_stage))
@@ -674,7 +674,7 @@ class JobDashboard(QWidget):
                 name_row_control(
                     button,
                     ACTION_TEXTS[kind].rstrip("…"),
-                    job_display_label(job, self._charges),
+                    self._row_label(job, row),
                     row=row,
                 )
             if kind in {"cancel", "resubmit"}:
@@ -707,7 +707,7 @@ class JobDashboard(QWidget):
         self._set_row_item_text(row, self.LABEL_COLUMN, job.label)
         label_item = table.item(row, self.LABEL_COLUMN)
         if label_item is not None:
-            self._apply_label_cell(label_item, job, now=now)
+            self._apply_label_cell(label_item, job, row=row, now=now)
         self._set_row_item_text(row, self.STAGE_COLUMN, job_stage_name(job.workflow_stage))
 
         can_resubmit = self.action_applies("resubmit", job)
@@ -759,7 +759,15 @@ class JobDashboard(QWidget):
                         word = status_item.text().split(" · ", 1)[0]
                     _set_item_foreground(status_item, status_brush(word))
 
-    def _apply_label_cell(self, item: QTableWidgetItem, job: Job, *, now) -> None:
+    def _row_label(self, job: Job, row: int | None, *, badge: bool = False) -> str:
+        """Keep the visible row number when qualifying a job with no name."""
+
+        if row is not None and job.id in self._charges and not job.label.strip():
+            job = replace(job, label=blank_row_name(row))
+        formatter = job_confirmation_label if badge else job_display_label
+        return formatter(job, self._charges)
+
+    def _apply_label_cell(self, item: QTableWidgetItem, job: Job, *, row: int, now) -> None:
         """Grey a dismissed job's label, shown with ``Show dismissed``, and say when."""
 
         dismissed = job.dismissed_at is not None
@@ -772,7 +780,7 @@ class JobDashboard(QWidget):
         charge = self._charges.get(job.id)
         if item.data(_JobLabelDelegate.CHARGE_ROLE) != charge:
             item.setData(_JobLabelDelegate.CHARGE_ROLE, charge)
-        accessible = job_display_label(job, self._charges) if charge else None
+        accessible = self._row_label(job, row) if charge else None
         if item.data(Qt.ItemDataRole.AccessibleTextRole) != accessible:
             item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
         if charge:
@@ -1213,19 +1221,22 @@ class JobDashboard(QWidget):
         # here; on a multi-row selection the three-way prompt is the
         # confirmation.
         clicked_job = document.jobs.get(job_id)
+        clicked_row = self._row_for_job_id(job_id)
         clicked_label = (
-            job_confirmation_label(clicked_job, self._charges) if clicked_job is not None else ""
+            self._row_label(clicked_job, clicked_row, badge=True) if clicked_job is not None else ""
         )
 
         def consequence(keys: tuple[UUID, ...]) -> str:
+            if len(keys) == 1:
+                charge = self._charges.get(keys[0])
+                if not charge or clicked_row is None:
+                    return ""
+                return (
+                    f"the job is {blank_row_name(clicked_row)} ({muon_charge_state_label(charge)})."
+                )
             summary = job_charge_summary([document.jobs[key] for key in keys], self._charges)
-            if not summary:
-                return ""
-            return (
-                f"the selection includes {summary}." if len(keys) > 1 else f"the job is {summary}."
-            )
+            return f"the selection includes {summary}." if summary else ""
 
-        clicked_row = self._row_for_job_id(job_id)
         single_confirmations = {
             "cancel": lambda: self.confirm_cancel_and_dismiss(
                 [clicked_label], [], cancel_rows=[clicked_row]
@@ -1393,12 +1404,12 @@ class JobDashboard(QWidget):
         document = self._deps.document()
         if kind in {"cancel", "dismiss"} and document is not None:
             jobs = [job for job_id in job_ids if (job := document.jobs.get(job_id)) is not None]
-            labels = [job_confirmation_label(job, self._charges) for job in jobs]
             rows = (
                 [self._row_for_job_id(jobs[0].id)]
                 if len(jobs) == 1 and not jobs[0].label.strip()
                 else ()
             )
+            labels = self._confirmation_labels(jobs, rows)
             confirmed = (
                 self.confirm_cancel_and_dismiss(
                     labels,
@@ -1456,8 +1467,8 @@ class JobDashboard(QWidget):
             else ()
         )
         if not self.confirm_cancel_and_dismiss(
-            [job_confirmation_label(job, self._charges) for job in active_jobs],
-            [job_confirmation_label(job, self._charges) for job in dismissable_jobs],
+            self._confirmation_labels(active_jobs, cancel_rows),
+            self._confirmation_labels(dismissable_jobs, dismiss_rows),
             cancel_summary=job_charge_summary(active_jobs, self._charges),
             dismiss_summary=job_charge_summary(dismissable_jobs, self._charges),
             cancel_rows=cancel_rows,
@@ -1470,6 +1481,11 @@ class JobDashboard(QWidget):
         self.cancel_and_dismiss_requested.emit(
             [job.id for job in active_jobs], [job.id for job in dismissable_jobs]
         )
+
+    def _confirmation_labels(self, jobs: Sequence[Job], rows: Sequence[int | None]) -> list[str]:
+        if len(jobs) == 1:
+            return [self._row_label(jobs[0], rows[0] if rows else None, badge=True)]
+        return [job.label for job in jobs]
 
     def confirm_cancel_and_dismiss(
         self,

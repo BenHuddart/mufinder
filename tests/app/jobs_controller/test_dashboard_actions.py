@@ -24,9 +24,10 @@ from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.castep_setup import CastepSetup
+from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.cluster import ClusterConfig
 from mufinder.app.convergence_types import ConvergenceConfig
-from mufinder.domain.enums import EndReason, JobActivity, JobStatus
+from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, ProvenanceRecord
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.project_service import ProjectService
@@ -2039,14 +2040,20 @@ def _connected_to(window, name: str) -> None:
     window._cluster_runner._connected_cluster_name = name
 
 
-@pytest.mark.parametrize("answer", ["keep", "project", "reconnect"])
+@pytest.mark.parametrize(
+    "answer, charged", [("keep", False), ("project", False), ("reconnect", False), ("keep", True)]
+)
 def test_cancel_offers_to_reconnect_to_a_jobs_cluster_that_is_not_connected(
-    main_window, tmp_path, cluster_worker, answer
+    main_window, tmp_path, cluster_worker, answer, charged
 ):
     window = main_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "offer.mufinder", "Offer")
     job = _cluster_job(service, doc, "c0", "SCARF", "412770")
+    if charged:
+        job.workflow_stage = WorkflowStage.MUON_RELAXATION
+        job.calc_type = muon_relaxation_calc_type("muonium")
+        job.label = "Site <1>"
     window._document = doc
     cluster_worker.answers = [answer]
 
@@ -2054,7 +2061,11 @@ def test_cancel_offers_to_reconnect_to_a_jobs_cluster_that_is_not_connected(
 
     (question,) = cluster_worker.questions
     assert question.title == "Cluster not connected"
-    assert question.text == "SCARF is not connected. Reconnect to cancel 'c0' there?"
+    if charged:
+        assert "Mu" in question.text
+        assert "Site &lt;1&gt; (muonium)" in question.text
+    else:
+        assert question.text == "SCARF is not connected. Reconnect to cancel 'c0' there?"
     assert question.labels == ["Reconnect and cancel", "Cancel in project only", "Don't cancel"]
     # The safe choice changes nothing: no connection, no cancel the cluster never got.
     assert question.default == question.escape == "keep"
