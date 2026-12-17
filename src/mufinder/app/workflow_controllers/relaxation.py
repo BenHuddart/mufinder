@@ -823,11 +823,36 @@ class RelaxationController(LabelledRowController):
             else row
             for row in config.rows
         )
-        definition.parameters["configuration"] = self.serialize_config(replace(config, rows=rows))
+        updated = replace(config, rows=rows)
+        if shown is not None:
+            # The page's row, resolved as Run's configure resolves it (a muon
+            # constraint's anchor fingerprint, which the page does not hold).
+            updated = self._resolved_config(definition, updated)
+            if updated is None:
+                return False
+        definition.parameters["configuration"] = self.serialize_config(updated)
 
         self._context.persist_ui_state(failure_message=self.parameters_autosave_failure)
         self.refresh_view()
         return True
+
+    def _resolved_config(self, definition: CalculationDefinition, config: Any) -> Any | None:
+        """Return ``config`` with what expanding it resolves attached, as :meth:`configure` does.
+
+        ``None`` when there is no project or host, or expansion fails.
+        """
+
+        document = self._context.document()
+        if document is None or not definition.input_structure_ids:
+            return None
+        host = document.structures.get(definition.input_structure_ids[0])
+        if host is None:
+            return None
+        try:
+            expansion = self._expand_for_host(document, host, config)
+        except (ValueError, StructureBridgeError):
+            return None
+        return self._finalize_configured_config(document, host, config, expansion)
 
     def _mirror_row_parameters_into_form(
         self,

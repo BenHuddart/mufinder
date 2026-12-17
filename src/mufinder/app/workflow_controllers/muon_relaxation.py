@@ -673,8 +673,6 @@ class MuonRelaxationController(RelaxationController):
         row = self._active_row_for_key(row_key)
         if row is None:
             return False
-        if as_shown:
-            row = self.shown_row(row_key) or row
         if (
             row.muon_constraint == "symmetry"
             and row.workflow_owns_ionic_constraints
@@ -705,6 +703,11 @@ class MuonRelaxationController(RelaxationController):
         row = self._active_row_for_key(str(key))
         if row is None:
             return seed
+        shown = self.shown_row(str(key))
+        if shown is not None and shown.muon_constraint != row.muon_constraint:
+            # A constraint changed on the page and not run since is the one a
+            # continuation would write (or refuse), so the dialog describes it.
+            row = shown
         enriched = dict(seed)
         enriched["constraint_note"] = constraint_continue_note(
             row.muon_constraint, row.constraint_locus_summary

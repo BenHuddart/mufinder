@@ -1021,7 +1021,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``refuse_imported_continuation``, ``continue_relaxation_dialog_seed``,
        ``row_settings``, ``render_row_inputs``, ``continue_job``; with
        ``as_shown`` the last two take the row as the page would run it,
-       ``shown_row``, so an edit not run since is compared and stored), post-change
+       ``shown_row``, so an edit not run since is compared and stored, resolved
+       as ``configure`` resolves it), post-change
        hooks (``_after_rows_changed``, used by Muon Relaxations to invalidate
        Relaxation Analysis), and converged ``-out.cell`` artifact validation
        (``validate_artifacts``). ``PristineRelaxationController`` and
