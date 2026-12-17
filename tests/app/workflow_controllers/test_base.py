@@ -14,6 +14,7 @@ from mufinder.services.job_monitoring import job_status_word
 import dataclasses
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -1038,6 +1039,40 @@ def test_a_rows_earlier_job_shares_its_folder_in_every_definition(tmp_path: Path
         document.calculations[definition.id] = definition
     controller.stage = WorkflowStage.UEP
     assert controller.folder_sharers(jobs["x"]) == {jobs["x"].id, jobs["y"].id}
+
+
+@pytest.mark.parametrize("naive", [False, True])
+def test_the_last_run_in_a_folder_is_the_rows_newest_job_that_ran_there(
+    tmp_path: Path, naive: bool
+) -> None:
+    """Not a job of the row in another folder, nor one that never ran; a continuation counts."""
+
+    controller, document, _root, jobs = _folder_controller(tmp_path, "x", "y")
+    service = controller._context.project_service
+    ran, ready, unrun = (_folder_job(document, service, "x") for _ in range(3))
+    elsewhere = jobs["y"]
+    for job in (jobs["x"], ran, elsewhere):
+        service.submit_job(job)
+        service.end_job(job, EndReason.WALLTIME, "walltime reached")
+    # Made ready to continue: no submission time, but its run is recorded.
+    document.runs[uuid4()] = CalculationRun(job_id=ready.id)
+    if naive:
+        # An older project's stamp, without a time zone.
+        jobs["x"].created_at = jobs["x"].created_at.replace(tzinfo=None)
+    # One row, configured five times.
+    for job in (jobs["x"], ran, ready, unrun, elsewhere):
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.UEP,
+            calc_type="uep",
+            parameters={"job_ids_by_label": {"row": str(job.id)}},
+        )
+        document.calculations[definition.id] = definition
+    controller.stage = WorkflowStage.UEP
+
+    assert controller.last_run_in_folder(jobs["x"]) is ready
+    document.runs.clear()
+    assert controller.last_run_in_folder(jobs["x"]) is ran
+    assert controller.last_run_in_folder(elsewhere) is elsewhere
 
 
 def test_a_rows_earlier_job_still_running_does_not_share_its_folder(tmp_path: Path) -> None:

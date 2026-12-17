@@ -41,7 +41,7 @@ from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_j
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
-from mufinder.domain.models import Job, MuonSite, Structure, utc_now
+from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure, utc_now
 from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
 from mufinder.services.project_service import ProjectService
 from tests.support.main_window import fake_local_submission
@@ -1040,9 +1040,11 @@ def _ran_again_on_a_cluster(ran: _Ran) -> None:
     ran.job.execution_target = "Cluster A"
     ran.job.remote_directory = "/scratch/pristine_relax_row_1"
     ran.job.submitted_at = utc_now()
+    run = CalculationRun(job_id=ran.job.id)
+    ran.doc.runs[run.id] = run
 
 
-@pytest.mark.parametrize("route", ["ended", "edited"])
+@pytest.mark.parametrize("route", ["ended", "edited", "left-ready"])
 @pytest.mark.parametrize("start_again", [False, True])
 def test_a_local_run_after_a_cluster_run_cannot_continue_from_the_older_checkpoint(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, start_again: bool
@@ -1058,6 +1060,9 @@ def test_a_local_run_after_a_cluster_run_cannot_continue_from_the_older_checkpoi
     if route == "edited":
         # A change a continuation applies: only the older checkpoint blocks it.
         _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
+    elif route == "left-ready":
+        # Continue relaxation… made it ready to continue on its cluster; that submission was cancelled.
+        ran.service.prepare_job_continuation(ran.job)
     asked = _capture_start_again(monkeypatch, start_again)
     shown = _capture_warnings_shown(monkeypatch)
     submitted = fake_local_submission(ran.window, monkeypatch)

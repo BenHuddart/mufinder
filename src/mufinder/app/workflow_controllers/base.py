@@ -46,6 +46,7 @@ from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
     Job,
+    as_aware_utc,
     ProvenanceRecord,
     Structure,
 )
@@ -1174,17 +1175,26 @@ class WorkflowJobController:
         }
 
     def last_run_in_folder(self, job: Job) -> Job | None:
-        """Return the job that last ran in ``job``'s folder: the latest submitted of :meth:`folder_sharers`."""
+        """Return the job that last ran in ``job``'s output folder, if any.
+
+        Of :meth:`folder_sharers` with that folder, the newest that has run
+        (submitted, or with a run record: one made ready to continue has no
+        submission time). A row's newer job runs after its older ones.
+        """
 
         document = self._context.document()
-        if document is None:
+        folder = self._context.job_output_directory(job)
+        if document is None or folder is None:
             return None
-        ran = [
+        ran = {run.job_id for run in document.runs.values()}
+        candidates = [
             other
             for job_id in self.folder_sharers(job)
-            if (other := document.jobs.get(job_id)) is not None and other.submitted_at is not None
+            if (other := document.jobs.get(job_id)) is not None
+            and (other.submitted_at is not None or other.id in ran)
+            and self._context.job_output_directory(other) == folder
         ]
-        return max(ran, key=lambda other: other.submitted_at or other.created_at, default=None)
+        return max(candidates, key=lambda other: as_aware_utc(other.created_at), default=None)
 
     def _row_job_ids(
         self,
