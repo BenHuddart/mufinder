@@ -12,8 +12,9 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QProgressDialog,
+    QPushButton,
     QTabWidget,
     QToolButton,
 )
@@ -960,6 +962,7 @@ def _saved_job(window: MainWindow, label: str) -> Job:
         ("answered", "nothing"),
         ("answered", "save"),
         ("answered", "discard"),
+        ("cancelling", "save"),
         ("at-question", "discard"),
         ("freed", "nothing"),
         ("freed", "discard"),
@@ -976,7 +979,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     window._document.ui_state.pop("changed_viewer_choice")
     _quick_cluster_shutdown(monkeypatch)
     cluster = _StuckCluster(window, frees_on_abort=ending == "freed")
-    if ending == "answered":
+    if ending in ("answered", "cancelling"):
         # Answered within the close's first wait, so the connection stays open.
         # The answer comes once that wait starts, after the close has stopped
         # the batch; a release on a timer could come while the close is still
@@ -1021,6 +1024,10 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         if not cluster.stalled.is_set():
             QTimer.singleShot(10, close_while_stuck)
             return
+        if ending == "cancelling":
+            # Closing still works while the dialog waits on a cancel.
+            _dismiss(_visible_progress_dialog(), "cancel")
+            assert _visible_progress_dialog().labelText() == "Cancelling…"
         assert window.close() is True
         after_close.append(ProjectService().load_project(window._document.project_root))
         if ending == "still-stuck":
@@ -1061,7 +1068,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     if ending != "at-question":
         # The close wrote it; the report after the batch changed nothing.
         assert {job.label: job for job in after_close[0].jobs.values()}["in_hand"] == in_hand
-    if ending in ("answered", "at-question"):
+    if ending in ("answered", "cancelling", "at-question"):
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.QUEUED)
         assert in_hand.remote_job_id == "4242"
     else:
@@ -1071,6 +1078,134 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         assert not in_hand.remote_job_id
         assert in_hand.last_status_message == _CUT_OFF_NOTE
     cluster.finish(window)
+
+
+def _visible_progress_dialog() -> QProgressDialog:
+    return next(
+        widget
+        for widget in QApplication.topLevelWidgets()
+        if isinstance(widget, QProgressDialog) and widget.isVisible()
+    )
+
+
+def _project_routes_taken(window: MainWindow, opened: list[str], created: list[str]) -> set[str]:
+    """Press Ctrl+O and Ctrl+N and click the File menu as the window system delivers them."""
+
+    taken: set[str] = set()
+    window.activateWindow()
+    QApplication.processEvents()
+    handle = window.windowHandle()
+    for name, key, asked in (("open", Qt.Key.Key_O, opened), ("new", Qt.Key.Key_N, created)):
+        before = len(asked)
+        QTest.keyClick(handle, key, Qt.KeyboardModifier.ControlModifier)
+        QApplication.processEvents()
+        if len(asked) > before:
+            taken.add(name)
+    bar = window.menuBar()
+    file_menu = bar.mapTo(window, bar.actionGeometry(bar.actions()[0]).center())
+    QTest.mouseClick(handle, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, file_menu)
+    QApplication.processEvents()
+    if (popup := QApplication.activePopupWidget()) is not None:
+        taken.add("file menu")  # File > Open recent is in it.
+        popup.close()
+    return taken
+
+
+def _dismiss(dialog: QProgressDialog, how: str) -> None:
+    """Press Escape on ``dialog``, or click its Cancel button, as the window system delivers it."""
+
+    if how == "escape":
+        QTest.keyClick(dialog.windowHandle(), Qt.Key.Key_Escape)
+    else:
+        button = dialog.findChild(QPushButton)
+        point = button.mapTo(dialog, button.rect().center())
+        QTest.mouseClick(
+            dialog.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+    QApplication.processEvents()
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("wait", "how"),
+    [("submission", "escape"), ("submission", "cancel"), ("folder check", "escape")],
+)
+def test_a_cluster_submission_holds_its_project_until_its_wait_ends(
+    visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch, wait: str, how: str
+) -> None:
+    # The submission records and saves in the open project, so its dialogs stay
+    # until the work they wait for answers (#401). A cancel shows "Cancelling…".
+    window = visible_project_window
+    document = window._document
+    opened: list[str] = []
+    monkeypatch.setattr(
+        window._file_dialogs, "get_existing_directory", lambda **_k: opened.append("open") or ""
+    )
+    created = answer_new_project(monkeypatch, "Other", accept=False)
+    assert _project_routes_taken(window, opened, created) == {"open", "new", "file menu"}
+
+    cluster = _StuckCluster(window, frees_on_abort=True)
+    monkeypatch.setattr(cluster.runner, "submit", lambda **_kwargs: cluster.stick("4242"))
+    monkeypatch.setattr(cluster.runner, "remote_directory_exists", lambda _d: cluster.stick(False))
+    items, prepared_by_job = _prepared_cluster_jobs(window, ["in_hand", "not_reached"])
+    seen: dict[str, object] = {}
+
+    def dismiss_when_stuck() -> None:
+        if not cluster.stalled.is_set():
+            return
+        poll.stop()
+        dialog = _visible_progress_dialog()
+        _dismiss(dialog, how)
+        seen["label"] = dialog.labelText()
+        seen["shown"] = dialog.isVisible()
+        button = dialog.findChild(QPushButton)
+        seen["cancel enabled"] = button is not None and button.isVisible() and button.isEnabled()
+        _dismiss(dialog, "escape")  # Nothing more happens.
+        seen["taken"] = _project_routes_taken(window, opened, created)
+        cluster.release.set()
+
+    poll = QTimer()
+    poll.setInterval(10)
+    poll.timeout.connect(dismiss_when_stuck)
+    poll.start()
+    try:
+        if wait == "folder check":
+            result = window._jobs._await_remote_dir_check([(uuid4(), "/remote/in_hand")])
+            assert result == {"existing": [], "errors": {}}
+        else:
+            submitted, failed, cancels = window._jobs._run_cluster_submit_batch(
+                items, prepared_by_job
+            )
+    finally:
+        poll.stop()
+        cluster.release.set()
+
+    assert seen["taken"] == set(), seen
+    assert seen["shown"] is True
+    assert window._document is document
+    if wait == "folder check":
+        assert seen["label"] == "Checking existing remote job directories…"
+        return
+    assert (seen["label"], seen["cancel enabled"]) == ("Cancelling…", False)
+    in_hand = next(job for job in document.jobs.values() if job.label == "in_hand")
+    assert [job.label for job in submitted] == ["in_hand"]
+    assert cancels == [(in_hand.id, "4242", "alpha")]
+    monkeypatch.setattr(jobs_controller_module, "show_detailed_warning", lambda *_a, **_k: None)
+    window._jobs._report_cluster_submission(
+        ClusterSubmissionPlan(),
+        submitted_jobs=submitted,
+        failed_submit=failed,
+        labels=["in_hand", "not_reached"],
+        cluster_name="alpha",
+        success_message=None,
+    )
+    on_disk = _saved_job(window, "in_hand")
+    assert (on_disk.status, on_disk.activity, on_disk.remote_job_id) == (
+        JobStatus.ACTIVE,
+        JobActivity.QUEUED,
+        "4242",
+    )
+    assert _saved_job(window, "not_reached").end_reason == EndReason.CANCELLED
 
 
 _COMPLETE_OUTPUT = Path(__file__).parents[1] / "fixtures" / "uep" / "Si2.castep"

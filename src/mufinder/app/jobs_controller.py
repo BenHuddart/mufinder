@@ -60,6 +60,7 @@ from mufinder.services.ssh_client import (
 )
 
 from PySide6.QtCore import (
+    QEvent,
     QObject,
     QEventLoop,
     QSettings,
@@ -71,6 +72,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QMessageBox,
     QProgressDialog,
+    QPushButton,
     QStatusBar,
     QWidget,
 )
@@ -311,6 +313,30 @@ def cannot_continue_lines(
         else ""
     )
     return " ".join(lines), details
+
+
+class _HeldOpen(QObject):
+    """Keep a submission's progress dialog up until the wait it shows ends.
+
+    The submission records and saves its jobs in the open project, so the
+    window stays blocked until then (#401). Escape and closing the dialog only
+    call ``on_cancel``, when the wait has one. Remove the filter before the
+    program closes the dialog.
+    """
+
+    def __init__(self, dialog: QProgressDialog, on_cancel: Callable[[], None] | None = None):
+        super().__init__(dialog)
+        self._on_cancel = on_cancel
+        dialog.installEventFilter(self)
+
+    def eventFilter(self, _watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming
+        escape = event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
+        if not escape and event.type() != QEvent.Type.Close:
+            return False
+        event.ignore() if event.type() == QEvent.Type.Close else event.accept()
+        if self._on_cancel is not None:
+            self._on_cancel()
+        return True
 
 
 @dataclass
@@ -1789,6 +1815,7 @@ class JobsController(QObject):
         progress.setWindowTitle(title)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
+        held_open = _HeldOpen(progress)
         signal.connect(on_signal)
         progress.show()
         try:
@@ -1799,6 +1826,7 @@ class JobsController(QObject):
             watchdog.stop()
             watchdog.deleteLater()
             signal.disconnect(on_signal)
+            progress.removeEventFilter(held_open)
             progress.close()
         if "payload" not in captured:
             return TimeoutError(
@@ -1954,12 +1982,17 @@ class JobsController(QObject):
         # Set once the batch is handed to the worker; signals of any other batch
         # (one given up on earlier, still draining on the worker) are ignored.
         batch_id: int | None = None
+        cancelling = False
 
         progress = QProgressDialog("Submitting cluster jobs…", "Cancel", 0, total, self._parent())
         progress.setWindowTitle("Submitting to cluster")
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
+        # The dialog stays until the batch ends, Cancel included.
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
         progress.setValue(0)
+        cancel_button = progress.findChild(QPushButton)
 
         # Inactivity watchdog: any per-job progress restarts it, so long
         # batches are fine, but a worker that stops responding entirely cannot
@@ -1983,7 +2016,8 @@ class JobsController(QObject):
         def on_progress(batch: int, index: int, count: int, label: str) -> None:
             if batch != batch_id:
                 return
-            progress.setLabelText(f"Submitting {label} ({index}/{count})")
+            if not cancelling:
+                progress.setLabelText(f"Submitting {label} ({index}/{count})")
             progress.setValue(index - 1)
             watchdog.start()
 
@@ -2009,7 +2043,7 @@ class JobsController(QObject):
                 self._cancel_when_submitted.discard(job_id)
                 job = prepared.job
                 if outcome.submitted_job is not None:
-                    # Sent even if the project closed meanwhile: the user asked for it.
+                    # Sent once the batch ends, unless the window is closing.
                     cancels.append((job.id, str(remote_job_id), job.execution_target))
                 elif self._settle_removal(job_id):
                     # Nothing to cancel: a removed row's job goes now.
@@ -2027,7 +2061,11 @@ class JobsController(QObject):
                 loop.quit()
 
         def on_cancel() -> None:
-            if batch_id is not None:
+            nonlocal cancelling
+            if batch_id is not None and not cancelling:
+                cancelling = True
+                progress.setLabelText("Cancelling…")
+                cancel_button.setEnabled(False)
                 # The job in hand is cancelled once submitted; those not started never are.
                 self._cancel_when_submitted.update(
                     job_id for job_id in batch_job_ids if job_id not in results_seen
@@ -2037,7 +2075,10 @@ class JobsController(QObject):
         self._cluster_runner.submit_batch_progress.connect(on_progress)
         self._cluster_runner.job_submit_finished.connect(on_one)
         self._cluster_runner.submit_batch_finished.connect(on_finished)
+        # Cancel and Escape emit ``canceled``, which would also hide the dialog.
+        progress.canceled.disconnect(progress.cancel)
         progress.canceled.connect(on_cancel)
+        held_open = _HeldOpen(progress, on_cancel)
         progress.show()
         try:
             batch_id = self._cluster_runner.submit_batch(submit_items)
@@ -2049,8 +2090,8 @@ class JobsController(QObject):
             self._cluster_runner.submit_batch_progress.disconnect(on_progress)
             self._cluster_runner.job_submit_finished.disconnect(on_one)
             self._cluster_runner.submit_batch_finished.disconnect(on_finished)
-            # Closing the dialog emits ``canceled``, which is not the user's Cancel.
             progress.canceled.disconnect(on_cancel)
+            progress.removeEventFilter(held_open)
             progress.close()
             # A job with no result now has none to wait for: it is cancelled below,
             # or the batch was given up on, which cancels it on the scheduler.
