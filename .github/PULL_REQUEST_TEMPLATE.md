@@ -47,11 +47,10 @@ rather than padding them.
 
 ## Gates
 
-<!-- For an approved autonomous batch, report full tests and coverage as pending
-     on CI until results are available for this head. -->
 - Focused tests — <files and outcome>
-- Full suite — <local make test or CI, outcome>
-- Coverage <X>% (≥ 85%)
+- Local `make test` — <outcome or omitted for approved autonomous batch>
+- CI on current head — <pending or outcome>
+- Coverage — <local or CI result, or pending on CI> (≥ 85%)
 - `make harness` — clean
 - `make docs` — clean
 - `make lint` — clean (ruff check and ruff format --check)

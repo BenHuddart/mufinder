@@ -22,10 +22,14 @@ Before review, run focused tests for the affected files with ``make test-fast FI
 then ``make lint``, ``make harness``, ``make docs`` and ``make test`` locally.
 
 When the maintainer approves a batch of changes for autonomous execution, agents
-may leave the full suite and coverage check to CI for each pull request in that
-batch. All other local checks still apply. Record the focused tests and identify
-CI as the source of the full results in the pull request. This exception applies
-whether the agent stops at draft pull requests or has separate permission to merge.
+may omit local ``make test`` for each pull request in the batch. All other local
+checks still apply. This exception applies whether the agent stops at draft pull
+requests or has separate permission to merge.
+
+Record the focused tests and any omitted local run in the pull request. Report
+CI results and combined coverage separately. CI excludes tests marked
+``screenshots`` and renders or restores the images in separate jobs. The local
+suite also checks that the saved images decode and meet the size limits.
 
 Every merge requires full CI on the current pull request head, including all test
 and screenshot shards and the combined coverage gate. After a push, check the new

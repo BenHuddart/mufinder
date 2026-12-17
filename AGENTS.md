@@ -30,7 +30,7 @@ analysis, magnetic fields, quantum corrections and energy barriers. Jobs run loc
 2. Find the owning layer and the concern's shared home in `docs/architecture.rst` first.
 3. Change implementation, tests and docs together; a change is incomplete until tests and docs match.
 4. Before review run focused tests, `make lint`, `make harness`, `make docs` and `make test` locally.
-   Only approved autonomous batches may defer `make test` to CI. Require full CI on the current PR head before merging.
+   Only approved autonomous batches may omit local `make test`. Require full CI on the current PR head before merging.
 5. Open a PR into `main` with a Conventional Commits title (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`).
    Write the body from `.github/PULL_REQUEST_TEMPLATE.md`; `gh pr create --body` does not apply it.
 6. Before renaming or removing persisted fields, aliases or public helpers, read `docs/compatibility_policy.rst` and add a ledger entry.
