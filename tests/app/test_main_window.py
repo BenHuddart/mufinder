@@ -3277,24 +3277,11 @@ def test_main_window_jobs_table_includes_cluster_columns(qapp) -> None:
         for index in range(window._job_dashboard.table.columnCount())
     ]
 
-    assert headers == ["Job", "Stage", "Status", "Where", "Runtime", "Cores", "Action"]
+    assert headers == ["Job", "Stage", "Status", "Where", "Job ID", "Runtime", "Cores", "Action"]
     assert window._job_dashboard.table.property("squareTopCorners") == "true"
     header = window._job_dashboard.table.horizontalHeader()
-    assert (
-        header.sectionResizeMode(window._job_dashboard.LABEL_COLUMN)
-        == QHeaderView.ResizeMode.Stretch
-    )
-    assert (
-        header.sectionResizeMode(window._job_dashboard.STATUS_COLUMN)
-        == QHeaderView.ResizeMode.Stretch
-    )
-    for column in (
-        window._job_dashboard.STAGE_COLUMN,
-        window._job_dashboard.WHERE_COLUMN,
-        window._job_dashboard.RUNTIME_COLUMN,
-        window._job_dashboard.CORES_COLUMN,
-        window._job_dashboard.ACTION_COLUMN,
-    ):
+    # Every column is sized by the dashboard, never by Qt on each cell change.
+    for column in range(window._job_dashboard.table.columnCount()):
         assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
     dock = window.findChild(QDockWidget, "jobDashboardDock")
     assert dock is not None

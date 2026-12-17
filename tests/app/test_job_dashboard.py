@@ -41,7 +41,8 @@ import mufinder.app.workflow_table_utils as workflow_table_utils
 from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
-from mufinder.app.job_dashboard import JobDashboard
+from mufinder.app.job_dashboard import JobDashboard, JobDashboardDeps
+from mufinder.app.selection_snapshot import RowControlsTable
 from mufinder.app.main_window import MainWindow
 from mufinder.app.theme import (
     THEME_DARK,
@@ -55,6 +56,7 @@ from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.services.cluster_runner import QueueCheckSnapshot
+from mufinder.services.job_progress import JobProgressMonitor
 from mufinder.services.project_service import ProjectService
 from tests.support.jobs import set_job_state
 from tests.support.dashboard import (
@@ -729,7 +731,14 @@ def test_dashboard_has_no_more_actions_button(main_window, tmp_path, monkeypatch
     assert not [button for button in buttons if "⋯" in button.text()]
     assert not [button for button in buttons if "more" in button.accessibleName().casefold()]
     for row in range(3):
-        assert len(window._job_dashboard.table.cellWidget(row, 6).row_controls) == 3
+        assert (
+            len(
+                window._job_dashboard.table.cellWidget(
+                    row, window._job_dashboard.ACTION_COLUMN
+                ).row_controls
+            )
+            == 3
+        )
     window.close()
 
 
@@ -1008,7 +1017,8 @@ def test_dashboard_rows_show_stage_status_where_and_cores(main_window, tmp_path)
     assert (
         cell(window._job_dashboard.STATUS_COLUMN) == "failed · SCF did not converge in 100 cycles"
     )
-    assert cell(window._job_dashboard.WHERE_COLUMN) == "SCARF #4127731"
+    assert cell(window._job_dashboard.WHERE_COLUMN) == "SCARF"
+    assert cell(window._job_dashboard.JOB_ID_COLUMN) == "4127731"
     assert cell(window._job_dashboard.CORES_COLUMN) == "64"
     window.close()
 
@@ -2972,6 +2982,184 @@ def test_dashboard_columns_are_sized_once_not_per_cell(
     assert (
         window._job_dashboard.table.columnWidth(window._job_dashboard.RUNTIME_COLUMN) < width_grown
     )
+
+
+def _standalone_dashboard(doc, *, width: int) -> JobDashboard:
+    """A shown Job Dashboard on its own, ``width`` wide, reading ``doc``."""
+
+    dashboard = JobDashboard(
+        JobDashboardDeps(
+            document=lambda: doc,
+            staleness=lambda _job, _now: None,
+            can_resubmit=lambda _job: True,
+            dialog_parent=lambda: None,
+        ),
+        JobProgressMonitor(
+            local_output_paths=lambda _job: (), request_remote_progress=lambda _ids: None
+        ),
+    )
+    dashboard.resize(width, 400)
+    dashboard.show()
+    return dashboard
+
+
+def _settle() -> None:
+    for _ in range(3):
+        QCoreApplication.processEvents()
+
+
+def _content_width(table, column: int) -> int:
+    return max(table.horizontalHeader().sectionSizeHint(column), table.sizeHintForColumn(column))
+
+
+@pytest.mark.parametrize("width", [1280, 1600])
+@pytest.mark.parametrize("long_reason", [False, True])
+def test_dashboard_columns_fit_their_contents_and_share_the_spare_width(
+    designed_text_scale, tmp_path: Path, width: int, long_reason: bool
+) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "columns.mufinder", "Columns")
+    local = add_dashboard_job(service, doc, "Sweep_1_ecut_300", "failed")
+    local.error_message = (
+        "SCF did not converge in 100 cycles, " * 8
+        if long_reason
+        else "SCF did not converge in 100 cycles"
+    )
+    with_id = add_dashboard_job(service, doc, "Mu-3", "running")
+    with_id.execution_target, with_id.remote_job_id = "SCARF", "4127731"
+    without_id = add_dashboard_job(service, doc, "F-mu-F start, 2x2x2 cell", "queued")
+    without_id.execution_target = "Redwood"
+    dashboard = _standalone_dashboard(doc, width=width)
+    table = dashboard.table
+    try:
+        dashboard.refresh()
+        _settle()
+
+        headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+        assert headers == [
+            "Job",
+            "Stage",
+            "Status",
+            "Where",
+            "Job ID",
+            "Runtime",
+            "Cores",
+            "Action",
+        ]
+        cells = [
+            (
+                table.item(row, dashboard.WHERE_COLUMN).text(),
+                table.item(row, dashboard.JOB_ID_COLUMN).text(),
+            )
+            for row in range(3)
+        ]
+        assert cells == [("local", ""), ("SCARF", "4127731"), ("Redwood", "")]
+
+        # A column wider than the window scrolls by pixels, so its end can be reached.
+        assert table.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel
+        widths = [table.columnWidth(column) for column in range(table.columnCount())]
+        # The columns fill the viewport, with nothing to scroll.
+        assert sum(widths) == table.viewport().width()
+        status = dashboard.STATUS_COLUMN
+        for column, column_width in enumerate(widths):
+            if column != status or not long_reason:
+                assert column_width >= _content_width(table, column), headers[column]
+        # Job takes the largest share of the spare width.
+        spare = {
+            column: widths[column] - _content_width(table, column)
+            for column in dashboard.FLEX_COLUMN_WEIGHTS
+            if column != status
+        }
+        assert spare[dashboard.LABEL_COLUMN] > max(
+            share for column, share in spare.items() if column != dashboard.LABEL_COLUMN
+        )
+        if long_reason:
+            # A very long reason asks for no more than the cap, and is shortened.
+            assert widths[status] < _content_width(table, status)
+            assert widths[status] >= dashboard.STATUS_MAXIMUM_WIDTH
+    finally:
+        dashboard.close()
+
+
+def test_tab_scrolls_a_row_button_out_of_sight_into_view(designed_text_scale, tmp_path):
+    """A narrow dashboard scrolls sideways; Tab to a row's button brings the button into view."""
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "narrow.mufinder", "Narrow")
+    job = add_dashboard_job(service, doc, "x" * 57, "failed")
+    job.error_message = "SCF did not converge in 100 cycles, " * 8
+    dashboard = _standalone_dashboard(doc, width=900)
+    table = dashboard.table
+    try:
+        dashboard.activateWindow()
+        QTest.qWaitForWindowActive(dashboard)
+        dashboard.refresh()
+        _settle()
+        table.setCurrentCell(0, dashboard.LABEL_COLUMN)
+        table.setFocus(Qt.FocusReason.OtherFocusReason)
+        _settle()
+        assert table.horizontalScrollBar().value() == 0
+
+        _press(Qt.Key.Key_Tab)
+        _settle()
+
+        cell = table.cellWidget(0, dashboard.ACTION_COLUMN)
+        assert QApplication.focusWidget() is cell.row_controls[0]
+        assert table.viewport().rect().contains(cell.geometry())
+        assert [index.row() for index in table.selectionModel().selectedRows()] == [0]
+    finally:
+        dashboard.close()
+
+
+def test_dashboard_measures_each_column_once_per_refresh_and_runtime_ticks_only_runtime(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three hundred rows: a refresh measures a column at most once, a tick only Runtime."""
+
+    measured: list[int] = []
+    measure = RowControlsTable.sizeHintForColumn
+
+    def counting(table, column: int) -> int:
+        measured.append(column)
+        return measure(table, column)
+
+    monkeypatch.setattr(RowControlsTable, "sizeHintForColumn", counting)
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "many.mufinder", "Many")
+    now = datetime(2026, 4, 20, 16, 0, 0, tzinfo=UTC)
+    _freeze_dashboard_clock(monkeypatch, now)
+    jobs = [add_dashboard_job(service, doc, f"job_{index}", "running") for index in range(300)]
+    for index, job in enumerate(jobs):
+        job.started_at = now - timedelta(minutes=59, seconds=59 - index % 2)
+        if index % 2:
+            job.execution_target, job.remote_job_id = "SCARF", str(4127000 + index)
+    dashboard = _standalone_dashboard(doc, width=1280)
+    try:
+        _settle()
+        measured.clear()
+        dashboard.refresh()
+        _settle()
+        assert sorted(measured) == list(range(dashboard.table.columnCount()))
+
+        measured.clear()
+        dashboard.refresh()
+        _settle()
+        assert measured == []
+
+        jobs[0].label = "renamed"
+        measured.clear()
+        dashboard.refresh()
+        _settle()
+        assert measured == [dashboard.LABEL_COLUMN]
+
+        # A tick that lengthens the runtimes (59:59 → 1:00:00) measures only Runtime.
+        _freeze_dashboard_clock(monkeypatch, now + timedelta(seconds=1))
+        measured.clear()
+        dashboard.refresh_runtime_cells()
+        _settle()
+        assert measured == [dashboard.RUNTIME_COLUMN]
+    finally:
+        dashboard.close()
 
 
 def _dashboard_labels(window) -> list[str]:
