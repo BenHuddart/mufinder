@@ -2367,8 +2367,9 @@ values, has none.
   Columns of cell widgets (buttons, boxes) keep their contents' width.
 - A viewport narrower than the contents scrolls sideways by pixels, unless the
   columns of text can give up enough of their cell padding
-  (``PADDED_CELL_HORIZONTAL_PADDING`` each, taken from them evenly) to fit with
-  every text whole. The width is
+  (``PADDED_CELL_HORIZONTAL_PADDING`` each, taken from them evenly) and, when
+  that is not enough, columns of numbers their trailing gap, to fit with every
+  text whole. The width is
   taken as it will be once the rows' vertical scroll bar has come or gone, and
   a table being shown is sized after the layout has given it its size, so
   adding rows sizes the columns once.

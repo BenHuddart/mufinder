@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QStyleOptionHeader,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QToolTip,
@@ -2444,6 +2445,28 @@ def test_balance_table_columns_fits_contents_and_gives_the_main_column_the_spare
     assert len(shared) == 3 and max(shared) - min(shared) <= 1
     assert table.columnWidth(2) >= header.sectionSizeHint(2)
     assert table.columnWidth(4) == floors[4]
+
+    # A little narrower still: the padding is all given up and the energy gives
+    # up its trailing gap, cell and header, so its digits and label stay whole.
+    gap = workflow_table_utils.NUMBER_TRAILING_GAP
+    delegate = table.itemDelegateForColumn(2)
+    table.resize(table.width() - table.viewport().width() + sum(floors.values()) - 3 * pad - 2, 200)
+    qapp.processEvents()
+    assert table.horizontalScrollBar().maximum() == 0
+    assert delegate.gap_given_up and header.gapless == {2}
+    option = QStyleOptionViewItem()
+    delegate.initStyleOption(option, table.model().index(0, 2))
+    assert option.text == "-1234.56"
+    assert table.columnWidth(2) >= option.fontMetrics.horizontalAdvance("-1234.56")
+    label = QStyleOptionHeader()
+    header.initStyleOptionForIndex(label, 2)
+    assert not label.text.endswith(gap)
+    # The column is measured as before, gap included, so the widths stay put.
+    assert max(table.sizeHintForColumn(2), header.sectionSizeHint(2)) == floors[2]
+    # Wide again, the gap comes back.
+    table.resize(1000, 200)
+    qapp.processEvents()
+    assert not delegate.gap_given_up and header.gapless == frozenset()
 
     # Too narrow: every column keeps its floor and the table scrolls sideways by pixels.
     table.resize(300, 200)

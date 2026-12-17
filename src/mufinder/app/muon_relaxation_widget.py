@@ -360,7 +360,8 @@ class _GroupedCoordinateHeader(WorkflowTableHeader):
         horizontal = Qt.AlignmentFlag.AlignHCenter
         if self.right_aligned(logical_index):
             horizontal = Qt.AlignmentFlag.AlignRight
-            text = with_number_gap(text)
+            if logical_index not in self.gapless:
+                text = with_number_gap(text)
         margin = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderMargin, None, self)
         label_rect = QRect(rect).adjusted(margin, 0, -margin, 0)
         label_rect.setTop(rect.top() + rect.height() // 2)

@@ -512,15 +512,18 @@ class _NumberCellDelegate(QStyledItemDelegate):
     """Right-aligns a column of numbers, keeping the table's own cell padding.
 
     The text ends ``NUMBER_TRAILING_GAP`` in from the right edge, room the
-    column's measured width includes; an editor opens right-aligned too.
+    column's measured width includes, unless a narrow table has given the gap
+    up (``gap_given_up``); an editor opens right-aligned too.
     """
+
+    gap_given_up = False
 
     def initStyleOption(  # noqa: N802 - Qt API naming.
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
     ) -> None:
         super().initStyleOption(option, index)
         option.displayAlignment = _NUMBER_ALIGNMENT
-        if option.text:
+        if option.text and not self.gap_given_up:
             option.text = with_number_gap(option.text)
 
     def _padding(self) -> int:
@@ -534,7 +537,11 @@ class _NumberCellDelegate(QStyledItemDelegate):
     def sizeHint(  # noqa: N802 - Qt API naming.
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
     ) -> QSize:
-        return super().sizeHint(option, index) + QSize(self._padding(), 0)
+        size = super().sizeHint(option, index) + QSize(self._padding(), 0)
+        if self.gap_given_up:
+            # The column is measured with its gap, whether shown or not.
+            size.setWidth(size.width() + option.fontMetrics.horizontalAdvance(NUMBER_TRAILING_GAP))
+        return size
 
     def createEditor(  # noqa: N802 - Qt API naming.
         self,
@@ -552,8 +559,11 @@ class WorkflowTableHeader(QHeaderView):
     """The horizontal header of a workflow table.
 
     A right-aligned label ends ``NUMBER_TRAILING_GAP`` in from the right, as its
-    cells do; Qt draws every label itself.
+    cells do, unless its column has given the gap up (``gapless``); Qt draws
+    every label itself.
     """
+
+    gapless: frozenset[int] = frozenset()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -576,7 +586,7 @@ class WorkflowTableHeader(QHeaderView):
         self, option: QStyleOptionHeader, logical_index: int
     ) -> None:
         super().initStyleOptionForIndex(option, logical_index)
-        if option.text and self.right_aligned(logical_index):
+        if option.text and logical_index not in self.gapless and self.right_aligned(logical_index):
             option.text = with_number_gap(option.text)
 
     def sectionSizeFromContents(self, logical_index: int) -> QSize:  # noqa: N802 - Qt API.
@@ -729,6 +739,18 @@ def table_natural_width(table: QTableWidget, *, shortened: Mapping[int, int] | N
 #: (:func:`balance_table_columns`), at the designed text size: a longer cell is
 #: shortened with ``…`` unless spare width reaches it, and its tooltip has it in full.
 TEXT_COLUMN_MAXIMUM_FLOOR = 240
+
+
+def _take_evenly(targets: dict[int, int], rooms: dict[int, int], amount: int) -> None:
+    """Narrow the columns of ``rooms`` by ``amount`` in all, as evenly as their rooms allow."""
+
+    # The columns with least to give go first, so the rest share what they
+    # cannot cover.
+    order = sorted(rooms, key=lambda column: (rooms[column], column))
+    for position, column in enumerate(order):
+        taken = min(rooms[column], -(-amount // (len(order) - position)))
+        targets[column] -= taken
+        amount -= taken
 
 
 class _SpareColumnWidthDistributor(QObject):
@@ -1057,7 +1079,10 @@ class _SpareColumnWidthDistributor(QObject):
         for column, share in self._shares(table, managed, spare).items():
             targets[column] += share
         if self._balanced:
-            self._give_up_padding(table, targets, total_floor - self._viewport_width(table))
+            gapless = self._give_up_padding(
+                table, targets, total_floor - self._viewport_width(table)
+            )
+            self._show_number_gaps(table, gapless)
 
         self._applying = True
         try:
@@ -1067,35 +1092,69 @@ class _SpareColumnWidthDistributor(QObject):
         finally:
             self._applying = False
 
-    def _give_up_padding(self, table: QTableWidget, targets: dict[int, int], excess: int) -> None:
+    def _give_up_padding(
+        self, table: QTableWidget, targets: dict[int, int], excess: int
+    ) -> frozenset[int]:
         """Narrow columns of text into their padding when that saves a scroll bar.
 
         A column of text measures ``PADDED_CELL_HORIZONTAL_PADDING`` wider than its
         widest cell, so when the columns overflow the viewport by no more than that
         padding adds up to, the columns give it up evenly, and every text stays
-        whole. A larger overflow scrolls with every column whole.
+        whole. When the padding is not enough, columns of numbers give up their
+        trailing gap as well, cells and header. A larger overflow scrolls with
+        every column whole. Returns the columns that gave up their gap.
         """
 
         if excess <= 0 or not isinstance(table.itemDelegate(), PaddedCellDelegate):
-            return
+            return frozenset()
         header = table.horizontalHeader()
         slack: dict[int, int] = {}
+        gaps: dict[int, int] = {}
         for column, target in targets.items():
             if column in self._user_resized or self._measure(table, column)[1]:
                 continue
             room = min(PADDED_CELL_HORIZONTAL_PADDING, target - header.sectionSizeHint(column))
             if room > 0:
                 slack[column] = room
-        if sum(slack.values()) < excess:
-            return
-        # The columns with least to give go first, so the rest share what they
-        # cannot cover.
-        order = sorted(slack, key=lambda column: (slack[column], column))
-        for position, column in enumerate(order):
-            share = -(-excess // (len(order) - position))
-            taken = min(slack[column], share)
-            targets[column] -= taken
-            excess -= taken
+            if isinstance(table.itemDelegateForColumn(column), _NumberCellDelegate):
+                # Without its gap the label needs its width less the label's gap.
+                label = header.sectionSizeHint(column)
+                if isinstance(header, WorkflowTableHeader) and header.right_aligned(column):
+                    label -= header.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP)
+                gap = min(
+                    table.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP),
+                    target - max(room, 0) - label,
+                )
+                if gap > 0:
+                    gaps[column] = gap
+        if sum(slack.values()) >= excess:
+            _take_evenly(targets, slack, excess)
+            return frozenset()
+        if sum(slack.values()) + sum(gaps.values()) < excess:
+            return frozenset()
+        for column, room in slack.items():
+            targets[column] -= room
+        _take_evenly(targets, gaps, excess - sum(slack.values()))
+        return frozenset(gaps)
+
+    @staticmethod
+    def _show_number_gaps(table: QTableWidget, gapless: frozenset[int]) -> None:
+        """Show a number's trailing gap in every column but those that gave it up."""
+
+        changed = False
+        for column in range(table.columnCount()):
+            delegate = table.itemDelegateForColumn(column)
+            if isinstance(delegate, _NumberCellDelegate):
+                given_up = column in gapless
+                changed |= delegate.gap_given_up != given_up
+                delegate.gap_given_up = given_up
+        header = table.horizontalHeader()
+        if isinstance(header, WorkflowTableHeader) and header.gapless != gapless:
+            header.gapless = gapless
+            changed = True
+        if changed:
+            table.viewport().update()
+            header.viewport().update()
 
     def _show_elided_text(self, table: QTableWidget, event: QEvent) -> bool:
         """Show a cell's full text as its tooltip when it is shortened and has none of its own."""
@@ -1108,6 +1167,9 @@ class _SpareColumnWidthDistributor(QObject):
         needed = table.sizeHintForIndex(index).width()
         if isinstance(table.itemDelegate(), PaddedCellDelegate):
             needed -= PADDED_CELL_HORIZONTAL_PADDING
+        delegate = table.itemDelegateForIndex(index)
+        if isinstance(delegate, _NumberCellDelegate) and delegate.gap_given_up:
+            needed -= table.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP)
         if not text or needed <= rect.width():
             return False
         QToolTip.showText(event.globalPos(), str(text), table.viewport(), rect)
