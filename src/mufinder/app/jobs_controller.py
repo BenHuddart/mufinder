@@ -1672,9 +1672,11 @@ class JobsController(QObject):
         if submitted_jobs:
             if self._job_execution.record_submission(submitted_jobs, cluster_name):
                 self._deps.refresh_journal_view()
-            self._deps.persist_document_ui_state(
-                failure_message="Submitted cluster jobs, but autosave failed."
-            )
+            if not self._cluster_runner.closing:
+                # Closing the window wrote the jobs as the user chose.
+                self._deps.persist_document_ui_state(
+                    failure_message="Submitted cluster jobs, but autosave failed."
+                )
             submitted = len(submitted_jobs)
             message = (
                 success_message(submitted, cluster_name)

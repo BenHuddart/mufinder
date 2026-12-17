@@ -274,8 +274,9 @@ class ClusterController(QObject):
         self._connection_closed = False
         # Set when a job result reaches the window after shutdown began.
         self._results_while_closing = False
-        # Jobs a batch had in hand when shutdown began, and those of them
-        # whose submit answered while closing.
+        # Jobs the batches had sent or begun to send when shutdown began, those
+        # of them still in hand, and those whose submit answered while closing.
+        self._sent_at_close: list[Any] = []
         self._in_hand_at_close: list[Any] = []
         self._answered_while_closing: set[Any] = set()
 
@@ -779,6 +780,16 @@ class ClusterController(QObject):
         return self._results_while_closing
 
     @property
+    def jobs_sent_when_closing(self) -> tuple[Any, ...]:
+        """The jobs the submission batches had sent, or begun to send, when :meth:`shutdown` began.
+
+        Their records hold what the cluster said about them, which the window
+        keeps even when the user chose not to save.
+        """
+
+        return tuple(self._sent_at_close)
+
+    @property
     def closing(self) -> bool:
         """Whether :meth:`shutdown` has begun: the window is closing."""
 
@@ -851,6 +862,9 @@ class ClusterController(QObject):
             with batch.lock:
                 batch.cancelled.set()
                 never_started = [job_id for job_id in batch.job_ids if job_id not in batch.started]
+                self._sent_at_close.extend(
+                    job_id for job_id in batch.job_ids if job_id in batch.started
+                )
                 self._in_hand_at_close.extend(
                     job_id
                     for job_id in batch.job_ids

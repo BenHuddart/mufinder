@@ -693,7 +693,15 @@ abandoned batch's job are not reported, and once the connection is closed under 
 evidence of a check still running is dropped, since a closed connection can
 look like a missing file. The project is saved before the wait, and again
 after it when a job's result or a cut-off submission's note arrived during it
-and left something unsaved, unless the user chose ``Don't save``. Both saves
+and left something unsaved. When the user chose ``Don't save``, the second
+write holds only the records of the jobs the submission batches had sent, or
+begun to send, when closing began (``ClusterController.jobs_sent_when_closing``)
+and of their runs (``ProjectService.save_job_records``), so a job the cluster
+may be running keeps its scheduler job ID or its cut-off note and can be
+checked and cancelled; every other unsaved change is dropped. A job never
+written before, or a project that opening upgraded and no save has written
+yet, gets no such record. The submission's own report after the batch, which
+runs once ``closeEvent`` has returned, does not save again. Both saves
 run on the GUI thread inside ``closeEvent`` and write atomically
 (``ProjectStore.write_json``: a synced temporary file moved into place), and
 ``mufinder.main.run`` can call ``os._exit`` only after the event loop returns,

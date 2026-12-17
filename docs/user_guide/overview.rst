@@ -145,7 +145,10 @@ Application shell
   cluster job check, download or submission is still talking to the cluster,
   a ``Closing the cluster connection…`` dialog shows while MuFinder gives it a
   moment to finish, then closes the connection under it. A result that arrives
-  in that time is saved. Jobs on the cluster are left running. A job whose
+  in that time is saved. A job a submission had already sent is recorded with
+  what the cluster said about it even if you choose ``Don't save``, so it can
+  still be checked and cancelled; your other unsaved changes are dropped. Jobs
+  on the cluster are left running. A job whose
   submission was cut off without an answer keeps no scheduler job ID, and its
   status tooltip says the submission was cut off while MuFinder was closing
   and that it may be running on its cluster. ``Check now`` or ``Refresh

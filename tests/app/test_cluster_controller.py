@@ -1382,6 +1382,7 @@ def test_closing_reports_the_submit_it_cut_off_and_only_that_one(
 
     # "b" was never started; it is reported as not submitted instead.
     assert cut_off == ["a"]
+    assert ctrl.jobs_sent_when_closing == ("a",)
     assert ctrl.results_arrived_while_closing
 
 
