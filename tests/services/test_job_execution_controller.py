@@ -2933,6 +2933,54 @@ def test_a_cancel_reaches_the_cluster_only_for_a_job_it_can_name(
     assert controller.can_cancel_on_cluster(job) is expected
 
 
+def test_a_cancel_plan_sends_each_active_job_where_its_cancel_can_go(tmp_path: Path) -> None:
+    # Issue 382: a job whose cluster is set up but not connected is offered a
+    # reconnect; only a job no scheduler can be asked about is cancelled in the
+    # project without one.
+    controller, runner, document, on_scarf, _run = _cluster_setup(tmp_path, "running")
+    service = controller._project_service
+
+    def job(label: str, target: str, remote_id: str | None = _REMOTE_ID, status="running"):
+        made = make_job(label, service=service, document=document, execution_target=target)
+        set_job_state(made, status)
+        made.remote_job_id = remote_id
+        return made
+
+    local = job("local", "local", None)
+    submitting = job("submitting", "scarf", None)
+    runner.submitting.add(submitting.id)
+    on_redwood = job("on-redwood", "Redwood")
+    on_glamdring = job("on-glamdring", "glamdring")
+    another_on_redwood = job("again-redwood", "redwood")
+    no_id = job("no-id", "Redwood", None)
+    no_profile = job("no-profile", "retired")
+    ended = job("ended", "Redwood", status="failed")
+
+    plan = controller.plan_cancel(
+        [
+            on_redwood,
+            local,
+            on_scarf,
+            ended,
+            submitting,
+            no_id,
+            on_glamdring,
+            no_profile,
+            another_on_redwood,
+            on_redwood,
+        ],
+        [" Redwood ", "Glamdring", "scarf"],
+    )
+
+    assert plan.local == (local,)
+    assert plan.on_cluster == ((on_scarf, _REMOTE_ID), (submitting, ""))
+    assert plan.needs_connection == {
+        "Redwood": (on_redwood, another_on_redwood),
+        "glamdring": (on_glamdring,),
+    }
+    assert plan.project_only == (no_id, no_profile)
+
+
 # --- One status-bar line per check ---------------------------------------------
 
 

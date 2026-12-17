@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
@@ -629,8 +630,12 @@ def _refresh_queue_shown(window: MainWindow) -> bool:
 
 
 def _cancel_while_disconnected(window: MainWindow, job: Job) -> None:
+    """Cancel ``job`` in the project only, as Cancel's offer to reconnect allows."""
+
     window._cluster_runner._connected = False
-    window._jobs.cancel_jobs([job])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(workflow_table_utils, "confirm_choice", lambda *_args, **_kwargs: "project")
+        window._jobs.cancel_jobs([job])
     window._refresh_jobs_table()
 
 
@@ -690,7 +695,7 @@ def test_a_check_finds_an_unsent_cancel_still_running_so_cancel_reaches_the_sche
     monkeypatch.setattr(window._cluster_runner, "cancel", sent.extend)
     window._jobs.cancel_jobs([job])
 
-    assert sent == [(job.id, "700")]
+    assert sent == [(job.id, "700", "SCARF")]
 
 
 @pytest.mark.parametrize("press", ["check_now", "refresh_queue"])
@@ -728,7 +733,9 @@ def test_a_cancel_the_scheduler_confirmed_never_offers_check_now(
     monkeypatch.setattr(
         window._cluster_runner,
         "cancel",
-        lambda requests: [window._jobs._on_cluster_job_cancelled(job_id) for job_id, _ in requests],
+        lambda requests: [
+            window._jobs._on_cluster_job_cancelled(job_id) for job_id, *_ in requests
+        ],
     )
 
     window._jobs.cancel_jobs([job])

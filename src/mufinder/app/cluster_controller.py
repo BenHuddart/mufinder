@@ -60,7 +60,11 @@ from PySide6.QtCore import (
 )
 
 from mufinder.domain.cluster import ClusterConfig
-from mufinder.services.cluster_runner import CheckTarget, ClusterJobRunner
+from mufinder.services.cluster_runner import (
+    CheckTarget,
+    ClusterJobRunner,
+    NotConnectedToClusterError,
+)
 from mufinder.services.ssh_client import SSHCredentials
 
 #: How long :meth:`ClusterController.shutdown` waits for the worker to finish
@@ -70,6 +74,11 @@ SHUTDOWN_GRACE_SECONDS = 2.0
 SHUTDOWN_ABORT_SECONDS = 3.0
 #: The error a batch's job reports when closing stops the batch before it.
 CLOSED_BEFORE_SUBMITTING = "MuFinder closed before submitting this job."
+
+# Why a cancel failed, as each :attr:`ClusterController.cancels_failed` entry says.
+CANCEL_REFUSED = "refused"  # the scheduler did not take it on a live connection
+CANCEL_CONNECTION_LOST = "connection lost"  # the connection was gone after it
+CANCEL_NOT_CONNECTED = "not connected"  # connected to another cluster: nothing sent
 
 #: Worker threads closing gave up on, with the objects that live on them. A
 #: ``QThread`` destroyed while its thread runs aborts the process, so they are
@@ -202,8 +211,13 @@ class ClusterController(QObject):
     # job_id, remote_job_id, error: a job submitted after its batch was
     # abandoned could not be cancelled on the scheduler.
     abandoned_job_cancel_failed = Signal(object, str, str)
-    # [(job_id, remote_job_id, error)]: the cancels of one :meth:`cancel`
-    # request that failed, reported once the last of them was tried.
+    # [(job_id, remote_job_id, error, why, cluster)]: the cancels of one
+    # :meth:`cancel` request that failed, reported once the last of them was
+    # tried, with the cluster each was meant for. ``why``
+    # is ``CANCEL_CONNECTION_LOST`` when the connection was gone after it
+    # failed (the runner closes a dead transport), ``CANCEL_NOT_CONNECTED``
+    # when the worker was connected to another cluster and sent nothing, and
+    # ``CANCEL_REFUSED`` otherwise.
     cancels_failed = Signal(object)
     # job_id: closing cut off this job's submit, or gave up waiting for it, so
     # whether the scheduler took the job is unknown. Emitted by shutdown.
@@ -515,29 +529,43 @@ class ClusterController(QObject):
         batch = list(targets)
         self._async_task.emit(lambda: self._runner.read_geometry_progress(batch))
 
-    def cancel(self, requests: Iterable[tuple[Any, str]]) -> None:
-        """Cancel ``(job_id, remote_job_id)`` pairs on the scheduler, in order, on the worker.
+    def cancel(self, requests: Iterable[tuple[Any, str, str]]) -> None:
+        """Cancel ``(job_id, remote_job_id, cluster)`` requests on the scheduler, in order, on the worker.
 
         Each cancel the scheduler takes is reported by ``job_cancelled`` as it
-        is made. Those that fail, because the scheduler refused or the
-        connection was lost, are reported together by :attr:`cancels_failed`
-        once the last one has been tried, so one request gives one report.
+        is made. A cancel goes only to ``cluster``: one that finds the worker
+        connected to another cluster by then sends nothing. Those that fail
+        are reported together by :attr:`cancels_failed` once the last one has
+        been tried, so one request gives one report; each failure says why
+        (``CANCEL_REFUSED``, ``CANCEL_CONNECTION_LOST`` or
+        ``CANCEL_NOT_CONNECTED``). The runner closes a connection whose
+        transport died, so the disconnect reaches the GUI thread before the
+        report does.
         """
 
-        batch = [(job_id, str(remote_job_id or "")) for job_id, remote_job_id in requests]
+        batch = [
+            (job_id, str(remote_job_id or ""), str(cluster or ""))
+            for job_id, remote_job_id, cluster in requests
+        ]
         if batch:
             self._async_task.emit(lambda: self._run_cancel(batch))
 
-    def _run_cancel(self, requests: list[tuple[Any, str]]) -> None:
-        failures: list[tuple[Any, str, str]] = []
-        for job_id, remote_job_id in requests:
+    def _run_cancel(self, requests: list[tuple[Any, str, str]]) -> None:
+        failures: list[tuple[Any, str, str, str, str]] = []
+        for job_id, remote_job_id, cluster in requests:
             # Closing skips the cancels not yet made, as it skips queued work.
             if self._tasks.closing.is_set():
                 break
             try:
-                self._runner.cancel(job_id, remote_job_id)
+                self._runner.cancel(job_id, remote_job_id, cluster)
+            except NotConnectedToClusterError as exc:
+                failures.append(
+                    (job_id, remote_job_id.strip(), str(exc), CANCEL_NOT_CONNECTED, cluster)
+                )
             except Exception as exc:  # noqa: BLE001 - reported to the GUI
-                failures.append((job_id, remote_job_id.strip(), str(exc) or type(exc).__name__))
+                error = str(exc) or type(exc).__name__
+                why = CANCEL_REFUSED if self._runner.is_connected else CANCEL_CONNECTION_LOST
+                failures.append((job_id, remote_job_id.strip(), error, why, cluster))
         if failures:
             self._cancels_failed.emit(failures)
 
@@ -749,6 +777,12 @@ class ClusterController(QObject):
         """
 
         return self._results_while_closing
+
+    @property
+    def closing(self) -> bool:
+        """Whether :meth:`shutdown` has begun: the window is closing."""
+
+        return self._closing
 
     @property
     def worker_abandoned(self) -> bool:

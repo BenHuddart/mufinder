@@ -24,10 +24,10 @@ from functools import partial
 from pathlib import Path
 import posixpath
 from uuid import UUID
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mufinder.app.action_errors import run_guarded_action
-from mufinder.app.blocking_call import run_blocking_call
+from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
 from mufinder.app.job_dashboard import ClusterQueueStatus, JobDashboard
 import logging
 from mufinder.domain.models import Result
@@ -85,12 +85,15 @@ from mufinder.app.cluster_ui_utils import (
     cluster_not_set_up_warning,
     connection_failures_warning,
     format_cluster_connection_error,
+    reconnect_to_cancel_question,
+    removal_goes_ahead_note,
     show_detailed_warning,
 )
 from mufinder.app.keyword_catalog_guard import KeywordCatalogGuard
 from mufinder.app.export_dialogs import open_containing_folder
 from mufinder.app.failed_job_dialog import FailedJobAction, FailedJobDialog
 from mufinder.domain.text import (
+    listed,
     plural,
     submission_failures_summary,
 )
@@ -116,7 +119,12 @@ from mufinder.app.workflow_controllers import (
     planned_job_spec,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
-from mufinder.app.cluster_controller import ClusterController
+from mufinder.app.cluster_controller import (
+    CANCEL_CONNECTION_LOST,
+    CANCEL_NOT_CONNECTED,
+    CANCEL_REFUSED,
+    ClusterController,
+)
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
 from mufinder.services.cluster_submission_planner import (
     ClusterSubmissionPlan,
@@ -155,6 +163,7 @@ from mufinder.services.job_monitoring import (
 from mufinder.services.job_progress import JobProgressMonitor
 from mufinder.services.local_runner import LocalJobRunner
 from mufinder.app import workflow_table_utils
+from mufinder.app.workflow_table_utils import DONT_CANCEL_TEXT
 from mufinder.services.project_service import (
     CONTINUABLE_JOB_STATUSES,
     ProjectDocument,
@@ -218,6 +227,57 @@ def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
         f"{found} {'has' if found == 1 else 'have'} a checkpoint; {len(unknown)} could not be "
         f"checked{because}. {without}"
     )
+
+
+@dataclass
+class _CancelTally:
+    """What one cancel request came to, for its status bar message."""
+
+    #: Jobs whose cancel went to a runner: local, or to a cluster's scheduler.
+    requested: int = 0
+    #: Jobs cancelled in the project only, and their clusters by casefolded name.
+    project_only: int = 0
+    uncontacted: dict[str, str] = field(default_factory=dict)
+    #: Jobs left active because the user chose not to reconnect, and their clusters.
+    kept: int = 0
+    kept_on: dict[str, str] = field(default_factory=dict)
+
+    def add_project_only(self, jobs: Sequence[Job]) -> None:
+        for job in jobs:
+            target = job.execution_target.strip()
+            self.uncontacted.setdefault(target.casefold(), target)
+        self.project_only += len(jobs)
+
+    def add_kept(self, groups: Mapping[str, Sequence[Job]]) -> None:
+        for name, group in groups.items():
+            self.kept_on.setdefault(name.casefold(), name)
+            self.kept += len(group)
+
+    def message(self, reports: Sequence[str] = ()) -> str:
+        """Return the status bar message, followed by ``reports`` that came meanwhile."""
+
+        parts: list[str] = []
+        requested = f"Cancellation requested for {plural(self.requested, 'job')}"
+        if self.project_only:
+            where = " or ".join(self.uncontacted.values())
+            in_project = f"ancelled {plural(self.project_only, 'job')} in the project"
+            not_contacted = f"{where} was not contacted for jobs it could not be asked about"
+            parts.append(
+                f"{requested}; c{in_project} ({not_contacted})"
+                if self.requested
+                else f"C{in_project}; {not_contacted}"
+            )
+        elif self.requested:
+            parts.append(requested)
+        if self.kept:
+            parts.append(
+                f"Did not cancel {plural(self.kept, 'job')} on {listed(list(self.kept_on.values()))}"
+            )
+        parts.extend(reports)
+        return "; ".join(
+            part if index == 0 else f"{part[0].lower()}{part[1:]}"
+            for index, part in enumerate(parts)
+        )
 
 
 @dataclass(frozen=True)
@@ -287,6 +347,12 @@ class JobsController(QObject):
         self._cluster_refresh_button.clicked.connect(self._on_refresh_cluster_queue)
         self._cluster_last_connected_name: str | None = None
         self._cluster_lost_names: set[str] = set()
+        # While Cancel offers to reconnect, a failed cancel's status waits for
+        # the cancel's own, which then says both, and no check of cluster jobs
+        # is queued: on the worker it would run ahead of the cancels still to
+        # come (see _cancel_after_reconnecting).
+        self._cancel_offers_open = 0
+        self._held_cancel_reports: list[str] = []
         self._cluster_status_tone = ClusterConnectionTone.NEUTRAL
         self._queue_refreshes_pending = 0
         # Every minute, check each active job: a local one against the local
@@ -1813,51 +1879,219 @@ class JobsController(QObject):
     def _cluster_workflow_directory_fragment(self, jobs: list[Job]) -> str:
         return cluster_workflow_directory_fragment(jobs)
 
-    def cancel_jobs(self, jobs: list[Job]) -> None:
-        if self._document is None:
-            return
+    def cancel_jobs(self, jobs: list[Job], *, removing_rows: int = 0) -> int:
+        """Cancel the active ``jobs``, every route's one cancel; return how many were left active.
 
-        cancelled = 0
-        uncontacted: dict[str, str] = {}
-        project_only = 0
-        on_cluster: list[tuple[UUID, str]] = []
-        for job in jobs:
-            if job.status != JobStatus.ACTIVE:
-                continue
-            if job.execution_target == "local":
-                self._local_runner.cancel(job.id)
-            elif not self._job_execution.can_cancel_on_cluster(job):
-                # The scheduler can only be asked to cancel a job with a
-                # scheduler job ID on the connected cluster. Any other job is
-                # cancelled in the project, or the row could never leave its
-                # active state. The job records that its scheduler was not
-                # told, so a check can find it if it still runs there.
-                self._record_cancel(job.id, scheduler_told=False)
-                target = job.execution_target.strip()
-                uncontacted.setdefault(target.casefold(), target)
-                project_only += 1
-                continue
-            else:
-                on_cluster.append((job.id, (job.remote_job_id or "").strip()))
-            cancelled += 1
-        # One request, after every local job is cancelled: the cancels the scheduler
-        # refuses come back in one warning, whose event loop would let a killed local
-        # job's freed slot start a queued job still to be cancelled.
-        if on_cluster:
-            self._cluster_runner.cancel(on_cluster)
+        Local jobs are cancelled first, then a cluster job the project can only
+        cancel in the project (no scheduler job ID, or a cluster that is not
+        set up), then one request to the connected cluster, all before
+        anything runs an event loop: a killed local job's freed slot must not
+        start a queued job still to be cancelled, and the connected cluster's
+        cancels must reach it before a reconnect closes its connection. The
+        jobs on clusters that are set up but not connected are then offered a
+        reconnect (:meth:`_cancel_after_reconnecting`). The status bar says
+        what each job came to. ``removing_rows`` counts the rows a confirmed
+        removal is taking away with these jobs (none for a plain cancel): the
+        question then says the rows go whatever the answer. The return value
+        counts the jobs the user chose not to cancel, so a removal can say they
+        stay active. When the window closes while a removal's question or
+        reconnect is open, :class:`BlockingCallCancelled` is raised instead, so
+        the removal stops before anything changes.
+        """
 
-        requested = f"Cancellation requested for {plural(cancelled, 'job')}"
-        if project_only:
-            where = " or ".join(uncontacted.values())
-            in_project = f"ancelled {plural(project_only, 'job')} in the project"
-            not_contacted = f"{where} was not contacted for jobs it could not be asked about"
-            self._deps.status_bar().showMessage(
-                f"{requested}; c{in_project} ({not_contacted})"
-                if cancelled
-                else f"C{in_project}; {not_contacted}"
+        document = self._document
+        if document is None:
+            return 0
+        plan = self._job_execution.plan_cancel(jobs, self._cluster_names_set_up())
+        for job in plan.local:
+            self._local_runner.cancel(job.id)
+        # The scheduler can only be asked to cancel a job with a scheduler job ID
+        # on a cluster it can connect to. Any other job is cancelled in the
+        # project, or the row could never leave its active state. The job
+        # records that its scheduler was not told, so a check can find it if it
+        # still runs there.
+        for job in plan.project_only:
+            self._record_cancel(job.id, scheduler_told=False)
+        if plan.on_cluster:
+            self._cluster_runner.cancel(
+                [(job.id, remote, job.execution_target) for job, remote in plan.on_cluster]
             )
-        elif cancelled:
-            self._deps.status_bar().showMessage(requested)
+        tally = _CancelTally(requested=len(plan.local) + len(plan.on_cluster))
+        tally.add_project_only(plan.project_only)
+        if plan.needs_connection:
+            self._cancel_offers_open += 1
+            try:
+                self._cancel_after_reconnecting(
+                    document, plan.needs_connection, tally, removing_rows=removing_rows
+                )
+            finally:
+                self._cancel_offers_open -= 1
+            if removing_rows and self._cluster_runner.closing:
+                # The window closed meanwhile: the removal stops before it changes anything,
+                # so it neither saves the project nor touches files after the window went.
+                raise BlockingCallCancelled("the window closed while Cancel was reconnecting")
+        held: list[str] = []
+        if not self._cancel_offers_open:
+            held, self._held_cancel_reports = self._held_cancel_reports, []
+        message = tally.message(held)
+        if message:
+            self._deps.status_bar().showMessage(message)
+        return tally.kept
+
+    def _cluster_names_set_up(self) -> list[str]:
+        return [config.name for config in load_cluster_configs(self._settings)]
+
+    def _cancel_after_reconnecting(
+        self,
+        document: ProjectDocument,
+        groups: Mapping[str, Sequence[Job]],
+        tally: _CancelTally,
+        *,
+        removing_rows: int = 0,
+    ) -> None:
+        """Offer to reconnect to the clusters of ``groups`` and cancel their jobs there.
+
+        One question covers every cluster. ``Reconnect and cancel`` connects
+        to each in turn as ``Refresh queue`` does (:meth:`_reconnect_to_cluster`)
+        and sends its jobs' cancels before connecting to the next, so each
+        request reaches its cluster first on the worker. ``Cancel in project
+        only`` cancels them as for a cluster that is not set up. ``Don't
+        cancel``, also the default and Escape, leaves them active and
+        unchanged: it is the one answer that neither opens a connection nor
+        records a cancel the cluster never got. A cluster that cannot be
+        connected to is asked about again, with why, so the user can try
+        again or cancel in the project only without starting over. Each job is
+        looked at again after every question and connection: one that ended or
+        left the project is skipped, and after ``Reconnect and cancel`` one
+        whose cluster is connected again is cancelled there. A project closed
+        or replaced meanwhile ends it. Until it returns, no check of cluster
+        jobs is queued, neither the one a new connection starts (also one that
+        completes after its wait timed out) nor the minute's: on the worker
+        it would run ahead of the cancels still to come, and could read into a
+        removed row's folder before its removal ends. The next minute's check
+        follows. With ``removing_rows``, each question ends by saying the
+        rows go whatever the answer. Once the window is closing
+        (``ClusterController.closing``) nothing more is asked, connected to or
+        cancelled, and the jobs stay as they are.
+        """
+
+        set_up = self._cluster_names_set_up()
+        failure: WarningText | None = None
+        while groups:
+            if self._cluster_runner.closing:
+                return
+            jobs_asked = sum(len(group) for group in groups.values())
+            question = reconnect_to_cancel_question(
+                [(name, [f"'{job.label}'" for job in group]) for name, group in groups.items()],
+                failure,
+            )
+            choice = workflow_table_utils.confirm_choice(
+                self._parent(),
+                "Cluster not connected",
+                question.summary,
+                [
+                    ("reconnect", "Reconnect and cancel"),
+                    ("project", "Cancel in project only"),
+                    ("keep", DONT_CANCEL_TEXT),
+                ],
+                default="keep",
+                escape="keep",
+                # The checks of a failed connection as bullets, then what project only
+                # means, then, for a removal, that the rows go whatever the answer.
+                detail="\n\n".join(
+                    part
+                    for part in (
+                        "\n".join(f"• {check}" for check in question.checks[:-1]),
+                        question.checks[-1],
+                        removal_goes_ahead_note(removing_rows, jobs_asked) if removing_rows else "",
+                    )
+                    if part
+                ),
+                detailed_text=question.details,
+                destructive=("project",),
+                icon=QMessageBox.Icon.Warning if failure else QMessageBox.Icon.Question,
+            )
+            if choice != "reconnect":
+                # As answered, even for a job whose cluster came back meanwhile: the
+                # cluster is not contacted. Only a job that ended or went is skipped.
+                if self._document is not document:
+                    return
+                still = {
+                    name: kept
+                    for name, group in groups.items()
+                    if (kept := [job for job in group if self._still_active(job)])
+                }
+                if choice != "project":
+                    tally.add_kept(still)
+                    return
+                for group in still.values():
+                    for job in group:
+                        self._record_cancel(job.id, scheduler_told=False)
+                    tally.add_project_only(group)
+                return
+            groups = self._still_to_cancel(document, groups, set_up, tally)
+            failures: list[tuple[str, WarningText]] = []
+            unreached: dict[str, Sequence[Job]] = {}
+            for target, group in groups.items():
+                name, warning = self._reconnect_to_cluster(target)
+                if self._document is not document or self._cluster_runner.closing:
+                    return
+                if warning is not None:
+                    failures.append((name, warning))
+                    unreached[target] = group
+                    continue
+                left = self._still_to_cancel(document, {target: group}, set_up, tally)
+                # Their cluster dropped again at once: the worker reports the cancels it
+                # cannot make.
+                requests = [
+                    (job.id, (job.remote_job_id or "").strip(), job.execution_target)
+                    for jobs_left in left.values()
+                    for job in jobs_left
+                ]
+                if requests:
+                    self._cluster_runner.cancel(requests)
+                    tally.requested += len(requests)
+            groups = unreached
+            failure = connection_failures_warning(failures) if failures else None
+
+    def _still_active(self, job: Job) -> bool:
+        """Return whether ``job`` is still an active job of the open project."""
+
+        document = self._document
+        return (
+            document is not None
+            and document.jobs.get(job.id) is job
+            and job.status == JobStatus.ACTIVE
+        )
+
+    def _still_to_cancel(
+        self,
+        document: ProjectDocument,
+        groups: Mapping[str, Sequence[Job]],
+        set_up: Sequence[str],
+        tally: _CancelTally,
+    ) -> dict[str, tuple[Job, ...]]:
+        """Look at the jobs of ``groups`` again and return those still waiting for a connection.
+
+        After a question or a connection: a job that left the project or ended
+        is dropped; one its cluster can be asked about now is cancelled there,
+        and one no cluster can be asked about any more is cancelled in the
+        project, as :meth:`cancel_jobs` would.
+        """
+
+        if self._document is not document:
+            return {}
+        jobs = [job for group in groups.values() for job in group if self._still_active(job)]
+        plan = self._job_execution.plan_cancel(jobs, set_up)
+        for job in plan.project_only:
+            self._record_cancel(job.id, scheduler_told=False)
+        tally.add_project_only(plan.project_only)
+        if plan.on_cluster:
+            self._cluster_runner.cancel(
+                [(job.id, remote, job.execution_target) for job, remote in plan.on_cluster]
+            )
+            tally.requested += len(plan.on_cluster)
+        return dict(plan.needs_connection)
 
     def inspect_failed_jobs(self, jobs: list[Job]) -> None:
         if self._document is None:
@@ -2868,7 +3102,7 @@ class JobsController(QObject):
         # table follows it at once instead of waiting for the next queue poll.
         if self._document is not None:
             self._deps.refresh_jobs_table()
-            if connected:
+            if connected and not self._cancel_offers_open:
                 self._job_execution.check_cluster_jobs(skip_if_busy=True)
 
     def sync_cluster_status_widgets(self) -> None:
@@ -2982,22 +3216,54 @@ class JobsController(QObject):
             details=message,
         )
 
-    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str]]) -> None:
-        """Say which cancels of one request the cluster did not make; the jobs stay active."""
+    def _on_cluster_cancels_failed(self, failures: list[tuple[UUID, str, str, str, str]]) -> None:
+        """Say which cancels of one request the cluster did not make; the jobs stay active.
+
+        When the connection was lost, the status bar shows it as lost before
+        the warning opens, and the warning says that ``Cancel`` offers to
+        reconnect. A cancel that found MuFinder connected to another cluster
+        sent nothing; the warning says MuFinder is not connected to the job's
+        cluster, and no cluster is shown as lost. While a cancel is offering
+        a reconnect, its status message says this one too, once it is done.
+        """
 
         jobs = self._document.jobs if self._document is not None else {}
         named: list[tuple[str, str, str]] = []
         cluster = ""
-        for job_id, remote_job_id, error in failures:
+        reasons: set[str] = set()
+        for job_id, remote_job_id, error, why, meant_for in failures:
             job = jobs.get(job_id)
             named.append((f"'{job.label}'" if job is not None else "a job", remote_job_id, error))
-            cluster = cluster or (job.execution_target.strip() if job is not None else "")
-        cluster = cluster or self._cluster_runner.connected_cluster_name or "the cluster"
-        self._deps.status_bar().showMessage(
-            f"Could not cancel {plural(len(failures), 'job')} on {cluster}"
+            # The cluster the cancel was meant for, even once its job left the project.
+            cluster = cluster or meant_for.strip()
+            reasons.add(why)
+        # A lost connection says the most about what to do next, then another cluster.
+        why = next(
+            (
+                reason
+                for reason in (CANCEL_CONNECTION_LOST, CANCEL_NOT_CONNECTED)
+                if reason in reasons
+            ),
+            CANCEL_REFUSED,
         )
+        cluster = cluster or self._cluster_runner.connected_cluster_name or "the cluster"
+        connected = (self._cluster_runner.connected_cluster_name or "").strip().casefold()
+        if why == CANCEL_CONNECTION_LOST and cluster.casefold() != connected:
+            self._cluster_lost_names.add(cluster.casefold())
+            self.sync_cluster_status_widgets()
+        message = f"Could not cancel {plural(len(failures), 'job')} on {cluster}"
+        if why == CANCEL_CONNECTION_LOST:
+            message += ": the connection was lost"
+        elif why == CANCEL_NOT_CONNECTED:
+            message += f": MuFinder is not connected to {cluster}"
+        if self._cancel_offers_open:
+            self._held_cancel_reports.append(message)
+        else:
+            self._deps.status_bar().showMessage(message)
         show_detailed_warning(
-            self._parent(), "Cluster cancellation failed", *cancel_failures_warning(cluster, named)
+            self._parent(),
+            "Cluster cancellation failed",
+            *cancel_failures_warning(cluster, named, why=why),
         )
 
     def _on_abandoned_cluster_job_cancel_failed(
@@ -3022,9 +3288,16 @@ class JobsController(QObject):
     ) -> None:
         trusted_endpoints: set[str] = set()
         while True:
+            if self._cluster_runner.closing:
+                # Nothing more is connected once the window is closing, also after a
+                # credentials prompt or host-key question that the close outlasted.
+                raise ConnectionError("The window closed before MuFinder could connect.")
             error = self.await_cluster_connect(config, credentials=credentials)
             if error is None:
                 return
+            if self._cluster_runner.closing:
+                # Nothing more is asked once the window is closing.
+                raise error
             if isinstance(error, SSHUnknownHostKeyError):
                 if error.endpoint in trusted_endpoints:
                     raise error
@@ -3105,7 +3378,8 @@ class JobsController(QObject):
         """Connect to cluster ``target`` as ``Refresh Queue`` does, asking for credentials if needed.
 
         Returns the cluster's configured name and ``None`` once connected, or
-        the warning saying why it could not be.
+        the warning saying why it could not be. Once the window is closing it
+        asks for no credentials or host key.
         """
 
         config = next(
@@ -3127,7 +3401,8 @@ class JobsController(QObject):
             needs_credentials = auth_method == "password" or (
                 isinstance(exc, SSHAuthenticationError) and exc.secret_may_help
             )
-            if not needs_credentials:
+            # Nothing more is asked once the window is closing.
+            if not needs_credentials or self._cluster_runner.closing:
                 return config.name, format_cluster_connection_error(config, exc)
         credentials = prompt_for_cluster_credentials(self._parent(), config)
         if credentials is None:
@@ -3155,12 +3430,15 @@ class JobsController(QObject):
         and stopped otherwise. On project open a local job stopped as
         ``interrupted`` is also completed when its folder now holds complete
         output from its run. Cluster jobs are asked about on the worker, unless
-        an earlier check is still running there; their evidence arrives later.
+        an earlier check is still running there, or ``Cancel`` is offering to
+        reconnect (the check would be queued ahead of its cancels); their
+        evidence arrives later.
         """
 
         if self._document is None:
             return
-        self._job_execution.check_cluster_jobs(skip_if_busy=True)
+        if not self._cancel_offers_open:
+            self._job_execution.check_cluster_jobs(skip_if_busy=True)
         stopped = settled = 0
         local_updates = self._job_execution.check_local_jobs(include_interrupted=project_opened)
         for update in local_updates:

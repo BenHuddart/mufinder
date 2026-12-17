@@ -3760,7 +3760,9 @@ procedure's steps, in order:
    fails it keeps all its folders, jobs and records. Then the queued or
    running jobs of every other row are cancelled together, in one
    ``cancel_jobs`` request (the ``before_going`` hook, given those rows' items
-   before any change), so a local run slot that a cancelled running job frees
+   before any change, with ``removing_rows`` set to the number of those rows,
+   so ``Cancel``'s reconnect question says the rows go whatever it is
+   answered; see :doc:`/job_lifecycle`), so a local run slot that a cancelled running job frees
    cannot start a queued job of the same removal; an item whose folder was
    not on disk when the questions were asked, or holds the archive folder an
    earlier item's files move into, has its jobs cancelled at its turn.

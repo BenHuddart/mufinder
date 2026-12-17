@@ -5768,7 +5768,7 @@ def test_cancel_by_key_acts_only_on_the_job_the_row_shows_while_it_runs(tmp_path
         def __getattr__(self, _name):
             return lambda *_args, **_kwargs: None
 
-        def cancel_jobs(self, jobs):
+        def cancel_jobs(self, jobs, **_kw):
             cancelled.append(list(jobs))
 
     controller = _quantum_document_controller(service, document, output_root, window=_Window())

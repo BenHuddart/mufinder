@@ -289,7 +289,7 @@ class RecordingSweepWindow:
         self.file_questions.append(question)
         return self.file_answer
 
-    def cancel_jobs(self, jobs: list[Job]) -> None:
+    def cancel_jobs(self, jobs: list[Job], *, removing_rows: int = 0) -> None:
         self.cancelled.append([job.id for job in jobs])
         # Confirmed at once, as the local runner does for a queued job.
         for job in jobs:

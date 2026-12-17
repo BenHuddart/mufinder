@@ -1071,7 +1071,7 @@ class _RemovalWindow:
         self.questions.append(question)
         return self.answer
 
-    def cancel_jobs(self, jobs: list[Job]) -> None:
+    def cancel_jobs(self, jobs: list[Job], *, removing_rows: int = 0) -> None:
         self.cancelled.extend((job.label, job.id in self._document.jobs) for job in jobs)
 
     def show_warning(self, title: str, text: str) -> None:

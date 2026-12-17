@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
-from mufinder.services.job_monitoring import job_status_word
+from mufinder.services.job_monitoring import cancel_not_sent_to_cluster, job_status_word
+from dataclasses import replace
 import logging
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
+from mufinder.app.cluster_controller import CANCEL_NOT_CONNECTED
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.journal_widget import JournalWidget
@@ -27,12 +30,18 @@ from mufinder.domain.models import CalculationRun, ProvenanceRecord
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import job_stage_key, job_stage_name
-from mufinder.services.ssh_client import SSHAuthenticationError, SSHCredentials, SignInFailure
+from mufinder.services.ssh_client import (
+    SSHAuthenticationError,
+    SSHCredentials,
+    SSHUnknownHostKeyError,
+    SignInFailure,
+)
 from tests.support.jobs import make_job, set_job_state
 from mufinder.domain.text import plural
 from tests.support.cluster_ssh import FakeSSH
 from tests.support.qt import pump_until
 from mufinder.services.cluster_status import ClusterConnectionTone
+from mufinder.services.cluster_runner import ClusterJobRunner
 from mufinder.services.scheduler import SchedulerJobInfo, SlurmScheduler
 from tests.support.dashboard import (
     job_row,
@@ -1762,7 +1771,7 @@ def test_cancelling_a_job_that_is_still_being_submitted_goes_to_the_cluster(
 
     window._jobs.cancel_jobs([job])
 
-    assert requested == [(job.id, "")]
+    assert requested == [(job.id, "", "SCARF")]
     assert job_status_word(job) == "submitting"
     assert window.statusBar().currentMessage() == "Cancellation requested for 1 job"
     window.close()
@@ -1796,7 +1805,7 @@ def test_cancel_reports_jobs_the_cluster_was_and_was_not_asked_about_separately(
         "Cancellation requested for 2 jobs; cancelled 1 job in the project (SCARF was not "
         "contacted for jobs it could not be asked about)"
     )
-    assert requested == [(jobs[0].id, "412770"), (jobs[1].id, "412771")]
+    assert requested == [(jobs[0].id, "412770", "SCARF"), (jobs[1].id, "412771", "SCARF")]
     window.close()
 
 
@@ -1848,15 +1857,21 @@ def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
     jobs = _cluster_jobs_on_scarf(window, service, doc, count)
     runner = window._cluster_runner._runner
     scheduler = _RefusingScheduler(refused)
-    runner._ssh = FakeSSH()
+    runner._ssh, runner._scheduler, runner._config = FakeSSH(), scheduler, _cluster("SCARF")
     runner._ssh.is_connected = connected
-    runner._scheduler = scheduler
     warnings: list[tuple] = []
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
         lambda _parent, title, summary, checks=(), details=None: warnings.append(
-            (title, summary, tuple(checks), details, window.statusBar().currentMessage())
+            (
+                title,
+                summary,
+                tuple(checks),
+                details,
+                window.statusBar().currentMessage(),
+                _cluster_widgets(window)[0].text(),
+            )
         ),
     )
 
@@ -1866,15 +1881,21 @@ def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
     assert window.statusBar().currentMessage() == requested
     assert pump_until(lambda: bool(warnings))
     assert not pump_until(lambda: len(warnings) > 1, timeout=0.2)
-    title, summary, checks, details, status = warnings[0]
+    title, summary, checks, details, status, connection = warnings[0]
     assert title == "Cluster cancellation failed"
     for index in failed:
         assert f"'c{index}' (scheduler job 41277{index})" in summary
     assert details
     assert checks
     # The status bar no longer says the cancel went ahead.
-    assert status == f"Could not cancel {plural(len(failed), 'job')} on SCARF"
+    lost = "" if connected else ": the connection was lost"
+    assert status == f"Could not cancel {plural(len(failed), 'job')} on SCARF{lost}"
     assert window.statusBar().currentMessage() == status
+    # Issue 382: a dropped connection shows as lost, before the warning says so;
+    # a refusal leaves the connection open.
+    assert window._cluster_runner.is_connected == connected
+    assert ("Connection to SCARF lost" in connection) != connected
+    assert ("The connection to SCARF was lost" in summary) != connected
     for index, job in enumerate(jobs):
         if index in failed:
             # It may still be running, so it stays active and Cancel is offered again.
@@ -1882,6 +1903,37 @@ def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
         else:
             assert job_status_word(job) == "cancelled"
     assert scheduler.cancels == ([job.remote_job_id for job in jobs] if connected else [])
+    window.close()
+
+
+def test_a_cancel_meant_for_another_cluster_is_named_by_that_cluster(
+    main_window, tmp_path, monkeypatch
+):
+    # The failure names the cluster the cancel was meant for, also once its job has
+    # left the project (another project opened meanwhile), never the connected one.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "other_project.mufinder", "OtherProject")
+    window._document = doc
+    _connected_to(window, "Redwood")
+    warnings: list[tuple] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, summary, checks=(), details=None: warnings.append(summary),
+    )
+
+    window._cluster_runner.cancels_failed.emit(
+        [(uuid4(), "412770", "Not connected to SCARF", CANCEL_NOT_CONNECTED, "SCARF")]
+    )
+
+    assert warnings == [
+        "MuFinder is not connected to SCARF, so a job (scheduler job 412770) was not "
+        "cancelled. If it is still queued or running, it carries on."
+    ]
+    assert window.statusBar().currentMessage() == (
+        "Could not cancel 1 job on SCARF: MuFinder is not connected to SCARF"
+    )
     window.close()
 
 
@@ -1905,7 +1957,573 @@ def test_cancel_cancels_local_jobs_before_the_cluster_ones(main_window, tmp_path
 
     window._jobs.cancel_jobs([local_jobs[0], cluster_job, local_jobs[1]])
 
-    assert events == ["local a", "local b", f"cluster {[(cluster_job.id, '412770')]}"]
+    assert events == ["local a", "local b", f"cluster {[(cluster_job.id, '412770', 'SCARF')]}"]
+    window.close()
+
+
+# --- Cancel offers to reconnect (issue 382) --------------------------------------------
+
+
+def _cluster_job(service, doc, label: str, target: str, remote_job_id: str | None = None):
+    job = add_dashboard_job(service, doc, label, "running")
+    job.execution_target = target
+    job.remote_job_id = remote_job_id
+    return job
+
+
+def _cluster(name: str) -> ClusterConfig:
+    return ClusterConfig(name=name, hostname=f"{name.lower()}.invalid", auth_method="key")
+
+
+@pytest.fixture
+def cluster_worker(main_window, monkeypatch):
+    """The cluster worker's connects, cancels and checks, in the order the worker made them.
+
+    Every cluster in ``failing`` refuses to connect; ``connect_hook`` runs on
+    each connect. A cancel of a scheduler job ID in ``dropping`` loses the
+    connection. ``answers`` are the replies to ``Cancel``'s question, and
+    ``questions`` records each asked: its title, text, keys, default and
+    escape, detail and the status bar message when it opened.
+    """
+
+    window = main_window
+    runner = window._cluster_runner._runner
+    state = SimpleNamespace(
+        events=[],
+        failing=set(),
+        dropping=set(),
+        questions=[],
+        answers=[],
+        on_question=None,
+        connect_hook=None,
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_cluster_configs",
+        lambda _settings: [_cluster("SCARF"), _cluster("Redwood"), _cluster("Glamdring")],
+    )
+
+    def connect(config, password=None, *, credentials=None):  # on the cluster worker
+        state.events.append(("connect", config.name))
+        if state.connect_hook is not None:
+            state.connect_hook()
+        if config.name in state.failing:
+            raise RuntimeError(f"{config.name} timed out")
+        runner._ssh = FakeSSH()
+        runner._scheduler = SlurmScheduler()
+        runner._config = config
+        runner.connection_status_changed.emit(True)
+
+    def cancel(job_id, remote_job_id, cluster_name):  # on the cluster worker
+        # Each cancel names its job's cluster, which is the one connected here.
+        assert cluster_name.casefold() == runner._config.name.casefold()
+        state.events.append(("cancel", remote_job_id))
+        if remote_job_id in state.dropping:
+            # The transport dies under the cancel; the runner closes the connection.
+            runner.disconnect()
+            raise EOFError()
+        runner.job_cancelled.emit(job_id)
+
+    def check_jobs(targets, *, refresh=False):  # on the cluster worker
+        state.events.append(("check",))
+
+    monkeypatch.setattr(runner, "connect_to_cluster", connect)
+    monkeypatch.setattr(runner, "cancel", cancel)
+    monkeypatch.setattr(runner, "check_jobs", check_jobs)
+
+    def ask(_parent, title, text, choices, *, default, escape, detail="", **_kwargs):
+        state.questions.append(
+            SimpleNamespace(
+                title=title,
+                text=text,
+                keys=[key for key, _label in choices],
+                labels=[label for _key, label in choices],
+                default=default,
+                escape=escape,
+                detail=detail,
+                status=window.statusBar().currentMessage(),
+            )
+        )
+        if state.on_question is not None:
+            state.on_question()
+        return state.answers.pop(0)
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", ask)
+    return state
+
+
+def _connected_to(window, name: str) -> None:
+    window._cluster_runner._connected = True
+    window._cluster_runner._connected_cluster_name = name
+
+
+@pytest.mark.parametrize("answer", ["keep", "project", "reconnect"])
+def test_cancel_offers_to_reconnect_to_a_jobs_cluster_that_is_not_connected(
+    main_window, tmp_path, cluster_worker, answer
+):
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "offer.mufinder", "Offer")
+    job = _cluster_job(service, doc, "c0", "SCARF", "412770")
+    window._document = doc
+    cluster_worker.answers = [answer]
+
+    window._jobs.cancel_jobs([job])
+
+    (question,) = cluster_worker.questions
+    assert question.title == "Cluster not connected"
+    assert question.text == "SCARF is not connected. Reconnect to cancel 'c0' there?"
+    assert question.labels == ["Reconnect and cancel", "Cancel in project only", "Don't cancel"]
+    # The safe choice changes nothing: no connection, no cancel the cluster never got.
+    assert question.default == question.escape == "keep"
+    if answer == "keep":
+        assert cluster_worker.events == []
+        assert job.status == JobStatus.ACTIVE
+        assert not cancel_not_sent_to_cluster(job)
+        assert window.statusBar().currentMessage() == "Did not cancel 1 job on SCARF"
+    elif answer == "project":
+        assert cluster_worker.events == []
+        assert cancel_not_sent_to_cluster(job)
+        assert window.statusBar().currentMessage() == (
+            "Cancelled 1 job in the project; SCARF was not contacted for jobs it could not be "
+            "asked about"
+        )
+    else:
+        assert window.statusBar().currentMessage() == "Cancellation requested for 1 job"
+        assert pump_until(lambda: job.status == JobStatus.ENDED)
+        assert cluster_worker.events == [("connect", "SCARF"), ("cancel", "412770")]
+        assert job_status_word(job) == "cancelled" and not cancel_not_sent_to_cluster(job)
+        assert window._cluster_runner.connected_cluster_name == "SCARF"
+    window.close()
+
+
+@pytest.mark.parametrize("then", ["project", "reconnect", "keep"])
+def test_a_reconnect_that_fails_asks_again_with_why(
+    main_window, tmp_path, cluster_worker, monkeypatch, then
+):
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "offer_failed.mufinder", "OfferFailed")
+    jobs = [_cluster_job(service, doc, f"c{i}", "SCARF", f"41277{i}") for i in range(2)]
+    window._document = doc
+    cluster_worker.failing = {"SCARF"}
+    cluster_worker.answers = ["reconnect", then]
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _p, title, *_a, **_k: warnings.append(title),
+    )
+
+    def connect_on_retry():
+        if len(cluster_worker.questions) == 2:
+            cluster_worker.failing.clear()
+
+    cluster_worker.connect_hook = connect_on_retry
+
+    window._jobs.cancel_jobs(jobs)
+
+    first, second = cluster_worker.questions
+    assert first.text == "SCARF is not connected. Reconnect to cancel 2 jobs there?"
+    # The failure is in the question itself, so the project-only choice is still there.
+    assert warnings == []
+    assert second.text == "Could not connect to SCARF.\n\n2 jobs on SCARF were not cancelled."
+    assert second.keys == ["reconnect", "project", "keep"]
+    if then == "project":
+        assert cluster_worker.events == [("connect", "SCARF")]
+        assert all(cancel_not_sent_to_cluster(job) for job in jobs)
+    elif then == "keep":
+        assert cluster_worker.events == [("connect", "SCARF")]
+        assert all(job.status == JobStatus.ACTIVE for job in jobs)
+        assert window.statusBar().currentMessage() == "Did not cancel 2 jobs on SCARF"
+    else:
+        assert pump_until(lambda: all(job.status == JobStatus.ENDED for job in jobs))
+        assert cluster_worker.events == [
+            ("connect", "SCARF"),
+            ("connect", "SCARF"),
+            ("cancel", "412770"),
+            ("cancel", "412771"),
+        ]
+    window.close()
+
+
+def test_cancel_reconnects_cluster_by_cluster_after_the_connected_one(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # One question for every cluster that is not connected; each cluster's cancels
+    # reach it on the worker before the next connect closes its connection.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "offer_several.mufinder", "OfferSeveral")
+    local = add_dashboard_job(service, doc, "a", "running")
+    on_scarf = _cluster_job(service, doc, "s0", "SCARF", "100")
+    on_redwood = [_cluster_job(service, doc, f"r{i}", "Redwood", f"20{i}") for i in range(2)]
+    on_glamdring = _cluster_job(service, doc, "g0", "Glamdring", "300")
+    no_id = _cluster_job(service, doc, "n0", "Redwood")
+    window._document = doc
+    runner = window._cluster_runner._runner
+    runner._ssh, runner._scheduler, runner._config = FakeSSH(), SlurmScheduler(), _cluster("SCARF")
+    _connected_to(window, "SCARF")
+    gui: list[str] = []
+    monkeypatch.setattr(window._local_runner, "cancel", lambda _job_id: gui.append("local a"))
+    cluster_worker.on_question = lambda: gui.append("question")
+    cluster_worker.answers = ["reconnect"]
+    reconnect = window._jobs._reconnect_to_cluster
+
+    def minute_check_falls_due(target):
+        # Neither this nor the check a new connection starts runs ahead of its cancels.
+        window._jobs.check_jobs()
+        return reconnect(target)
+
+    monkeypatch.setattr(window._jobs, "_reconnect_to_cluster", minute_check_falls_due)
+
+    window._jobs.cancel_and_dismiss(
+        [on_redwood[0].id, local.id, on_glamdring.id, on_scarf.id, no_id.id, on_redwood[1].id], []
+    )
+
+    # Local jobs are cancelled before anything runs an event loop.
+    assert gui == ["local a", "question"]
+    (question,) = cluster_worker.questions
+    assert question.text == (
+        "Redwood and Glamdring are not connected. Reconnect to cancel 3 jobs there "
+        "(2 on Redwood and 1 on Glamdring)?"
+    )
+    # The status bar says what each job came to, before the worker's answers arrive.
+    assert window.statusBar().currentMessage() == (
+        "Cancellation requested for 5 jobs; cancelled 1 job in the project (Redwood was not "
+        "contacted for jobs it could not be asked about)"
+    )
+    assert pump_until(lambda: len(cluster_worker.events) == 6)
+    assert cluster_worker.events == [
+        ("cancel", "100"),
+        ("connect", "Redwood"),
+        ("cancel", "200"),
+        ("cancel", "201"),
+        ("connect", "Glamdring"),
+        ("cancel", "300"),
+    ]
+    assert not pump_until(lambda: len(cluster_worker.events) > 6, timeout=0.2)
+    assert cancel_not_sent_to_cluster(no_id)
+    window.close()
+
+
+def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # Review of #382: Reconnect and cancel for a Redwood job waits behind long work
+    # on the worker and times out, and the user answers Don't cancel. While SCARF
+    # still shows connected, a SCARF job is cancelled; Redwood's connect then runs
+    # before that cancel, and the SCARF job's scheduler job ID may name another job
+    # on Redwood. Real controller and runner, on the worker thread.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "late_connect.mufinder", "LateConnect")
+    on_redwood = _cluster_job(service, doc, "r0", "Redwood", "500")
+    on_scarf = _cluster_job(service, doc, "s0", "SCARF", "412770")
+    window._document = doc
+    runner = window._cluster_runner._runner
+    runner._ssh, runner._scheduler, runner._config = FakeSSH(), SlurmScheduler(), _cluster("SCARF")
+    _connected_to(window, "SCARF")
+    monkeypatch.setattr(runner, "cancel", ClusterJobRunner.cancel.__get__(runner))
+    sent: list[tuple[str | None, str]] = []
+    monkeypatch.setattr(
+        SlurmScheduler,
+        "cancel",
+        lambda _self, _ssh, job_id: sent.append((runner.connected_cluster_name, job_id)),
+    )
+    warnings: list[tuple] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, summary, checks=(), details=None: warnings.append(
+            (title, summary, tuple(checks), _cluster_widgets(window)[0].text())
+        ),
+    )
+
+    class _QuickWatchdog(jobs_controller_module.QTimer):
+        # The three-minute wait for a connection runs out at once.
+        def setInterval(self, msec: int) -> None:
+            super().setInterval(50 if msec == 180_000 else msec)
+
+    long_work = threading.Event()
+    window._cluster_runner._async_task.emit(lambda: long_work.wait(10))
+    cluster_worker.answers = ["reconnect", "keep"]
+    try:
+        with monkeypatch.context() as quick:
+            quick.setattr(jobs_controller_module, "QTimer", _QuickWatchdog)
+            window._jobs.cancel_jobs([on_redwood])
+
+        assert cluster_worker.questions[1].text.startswith("Could not connect to Redwood")
+        assert window._cluster_runner.connected_cluster_name == "SCARF"
+        window._jobs.cancel_jobs([on_scarf])
+    finally:
+        # The worker is never left blocked for the next test, whatever failed here.
+        long_work.set()
+
+    assert pump_until(lambda: bool(warnings))
+    assert not pump_until(lambda: len(warnings) > 1, timeout=0.2)
+    # The late connection is followed by its usual check, as any connection is.
+    assert cluster_worker.events[0] == ("connect", "Redwood")
+    # Nothing reached any scheduler: not Redwood's, under the SCARF job's ID.
+    assert sent == []
+    title, summary, checks, connection = warnings[0]
+    assert title == "Cluster cancellation failed"
+    assert summary == (
+        "MuFinder is not connected to SCARF, so 's0' (scheduler job 412770) was not "
+        "cancelled. If it is still queued or running, it carries on."
+    )
+    assert checks[0] == (
+        "Use Cancel in the Job Dashboard again: it offers to reconnect to SCARF first."
+    )
+    assert window.statusBar().currentMessage() == (
+        "Could not cancel 1 job on SCARF: MuFinder is not connected to SCARF"
+    )
+    # Neither cluster reads as lost: Redwood is connected, SCARF was left in order.
+    assert "lost" not in connection
+    assert window._cluster_runner.connected_cluster_name == "Redwood"
+    assert on_scarf.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(on_scarf)
+    assert on_redwood.status == JobStatus.ACTIVE
+
+    # The advice works: Cancel again offers to reconnect, then cancels on SCARF.
+    cluster_worker.answers = ["reconnect"]
+    window._jobs.cancel_jobs([on_scarf])
+
+    assert pump_until(lambda: on_scarf.status == JobStatus.ENDED)
+    assert sent == [("SCARF", "412770")]
+    window.close()
+
+
+@pytest.mark.parametrize("asks", ["nothing", "password", "host_key"])
+def test_closing_the_window_while_cancel_connects_asks_and_cancels_nothing_more(
+    main_window, tmp_path, cluster_worker, monkeypatch, asks
+):
+    # The window closes while Cancel's reconnect is connecting: the connection is
+    # closed under it and fails, and nothing more is asked (no question, password or
+    # host key), connected to or cancelled.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "close_connecting.mufinder", "CloseConnecting")
+    on_redwood = _cluster_job(service, doc, "r0", "Redwood", "500")
+    on_glamdring = _cluster_job(service, doc, "g0", "Glamdring", "300")
+    window._document = doc
+    redwood = _cluster("Redwood")
+    if asks == "password":
+        redwood = replace(redwood, auth_method="password")
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_cluster_configs",
+        lambda _settings: [redwood, _cluster("Glamdring")],
+    )
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "prompt_for_cluster_credentials",
+        lambda _parent, config: prompts.append(f"credentials {config.name}"),
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "prompt_to_trust_host_key",
+        lambda _parent, config, _error: prompts.append(f"host key {config.name}"),
+    )
+    closing = window._cluster_runner._tasks.closing
+    connecting = threading.Event()
+
+    def connect_until_closed():
+        # Connecting while the window closes; closing ends the connection attempt.
+        connecting.set()
+        if closing.wait(10) and asks == "host_key":
+            raise SSHUnknownHostKeyError(
+                hostname="redwood.invalid",
+                port=22,
+                algorithm="ssh-ed25519",
+                fingerprint_sha256="SHA256:test",
+                key_base64="AAAA",
+            )
+        cluster_worker.failing.add("Redwood")
+
+    # Closes only once the worker is inside the connect, as when the user closes the
+    # window while its progress shows; stopped whatever happens, so it outlives no test.
+    poll = QTimer()
+    poll.setInterval(10)
+
+    def close_once_connecting():
+        if connecting.is_set():
+            poll.stop()
+            window.close()
+
+    poll.timeout.connect(close_once_connecting)
+    cluster_worker.connect_hook = connect_until_closed
+    cluster_worker.answers = ["reconnect", "keep"]
+    poll.start()
+    try:
+        window._jobs.cancel_jobs([on_redwood, on_glamdring])
+    finally:
+        poll.stop()
+
+    assert len(cluster_worker.questions) == 1
+    assert prompts == []
+    assert cluster_worker.events == [("connect", "Redwood")]
+    for job in (on_redwood, on_glamdring):
+        assert job.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(job)
+
+
+def test_closing_the_window_at_cancels_credentials_prompt_connects_nothing_more(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # The window closes while the password is asked for: the reconnect does not try again.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "close_at_prompt.mufinder", "CloseAtPrompt")
+    job = _cluster_job(service, doc, "r0", "Redwood", "500")
+    window._document = doc
+    redwood = replace(_cluster("Redwood"), auth_method="password")
+    monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _s: [redwood])
+    cluster_worker.failing.add("Redwood")
+    cluster_worker.answers = ["reconnect", "keep"]
+
+    def close_while_asking(_parent, _config):
+        window.close()
+        cluster_worker.failing.discard("Redwood")
+        return SSHCredentials()
+
+    monkeypatch.setattr(
+        jobs_controller_module, "prompt_for_cluster_credentials", close_while_asking
+    )
+
+    window._jobs.cancel_jobs([job])
+
+    assert cluster_worker.events == [("connect", "Redwood")]
+    assert len(cluster_worker.questions) == 1
+    assert job.status == JobStatus.ACTIVE and not cancel_not_sent_to_cluster(job)
+
+
+def test_no_cluster_check_is_queued_while_cancel_asks_again(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    # A connection that completes after its wait timed out, while the question is
+    # asked again, starts no check, and the minute's check leaves cluster jobs alone.
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "late_check.mufinder", "LateCheck")
+    job = _cluster_job(service, doc, "r0", "Redwood", "500")
+    window._document = doc
+
+    class _QuickWatchdog(jobs_controller_module.QTimer):
+        def setInterval(self, msec: int) -> None:
+            super().setInterval(50 if msec == 180_000 else msec)
+
+    long_work = threading.Event()
+    window._cluster_runner._async_task.emit(lambda: long_work.wait(10))
+    seen_while_asked: list[tuple] = []
+
+    def while_asked_again():
+        if len(cluster_worker.questions) == 2:
+            long_work.set()
+            assert pump_until(lambda: window._cluster_runner.connected_cluster_name == "Redwood")
+            window._jobs.check_jobs()
+            # Anything queued meanwhile has reached the worker by now.
+            done = threading.Event()
+            window._cluster_runner._async_task.emit(done.set)
+            assert pump_until(done.is_set)
+            seen_while_asked.extend(cluster_worker.events)
+
+    cluster_worker.on_question = while_asked_again
+    cluster_worker.answers = ["reconnect", "keep"]
+    try:
+        with monkeypatch.context() as quick:
+            quick.setattr(jobs_controller_module, "QTimer", _QuickWatchdog)
+            window._jobs.cancel_jobs([job])
+    finally:
+        long_work.set()
+
+    assert seen_while_asked == [("connect", "Redwood")]
+    assert job.status == JobStatus.ACTIVE
+    window.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "answer"),
+    [
+        ("ended", "reconnect"),
+        ("removed", "reconnect"),
+        ("connected", "reconnect"),
+        # The cluster is not contacted, as answered, though it came back.
+        ("connected", "project"),
+        ("project replaced", "reconnect"),
+    ],
+)
+def test_cancel_looks_at_each_job_again_after_its_question(
+    main_window, tmp_path, cluster_worker, change, answer
+):
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "offer_changed.mufinder", "OfferChanged")
+    job = _cluster_job(service, doc, "c0", "SCARF", "412770")
+    window._document = doc
+    runner = window._cluster_runner._runner
+
+    def meanwhile():
+        if change == "ended":
+            set_job_state(job, "failed")
+        elif change == "removed":
+            del doc.jobs[job.id]
+        elif change == "connected":
+            runner._ssh, runner._scheduler = FakeSSH(), SlurmScheduler()
+            runner._config = _cluster("SCARF")
+            _connected_to(window, "SCARF")
+        else:
+            window._document = service.create_project(tmp_path / "other.mufinder", "Other")
+
+    cluster_worker.on_question = meanwhile
+    cluster_worker.answers = [answer]
+
+    window._jobs.cancel_jobs([job])
+
+    if answer == "project":
+        assert not pump_until(lambda: bool(cluster_worker.events), timeout=0.2)
+        assert cancel_not_sent_to_cluster(job)
+    elif change == "connected":
+        # Its cluster came back: cancelled there, without connecting again.
+        assert pump_until(lambda: bool(cluster_worker.events))
+        assert cluster_worker.events == [("cancel", "412770")]
+    else:
+        assert not pump_until(lambda: bool(cluster_worker.events), timeout=0.2)
+        assert not cancel_not_sent_to_cluster(job)
+    window.close()
+
+
+def test_a_cancel_that_fails_while_cancel_asks_is_reported_with_its_answer(
+    main_window, tmp_path, cluster_worker, monkeypatch
+):
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "offer_held.mufinder", "OfferHeld")
+    on_scarf = _cluster_job(service, doc, "s0", "SCARF", "100")
+    on_redwood = _cluster_job(service, doc, "r0", "Redwood", "200")
+    window._document = doc
+    runner = window._cluster_runner._runner
+    runner._ssh, runner._scheduler, runner._config = FakeSSH(), SlurmScheduler(), _cluster("SCARF")
+    _connected_to(window, "SCARF")
+    cluster_worker.dropping = {"100"}
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _p, _title, summary, *_a, **_k: warnings.append(summary),
+    )
+    # The connected cluster's cancel fails while the question is open.
+    cluster_worker.on_question = lambda: pump_until(lambda: bool(warnings))
+    cluster_worker.answers = ["keep"]
+
+    window._jobs.cancel_jobs([on_scarf, on_redwood])
+
+    assert warnings and warnings[0].startswith("The connection to SCARF was lost")
+    assert window.statusBar().currentMessage() == (
+        "Cancellation requested for 1 job; did not cancel 1 job on Redwood; could not cancel "
+        "1 job on SCARF: the connection was lost"
+    )
+    assert on_scarf.status == on_redwood.status == JobStatus.ACTIVE
+    assert "Connection to SCARF lost" in _cluster_widgets(window)[0].text()
     window.close()
 
 

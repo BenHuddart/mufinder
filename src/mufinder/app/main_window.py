@@ -2013,7 +2013,7 @@ class MainWindow(QMainWindow):
             max_force_for_job=lambda job_id: max_force_for_job(self._document, job_id),
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
             refresh_jobs_table=lambda: self._refresh_jobs_table(),
-            cancel_jobs=lambda jobs: self._jobs.cancel_jobs(jobs),
+            cancel_jobs=lambda jobs, **options: self._jobs.cancel_jobs(jobs, **options),
             prompt_job_file_disposition=lambda **q: self._jobs.prompt_job_file_disposition(**q),
             report_cleanup_outcome=lambda done, outcome: self._report_cleanup_outcome(
                 done, outcome

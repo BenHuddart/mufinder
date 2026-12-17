@@ -1319,7 +1319,7 @@ def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):
     monkeypatch.setattr(
         window._jobs,
         "cancel_jobs",
-        lambda jobs: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
+        lambda jobs, **_kw: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
     )
     return doc, definition, job, job_dir, asked, cancelled
 
@@ -1473,7 +1473,7 @@ def test_a_pristine_row_whose_files_fail_after_its_job_was_cancelled_shows_the_j
     )
     cancelled: list[Job] = []
 
-    def _cancel(jobs: list[Job]) -> None:
+    def _cancel(jobs: list[Job], **_kw: object) -> None:
         for each in jobs:
             cancelled.append(each)
             set_job_state(each, "cancelled")

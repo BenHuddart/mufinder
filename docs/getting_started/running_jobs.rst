@@ -761,29 +761,72 @@ job, acts on those jobs only, and carries the count when it is partial
 for the current row.
 
 ``Cancel``
-   Cancels an active job after asking for confirmation. A cluster job with
-   no scheduler job ID, or whose cluster is not connected, is cancelled in the
-   project only: the cluster is not contacted, and the status bar says so.
-   Such a job may still be queued or running on the cluster, so its row keeps
-   ``Check now``, its status tooltip says the cluster was not told, and
-   ``Refresh queue`` stays in the status bar. Once a check gets an answer the
-   question is settled: a job the scheduler still lists returns to ``queued``
-   or ``running``, where ``Cancel`` reaches the scheduler, and a job it no
-   longer lists stays cancelled without ``Check now``. A job with no
-   scheduler job ID cannot be asked about, so it keeps ``Check now`` until a
-   check finds its complete output or you run it again. A job whose
-   submission was cut off when MuFinder closed is treated the same way.
+   Cancels an active job after asking for confirmation.
 
-   If the scheduler refuses the cancel, or the connection drops while it is
-   asked, a ``Cluster cancellation failed`` warning names the job and its
-   scheduler job ID, with the scheduler's own message under ``Details``, and
-   the status bar says the cancel failed. Jobs cancelled together share one
-   warning. The job stays active, since it may still be queued or running, so
-   ``Cancel`` can try again, and ``Refresh queue`` shows whether it is still on
-   the cluster. A scheduler may also refuse to cancel a job that has just
-   ended; the next check then settles it as usual. A job whose row you
-   removed stays on the Job Dashboard in the same way until its cancel is
-   confirmed.
+   When a cluster job has a scheduler job ID but its cluster is not
+   connected, a ``Cluster not connected`` question names the cluster and the
+   number of jobs (the job itself when there is one), with three answers:
+
+   - ``Reconnect and cancel`` connects as ``Refresh queue`` does, asking for a
+     password or passphrase when the profile needs one, and then cancels the
+     jobs on the cluster. Jobs on the cluster that was connected are
+     cancelled there first.
+   - ``Cancel in project only`` cancels the jobs in MuFinder without
+     contacting the cluster, where they may keep running.
+   - ``Don't cancel``, the default and the answer to Escape, leaves the jobs
+     active and unchanged. Nothing is connected and nothing is recorded.
+
+   Jobs on several clusters that are not connected share one question, and
+   ``Reconnect and cancel`` connects to each in turn, leaving the last one
+   connected. If a connection fails, the question opens again with the reason
+   and what to check, so you can try again or cancel in the project only. A
+   job that ends while the question is open is left as it is, and after
+   ``Reconnect and cancel`` a job whose cluster came back meanwhile is
+   cancelled there without connecting again.
+
+   A cluster job with no scheduler job ID, or whose cluster is not set up in
+   ``Setup > HPC clusters``, is cancelled in the project only without a
+   question, since connecting cannot help: the status bar says the cluster
+   was not contacted. A job cancelled in the project only may still be queued
+   or running on the cluster, so its row keeps ``Check now``, its status
+   tooltip says the cluster was not told, and ``Refresh queue`` stays in the
+   status bar. Once a check gets an answer the question is settled: a job the
+   scheduler still lists returns to ``queued`` or ``running``, where
+   ``Cancel`` reaches the scheduler, and a job it no longer lists stays
+   cancelled without ``Check now``. A job with no scheduler job ID cannot be
+   asked about, so it keeps ``Check now`` until a check finds its complete
+   output or you run it again. A job whose submission was cut off when
+   MuFinder closed is treated the same way.
+
+   If the scheduler refuses the cancel, a ``Cluster cancellation failed``
+   warning names the job and its scheduler job ID, with the scheduler's own
+   message under ``Details``, and the status bar says the cancel failed. If
+   the connection drops while the cancel is asked, the status bar shows the
+   connection as lost before the warning opens, and the warning says the
+   connection was lost; use ``Cancel`` again, which offers to reconnect. A
+   cancel is only ever sent to the job's own cluster: if MuFinder is connected
+   to another cluster by the time the cancel is made (a connection you gave up
+   waiting for that completed later), nothing is sent, and the warning says
+   MuFinder is not connected to the job's cluster; use ``Cancel`` again. Jobs
+   cancelled together share one warning. The job stays active, since it may
+   still be queued or running, and ``Refresh queue`` shows whether it is
+   still on the cluster. A scheduler may also refuse to cancel a job that has
+   just ended; the next check then settles it as usual.
+
+   Removing a row cancels its active jobs in the same way, once the removal's
+   own questions are answered. The removal is already confirmed, so the
+   question then also says the row is removed whichever you choose and that a
+   job you don't cancel stays active in the Job Dashboard. A job whose row you
+   removed stays on the Job Dashboard until its cancel is confirmed: after a
+   failed cancel, or when you answered ``Don't cancel``, it stays active there
+   with ``Cancel``. After ``Don't cancel``, the removal's status bar message
+   says how many jobs you left active.
+
+   If you close MuFinder while ``Cancel`` is connecting, nothing more is asked
+   or cancelled; the jobs stay as they were. A removal waiting on that
+   ``Cancel`` stops too and saves nothing; its rows and files stay as they
+   were, unless a row's folder vanished while the removal asked its
+   questions, when the rows before that one have already gone.
 
 ``Inspect…``
    Shows why a failed or stopped job failed (see `When a job fails`_). On a
@@ -866,12 +909,19 @@ from sight. It belongs to no row any more: ``Resubmit…`` is greyed out.
 - A cluster job with a scheduler job ID on the connected cluster stays with its
   last status and ``Cancel`` until the scheduler confirms the cancel, or a check
   finds it cancelled, finished or failed; then it goes.
-- A cluster job MuFinder cannot contact (its cluster not connected, or no
-  scheduler job ID) is cancelled in the project only and reads ``cancelled``
-  with ``Check now`` and ``✕``, as any such job does (see ``Cancel`` above). A
-  check that finds it no longer queued or running removes it; one that finds it
-  queued or running makes it active again, with ``Cancel``. ``✕`` dismisses it
-  as usual: it is hidden, not deleted.
+- A cluster job with a scheduler job ID whose cluster is set up but not
+  connected is offered a reconnect, as ``Cancel`` above offers it, once the
+  removal's own questions are answered; the question says the row goes
+  whatever you answer:
+  after ``Reconnect and cancel`` the job waits as on the connected cluster;
+  after ``Cancel in project only`` as in the next item; after ``Don't
+  cancel`` it stays active with ``Cancel`` on the Job Dashboard.
+- A cluster job MuFinder cannot contact (no scheduler job ID, or its cluster
+  not set up), or one you chose to cancel in the project only, reads
+  ``cancelled`` with ``Check now`` and ``✕``, as any such job does (see
+  ``Cancel`` above). A check that finds it no longer queued or running removes
+  it; one that finds it queued or running makes it active again, with
+  ``Cancel``. ``✕`` dismisses it as usual: it is hidden, not deleted.
 
 Such a job never completes. If its output turns out complete, it is ended as
 cancelled and removed, since its row and folder are gone. A removed row's job
@@ -1697,6 +1747,10 @@ Host keys and connection checks
 - Jump-host submissions show separate credential fields for the gateway and
   the target cluster. With the system keyring option enabled, submission and
   reconnect use the keyring entries instead of password prompts.
+- A key passphrase prompt (``Test connection``, cluster keyword generation,
+  ``Check now``, ``Refresh queue`` and ``Cancel``'s reconnect) connects
+  without a passphrase when the box is left empty; ``Cancel`` stops the
+  connection, as it does at a password prompt.
 - Reconnecting reuses the password or passphrase cached from the last
   connection only while the profile keeps the same name, host, port and
   username for both the target and the jump host, and the jump host stays

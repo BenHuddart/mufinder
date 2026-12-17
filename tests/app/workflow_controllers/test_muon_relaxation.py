@@ -4504,7 +4504,7 @@ def _row_keyed_controller(tmp_path: Path):
     widget = MuonRelaxationWidget()
     persisted: list[str] = []
     window = SimpleNamespace(cancelled=[])
-    window.cancel_jobs = lambda jobs: window.cancelled.append(list(jobs))
+    window.cancel_jobs = lambda jobs, **_kw: window.cancelled.append(list(jobs))
     context = make_context(
         window=window, document=document, project_service=service, persisted=persisted
     )

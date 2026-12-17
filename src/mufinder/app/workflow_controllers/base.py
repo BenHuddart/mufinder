@@ -175,12 +175,14 @@ class WorkflowControllerContext:
     # through; every page that removes rows uses them. ``show_warning`` warns
     # (a row whose files could not be updated, among others),
     # ``refresh_jobs_table`` refreshes the Job Dashboard, ``cancel_jobs``
-    # cancels queued or running jobs, ``prompt_job_file_disposition`` asks
+    # cancels queued or running jobs (``removing_rows`` counts the rows a
+    # removal takes with them; it returns how many jobs the user chose to
+    # leave active), ``prompt_job_file_disposition`` asks
     # what to do with a removed row's files and ``report_cleanup_outcome``
     # reports a clean-up in the status bar.
     show_warning: Callable[[str, str], None]
     refresh_jobs_table: Callable[[], None]
-    cancel_jobs: Callable[[list[Job]], None]
+    cancel_jobs: Callable[..., int | None]
     prompt_job_file_disposition: Callable[..., str | None]
     report_cleanup_outcome: Callable[[str, JobCleanupOutcome], None]
     #: Reports an unexpected exception raised during a workflow controller action.
@@ -325,6 +327,9 @@ class WorkflowJobController:
         #: Whether the last save through :meth:`autosave_after_removal` failed: read by
         #: :meth:`remove_keys`, which clears it first, and by a page's own removal after it saved.
         self._removal_save_failed = False
+        #: Jobs the last removal left active because the user chose not to cancel them:
+        #: set by :meth:`clean_up_removed_rows`, read by :meth:`with_jobs_left_active`.
+        self._removal_jobs_left_active = 0
         #: Whether the last :meth:`submit` call actually submitted at least one job.
         self._last_submit_dispatched = False
         #: Whether the most recent :meth:`accept_submission` call kept at least one job.
@@ -1520,7 +1525,7 @@ class WorkflowJobController:
             self.refresh_view()
             if outcome.cleaned:
                 self._context.report_cleanup_outcome(
-                    self.with_removal_save_failure(status), outcome
+                    self.with_removal_save_failure(self.with_jobs_left_active(status)), outcome
                 )
         except BlockingCallCancelled:
             return
@@ -1576,10 +1581,16 @@ class WorkflowJobController:
         total = counted + rows_alongside
         folders = sum(item.directory is not None for item in items)
 
+        self._removal_jobs_left_active = 0
+
         def cancel_if_active(going: list[JobCleanupItem]) -> None:
             # In one request: a running job it stops cannot free a slot for a queued one.
             if jobs := dedupe_jobs([job for item in going for job in active.get(id(item), ())]):
-                context.cancel_jobs(jobs)
+                rows = sum(
+                    any(active.get(id(item)) for item in group) for group in _row_groups(going)
+                )
+                left = context.cancel_jobs(jobs, removing_rows=rows)
+                self._removal_jobs_left_active += left or 0
 
         outcome = self._context.job_file_cleanup.execute(
             list(items),
@@ -1627,6 +1638,19 @@ class WorkflowJobController:
 
         saved = self._context.persist_ui_state(failure_message=self.removal_autosave_failure)
         self._removal_save_failed = saved is False
+
+    def with_jobs_left_active(self, status: str) -> str:
+        """Return a removal's ``status``, saying how many jobs the user chose to leave active.
+
+        Those are the jobs whose cancel the user declined at ``Cancel``'s
+        reconnect question (:meth:`clean_up_removed_rows`); their rows went,
+        and they stay active in the Job Dashboard.
+        """
+
+        left = self._removal_jobs_left_active
+        if not left:
+            return status
+        return f"{status}; left {plural(left, 'job')} active in the Job Dashboard"
 
     def with_removal_save_failure(self, status: str) -> str:
         """Return a removal's ``status``, followed by ``; autosave failed`` when its last save failed.

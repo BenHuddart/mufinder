@@ -1750,7 +1750,7 @@ def _a_running_muon_row_and_its_repeat(project_with_host, monkeypatch):
     monkeypatch.setattr(
         window._jobs,
         "cancel_jobs",
-        lambda jobs: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
+        lambda jobs, **_kw: cancelled.append([set_job_state(job, "cancelled").id for job in jobs]),
     )
     return window, doc, definition, job, job_dir, sites, asked, cancelled
 

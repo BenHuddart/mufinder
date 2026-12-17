@@ -3461,7 +3461,13 @@ def test_energy_barriers_card_shows_the_profile_under_the_band_status(qapp) -> N
     widget.close()
 
 
-def test_energy_barriers_page_minimum_height_does_not_grow_with_a_band(qapp) -> None:
+def test_energy_barriers_page_minimum_height_does_not_grow_with_a_band(
+    qapp, restore_app_theme
+) -> None:
+    # Measured as the app runs, themed: an unthemed application's native style and
+    # font can make the page a pixel taller, so the result would depend on whether an
+    # earlier test on the same worker had applied the theme.
+    apply_theme(qapp, THEME_LIGHT)
     widget = EnergyBarriersWidget()
     widget.resize(1000, 640)
     widget.show()

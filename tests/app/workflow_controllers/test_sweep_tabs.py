@@ -538,6 +538,85 @@ def test_a_remove_sweep_whose_save_fails_says_so_in_its_status(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_sweep_whose_job_cancel_is_declined_says_the_job_stays_active(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    # Issue 382: Remove sweep goes whatever Cancel's reconnect question is answered;
+    # the question says so, and the status says the job was left active.
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    window._jobs.check_timer.stop()
+    job = jobs[page.finished[0]]
+    set_job_state(job, "running")
+    job.execution_target = "SCARF"
+    job.remote_job_id = "4242"
+    window._refresh_jobs_table()
+    offered: list[str] = []
+
+    def choose(_parent, title, *_args, default, detail="", **_kwargs):
+        if title == "Cluster not connected":
+            offered.append(detail)
+            return "keep"
+        return default
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", choose)
+
+    _menu_action(page, 0, "Remove sweep").trigger()
+
+    assert len(offered) == 1
+    assert offered[0].endswith(
+        "\n\nThe row is removed whichever you choose. If you don't cancel, the job stays "
+        "active in the Job Dashboard."
+    )
+    assert _tab_names(page) == ["Sweep 2"]
+    assert job.status == JobStatus.ACTIVE and job.id in window._document.jobs
+    assert (
+        window.statusBar()
+        .currentMessage()
+        .startswith("Removed sweep 'sweep'; left 1 job active in the Job Dashboard")
+    )
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_a_sweep_removal_the_closing_window_stops_at_its_cancel_changes_nothing(
+    main_window, tmp_path, monkeypatch, kind: str
+) -> None:
+    # The window closes while Remove sweep's cancel reconnects: the sweep, its job
+    # record and its folder stay, and nothing is saved.
+    window = main_window
+    page, jobs = _two_sweeps(window, tmp_path, kind, monkeypatch)
+    window._jobs.check_timer.stop()
+    job = jobs[page.finished[0]]
+    set_job_state(job, "running")
+    job.execution_target = "SCARF"
+    job.remote_job_id = "4242"
+    window._refresh_jobs_table()
+    window._project_service.save_project(window._document)
+    folder = window._document.project_root / "files" / page.controller.output_folder / job.label
+    folder.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **_kwargs: "delete")
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "reconnect")
+
+    def reconnect(target):
+        # As closing the window does: the connection is closed under the connect.
+        monkeypatch.setattr(window._cluster_runner, "_closing", True)
+        return target, None
+
+    monkeypatch.setattr(window._jobs, "_reconnect_to_cluster", reconnect)
+    saved: list[object] = []
+    monkeypatch.setattr(window._project_service, "save_project", saved.append)
+    first = page.controller.listed_sweeps()[0]
+
+    _menu_action(page, 0, "Remove sweep").trigger()
+
+    assert first.id in window._document.calculations
+    assert _tab_names(page) == ["sweep", "Sweep 2"]
+    assert window._document.jobs.get(job.id) is job and job.status == JobStatus.ACTIVE
+    assert folder.is_dir()
+    assert saved == []
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
 def test_delete_and_backspace_do_not_remove_a_sweep(
     main_window, tmp_path, monkeypatch, kind: str, confirmed_destructive_actions
 ) -> None:

@@ -147,6 +147,10 @@ class CheckpointProbeResult:
         return cls(CheckpointProbeStatus.UNAVAILABLE, reason)
 
 
+class NotConnectedToClusterError(RuntimeError):
+    """A cancel meant for one cluster found the runner connected to another, so nothing was sent."""
+
+
 class ClusterJobRunner(QObject):
     """Run CASTEP jobs on a remote scheduler over SSH."""
 
@@ -380,28 +384,55 @@ class ClusterJobRunner(QObject):
         )
         return scheduler.submit(ssh, request)
 
-    def cancel(self, job_id: UUID, remote_job_id: str = "") -> None:
-        """Cancel scheduler job ``remote_job_id`` and report ``job_id`` cancelled.
+    def cancel(self, job_id: UUID, remote_job_id: str, cluster_name: str) -> None:
+        """Cancel scheduler job ``remote_job_id`` on ``cluster_name`` and report ``job_id`` cancelled.
 
-        A job with no scheduler job ID has nothing to cancel on the cluster,
-        so nothing is reported for it.
+        A scheduler job ID names a job only on its own cluster, so a cancel
+        that finds the runner connected to another cluster (one connected
+        after the cancel was asked for) sends nothing and raises
+        :class:`NotConnectedToClusterError`. A job with no scheduler job ID
+        has nothing to cancel on the cluster, so nothing is reported for it. A
+        cancel that fails because the transport died closes the connection, as
+        :meth:`check_jobs` does, and raises; one the scheduler refuses on a
+        live connection leaves it open.
         """
 
-        ssh = self._require_ssh()
-        scheduler = self._require_scheduler()
-        if not remote_job_id.strip():
-            return
-        scheduler.cancel(ssh, remote_job_id.strip())
+        try:
+            ssh = self._require_ssh()
+            scheduler = self._require_scheduler()
+            if not remote_job_id.strip():
+                return
+            connected = (self._config.name if self._config is not None else "").strip()
+            if connected.casefold() != cluster_name.strip().casefold():
+                raise NotConnectedToClusterError(
+                    f"Not connected to {cluster_name.strip()} (connected to {connected}); "
+                    "nothing was sent to a scheduler"
+                )
+            scheduler.cancel(ssh, remote_job_id.strip())
+        except Exception:
+            self._close_dead_connection()
+            raise
         self.job_cancelled.emit(job_id)
 
     def cancel_scheduler_job(self, remote_job_id: str) -> None:
         """Cancel scheduler job ``remote_job_id`` without reporting any job cancelled.
 
         For a job the project already shows cancelled, whose submission
-        answered after MuFinder stopped waiting for it.
+        answered after MuFinder stopped waiting for it. A dead transport is
+        closed as by :meth:`cancel`.
         """
 
-        self._require_scheduler().cancel(self._require_ssh(), remote_job_id.strip())
+        try:
+            self._require_scheduler().cancel(self._require_ssh(), remote_job_id.strip())
+        except Exception:
+            self._close_dead_connection()
+            raise
+
+    def _close_dead_connection(self) -> None:
+        """Close an open connection whose transport died, so its state stops reporting a live link."""
+
+        if self._ssh is not None and not self._ssh.is_connected:
+            self.disconnect()
 
     def read_geometry_progress(
         self, targets: list[CheckTarget], _generation: int | None = None
