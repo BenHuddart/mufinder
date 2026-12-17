@@ -900,22 +900,32 @@ Every route that continues a job applies it:
   ``Continue relaxation…`` whose submission was cancelled, and whose inputs
   have not changed since, continues without a question. ``Continue`` writes,
   as for an ended relaxation, the project defaults the row inherits as the
-  folder's inputs hold them, but for a new job only those the row also
-  inherited for the run of the job that last ran in the folder
-  (``last_run_in_folder``, read in a definition binding that job by
-  ``RelaxationController.earlier_row_settings``), and none when that row is
-  not found: a setting set for the run and returned to the project default,
-  or the reverse, is compared. The earlier job keeps its record. An earlier
-  job of the row that awaits its cluster's answer, or may have output on its
-  cluster still to retrieve into the folder, does count as another job: the
-  accept step refuses to clear the folder (``Previous output not cleared``).
+  folder's inputs hold them. The folder's inputs are those of the job that
+  last ran there (``last_run_in_folder``: the latest by submission or run
+  start, read as UTC, so a row bound to its first job again can run that job
+  after a later one). When that is not the job about to run (an edited row's
+  new job, or a row returned to settings an earlier job ran with, which
+  ``sync_mappings`` binds to that job again), only the defaults its row also
+  inherited for that run are kept (read in a definition binding that job by
+  ``RelaxationController.row_settings_for_job``), and none when it or its row
+  is not found: a setting set for that run and returned to the project
+  default, or the reverse, is compared. The earlier job keeps its record.
+- A job whose row's earlier job awaits its cluster's answer, or may have output
+  on its cluster still to retrieve into the folder, is left out before any
+  question (``without_jobs_in_another_jobs_folder``, ``Jobs not started``),
+  naming the job and the earlier job's cluster and saying to use ``Check now``
+  on the Job Dashboard; the rest of the selection runs. Behind it, such an
+  earlier job counts as another job using the folder, so the accept step
+  refuses to clear it (``Previous output not cleared``).
 - The submission passes where the jobs run (``target``). A job run locally is
   probed in its local folder, wherever it ran last (``_checkpoint_probes``'s
   ``local``): a cluster's checkpoint is never retrieved. When the job that last
   ran in the folder ran on a cluster, the folder's ``.cell`` and ``.param`` are
   that submission's, not the local checkpoint's, so the job cannot continue
   (``CHECKPOINT_OLDER_THAN_INPUTS``, a reason of its own in
-  ``cannot_continue_lines``).
+  ``cannot_continue_lines``). A cluster job run locally with no local
+  checkpoint but other files in its folder (retrieved output) is confirmed
+  with ``Start again`` or ``Cancel`` before they are cleared.
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
   ``+ Add parameter``), says in a line that changing another needs ``Start

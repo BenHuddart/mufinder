@@ -914,20 +914,16 @@ class RelaxationController(LabelledRowController):
             return None
         return dict(row.parameter_values), tuple(row.added_advanced)
 
-    def earlier_row_settings(self, job: Job) -> tuple[dict[str, object], tuple[str, ...]] | None:
-        """Return :meth:`row_settings` as the row was for the job that last ran in ``job``'s folder.
+    def row_settings_for_job(self, job: Job) -> tuple[dict[str, object], tuple[str, ...]] | None:
+        """Return :meth:`row_settings` as the row was when ``job`` was its job.
 
-        Read in a definition binding that job (:meth:`last_run_in_folder`);
-        ``None`` when no other job ran there or no definition binds it.
+        Read in a definition binding ``job``; ``None`` when none does.
         """
 
-        last = self.last_run_in_folder(job)
-        if last is None or last.id == job.id:
-            return None
         for definition in self.definitions():
             mapping = definition.parameters.get(self.mapping_name, {})
             for key, job_id in mapping.items() if isinstance(mapping, dict) else ():
-                if str(job_id) == str(last.id):
+                if str(job_id) == str(job.id):
                     return self.row_settings(key, definition)
         return None
 

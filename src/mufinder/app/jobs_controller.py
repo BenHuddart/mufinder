@@ -1071,6 +1071,9 @@ class JobsController(QObject):
             return controller.folder_sharers(job) if controller is not None else set()
 
         refused = self._job_file_cleanup.jobs_in_another_jobs_folder(jobs, together=sharers)
+        jobs = self._without_jobs_an_earlier_job_may_write(
+            [job for job in jobs if job not in refused], sharers
+        )
         if not refused:
             return jobs
         project_root = self._document.project_root
@@ -1093,6 +1096,54 @@ class JobsController(QObject):
         )
         refused_ids = {job.id for job in refused}
         return [job for job in jobs if job.id not in refused_ids]
+
+    def _without_jobs_an_earlier_job_may_write(
+        self, jobs: list[Job], sharers: Callable[[Job], set[UUID]]
+    ) -> list[Job]:
+        """Return ``jobs`` less those whose row's earlier job may still write into their folder.
+
+        Such a job awaits its cluster's answer or has output there not yet
+        retrieved; the folder must wait for it. One message names the jobs left out.
+        """
+
+        recorded = self._document.jobs if self._document is not None else {}
+        waiting: dict[UUID, Job] = {}
+        for job in jobs:
+            for other_id in sharers(job) - {job.id}:
+                other = recorded.get(other_id)
+                if other is not None and (
+                    awaits_cluster_answer(other) or has_unretrieved_cluster_output(other)
+                ):
+                    waiting[job.id] = other
+        if not waiting:
+            return jobs
+        left = [job for job in jobs if job.id in waiting]
+        charges = job_charge_states(self._document, left)
+        clusters = listed(
+            list(dict.fromkeys(waiting[job.id].execution_target.strip() for job in left))
+        )
+        text = (
+            f"'{job_display_label(left[0], charges)}' was not started: an earlier job of its row "
+            f"may still have output on {clusters} that has not been retrieved into its folder."
+            if len(left) == 1
+            else f"{plural(len(left), 'job')} were not started: earlier jobs of their rows may "
+            f"still have output on {clusters} that has not been retrieved into their folders."
+        )
+        show_detailed_warning(
+            self._parent(),
+            "Jobs not started",
+            f"{text} No files were changed.",
+            (
+                "On the Job Dashboard, select the earlier job and choose Check now, then run "
+                "the row again.",
+            ),
+            details="\n".join(
+                f"{job_display_label(job, charges)}: earlier job on "
+                f"{waiting[job.id].execution_target.strip()}"
+                for job in left
+            ),
+        )
+        return [job for job in jobs if job.id not in waiting]
 
     def submit_jobs_locally(
         self,
@@ -2477,7 +2528,15 @@ class JobsController(QObject):
                 affected_jobs, analysis_note=analysis_note, blocked=blocked_jobs
             ):
                 return None
-        elif any(has_unretrieved_cluster_output(job) for job in ended_jobs) or analysis_note:
+        elif (
+            any(has_unretrieved_cluster_output(job) for job in ended_jobs)
+            or analysis_note
+            # Run locally, a cluster job's retrieved output here would go unasked.
+            or any(
+                job.id in local and is_cluster_job(job) and self._holds_output(job)
+                for job in ended_jobs
+            )
+        ):
             if not self._confirm_start_again(affected_jobs, analysis_note=analysis_note):
                 return None
         continue_ids |= settled
@@ -2516,7 +2575,7 @@ class JobsController(QObject):
         old: JobInputTexts,
         *,
         rendered: JobInputTexts | None = None,
-        planned: Job | None = None,
+        job: Job | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
@@ -2526,11 +2585,14 @@ class JobsController(QObject):
         inherits rather than sets (cut-off, k-point grid, functional and their
         either-or partners) kept as ``old``, the run's inputs, hold them: a
         default adopted or changed since the run does not reach a continuation.
-        For ``planned``, an edited row's new job, only those the row inherited
-        for the earlier run too
-        (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.earlier_row_settings`)
-        are kept, and none when that row is not found: returning a setting to
-        the project default, or setting it on the row, is an edit.
+        When the job that last ran in ``job``'s folder
+        (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.last_run_in_folder`)
+        is another job (an edited row's new job, or a row bound to an earlier
+        job again), the folder's inputs are that run's: only the defaults the
+        row inherited for it too
+        (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings_for_job`)
+        are kept, and none when it or its row is not found. Returning a setting
+        to the project default, or setting it on the row, is then an edit.
         ``None`` when the row cannot be rendered.
         """
 
@@ -2543,13 +2605,28 @@ class JobsController(QObject):
         if rendered is None:
             return None
         names = set(values) | set(advanced)
-        earlier = controller.earlier_row_settings(planned) if planned is not None else ((), ())
+        last = controller.last_run_in_folder(job) if job is not None else None
+        if last is None and job is not None and controller.planned_job(job.id) is None:
+            last = job  # A job of the project with no recorded run: its own files.
+        if job is None or (last is not None and last.id == job.id):
+            earlier: tuple[Mapping[str, object], Sequence[str]] | None = ({}, ())
+        else:
+            earlier = controller.row_settings_for_job(last) if last is not None else None
         kept_names = (
             inherited_project_default_names(names | set(earlier[0]) | set(earlier[1]))
             if earlier is not None
             else frozenset()
         )
         return overlay_job_inputs(rendered, old, kept_names), kept_names
+
+    def _holds_output(self, job: Job) -> bool:
+        """Return whether ``job``'s local folder holds files besides its inputs."""
+
+        folder = self._deps.job_output_directory(job)
+        if folder is None or not folder.is_dir():
+            return False
+        inputs = {f"{self._deps.job_seed_name(job)}{suffix}" for suffix in (".cell", ".param")}
+        return any(path.name not in inputs for path in folder.iterdir())
 
     def _is_planned(self, job: Job) -> bool:
         """Return whether ``job`` is a new row's job the submission in progress planned."""
@@ -2623,7 +2700,7 @@ class JobsController(QObject):
                 key,
                 old,
                 rendered=planned,
-                planned=entry.job if entry is not None else None,
+                job=job,
             )
             if key is not None
             else None
@@ -3011,7 +3088,9 @@ class JobsController(QObject):
         )
 
         kept = (
-            self._kept_row_inputs(controller, key, old_inputs) if old_inputs is not None else None
+            self._kept_row_inputs(controller, key, old_inputs, job=job)
+            if old_inputs is not None
+            else None
         )
         if output_dir is None or old_inputs is None or kept is None:
             self._report_unreadable_relaxation_inputs([job])

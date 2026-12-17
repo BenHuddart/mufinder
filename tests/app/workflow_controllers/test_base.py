@@ -1042,7 +1042,7 @@ def test_a_rows_earlier_job_shares_its_folder_in_every_definition(tmp_path: Path
 
 
 @pytest.mark.parametrize("naive", [False, True])
-def test_the_last_run_in_a_folder_is_the_rows_newest_job_that_ran_there(
+def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
     tmp_path: Path, naive: bool
 ) -> None:
     """Not a job of the row in another folder, nor one that never ran; a continuation counts."""
@@ -1054,11 +1054,12 @@ def test_the_last_run_in_a_folder_is_the_rows_newest_job_that_ran_there(
     for job in (jobs["x"], ran, elsewhere):
         service.submit_job(job)
         service.end_job(job, EndReason.WALLTIME, "walltime reached")
-    # Made ready to continue: no submission time, but its run is recorded.
-    document.runs[uuid4()] = CalculationRun(job_id=ready.id)
+    # Made ready to continue: no submission time, but its run, the latest, is recorded.
+    started = utc_now()
     if naive:
-        # An older project's stamp, without a time zone.
-        jobs["x"].created_at = jobs["x"].created_at.replace(tzinfo=None)
+        # An older project's stamp, without a time zone, beside aware ones.
+        started = started.replace(tzinfo=None)
+    document.runs[uuid4()] = CalculationRun(job_id=ready.id, started_at=started)
     # One row, configured five times.
     for job in (jobs["x"], ran, ready, unrun, elsewhere):
         definition = CalculationDefinition(
@@ -1073,6 +1074,9 @@ def test_the_last_run_in_a_folder_is_the_rows_newest_job_that_ran_there(
     document.runs.clear()
     assert controller.last_run_in_folder(jobs["x"]) is ran
     assert controller.last_run_in_folder(elsewhere) is elsewhere
+    # The row bound to its first job again, which runs after the later ones.
+    jobs["x"].submitted_at = utc_now()
+    assert controller.last_run_in_folder(ran) is jobs["x"]
 
 
 def test_a_rows_earlier_job_still_running_does_not_share_its_folder(tmp_path: Path) -> None:

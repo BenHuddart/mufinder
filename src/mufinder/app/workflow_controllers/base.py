@@ -1177,24 +1177,36 @@ class WorkflowJobController:
     def last_run_in_folder(self, job: Job) -> Job | None:
         """Return the job that last ran in ``job``'s output folder, if any.
 
-        Of :meth:`folder_sharers` with that folder, the newest that has run
+        Of :meth:`folder_sharers` with that folder, the one that has run
         (submitted, or with a run record: one made ready to continue has no
-        submission time). A row's newer job runs after its older ones.
+        submission time) most recently: by its submission or its runs' start,
+        read as UTC, and by when it was added only when it has neither. A row
+        bound to an earlier job again can run it after a later one.
         """
 
         document = self._context.document()
         folder = self._context.job_output_directory(job)
         if document is None or folder is None:
             return None
-        ran = {run.job_id for run in document.runs.values()}
+        started: dict[UUID, list[datetime]] = {}
+        for run in document.runs.values():
+            if run.job_id is not None:
+                started.setdefault(run.job_id, [])
+                if run.started_at is not None:
+                    started[run.job_id].append(run.started_at)
+
+        def ran_at(other: Job) -> datetime:
+            stamps = [*started.get(other.id, ()), *filter(None, [other.submitted_at])]
+            return max(map(as_aware_utc, stamps), default=as_aware_utc(other.created_at))
+
         candidates = [
             other
             for job_id in self.folder_sharers(job)
             if (other := document.jobs.get(job_id)) is not None
-            and (other.submitted_at is not None or other.id in ran)
+            and (other.submitted_at is not None or other.id in started)
             and self._context.job_output_directory(other) == folder
         ]
-        return max(candidates, key=lambda other: as_aware_utc(other.created_at), default=None)
+        return max(candidates, key=ran_at, default=None)
 
     def _row_job_ids(
         self,

@@ -1247,7 +1247,11 @@ job of an edited row, run locally in the folder the earlier job used; on a
 cluster a new job gets a new remote folder and nothing resumes. A job run
 locally resumes from the checkpoint in its local folder wherever it ran last: a
 cluster's checkpoint stays on the cluster, so a cluster job run locally with
-none in its folder starts from the beginning. When at least
+none in its folder starts from the beginning, after a ``Start again`` or
+``Cancel`` question when its folder holds output retrieved from the cluster. A
+row whose earlier job may still have output on its cluster to retrieve into
+the folder does not run: ``Jobs not started`` names it and says to use ``Check
+now`` on the Job Dashboard first; the other jobs selected run. When at least
 one of the jobs has a checkpoint, or its checkpoint could not be checked (a
 cluster job while its cluster is not connected), MuFinder asks once, in ``Run
 again``:
