@@ -389,6 +389,19 @@ class JobsControllerDeps:
     dashboard_flush_pending: Callable[[], bool]
 
 
+def _may_still_write(job: Job) -> bool:
+    """Return whether ended cluster ``job`` may still put output into its folder.
+
+    Not once dismissed: its Dismiss confirmation says its output will not be
+    retrieved, and a later run owns the folder, so a check reads none
+    (:meth:`~mufinder.services.job_execution_controller.JobExecutionController.check_target`).
+    """
+
+    return job.dismissed_at is None and (
+        awaits_cluster_answer(job) or has_unretrieved_cluster_output(job)
+    )
+
+
 class JobsController(QObject):
     """Carries out the user's job actions; state changes go through the services."""
 
@@ -661,8 +674,8 @@ class JobsController(QObject):
         earlier configurations of the job's own row do not count: a
         reconfigured row runs in the same folder, and starting it again there
         is what discards the earlier run's checkpoint; unless the earlier job
-        is running (it is no sharer), awaits its cluster's answer or may still
-        have output there to retrieve into the folder. Nor do a job's directory
+        is running (it is no sharer), or, not dismissed, awaits its cluster's
+        answer or may still have output there to retrieve into the folder. Nor do a job's directory
         companions (the singlepoint an older project ran in a Quantum
         Corrections phonon job's folder): they are not run, and the clean-up
         may clear the folder they share.
@@ -677,7 +690,7 @@ class JobsController(QObject):
             for sharer in controller.folder_sharers(job)
             if sharer == job.id
             or (other := recorded.get(sharer)) is None
-            or not (awaits_cluster_answer(other) or has_unretrieved_cluster_output(other))
+            or not _may_still_write(other)
         }
         moved = [job for job in jobs if self._job_has_planned_move(job.id)]
         unmoved = [job for job in jobs if not self._job_has_planned_move(job.id)]
@@ -1102,8 +1115,8 @@ class JobsController(QObject):
     ) -> list[Job]:
         """Return ``jobs`` less those whose row's earlier job may still write into their folder.
 
-        Such a job awaits its cluster's answer or has output there not yet
-        retrieved; the folder must wait for it. One message names the jobs left out.
+        Such a job, not dismissed, awaits its cluster's answer or has output
+        there not yet retrieved; the folder must wait for it. One message names the jobs left out.
         """
 
         recorded = self._document.jobs if self._document is not None else {}
@@ -1114,7 +1127,7 @@ class JobsController(QObject):
                 other = recorded.get(other_id)
                 if (
                     other is not None
-                    and (awaits_cluster_answer(other) or has_unretrieved_cluster_output(other))
+                    and _may_still_write(other)
                     and self._deps.job_output_directory(other) == folder
                 ):
                     waiting[job.id] = other
@@ -1139,6 +1152,8 @@ class JobsController(QObject):
             (
                 "On the Job Dashboard, select the earlier job and choose Check now, then run "
                 "the row again.",
+                "If its cluster can no longer be checked, select the earlier job and choose "
+                "Dismiss, then run the row again.",
             ),
             details="\n".join(
                 f"{job_display_label(job, charges)}: earlier job on "

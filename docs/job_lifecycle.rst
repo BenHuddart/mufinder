@@ -915,9 +915,15 @@ Every route that continues a job applies it:
   is left out before any
   question (``without_jobs_in_another_jobs_folder``, ``Jobs not started``),
   naming the job and the earlier job's cluster and saying to use ``Check now``
-  on the Job Dashboard; the rest of the selection runs. Behind it, such an
-  earlier job counts as another job using the folder, so the accept step
-  refuses to clear it (``Previous output not cleared``).
+  on the Job Dashboard, or ``Dismiss`` when its cluster can no longer be
+  checked; the rest of the selection runs. Behind it, such an earlier job
+  counts as another job using the folder, so the accept step refuses to clear
+  it (``Previous output not cleared``). A dismissed earlier job holds nothing
+  back (``_may_still_write``): its ``Dismiss`` confirmation says its output
+  will not be retrieved, and once the row's new job is submitted that job owns
+  the folder, so a later ``Check now`` of the earlier job, shown again, reads
+  no output into it (``JobExecutionController.check_target``'s
+  ``read_output``).
 - The submission passes where the jobs run (``target``). A job run locally is
   probed in its local folder, wherever it ran last (``_checkpoint_probes``'s
   ``local``): a cluster's checkpoint is never retrieved. When the job that last

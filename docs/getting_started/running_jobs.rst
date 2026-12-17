@@ -1251,7 +1251,9 @@ none in its folder starts from the beginning, after a ``Start again`` or
 ``Cancel`` question when its folder holds output retrieved from the cluster. A
 row whose earlier job may still have output on its cluster to retrieve into
 the folder does not run: ``Jobs not started`` names it and says to use ``Check
-now`` on the Job Dashboard first; the other jobs selected run. When at least
+now`` on the Job Dashboard first, or, when its cluster can no longer be
+checked, to dismiss the earlier job; the other jobs selected run. A dismissed
+job's output is never retrieved over the row's later run. When at least
 one of the jobs has a checkpoint, or its checkpoint could not be checked (a
 cluster job while its cluster is not connected), MuFinder asks once, in ``Run
 again``:

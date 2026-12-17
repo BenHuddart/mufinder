@@ -1190,6 +1190,51 @@ def test_start_again_keeps_a_folder_the_rows_earlier_job_may_still_write(
     ran.window.close()
 
 
+@pytest.mark.parametrize("state", ["output-not-retrieved", "cancel-not-sent"])
+def test_a_dismissed_earlier_job_no_longer_holds_its_row_back(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Its cluster may never answer; dismissing it, the user gave up its output."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    earlier = ran.job
+    _earlier_job_still_out(earlier, state)
+    # Dismissed from the Job Dashboard, its confirmation accepted.
+    ran.window._job_dashboard.action_requested.emit("dismiss", [earlier.id])
+    assert earlier.dismissed_at is not None
+    asked: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_a, **_k: asked.append("start again or cancel") or True,
+    )
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_a, **_k: asked.append("continue or start again") or "start_again",
+    )
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    # The ordinary question, then a fresh start: no "Previous output not cleared".
+    assert (len(asked), shown) == (1, [])
+    ((job,),) = submitted
+    assert job is not earlier
+    assert sorted(path.name for path in ran.job_dir.iterdir()) == [
+        f"{ran.seed}.cell",
+        f"{ran.seed}.param",
+    ]
+    # Shown again and checked, the earlier job does not retrieve over the new
+    # run: the folder's inputs are the later submission's.
+    job.submitted_at = utc_now()
+    target = ran.window._job_execution.check_target(earlier, on_request=True)
+    assert target is not None and target.read_output is False
+    ran.window.close()
+
+
 def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_named(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1219,6 +1264,8 @@ def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_name
             (
                 "On the Job Dashboard, select the earlier job and choose Check now, then run the "
                 "row again.",
+                "If its cluster can no longer be checked, select the earlier job and choose "
+                "Dismiss, then run the row again.",
             ),
             "Site 1 (positive muon): earlier job on Cluster A",
         )
