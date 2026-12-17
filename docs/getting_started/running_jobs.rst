@@ -172,7 +172,9 @@ settings for this submission.
    :ref:`cluster-submission-checks`).
 
 MuFinder uploads the generated ``.cell`` / ``.param`` inputs and submits them to
-the cluster's scheduler.
+the cluster's scheduler. A ``Submitting to cluster`` window shows which job is
+being sent. Its ``Cancel`` keeps the jobs already submitted, cancels the job
+being sent once the cluster has accepted it, and submits none of the rest.
 
 - On SLURM the chosen queue becomes an ``#SBATCH -p`` directive and the memory
   request an ``#SBATCH --mem-per-cpu`` line. The partition is written into the
@@ -821,6 +823,14 @@ for the current row.
    failed cancel, or when you answered ``Don't cancel``, it stays active there
    with ``Cancel``. After ``Don't cancel``, the removal's status bar message
    says how many jobs you left active.
+
+   A cluster job that is still ``submitting`` has no scheduler job ID yet, so
+   its cancel waits for one: once the cluster accepts the job, MuFinder
+   records it as submitted and then cancels it there, and the status bar says
+   the cancellation was requested until the cluster confirms it. If the
+   submission fails, there is nothing to cancel. If you close MuFinder before
+   the cluster accepts the job, the cancel is not sent: when you open the
+   project again the job is active with ``Cancel``, so cancel it then.
 
    If you close MuFinder while ``Cancel`` is connecting, nothing more is asked
    or cancelled; the jobs stay as they were. A removal waiting on that

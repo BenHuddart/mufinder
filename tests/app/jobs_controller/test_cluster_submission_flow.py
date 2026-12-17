@@ -2399,12 +2399,12 @@ def test_main_window_batch_timeout_stops_the_worker_submitting(
     )
     _use_a_fast_submission_watchdog(monkeypatch)
 
-    submitted, failed = window._jobs._run_cluster_submit_batch([{"job_id": None}], {})
+    submitted, failed, _cancels = window._jobs._run_cluster_submit_batch([{"job_id": None}], {})
 
     assert submitted == []
-    # The watchdog gives the batch up before the unseen jobs are cancelled;
-    # closing the progress dialog then asks the worker to stop as Cancel does.
-    assert requests == [("abandon", 7), ("cancel", 7)]
+    # The watchdog gives the batch up before the unseen jobs are cancelled.
+    # Closing the progress dialog is no Cancel (issue 388): it asks nothing more.
+    assert requests == [("abandon", 7)]
     assert failed == [
         "- Cluster submission stopped responding after 3 minutes; 1 pending job was cancelled."
     ]
@@ -2452,7 +2452,7 @@ def test_main_window_batch_dialog_ignores_the_signals_of_another_batch(
 
     monkeypatch.setattr(runner, "submit_batch", submit_batch)
 
-    submitted, failed = window._jobs._run_cluster_submit_batch(
+    submitted, failed, _cancels = window._jobs._run_cluster_submit_batch(
         [{"job_id": job_id}], {job_id: prepared}
     )
 
@@ -2493,7 +2493,7 @@ def test_main_window_cancels_a_job_submitted_after_the_batch_timed_out(
     job_id = uuid4()
 
     # The submit outlasts the dialog's wait, then succeeds.
-    _submitted, failed = window._jobs._run_cluster_submit_batch(
+    _submitted, failed, _cancels = window._jobs._run_cluster_submit_batch(
         [{"job_id": job_id, "label": "late", "submit_kwargs": {}}], {}
     )
     gate.set()

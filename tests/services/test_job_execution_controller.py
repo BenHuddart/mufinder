@@ -2917,7 +2917,8 @@ def test_check_now_decides_a_local_job_at_once_and_asks_about_cluster_jobs(
         (None, "scarf", False, False),
         (_REMOTE_ID, None, False, False),
         (_REMOTE_ID, "other", False, False),
-        (None, "scarf", True, True),
+        # Issue 388: it has no scheduler job ID yet; its cancel waits for one.
+        (None, "scarf", True, False),
     ],
 )
 def test_a_cancel_reaches_the_cluster_only_for_a_job_it_can_name(
@@ -2973,7 +2974,9 @@ def test_a_cancel_plan_sends_each_active_job_where_its_cancel_can_go(tmp_path: P
     )
 
     assert plan.local == (local,)
-    assert plan.on_cluster == ((on_scarf, _REMOTE_ID), (submitting, ""))
+    assert plan.on_cluster == ((on_scarf, _REMOTE_ID),)
+    # Issue 388: a job being submitted is cancelled once its scheduler job ID arrives.
+    assert plan.when_submitted == (submitting,)
     assert plan.needs_connection == {
         "Redwood": (on_redwood, another_on_redwood),
         "glamdring": (on_glamdring,),

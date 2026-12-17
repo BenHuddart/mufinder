@@ -331,13 +331,16 @@ class CancelPlan:
     records it) to its jobs that have a scheduler job ID: connecting would
     let their scheduler be asked. ``project_only`` are the cluster jobs no
     scheduler can be asked about: no scheduler job ID, or a cluster that is
-    not set up. Each job is in one of them; jobs not active are in none.
+    not set up. ``when_submitted`` are the cluster jobs still being
+    submitted: they have no scheduler job ID yet, so their cancel waits for
+    it. Each job is in one of them; jobs not active are in none.
     """
 
     local: tuple[Job, ...]
     on_cluster: tuple[tuple[Job, str], ...]
     needs_connection: Mapping[str, tuple[Job, ...]]
     project_only: tuple[Job, ...]
+    when_submitted: tuple[Job, ...]
 
 
 class JobExecutionController:
@@ -1542,21 +1545,19 @@ class JobExecutionController:
         """Return whether cancelling ``job`` can be put to its cluster.
 
         The scheduler is asked only about a job with a scheduler job ID on the
-        connected cluster. A job still being submitted counts: its request is
-        already with the worker.
+        connected cluster.
         """
 
-        if self._is_submitting(job.id):
-            return True
         return bool((job.remote_job_id or "").strip()) and self._connected_to_cluster_of(job)
 
     def plan_cancel(self, jobs: Sequence[Job], clusters_set_up: Collection[str]) -> CancelPlan:
         """Say where the cancel of each of ``jobs`` that is active goes.
 
-        A local job goes to the local runner, and a cluster job the connected
-        cluster can be asked about (:meth:`can_cancel_on_cluster`) to its
-        scheduler. A cluster job with a scheduler job ID whose cluster is not
-        connected but is one of ``clusters_set_up`` (names, compared without
+        A local job goes to the local runner, a cluster job still being
+        submitted waits for its scheduler job ID, and a cluster job the
+        connected cluster can be asked about (:meth:`can_cancel_on_cluster`)
+        goes to its scheduler. A cluster job with a scheduler job ID whose
+        cluster is not connected but is one of ``clusters_set_up`` (names, compared without
         case) needs a connection first; any other cluster job can be cancelled
         in the project only. Jobs keep their order, and a job given twice is
         planned once.
@@ -1568,11 +1569,14 @@ class JobExecutionController:
         needs_connection: dict[str, list[Job]] = {}
         names: dict[str, str] = {}
         project_only: list[Job] = []
+        when_submitted: list[Job] = []
         for job in {job.id: job for job in jobs}.values():
             if job.status != JobStatus.ACTIVE:
                 continue
             if job.execution_target == "local":
                 local.append(job)
+            elif self._is_submitting(job.id):
+                when_submitted.append(job)
             elif self.can_cancel_on_cluster(job):
                 on_cluster.append((job, (job.remote_job_id or "").strip()))
             elif (job.remote_job_id or "").strip() and (
@@ -1587,6 +1591,7 @@ class JobExecutionController:
             tuple(on_cluster),
             {name: tuple(group) for name, group in needs_connection.items()},
             tuple(project_only),
+            tuple(when_submitted),
         )
 
     def can_check_now(self, job: Job) -> bool:
