@@ -18,7 +18,6 @@ from uuid import UUID, uuid4
 import pytest
 
 from mufinder.app.relaxation_adapter import FIXED_MUON_CONSTRAINT_NORMALS
-from mufinder.app.relaxation_types import constraint_continue_note
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, Structure
@@ -3685,7 +3684,8 @@ def test_muon_controller_continue_locks_spin_polarized_when_symmetry_locus_depen
     }
     seed = controller.continue_relaxation_dialog_seed("muonium:AFM Line")
     assert seed is not None
-    assert seed["constraint_note"] == constraint_continue_note("fixed", "fixed")
+    # It is the one a continuation writes, so the note does not call it locked.
+    assert seed["constraint_note"] == "Muon constraint: Fix muon position — fixed."
     assert "spin_polarized" not in seed["locked_values"]
 
 

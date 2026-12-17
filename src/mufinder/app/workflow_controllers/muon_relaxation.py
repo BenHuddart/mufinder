@@ -704,13 +704,14 @@ class MuonRelaxationController(RelaxationController):
         if row is None:
             return seed
         shown = self.shown_row(str(key))
-        if shown is not None and shown.muon_constraint != row.muon_constraint:
+        changed = shown is not None and shown.muon_constraint != row.muon_constraint
+        if changed:
             # A constraint changed on the page and not run since is the one a
             # continuation would write (or refuse), so the dialog describes it.
             row = shown
         enriched = dict(seed)
         enriched["constraint_note"] = constraint_continue_note(
-            row.muon_constraint, row.constraint_locus_summary
+            row.muon_constraint, row.constraint_locus_summary, changed=changed
         )
         if row.muon_constraint != "free" or row.workflow_owns_ionic_constraints:
             locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
