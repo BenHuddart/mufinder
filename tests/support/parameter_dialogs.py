@@ -296,6 +296,20 @@ def add_parameter_offers(dialog: ParameterDialog, monkeypatch: pytest.MonkeyPatc
     return offered
 
 
+def exclusive_names(dialog: ParameterDialog) -> list[str]:
+    """The keywords of the either-or pairs ``dialog`` shows, in row order."""
+
+    return [name for name, row in dialog._rows.items() if row.radio is not None]
+
+
+def choose_exclusive(dialog: ParameterDialog, name: str) -> None:
+    """Make ``name`` the chosen one of its either-or pair, as a click on the choice does."""
+
+    radio = dialog._rows[name].radio
+    assert radio is not None, f"{name} is not one of an either-or pair"
+    radio.click()
+
+
 def spin_polarized_spec(workflow: str = "convergence_kpoint") -> KeywordSpec:
     """Return an advanced ``spin_polarized`` spec for ``workflow``."""
 
