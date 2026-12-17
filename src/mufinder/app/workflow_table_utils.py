@@ -17,13 +17,14 @@ from PySide6.QtCore import (
     QObject,
     QPersistentModelIndex,
     QPoint,
+    QRect,
     QSignalBlocker,
     QSize,
     QTimer,
     SIGNAL,
     Qt,
 )
-from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStatusBar,
     QStyle,
+    QStyleOptionHeaderV2,
     QStyleOptionViewItem,
     QStyledItemDelegate,
     QTabBar,
@@ -493,8 +495,23 @@ class PaddedCellDelegate(QStyledItemDelegate):
         return super().sizeHint(option, index) + QSize(PADDED_CELL_HORIZONTAL_PADDING, 0)
 
 
+#: Extra room on the right of a right-aligned number, cell and header, so it does
+#: not run into the left-aligned text of the next column.
+NUMBER_RIGHT_INSET = 6
+
+
+def _right_inset(available: int, needed: int) -> int:
+    """Return the inset a right-aligned text keeps, never so much that it elides."""
+
+    return max(0, min(NUMBER_RIGHT_INSET, available - needed))
+
+
 class _NumberCellDelegate(QStyledItemDelegate):
-    """Right-aligns a column of numbers, keeping the table's own cell padding."""
+    """Right-aligns a column of numbers, keeping the table's own cell padding.
+
+    The text sits ``NUMBER_RIGHT_INSET`` in from the right edge, room the column's
+    measured width includes; an editor opens right-aligned too.
+    """
 
     def initStyleOption(  # noqa: N802 - Qt API naming.
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
@@ -502,16 +519,112 @@ class _NumberCellDelegate(QStyledItemDelegate):
         super().initStyleOption(option, index)
         option.displayAlignment = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 
-    def sizeHint(  # noqa: N802 - Qt API naming.
-        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
-    ) -> QSize:
-        size = super().sizeHint(option, index)
+    def _padding(self) -> int:
         view = self.parent()
         if isinstance(view, QAbstractItemView) and isinstance(
             view.itemDelegate(), PaddedCellDelegate
         ):
-            size += QSize(PADDED_CELL_HORIZONTAL_PADDING, 0)
+            return PADDED_CELL_HORIZONTAL_PADDING
+        return 0
+
+    def sizeHint(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        return super().sizeHint(option, index) + QSize(self._padding() + NUMBER_RIGHT_INSET, 0)
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        widget = item.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        inset = _right_inset(item.rect.width(), super().sizeHint(option, index).width())
+        if inset == 0:
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, widget)
+            return
+        # The cell's background, selection and focus span the whole cell; only
+        # the text moves in from the right.
+        text = item.text
+        item.text = ""
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, widget)
+        item.text = text
+        item.rect = item.rect.adjusted(0, 0, -inset, 0)
+        item.state &= ~QStyle.StateFlag.State_HasFocus
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, widget)
+
+    def createEditor(  # noqa: N802 - Qt API naming.
+        self,
+        parent: QWidget,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> QWidget:
+        editor = super().createEditor(parent, option, index)
+        if isinstance(editor, QLineEdit):
+            editor.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return editor
+
+
+class WorkflowTableHeader(QHeaderView):
+    """The horizontal header of a workflow table.
+
+    A right-aligned label keeps ``NUMBER_RIGHT_INSET`` clear of the next column,
+    as its cells do; every other label is drawn as Qt draws it.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        # As the header a QTableView makes for itself.
+        self.setSectionsClickable(True)
+        self.setHighlightSections(True)
+
+    def right_aligned(self, logical_index: int) -> bool:
+        model = self.model()
+        if model is None:
+            return False
+        alignment = model.headerData(
+            logical_index, self.orientation(), Qt.ItemDataRole.TextAlignmentRole
+        )
+        return alignment is not None and bool(
+            Qt.AlignmentFlag(int(alignment)) & Qt.AlignmentFlag.AlignRight
+        )
+
+    def label_inset(self, logical_index: int, width: int) -> int:
+        """Return how far in from the right a right-aligned label sits in ``width``."""
+
+        if not self.right_aligned(logical_index):
+            return 0
+        needed = super().sectionSizeFromContents(logical_index).width()
+        return _right_inset(width, needed)
+
+    def sectionSizeFromContents(self, logical_index: int) -> QSize:  # noqa: N802 - Qt API.
+        size = super().sectionSizeFromContents(logical_index)
+        if self.right_aligned(logical_index):
+            size.setWidth(size.width() + NUMBER_RIGHT_INSET)
         return size
+
+    def paintSection(  # noqa: N802 - Qt API naming.
+        self, painter: QPainter, rect: QRect, logical_index: int
+    ) -> None:
+        inset = self.label_inset(logical_index, rect.width()) if rect.isValid() else 0
+        if inset == 0:
+            super().paintSection(painter, rect, logical_index)
+            return
+        option = QStyleOptionHeaderV2()
+        self.initStyleOption(option)
+        self.initStyleOptionForIndex(option, logical_index)
+        option.rect = rect
+        text = option.text
+        option.text = ""
+        painter.save()
+        self.style().drawControl(QStyle.ControlElement.CE_Header, option, painter, self)
+        option.text = text
+        option.rect = rect.adjusted(0, 0, -inset, 0)
+        self.style().drawControl(QStyle.ControlElement.CE_HeaderLabel, option, painter, self)
+        painter.restore()
 
 
 def apply_padded_table_rows(
@@ -574,6 +687,7 @@ def create_workflow_table(
     table = (_MaximumHeightTable if prefer_maximum_height else TabStopTable)(
         0, len(headers), parent
     )
+    table.setHorizontalHeader(WorkflowTableHeader(table))
     if accessible_name:
         table.setAccessibleName(accessible_name)
     table.setHorizontalHeaderLabels(list(headers))
@@ -1008,7 +1122,16 @@ class _SpareColumnWidthDistributor(QObject):
         for column, target in targets.items():
             if column in self._user_resized or self._measure(table, column)[1]:
                 continue
-            room = min(PADDED_CELL_HORIZONTAL_PADDING, target - header.sectionSizeHint(column))
+            # A number's right inset can be given up as well, like its padding.
+            inset = (
+                NUMBER_RIGHT_INSET
+                if isinstance(table.itemDelegateForColumn(column), _NumberCellDelegate)
+                else 0
+            )
+            room = min(
+                PADDED_CELL_HORIZONTAL_PADDING + inset,
+                target - (header.sectionSizeHint(column) - inset),
+            )
             if room > 0:
                 slack[column] = room
         if sum(slack.values()) < excess:
@@ -1032,6 +1155,8 @@ class _SpareColumnWidthDistributor(QObject):
         needed = table.sizeHintForIndex(index).width()
         if isinstance(table.itemDelegate(), PaddedCellDelegate):
             needed -= PADDED_CELL_HORIZONTAL_PADDING
+        if isinstance(table.itemDelegateForIndex(index), _NumberCellDelegate):
+            needed -= NUMBER_RIGHT_INSET
         if not text or needed <= rect.width():
             return False
         QToolTip.showText(event.globalPos(), str(text), table.viewport(), rect)
@@ -1158,9 +1283,10 @@ def align_number_columns(table: QTableWidget, columns: Sequence[int]) -> None:
     """Right-align the cells and headers of ``columns``, which hold numbers.
 
     A column of single numbers (an energy, a count, a runtime) is right-aligned so
-    its digits line up; labels, IDs, grids such as ``4×4×4``, vectors and editable
-    text stay left-aligned. Only how the cells are drawn changes: their text, and so
-    sorting, copying and exporting, stay as they are.
+    its digits line up, as is a number typed beside such columns and its editor;
+    labels, IDs, grids such as ``4×4×4`` and vectors stay left-aligned. Only how the
+    cells are drawn changes: their text, and so sorting, copying and exporting, stay
+    as they are.
     """
 
     column_count = table.columnCount()

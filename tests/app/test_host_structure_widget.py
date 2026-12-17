@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QSplitter
+from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QLineEdit, QSplitter
 
 from mufinder.app.host_structure_widget import HostStructureWidget
 from mufinder.app.workflow_table_utils import table_natural_width
@@ -22,7 +22,12 @@ from mufinder.services.host_structure_facts import structure_facts
 from mufinder.services.project_service import ProjectService, PromotableHost
 from tests.support.main_window import select_route
 from tests.support.pyvista_fakes import count_created_interactors, install_fake_picker
-from tests.support.qt import press_key, release_keyboard_modifiers
+from tests.support.qt import (
+    open_and_take_focus,
+    press_key,
+    release_keyboard_modifiers,
+    shown_alignment,
+)
 from tests.support.symmetry_hosts import cof2_host
 from tests.support.structures import (
     hexagonal_magnesium_oxide_host,
@@ -662,6 +667,49 @@ def test_host_structure_widget_lists_every_atom_and_edits_the_last_spin(qapp) ->
 
     assert [index.row() for index in table.selectionModel().selectedRows()] == [last]
 
+    widget.close()
+
+
+def test_a_spin_edits_right_aligned_beside_the_coordinates_with_f2_escape_and_enter(
+    qapp,
+) -> None:
+    widget = HostStructureWidget()
+    widget.set_structure(
+        host_structure(
+            lattice=3.0,
+            species=["Fe", "Fe"],
+            positions=[(0.0, 0.0, 0.0), (0.5, 0.5, 0.5)],
+            properties={"atomic_spins": [0.0, 0.0]},
+        )
+    )
+    open_and_take_focus(widget)
+    table = widget._atom_table
+    # The spin is a number beside the right-aligned coordinates, so it is
+    # right-aligned with them, as is its editor.
+    assert [shown_alignment(table, 0, column) for column in (1, 2, 3, 4)] == [
+        Qt.AlignmentFlag.AlignRight
+    ] * 4
+    table.setCurrentCell(1, 4)
+    table.setFocus()
+
+    QTest.keyClick(table, Qt.Key.Key_F2)
+    editor = QApplication.focusWidget()
+    assert isinstance(editor, QLineEdit) and editor is not table
+    assert editor.alignment() & Qt.AlignmentFlag.AlignRight
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "2.5")
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    assert table.item(1, 4).text() == "0.0000"
+
+    table.setFocus()
+    QTest.keyClick(table, Qt.Key.Key_F2)
+    editor = QApplication.focusWidget()
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(editor, "2.5")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    QApplication.processEvents()
+    assert table.item(1, 4).text() == "2.5000"
     widget.close()
 
 

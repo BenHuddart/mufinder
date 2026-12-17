@@ -46,6 +46,7 @@ from mufinder.app.workflow_table_utils import (
     CANCEL_ACTION_TEXT,
     PADDED_CELL_HORIZONTAL_PADDING,
     TEXT_COLUMN_MAXIMUM_FLOOR,
+    _spare_width_distributor,
     REMOVE_SELECTED_TEXT,
     RUN_CLUSTER_ACTION_TEXT,
     RUN_LOCAL_ACTION_TEXT,
@@ -778,6 +779,11 @@ def test_columns_fit_their_contents_and_share_the_spare_width(
     def near_contents(width: int) -> None:
         floors = _column_floors(table)
         spare = {column: table.columnWidth(column) - floor for column, floor in floors.items()}
+        if _spare_width_distributor(table)._main_column is None:
+            # No main column: the columns that grow share in proportion to contents.
+            ratios = [spare[column] / floors[column] for column in floors if spare[column] > 0]
+            assert not ratios or max(ratios) - min(ratios) < 0.05, (width, spare, floors)
+            return
         main = max(spare, key=spare.__getitem__)
         wide = {
             column: (spare[column], floors[column])

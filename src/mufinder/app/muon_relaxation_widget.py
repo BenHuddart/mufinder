@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -75,6 +74,7 @@ from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
 from mufinder.app.workflow_table_utils import (
     JobTableTabs,
     PaddedCellDelegate,
+    WorkflowTableHeader,
     selected_table_rows,
     set_workflow_table_item,
 )
@@ -310,7 +310,7 @@ def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
     )
 
 
-class _GroupedCoordinateHeader(QHeaderView):
+class _GroupedCoordinateHeader(WorkflowTableHeader):
     """Horizontal header that groups coordinate components under one label."""
 
     def __init__(
@@ -318,7 +318,7 @@ class _GroupedCoordinateHeader(QHeaderView):
         groups: tuple[tuple[int, int, str], ...],
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(Qt.Orientation.Horizontal, parent)
+        super().__init__(parent)
         self._groups = groups
         self._coordinate_columns = {
             column for start, end, _label in groups for column in range(start, end + 1)
@@ -353,15 +353,14 @@ class _GroupedCoordinateHeader(QHeaderView):
         text = self.model().headerData(
             logical_index, self.orientation(), Qt.ItemDataRole.DisplayRole
         )
-        # A column of numbers right-aligns its label as its cells; the rest centre it.
-        alignment = self.model().headerData(
-            logical_index, self.orientation(), Qt.ItemDataRole.TextAlignmentRole
-        )
+        # A column of numbers right-aligns its label as its cells, the same
+        # inset in from the right; the rest centre it.
         horizontal = Qt.AlignmentFlag.AlignHCenter
-        if alignment is not None and Qt.AlignmentFlag(int(alignment)) & Qt.AlignmentFlag.AlignRight:
+        if self.right_aligned(logical_index):
             horizontal = Qt.AlignmentFlag.AlignRight
         margin = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderMargin, None, self)
-        label_rect = QRect(rect).adjusted(margin, 0, -margin, 0)
+        inset = self.label_inset(logical_index, rect.width())
+        label_rect = QRect(rect).adjusted(margin, 0, -margin - inset, 0)
         label_rect.setTop(rect.top() + rect.height() // 2)
         painter.drawText(
             label_rect,
@@ -426,6 +425,9 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         "",
     )
     _NUMBER_COLUMNS = (
+        _INITIAL_FX_COLUMN,
+        _INITIAL_FY_COLUMN,
+        _INITIAL_FZ_COLUMN,
         _FINAL_FX_COLUMN,
         _FINAL_FY_COLUMN,
         _FINAL_FZ_COLUMN,

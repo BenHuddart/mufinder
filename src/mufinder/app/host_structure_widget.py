@@ -100,7 +100,7 @@ class HostStructureWidget(QWidget):
         # This table keeps row numbers (vertical header) as a visual atom index
         # and allows editing the Spin column in place, so it opts out of the
         # shared no-edit/hidden-header defaults via show_vertical_header/editable.
-        # Its columns follow the app's rule for tables; the coordinates are numbers.
+        # Its columns follow the app's rule for tables; the coordinates and spins are numbers.
         self._atom_table = create_workflow_table(
             ("Element", "x", "y", "z", SPIN_HEADER),
             selection_mode=QAbstractItemView.SelectionMode.ExtendedSelection,
@@ -108,7 +108,7 @@ class HostStructureWidget(QWidget):
             show_vertical_header=True,
             accessible_name="Atoms",
         )
-        balance_table_columns(self._atom_table, number_columns=(1, 2, 3))
+        balance_table_columns(self._atom_table, number_columns=(1, 2, 3, 4))
         set_header_tooltips(
             self._atom_table,
             {

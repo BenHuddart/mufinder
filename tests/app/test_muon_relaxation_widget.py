@@ -192,10 +192,11 @@ def test_muon_table_paints_final_coordinate_labels_where_their_numbers_sit(qapp)
         ]
         return (sum(inked) / len(inked) - left) / width
 
-    # The initial fX keeps its label centred; the final fX, a column of
-    # right-aligned numbers, paints its label at the right.
-    assert ink_centre(view._INITIAL_FX_COLUMN) == pytest.approx(0.5, abs=0.1)
+    # Initial and final coordinates are columns of right-aligned numbers, so
+    # their labels are painted at the right; the label column's stays centred.
+    assert ink_centre(view._INITIAL_FX_COLUMN) > 0.6
     assert ink_centre(view._FINAL_FX_COLUMN) > 0.6
+    assert ink_centre(view._LABEL_COLUMN) == pytest.approx(0.5, abs=0.1)
     view.close()
 
 

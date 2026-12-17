@@ -2350,7 +2350,9 @@ One rule sizes the columns of every workflow job table, the Host Structure atom
 table, the Muon Sites table and the project home's site table, applied by
 ``balance_table_columns`` (``mufinder.app.workflow_table_utils``). A table
 declares at most its main column, and which columns hold numbers; it sets no
-widths of its own.
+widths of its own. A main column is a label that can grow long (a job label, a
+hop's name); a table whose labels stay short, such as a convergence sweep's
+values, has none.
 
 - No column is narrower than its contents (header and cells, cell widgets
   included) while the viewport has room. A column of text claims at most
@@ -2365,8 +2367,8 @@ widths of its own.
   Columns of cell widgets (buttons, boxes) keep their contents' width.
 - A viewport narrower than the contents scrolls sideways by pixels, unless the
   columns of text can give up enough of their cell padding
-  (``PADDED_CELL_HORIZONTAL_PADDING`` each, the main column first) to fit with
-  every text whole. The width is
+  (``PADDED_CELL_HORIZONTAL_PADDING`` each, and a number's right inset, the main
+  column first) to fit with every text whole. The width is
   taken as it will be once the rows' vertical scroll bar has come or gone, and
   a table being shown is sized after the layout has given it its size, so
   adding rows sizes the columns once.
@@ -2374,11 +2376,14 @@ widths of its own.
 - Each column is measured once and again only when its cells change, rows come
   or go, its cell widgets change size, or the table's font or style changes;
   a resize measures nothing. Every row is measured, not a sample.
-- A column of single numbers is right-aligned, cells and header
-  (``align_number_columns``): energies, lengths, counts, runtimes. Labels, job
-  IDs, grids such as ``4×4×4``, triples of numbers and editable text stay
-  left-aligned. Only how the cells are drawn changes, so sorting, copying and
-  exporting do not.
+- A column of single numbers is right-aligned, cells, header and cell editor
+  (``align_number_columns``): energies, lengths, counts, runtimes, coordinates,
+  and a spin typed beside the coordinates. Its text keeps
+  ``NUMBER_RIGHT_INSET`` clear of the next column, counted in the column's
+  width; ``WorkflowTableHeader``, the header ``create_workflow_table`` gives
+  every table, keeps the label the same distance in. Labels, job IDs, grids such
+  as ``4×4×4``, triples of numbers and a sweep's typed values stay left-aligned.
+  Only how the cells are drawn changes, so sorting, copying and exporting do not.
 
 ``test_columns_fit_their_contents_and_share_the_spare_width`` in
 ``tests/app/test_job_table_baseline.py`` measures the rule on every table in

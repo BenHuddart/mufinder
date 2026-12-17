@@ -18,12 +18,14 @@ import pytest
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import QContextMenuEvent, QHelpEvent, QKeyEvent, QKeySequence
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QFrame,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -1516,8 +1518,6 @@ def test_the_menu_key_press_counts_again_after_another_key_or_a_while(
 ) -> None:
     """The order X11 delivers when the menu opens at once: the press goes to the menu."""
 
-    from PySide6.QtTest import QTest
-
     table = page.add_table("First")
     page.wire(table)
     fake_menu = install_fake_menu(monkeypatch)
@@ -2521,4 +2521,55 @@ def test_balance_table_columns_settles_in_one_pass_when_rows_come_or_it_shows_ag
     qapp.processEvents()
     assert len(resized) == len(set(resized))
     assert table.horizontalHeader().length() == table.viewport().width()
+    table.close()
+
+
+def test_a_right_aligned_number_keeps_clear_of_the_next_column(
+    qapp, restore_app_theme, designed_text_scale
+) -> None:
+    table = _balanced_table()
+    table.resize(1000, 200)
+    table.show()
+    qapp.processEvents()
+    inset = workflow_table_utils.NUMBER_RIGHT_INSET
+
+    def right_gap(image, left: int, width: int, top: int, bottom: int) -> int:
+        scale = image.devicePixelRatio()
+        x0, x1 = round(left * scale), round((left + width) * scale)
+        y0, y1 = round(top * scale), round(bottom * scale)
+        background = image.pixelColor(x0 + 2, (y0 + y1) // 2)
+        inked = [
+            x
+            for x in range(x0 + 1, x1 - 1)
+            for y in range(y0 + 2, y1 - 2)
+            if image.pixelColor(x, y) != background
+        ]
+        return round((x1 - 1 - max(inked)) / scale)
+
+    # The energy's text and its header label both sit the inset in from the right,
+    # further than the left-aligned note's text sits from its left edge.
+    rect = table.visualRect(table.model().index(0, 2))
+    cell_gap = right_gap(
+        table.viewport().grab().toImage(), rect.left(), rect.width(), rect.top(), rect.bottom()
+    )
+    header = table.horizontalHeader()
+    header_gap = right_gap(
+        header.grab().toImage(),
+        header.sectionViewportPosition(2),
+        header.sectionSize(2),
+        0,
+        header.height(),
+    )
+    assert cell_gap >= inset
+    assert header_gap >= inset
+    assert table.columnWidth(2) >= max(table.sizeHintForColumn(2), header.sectionSizeHint(2))
+
+    # Alignment changes how the cells are drawn, not their data, so copying and
+    # exporting, which read the data, are unaffected; the editor opens right-aligned.
+    assert table.item(0, 2).text() == "-1234.56"
+    assert table.item(0, 2).data(Qt.ItemDataRole.TextAlignmentRole) is None
+    table.editItem(table.item(0, 2))
+    editor = table.indexWidget(table.model().index(0, 2))
+    assert isinstance(editor, QLineEdit)
+    assert editor.alignment() & Qt.AlignmentFlag.AlignRight
     table.close()

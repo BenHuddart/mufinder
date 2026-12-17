@@ -1031,10 +1031,10 @@ class SweepConvergenceWidget(QWidget):
             | QAbstractItemView.EditTrigger.SelectedClicked
         )
         table.verticalHeader().setDefaultSectionSize(self._ROW_HEIGHT)
+        # No main column: the swept values are short, so every column shares the
+        # spare width in proportion to its contents.
         balance_table_columns(
-            table,
-            main_column=self._KEY_COLUMN,
-            number_columns=(self._TOTAL_ENERGY_COLUMN, self._MAX_FORCE_COLUMN),
+            table, number_columns=(self._TOTAL_ENERGY_COLUMN, self._MAX_FORCE_COLUMN)
         )
         return table
 

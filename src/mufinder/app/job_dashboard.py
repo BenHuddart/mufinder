@@ -80,6 +80,7 @@ from mufinder.app.workflow_submission import (
 from mufinder.app.workflow_table_utils import (
     KEYBOARD_MENU_ECHO,
     SelectionFeedback,
+    WorkflowTableHeader,
     align_number_columns,
     asks_for_context_menu,
     blank_row_name,
@@ -328,6 +329,7 @@ class JobDashboard(QWidget):
 
         self._charges: dict[UUID, str] = {}
         self.table = RowControlsTable(0, 8)
+        self.table.setHorizontalHeader(WorkflowTableHeader(self.table))
         self.table.setItemDelegateForColumn(self.LABEL_COLUMN, _JobLabelDelegate(self.table))
         # Named, as every table is, after the title of what holds it: the tray.
         self.table.setAccessibleName("Job Dashboard")
