@@ -3607,6 +3607,7 @@ def _indicator_styles(
     check_accent_glyph: str,
     check_disabled_glyph: str,
     dash_glyph: str,
+    dash_disabled_glyph: str,
     dash_accent_glyph: str,
     dot_glyph: str,
 ) -> str:
@@ -3680,6 +3681,12 @@ def _indicator_styles(
     QListView::indicator:checked:disabled {{
         image: url("{check_disabled_glyph}");
     }}
+    QCheckBox::indicator:indeterminate:disabled,
+    QTreeView::indicator:indeterminate:disabled,
+    QTableView::indicator:indeterminate:disabled,
+    QListView::indicator:indeterminate:disabled {{
+        image: url("{dash_disabled_glyph}");
+    }}
     QCheckBox:disabled, QRadioButton:disabled {{
         color: {p.text_disabled};
     }}
@@ -3694,6 +3701,7 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     check_accent_glyph = _indicator_glyph_path("check", p.accent)
     check_disabled_glyph = _indicator_glyph_path("check", p.text_disabled)
     dash_glyph = _indicator_glyph_path("dash", text_on_accent(p))
+    dash_disabled_glyph = _indicator_glyph_path("dash", p.text_disabled)
     dash_accent_glyph = _indicator_glyph_path("dash", p.accent)
     dot_glyph = _indicator_glyph_path("dot", p.accent)
     sections = (
@@ -3705,6 +3713,7 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
             check_accent_glyph,
             check_disabled_glyph,
             dash_glyph,
+            dash_disabled_glyph,
             dash_accent_glyph,
             dot_glyph,
         ),
@@ -3754,9 +3763,10 @@ def apply_theme(app: QApplication, mode: str) -> str:
     _CURRENT_PALETTE = dark_palette() if resolved == THEME_DARK else light_palette()
     _CURRENT_TYPE_SCALE = _scaled_type_scale(text_scale())
 
-    app.setPalette(_build_palette(_CURRENT_PALETTE))
+    qpalette = _build_palette(_CURRENT_PALETTE)
+    app.setPalette(qpalette)
     # Tooltips keep a palette of their own, taken from the desktop theme.
-    QToolTip.setPalette(_build_palette(_CURRENT_PALETTE))
+    QToolTip.setPalette(qpalette)
     app.setStyleSheet(_build_stylesheet(_CURRENT_PALETTE))
     _ensure_table_corner_styler(app)
     _ensure_focus_ring_tracker(app)

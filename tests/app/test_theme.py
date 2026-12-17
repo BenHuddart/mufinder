@@ -268,6 +268,19 @@ def test_apply_theme_styles_checkbox_and_radio_indicators(qapp) -> None:
     assert "QCheckBox::indicator:checked:disabled" in stylesheet
 
 
+@pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
+@pytest.mark.parametrize("state, kind", [("checked", "check"), ("indeterminate", "dash")])
+def test_a_disabled_ticked_box_draws_its_mark_in_the_disabled_colour(
+    qapp, palette_factory: str, state: str, kind: str
+) -> None:
+    palette = getattr(theme_module, palette_factory)()
+    stylesheet = theme_module._build_stylesheet(palette)
+
+    rule = stylesheet[stylesheet.index(f"QCheckBox::indicator:{state}:disabled") :]
+    glyph = theme_module._indicator_glyph_path(kind, palette.text_disabled)
+    assert f'image: url("{glyph}");' in rule[: rule.index("}")]
+
+
 def test_indicator_glyph_assets_are_generated(qapp) -> None:
     from pathlib import Path
 
@@ -633,25 +646,23 @@ def test_disabled_inputs_and_labels_take_the_disabled_text_colour(qapp, mode: st
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
-def test_selected_rows_and_tooltips_follow_the_theme(qapp, mode: str) -> None:
+def test_selected_rows_and_tooltips_follow_the_theme(restore_app_theme, mode: str) -> None:
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QToolTip
 
+    qapp = restore_app_theme
     theme_module.apply_theme(qapp, mode)
-    try:
-        palette = theme_module.current_palette()
-        on_accent = QColor(theme_module.text_on_accent(palette))
-        assert qapp.palette().color(QPalette.ColorRole.Highlight) == QColor(palette.accent)
-        for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-            assert qapp.palette().color(group, QPalette.ColorRole.HighlightedText) == on_accent
-        # A tooltip's own palette comes from the desktop, so the theme sets it too.
-        tooltip = QToolTip.palette()
-        assert tooltip.color(QPalette.ColorRole.ToolTipBase) == QColor(palette.bg_surface)
-        assert tooltip.color(QPalette.ColorRole.ToolTipText) == QColor(palette.text_primary)
-        rule = qapp.styleSheet()[qapp.styleSheet().index("QToolTip {") :]
-        assert f"background: {palette.bg_surface};" in rule[: rule.index("}")]
-    finally:
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    palette = theme_module.current_palette()
+    on_accent = QColor(theme_module.text_on_accent(palette))
+    assert qapp.palette().color(QPalette.ColorRole.Highlight) == QColor(palette.accent)
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+        assert qapp.palette().color(group, QPalette.ColorRole.HighlightedText) == on_accent
+    # A tooltip's own palette comes from the desktop, so the theme sets it too.
+    tooltip = QToolTip.palette()
+    assert tooltip.color(QPalette.ColorRole.ToolTipBase) == QColor(palette.bg_surface)
+    assert tooltip.color(QPalette.ColorRole.ToolTipText) == QColor(palette.text_primary)
+    rule = qapp.styleSheet()[qapp.styleSheet().index("QToolTip {") :]
+    assert f"background: {palette.bg_surface};" in rule[: rule.index("}")]
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
