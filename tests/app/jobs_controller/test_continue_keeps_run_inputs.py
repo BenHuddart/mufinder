@@ -645,6 +645,8 @@ def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
         (JobStatus.COMPLETED, "stored"),
         # Edited with the row's own Configure… and not run since.
         (JobStatus.ENDED, "configured"),
+        # The row's own cutoff removed with Configure…: it would now take the project default.
+        (JobStatus.ENDED, "configured-to-default"),
     ],
 )
 def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
@@ -652,10 +654,17 @@ def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
 ) -> None:
     """The dialog names what changed, and gives advice only where the row can start again."""
 
-    ran = _run_rows(tmp_path, "pristine")["row_1"]
-    before = ran.inputs()
     cutoff = {"cut_off_energy": ValueWithUnit(700.0, "eV")}
-    if edited == "configured":
+    if edited == "configured-to-default":
+        ran = _run_rows(tmp_path, "pristine", parameter_values=cutoff, defaults=(600.0, (4, 4, 6)))[
+            "row_1"
+        ]
+    else:
+        ran = _run_rows(tmp_path, "pristine")["row_1"]
+    before = ran.inputs()
+    if edited == "configured-to-default":
+        _configure_on_page(monkeypatch, ran, {}, remove=tuple(cutoff))
+    elif edited == "configured":
         _configure_on_page(monkeypatch, ran, cutoff)
     else:
         ran.controller().update_row_parameters("row_1", cutoff, ())

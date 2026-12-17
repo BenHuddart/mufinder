@@ -2622,7 +2622,10 @@ class JobsController(QObject):
         are kept, and none when it or its row is not found. Returning a setting
         to the project default, or setting it on the row, is then an edit.
         ``settings`` are the row's ``(parameter_values, added_advanced)``
-        (default: :meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings`).
+        (default: :meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings`,
+        the row as stored); when they are the row as the page shows it, a
+        setting the stored row set and they leave to the project default is
+        not kept either, as the job's own run used the stored row.
         ``None`` when the row cannot be rendered.
         """
 
@@ -2638,8 +2641,13 @@ class JobsController(QObject):
         last = controller.last_run_in_folder(job) if job is not None else None
         if last is None and job is not None and controller.planned_job(job.id) is None:
             last = job  # A job of the project with no recorded run: its own files.
-        if job is None or (last is not None and last.id == job.id):
-            earlier: tuple[Mapping[str, object], Sequence[str]] | None = ({}, ())
+        earlier: tuple[Mapping[str, object], Sequence[str]] | None
+        if job is None:
+            earlier = ({}, ())
+        elif last is not None and last.id == job.id:
+            # The job's own run, made from the row as stored: a setting the row
+            # stored and ``settings`` (the page) no longer hold is an edit too.
+            earlier = controller.row_settings(key) or ({}, ())
         else:
             earlier = controller.row_settings_for_job(last) if last is not None else None
         kept_names = (

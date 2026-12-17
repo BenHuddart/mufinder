@@ -1241,10 +1241,11 @@ A failed, stopped or cancelled job runs again from its workflow row: the row's
 ``Run`` (or ``Run all``), or the dashboard's ``Resubmit…``, which runs the same
 row. The job's inputs are rebuilt from the row's current settings, and the job
 keeps its identity and its row. A row whose job ended can also be edited
-first, in its table or its ``Configure…`` dialog: the edited row reads
-``ready`` and runs as a new job in the same folder, from its ``Run`` or from
-``Resubmit…`` on the failed job, and the failed job keeps its record on the
-dashboard. Either way the edit takes effect on this run; a
+first, in its table or its ``Configure…`` dialog, and the edit takes effect
+when the row runs, from its ``Run`` or from ``Resubmit…`` on the failed job.
+An edited relaxation or UEP row runs as a new job in the same folder (a
+relaxation row reads ``ready`` until then), and the failed job keeps its record
+on the dashboard; a convergence sweep's row keeps its job. Either way the edit takes effect on this run; a
 continued relaxation keeps the project defaults its run used, and an edit a
 continuation would not apply means starting again (see ``Continue`` below).
 
