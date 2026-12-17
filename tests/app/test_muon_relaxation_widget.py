@@ -135,7 +135,9 @@ def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> 
     view.close()
 
 
-def test_muon_table_sizes_its_columns_once_when_the_first_sites_arrive(qapp) -> None:
+def test_muon_table_sizes_its_columns_once_when_the_first_sites_arrive(
+    qapp, restore_app_theme, designed_text_scale
+) -> None:
     view = MuonRelaxationWidget()
     view.resize(1000, 670)
     view.show()
@@ -173,11 +175,15 @@ def test_muon_table_paints_final_coordinate_labels_where_their_numbers_sit(qapp)
     QApplication.processEvents()
     header = view._table.horizontalHeader()
     image = header.grab().toImage()
-    background = image.pixelColor(header.sectionViewportPosition(2) + 2, image.height() - 6)
+    # The image is in device pixels; the header's geometry is in logical pixels.
+    scale = image.devicePixelRatio()
+    background = image.pixelColor(
+        round((header.sectionViewportPosition(2) + 2) * scale), image.height() - 6
+    )
 
     def ink_centre(column: int) -> float:
-        left = header.sectionViewportPosition(column)
-        width = header.sectionSize(column)
+        left = round(header.sectionViewportPosition(column) * scale)
+        width = round(header.sectionSize(column) * scale)
         inked = [
             x
             for x in range(left + 2, left + width - 2)
