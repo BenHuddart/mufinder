@@ -34,7 +34,8 @@ from mufinder.services.job_execution_controller import (
 )
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.services.cluster_runner import CheckTarget
-from mufinder.services.failure_diagnosis import failure_reason_summary
+from mufinder.services.cluster_retrieval import retrieve_job_outputs
+from mufinder.services.failure_diagnosis import failure_log_excerpt, failure_reason_summary
 from mufinder.services.job_reconcile import (
     NO_LOCAL_PROCESS_MESSAGE,
     JobEvidence,
@@ -46,6 +47,7 @@ from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from tests.support.jobs import set_job_state
 from tests.support.jobs import make_job
+from tests.support.cluster_ssh import TimestampedFakeSSH
 
 
 class FakeLocalRunner:
@@ -2236,6 +2238,53 @@ def test_a_walltime_stop_ends_the_job_from_any_active_status(
     assert run.status == JobStatus.ENDED and run.completed_at is not None
     assert controller.active_run_by_job == {}
     assert document.provenance[-1].action == "job_stopped"
+
+
+@pytest.mark.parametrize(
+    ("error_file_age", "earlier_local_copy", "reason"),
+    [
+        (3600.0, False, EndReason.UNKNOWN),
+        (3600.0, True, EndReason.UNKNOWN),
+        (-60.0, True, EndReason.CASTEP_ERROR),
+    ],
+)
+def test_a_continued_cluster_job_is_diagnosed_only_from_its_own_error_file(
+    tmp_path: Path, error_file_age: float, earlier_local_copy: bool, reason: EndReason
+) -> None:
+    """A continuation runs in its kept remote folder, where an earlier run's
+    ``.err`` can still be. Only an error file written since the ``.param``
+    upload is downloaded, so an older one, or the copy an earlier retrieval
+    left locally, gives neither the failure reason nor the log excerpt."""
+
+    controller, _runner, _document_, job, _run = _cluster_setup(tmp_path, "running")
+    job.submitted_at = utc_now() - timedelta(minutes=10)
+    marker = 1_700_000_000.0
+    ssh = TimestampedFakeSSH()
+    ssh.remote_files[f"{_REMOTE_DIR}/on-cluster.param"] = b"param"
+    ssh.mtimes[f"{_REMOTE_DIR}/on-cluster.param"] = marker
+    ssh.remote_files[f"{_REMOTE_DIR}/on-cluster.err"] = b"Error in parameters: bad keyword\n"
+    ssh.mtimes[f"{_REMOTE_DIR}/on-cluster.err"] = marker - error_file_age
+    if earlier_local_copy:
+        local_copy = tmp_path / "on-cluster.err"
+        local_copy.write_text("Error in parameters: bad keyword\n", encoding="utf-8")
+        retrieved_before = (job.submitted_at - timedelta(hours=1)).timestamp()
+        os.utime(local_copy, (retrieved_before, retrieved_before))
+
+    result = retrieve_job_outputs(
+        ssh,
+        remote_job_id=_REMOTE_ID,
+        remote_dir=_REMOTE_DIR,
+        seed_name="on-cluster",
+        local_output_dir=tmp_path,
+        retrieval=RetrievalFlags(),
+    )
+    controller.apply_evidence(
+        job.id, _seen(SchedulerState.FAILED, result.output, scheduler_detail="FAILED")
+    )
+
+    assert job.end_reason == reason
+    excerpt = failure_log_excerpt(job, tmp_path, "on-cluster")
+    assert ("bad keyword" in excerpt) is (reason == EndReason.CASTEP_ERROR)
 
 
 def test_a_scheduler_failure_fails_the_job_with_the_scheduler_state(tmp_path: Path) -> None:

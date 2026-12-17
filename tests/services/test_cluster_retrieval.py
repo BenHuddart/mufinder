@@ -410,7 +410,12 @@ def test_retrieve_error_files_skips_a_file_that_fails_to_download(tmp_path: Path
     local_dir = tmp_path / "created"
 
     retrieve_error_files(
-        ssh, remote_job_id="7", remote_dir=_REMOTE_DIR, seed_name="seed", local_output_dir=local_dir
+        ssh,
+        remote_job_id="7",
+        remote_dir=_REMOTE_DIR,
+        seed_name="seed",
+        local_output_dir=local_dir,
+        submitted_at=None,
     )
 
     assert not (local_dir / "seed.err").exists()
@@ -501,10 +506,13 @@ def test_previously_downloaded_out_cell_is_left_untouched(
     [
         (RetrievalFlags(retrieve_magres=True), "seed.magres"),
         (RetrievalFlags(retrieve_den_fmt=True), "seed.den_fmt"),
+        (RetrievalFlags(), "seed.err"),
+        (RetrievalFlags(), "seed.0001.err"),
+        (RetrievalFlags(task_farming_enabled=True, num_farms=2), "seed_farm002.0001.err"),
     ],
 )
-@pytest.mark.parametrize(("offset", "downloaded"), [(-3600.0, False), (60.0, True)])
-def test_magres_and_density_are_downloaded_only_when_written_by_this_run(
+@pytest.mark.parametrize(("offset", "downloaded"), [(-3600.0, False), (0.0, True), (60.0, True)])
+def test_outputs_and_error_files_are_downloaded_only_when_written_by_this_run(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     retrieval: RetrievalFlags,
@@ -512,9 +520,10 @@ def test_magres_and_density_are_downloaded_only_when_written_by_this_run(
     offset: float,
     downloaded: bool,
 ) -> None:
-    """A reused remote directory still holds the previous run's ``.magres`` and
-    ``.den_fmt``; like ``-out.cell`` they are skipped when older than this
-    submission, so the local staleness guard sees the old copy's mtime."""
+    """A reused remote directory still holds the previous run's ``.magres``,
+    ``.den_fmt`` and CASTEP error files; like ``-out.cell`` they are skipped
+    when older than this submission, so the local guards see the old copy's
+    mtime and none of an earlier run's error text is taken for this run's."""
 
     ssh = TimestampedFakeSSH()
     _seed_continuation_files(
@@ -584,6 +593,7 @@ def test_retrieval_fails_open_without_remote_mtimes(
     for index, ssh in enumerate((timestamped, plain)):
         ssh.remote_files["/remote/job/seed.castep"] = b"castep output"
         ssh.remote_files["/remote/job/seed-out.cell"] = b"relaxed cell"
+        ssh.remote_files["/remote/job/seed.err"] = b"error text"
         local_dir = tmp_path / str(index)
         local_dir.mkdir()
 
@@ -591,6 +601,7 @@ def test_retrieval_fails_open_without_remote_mtimes(
 
         assert result.output is OutputState.COMPLETE
         assert (local_dir / "seed-out.cell").read_bytes() == b"relaxed cell"
+        assert (local_dir / "seed.err").read_bytes() == b"error text"
 
 
 @pytest.mark.parametrize(
