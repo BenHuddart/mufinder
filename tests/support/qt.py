@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QLabel,
     QMessageBox,
+    QStyleOptionViewItem,
     QTableView,
     QWidget,
 )
@@ -317,6 +318,15 @@ def type_into_cell(table: QTableView, row: int, column: int, text: str) -> None:
     QTest.keyClicks(editor, text)
     QTest.keyClick(editor, Qt.Key.Key_Return)
     QApplication.processEvents()
+
+
+def shown_alignment(table: QTableView, row: int, column: int) -> Qt.AlignmentFlag:
+    """Return the horizontal alignment a cell's text is drawn with, delegate included."""
+
+    index = table.model().index(row, column)
+    option = QStyleOptionViewItem()
+    table.itemDelegateForIndex(index).initStyleOption(option, index)
+    return option.displayAlignment & Qt.AlignmentFlag.AlignHorizontal_Mask
 
 
 def selected_text(widget: QWidget | None) -> str:

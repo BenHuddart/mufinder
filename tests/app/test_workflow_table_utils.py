@@ -17,7 +17,7 @@ import sys
 import pytest
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
-from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QKeySequence
+from PySide6.QtGui import QContextMenuEvent, QHelpEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
 )
 
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
@@ -62,6 +63,7 @@ from tests.support.qt import (
     pump_until,
     select_table_rows,
     send_keyboard_context_menu,
+    shown_alignment,
 )
 from tests.support.row_menu import install_fake_menu, open_row_menu
 
@@ -2041,47 +2043,6 @@ def test_format_energy_mev(energy_ev, signed, text) -> None:
     assert format_energy_mev(energy_ev, signed=signed) == text
 
 
-def test_fill_with_last_column_takes_the_spare_width_but_not_into_natural_width(qapp) -> None:
-    table = workflow_table_utils.create_workflow_table(
-        ("Name", "Value"),
-        default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
-        stretch_last_section=False,
-    )
-    table.setRowCount(2)
-    for row in range(2):
-        table.setItem(row, 0, QTableWidgetItem("atom"))
-        table.setItem(row, 1, QTableWidgetItem("1.0"))
-    table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-    content = max(table.horizontalHeader().sectionSizeHint(1), table.sizeHintForColumn(1))
-    table.setColumnWidth(1, content)
-    natural = workflow_table_utils.table_natural_width(table)
-    table.resize(natural + 200, 300)
-    table.show()
-    qapp.processEvents()
-
-    workflow_table_utils.fill_with_last_column(table, content)
-
-    assert table.columnViewportPosition(1) + table.columnWidth(1) == table.viewport().width()
-    assert workflow_table_utils.table_natural_width(table) == natural
-
-    table.resize(natural - 60, 300)
-    qapp.processEvents()
-    workflow_table_utils.fill_with_last_column(table, content)
-    assert table.columnWidth(1) == content
-    table.close()
-
-
-def test_fill_with_last_column_leaves_a_hidden_last_column_alone(qapp) -> None:
-    table = workflow_table_utils.create_workflow_table(("Name", "Value"))
-    table.setColumnHidden(1, True)
-    width = table.columnWidth(1)
-
-    workflow_table_utils.fill_with_last_column(table, 40)
-
-    assert table.columnWidth(1) == width
-    assert table.property("mufinderFilledLastColumnWidth") is None
-
-
 def test_tabs_named_by_the_user_draw_no_base_line_like_the_fixed_ones(qapp) -> None:
     fixed = workflow_table_utils.JobTableTabs()
     named = workflow_table_utils.JobTableTabs(max_tab_chars=24)
@@ -2381,31 +2342,6 @@ def test_distribute_spare_column_width_handles_hidden_columns_and_destroyed_tabl
     qapp.processEvents()
 
 
-def test_set_flex_column_base_width_updates_floor_without_pinning(qapp) -> None:
-    table = _make_flex_test_table()
-    workflow_table_utils.distribute_spare_column_width(table, {0: 1, 2: 1})
-    table.resize(900, 200)
-    table.show()
-    qapp.processEvents()
-
-    workflow_table_utils.set_flex_column_base_width(table, 0, 200)
-    qapp.processEvents()
-    # Still participates in spare distribution rather than being pinned at 200.
-    assert table.columnWidth(0) > 200
-    assert table.horizontalHeader().length() == table.viewport().width()
-
-    # On a narrow viewport it stops at the updated 200 px floor.
-    table.resize(260, 200)
-    qapp.processEvents()
-    assert table.columnWidth(0) == 200
-    table.close()
-
-    # On a table without a distributor it falls back to setColumnWidth.
-    plain = _make_flex_test_table()
-    workflow_table_utils.set_flex_column_base_width(plain, 0, 175)
-    assert plain.columnWidth(0) == 175
-
-
 def test_apply_padded_table_rows_installs_padded_delegate_and_row_height(qapp) -> None:
     table = create_workflow_table(
         ("Name", "Value"),
@@ -2432,3 +2368,157 @@ def test_apply_padded_table_rows_installs_padded_delegate_and_row_height(qapp) -
         table.sizeHintForColumn(0)
         == unpadded_width + workflow_table_utils.PADDED_CELL_HORIZONTAL_PADDING
     )
+
+
+def _balanced_table(rows: int = 1, *, note: str = "short note") -> QTableWidget:
+    table = create_workflow_table(("Label", "Status", "Energy (eV)", "Note", ""))
+    workflow_table_utils.apply_padded_table_rows(table)
+    table.setRowCount(rows)
+    for row in range(rows):
+        for column, text in enumerate((f"relaxation_job_{row}", "completed", "-1234.56", note)):
+            table.setItem(row, column, QTableWidgetItem(text))
+        table.setCellWidget(row, 4, QPushButton("x"))
+    workflow_table_utils.balance_table_columns(table, main_column=0, number_columns=(2,))
+    return table
+
+
+def _content(table: QTableWidget, column: int) -> int:
+    return max(table.sizeHintForColumn(column), table.horizontalHeader().sectionSizeHint(column))
+
+
+def test_balance_table_columns_fits_contents_and_gives_the_main_column_the_spare(
+    qapp, designed_text_scale
+) -> None:
+    long_note = "a long free-text note " * 20
+    table = _balanced_table(note=long_note)
+    header = table.horizontalHeader()
+    cap = workflow_table_utils.scaled_to_text(workflow_table_utils.TEXT_COLUMN_MAXIMUM_FLOOR)
+    with pytest.raises(ValueError, match="out of range"):
+        workflow_table_utils.balance_table_columns(table, main_column=9)
+    table.resize(1000, 200)
+    table.show()
+    qapp.processEvents()
+
+    floors = {column: min(_content(table, column), cap) for column in range(5)}
+    spare = {column: table.columnWidth(column) - floors[column] for column in range(5)}
+    assert header.length() == table.viewport().width()
+    assert table.horizontalScrollBar().maximum() == 0
+    # Status, the energy and the capped note grow by at most half their contents;
+    # the button column keeps its width; the main column takes the rest.
+    assert min(spare.values()) >= 0
+    for column in (1, 2, 3):
+        assert spare[column] <= floors[column] // 2
+    assert spare[4] == 0
+    assert spare[0] > sum(spare[column] for column in (1, 2, 3))
+    # The note is shortened with … and its tooltip gives it whole.
+    assert table.columnWidth(3) < _content(table, 3)
+    rect = table.visualRect(table.model().index(0, 3))
+    QApplication.sendEvent(
+        table.viewport(),
+        QHelpEvent(QEvent.Type.ToolTip, rect.center(), table.viewport().mapToGlobal(rect.center())),
+    )
+    assert QToolTip.text() == long_note
+    QToolTip.hideText()
+    # The energy is a number: its cells and header are right-aligned, its text as it was.
+    assert shown_alignment(table, 0, 2) == Qt.AlignmentFlag.AlignRight
+    assert table.horizontalHeaderItem(2).textAlignment() & Qt.AlignmentFlag.AlignRight
+    assert shown_alignment(table, 0, 1) == Qt.AlignmentFlag.AlignLeft
+    assert table.item(0, 2).text() == "-1234.56"
+
+    # A few pixels too narrow: columns of text give up their cell padding, the
+    # main column first, rather than show a scroll bar; the text stays whole.
+    pad = workflow_table_utils.PADDED_CELL_HORIZONTAL_PADDING
+    table.resize(table.width() - table.viewport().width() + sum(floors.values()) - pad - 3, 200)
+    qapp.processEvents()
+    assert table.horizontalScrollBar().maximum() == 0
+    assert table.columnWidth(0) == floors[0] - pad
+    assert table.columnWidth(1) == floors[1] - 3
+    assert table.columnWidth(4) == floors[4]
+
+    # Too narrow: every column keeps its floor and the table scrolls sideways by pixels.
+    table.resize(300, 200)
+    qapp.processEvents()
+    assert all(table.columnWidth(column) == floors[column] for column in range(5))
+    assert table.horizontalScrollBar().maximum() > 0
+    assert table.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel
+
+    # A width the user drags is kept through later resizes.
+    table.resize(1000, 200)
+    qapp.processEvents()
+    header.resizeSection(1, 150)
+    table.resize(1200, 200)
+    qapp.processEvents()
+    assert table.columnWidth(1) == 150
+    assert header.length() == table.viewport().width()
+    table.close()
+
+
+def test_balance_table_columns_measures_a_300_row_table_once_per_change(qapp, monkeypatch) -> None:
+    table = _balanced_table()
+    measured: list[int] = []
+    measure = table.sizeHintForColumn
+    monkeypatch.setattr(
+        table, "sizeHintForColumn", lambda column: measured.append(column) or measure(column)
+    )
+    table.resize(1000, 400)
+    table.show()
+    qapp.processEvents()
+
+    def count(change) -> list[int]:
+        measured.clear()
+        change()
+        for _ in range(3):
+            qapp.processEvents()
+        return sorted(measured)
+
+    def fill() -> None:
+        table.setRowCount(300)
+        for row in range(300):
+            for column, text in enumerate((f"job_{row}", "running", "-1234.56", "note")):
+                table.setItem(row, column, QTableWidgetItem(text))
+            table.setCellWidget(row, 4, QPushButton("x"))
+
+    # Each column of text is measured once a change, the button column at most once
+    # more, when Qt lays the buttons out again (the column holds the only widgets).
+    def assert_measured(change, columns: set[int]) -> None:
+        measured = count(change)
+        assert [column for column in measured if column != 4] == sorted(columns - {4})
+        assert measured.count(4) <= (2 if 4 in columns else 1)
+
+    assert_measured(fill, {0, 1, 2, 3, 4})
+    assert count(lambda: table.resize(1300, 400)) == []
+    assert_measured(lambda: table.item(7, 1).setText("completed"), {1})
+    assert count(lambda: table.cellWidget(7, 4).setText("remove")) == [4]
+    assert count(lambda: None) == []
+    table.close()
+
+
+def test_balance_table_columns_settles_in_one_pass_when_rows_come_or_it_shows_again(
+    qapp,
+) -> None:
+    table = _balanced_table()
+    resized: list[int] = []
+    table.horizontalHeader().sectionResized.connect(lambda column, *_: resized.append(column))
+    table.resize(1000, 200)
+    table.show()
+    qapp.processEvents()
+
+    # Enough rows for the vertical scroll bar: each column is sized once, for the
+    # viewport the scroll bar leaves, not once before it shows and again after.
+    resized.clear()
+    table.setRowCount(40)
+    for row in range(40):
+        table.setItem(row, 0, QTableWidgetItem(f"job_{row}"))
+    qapp.processEvents()
+    assert table.verticalScrollBar().isVisible()
+    assert len(resized) == len(set(resized))
+    assert table.horizontalHeader().length() == table.viewport().width()
+
+    resized.clear()
+    table.hide()
+    table.resize(1200, 200)
+    table.show()
+    qapp.processEvents()
+    assert len(resized) == len(set(resized))
+    assert table.horizontalHeader().length() == table.viewport().width()
+    table.close()

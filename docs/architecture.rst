@@ -349,9 +349,8 @@ defined by two of these modules, and a pinned count may only fall.
        display text, ``reapply_status_column_colors`` for refreshing status-cell
        foregrounds on theme changes, ``set_header_tooltips``, ``table_natural_width`` for the
        width that shows every column (``shortened`` counts a stretched, eliding column at a
-       given width), ``fill_with_last_column`` for a last
-       column that takes the viewport's spare width without dropping below its
-       contents (``table_natural_width`` still counts it at its contents),
+       given width), ``balance_table_columns`` for the one rule of table columns (see Table
+       columns), ``align_number_columns`` for right-aligned columns of numbers,
        ``distribute_spare_column_width`` for expanding designated flex columns
        proportionally across spare viewport width while keeping non-flex columns
        content-sized, enforcing each flex column's base or content floor so
@@ -359,9 +358,8 @@ defined by two of these modules, and a pinned count may only fall.
        caps a column's floor, so a longer cell elides; ``cache_floors`` measures a
        column again only when its data changes, rows come or go, or the font or
        style changes), and preserving
-       user-dragged interactive column widths (with
-       ``set_flex_column_base_width`` for programmatic floor updates, and
-       ``table_natural_width`` counting managed flex columns at their floor),
+       user-dragged interactive column widths (``table_natural_width`` counting
+       managed columns at their floor),
        ``fit_table_height_to_rows`` for a table
        made with ``prefer_maximum_height`` that is as tall as its rows;
        ``accessible_name`` names a
@@ -2344,6 +2342,48 @@ defined by two of these modules, and a pinned count may only fall.
        ``job_monitoring`` and ``job_progress`` read; ``mufinder.workflow.*``
        re-exports its public ``calc_type`` constants from here. Enforced
        complete by ``tests/test_agent_harness.py``.
+
+Table columns
+~~~~~~~~~~~~~
+
+One rule sizes the columns of every workflow job table, the Host Structure atom
+table, the Muon Sites table and the project home's site table, applied by
+``balance_table_columns`` (``mufinder.app.workflow_table_utils``). A table
+declares at most its main column, and which columns hold numbers; it sets no
+widths of its own.
+
+- No column is narrower than its contents (header and cells, cell widgets
+  included) while the viewport has room. A column of text claims at most
+  ``TEXT_COLUMN_MAXIMUM_FLOOR`` (240 px at the designed text size); a longer
+  cell is shortened with ``…`` and, unless it has a tooltip of its own, its
+  tooltip gives it whole.
+- The spare width goes to the columns of text. The main column takes half, and
+  the others share the other half in proportion to their contents, each growing
+  by at most half its contents; what that leaves goes to the main column too.
+  So short values (a status, a count, a flag) stay near their contents. A table
+  with no main column shares the spare width in proportion to the contents.
+  Columns of cell widgets (buttons, boxes) keep their contents' width.
+- A viewport narrower than the contents scrolls sideways by pixels, unless the
+  columns of text can give up enough of their cell padding
+  (``PADDED_CELL_HORIZONTAL_PADDING`` each, the main column first) to fit with
+  every text whole. The width is
+  taken as it will be once the rows' vertical scroll bar has come or gone, so
+  adding rows sizes the columns once.
+- Every column can be dragged; a dragged width is kept and takes no spare width.
+- Each column is measured once and again only when its cells change, rows come
+  or go, its cell widgets change size, or the table's font or style changes;
+  a resize measures nothing. Every row is measured, not a sample.
+- A column of single numbers is right-aligned, cells and header
+  (``align_number_columns``): energies, lengths, counts, runtimes. Labels, job
+  IDs, grids such as ``4×4×4``, triples of numbers and editable text stay
+  left-aligned. Only how the cells are drawn changes, so sorting, copying and
+  exporting do not.
+
+``test_columns_fit_their_contents_and_share_the_spare_width`` in
+``tests/app/test_job_table_baseline.py`` measures the rule on every table in
+``JOB_TABLES``. The Job Dashboard is its one exception: it shares its spare
+width by the weights of the layout approved from a mock-up, through
+``distribute_spare_column_width``, and right-aligns ``Runtime`` and ``Cores``.
 
 Widget contract
 ~~~~~~~~~~~~~~~

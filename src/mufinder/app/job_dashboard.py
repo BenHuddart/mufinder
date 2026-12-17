@@ -80,6 +80,7 @@ from mufinder.app.workflow_submission import (
 from mufinder.app.workflow_table_utils import (
     KEYBOARD_MENU_ECHO,
     SelectionFeedback,
+    align_number_columns,
     asks_for_context_menu,
     blank_row_name,
     distribute_spare_column_width,
@@ -333,6 +334,7 @@ class JobDashboard(QWidget):
         self.table.setHorizontalHeaderLabels(
             ["Job", "Stage", "Status", "Where", "Job ID", "Runtime", "Cores", "Action"]
         )
+        align_number_columns(self.table, (self.RUNTIME_COLUMN, self.CORES_COLUMN))
         self.table.horizontalHeaderItem(self.STATUS_COLUMN).setToolTip(STATUS_COLUMN_TOOLTIP)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         # A column wider than the viewport (a very long label) scrolls by pixels,

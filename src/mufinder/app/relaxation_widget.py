@@ -42,7 +42,6 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
     """UI for configuring pristine-relaxation jobs with per-row supercells."""
 
     _LABEL_COLUMN = 0
-    _LABEL_COLUMN_WIDTH = 106
     _SUPERCELL_COLUMN = 1
     _FIX_CELL_COLUMN = 2
     _STATUS_COLUMN = 3
@@ -62,13 +61,7 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
         "Parameters",
         "",
     )
-    _FLEX_COLUMN_WEIGHTS = {
-        _LABEL_COLUMN: 2,
-        _SUPERCELL_COLUMN: 2,
-        _LATTICE_A_COLUMN: 2,
-        _LATTICE_B_COLUMN: 2,
-        _LATTICE_C_COLUMN: 2,
-    }
+    _NUMBER_COLUMNS = (_LATTICE_A_COLUMN, _LATTICE_B_COLUMN, _LATTICE_C_COLUMN)
 
     _WORKFLOW_STAGE = "pristine_relaxation"
     _DIALOG_SUBJECT = "relaxation parameters"

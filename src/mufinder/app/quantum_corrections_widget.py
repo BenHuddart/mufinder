@@ -149,7 +149,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
             ),
             jobs_group_title="Phonon Jobs",
             columns=SITE_COLUMNS,
-            flex_column_weights={0: 2, 7: 1, 9: 2},
+            number_columns=(4, 5, 6, 8, 10),
             primary_action_factory=self._make_open_analysis_button,
         )
 

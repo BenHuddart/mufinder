@@ -15,7 +15,6 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QHeaderView,
     QLabel,
     QPushButton,
     QTabWidget,
@@ -62,7 +61,7 @@ from mufinder.science.energy_barriers import (
 )
 from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import open_and_take_focus, pump_until
+from tests.support.qt import open_and_take_focus, pump_until, shown_alignment
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -133,7 +132,6 @@ def test_energy_barriers_page_is_one_page_with_the_hops_table(qapp) -> None:
         "Parameters",
         "",
     ]
-    assert table.horizontalHeader().sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
 
     widget.set_sources(
         [
@@ -149,12 +147,10 @@ def test_energy_barriers_page_is_one_page_with_the_hops_table(qapp) -> None:
 
     assert widget._sources_group.title() == "Hops (2)"
     assert _path_table_cells(widget, 0) == ["A → B · 1.2 Å", "ready", "–", "–", "–", "–"]
-    # An empty Method's dash sits right, as the barrier columns' dashes do; a word sits left.
+    # The barriers' dashes sit right, as their numbers do; Method is text and sits left.
     table = widget._sources_table
-    right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-    assert Qt.AlignmentFlag(table.item(0, 5).textAlignment()) == right
-    assert Qt.AlignmentFlag(table.item(0, 4).textAlignment()) == right
-    assert not Qt.AlignmentFlag(table.item(1, 5).textAlignment()) & Qt.AlignmentFlag.AlignRight
+    assert shown_alignment(table, 0, 4) == Qt.AlignmentFlag.AlignRight
+    assert shown_alignment(table, 0, 5) == Qt.AlignmentFlag.AlignLeft
     assert _path_table_cells(widget, 1) == [
         "A → B · 1.2 Å",
         "completed",
@@ -1912,7 +1908,7 @@ def test_energy_barriers_direct_result_row_keeps_configure_unlocked_and_shows_zp
     ]
     # The numbers are right-aligned so their signs and units line up.
     for column in (2, 3, 4):
-        assert table.item(0, column).textAlignment() & Qt.AlignmentFlag.AlignRight
+        assert shown_alignment(table, 0, column) == Qt.AlignmentFlag.AlignRight
     assert "Reverse + ΔZPE: −48 meV*" in table.item(0, 0).toolTip()
     assert "* Mixed phonon scope." in table.item(0, 0).toolTip()
 

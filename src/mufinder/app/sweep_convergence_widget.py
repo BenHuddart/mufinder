@@ -53,7 +53,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMenu,
@@ -116,6 +115,7 @@ from mufinder.app.workflow_table_utils import (
     REMOVE_SELECTED_TEXT,
     JobTableTabs,
     JobTableWiring,
+    balance_table_columns,
     bind_delete_shortcuts,
     blank_row_name,
     cancelled_jobs_text,
@@ -483,9 +483,6 @@ class SweepConvergenceWidget(QWidget):
     _CONFIGURE_COLUMN = 4
     _REMOVE_COLUMN = 5
     _ROW_HEIGHT = 32
-    _KEY_COLUMN_WIDTH = 132
-    _CONFIGURE_COLUMN_MIN_WIDTH = 136
-    _REMOVE_COLUMN_WIDTH = 34
     _SIMULATION_CELL_COMBO_CHARS = _CELL_COMBO_CHARS
 
     _CODEC: SweepKeyCodec[Any]
@@ -1025,9 +1022,8 @@ class SweepConvergenceWidget(QWidget):
             accessible_name=self._TABLE_NOUN,
         )
         # Per-widget settings the shared helper does not cover (or that this
-        # editable table overrides): extended multi-select, in-place editing,
-        # a fixed row height, per-column resize modes, and a non-stretching
-        # last (Remove) column.
+        # editable table overrides): extended multi-select, in-place editing
+        # and a fixed row height. The sweep value is the main column.
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
@@ -1035,17 +1031,11 @@ class SweepConvergenceWidget(QWidget):
             | QAbstractItemView.EditTrigger.SelectedClicked
         )
         table.verticalHeader().setDefaultSectionSize(self._ROW_HEIGHT)
-        header = table.horizontalHeader()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(self._KEY_COLUMN, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(self._STATUS_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(self._TOTAL_ENERGY_COLUMN, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(self._MAX_FORCE_COLUMN, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(self._CONFIGURE_COLUMN, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(self._REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(self._KEY_COLUMN, self._KEY_COLUMN_WIDTH)
-        table.setColumnWidth(self._CONFIGURE_COLUMN, self._CONFIGURE_COLUMN_MIN_WIDTH)
-        table.setColumnWidth(self._REMOVE_COLUMN, self._REMOVE_COLUMN_WIDTH)
+        balance_table_columns(
+            table,
+            main_column=self._KEY_COLUMN,
+            number_columns=(self._TOTAL_ENERGY_COLUMN, self._MAX_FORCE_COLUMN),
+        )
         return table
 
     def _build_layout(self) -> None:
@@ -1559,7 +1549,7 @@ class SweepConvergenceWidget(QWidget):
             metrics.horizontalAdvance("Configured…"),
         )
         button.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-        button.setMinimumWidth(max(self._CONFIGURE_COLUMN_MIN_WIDTH, label_width + 24))
+        button.setMinimumWidth(label_width + 24)
         button.setMinimumHeight(max(24, metrics.height() + 10))
 
     def _set_keys(self, keys: tuple[Any, ...]) -> None:

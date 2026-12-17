@@ -415,11 +415,12 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         "Parameters",
         "",
     )
-    _FLEX_COLUMN_WEIGHTS = {
-        _LABEL_COLUMN: 2,
-        _SUPERCELL_COLUMN: 2,
-        _TOTAL_ENERGY_COLUMN: 2,
-    }
+    _NUMBER_COLUMNS = (
+        _FINAL_FX_COLUMN,
+        _FINAL_FY_COLUMN,
+        _FINAL_FZ_COLUMN,
+        _TOTAL_ENERGY_COLUMN,
+    )
 
     _WORKFLOW_STAGE = "muon_relaxation"
     _EXCLUDED_PARAMETER_NAMES = frozenset(
@@ -1713,4 +1714,4 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                         pass
                 self._insert_row(row_id, label, table=table)
             self._last_seen_row_matrices = dict(self._supercells.matrices)
-        self._fit_read_only_labels()
+        self._italicise_read_only_labels()
