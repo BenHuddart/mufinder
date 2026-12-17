@@ -964,6 +964,7 @@ def _saved_job(window: MainWindow, label: str) -> Job:
         ("answered", "discard", False),
         ("cancelling", "save", False),
         ("at-question", "discard", False),
+        ("cancelled-at-question", "save", False),
         ("freed", "nothing", False),
         ("freed", "nothing", True),
         ("freed", "save", True),
@@ -1022,7 +1023,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
 
     def answer_question(*_args, **_kwargs) -> str:
         asked.append(answer)
-        if ending == "at-question":
+        if ending in ("at-question", "cancelled-at-question"):
             # The batch ends while the question is open, so closing finds none.
             cluster.release.set()
             deadline = time.monotonic() + 5.0
@@ -1043,7 +1044,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         if not cluster.stalled.is_set():
             QTimer.singleShot(10, close_while_stuck)
             return
-        if ending == "cancelling":
+        if ending in ("cancelling", "cancelled-at-question"):
             # Closing still works while the dialog waits on a cancel.
             _dismiss(_visible_progress_dialog(), "cancel")
             assert _visible_progress_dialog().labelText() == "Cancelling…"
@@ -1076,6 +1077,12 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     if ending == "at-question":
         # Both were submitted before the close began.
         assert not_reached.remote_job_id == "4242"
+    elif ending == "cancelled-at-question":
+        # The user's Cancel stopped it before closing began: it is cancelled.
+        assert (not_reached.status, not_reached.end_reason) == (
+            JobStatus.ENDED,
+            EndReason.CANCELLED,
+        )
     elif answer == "discard":
         # Never sent, so it is left as the user last saved it.
         assert not_reached.status == JobStatus.DEFINED
@@ -1091,10 +1098,10 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
             "4241",
         )
     in_hand = on_disk["in_hand"]
-    if ending != "at-question":
+    if ending not in ("at-question", "cancelled-at-question"):
         # The close wrote it; the report after the batch changed nothing.
         assert {job.label: job for job in after_close[0].jobs.values()}["in_hand"] == in_hand
-    if ending in ("answered", "cancelling", "at-question"):
+    if ending in ("answered", "cancelling", "at-question", "cancelled-at-question"):
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.QUEUED)
         assert in_hand.remote_job_id == "4242"
     else:

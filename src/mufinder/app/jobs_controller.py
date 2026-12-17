@@ -1812,9 +1812,14 @@ class JobsController(QObject):
         A watchdog aborts the wait after three minutes and returns a
         ``TimeoutError``: the dialog has no cancel button, so without it a
         worker that never emits (or a request stuck behind a long queue-poll
-        batch) would trap the user in the modal dialog forever.
+        batch) would trap the user in the modal dialog forever. Once the window
+        is closing the worker has stopped, so nothing is started and a
+        ``ConnectionError`` is returned at once.
         """
 
+        if self._cluster_runner.closing:
+            # The worker has stopped and would never answer.
+            return ConnectionError(f"{title} did not run: MuFinder was closing.")
         captured: dict[str, object] = {}
         loop = QEventLoop()
 
@@ -1857,7 +1862,7 @@ class JobsController(QObject):
             title="Checking remote directories",
             label="Checking existing remote job directories…",
         )
-        if isinstance(payload, TimeoutError):
+        if isinstance(payload, Exception):  # Timed out, or not run while closing.
             # Fail every checked job rather than silently submitting over
             # directories whose state is unknown.
             return {
@@ -1880,7 +1885,7 @@ class JobsController(QObject):
             title="Checking previous runs",
             label="Checking the previous runs are no longer queued or running…",
         )
-        if isinstance(payload, TimeoutError):
+        if isinstance(payload, Exception):  # Timed out, or not run while closing.
             return {"active": [], "errors": {job_id: str(payload) for job_id, _id in targets}}
         return payload if isinstance(payload, dict) else {"active": [], "errors": {}}
 
@@ -1947,7 +1952,7 @@ class JobsController(QObject):
             title="Checking remote checkpoint",
             label="Checking for an existing CASTEP checkpoint…",
         )
-        if isinstance(payload, TimeoutError):
+        if isinstance(payload, Exception):  # Timed out, or not run while closing.
             return {
                 "existing": [],
                 "errors": {job_id: str(payload) for job_id, _target in targets},
@@ -2121,13 +2126,13 @@ class JobsController(QObject):
             )
 
         # Jobs prepared but never submitted (cancelled mid-batch or timed out)
-        # are cancelled so they do not linger in the ``submitting`` state. Once
-        # the window is closing, a job with no result is one whose submit was
-        # cut off: it keeps that state and note, since the scheduler may have it.
-        if not self._cluster_runner.closing:
-            for job_id, prepared in prepared_by_job.items():
-                if job_id not in results_seen:
-                    self._job_execution.cancel_job(prepared.job.id)
+        # are cancelled so they do not linger in the ``submitting`` state. A job
+        # whose submit the close cut off keeps that state and its note, since the
+        # scheduler may have it.
+        cut_off = set(self._cluster_runner.jobs_sent_when_closing)
+        for job_id, prepared in prepared_by_job.items():
+            if job_id not in results_seen and job_id not in cut_off:
+                self._job_execution.cancel_job(prepared.job.id)
         return submitted_jobs, failed, cancels
 
     def _prompt_remote_directory_overwrite(self, job_label: str, remote_dir: str) -> str:

@@ -724,11 +724,13 @@ writes the project.
 Once the window has closed, the submission opens nothing more. Its report
 records and saves its jobs as above, but shows no warning: each failure is
 already on its job, ended with ``submission`` and the error, and opening the
-project shows it. A prompt the submission still had to ask is answered with
-its safe choice, and a later group of the same submission (the second charge
-state of a muon relaxation) is not submitted, so its jobs stay as they were.
-A window shown then would cancel the application's quit on its last window,
-and the process would run on with no window.
+project shows it. A check it still had to make starts nothing on the stopped
+worker, a prompt it still had to ask is answered with its safe choice, and a
+submission whose checks the close interrupted writes and sends nothing. A
+later group of the same submission (the second charge state of a muon
+relaxation) is not submitted, so its jobs stay as they were. A window shown
+then would cancel the application's quit on its last window, and the process
+would run on with no window.
 
 What an operation the close cut short leaves in the saved project:
 
@@ -754,8 +756,8 @@ What an operation the close cut short leaves in the saved project:
 
   - A job still ``submitting`` stays so, also when an earlier job of its
     batch was submitted and the report saves after the close: the batch's
-    end cancels a job with no result only when the window is not closing.
-    On the next open it is not being
+    end cancels the jobs it has no result for, but not one the close found
+    in hand (``ClusterController.jobs_sent_when_closing``). On the next open it is not being
     submitted any more, so it gets the ``no_job_id`` marker (*"no scheduler
     job ID was recorded"*); a check with no scheduler job ID keeps the note
     beside the marker rather than replacing it, and a requested check reads

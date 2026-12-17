@@ -3125,6 +3125,23 @@ def test_closing_the_window_while_a_cancel_waits_for_the_job_id_opens_nothing(
     assert saved.remote_job_id == "4242"
 
 
+def _release_once_closing_waits(monkeypatch, window, release: threading.Event) -> None:
+    """Set ``release`` when the close starts waiting for the worker, after it stopped the batches."""
+
+    closing_wait = window._closing_wait
+
+    def releasing_wait():
+        wait = closing_wait()
+
+        def release_then_wait(stopped: threading.Event, seconds: float) -> bool:
+            release.set()
+            return wait(stopped, seconds)
+
+        return release_then_wait
+
+    monkeypatch.setattr(window, "_closing_wait", releasing_wait)
+
+
 class _WindowsShownWhileClosing(QObject):
     """Record each window shown once ``window``'s cluster connection is closing."""
 
@@ -3145,7 +3162,7 @@ class _WindowsShownWhileClosing(QObject):
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("trouble", ["never started", "rejected"])
+@pytest.mark.parametrize("trouble", ["never started", "rejected", "connecting"])
 def test_closing_during_a_submission_opens_nothing_more_and_the_application_quits(
     main_window, slow_submission, cluster_worker, qapp, monkeypatch, trouble
 ):
@@ -3173,16 +3190,30 @@ def test_closing_during_a_submission_opens_nothing_more_and_the_application_quit
     watcher = _WindowsShownWhileClosing(window)
     submitted: list[dict] = []
 
-    def close_while_b_is_sent(_jobs) -> None:
-        # The submit answers while the window waits for the worker to stop.
-        threading.Timer(0.05, slow_submission.gate.set).start()
-        window.close()
+    # The held submit, or connect, answers while the window waits for the worker.
+    _release_once_closing_waits(monkeypatch, window, slow_submission.gate)
+    connecting = threading.Event()
+    if trouble == "connecting":
+
+        def hold_the_connect() -> None:  # on the cluster worker
+            connecting.set()
+            slow_submission.gate.wait(5)
+
+        cluster_worker.connect_hook = hold_the_connect
+
+    def close_when_connecting() -> None:
+        if connecting.is_set():
+            watch.stop()
+            window.close()
+
+    watch = QTimer()
+    watch.setInterval(10)
+    watch.timeout.connect(close_when_connecting)
 
     def submit() -> None:
+        during = None if trouble == "connecting" else (lambda _jobs: window.close())
         submitted.append(
-            slow_submission.run(
-                ("a", "b", "c"), held="b", release=False, during=close_while_b_is_sent
-            )
+            slow_submission.run(("a", "b", "c"), held="b", release=False, during=during)
         )
 
     gives_up = QTimer()
@@ -3193,9 +3224,11 @@ def test_closing_during_a_submission_opens_nothing_more_and_the_application_quit
     qapp.setQuitOnLastWindowClosed(True)
     try:
         QTimer.singleShot(0, submit)
+        watch.start()
         gives_up.start(10_000)
         code = qapp.exec()
     finally:
+        watch.stop()
         gives_up.stop()
         qapp.setQuitOnLastWindowClosed(False)
         qapp.removeEventFilter(watcher)
@@ -3208,6 +3241,11 @@ def test_closing_during_a_submission_opens_nothing_more_and_the_application_quit
     (jobs,) = submitted
     reopened = slow_submission.service.load_project(slow_submission.doc.project_root)
     a, b, c = (reopened.jobs[jobs[label].id] for label in ("a", "b", "c"))
+    if trouble == "connecting":
+        # Nothing was checked, written or sent after the close.
+        assert slow_submission.submitted == []
+        assert {job.status for job in (a, b, c)} == {JobStatus.DEFINED}
+        return
     if trouble == "rejected":
         assert (a.status, a.end_reason) == (JobStatus.ENDED, EndReason.SUBMISSION)
         assert "invalid account" in (a.error_message or "")
@@ -3257,8 +3295,9 @@ def test_closing_during_the_first_charge_state_of_a_muon_submission_sends_no_sec
 
     monkeypatch.setattr(window._cluster_runner._runner, "submit", submit)
 
+    _release_once_closing_waits(monkeypatch, window, gate)
+
     def close_while_sending(_batch, _index, _total, _label) -> None:
-        threading.Timer(0.05, gate.set).start()
         window.close()
 
     window._cluster_runner.submit_batch_progress.connect(close_while_sending)
