@@ -1211,8 +1211,8 @@ A failed, stopped or cancelled job runs again from its workflow row: the row's
 row. The job's inputs are rebuilt from the row's current settings, so a row
 whose job ended can be edited first, in its table or its ``Configure…``
 dialog, and the edit takes effect on this run; a continued relaxation keeps the
-project defaults its run used (see ``Continue`` below). The job keeps its
-identity and its row.
+project defaults its run used, and an edit a continuation would not apply means
+starting again (see ``Continue`` below). The job keeps its identity and its row.
 
 Before that, ``Resubmit…`` checks what the submission needs. Local jobs need a
 CASTEP executable: without one, ``CASTEP executable missing`` offers ``Open
@@ -1232,15 +1232,13 @@ job while its cluster is not connected), MuFinder asks once, in ``Run again``:
 ``Continue`` (the default)
    Keeps the previous run's files, locally and on the cluster, and resumes
    from the checkpoint with the rebuilt inputs. A relaxation keeps the inputs
-   its run used: the cut-off, k-point sampling and functional it took from the
+   its run used: the cutoff, k-point sampling and functional it took from the
    project's defaults stay as they were, and only settings stored on the row
-   itself are taken from the row (see :ref:`continue-relaxation`); when its
-   ``.cell`` or ``.param`` cannot be read it is not continued, and ``Relaxation
-   not continued`` says so. A cluster job is submitted into
-   its own remote folder, where its checkpoint is; the new ``.cell`` and
-   ``.param`` are uploaded there, and the output of the previous run is never
-   taken for this run's. A job whose checkpoint is missing starts from the
-   beginning.
+   itself are taken from the row (see :ref:`continue-relaxation`). A cluster
+   job is submitted into its own remote folder, where its checkpoint is; the
+   new ``.cell`` and ``.param`` are uploaded there, and the output of the
+   previous run is never taken for this run's. A job whose checkpoint is
+   missing starts from the beginning.
 
 ``Start again``
    Deletes the previous run's output, checkpoint included, and runs the job
@@ -1258,6 +1256,28 @@ The question says which jobs have a checkpoint and which could not be checked,
 gives ``Continue`` and ``Start again`` a line each saying what they keep, delete
 and rebuild, and says how many other jobs in the selection start again whatever
 the answer.
+
+A job continues only when continuing would apply every difference between the
+inputs it is about to be given and the inputs its run used. CASTEP takes many
+settings from the checkpoint and ignores new values for them, mostly without a
+warning: the cutoff, the k-points, the functional and the structure among them
+(see :ref:`continued-settings`). A relaxation continues with changes to the SCF
+cycles and tolerance, the mixing, the metals method, the smearing, the
+geometry optimisation settings and the cell and ionic constraints; a Quantum
+Corrections phonon job only with changes to the SCF cycles and the mixing. Any
+other difference, a setting removed since the run included, means the job
+cannot continue, and so does a run whose ``.cell`` or ``.param`` cannot be read
+(nothing to compare with). The values compare as CASTEP reads them, so
+formatting, keyword aliases, units and order are never differences, and an
+unedited job always continues.
+
+A job that cannot continue starts again whatever the answer, and the question
+names it with the settings responsible, for example ``'Site 1' cannot
+continue: its cutoff energy changed since its run, and CASTEP would keep the
+checkpoint's values.`` Since that deletes its checkpoint, ``Cancel`` is then
+the default; with several such jobs, ``Show details`` lists each one's
+settings. When no job can continue, the question is ``Start again`` or
+``Cancel``, with ``Cancel`` the default.
 
 Nothing is cleared or changed until the submission is accepted. The answer is
 applied only after the submission dialog is accepted (and, for a cluster, the

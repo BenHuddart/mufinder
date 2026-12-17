@@ -834,12 +834,59 @@ from the row; a project default adopted or changed since the run is not.
   Resetting an editor returns it to the value it opened with.
 
 When the job's ``.cell`` or ``.param`` cannot be read, or the row cannot be
-rendered, neither route continues it: ``Relaxation not continued`` says so and
-nothing is submitted. ``keep_continued_inputs`` leaves a folder another job uses
-as the accept step's rewrite does. A write that fails stops the dialog's continuation
-before it is submitted; on the run-again route ``Relaxation inputs not kept``
-reports it and the job runs with the inputs rebuilt from the row. Quantum Corrections phonon jobs that continue rebuild their
-inputs from the row.
+rendered, neither route continues it: ``Continue relaxation…`` says so in
+``Relaxation not continued`` and submits nothing, and the run-again question
+offers only ``Start again`` (see :ref:`continuation-changes`).
+``keep_continued_inputs`` leaves a folder another job uses as the accept step's
+rewrite does. A write that fails stops the dialog's continuation before it is
+submitted; on the run-again route ``Relaxation inputs not kept`` reports it and
+the job runs with the inputs rebuilt from the row. Quantum Corrections phonon
+jobs that continue rebuild their inputs from the row: the spec the submission
+plans for the job (``planned_job_spec``), rendered.
+
+.. _continuation-changes:
+
+What a continuation may change
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+CASTEP continuing from a checkpoint takes some settings from the new inputs and
+keeps others from the checkpoint, mostly without saying so; a setting left out
+of the new inputs keeps the checkpoint's value rather than CASTEP's default.
+``castep_io.continuation`` holds what runs showed to apply, by the run's
+``TASK``: ``RELAXATION_CONTINUATION_SETTINGS`` for ``GEOMETRYOPTIMIZATION`` and
+``PHONON_CONTINUATION_SETTINGS`` for ``PHONON``. It is a list of what is safe,
+so a setting not on it, tried or not, is never taken to apply.
+
+``settings_kept_from_checkpoint(old, new)`` compares the inputs the run used
+with those a continuation would write (``diff_job_inputs``, which compares
+values as CASTEP reads them: formatting, case, keyword aliases, units and order
+are not differences) plus the structure (``geometry_differences``: lattice,
+atomic positions and per-atom spins). It returns, in the user's words
+(``setting_name``), every difference that is not a listed setting given a
+value in ``new``; when one keyword of an either-or pair replaces the other, the
+new one names the change.
+
+Every route that continues a job applies it:
+
+- The run-again question (``prepare_jobs_for_resubmission``, reached by
+  ``Run``, ``Run all``, ``Resubmit…`` and the ``Failed job`` dialog, local and
+  cluster) compares each job that has a checkpoint before it asks. A job with a
+  difference, or whose inputs cannot be read or built, cannot continue: the
+  question names it with the settings (``cannot_continue_lines``, per job under
+  ``Show details`` when there are several), says ``Continue`` and ``Start
+  again`` both start it again, deleting its checkpoint, and makes ``Cancel``
+  the default. When no job can continue, ``confirm_destructive`` asks ``Start
+  again`` or ``Cancel``. An unedited job has no difference, so its question is
+  unchanged.
+- ``ContinueRelaxationDialog`` makes only the listed settings editable
+  (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
+  ``+ Add parameter``), says in a line that changing another needs ``Start
+  again``, and compares on every edit: while ``continuation_inputs`` differ in
+  a setting the continuation would not apply (a row edited since its run, an
+  advanced parameter the run used removed), ``Continue`` is disabled and a
+  warning names the settings, with the advice to run the row and choose ``Start
+  again`` for an ended job. A completed relaxation cannot run again from its
+  row, so its warning gives no advice.
 
 .. _remote-checkpoint-probe:
 
@@ -1455,7 +1502,10 @@ submission silently.
   ``{seed}.check`` (:ref:`remote-checkpoint-probe`). When at least one is found
   or cannot be verified, one question, ``Run again``, asks ``Continue``,
   ``Start again`` or ``Cancel``. It says which checkpoints were found or could
-  not be checked. ``Continue`` is the default, unless a job may still have
+  not be checked, and which jobs cannot continue because continuing would not
+  apply a change to their inputs (:ref:`continuation-changes`).
+  ``Continue`` is the default, unless such a job's checkpoint would be
+  deleted, a job may still have
   output on its cluster that was never retrieved
   (``has_unretrieved_cluster_output``) or a restarted/continued muon relaxation
   belongs to a grouped relaxation analysis
@@ -1463,9 +1513,12 @@ submission silently.
   ``unretrieved_output_note`` (with ``Starting again``) and/or the analysis
   warning naming each cleared grouping and unpinned summary, and ``Cancel`` is
   the default.
-- Every other job starts again. When none could continue (or only completed
-  jobs are being replaced), if any job may still have unretrieved output on its
-  cluster or any muon relaxation belongs to a grouped analysis,
+- Every other job starts again. When none could continue because each job
+  with a checkpoint has a change continuing would not apply,
+  ``confirm_destructive`` asks ``Start again`` or ``Cancel`` (the default),
+  naming them. When none could continue for want of a checkpoint (or only
+  completed jobs are being replaced), if any job may still have unretrieved
+  output on its cluster or any muon relaxation belongs to a grouped analysis,
   ``confirm_destructive`` asks ``Start again`` or ``Cancel`` (the default) with
   the same note(s); otherwise nothing is asked. The user never gets two boxes.
 

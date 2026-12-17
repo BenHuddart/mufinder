@@ -40,6 +40,7 @@ from mufinder.castep_io.input_diff import (
     read_job_inputs,
     write_job_inputs,
 )
+from mufinder.castep_io.continuation import settings_kept_from_checkpoint
 from mufinder.castep_io.output_parser import CastepMemoryReport, CastepResult
 from mufinder.services.cluster_status import (
     ClusterConnectionTone,
@@ -228,6 +229,51 @@ def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
         f"{found} {'has' if found == 1 else 'have'} a checkpoint; {len(unknown)} could not be "
         f"checked{because}. {without}"
     )
+
+
+def cannot_continue_lines(blocked: Sequence[tuple[Job, tuple[str, ...]]]) -> tuple[str, str]:
+    """Return the run-again question's line on jobs that cannot continue, and its details.
+
+    ``blocked`` pairs each such job with the settings changed since its run
+    that a continuation would not apply, in the user's words, or with nothing
+    when its run's inputs could not be read or its new ones built. The details
+    name each job's reason on a line of its own when there is more than one job.
+    """
+
+    changed = [(job, names) for job, names in blocked if names]
+    unread = [job for job, names in blocked if not names]
+    lines: list[str] = []
+    if len(changed) == 1:
+        job, names = changed[0]
+        lines.append(
+            f"'{job.label}' cannot continue: its {listed(list(names))} changed since its run, "
+            "and CASTEP would keep the checkpoint's values."
+        )
+    elif changed:
+        union = list(dict.fromkeys(name for _job, names in changed for name in names))
+        lines.append(
+            f"{plural(len(changed), 'job')} cannot continue: settings changed since their runs "
+            f"({listed(union)}), and CASTEP would keep the checkpoints' values."
+        )
+    if len(unread) == 1:
+        lines.append(
+            f"'{unread[0].label}' cannot continue: the input files of its run could not be read "
+            "or its new ones built, so they cannot be compared."
+        )
+    elif unread:
+        lines.append(
+            f"{plural(len(unread), 'job')} cannot continue: the input files of their runs could "
+            "not be read or their new ones built, so they cannot be compared."
+        )
+    details = (
+        "\n".join(
+            f"{job.label}: {listed(list(names)) if names else 'inputs not compared'}"
+            for job, names in blocked
+        )
+        if len(blocked) > 1
+        else ""
+    )
+    return " ".join(lines), details
 
 
 @dataclass
@@ -2247,7 +2293,13 @@ class JobsController(QObject):
         :func:`~mufinder.services.job_monitoring.job_resumes_from_checkpoint`)
         has a checkpoint, or its checkpoint could not be checked, one question
         asks whether to continue from the previous run's files or start again.
-        Every other job starts again. When a job about to start again may still
+        A job continues only when continuing applies every difference between
+        the inputs it would write and those its run used
+        (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`);
+        one that cannot is named in the question with the settings responsible,
+        starts again whatever the answer, and makes ``Cancel`` the default. When
+        no job can continue the question is a start-again-or-cancel
+        confirmation. Every other job starts again. When a job about to start again may still
         have output on its cluster that was never retrieved, the question warns
         so and defaults to ``Cancel``; with nothing to continue from it is a
         start-again-or-cancel confirmation. With neither, nothing is asked.
@@ -2292,17 +2344,30 @@ class JobsController(QObject):
         continue_ids: frozenset[UUID] = frozenset()
         kept: dict[UUID, JobInputTexts] = {}
         if continuable:
-            answer = self._ask_continue_or_start_again(
-                continuable, probes, ended_jobs, analysis_note=analysis_note
-            )
-            if answer is None:
-                return None
-            if answer == "continue":
-                continue_ids = frozenset(job.id for job in continuable)
-                kept_inputs = self._kept_relaxation_inputs(continuable)
-                if kept_inputs is None:
+            kept_inputs, blocked = self._continuation_check(continuable)
+            can_continue = [job for job in continuable if job.id not in blocked]
+            blocked_jobs = [(job, blocked[job.id]) for job in continuable if job.id in blocked]
+            if can_continue:
+                answer = self._ask_continue_or_start_again(
+                    can_continue,
+                    probes,
+                    ended_jobs,
+                    blocked=blocked_jobs,
+                    analysis_note=analysis_note,
+                )
+                if answer is None:
                     return None
-                kept = kept_inputs
+                if answer == "continue":
+                    continue_ids = frozenset(job.id for job in can_continue)
+                    kept = {
+                        job_id: inputs
+                        for job_id, inputs in kept_inputs.items()
+                        if job_id in continue_ids
+                    }
+            elif not self._confirm_start_again(
+                affected_jobs, analysis_note=analysis_note, blocked=blocked_jobs
+            ):
+                return None
         elif any(has_unretrieved_cluster_output(job) for job in ended_jobs) or analysis_note:
             if not self._confirm_start_again(affected_jobs, analysis_note=analysis_note):
                 return None
@@ -2356,37 +2421,61 @@ class JobsController(QObject):
         kept_names = inherited_project_default_names(set(values) | set(advanced))
         return overlay_job_inputs(rendered, old, kept_names), kept_names
 
-    def _kept_relaxation_inputs(self, jobs: Sequence[Job]) -> dict[UUID, JobInputTexts] | None:
-        """Return the inputs each continuing relaxation in ``jobs`` writes.
+    def _continuation_check(
+        self, jobs: Sequence[Job]
+    ) -> tuple[dict[UUID, JobInputTexts], dict[UUID, tuple[str, ...]]]:
+        """Compare what continuing each of ``jobs`` writes with the inputs its run used.
 
-        See :meth:`_kept_row_inputs`. Jobs of other workflows are left out;
-        their inputs are rebuilt from their rows. ``None``, after saying so,
-        when a relaxation's inputs cannot be read or its row cannot be
-        rendered: it is not continued with values its run may never have used.
+        Returns the inputs each continuing relaxation keeps
+        (:meth:`_kept_row_inputs`; other jobs' inputs are rebuilt from their
+        rows, as the submission plans them), and the jobs that cannot continue:
+        each with the settings that differ and a continuation would not apply
+        (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`),
+        or with none when its run's inputs cannot be read or its new ones
+        cannot be built, so nothing can be compared.
         """
 
         kept: dict[UUID, JobInputTexts] = {}
-        unreadable: list[Job] = []
+        blocked: dict[UUID, tuple[str, ...]] = {}
         for job in jobs:
-            controller = self._relaxation_controller(job.workflow_stage)
-            key = self._relaxation_row_key_for_job(job) if controller is not None else None
-            if controller is None or key is None:
-                continue
             output_dir = self._deps.job_output_directory(job)
             old = (
                 read_job_inputs(output_dir, self._deps.job_seed_name(job))
                 if output_dir is not None
                 else None
             )
-            result = self._kept_row_inputs(controller, key, old) if old is not None else None
-            if result is None:
-                unreadable.append(job)
+            new = self._continuation_inputs(job, old) if old is not None else None
+            if old is None or new is None:
+                blocked[job.id] = ()
                 continue
-            kept[job.id] = result[0]
-        if unreadable:
-            self._report_unreadable_relaxation_inputs(unreadable)
+            if self._relaxation_controller(job.workflow_stage) is not None:
+                kept[job.id] = new
+            names = settings_kept_from_checkpoint(old, new)
+            if names:
+                blocked[job.id] = names
+        return kept, blocked
+
+    def _continuation_inputs(self, job: Job, old: JobInputTexts) -> JobInputTexts | None:
+        """Return the inputs continuing ``job`` writes, or ``None`` when they cannot be built.
+
+        A relaxation's are its row's with the project defaults it inherits kept
+        as ``old`` holds them (:meth:`_kept_row_inputs`); any other job's are
+        the ones the submission in progress plans for it.
+        """
+
+        controller = self._relaxation_controller(job.workflow_stage)
+        if controller is not None:
+            key = self._relaxation_row_key_for_job(job)
+            result = self._kept_row_inputs(controller, key, old) if key is not None else None
+            return result[0] if result is not None else None
+        spec = planned_job_spec(self._deps.workflow_controllers(), job)
+        if spec is None:
             return None
-        return kept
+        try:
+            cell, param = render_job(spec)
+        except ValueError:
+            return None
+        return JobInputTexts(cell=cell, param=param)
 
     def _report_unreadable_relaxation_inputs(self, jobs: Sequence[Job]) -> None:
         text = (
@@ -2481,17 +2570,21 @@ class JobsController(QObject):
         probes: Mapping[UUID, CheckpointProbeResult],
         ended_jobs: Sequence[Job],
         *,
+        blocked: Sequence[tuple[Job, tuple[str, ...]]] = (),
         analysis_note: str = "",
     ) -> str | None:
         """Ask whether ``continuable`` continue from their previous run's files.
 
         ``continuable`` are the jobs with a checkpoint, or whose checkpoint
-        could not be checked, which the question says. The rest of
-        ``ended_jobs`` start again whatever the answer. Returns ``"continue"``,
-        ``"start_again"``, or ``None`` when the user cancels. ``Continue``,
-        which deletes nothing, is the default, unless a job's output may still
-        be on its cluster unretrieved or an affected grouped analysis will be
-        cleared: then the question says so and ``Cancel`` is the default.
+        could not be checked, which the question says, and whose inputs a
+        continuation applies. ``blocked`` are the jobs with a checkpoint that
+        cannot continue, with their reasons (:func:`cannot_continue_lines`). The
+        rest of ``ended_jobs`` start again whatever the answer. Returns
+        ``"continue"``, ``"start_again"``, or ``None`` when the user cancels.
+        ``Continue``, which deletes nothing, is the default, unless a blocked
+        job's checkpoint would be deleted, a job's output may still be on its
+        cluster unretrieved or an affected grouped analysis will be cleared:
+        then the question says so and ``Cancel`` is the default.
         """
 
         count = len(continuable)
@@ -2516,7 +2609,15 @@ class JobsController(QObject):
                 f"• {START_AGAIN_LINE}",
             ]
         lines = [checkpoint_line([probes[job.id] for job in continuable]), "\n".join(choices)]
-        others = len(ended_jobs) - count
+        blocked_line, blocked_details = cannot_continue_lines(blocked)
+        if blocked:
+            restarted = "it" if len(blocked) == 1 else "them"
+            checkpoints = "its checkpoint" if len(blocked) == 1 else "their checkpoints"
+            lines.append(
+                f"{blocked_line} Continue and Start again both start {restarted} again, "
+                f"deleting {checkpoints}."
+            )
+        others = len(ended_jobs) - count - len(blocked)
         if others:
             lines.append(
                 f"{plural(others, 'other job has', 'other jobs have')} no checkpoint and "
@@ -2532,16 +2633,25 @@ class JobsController(QObject):
             "Run again",
             f"{subject} did not finish. Continue from the previous run's files, or start again?",
             [("continue", "Continue"), ("start_again", "Start again"), ("cancel", "Cancel")],
-            default="cancel" if (note or analysis_note) else "continue",
+            default="cancel" if (note or analysis_note or blocked) else "continue",
             escape="cancel",
             detail="\n\n".join(lines),
+            detailed_text=blocked_details,
             destructive=("start_again",),
         )
         return None if answer == "cancel" else answer
 
-    def _confirm_start_again(self, jobs: Sequence[Job], *, analysis_note: str = "") -> bool:
-        """Confirm starting ``jobs`` again when output may be unretrieved or an analysis is cleared.
+    def _confirm_start_again(
+        self,
+        jobs: Sequence[Job],
+        *,
+        analysis_note: str = "",
+        blocked: Sequence[tuple[Job, tuple[str, ...]]] = (),
+    ) -> bool:
+        """Confirm starting ``jobs`` again over a checkpoint, unretrieved output or an analysis.
 
+        Asked when no job can continue: ``blocked`` are those with a checkpoint
+        that cannot (:func:`cannot_continue_lines`), and the question says why.
         Starting again gives a cluster job a fresh remote folder (so output that
         finished there but was never retrieved could no longer be fetched) and
         clears any grouped relaxation analysis holding a restarted muon
@@ -2549,8 +2659,14 @@ class JobsController(QObject):
         """
 
         subject = f"'{jobs[0].label}'" if len(jobs) == 1 else plural(len(jobs), "job")
-        # Asked only when no job has a checkpoint, so it names none.
-        lines = ["Start again deletes the previous output and rebuilds the inputs from the row."]
+        blocked_line, blocked_details = cannot_continue_lines(blocked)
+        if blocked:
+            lines = [blocked_line, START_AGAIN_LINE]
+        else:
+            # No job has a checkpoint, so the line names none.
+            lines = [
+                "Start again deletes the previous output and rebuilds the inputs from the row."
+            ]
         output_note = unretrieved_output_note(list(jobs), action="Starting again")
         if output_note:
             lines.append(output_note)
@@ -2562,6 +2678,7 @@ class JobsController(QObject):
             f"Start {subject} again?",
             "\n\n".join(lines),
             "Start again",
+            detailed_text=blocked_details,
         )
 
     def _continue_relaxation_checkpoint_probe(self, job: Job) -> CheckpointProbeResult:
@@ -2734,6 +2851,12 @@ class JobsController(QObject):
             execution_target=job.execution_target,
             reused_directory=reused_directory,
             analysis_note=self._analysis_note_for_jobs([job]),
+            # Only an ended row can run again, so only it can start again.
+            start_again_advice=(
+                "To use the new values, run the row and choose 'Start again'."
+                if job.status == JobStatus.ENDED
+                else ""
+            ),
             parent=self._parent(),
         )
         try:

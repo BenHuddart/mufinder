@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QDialog
 
 from mufinder.app import workflow_table_utils
+from mufinder.castep_io.input_diff import write_job_inputs
 import mufinder.app.workflow_controllers.quantum_corrections as quantum_controller_module
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Result
@@ -46,7 +47,11 @@ def _failed_phonon_row(main_window, tmp_path: Path, *, legacy: bool):
     definition.parameters["phonon_job_ids_by_label"] = {candidate.key: str(phonon.id)}
     directory = doc.project_root / "files" / "quantum_corrections" / "quantum_siteA"
     directory.mkdir(parents=True, exist_ok=True)
-    for suffix in (".cell", ".param", ".castep", ".check"):
+    # The run's inputs are the row's, so continuing it changes nothing CASTEP would ignore.
+    inputs = window._quantum_corrections_controller.row_inputs(definition, candidate.key)
+    assert inputs is not None
+    write_job_inputs(directory, "quantum_siteA", inputs)
+    for suffix in (".castep", ".check"):
         (directory / f"quantum_siteA{suffix}").write_text("data\n", encoding="utf-8")
     window._quantum_corrections_controller.refresh_view()
     return window, doc, definition, candidate, singlepoint, phonon, directory
