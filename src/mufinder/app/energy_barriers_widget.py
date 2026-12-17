@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.settings import application_settings
 from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.eliding_label import ElidingLabel
@@ -761,7 +762,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Energy Barriers workflow")
-        self._settings = settings if settings is not None else QSettings("MuFinder", "MuFinder")
+        self._settings = settings if settings is not None else application_settings()
         self._endpoints = AddHopsEndpoints()
         self._add_hops_handler: AddHopsHandler | None = None
         self._add_hops_dialog: AddHopsDialog | None = None

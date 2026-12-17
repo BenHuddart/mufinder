@@ -5,7 +5,7 @@ pure-Python implementation of the symmetry-equivalent helpers in
 :mod:`mufinder.science.site_generation` and the clustering helpers built on
 them in :mod:`mufinder.science.relaxation_analysis`, so performance work on
 either module has to reproduce it: the order of the equivalents, which near
-duplicates are merged, the chosen closest representative, every distance, and
+duplicates are merged, the closest representative up to numerical ties, every distance, and
 the tolerance-scan cluster counts.
 
 Regenerate the file (only for a deliberate behaviour change) with::
@@ -28,6 +28,7 @@ if __name__ == "__main__":  # pragma: no cover
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mufinder.domain.models import Structure
+from mufinder.science.lattice import nearest_image_distance
 from mufinder.science.relaxation_analysis import (
     RelaxedMuonSite,
     anchored_sites,
@@ -200,10 +201,20 @@ def test_symmetry_helpers_match_recorded_golden_values(host_name: str) -> None:
     ):
         for actual_position, expected_position in zip(actual_group, expected_group, strict=True):
             assert actual_position == pytest.approx(expected_position, abs=1e-12)
-    for actual_position, expected_position in zip(
-        actual["closest"], expected["closest"], strict=True
+    factory, fractions, _ = _CASES[host_name]
+    lattice = factory().lattice_vectors
+    for chosen, recorded, orbit, anchor in zip(
+        actual["closest"],
+        expected["closest"],
+        expected["equivalents"],
+        fractions[1:] + fractions[:1],
+        strict=True,
     ):
-        assert actual_position == pytest.approx(expected_position, abs=1e-12)
+        # Roundoff can reverse the order of distances in a symmetry tie.
+        assert any(chosen == pytest.approx(image, abs=1e-12) for image in orbit)
+        assert nearest_image_distance(chosen, anchor, lattice) == pytest.approx(
+            nearest_image_distance(recorded, anchor, lattice), abs=1e-12
+        )
     for actual_row, expected_row in zip(
         actual["distance_matrix"], expected["distance_matrix"], strict=True
     ):

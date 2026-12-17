@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QSettings
 
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
@@ -78,14 +77,10 @@ def test_closing_castep_setup_refreshes_the_indicator_and_reports_a_save(
 def test_castep_setup_saves_without_ok_and_reports_it(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     """A path typed into the real dialog is saved on close, and nothing says 'keywords JSON'."""
 
     window = MainWindow()
-    # QSettings("MuFinder", "MuFinder") is the user's own settings file, so the
-    # dialog writes to a private one here.
-    window._settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     seen: list[object] = []
 
     def close_after_typing(dialog) -> int:

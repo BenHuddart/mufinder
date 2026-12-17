@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt, QThread
 from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import mufinder.castep_io.schema as _schema_module
 from mufinder.app.gui_garbage_collector import GuiGarbageCollector, install_gui_garbage_collector
@@ -554,14 +554,25 @@ def _stop_unused_message_box_answers() -> Iterator[None]:
     stop_waiting_message_box_answers()
 
 
+@pytest.fixture(autouse=True)
+def _record_mac_message_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS discards message-box titles. Capture what the application requested."""
+    if sys.platform != "darwin":
+        return
+    set_title = QMessageBox.setWindowTitle
+
+    def record(box: QMessageBox, title: str) -> None:
+        box.setProperty("requestedTitle", title)
+        set_title(box, title)
+
+    monkeypatch.setattr(QMessageBox, "setWindowTitle", record)
+
+
 def _redirect_qsettings(root: Path) -> None:
     """Point every file-backed QSettings store under ``root``.
 
-    The app builds ``QSettings("MuFinder", "MuFinder")``, which always uses the
-    native format whatever the default format is, so both formats are redirected
-    in both scopes. On Linux the native format is an INI file, so this covers
-    every store the app opens; macOS and Windows keep native settings outside
-    the file system, where ``QSettings.setPath`` has no effect.
+    Application settings follow the default format. Use INI because setPath
+    cannot redirect native macOS preferences or the Windows registry.
     """
 
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)

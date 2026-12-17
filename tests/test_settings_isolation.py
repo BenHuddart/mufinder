@@ -14,6 +14,8 @@ import sys
 import pytest
 from PySide6.QtCore import QSettings
 
+from mufinder.settings import application_settings
+
 # macOS and Windows keep native settings in preferences and the registry, which
 # QSettings.setPath cannot redirect; on Linux the native format is an INI file.
 _native_is_a_file = pytest.mark.skipif(
@@ -21,7 +23,7 @@ _native_is_a_file = pytest.mark.skipif(
 )
 
 _SETTINGS_FACTORIES = [
-    # The constructor the app uses: native format, user scope.
+    pytest.param(application_settings, id="application"),
     pytest.param(
         lambda: QSettings("MuFinder", "MuFinder"), id="native-user", marks=_native_is_a_file
     ),

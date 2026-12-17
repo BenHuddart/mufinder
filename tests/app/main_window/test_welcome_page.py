@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.settings import application_settings
 from mufinder.app import main_window as main_window_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
@@ -160,7 +161,7 @@ def test_a_failed_open_leaves_the_welcome_page_alone(window: MainWindow, tmp_pat
 
 def test_navigator_opens_at_its_saved_width_after_the_welcome_page(qapp, tmp_path: Path) -> None:
     created = ProjectService().create_project(tmp_path / "wide.mufinder", "Wide")
-    settings = QSettings("MuFinder", "MuFinder")
+    settings = application_settings()
     settings.setValue(WIDTH_SETTINGS_KEY, 280)
 
     window = _shown(MainWindow())

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import itertools
+import sys
 
 import shiboken6
 from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QRect, Qt
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QLayout,
+    QPushButton,
     QScrollBar,
     QSplitter,
     QTableWidget,
@@ -546,6 +548,20 @@ class TabStopTable(QTableWidget):
         return super().edit(*args)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API naming.
+        # macOS uses Return to start a cell edit. In a dialog with a default
+        # button let the dialog handle Return, as it does from the other controls.
+        if (
+            sys.platform == "darwin"
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)
+            and isinstance(dialog := self.window(), QDialog)
+            and any(
+                button.isDefault() and button.isVisible() and button.isEnabled()
+                for button in dialog.findChildren(QPushButton)
+            )
+        ):
+            event.ignore()
+            return
         self._moving_by_key = True
         try:
             super().keyPressEvent(event)

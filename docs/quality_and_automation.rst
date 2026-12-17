@@ -750,8 +750,10 @@ with ``--example`` in its own process, with a timeout proportional to its
 scene count; that process shares the example's scenes between its ``--jobs``
 workers, and ``pytest-xdist`` spreads the examples across test workers. These
 render tests carry the ``screenshots`` marker, which ``make test`` runs and
-``make test-shard`` deselects. The renderer refuses a grab of 10 kB or less as
-blank, so CI's render jobs catch one too.
+``make test-shard`` deselects. The renderer rejects a grab under 64
+pixels in either dimension or with a single colour in a 64 by 64 pixel sample.
+Small text dialogs can compress well, so the tests decode each saved image
+and check its dimensions independently of the WebP file size.
 ``tests/docs/test_docs_screenshot_shards.py`` checks how ``shards.py`` splits
 and balances the screenshots and merges recorded durations.
 ``tests/docs/test_docs_synthetic.py`` reads the ``synthetic.py`` outputs back
@@ -813,16 +815,19 @@ the call site or binds them once with ``functools.partial``.
   that the per-test Qt cleanup closes, and ``project_with_host`` gives
   ``(window, service, document)`` with the default host structure loaded.
 
-Every test gets its own settings store. Autouse fixtures in
-``tests/conftest.py`` point ``QSettings`` at a session directory and then at
-each test's ``tmp_path``, for both the native and INI formats in user and system
-scope. On Linux, where the native format is an INI file, a
-``QSettings("MuFinder", "MuFinder")`` built anywhere in the app during a test
-never reads or writes the developer's real settings file, and parallel workers
-never share settings. On macOS and Windows the native store lives in the
-preferences system or the registry, which this redirect does not reach.
-``tests/test_settings_isolation.py`` checks that each redirected store resolves
-under ``tmp_path``.
+Every test gets its own settings store. Application code opens settings with
+``mufinder.settings.application_settings()``, which uses Qt's default format
+and the MuFinder user scope. In the desktop app the default is native.
+Tests and screenshot workers select the INI format and redirect both user
+and system scopes to temporary directories. The two-string ``QSettings``
+constructor always selects the native format, which cannot be redirected on
+macOS or Windows. The fixtures in ``tests/conftest.py`` set a session directory
+for shared fixtures and switch to each test's ``tmp_path`` for the test.
+``tests/test_settings_isolation.py`` checks where the application store resolves.
+
+On macOS, Qt discards message-box titles. Tests record the title supplied by
+the caller and check the text and buttons on the modal box. Table navigation
+tests open cell editors directly because the edit key varies by platform.
 
 Every Qt test shares one application, so some state outlives a test: a theme a
 test applies, for one, stays applied. After each test the autouse per-test Qt

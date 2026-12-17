@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 import pytest
 
+from mufinder.settings import application_settings
 from mufinder.app.main_window import MainWindow
 from mufinder.app.navigator_panel import SHOWN_SETTINGS_KEY, WIDTH_SETTINGS_KEY
 from mufinder.app.project_navigator import ProjectNavigator
@@ -105,7 +106,7 @@ def test_without_a_project_the_action_is_disabled_and_the_navigator_hidden(
 
     assert not _navigator(window).isVisible()
     assert _view_action(window).isChecked()
-    assert QSettings("MuFinder", "MuFinder").value(SHOWN_SETTINGS_KEY) is None
+    assert application_settings().value(SHOWN_SETTINGS_KEY) is None
 
 
 def test_the_action_hides_and_shows_the_navigator(open_window: MainWindow) -> None:
@@ -193,7 +194,7 @@ def test_the_choice_is_saved_and_restored_after_a_restart(
 def test_a_project_opened_before_the_window_shows_starts_with_focus_in_the_page(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    QSettings("MuFinder", "MuFinder").setValue(SHOWN_SETTINGS_KEY, False)
+    application_settings().setValue(SHOWN_SETTINGS_KEY, False)
     window = MainWindow()
     try:
         # As the command line opens a project, before the window is on screen.
@@ -213,7 +214,7 @@ def test_setting_the_action_from_code_hides_the_navigator_and_saves_the_choice(
     QApplication.processEvents()
 
     assert not _navigator(open_window).isVisible()
-    assert QSettings("MuFinder", "MuFinder").value(SHOWN_SETTINGS_KEY) in (False, "false")
+    assert application_settings().value(SHOWN_SETTINGS_KEY) in (False, "false")
 
 
 def test_a_hidden_navigator_stays_hidden_when_another_project_opens(
@@ -241,7 +242,7 @@ def test_pages_still_open_with_the_navigator_hidden(open_window: MainWindow) -> 
 def test_hiding_keeps_the_saved_width_and_showing_restores_it(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    QSettings("MuFinder", "MuFinder").setValue(WIDTH_SETTINGS_KEY, 260)
+    application_settings().setValue(WIDTH_SETTINGS_KEY, 260)
     window = _shown(MainWindow())
     try:
         assert window.open_project(empty_project(tmp_path))
@@ -254,14 +255,14 @@ def test_hiding_keeps_the_saved_width_and_showing_restores_it(
         assert _navigator(window).width() == 260
     finally:
         window.close()
-    assert int(QSettings("MuFinder", "MuFinder").value(WIDTH_SETTINGS_KEY)) == 260
+    assert int(application_settings().value(WIDTH_SETTINGS_KEY)) == 260
 
 
 def test_a_window_with_the_navigator_hidden_measures_its_minimum_without_it(
     qapp: QApplication,
 ) -> None:
     shown = MainWindow()
-    QSettings("MuFinder", "MuFinder").setValue(SHOWN_SETTINGS_KEY, False)
+    application_settings().setValue(SHOWN_SETTINGS_KEY, False)
     hidden = MainWindow()
     try:
         # A narrow window saved with the navigator hidden reopens as narrow.

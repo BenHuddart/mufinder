@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QGridLayout, QLabel, QPushButton, QWidget
 
+from mufinder.settings import application_settings
 import mufinder.app.home_page as home_page_module
 from mufinder.app.home_page import HomePage
 from mufinder.app.recent_project_button import RecentProjectButton
@@ -18,7 +18,7 @@ from mufinder.services.project_service import ProjectService
 
 @pytest.fixture
 def recent(qapp) -> RecentProjects:
-    return RecentProjects(QSettings("MuFinder", "MuFinder"))
+    return RecentProjects(application_settings())
 
 
 @pytest.fixture

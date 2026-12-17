@@ -155,6 +155,11 @@ def find_control(parent: QWidget, name: str, kind: type[W]) -> W:
     return matches[0]
 
 
+def message_box_title(box: QMessageBox) -> str:
+    """Return the requested title even where the platform omits it."""
+    return box.property("requestedTitle") or box.windowTitle()
+
+
 def answer_next_message_box(
     *, click: str | None = None, key: Qt.Key = Qt.Key.Key_Escape
 ) -> dict[str, object]:
@@ -183,7 +188,7 @@ def answer_next_message_box(
         timer.stop()
         default = box.defaultButton()
         escape = box.escapeButton()
-        seen["title"] = box.windowTitle()
+        seen["title"] = message_box_title(box)
         seen["buttons"] = [button.text() for button in box.buttons()]
         seen["default"] = default.text() if default is not None else None
         seen["escape"] = escape.text() if escape is not None else None

@@ -14,7 +14,6 @@ from uuid import UUID
 
 from PySide6.QtCore import (
     QByteArray,
-    QSettings,
     QTimer,
     QUrl,
 )
@@ -36,6 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.settings import application_settings
 from mufinder._version import current_version
 from mufinder.branding import (
     DOCUMENTATION_URL,
@@ -305,7 +305,7 @@ class MainWindow(QMainWindow):
         self._jobs_dock_wanted = True
         # A save while closing failed, so the next close asks rather than retries.
         self._close_save_failed = False
-        self._settings = QSettings("MuFinder", "MuFinder")
+        self._settings = application_settings()
         self._appearance_mode = load_theme_mode(self._settings)
         self._local_runner = LocalJobRunner(self)
         # Cluster SSH work runs on a dedicated worker thread via this facade,

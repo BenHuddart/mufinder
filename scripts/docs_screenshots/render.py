@@ -43,7 +43,7 @@ for _variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "MPLCONF
     os.environ[_variable] = str(_SCRATCH / _variable.lower())
 
 import numpy as np  # noqa: E402
-from PySide6.QtCore import QEvent, QRect, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QRect, QSettings, QTimer  # noqa: E402
 import shiboken6  # noqa: E402
 from PySide6.QtGui import QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -60,6 +60,14 @@ from mufinder.services.project_service import ProjectDocument, ProjectService  #
 
 if TYPE_CHECKING:
     from mufinder.app.main_window import MainWindow
+
+
+def isolate_settings() -> None:
+    """Keep the renderer out of native preferences on every platform."""
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
+        QSettings.setPath(QSettings.Format.IniFormat, scope, str(_SCRATCH / scope.name))
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = PROJECT_ROOT / "docs" / "_generated" / "screenshots"
@@ -179,8 +187,6 @@ def settle(app: QApplication) -> None:
 IMAGE_SUFFIX = ".webp"
 _IMAGE_FORMAT = "WEBP"
 _LOSSLESS_QUALITY = 100
-# A grab smaller than this is a blank or collapsed widget, not a screenshot.
-MIN_IMAGE_BYTES = 10_000
 
 
 def save(widget: QWidget, path: Path, rect: QRect | None = None) -> None:
@@ -188,10 +194,18 @@ def save(widget: QWidget, path: Path, rect: QRect | None = None) -> None:
 
     settle(QApplication.instance())
     pixmap = widget.grab() if rect is None else widget.grab(rect)
+    # Small text dialogs compress well. Check the grab itself for a collapsed
+    # widget or an empty surface, independent of the font and WebP encoder.
+    if min(pixmap.width(), pixmap.height()) < 64:
+        raise RuntimeError(
+            f"{path} is a collapsed screenshot ({pixmap.width()} × {pixmap.height()})"
+        )
+    sample = pixmap.toImage().scaled(64, 64).convertToFormat(QImage.Format.Format_RGB32)
+    pixels = np.frombuffer(sample.constBits(), dtype=np.uint32)
+    if np.all(pixels == pixels[0]):
+        raise RuntimeError(f"{path} is a blank screenshot")
     if not pixmap.save(str(path), _IMAGE_FORMAT, _LOSSLESS_QUALITY):
         raise RuntimeError(f"Could not write {path}")
-    if path.stat().st_size <= MIN_IMAGE_BYTES:
-        raise RuntimeError(f"{path} is suspiciously small: the grab may be blank")
     print(f"wrote {path}")
 
 

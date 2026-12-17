@@ -5,16 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QWidget
 
+from mufinder.settings import application_settings
 import mufinder.app.file_dialogs as file_dialogs_module
 from mufinder.app.file_dialogs import RememberedFileDialogs
 
 
 @pytest.fixture
 def dialogs(qapp) -> RememberedFileDialogs:
-    return RememberedFileDialogs(QSettings("MuFinder", "MuFinder"), QWidget())
+    return RememberedFileDialogs(application_settings(), QWidget())
 
 
 def test_with_nothing_remembered_a_dialog_opens_at_home(dialogs: RememberedFileDialogs) -> None:
@@ -42,7 +42,7 @@ def test_a_context_opens_where_its_last_choice_was(
 def test_the_settings_keys_are_the_ones_older_versions_wrote(
     dialogs: RememberedFileDialogs, tmp_path: Path
 ) -> None:
-    settings = QSettings("MuFinder", "MuFinder")
+    settings = application_settings()
     settings.setValue("ui/last_dialog_dir_by_context/open_project", str(tmp_path))
 
     assert dialogs.start_dir("open_project") == str(tmp_path)

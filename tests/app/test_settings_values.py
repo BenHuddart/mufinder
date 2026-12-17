@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings
 import pytest
 
+from mufinder.settings import application_settings
 from mufinder.app.settings_values import read_bool_setting
 
 
@@ -24,14 +24,14 @@ from mufinder.app.settings_values import read_bool_setting
     ],
 )
 def test_a_saved_flag_reads_as_a_bool(qapp, saved, expected) -> None:
-    settings = QSettings("MuFinder", "MuFinder")
+    settings = application_settings()
     settings.setValue("test/flag", saved)
 
     assert read_bool_setting(settings, "test/flag") is expected
 
 
 def test_a_missing_flag_reads_as_its_default(qapp) -> None:
-    settings = QSettings("MuFinder", "MuFinder")
+    settings = application_settings()
     settings.remove("test/absent")
 
     assert read_bool_setting(settings, "test/absent") is False
