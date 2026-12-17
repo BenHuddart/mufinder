@@ -977,6 +977,7 @@ class MainWindow(QMainWindow):
         answer: str | None = None
         if self._document is not None and self.isVisible():
             answer = self._answer_for_saving_on_close()
+            self._close_discarded = answer == "discard"  # No autosave may write the project now.
             if answer == "cancel":
                 self._resume_after_abandoned_close()
                 event.ignore()
@@ -1047,9 +1048,8 @@ class MainWindow(QMainWindow):
     def _save_what_arrived_while_closing(self, answer: str | None) -> None:
         """Save what changed after the close's save, once the cluster worker stopped.
 
-        A submission's scheduler job ID, say, applied while closing waited for
-        the worker. After ``Don't save`` only the records of the jobs sent are
-        written. Nothing can be shown now, so a failure is only logged.
+        A submission's scheduler job ID, say. After ``Don't save`` only the records of
+        the jobs sent are written. Nothing can be shown now, so a failure is only logged.
         """
 
         if answer is None:
@@ -1657,7 +1657,7 @@ class MainWindow(QMainWindow):
         self._refresh_navigator()
 
     def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
-        if self._document is None:
+        if self._document is None or getattr(self, "_close_discarded", False):
             return
         self._uep_controller.flush_analysis_dialogs()
         try:

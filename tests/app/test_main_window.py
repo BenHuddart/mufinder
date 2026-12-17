@@ -960,6 +960,7 @@ def _saved_job(window: MainWindow, label: str) -> Job:
         ("answered", "nothing"),
         ("answered", "save"),
         ("answered", "discard"),
+        ("at-question", "discard"),
         ("freed", "nothing"),
         ("freed", "discard"),
         ("still-stuck", "nothing"),
@@ -996,23 +997,32 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     monkeypatch.setattr(cluster.runner, "submit", lambda **_kwargs: cluster.stick("4242"))
     items, prepared_by_job = _prepared_cluster_jobs(window, ["in_hand", "not_reached"])
     asked: list[str] = []
+
+    def answer_question(*_args, **_kwargs) -> str:
+        asked.append(answer)
+        if ending == "at-question":
+            # The batch ends while the question is open, so closing finds none.
+            cluster.release.set()
+            deadline = time.monotonic() + 5.0
+            while window._cluster_runner._batches and time.monotonic() < deadline:
+                QApplication.processEvents()
+            assert not window._cluster_runner._batches
+        return answer
+
+    asked: list[str] = []
     if answer != "nothing":
         window._document.ui_state["unrelated_edit"] = True
         monkeypatch.setattr(
-            main_window_module.workflow_table_utils,
-            "confirm_choice",
-            lambda *_a, **_k: asked.append(answer) or answer,
+            main_window_module.workflow_table_utils, "confirm_choice", answer_question
         )
-    on_disk: dict[str, Job] = {}
-    saved_ui_state: dict = {}
+    after_close: list = []
 
     def close_while_stuck() -> None:
         if not cluster.stalled.is_set():
             QTimer.singleShot(10, close_while_stuck)
             return
         assert window.close() is True
-        on_disk.update({label: _saved_job(window, label) for label in ("in_hand", "not_reached")})
-        saved_ui_state.update(ProjectService().load_project(window._document.project_root).ui_state)
+        after_close.append(ProjectService().load_project(window._document.project_root))
         if ending == "still-stuck":
             # Stands in for the application quitting, which ends the dialog's wait.
             window._cluster_runner.blockSignals(False)
@@ -1031,13 +1041,16 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         success_message=None,
     )
     reopened = ProjectService().load_project(window._document.project_root)
-    assert {job.label: job for job in reopened.jobs.values()}["in_hand"] == on_disk["in_hand"]
+    on_disk = {job.label: job for job in reopened.jobs.values()}
 
     assert asked == ([] if answer == "nothing" else [answer])
-    assert ("unrelated_edit" in saved_ui_state) is (answer == "save")
+    assert ("unrelated_edit" in after_close[0].ui_state) is (answer == "save")
     assert ("unrelated_edit" in reopened.ui_state) is (answer == "save")
     not_reached = on_disk["not_reached"]
-    if answer == "discard":
+    if ending == "at-question":
+        # Both were submitted before the close began.
+        assert not_reached.remote_job_id == "4242"
+    elif answer == "discard":
         # Never sent, so it is left as the user last saved it.
         assert not_reached.status == JobStatus.DEFINED
     else:
@@ -1045,7 +1058,10 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         assert not_reached.end_reason == EndReason.SUBMISSION
         assert not_reached.error_message == cluster_controller_module.CLOSED_BEFORE_SUBMITTING
     in_hand = on_disk["in_hand"]
-    if ending == "answered":
+    if ending != "at-question":
+        # The close wrote it; the report after the batch changed nothing.
+        assert {job.label: job for job in after_close[0].jobs.values()}["in_hand"] == in_hand
+    if ending in ("answered", "at-question"):
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.QUEUED)
         assert in_hand.remote_job_id == "4242"
     else:
