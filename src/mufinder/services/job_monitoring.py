@@ -187,13 +187,15 @@ def is_cluster_job(job: Job) -> bool:
 
 
 def job_where_text(job: Job) -> str:
-    """Return where the job runs: ``local``, ``SCARF`` or ``SCARF #4127731``."""
+    """Return where the job runs: ``local`` or the cluster's name, such as ``SCARF``."""
 
-    if not is_cluster_job(job):
-        return "local"
-    remote_id = (job.remote_job_id or "").strip()
-    target = job.execution_target.strip()
-    return f"{target} #{remote_id}" if remote_id else target
+    return job.execution_target.strip() if is_cluster_job(job) else "local"
+
+
+def job_scheduler_id_text(job: Job) -> str:
+    """Return a cluster job's scheduler job ID, such as ``4127731``, or ``""`` when it has none."""
+
+    return (job.remote_job_id or "").strip() if is_cluster_job(job) else ""
 
 
 def _age_seconds(now: datetime, then: datetime) -> float:
