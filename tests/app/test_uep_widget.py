@@ -1782,3 +1782,27 @@ def test_uep_widget_wording_empty_state_and_no_markdown_backticks(qapp, monkeypa
         assert all("`" not in text for text in dialog_labels[0])
     finally:
         widget.close()
+
+
+def test_a_reset_uep_cutoff_follows_a_project_cutoff_changed_later(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
+
+    def _own_cutoff(dialog: ParameterDialog) -> int:
+        dialog._rows["cut_off_energy"].editor.set_value(ValueWithUnit(700.0, "eV"))
+        return QDialog.DialogCode.Accepted
+
+    def _reset_cutoff(dialog: ParameterDialog) -> int:
+        dialog._reset_buttons["basis_precision"].click()
+        return QDialog.DialogCode.Accepted
+
+    for answer in (_own_cutoff, _reset_cutoff):
+        monkeypatch.setattr(ParameterDialog, "exec", answer)
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    widget.set_project_defaults(cutoff_energy=800.0, kpoint_grid=None)
+
+    # Reset leaves the row nothing of its own, so it takes the project's new cutoff.
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=800.0) == {
+        "source_01": ["CUT_OFF_ENERGY : 800 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }

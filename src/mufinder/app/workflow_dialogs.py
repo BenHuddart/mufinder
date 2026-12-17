@@ -246,10 +246,11 @@ def run_row_parameter_dialog(
         merged = merge_batch_values(values, row_values, untouched)
         row_defaults = request.row_defaults.get(key, {})
         for name in reset:
-            # Each row goes back to its own default, or to none.
+            # Each row goes back to its own default, or to none; a parameter
+            # with no default of the row keeps the keyword's, as the dialog shows.
             if row_defaults.get(name) is not None:
                 merged[name] = row_defaults[name]
-            else:
+            elif name in row_defaults or name in untouched:
                 merged.pop(name, None)
         resolved_row_values[key] = merged
 

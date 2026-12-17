@@ -511,7 +511,6 @@ class ParameterDialog(QDialog):
         self._row_default_values: dict[str, object] = {}
         self._exclusive_groups: dict[tuple[str, ...], set[str]] = {}
         self._exclusive_selection: dict[tuple[str, ...], str | None] = {}
-        self._unseeded_exclusive_groups: set[tuple[str, ...]] = set()
         self._just_added_advanced: set[str] = set()
         # QButtonGroups handle Qt-level mutual exclusion across radios that
         # live in different parent widgets (each row's radio is parented to
@@ -672,7 +671,6 @@ class ParameterDialog(QDialog):
 
         self._seeded_from_values = True
         self._reset_names.clear()
-        self._unseeded_exclusive_groups.clear()
         for name, value in values.items():
             if name == "task":
                 if self._task_editor is not None:
@@ -1544,6 +1542,9 @@ class ParameterDialog(QDialog):
             if chosen is None:
                 return False
             name = chosen
+        if name in self._mixed_defaults:
+            # One value set for rows whose defaults differ changes some of them.
+            return name not in self._reset_names
         editor = self._rows[name].editor
         return editor is not None and editor.value() != self._row_default_values.get(name)
 
@@ -1663,9 +1664,7 @@ class ParameterDialog(QDialog):
                     adjacency[conflict].add(name)
 
         old_selection = self._exclusive_selection
-        old_unseeded = self._unseeded_exclusive_groups
         new_selection: dict[tuple[str, ...], str | None] = {}
-        new_unseeded: set[tuple[str, ...]] = set()
         self._exclusive_groups = {}
         visited: set[str] = set()
         for name in editable_names:
@@ -1700,7 +1699,6 @@ class ParameterDialog(QDialog):
                 None,
             )
             had_unselected = any(old_sel is None for _old_key, old_sel in overlapping)
-            was_unseeded = any(old_key in old_unseeded for old_key, _old_sel in overlapping)
 
             if preserved is not None:
                 selected: str | None = preserved
@@ -1711,12 +1709,9 @@ class ParameterDialog(QDialog):
             else:
                 selected = self._default_selection_for_group(group_key)
 
-            if was_unseeded or selected is None:
-                new_unseeded.add(group_key)
             new_selection[group_key] = selected
 
         self._exclusive_selection = new_selection
-        self._unseeded_exclusive_groups = new_unseeded
 
     def _default_selection_for_group(self, group_key: tuple[str, ...]) -> str | None:
         # Caller-provided hint takes priority. When both halves of a mutually

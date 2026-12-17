@@ -498,7 +498,7 @@ def test_the_written_inputs_follow_the_settings_not_the_dialog(
     if answer == "reset":
         # Reset after other choices writes what the unchanged row writes.
         expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-as_opened.txt"
-    if not expected.exists():
+    if not expected.exists() and answer != "reset":
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_text(written, encoding="utf-8")
         pytest.fail(f"wrote {expected.name}; check it and run again")

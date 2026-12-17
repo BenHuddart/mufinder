@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -313,6 +314,28 @@ def test_run_row_parameter_dialog_merges_batch_edit_into_each_row(qapp, monkeypa
     assert {values["xc_functional"] for values in result.row_values.values()} == {"LDA"}
     assert result.row_values[1]["sanitized"] is True
     assert set(result.row_values) == set(result.row_advanced) == {1, 2}
+
+
+def test_a_reset_with_no_row_default_keeps_the_keyword_default_the_dialog_shows(
+    qapp, monkeypatch
+) -> None:
+    shown: list[object] = []
+
+    def _reset(dialog: ParameterDialog) -> None:
+        dialog._reset_buttons["max_scf_cycles"].click()
+        shown.append(dialog._rows["max_scf_cycles"].editor.value())
+
+    _capture_exec(monkeypatch, QDialog.DialogCode.Accepted, _reset)
+    request = replace(
+        _row_request({1: {"max_scf_cycles": 80}}, row_advanced={1: {"max_scf_cycles"}}),
+        row_defaults={1: {}},
+    )
+
+    result = run_row_parameter_dialog(request)
+
+    # The row has no default of its own here, so it is written as the dialog shows it.
+    assert result is not None and shown[0] != 80
+    assert result.row_values[1]["max_scf_cycles"] == shown[0]
 
 
 def test_run_row_parameter_dialog_seeds_advanced_names_from_every_row(qapp, monkeypatch) -> None:

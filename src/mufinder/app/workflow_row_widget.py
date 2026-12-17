@@ -1995,6 +1995,7 @@ class RowTableWidget(QWidget):
         names = self._dialog_row_names(row_ids)
         read_only = self._row_parameters_locked(row_ids)
         has_extras = self._has_parameter_dialog_extras(row_ids)
+        row_defaults = {row_id: self._draft_params_for_row(row_id, {}) for row_id in row_ids}
         request = RowParameterRequest(
             specs=with_parameter_defaults(self._specs, self._dialog_default_overrides(row_ids)),
             workflow_stage=self._WORKFLOW_STAGE,
@@ -2008,7 +2009,7 @@ class RowTableWidget(QWidget):
             intro_text=self._dialog_intro_text(names),
             intro_full_text=self._dialog_intro_text(names, every=True),
             species_options=self._parameter_species_options,
-            row_defaults={row_id: self._draft_params_for_row(row_id, {}) for row_id in row_ids},
+            row_defaults=row_defaults,
             attach_extras=(
                 (
                     lambda dialog: self._attach_parameter_dialog_extras(
@@ -2024,13 +2025,17 @@ class RowTableWidget(QWidget):
         if result is None:
             return False
         for row_id, values in result.row_values.items():
-            # A reset parameter is no longer the row's own, whatever it stored.
+            # A parameter reset to the row's default is no longer the row's own.
             self._row_parameter_values[row_id] = {
                 name: value
                 for name, value in self._row_parameter_values.get(row_id, {}).items()
                 if name not in result.reset_names
             }
-            self._row_parameter_values[row_id] = self._stored_row_values(row_id, values)
+            self._row_parameter_values[row_id] = {
+                name: value
+                for name, value in self._stored_row_values(row_id, values).items()
+                if name not in result.reset_names or value != row_defaults[row_id].get(name)
+            }
             self._row_added_advanced[row_id] = result.row_advanced[row_id]
         if result.extras is not None:
             self._apply_parameter_dialog_extras(result.extras, row_ids)

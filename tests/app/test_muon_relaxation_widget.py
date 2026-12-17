@@ -1513,8 +1513,9 @@ def test_mixed_positive_and_muonium_batch_reset_restores_each_rows_own_spin_defa
     monkeypatch.setattr(ParameterDialog, "exec", _reset_spin)
     widget._open_parameter_dialog((positive_row, muonium_row))
 
+    # Each row is back on its own default and stores nothing of its own.
     assert "spin_polarized" not in widget._row_parameter_values.get(positive_row, {})
-    assert widget._row_parameter_values[muonium_row]["spin_polarized"] is True
+    assert "spin_polarized" not in widget._row_parameter_values.get(muonium_row, {})
     assert "spin_polarized" not in widget._effective_params_for_row(positive_row)
     assert widget._effective_params_for_row(muonium_row)["spin_polarized"] is True
 
