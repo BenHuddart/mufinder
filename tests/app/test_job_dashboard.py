@@ -1920,7 +1920,7 @@ def test_main_window_dashboard_status_uses_color_cues(
 
     status_item = window._job_dashboard.table.item(0, window._job_dashboard.STATUS_COLUMN)
     assert status_item is not None
-    assert status_item.foreground().color().name() == "#b91c1c"
+    assert status_item.foreground().color() == status_brush("failed").color()
     window.close()
 
 
