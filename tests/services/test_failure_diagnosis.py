@@ -570,9 +570,75 @@ def test_a_cluster_job_whose_only_logs_are_an_earlier_runs_names_its_cluster_fol
     report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
 
     assert report.facts == (("Cluster folder", "/work/user/job_failed on SCARF"),)
+    # The excerpt agrees: none of the earlier run's text, and where this run's may be.
+    assert report.details == (
+        (
+            "Log excerpt",
+            "This run's error and scheduler log files are not in the output folder, "
+            "only an earlier run's. They may still be on SCARF in /work/user/job_failed.",
+        ),
+    )
 
     os.utime(stale)  # Written by this run: the logs are here.
     assert failed_job_report(job, FailureDiagnosis(), tmp_path, job.label).facts == ()
+
+
+_SUBMITTED = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("submitted_at", "logs", "expected"),
+    [
+        pytest.param(
+            _SUBMITTED,
+            {"slurm-1111.out": -1},
+            "This run's error and scheduler log files are not in the output folder, "
+            "only an earlier run's.",
+            id="only-an-earlier-runs-log",
+        ),
+        pytest.param(
+            _SUBMITTED,
+            {"slurm-1111.out": -1, "slurm-2222.out": 1},
+            "[slurm-2222.out]\n1: slurm-2222.out text",
+            id="an-earlier-and-a-fresh-log",
+        ),
+        pytest.param(
+            None,
+            {"slurm-1111.out": -1},
+            "[slurm-1111.out]\n1: slurm-1111.out text",
+            id="no-submission-time",
+        ),
+    ],
+)
+def test_the_excerpt_shows_only_logs_written_since_the_submission(
+    tmp_path: Path, submitted_at: datetime | None, logs: dict[str, int], expected: str
+) -> None:
+    # A continuation or a rerun reuses its folder; the previous run's logs are not this run's.
+    job = _job()
+    job.submitted_at = submitted_at
+    for name, hours_after_submission in logs.items():
+        log = _write(tmp_path / name, f"{name} text\n")
+        modified = (_SUBMITTED + timedelta(hours=hours_after_submission)).timestamp()
+        os.utime(log, (modified, modified))
+
+    assert failure_log_excerpt(job, tmp_path, job.label) == expected
+
+
+def test_an_unreadable_fresh_log_still_says_it_could_not_be_read(tmp_path: Path) -> None:
+    job = _job()
+    job.submitted_at = _SUBMITTED
+    log = _write(tmp_path / "slurm-2222.out", "text\n")
+    modified = (_SUBMITTED + timedelta(hours=1)).timestamp()
+    os.utime(log, (modified, modified))
+    log.chmod(0)
+    try:
+        if os.access(log, os.R_OK):
+            pytest.skip("this user can read a file with no read permission")
+        excerpt = failure_log_excerpt(job, tmp_path, job.label)
+    finally:
+        log.chmod(0o644)
+
+    assert excerpt.startswith("[slurm-2222.out]\nCould not read file")
 
 
 def test_a_job_mufinder_lost_track_of_says_so_in_plain_words() -> None:

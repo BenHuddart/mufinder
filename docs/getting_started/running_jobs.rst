@@ -1090,12 +1090,17 @@ workflow table's right-click menu). The ``Failed job`` dialog shows, in order:
    the logs``.
 2. **Facts**, as short rows: CASTEP's memory estimate and the run's k-points
    and processes, why a submission was refused, a missing output folder, and
-   the folder on the cluster when no logs were retrieved.
+   the folder on the cluster when none of this run's logs were retrieved.
 3. **What to do**, at most two bullets, only where one applies to the job.
 4. **Details**, collapsed at first: the recorded message in full, the log line
    that shows the cause with its file (``From slurm-4242.out``), and the
    context around the failure lines of each error file in the output folder
    (``<seed>.err``, ``<seed>.NNNN.err`` and scheduler ``slurm-*.out`` files).
+   A log last written before the job was submitted is an earlier run's in the
+   same folder and is left out; when only such logs are there, Details reads
+   ``This run's error and scheduler log files are not in the output folder,
+   only an earlier run's.``, and for a cluster job names the cluster folder
+   where they may still be.
 
 For a ``memory`` job, CASTEP's estimate is read from
 ``<seed>_farm001.castep`` (a task-farmed run) or ``<seed>.castep``, off the main

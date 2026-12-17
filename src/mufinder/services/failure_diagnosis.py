@@ -511,9 +511,8 @@ def failed_job_report(
     folder = (
         output_directory if output_directory is not None and output_directory.is_dir() else None
     )
-    # Logs older than the submission are an earlier run's, not this one's.
-    has_logs = folder is not None and any(
-        _is_fresh(path, job.submitted_at) for path in failure_log_files(job, folder, seed_name)
+    has_logs = folder is not None and bool(
+        _this_runs_logs(job, failure_log_files(job, folder, seed_name))
     )
 
     facts: list[tuple[str, str]] = []
@@ -744,12 +743,32 @@ def failure_log_files(job: Job, output_dir: Path, seed_name: str) -> list[Path]:
     return find_failure_log_files(output_dir, [job.label, seed_name], job.remote_job_id)
 
 
-def failure_log_excerpt(job: Job, output_dir: Path, seed_name: str) -> str:
-    """Return the context around the failure lines of each of ``job``'s logs."""
+def _this_runs_logs(job: Job, logs: Iterable[Path]) -> list[Path]:
+    """Return the ``logs`` written since ``job`` was submitted, all of them with no time.
 
-    candidates = failure_log_files(job, output_dir, seed_name)
+    A log older than the submission is an earlier run's in the same folder.
+    """
+
+    return [path for path in logs if _is_fresh(path, job.submitted_at)]
+
+
+def failure_log_excerpt(job: Job, output_dir: Path, seed_name: str) -> str:
+    """Return the context around the failure lines of each of ``job``'s logs.
+
+    Logs last modified before ``job`` was submitted are an earlier run's in
+    the same folder and are left out; with no submission time recorded,
+    every log counts.
+    """
+
+    found = failure_log_files(job, output_dir, seed_name)
+    candidates = _this_runs_logs(job, found)
     if not candidates:
         hint = _remote_logs_hint(job)
+        if found:
+            return (
+                "This run's error and scheduler log files are not in the output folder, "
+                f"only an earlier run's.{hint}"
+            )
         if hint:
             return (
                 f"No error or scheduler log files have been retrieved to the output folder.{hint}"
