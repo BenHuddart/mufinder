@@ -661,6 +661,8 @@ class MuonRelaxationController(RelaxationController):
         key: object,
         parameter_values: Mapping[str, object],
         added_advanced: Sequence[str] | None = None,
+        *,
+        as_shown: bool = False,
     ) -> bool:
         """Rewrite one row's CASTEP parameters, refusing edits that alter a locked symmetry locus."""
 
@@ -671,6 +673,8 @@ class MuonRelaxationController(RelaxationController):
         row = self._active_row_for_key(row_key)
         if row is None:
             return False
+        if as_shown:
+            row = self.shown_row(row_key) or row
         if (
             row.muon_constraint == "symmetry"
             and row.workflow_owns_ionic_constraints
@@ -690,7 +694,9 @@ class MuonRelaxationController(RelaxationController):
                     )
                 except ValueError:
                     return False
-        return super().update_row_parameters(key, parameter_values, added_advanced)
+        return super().update_row_parameters(
+            key, parameter_values, added_advanced, as_shown=as_shown
+        )
 
     def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
         seed = super().continue_relaxation_dialog_seed(key)

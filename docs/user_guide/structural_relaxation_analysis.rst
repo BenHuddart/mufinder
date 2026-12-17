@@ -751,10 +751,13 @@ changes`` reads ``No parameter changes.``:
   left to CASTEP stays out of the files, although its editor shows a starting
   value.
 - A setting the row stores itself is written as the row shows it. An edit made
-  in the row's table or its ``Configure…`` dialog and not run since is part of
-  the continuation, as an edit in the dialog is: ``Parameter changes`` lists
-  it, and when it is not one of the settings below, ``Continue`` is disabled
-  and the warning says to run the row and choose ``Start again``. The row's
+  in the row's table or its ``Configure…`` dialog and not run since (a
+  parameter, ``Fix cell``, the supercell or the muon constraint) is part of the
+  continuation, as an edit in the dialog is, and is stored on the row when the
+  job continues. When it is not one of the settings below, ``Continue`` is
+  disabled and the warning names it and says to run the row and choose
+  ``Start again``; a changed supercell is named as the lattice and atomic
+  positions. The row's
   ``Run``, or ``Resubmit…`` on the Job Dashboard, gives an edited row a new job
   in the same folder and asks whether to continue from the checkpoint there
   when the edit is one of the settings below, or offers only ``Start again``

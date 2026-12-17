@@ -442,12 +442,26 @@ _WORKFLOWS = [("pristine", key) for key in _PRISTINE_KEYS] + [("muon", key) for 
 
 @pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
 @pytest.mark.parametrize("case", _CASES)
+@pytest.mark.parametrize("page", ["lists-the-row", "does-not-list-the-row"])
 def test_an_untouched_continue_dialog_writes_the_runs_inputs_again(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, key: str, case: str
+    qapp,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str,
+    key: str,
+    case: str,
+    page: str,
 ) -> None:
+    """Byte for byte, whether the row is read from the page or, when it lists none, as stored."""
+
     ran = _run_rows(tmp_path, workflow, **_case(case))[key]
     before = ran.inputs()
     stored_before = ran.stored()
+    if page == "does-not-list-the-row":
+        monkeypatch.setattr(_page(ran), "shown_config_row", lambda _key: None)
+        monkeypatch.setattr(ran.controller(), "shown_row_settings", lambda _key: None)
+    else:
+        assert ran.controller().shown_row(key) is not None
 
     seen = _continue_through_dialog(monkeypatch, ran)
 
@@ -571,25 +585,74 @@ def _choose_spacing(dialog) -> None:
     row.editor.set_value(ValueWithUnit(0.05, "1/ang"))
 
 
-@pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
-@pytest.mark.parametrize("where", ["dialog", "configure"])
+def _edit_on_page(monkeypatch: pytest.MonkeyPatch, ran: _Ran, field: str) -> None:
+    """Change one of the row's own fields on its page, and do not run it.
+
+    ``fix-cell`` ticks a pristine row's ``Fix cell``; ``supercell`` sets a 3x3x3
+    supercell; ``constraint`` fixes the muon with the row's ``Configure…``.
+    """
+
+    page = _page(ran)
+    row_id = page._row_id_for_key(ran.key)
+    if field == "fix-cell":
+        page._table.cellWidget(0, page._FIX_CELL_COLUMN).setChecked(True)
+    elif field == "supercell":
+        page.set_row_supercell(row_id, ((3, 0, 0), (0, 3, 0), (0, 0, 3)))
+    else:
+        assert field == "constraint"
+
+        def accept(request, parent=None) -> RowParameterResult:
+            return RowParameterResult(
+                values={},
+                advanced_names=frozenset(),
+                row_values=dict(request.row_values),
+                row_advanced=dict(request.row_advanced),
+                extras="fixed",
+            )
+
+        monkeypatch.setattr(workflow_row_widget_module, "run_row_parameter_dialog", accept)
+        assert page.configure_row(ran.key)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "key", "where"),
+    [(workflow, key, where) for workflow, key in _WORKFLOWS for where in ("dialog", "configure")]
+    # Fix cell is a setting a continuation applies, as Run's question says.
+    + [("pristine", "row_1", "fix-cell")],
+)
 def test_an_edit_in_the_continue_dialog_is_written_and_only_that_edit(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, key: str, where: str
 ) -> None:
-    """An edit made in the dialog, or on the row with ``Configure…`` and not run since."""
+    """An edit made in the dialog, or on the row and not run since, and the row stores it."""
 
     ran = _run_rows(tmp_path, workflow)[key]
     before = ran.inputs()
     if where == "configure":
         _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
+    elif where == "fix-cell":
+        _edit_on_page(monkeypatch, ran, where)
 
     seen = _continue_through_dialog(
         monkeypatch, ran, _set_max_iterations if where == "dialog" else lambda _dialog: None
     )
 
-    expected = [("param", "GEOM_MAX_ITER", "Changed")]
+    expected = (
+        [("cell", "FIX_ALL_CELL", "Changed")]
+        if where == "fix-cell"
+        else [("param", "GEOM_MAX_ITER", "Changed")]
+    )
     assert _changes(before, ran.inputs()) == expected
     assert _table_changes(seen) == expected
+    assert seen["submitted"] == [[ran.job]]
+    definition = ran.controller().active_definition()
+    config = ran.controller().deserialize_config(definition.parameters["configuration"])
+    (row,) = [row for row in config.rows if ran.controller().config_row_key(row) == key]
+    if where == "fix-cell":
+        assert row.fix_all_cell
+    else:
+        assert row.parameter_values == {"geom_max_iter": 250} | (
+            {"spin_polarized": True} if key.startswith("muonium") else {}
+        )
     ran.window.close()
 
 
@@ -638,53 +701,79 @@ def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
     ran.window.close()
 
 
+_GEOMETRY = "lattice, atomic positions and initial spins"
+
+
 @pytest.mark.parametrize(
-    ("status", "edited"),
+    ("workflow", "key", "status", "edited", "named"),
     [
-        (JobStatus.ENDED, "stored"),
-        (JobStatus.COMPLETED, "stored"),
+        ("pristine", "row_1", JobStatus.ENDED, "stored", "cutoff energy"),
+        ("pristine", "row_1", JobStatus.COMPLETED, "stored", "cutoff energy"),
         # Edited with the row's own Configure… and not run since.
-        (JobStatus.ENDED, "configured"),
+        ("pristine", "row_1", JobStatus.ENDED, "configured", "cutoff energy"),
         # The row's own cutoff removed with Configure…: it would now take the project default.
-        (JobStatus.ENDED, "configured-to-default"),
+        ("pristine", "row_1", JobStatus.ENDED, "configured-to-default", "cutoff energy"),
+        # The row's own fields, changed on the page and not run since.
+        ("pristine", "row_1", JobStatus.ENDED, "supercell", _GEOMETRY),
+    ]
+    + [
+        ("muon", key, JobStatus.ENDED, edited, named)
+        for key in _MUON_KEYS
+        for edited, named in (
+            ("supercell", _GEOMETRY),
+            ("constraint", "centre-of-mass constraint"),
+        )
     ],
 )
 def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: JobStatus, edited: str
+    qapp,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str,
+    key: str,
+    status: JobStatus,
+    edited: str,
+    named: str,
 ) -> None:
     """The dialog names what changed, and gives advice only where the row can start again."""
 
     cutoff = {"cut_off_energy": ValueWithUnit(700.0, "eV")}
     if edited == "configured-to-default":
-        ran = _run_rows(tmp_path, "pristine", parameter_values=cutoff, defaults=(600.0, (4, 4, 6)))[
-            "row_1"
+        ran = _run_rows(tmp_path, workflow, parameter_values=cutoff, defaults=(600.0, (4, 4, 6)))[
+            key
         ]
     else:
-        ran = _run_rows(tmp_path, "pristine")["row_1"]
+        ran = _run_rows(tmp_path, workflow)[key]
     before = ran.inputs()
+    stored = ran.controller().active_definition().parameters["configuration"]
     if edited == "configured-to-default":
         _configure_on_page(monkeypatch, ran, {}, remove=tuple(cutoff))
     elif edited == "configured":
         _configure_on_page(monkeypatch, ran, cutoff)
+    elif edited == "stored":
+        ran.controller().update_row_parameters(key, cutoff, ())
+        stored = ran.controller().active_definition().parameters["configuration"]
     else:
-        ran.controller().update_row_parameters("row_1", cutoff, ())
+        _edit_on_page(monkeypatch, ran, edited)
     if status is JobStatus.COMPLETED:
         ran.job.status = JobStatus.COMPLETED
 
     seen = _continue_through_dialog(monkeypatch, ran)
 
     assert not seen["can_continue"]
+    value = "values" if " and " in named else "value"
     advice = (
-        " To use the new value, run the row and choose 'Start again'."
+        f" To use the new {value}, run the row and choose 'Start again'."
         if status is JobStatus.ENDED
         else ""
     )
     assert seen["blocked"] == (
-        "Cannot continue: CASTEP would keep the checkpoint's cutoff energy instead of the new "
-        f"value.{advice}"
+        f"Cannot continue: CASTEP would keep the checkpoint's {named} instead of the new "
+        f"{value}.{advice}"
     )
     assert seen["submitted"] == []
     assert ran.inputs() == before
+    assert ran.controller().active_definition().parameters["configuration"] == stored
     ran.window.close()
 
 

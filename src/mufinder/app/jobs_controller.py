@@ -3117,7 +3117,7 @@ class JobsController(QObject):
         def render_inputs(
             values: Mapping[str, object], advanced: tuple[str, ...]
         ) -> JobInputTexts | None:
-            return controller.render_row_inputs(key, values, advanced)
+            return controller.render_row_inputs(key, values, advanced, as_shown=True)
 
         # The inputs are written locally for every job before it is submitted
         # (a cluster job's files are uploaded from there), and Continue
@@ -3129,11 +3129,22 @@ class JobsController(QObject):
             else None
         )
 
-        # The row as the page shows it: a Configure… edit not run since is
+        # The row as the page shows it: an edit not run since, made with
+        # Configure… or to the row's supercell, Fix cell or muon constraint, is
         # compared with the run, and continued or refused, as one stored is.
+        shown = controller.shown_row_settings(key)
         kept = (
             self._kept_row_inputs(
-                controller, key, old_inputs, job=job, settings=controller.shown_row_settings(key)
+                controller,
+                key,
+                old_inputs,
+                rendered=(
+                    controller.render_row_inputs(key, *shown, already_stored=True, as_shown=True)
+                    if shown is not None
+                    else None
+                ),
+                job=job,
+                settings=shown,
             )
             if old_inputs is not None
             else None
@@ -3188,6 +3199,7 @@ class JobsController(QObject):
                     parameter_values,
                     added_advanced,
                     write_continuation_inputs=_write_inputs,
+                    as_shown=True,
                 )
                 if continuation_inputs is not None
                 else None
