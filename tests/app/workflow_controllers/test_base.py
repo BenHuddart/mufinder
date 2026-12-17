@@ -163,6 +163,53 @@ def test_submit_local_dispatches_planned_jobs_to_local_backend(tmp_path: Path) -
     assert list(extras) == ["on_accepted"]
 
 
+@pytest.mark.parametrize(
+    ("target", "local_checkpoint", "remote_directory", "decided"),
+    [
+        # An earlier job of the row left its checkpoint in the folder.
+        ("local", True, "", True),
+        ("local", False, "", False),
+        # Only the .cell and .param are uploaded, and a new job gets a new remote folder.
+        ("cluster", True, "", False),
+        # Made ready to continue in its own remote folder.
+        ("cluster", False, "/remote/work/ready", True),
+    ],
+)
+def test_a_ready_job_that_would_resume_from_a_checkpoint_is_decided_on(
+    tmp_path: Path, target: str, local_checkpoint: bool, remote_directory: str, decided: bool
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "p.mufinder", "P")
+    ready = make_job(
+        "ready",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    ready.remote_directory = remote_directory or None
+    folder = tmp_path / "ready"
+    folder.mkdir()
+    if local_checkpoint:
+        (folder / "ready.check").write_bytes(b"checkpoint")
+    prepared: list[list[Job]] = []
+
+    def _prepare(jobs):
+        prepared.append(list(jobs))
+        return RunAgainPlan()
+
+    context = make_context(
+        prepare_jobs_for_resubmission=_prepare, job_output_directory=lambda _job: folder
+    )
+    controller = _FakeController(
+        context, states={"a": FakeRowState("ready")}, existing={"a": ready}
+    )
+
+    controller.submit(["a"], target=target)
+
+    assert prepared == ([[ready]] if decided else [])
+
+
 def test_submit_cluster_dispatches_to_cluster_backend(tmp_path: Path) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "p.mufinder", "P")

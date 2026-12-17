@@ -1208,11 +1208,13 @@ Running a job again: continue or start again
 
 A failed, stopped or cancelled job runs again from its workflow row: the row's
 ``Run`` (or ``Run all``), or the dashboard's ``Resubmit…``, which runs the same
-row. The job's inputs are rebuilt from the row's current settings, so a row
-whose job ended can be edited first, in its table or its ``Configure…``
-dialog, and the edit takes effect on this run; a continued relaxation keeps the
-project defaults its run used, and an edit a continuation would not apply means
-starting again (see ``Continue`` below). The job keeps its identity and its row.
+row. The job's inputs are rebuilt from the row's current settings, and the job
+keeps its identity and its row. A row whose job ended can also be edited
+first, in its table or its ``Configure…`` dialog: the edited row reads
+``ready`` and runs as a new job in the same folder, and the failed job keeps
+its record on the dashboard. Either way the edit takes effect on this run; a
+continued relaxation keeps the project defaults its run used, and an edit a
+continuation would not apply means starting again (see ``Continue`` below).
 
 Before that, ``Resubmit…`` checks what the submission needs. Local jobs need a
 CASTEP executable: without one, ``CASTEP executable missing`` offers ``Open
@@ -1225,9 +1227,12 @@ resubmits nothing. The same prompts guard every local and cluster submission.
 
 Relaxation inputs, and those of a Quantum Corrections phonon job, contain
 ``CONTINUATION : DEFAULT``, so such a job run in its own folder resumes from
-the ``{seed}.check`` file its previous run left there. When at least one of
-the jobs has a checkpoint, or its checkpoint could not be checked (a cluster
-job while its cluster is not connected), MuFinder asks once, in ``Run again``:
+the ``{seed}.check`` file its previous run left there. That includes the new
+job of an edited row, run locally in the folder the earlier job used; on a
+cluster a new job gets a new remote folder and nothing resumes. When at least
+one of the jobs has a checkpoint, or its checkpoint could not be checked (a
+cluster job while its cluster is not connected), MuFinder asks once, in ``Run
+again``:
 
 ``Continue`` (the default)
    Keeps the previous run's files, locally and on the cluster, and resumes
@@ -1277,7 +1282,9 @@ continue: its cutoff energy changed since its run, and CASTEP would keep the
 checkpoint's values.`` Since that deletes its checkpoint, ``Cancel`` is then
 the default; with several such jobs, ``Show details`` lists each one's
 settings. When no job can continue, the question is ``Start again`` or
-``Cancel``, with ``Cancel`` the default.
+``Cancel``, with ``Cancel`` the default. A job ``Continue relaxation…`` left
+ready to continue (its submission cancelled) continues without a question
+while its inputs are unchanged.
 
 Nothing is cleared or changed until the submission is accepted. The answer is
 applied only after the submission dialog is accepted (and, for a cluster, the

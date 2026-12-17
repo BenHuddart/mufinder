@@ -878,6 +878,23 @@ Every route that continues a job applies it:
   the default. When no job can continue, ``confirm_destructive`` asks ``Start
   again`` or ``Cancel``. An unedited job has no difference, so its question is
   unchanged.
+- A ready job that would resume from a checkpoint is compared the same way.
+  Editing a row with ``Configure…``, a table edit or a batch edit gives it a
+  new definition, and the row a new job in the folder its earlier job ran in
+  (``folder_sharers``); run locally, CASTEP would resume from the ``.check``
+  left there. ``WorkflowJobController.submit`` hands such a job to
+  ``prepare_jobs_for_resubmission`` with the ended ones: locally when its
+  folder holds ``{seed}.check``, on a cluster when it was made ready to
+  continue in its own remote folder (a new job gets a new remote folder and
+  only the ``.cell`` and ``.param`` are uploaded, so it never resumes there).
+  Its "run inputs" are the ``.cell`` and ``.param`` in the folder. It is asked
+  about as an ended job is, and ``Start again`` clears the folder once the
+  submission is accepted; the earlier jobs of its row do not count as other
+  jobs using the folder (``_fresh_start_refusals``). A job left ready by
+  ``Continue relaxation…`` whose submission was cancelled, and whose inputs
+  have not changed since, continues without a question. ``Continue`` writes,
+  as for an ended relaxation, the project defaults the row inherits as the
+  folder's inputs hold them. The earlier job keeps its record.
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
   ``+ Add parameter``), says in a line that changing another needs ``Start
@@ -1490,7 +1507,8 @@ copied into a Magnetic Fields form is that form's input: neither the edit nor
 the rerun changes it or the form's field results.
 
 ``prepare_jobs_for_resubmission`` on ``WorkflowControllerContext`` decides how
-the plan's ended jobs run again and changes nothing. ``WorkflowJobController.submit``
+the plan's ended jobs, and its ready jobs that would resume from a checkpoint
+(:ref:`continuation-changes`), run again and changes nothing. ``WorkflowJobController.submit``
 calls it before dispatch; ``JobsController`` asks what it must and returns a
 ``RunAgainPlan`` (``mufinder.app.workflow_submission``): the jobs that continue
 and the jobs that start again. ``None`` (the user cancelled) aborts the

@@ -68,7 +68,7 @@ from mufinder.services.job_file_cleanup import (
     JobFileCleanup,
 )
 from mufinder.services.job_file_export import JobFilesExport, job_files_export
-from mufinder.services.job_monitoring import awaits_cluster_answer
+from mufinder.services.job_monitoring import awaits_cluster_answer, job_resumes_from_checkpoint
 from mufinder.services.job_paths import free_job_seed, job_output_directory, job_seed_name
 from mufinder.services.job_results import find_job_derived_structure
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
@@ -139,7 +139,8 @@ class WorkflowControllerContext:
     #: Decide how the plan's ended jobs run again (continue from their previous
     #: run's files, or start again), asking when there is something to lose,
     #: and change nothing yet. Called by :meth:`WorkflowJobController.submit`
-    #: before dispatch, with the plan's ended jobs only; the backends apply the
+    #: before dispatch, with the plan's ended jobs and the ready jobs run locally
+    #: in a folder holding a checkpoint; the backends apply the
     #: returned :class:`~mufinder.app.workflow_submission.RunAgainPlan` once the
     #: submission dialog is accepted. ``None`` when the user cancels, which
     #: aborts the whole submission silently.
@@ -1900,9 +1901,16 @@ class WorkflowJobController:
             if job.status == JobStatus.ENDED
             or (job.status == JobStatus.COMPLETED and job.id in replacing)
         ]
+        # A ready job that would resume from a checkpoint (an earlier job of its row
+        # ran in its folder) is decided on as an ended job is.
+        resuming = [
+            job
+            for job in plan.jobs
+            if job.status == JobStatus.DEFINED and self._resumes_from_checkpoint(job, target)
+        ]
         run_again: RunAgainPlan | None = None
-        if ended_jobs:
-            run_again = self._context.prepare_jobs_for_resubmission(ended_jobs)
+        if ended_jobs or resuming:
+            run_again = self._context.prepare_jobs_for_resubmission([*ended_jobs, *resuming])
             if run_again is None:
                 return
 
@@ -1950,6 +1958,24 @@ class WorkflowJobController:
                     self._last_submit_dispatched = True
         finally:
             self._context.set_submitted_rows(())
+
+    def _resumes_from_checkpoint(self, job: Job, target: Literal["local", "cluster"]) -> bool:
+        """Return whether ready ``job``, run on ``target``, would resume from a checkpoint.
+
+        Run locally, from a ``.check`` file in its folder. On a cluster only the
+        ``.cell`` and ``.param`` are uploaded and a new job gets a new remote
+        folder, so only a job made ready to continue in its own remote folder
+        resumes there.
+        """
+
+        if not job_resumes_from_checkpoint(job):
+            return False
+        if target == "cluster":
+            return bool((job.remote_directory or "").strip())
+        folder = self._context.job_output_directory(job)
+        if folder is None:
+            return False
+        return (folder / f"{self._context.job_seed_name(job)}.check").exists()
 
     @staticmethod
     def skipped_row_count(

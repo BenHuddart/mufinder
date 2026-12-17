@@ -725,8 +725,9 @@ or to change one of the settings a continuation applies (listed under
    would write differ from the run's in a setting the continuation would not
    apply, ``Continue`` is disabled and a warning names the settings, for
    example ``Cannot continue: CASTEP would keep the checkpoint's cutoff energy
-   instead of the new value.`` This happens when the row was edited after its
-   run, or when an advanced parameter the run used is removed in the dialog.
+   instead of the new value.`` This happens when an advanced parameter the run
+   used is removed in the dialog, or when the files the row would write no
+   longer match the run's in such a setting.
    For a failed, stopped or cancelled row the warning adds how to use the new
    values: run the row and choose ``Start again``, after making the change on
    the row when it was made only in the dialog. When no checkpoint was found
@@ -749,10 +750,12 @@ changes`` reads ``No parameter changes.``:
   changed since. Their editors open on the run's values. A keyword the run
   left to CASTEP stays out of the files, although its editor shows a starting
   value.
-- A setting the row stores itself, in its table or its ``Configure…`` dialog,
-  is written as the row holds it. An edit made to the row since the run
-  applies when it is one of the settings below; any other stops the
-  continuation, as the dialog says.
+- A setting the row stores itself is written as the row holds it. Editing the
+  row in its table or its ``Configure…`` dialog instead gives the row a new job
+  in the same folder, so the row reads ``ready`` and ``Continue relaxation…``
+  is not offered; its ``Run`` asks whether to continue from the checkpoint
+  there when the edit is one of the settings below, and offers only ``Start
+  again`` otherwise (see :doc:`/getting_started/running_jobs`).
 - Only what you change in the dialog changes on top of that: an edited value
   or an added advanced parameter, among the settings below. Resetting an
   edited parameter returns it to the run's value. Your edits are stored on the

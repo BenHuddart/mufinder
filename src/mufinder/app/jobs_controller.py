@@ -41,7 +41,7 @@ from mufinder.castep_io.input_diff import (
     read_job_inputs,
     write_job_inputs,
 )
-from mufinder.castep_io.continuation import settings_kept_from_checkpoint
+from mufinder.castep_io.continuation import inputs_differ, settings_kept_from_checkpoint
 from mufinder.castep_io.output_parser import CastepMemoryReport, CastepResult
 from mufinder.services.cluster_status import (
     ClusterConnectionTone,
@@ -119,6 +119,7 @@ from mufinder.app.workflow_controllers import (
     controller_for_stage,
     dedupe_jobs,
     owning_controller,
+    planned_job_entry,
     planned_job_spec,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
@@ -645,20 +646,21 @@ class JobsController(QObject):
 
         Start again deletes a job's local output directory and its remote
         directory, so both must belong to that job alone (see
-        :meth:`JobFileCleanup.directory_ownership_refusals`). Reconfiguring
-        a relaxation row can leave an old failed job and its replacement
-        sharing one directory, which is the case this exists for. A job's
-        directory companions (the singlepoint an older project ran in a Quantum
-        Corrections phonon job's folder) do not count: they are not run, and
-        the clean-up may clear the folder they share.
+        :meth:`JobFileCleanup.directory_ownership_refusals`). The jobs of
+        earlier configurations of the job's own row do not count: a
+        reconfigured row runs in the same folder, and starting it again there
+        is what discards the earlier run's checkpoint. Nor do a job's directory
+        companions (the singlepoint an older project ran in a Quantum
+        Corrections phonon job's folder): they are not run, and the clean-up
+        may clear the folder they share.
         """
 
         controllers = self._deps.workflow_controllers()
         companions = {
-            companion.id
+            sharer
             for job in jobs
             if (controller := owning_controller(controllers, job)) is not None
-            for companion in controller.directory_companions(job)
+            for sharer in controller.folder_sharers(job)
         }
         moved = [job for job in jobs if self._job_has_planned_move(job.id)]
         unmoved = [job for job in jobs if not self._job_has_planned_move(job.id)]
@@ -2334,6 +2336,13 @@ class JobsController(QObject):
         Corrections row the user already confirmed replacing): it starts again
         without a question, and its result goes once the plan is applied.
 
+        A ready (``defined``) job among ``jobs`` would resume from a checkpoint
+        in its folder: an edited row's new job where its earlier job ran, or a
+        job ``Continue relaxation…`` made ready whose submission was cancelled.
+        It is compared with the inputs in its folder and asked about as an
+        ended job is, except that one the submission did not plan whose inputs
+        have not changed continues without a question.
+
         Returns the :class:`RunAgainPlan` the accept step applies once the
         submission is accepted
         (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.accept_submission`), or ``None``
@@ -2351,9 +2360,13 @@ class JobsController(QObject):
         ended_jobs = [
             job for job in jobs if job.status == JobStatus.ENDED and not job_is_imported(job)
         ]
+        # Ready jobs given are run locally in a folder holding a checkpoint.
+        ready_jobs = [
+            job for job in jobs if job.status == JobStatus.DEFINED and not job_is_imported(job)
+        ]
         affected_jobs = [*ended_jobs, *replaced_jobs]
         analysis_note = self._analysis_note_for_jobs(affected_jobs)
-        if not ended_jobs:
+        if not ended_jobs and not ready_jobs:
             if replaced:
                 if analysis_note and not self._confirm_start_again(
                     replaced_jobs, analysis_note=analysis_note
@@ -2364,20 +2377,28 @@ class JobsController(QObject):
 
         resumable = [job for job in ended_jobs if job_resumes_from_checkpoint(job)]
         probes = self._checkpoint_probes(resumable) if resumable else {}
+        probes.update({job.id: CheckpointProbeResult.found() for job in ready_jobs})
         continuable = [
             job for job in resumable if probes[job.id].status != CheckpointProbeStatus.ABSENT
         ]
         continue_ids: frozenset[UUID] = frozenset()
-        kept: dict[UUID, JobInputTexts] = {}
-        if continuable:
-            kept_inputs, blocked = self._continuation_check(continuable)
-            can_continue = [job for job in continuable if job.id not in blocked]
-            blocked_jobs = [(job, blocked[job.id]) for job in continuable if job.id in blocked]
+        kept_inputs, blocked, unchanged = self._continuation_check([*continuable, *ready_jobs])
+        # A ready job of a row that already ran, unedited since it was made
+        # ready to continue, continues without a second question.
+        settled = frozenset(
+            job.id for job in ready_jobs if job.id in unchanged and not self._is_planned(job)
+        )
+        asked = [*continuable, *(job for job in ready_jobs if job.id not in settled)]
+        running = [*ended_jobs, *(job for job in ready_jobs if job.id not in settled)]
+        affected_jobs = [*running, *replaced_jobs]
+        if asked:
+            can_continue = [job for job in asked if job.id not in blocked]
+            blocked_jobs = [(job, blocked[job.id]) for job in asked if job.id in blocked]
             if can_continue:
                 answer = self._ask_continue_or_start_again(
                     can_continue,
                     probes,
-                    ended_jobs,
+                    running,
                     blocked=blocked_jobs,
                     analysis_note=analysis_note,
                 )
@@ -2385,11 +2406,6 @@ class JobsController(QObject):
                     return None
                 if answer == "continue":
                     continue_ids = frozenset(job.id for job in can_continue)
-                    kept = {
-                        job_id: inputs
-                        for job_id, inputs in kept_inputs.items()
-                        if job_id in continue_ids
-                    }
             elif not self._confirm_start_again(
                 affected_jobs, analysis_note=analysis_note, blocked=blocked_jobs
             ):
@@ -2397,9 +2413,13 @@ class JobsController(QObject):
         elif any(has_unretrieved_cluster_output(job) for job in ended_jobs) or analysis_note:
             if not self._confirm_start_again(affected_jobs, analysis_note=analysis_note):
                 return None
+        continue_ids |= settled
+        kept: dict[UUID, JobInputTexts] = {
+            job_id: inputs for job_id, inputs in kept_inputs.items() if job_id in continue_ids
+        }
         return RunAgainPlan(
             continue_job_ids=continue_ids,
-            start_again_job_ids=(frozenset(job.id for job in ended_jobs) - continue_ids) | replaced,
+            start_again_job_ids=(frozenset(job.id for job in running) - continue_ids) | replaced,
             apply=self._apply_run_again,
             keep_continued_inputs=partial(self._write_kept_inputs, kept),
             continued_inputs=dict(kept),
@@ -2452,9 +2472,14 @@ class JobsController(QObject):
         kept_names = inherited_project_default_names(set(values) | set(advanced))
         return overlay_job_inputs(rendered, old, kept_names), kept_names
 
+    def _is_planned(self, job: Job) -> bool:
+        """Return whether ``job`` is a new row's job the submission in progress planned."""
+
+        return planned_job_entry(self._deps.workflow_controllers(), job) is not None
+
     def _continuation_check(
         self, jobs: Sequence[Job]
-    ) -> tuple[dict[UUID, JobInputTexts], dict[UUID, tuple[str, ...]]]:
+    ) -> tuple[dict[UUID, JobInputTexts], dict[UUID, tuple[str, ...]], frozenset[UUID]]:
         """Compare what continuing each of ``jobs`` writes with the inputs its run used.
 
         Returns the inputs each continuing relaxation keeps
@@ -2463,11 +2488,14 @@ class JobsController(QObject):
         each with the settings that differ and a continuation would not apply
         (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`),
         or with none when its run's inputs cannot be read or its new ones
-        cannot be built, so nothing can be compared.
+        cannot be built, so nothing can be compared; and the jobs whose inputs
+        do not differ at all. A ready job's "run inputs" are the ones in its
+        folder, beside the checkpoint.
         """
 
         kept: dict[UUID, JobInputTexts] = {}
         blocked: dict[UUID, tuple[str, ...]] = {}
+        unchanged: set[UUID] = set()
         for job in jobs:
             output_dir = self._deps.job_output_directory(job)
             old = (
@@ -2484,7 +2512,9 @@ class JobsController(QObject):
             names = settings_kept_from_checkpoint(old, new)
             if names:
                 blocked[job.id] = names
-        return kept, blocked
+            elif not inputs_differ(old, new):
+                unchanged.add(job.id)
+        return kept, blocked, frozenset(unchanged)
 
     def _continuation_inputs(self, job: Job, old: JobInputTexts) -> JobInputTexts | None:
         """Return the inputs continuing ``job`` writes, or ``None`` when they cannot be built.
@@ -2506,7 +2536,8 @@ class JobsController(QObject):
         controller = self._relaxation_controller(job.workflow_stage)
         if controller is None:
             return planned
-        key = self._relaxation_row_key_for_job(job)
+        entry = planned_job_entry(self._deps.workflow_controllers(), job)
+        key = entry.key if entry is not None else self._relaxation_row_key_for_job(job)
         result = (
             self._kept_row_inputs(controller, key, old, rendered=planned)
             if key is not None

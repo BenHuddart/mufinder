@@ -172,6 +172,12 @@ def settings_kept_from_checkpoint(old: JobInputTexts, new: JobInputTexts) -> tup
     return tuple(dict.fromkeys(names))
 
 
+def inputs_differ(old: JobInputTexts, new: JobInputTexts) -> bool:
+    """Return whether ``new`` differs from ``old`` in any value or in the structure."""
+
+    return bool(diff_job_inputs(old, new)) or bool(geometry_differences(old.cell, new.cell))
+
+
 def _replaced_by_partner(file: str, keyword: str, added: set[str]) -> bool:
     spec = get_keyword_spec(file, keyword)
     return spec is not None and any(name in added for name in exclusive_partner_names(spec))
@@ -182,6 +188,7 @@ __all__ = [
     "PHONON_CONTINUATION_SETTINGS",
     "RELAXATION_CONTINUATION_SETTINGS",
     "continuation_settings",
+    "inputs_differ",
     "setting_name",
     "settings_kept_from_checkpoint",
 ]
