@@ -4504,6 +4504,24 @@ each platform's native look:
   ``dialogbuttonbox-buttons-have-icons: 0`` on ``QDialogButtonBox``, overriding
   the platform theme that would otherwise make Fusion add an icon to each button
   on a Linux desktop. Dialogs need no code of their own for this.
+- A dialog's default button, the one Enter presses, is filled: with the accent
+  in dark, and with the primary text colour in light, where a red accent would
+  make a safe answer such as ``Don't cancel`` read as the dangerous one
+  (``default_button_colours``). Only an answer in the dialog's
+  ``QDialogButtonBox`` takes the fill. The base style is Fusion wrapped in a
+  proxy whose ``polish`` makes every other push button in a dialog, and every
+  destructive answer, not auto-default: ``Browse…``, ``Reset`` or ``Info`` never
+  becomes the default while it has focus, so Enter presses the dialog's default
+  from them, and the safe default of a destructive question stays the one
+  filled. A dialog with no button box keeps Qt's behaviour, since its plain
+  buttons are its answers. Dialogs need no code of their own for this.
+- A page marks its one main action with ``mark_main_action``
+  (``mufinder.app.theme``): an accent outline and heavier text. ``SelectionFeedback``
+  marks a job page's ``Run all on cluster``, and Magnetic Fields and Site
+  Generation mark ``Calculate all`` and ``Create relaxation jobs…``. A disabled
+  main action or default button looks like any disabled button, a destructive
+  button is never marked, and hover changes only a button's fill, so a hovered
+  button does not look like the main action.
 - Checkbox and radio-button indicators are drawn by the stylesheet with bundled
   tick and dot glyphs and tinted with the muon-red accent, instead of each
   operating system's native artwork and accent colour. Checkable rows in tree,
@@ -4515,7 +4533,8 @@ each platform's native look:
   checkbox and radio indicators, in ``mufinder.app.theme``. A 1 px surface-coloured
   keyline keeps the ring visible on an accent fill: along its inner edge everywhere,
   and along its outer edge too for a control in an item view, whose row may be
-  selected. The ring is painted by a small
+  selected. On a page's main action the ring runs a keyline's width inside the
+  accent outline, so focus shows as a double line. The ring is painted by a small
   child widget of the focused control rather than by a stylesheet border: a
   focused control keeps its size and contents, the ring stays inside a row
   button's table row, and a feature-local stylesheet cannot remove it. It

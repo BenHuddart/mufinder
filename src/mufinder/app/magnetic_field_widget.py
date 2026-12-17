@@ -40,6 +40,7 @@ from mufinder.app.theme import (
     card_margins,
     form_spacing,
     is_theme_change_event,
+    mark_main_action,
     make_empty_state_label,
     muted_text_brush,
     page_margins,
@@ -303,6 +304,7 @@ class MagneticFieldWidget(QWidget):
 
         # Bottom Run Calculations controls.
         self._calculate_button = QPushButton(CALCULATE_ALL_TEXT, self)
+        mark_main_action(self._calculate_button)
         self._calculate_button.clicked.connect(
             guard_action("calculating magnetic fields", self._emit_calculate, parent=self)
         )

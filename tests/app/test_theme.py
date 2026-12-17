@@ -239,7 +239,7 @@ def test_apply_base_style_forces_fusion(qapp) -> None:
         theme_module._BASE_STYLE_APP = None
         theme_module.apply_base_style(qapp)
 
-        assert qapp.style().metaObject().className() == "QFusionStyle"
+        assert qapp.style().baseStyle().metaObject().className() == "QFusionStyle"
         # Marked applied so a redundant second call is skipped (avoids re-polish).
         assert theme_module._BASE_STYLE_APP is qapp
         theme_module.apply_base_style(qapp)
@@ -775,7 +775,7 @@ def test_apply_theme_keeps_dialog_standard_buttons_plain(qapp, mode) -> None:
         for widget in widgets:
             widget.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        qapp.setStyle("Fusion")  # the base style apply_theme installs
+        theme_module._BASE_STYLE_APP = None  # so apply_theme installs its base style again
         theme_module.apply_theme(qapp, previous_mode)
         qapp.setStyleSheet(previous_sheet)
 
@@ -908,13 +908,25 @@ CONTRAST_PAIRS: dict[str, tuple[tuple[str, ...], float]] = {
     "status_completed": (_PAGE_BACKGROUNDS, _TEXT),
     "status_failed": (_PAGE_BACKGROUNDS, _TEXT),
     "status_cancelled": (_PAGE_BACKGROUNDS, _TEXT),
-    "text_on_accent": (("accent", "accent_hover"), _TEXT),
+    "text_on_accent": (("accent", "accent_hover", "accent_pressed"), _TEXT),
+    # A dialog's default button: its fill against the page and the focus ring's
+    # surface keyline, and its text on every fill it takes.
+    "default_button_fill": (_PAGE_BACKGROUNDS, _GRAPHIC),
+    "default_button_text": (
+        ("default_button_fill", "default_button_hover_fill", "default_button_pressed_fill"),
+        _TEXT,
+    ),
 }
+_DERIVED_COLOURS = {"text_on_accent", "default_button_fill", "default_button_text"}
 
 
 def _palette_colour(palette: theme_module.MuFinderPalette, name: str) -> str:
     if name == "text_on_accent":
         return theme_module.text_on_accent(palette)
+    if name.startswith("default_button_"):
+        return getattr(
+            theme_module.default_button_colours(palette), name.removeprefix("default_button_")
+        )
     if name == "navigator_selected_fill":
         return theme_module.navigator_colours(palette).selected_fill
     return getattr(palette, name)
@@ -922,7 +934,7 @@ def _palette_colour(palette: theme_module.MuFinderPalette, name: str) -> str:
 
 def test_every_palette_colour_has_a_contrast_floor() -> None:
     names = {field.name for field in dataclasses.fields(theme_module.MuFinderPalette)}
-    assert names - {"mode", *_PAGE_BACKGROUNDS} == CONTRAST_PAIRS.keys() - {"text_on_accent"}
+    assert names - {"mode", *_PAGE_BACKGROUNDS} == CONTRAST_PAIRS.keys() - _DERIVED_COLOURS
 
 
 @pytest.mark.parametrize("role", CONTRAST_PAIRS)
@@ -1221,11 +1233,10 @@ def test_stylesheet_padding_is_on_the_spacing_scale(qapp) -> None:
     gutters = {theme_module._COMBO_ARROW_GUTTER, theme_module._SPIN_ARROW_GUTTER}
     offenders = set()
     for selector, pixels in _declared_pixels(r"padding(?:-\w+)?"):
-        # A multi-row marker's thicker border is given back by the padding, so
-        # the control keeps its size.
-        compensated = (
-            {step - 1 for step in steps | gutters} if "multiRowTarget" in selector else set()
-        )
+        # A multi-row marker's or main action's thicker border is given back by the
+        # padding, so the control keeps its size.
+        thicker = "multiRowTarget" in selector or theme_module.MAIN_ACTION_PROPERTY in selector
+        compensated = {step - 1 for step in steps | gutters} if thicker else set()
         if pixels not in steps | gutters | compensated:
             offenders.add((selector, pixels))
 
@@ -1906,6 +1917,66 @@ def test_ring_stands_out_on_a_checked_accent_filled_button(focus_scene, mode: st
     assert fill == QColor(palette.accent)
     assert ring == fill
     assert _wcag_ratio(keyline, fill) >= 3
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_ring_runs_inside_a_main_actions_outline(focus_scene, mode: str) -> None:
+    button = QPushButton("Run all on cluster")
+    theme_module.mark_main_action(button)
+    scene = focus_scene(button, mode)
+    scene.tab_to_control()
+
+    image = button.grab().toImage()
+    ratio = button.devicePixelRatioF()
+    y = int(button.height() / 2 * ratio)
+    outline, keyline, ring = (image.pixelColor(int(x * ratio), y) for x in (1, 2, 4))
+
+    accent = QColor(theme_module.current_palette().accent)
+    assert outline == accent
+    assert ring == accent
+    # A keyline between the outline and the ring makes a double line, which shows.
+    assert _wcag_ratio(keyline, accent) >= 3
+
+
+def test_in_a_dialog_only_non_destructive_answers_are_auto_default(qapp) -> None:
+    theme_module.apply_base_style(qapp)
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    browse = QPushButton("Browse…", dialog)
+    box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
+    ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
+    remove = box.addButton("Remove", QDialogButtonBox.ButtonRole.DestructiveRole)
+    layout.addWidget(browse)
+    layout.addWidget(box)
+    ok.setDefault(True)
+    dialog.show()
+    QApplication.processEvents()
+
+    assert ok.autoDefault()
+    assert box.button(QDialogButtonBox.StandardButton.Cancel).autoDefault()
+    assert not browse.autoDefault()
+    assert not remove.autoDefault()
+    # Focus on a helper leaves the default, and its fill, where it was.
+    browse.setFocus()
+    QApplication.processEvents()
+    assert ok.isDefault()
+    assert not browse.isDefault()
+    # A dialog with no button box keeps Qt's behaviour: its plain buttons are its answers.
+    plain = QDialog()
+    answer = QPushButton("Analyse", plain)
+    QVBoxLayout(plain).addWidget(answer)
+    plain.show()
+    QApplication.processEvents()
+    assert answer.autoDefault()
+    plain.close()
+    plain.deleteLater()
+    # A page's button is left as it is: outside a dialog only code makes one auto-default.
+    page_button = QPushButton("Open")
+    page_button.setAutoDefault(True)
+    page_button.ensurePolished()
+    assert page_button.autoDefault()
+    dialog.close()
+    dialog.deleteLater()
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])

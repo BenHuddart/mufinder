@@ -34,13 +34,18 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QLabel,
     QLineEdit,
+    QProxyStyle,
+    QPushButton,
     QRadioButton,
     QScrollArea,
     QScrollBar,
     QSlider,
     QStyle,
+    QStyleFactory,
     QStyleOptionButton,
     QTabBar,
     QTableWidget,
@@ -233,6 +238,9 @@ _STANDARD_BUTTON_HEIGHT = 28
 _FOCUS_RING_WIDTH = 2
 _FOCUS_RING_NAME = "mufinderFocusRing"
 _FOCUS_RING_KEYLINE = 1
+# The dynamic property that marks a page's one main action, and its outline's width.
+MAIN_ACTION_PROPERTY = "mainAction"
+_MAIN_ACTION_OUTLINE = 2
 # How far a ring reaches into a scroll area, whose rounded corners go a pixel further in.
 _FOCUS_RING_BAND = _FOCUS_RING_WIDTH + _FOCUS_RING_KEYLINE + 1
 _TAB_GAP = 4
@@ -693,6 +701,34 @@ def active_toggle_colours(p: MuFinderPalette) -> ActiveToggleColours:
 
 
 @dataclass(frozen=True, slots=True)
+class DefaultButtonColours:
+    """Colours of a dialog's default button, the one Enter presses."""
+
+    fill: str
+    hover_fill: str
+    pressed_fill: str
+    text: str
+
+
+def default_button_colours(p: MuFinderPalette) -> DefaultButtonColours:
+    """Return the fills and ink of a dialog's default button for ``p``.
+
+    The dark theme fills it with the accent. The light theme's accent is red, and a red
+    safe answer (``Don't cancel``, ``Save``) would read as the dangerous one, so there the
+    fill is ``p.text_primary``, lightening towards the surface on hover and press.
+    """
+
+    if p.mode == THEME_DARK:
+        return DefaultButtonColours(p.accent, p.accent_hover, p.accent_pressed, text_on_accent(p))
+    return DefaultButtonColours(
+        fill=p.text_primary,
+        hover_fill=_mixed_colour(p.text_primary, p.bg_surface, 0.85),
+        pressed_fill=_mixed_colour(p.text_primary, p.bg_surface, 0.72),
+        text=p.bg_surface,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class TemplateEditorColours:
     """Colours of the job script template editor and its preview.
 
@@ -759,6 +795,17 @@ def refresh_widget_style(widget: QWidget) -> None:
     """Refresh stylesheet-dependent state after dynamic properties change."""
 
     _repolish_widget(widget)
+
+
+def mark_main_action(button: QPushButton) -> None:
+    """Mark ``button`` as its page's one main action: an accent outline, heavier text.
+
+    Pages only: in a dialog the default button, the one Enter presses, is marked by a
+    fill instead, with no call needed. Never mark a destructive button.
+    """
+
+    button.setProperty(MAIN_ACTION_PROPERTY, True)
+    _repolish_widget(button)
 
 
 class _TableCornerStyler(QObject):
@@ -997,6 +1044,13 @@ class _FocusRing(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._outer_keyline = _is_inside_item_view(control)
+        # The ring would merge with a main action's accent outline, so it runs inside
+        # the outline, a keyline's width in.
+        self._inset = (
+            _MAIN_ACTION_OUTLINE + _FOCUS_RING_KEYLINE
+            if control.property(MAIN_ACTION_PROPERTY) is True
+            else 0
+        )
         # The ring is an event filter only while it exists, and only on its own
         # control, so this costs nothing on any other widget. A click usually lands
         # on a child: a view's viewport or a spin box's line edit.
@@ -1072,7 +1126,7 @@ class _FocusRing(QWidget):
         control = self.parentWidget()
         palette = current_palette()
         keyline = _FOCUS_RING_KEYLINE
-        edge = keyline if self._outer_keyline else 0
+        edge = (keyline if self._outer_keyline else 0) + self._inset
         inset = edge + _FOCUS_RING_WIDTH / 2
         ring = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
         round_shape = isinstance(control, QRadioButton)
@@ -3114,6 +3168,7 @@ def _button_styles(p: MuFinderPalette) -> str:
     # stay plain like every other MuFinder button. Without this, a Linux
     # desktop's platform theme makes Fusion add an icon to each one.
     animation = active_toggle_colours(p)
+    default = default_button_colours(p)
     return f"""
     QDialogButtonBox {{
         dialogbuttonbox-buttons-have-icons: 0;
@@ -3142,8 +3197,9 @@ def _button_styles(p: MuFinderPalette) -> str:
         min-height: {_STANDARD_BUTTON_HEIGHT - 2 * SPACING.xs - 2}px;
         background: {p.bg_surface};
     }}
+    /* Hover changes the fill only, so a hovered button does not look like a
+       page's main action. */
     QPushButton:hover {{
-        border-color: {p.accent};
         background: {p.bg_surface_alt};
     }}
     QPushButton:pressed {{
@@ -3151,6 +3207,39 @@ def _button_styles(p: MuFinderPalette) -> str:
     }}
     QPushButton:disabled {{
         color: {p.text_disabled};
+    }}
+    /* A page's one main action (mark_main_action): an accent outline and
+       heavier text. The padding gives back the extra border pixel. */
+    QPushButton[{MAIN_ACTION_PROPERTY}="true"] {{
+        border: {_MAIN_ACTION_OUTLINE}px solid {p.accent};
+        padding: {SPACING.xs - 1}px {SPACING.sm - 1}px;
+        font-weight: 600;
+    }}
+    /* A dialog's default button, the one Enter presses, is filled. Only an
+       answer in the button box takes the fill: other buttons in a dialog are
+       not auto-default (_MuFinderStyle). */
+    QDialogButtonBox QPushButton:default {{
+        background: {default.fill};
+        color: {default.text};
+        border-color: {default.fill};
+        font-weight: 600;
+    }}
+    QDialogButtonBox QPushButton:default:hover {{
+        background: {default.hover_fill};
+        border-color: {default.hover_fill};
+    }}
+    QDialogButtonBox QPushButton:default:pressed {{
+        background: {default.pressed_fill};
+        border-color: {default.pressed_fill};
+    }}
+    /* A disabled main action or default button looks like any disabled button. */
+    QPushButton[{MAIN_ACTION_PROPERTY}="true"]:disabled,
+    QDialogButtonBox QPushButton:default:disabled {{
+        border: 1px solid {p.border};
+        padding: {SPACING.xs}px {SPACING.sm}px;
+        background: {p.bg_surface};
+        color: {p.text_disabled};
+        font-weight: normal;
     }}
     /* A row control that will act on the whole multi-row selection. The
        selected row behind it is filled with the accent colour, so the marker
@@ -3731,6 +3820,35 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     return "\n".join(sections)
 
 
+class _MuFinderStyle(QProxyStyle):
+    """The Fusion style, with only a dialog's answers auto-default.
+
+    Qt makes every push button in a dialog auto-default: while one has focus it is
+    the default button, so Enter presses it and it takes the default button's fill.
+    A click gives a button focus on Linux, so the fill would move to ``Browse…`` or
+    ``Reset``. Here a button in a dialog stays auto-default only if it is an answer
+    in the dialog's button box and not a destructive one, so Enter presses the
+    dialog's default from anywhere else, and the safe default of a destructive
+    question stays the one filled. A dialog with no button box, whose answers are
+    plain buttons, keeps Qt's behaviour.
+    """
+
+    def polish(self, target: Any) -> Any:  # One override for QStyle's three overloads.
+        result = super().polish(target)
+        if not isinstance(target, QPushButton) or not target.autoDefault():
+            return result
+        window = target.window()
+        if not isinstance(window, QDialog):
+            return result
+        box = target.parentWidget()
+        if isinstance(box, QDialogButtonBox):
+            if box.buttonRole(target) == QDialogButtonBox.ButtonRole.DestructiveRole:
+                target.setAutoDefault(False)
+        elif window.findChild(QDialogButtonBox) is not None:
+            target.setAutoDefault(False)
+        return result
+
+
 def apply_base_style(app: QApplication) -> None:
     """Force the shared Fusion base style for cross-platform consistency.
 
@@ -3747,7 +3865,7 @@ def apply_base_style(app: QApplication) -> None:
 
     if _BASE_STYLE_APP is app:
         return
-    app.setStyle(_BASE_STYLE)
+    app.setStyle(_MuFinderStyle(QStyleFactory.create(_BASE_STYLE)))
     _BASE_STYLE_APP = app
 
 
