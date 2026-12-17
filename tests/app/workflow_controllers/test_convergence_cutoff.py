@@ -129,7 +129,7 @@ def _cutoff_context_and_deps(
         submission_coordinator=WorkflowSubmissionCoordinator(),
         submit_jobs_locally=local_backend,
         submit_jobs_on_cluster=cluster_backend,
-        prepare_jobs_for_resubmission=lambda _jobs: True,
+        prepare_jobs_for_resubmission=lambda _jobs, **_where: True,
         show_info=lambda *_: None,
         request_dashboard_flush=lambda **_: None,
         persist_ui_state=lambda **_: None,

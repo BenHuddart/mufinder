@@ -496,6 +496,36 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
     assert seen == {"detailed": "- /a\n- /b", "size_grip": True}
 
 
+def test_a_confirmations_detail_shows_a_label_as_typed_beside_a_rich_subject(
+    qapp, monkeypatch
+) -> None:
+    """A badge makes the question rich text; the detail stays plain, markup and breaks alike."""
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
+
+    seen: dict[str, object] = {}
+
+    def _fake_exec(box):
+        informative = box.findChild(QLabel, "qt_msgbox_informativelabel")
+        seen["format"] = informative.textFormat()
+        seen["text"] = informative.text()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+    detail = "'Site <b>1</b> & co' cannot continue.\n\nStart again deletes the previous output."
+
+    _real_confirm_destructive(
+        QWidget(),
+        "Run again",
+        "Start '<span>&nbsp;Mu&nbsp;</span> x' again?",
+        detail,
+        "Start again",
+    )
+
+    assert seen == {"format": Qt.TextFormat.PlainText, "text": detail}
+
+
 _SAVE_CHOICES = [("save", "Save"), ("discard", "Don't save"), ("cancel", "Cancel")]
 
 

@@ -2272,6 +2272,13 @@ defined by two of these modules, and a pinned count may only fall.
      - CASTEP syntax: cell and param parsing and writing, keyword metadata
        (``schema``) and validation (``validators``); see
        :doc:`/castep_keyword_catalog`.
+   * - ``mufinder.castep_io.continuation``
+     - What a job continued from its checkpoint applies: the settings runs
+       showed to apply, by the run's task (``RELAXATION_CONTINUATION_SETTINGS``,
+       ``PHONON_CONTINUATION_SETTINGS``), and the comparison of a run's inputs
+       with a continuation's that names, in the user's words, every difference
+       it would not apply (``settings_kept_from_checkpoint``). Every route that
+       continues a job uses it; see :ref:`continuation-changes`.
    * - ``mufinder.persistence.project_codec``
      - Decoding each persisted project entity into its domain record
        (``*_from_dict``, ``ENTITY_DECODERS``, ``jobs_in_creation_order``) and

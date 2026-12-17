@@ -2757,7 +2757,8 @@ class ProjectService:
         record, runs, results, and provenance all remain in the document. Only
         ``dismissed_at`` is stamped so the dashboard can filter the row out.
         Already-dismissed jobs are rejected so the milestone is recorded once.
-        Nothing else reads the stamp, and every change of state clears it, so a
+        Only a row's run reads the stamp otherwise (an earlier job dismissed no
+        longer holds its folder), and every change of state clears it, so a
         job that is reset, continued or made active again is shown again.
         """
 

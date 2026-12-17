@@ -3,7 +3,8 @@
 The Continue-relaxation dialog shows what rewriting a job's inputs will change.
 :func:`diff_job_inputs` compares two :class:`JobInputTexts` keyword by keyword
 and block by block, in both files. Formatting that CASTEP reads the same way
-(case, spacing, comments, ``500 eV`` against ``500.0 eV``) is not a change.
+(case, spacing, comments, ``500 eV`` against ``500.0 eV``, a value written in
+another unit CASTEP accepts, such as ``18.374 Ha``) is not a change.
 
 The structure blocks (``LATTICE_CART``, ``LATTICE_ABC``, ``POSITIONS_FRAC``,
 ``POSITIONS_ABS``) are left out: they describe the structure, not the run's
@@ -18,9 +19,12 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import re
 from typing import Literal
+
+from mufinder.domain.constants import BOHR_RADIUS_ANGSTROM, HARTREE_EV, MEV_PER_EV
 
 from .cell_parser import GEOMETRY_BLOCKS
 from .gui_metadata import exclusive_partner_names
@@ -119,6 +123,71 @@ CASE_SENSITIVE_BLOCKS = frozenset({"species_pot"})
 _CONTINUATION_KEYWORDS = frozenset({"continuation", "reuse"})
 
 
+#: Units a physical value compares in: each unit's quantity and its size in
+#: the quantity's reference unit (eV, Å, Å⁻¹, eV/Å). A unit not listed
+#: compares by name.
+_UNIT_SCALES: dict[str, tuple[str, float]] = {
+    "ev": ("energy", 1.0),
+    "mev": ("energy", 1.0 / MEV_PER_EV),
+    "ha": ("energy", HARTREE_EV),
+    "hartree": ("energy", HARTREE_EV),
+    "mha": ("energy", HARTREE_EV / MEV_PER_EV),
+    "ry": ("energy", HARTREE_EV / 2.0),
+    "mry": ("energy", HARTREE_EV / 2.0 / MEV_PER_EV),
+    "ang": ("length", 1.0),
+    "bohr": ("length", BOHR_RADIUS_ANGSTROM),
+    "a0": ("length", BOHR_RADIUS_ANGSTROM),
+    "1/ang": ("inverse length", 1.0),
+    "1/bohr": ("inverse length", 1.0 / BOHR_RADIUS_ANGSTROM),
+    "ev/ang": ("force", 1.0),
+    "ha/bohr": ("force", HARTREE_EV / BOHR_RADIUS_ANGSTROM),
+}
+
+
+#: How far apart, relatively, two values in different units of one quantity
+#: may be and still be the same value: the writers give 12 significant figures.
+_CONVERTED_TOLERANCE = 1e-10
+
+
+@dataclass(frozen=True, eq=False)
+class _PhysicalValue:
+    """A physical value as it compares: exactly in one unit, converted across units.
+
+    Two values in the same unit are equal only when their numbers are, as on
+    any other line. Values in two units of one quantity are equal when they
+    agree, in the quantity's reference unit, to the precision the writers
+    give, so ``500 eV`` and the same cutoff written in Ha are one value.
+    """
+
+    value: float
+    unit: str
+    quantity: str | None
+    reference: float
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _PhysicalValue):
+            return NotImplemented
+        if self.unit == other.unit:
+            return self.value == other.value
+        if self.quantity is None or self.quantity != other.quantity:
+            return False
+        return math.isclose(self.reference, other.reference, rel_tol=_CONVERTED_TOLERANCE)
+
+    def __hash__(self) -> int:
+        return hash(self.quantity or self.unit)
+
+
+def _comparable_physical(value: float, unit: str) -> _PhysicalValue:
+    """Return a physical value as it compares (:class:`_PhysicalValue`)."""
+
+    name = "".join(unit.split()).casefold()
+    scale = _UNIT_SCALES.get(name)
+    if scale is None:
+        return _PhysicalValue(float(value), name, None, float(value))
+    quantity, size = scale
+    return _PhysicalValue(float(value), name, quantity, float(value) * size)
+
+
 def _comparable_parsed_value(
     file: InputFileKind,
     canonical: str,
@@ -128,12 +197,12 @@ def _comparable_parsed_value(
     value_type: str | None,
 ) -> object:
     if isinstance(value, ValueWithUnit):
-        return ("physical", float(value.value), value.unit.strip().casefold())
+        return _comparable_physical(float(value.value), value.unit)
     if isinstance(value, bool):
         return ("bool", value)
     if isinstance(value, (int, float)):
         if unit:
-            return ("physical", float(value), unit.strip().casefold())
+            return _comparable_physical(float(value), unit)
         return ("number", float(value))
     if isinstance(value, str):
         stripped = value.strip()
@@ -176,6 +245,7 @@ def comparable_scalar_value(file: InputFileKind, name: str, value: object) -> ob
     """Return a canonical comparison key for one CASTEP scalar value.
 
     Numeric formatting (``500 eV`` vs ``500.0 eV``), default units, unit case,
+    units CASTEP converts between (``500 eV`` vs ``18.374 Ha``),
     booleans and CASTEP enum case are normalised; case-sensitive text values
     such as ``CONTINUATION`` / ``REUSE`` file references keep their exact case
     (except the ``DEFAULT`` sentinel).
@@ -479,6 +549,62 @@ def _overlay_position_spins(base_cell: str, new_cell: str) -> str:
     return f"{text}\n" if text and (base_cell.endswith("\n") or not base_cell) else text
 
 
+GeometryPart = Literal["lattice", "positions", "spins"]
+
+_LATTICE_BLOCK_NAMES = frozenset({"lattice_cart", "lattice_abc"})
+
+
+def geometry_differences(old_cell: str, new_cell: str) -> frozenset[GeometryPart]:
+    """Return which parts of the structure differ between two ``.cell`` texts.
+
+    ``lattice`` for the ``LATTICE_CART`` / ``LATTICE_ABC`` blocks, ``positions``
+    for the atoms of ``POSITIONS_FRAC`` / ``POSITIONS_ABS``, and ``spins`` for
+    their per-atom ``SPIN=`` values. Numbers compare by value, as
+    :func:`comparable_block_lines` compares them.
+    """
+
+    old = split_input_sections(old_cell, "cell").blocks
+    new = split_input_sections(new_cell, "cell").blocks
+    parts: set[GeometryPart] = set()
+    for name in _LATTICE_BLOCK_NAMES:
+        old_lines, new_lines = old.get(name), new.get(name)
+        if (old_lines is None) != (new_lines is None) or (
+            old_lines is not None
+            and new_lines is not None
+            and comparable_block_lines(name, old_lines) != comparable_block_lines(name, new_lines)
+        ):
+            parts.add("lattice")
+    for name in _POSITION_BLOCK_NAMES:
+        old_lines, new_lines = old.get(name), new.get(name)
+        if old_lines is None and new_lines is None:
+            continue
+        if old_lines is None or new_lines is None:
+            parts.add("positions")
+            continue
+        if comparable_block_lines(
+            name, tuple(_replace_spin_token(line, None) for line in old_lines)
+        ) != comparable_block_lines(
+            name, tuple(_replace_spin_token(line, None) for line in new_lines)
+        ):
+            parts.add("positions")
+        if [_comparable_spin(line) for line in old_lines] != [
+            _comparable_spin(line) for line in new_lines
+        ]:
+            parts.add("spins")
+    return frozenset(parts)
+
+
+def _comparable_spin(line: str) -> float | None:
+    token = _extract_spin_token(line)
+    if token is None:
+        return None
+    value = token.split("=", 1)[-1].split(":", 1)[-1].strip()
+    try:
+        return float(value.replace("d", "e").replace("D", "e"))
+    except ValueError:
+        return None
+
+
 def overlay_job_inputs(
     base: JobInputTexts, new: JobInputTexts, names: Collection[str]
 ) -> JobInputTexts:
@@ -513,6 +639,7 @@ __all__ = [
     "comparable_scalar_value",
     "diff_input_text",
     "diff_job_inputs",
+    "geometry_differences",
     "overlay_job_inputs",
     "read_job_inputs",
     "split_input_sections",

@@ -892,14 +892,17 @@ class RelaxationController(LabelledRowController):
 
         return self._view.continue_relaxation_dialog_seed(key)
 
-    def row_settings(self, key: object) -> tuple[dict[str, object], tuple[str, ...]] | None:
+    def row_settings(
+        self, key: object, definition: CalculationDefinition | None = None
+    ) -> tuple[dict[str, object], tuple[str, ...]] | None:
         """Return the ``(parameter_values, added_advanced)`` the row ``key`` stores.
 
-        The row's own settings, without the project defaults it inherits.
-        ``None`` when there is no active definition or no such row.
+        The row's own settings in ``definition`` (default: the active one),
+        without the project defaults it inherits. ``None`` when there is no
+        such definition or row.
         """
 
-        definition = self.active_definition()
+        definition = definition or self.active_definition()
         if definition is None:
             return None
         config = self.deserialize_config(definition.parameters.get("configuration", {}))
@@ -910,6 +913,19 @@ class RelaxationController(LabelledRowController):
         if row is None:
             return None
         return dict(row.parameter_values), tuple(row.added_advanced)
+
+    def row_settings_for_job(self, job: Job) -> tuple[dict[str, object], tuple[str, ...]] | None:
+        """Return :meth:`row_settings` as the row was when ``job`` was its job.
+
+        Read in a definition binding ``job``; ``None`` when none does.
+        """
+
+        for definition in self.definitions():
+            mapping = definition.parameters.get(self.mapping_name, {})
+            for key, job_id in mapping.items() if isinstance(mapping, dict) else ():
+                if str(job_id) == str(job.id):
+                    return self.row_settings(key, definition)
+        return None
 
     def render_row_inputs(
         self,

@@ -14,6 +14,7 @@ from mufinder.services.job_monitoring import job_status_word
 import dataclasses
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -163,6 +164,53 @@ def test_submit_local_dispatches_planned_jobs_to_local_backend(tmp_path: Path) -
     assert list(extras) == ["on_accepted"]
 
 
+@pytest.mark.parametrize(
+    ("target", "local_checkpoint", "remote_directory", "decided"),
+    [
+        # An earlier job of the row left its checkpoint in the folder.
+        ("local", True, "", True),
+        ("local", False, "", False),
+        # Only the .cell and .param are uploaded, and a new job gets a new remote folder.
+        ("cluster", True, "", False),
+        # Made ready to continue in its own remote folder.
+        ("cluster", False, "/remote/work/ready", True),
+    ],
+)
+def test_a_ready_job_that_would_resume_from_a_checkpoint_is_decided_on(
+    tmp_path: Path, target: str, local_checkpoint: bool, remote_directory: str, decided: bool
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "p.mufinder", "P")
+    ready = make_job(
+        "ready",
+        service=service,
+        document=document,
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+    )
+    ready.remote_directory = remote_directory or None
+    folder = tmp_path / "ready"
+    folder.mkdir()
+    if local_checkpoint:
+        (folder / "ready.check").write_bytes(b"checkpoint")
+    prepared: list[list[Job]] = []
+
+    def _prepare(jobs, **_where):
+        prepared.append(list(jobs))
+        return RunAgainPlan()
+
+    context = make_context(
+        prepare_jobs_for_resubmission=_prepare, job_output_directory=lambda _job: folder
+    )
+    controller = _FakeController(
+        context, states={"a": FakeRowState("ready")}, existing={"a": ready}
+    )
+
+    controller.submit(["a"], target=target)
+
+    assert prepared == ([[ready]] if decided else [])
+
+
 def test_submit_cluster_dispatches_to_cluster_backend(tmp_path: Path) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "p.mufinder", "P")
@@ -263,7 +311,7 @@ def test_submit_resets_dismissed_job_before_dispatch(tmp_path: Path) -> None:
     prepared: list[list[Job]] = []
     start_again = start_again_by_reset(service)
 
-    def _prepare(jobs):
+    def _prepare(jobs, **_where):
         prepared.append(list(jobs))
         return start_again(jobs)
 
@@ -336,7 +384,7 @@ def test_submit_aborts_when_resubmission_preparation_is_cancelled(tmp_path: Path
     context = make_context(
         local_backend=local,
         infos=infos,
-        prepare_jobs_for_resubmission=lambda _jobs: None,
+        prepare_jobs_for_resubmission=lambda _jobs, **_where: None,
     )
     controller = _FakeController(
         context,
@@ -377,7 +425,7 @@ def test_submit_resets_every_ended_job_dismissed_or_not(tmp_path: Path) -> None:
     prepared: list[list[Job]] = []
     start_again = start_again_by_reset(service)
 
-    def _prepare(jobs):
+    def _prepare(jobs, **_where):
         prepared.append(list(jobs))
         return start_again(jobs)
 
@@ -993,6 +1041,47 @@ def test_a_rows_earlier_job_shares_its_folder_in_every_definition(tmp_path: Path
     assert controller.folder_sharers(jobs["x"]) == {jobs["x"].id, jobs["y"].id}
 
 
+@pytest.mark.parametrize("naive", [False, True])
+def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
+    tmp_path: Path, naive: bool
+) -> None:
+    """Not a job of the row in another folder, nor one that never ran; a continuation counts."""
+
+    controller, document, _root, jobs = _folder_controller(tmp_path, "x", "y")
+    service = controller._context.project_service
+    ran, ready, unrun = (_folder_job(document, service, "x") for _ in range(3))
+    elsewhere = jobs["y"]
+    for job in (jobs["x"], ran, elsewhere):
+        service.submit_job(job)
+        service.end_job(job, EndReason.WALLTIME, "walltime reached")
+    # Made ready to continue: no submission time, but its run, the latest, is recorded.
+    started = utc_now()
+    if naive:
+        # An older project's stamp, without a time zone, beside aware ones.
+        started = started.replace(tzinfo=None)
+    document.runs[uuid4()] = CalculationRun(job_id=ready.id, started_at=started)
+    # One row, configured five times.
+    for job in (jobs["x"], ran, ready, unrun, elsewhere):
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.UEP,
+            calc_type="uep",
+            parameters={"job_ids_by_label": {"row": str(job.id)}},
+        )
+        document.calculations[definition.id] = definition
+    controller.stage = WorkflowStage.UEP
+
+    assert controller.last_run_in_folder(jobs["x"]) is ready
+    document.runs.clear()
+    assert controller.last_run_in_folder(jobs["x"]) is ran
+    assert controller.last_run_in_folder(elsewhere) is elsewhere
+    # The row bound to its first job again, which runs after the later ones.
+    jobs["x"].submitted_at = utc_now()
+    assert controller.last_run_in_folder(ran) is jobs["x"]
+    # A run whose start was never seen still counts by its end.
+    document.runs[uuid4()] = CalculationRun(job_id=ready.id, completed_at=utc_now())
+    assert controller.last_run_in_folder(ran) is ready
+
+
 def test_a_rows_earlier_job_still_running_does_not_share_its_folder(tmp_path: Path) -> None:
     controller, document, root, jobs = _folder_controller(tmp_path, "x")
     jobs["x"].status = JobStatus.ACTIVE
@@ -1026,7 +1115,7 @@ def test_submit_starts_only_the_jobs_free_to_start_and_resets_none_of_the_others
             document=document,
             project_service=service,
             local_backend=local,
-            prepare_jobs_for_resubmission=lambda jobs: (
+            prepare_jobs_for_resubmission=lambda jobs, **_where: (
                 prepared.append(list(jobs)) or RunAgainPlan()
             ),
         ),

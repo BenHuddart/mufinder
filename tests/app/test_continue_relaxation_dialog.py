@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+import pytest
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
@@ -103,6 +104,17 @@ def _continue_specs() -> list[KeywordSpec]:
             default_value="FINE",
         ),
         KeywordSpec(
+            name="mix_history_length",
+            file="param",
+            kind="scalar",
+            value_type="int",
+            widget_hint="spinbox_int",
+            category="electronic",
+            default_value=5,
+            # basic_workflows left empty -> advanced-only for this stage.
+        ),
+        # Advanced too, but a continuation keeps the checkpoint's value, so it is locked.
+        KeywordSpec(
             name="num_dump_cycles",
             file="param",
             kind="scalar",
@@ -110,7 +122,6 @@ def _continue_specs() -> list[KeywordSpec]:
             widget_hint="spinbox_int",
             category="io",
             default_value=5,
-            # basic_workflows left empty -> advanced-only for this stage.
         ),
     ]
 
@@ -122,7 +133,7 @@ _SPEC_FILES = {spec.name: spec.file for spec in _continue_specs()}
 def _render_inputs(values: Mapping[str, object], advanced: tuple[str, ...]) -> JobInputTexts:
     """Deterministic fake renderer: one ``KEY : value`` line per entry, in its file."""
 
-    lines: dict[str, list[str]] = {"cell": [], "param": []}
+    lines: dict[str, list[str]] = {"cell": [], "param": ["TASK : GEOMETRYOPTIMIZATION"]}
     for name, value in sorted(values.items()):
         if isinstance(value, tuple):
             value = " ".join(str(item) for item in value)
@@ -285,27 +296,27 @@ def test_diff_lists_cell_changes_before_param_changes(qapp) -> None:
 def test_diff_shows_added_row_after_adding_advanced_parameter(qapp) -> None:
     dialog = _make_dialog(parameter_values={"basis_precision": "FINE"}, added_advanced=())
 
-    dialog.set_advanced_names(("num_dump_cycles",))
+    dialog.set_advanced_names(("mix_history_length",))
 
-    assert (".param", "NUM_DUMP_CYCLES", "Added", "5") in _diff_rows(dialog)
+    assert (".param", "MIX_HISTORY_LENGTH", "Added", "5") in _diff_rows(dialog)
 
 
 def test_diff_shows_removed_row_after_removing_advanced_parameter(qapp) -> None:
     dialog = _make_dialog(
-        parameter_values={"basis_precision": "FINE", "num_dump_cycles": 7},
-        added_advanced=("num_dump_cycles",),
+        parameter_values={"basis_precision": "FINE", "mix_history_length": 7},
+        added_advanced=("mix_history_length",),
     )
     assert dialog._diff_no_changes_label.isHidden() is False
 
-    dialog._remove_advanced("num_dump_cycles")
+    dialog._remove_advanced("mix_history_length")
 
-    assert (".param", "NUM_DUMP_CYCLES", "Removed", "7") in _diff_rows(dialog)
+    assert (".param", "MIX_HISTORY_LENGTH", "Removed", "7") in _diff_rows(dialog)
 
     # The thing WP6 actually consumes: the removed keyword must not reappear
     # in the accessor's result.
     values, advanced = dialog.edited_parameters()
-    assert "num_dump_cycles" not in values
-    assert "num_dump_cycles" not in advanced
+    assert "mix_history_length" not in values
+    assert "mix_history_length" not in advanced
 
 
 def _render_with_species_pot(rows: int):
@@ -447,11 +458,11 @@ def test_edited_parameters_reflects_current_editor_state(qapp) -> None:
 def test_edited_parameters_includes_added_advanced_names(qapp) -> None:
     dialog = _make_dialog(parameter_values={"basis_precision": "FINE"})
 
-    dialog.set_advanced_names(("num_dump_cycles",))
+    dialog.set_advanced_names(("mix_history_length",))
     values, advanced = dialog.edited_parameters()
 
-    assert "num_dump_cycles" in values
-    assert advanced == ("num_dump_cycles",)
+    assert "mix_history_length" in values
+    assert advanced == ("mix_history_length",)
 
 
 def test_cancel_does_not_prevent_reading_the_accessor_and_input_is_not_mutated(qapp) -> None:
@@ -495,14 +506,14 @@ def test_builds_each_editor_once(qapp, monkeypatch) -> None:
 
     monkeypatch.setattr(param_dialog_module, "create_param_editor", counting_create_param_editor)
 
-    dialog = _make_dialog(added_advanced=("num_dump_cycles",))
+    dialog = _make_dialog(added_advanced=("mix_history_length",))
 
     table_editors = [parent for parent in editor_parents if parent is dialog._table_widget]
     row_editors = [row.editor for row in dialog._rows.values() if row.editor is not None]
     assert row_editors
     assert len(table_editors) == len(row_editors)
     # The seed still reaches the single build.
-    assert "num_dump_cycles" in dialog.advanced_names()
+    assert "mix_history_length" in dialog.advanced_names()
     assert dialog._diff_table.rowCount() == 0
 
 
@@ -515,8 +526,8 @@ def test_tab_leaves_the_changes_table(qapp) -> None:
 
 
 def test_tab_reaches_the_changes_table_between_add_parameter_and_continue(qapp) -> None:
-    dialog = _make_dialog(parameter_values={"basis_precision": "FINE"})
-    dialog.set_values({"basis_precision": "PRECISE"})
+    dialog = _make_dialog(parameter_values={"geom_max_iter": 120})
+    dialog.set_values({"geom_max_iter": 250})
     dialog.show()
     dialog.activateWindow()
     assert QTest.qWaitForWindowActive(dialog)
@@ -538,13 +549,13 @@ def test_tab_reaches_the_changes_table_between_add_parameter_and_continue(qapp) 
 def test_the_changes_table_takes_its_place_in_the_tab_order_when_an_edit_shows_it(
     qapp,
 ) -> None:
-    dialog = _make_dialog(parameter_values={"basis_precision": "FINE"})
+    dialog = _make_dialog(parameter_values={"geom_max_iter": 120})
     dialog.show()
     dialog.activateWindow()
     assert QTest.qWaitForWindowActive(dialog)
     assert dialog._diff_table.isHidden()
 
-    dialog._rows["basis_precision"].editor.set_value("PRECISE")
+    dialog._rows["geom_max_iter"].editor.set_value(250)
     QApplication.processEvents()
     expected = [
         dialog._diff_table,
@@ -568,16 +579,16 @@ def test_dialog_opens_on_its_locked_task_with_nothing_selected(qapp) -> None:
 
 def test_removing_a_parameter_with_the_keyboard_does_not_leave_focus_on_continue(qapp) -> None:
     dialog = _make_dialog(
-        parameter_values={"num_dump_cycles": 10}, added_advanced=["num_dump_cycles"]
+        parameter_values={"mix_history_length": 10}, added_advanced=["mix_history_length"]
     )
     buttons = dialog.findChild(QDialogButtonBox)
     open_and_take_focus(dialog)
     assert not dialog._add_advanced_button.isEnabled()
-    dialog._rows["num_dump_cycles"].cells[4].setFocus()
+    dialog._rows["mix_history_length"].cells[4].setFocus()
 
     focused = press_key(Qt.Key.Key_Space)
 
-    assert "num_dump_cycles" not in dialog._rows
+    assert "mix_history_length" not in dialog._rows
     assert focused is dialog._task_display
     # Focus passes on as Tab passes it, so the task's text is selected.
     assert selected_text(focused) == dialog._task_display.text()
@@ -743,7 +754,7 @@ def test_add_parameter_offers_no_row_already_shown(qapp, monkeypatch) -> None:
         assert "spin_polarized" in shown
         offered = add_parameter_offers(dialog, monkeypatch)
 
-        assert offered == ["num_dump_cycles"]
+        assert offered == ["mix_history_length"]
         assert set(offered).isdisjoint(shown)
     finally:
         dialog.close()
@@ -960,5 +971,103 @@ def test_locked_spin_polarized_preserves_seeded_false_value_in_edits_and_render(
         assert rendered_calls
         assert rendered_calls[-1]["spin_polarized"] is False
         assert _diff_rows(dialog) == [(".param", "GEOM_MAX_ITER", "Changed", "300 → 500")]
+    finally:
+        dialog.close()
+
+
+def _continue_button(dialog: ContinueRelaxationDialog):
+    return dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+
+
+def _label_text(label) -> str:
+    return label.text().replace(ZERO_WIDTH_SPACE, "")
+
+
+def test_only_the_settings_a_continuation_applies_can_be_edited(qapp, monkeypatch) -> None:
+    dialog = _make_dialog(parameter_values={"basis_precision": "FINE", "geom_max_iter": 120})
+    try:
+        enabled = {
+            name
+            for name, row in dialog._rows.items()
+            if row.editor is not None and row.editor.isEnabled()
+        }
+        assert enabled == {"geom_max_iter", "elec_energy_tol"}
+        # + Add parameter offers none of the locked settings.
+        assert add_parameter_offers(dialog, monkeypatch) == ["mix_history_length"]
+        assert _label_text(dialog._locked_label) == (
+            "Locked settings keep the previous run's values: CASTEP takes them from the "
+            "checkpoint. Changing one needs 'Start again'."
+        )
+        assert dialog._blocked_label.isHidden()
+        assert _continue_button(dialog).isEnabled()
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("checkpoint", ["found", "absent"])
+def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(
+    qapp, checkpoint: str
+) -> None:
+    run = _render_inputs({"basis_precision": "FINE", "cut_off_energy": 340.0}, ())
+    edited = {"basis_precision": "FINE", "cut_off_energy": 500.0}
+    dialog = _make_dialog(
+        parameter_values=edited,
+        old_inputs=run,
+        kept_inputs=_render_inputs(edited, ()),
+        checkpoint_probe=getattr(CheckpointProbeResult, checkpoint)(),
+        can_start_again=True,
+    )
+    try:
+        if checkpoint == "absent":
+            # With no checkpoint the run starts afresh: every setting applies.
+            assert _continue_button(dialog).isEnabled()
+            assert dialog._blocked_label.isHidden()
+            assert dialog._rows["cut_off_energy"].editor.isEnabled()
+            dialog.show()
+            assert not dialog._locked_label.isVisible()
+            return
+        assert not _continue_button(dialog).isEnabled()
+        assert not dialog._blocked_label.isHidden()
+        assert _label_text(dialog._blocked_label) == (
+            "Cannot continue: CASTEP would keep the checkpoint's cutoff energy instead of the "
+            "new value. To use the new value, run the row and choose 'Start again'."
+        )
+        assert not dialog._rows["cut_off_energy"].editor.isEnabled()
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("can_start_again", [False, True])
+def test_removing_a_setting_the_run_used_stops_the_continuation(
+    qapp, can_start_again: bool
+) -> None:
+    dialog = _make_dialog(
+        parameter_values={"basis_precision": "FINE", "mix_history_length": 7},
+        added_advanced=("mix_history_length",),
+        can_start_again=can_start_again,
+    )
+    try:
+        assert _continue_button(dialog).isEnabled()
+
+        dialog._remove_advanced("mix_history_length")
+
+        assert not _continue_button(dialog).isEnabled()
+        # The removal is the dialog's, not the row's, so the advice says to make it there.
+        advice = (
+            " To make this change, cancel, make it on the row, then run the row and choose "
+            "'Start again'."
+            if can_start_again
+            else ""
+        )
+        assert _label_text(dialog._blocked_label) == (
+            "Cannot continue: CASTEP would keep the checkpoint's mixing history length instead "
+            "of the new value." + advice
+        )
+
+        # Given a value again, the continuation applies it.
+        dialog.set_advanced_names(("mix_history_length",))
+
+        assert _continue_button(dialog).isEnabled()
+        assert dialog._blocked_label.isHidden()
     finally:
         dialog.close()

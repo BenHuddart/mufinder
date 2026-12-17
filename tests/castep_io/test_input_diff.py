@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mufinder.domain.constants import BOHR_RADIUS_ANGSTROM, HARTREE_EV
 from mufinder.castep_io.input_diff import (
     InputKeywordChange,
     JobInputTexts,
@@ -68,6 +69,19 @@ def test_split_ignores_a_block_header_without_a_name() -> None:
 def test_unit_case_and_the_default_unit_are_not_a_change() -> None:
     assert diff_input_text("CUT_OFF_ENERGY : 500 eV", "cut_off_energy : 500 EV", "param") == ()
     assert diff_input_text("CUT_OFF_ENERGY : 500", "CUT_OFF_ENERGY : 500 eV", "param") == ()
+    # A value in another unit CASTEP converts is the same value, written in
+    # full or to the 12 significant figures the writers use.
+    for hartrees in (repr(500 / HARTREE_EV), f"{500 / HARTREE_EV:.12g}"):
+        hartree = f"CUT_OFF_ENERGY : {hartrees} Ha"
+        assert diff_input_text("CUT_OFF_ENERGY : 500 eV", hartree, "param") == ()
+        assert diff_input_text("CUT_OFF_ENERGY : 501 eV", hartree, "param") != ()
+    rydberg = f"CUT_OFF_ENERGY : {30.9 * HARTREE_EV / 2:.12g} eV"
+    assert diff_input_text("CUT_OFF_ENERGY : 30.9 Ry", rydberg, "param") == ()
+    # In one unit, any difference in the number is a change.
+    spacings = ("KPOINT_MP_SPACING : 0.03333333333", "KPOINT_MP_SPACING : 0.03333333334")
+    assert diff_input_text(*spacings, "cell") != ()
+    spacing = f"KPOINT_MP_SPACING : {0.05 * BOHR_RADIUS_ANGSTROM:.12g} 1/bohr"
+    assert diff_input_text("KPOINT_MP_SPACING : 0.05 1/ang", spacing, "cell") == ()
 
 
 def test_numbers_in_a_block_compare_by_value() -> None:

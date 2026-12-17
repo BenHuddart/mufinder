@@ -108,10 +108,10 @@ def accept_submission(jobs: list[Job], kwargs: Mapping[str, object]) -> list[Job
     return list(jobs)
 
 
-def start_again_by_reset(service: ProjectService) -> Callable[[object], RunAgainPlan]:
+def start_again_by_reset(service: ProjectService) -> Callable[..., RunAgainPlan]:
     """A ``prepare_jobs_for_resubmission`` that starts every ended job again with a reset."""
 
-    def decide(jobs) -> RunAgainPlan:
+    def decide(jobs, **_where) -> RunAgainPlan:
         return RunAgainPlan(
             start_again_job_ids=frozenset(job.id for job in jobs),
             apply=lambda _continued, restarted, _cleaned: [
@@ -157,7 +157,7 @@ def make_context(
     infos: list[tuple[str, str]] | None = None,
     statuses: list[str] | None = None,
     persisted: list[str] | None = None,
-    prepare_jobs_for_resubmission: Callable[[object], RunAgainPlan | None] | None = None,
+    prepare_jobs_for_resubmission: Callable[..., RunAgainPlan | None] | None = None,
     definition_output_directory: Callable[[object], object] = lambda _d: None,
     job_output_directory: Callable[[object], object] = lambda _j: None,
     job_seed_name: Callable[[object], str] = lambda j: j.label,

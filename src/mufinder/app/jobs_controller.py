@@ -41,6 +41,7 @@ from mufinder.castep_io.input_diff import (
     read_job_inputs,
     write_job_inputs,
 )
+from mufinder.castep_io.continuation import inputs_differ, settings_kept_from_checkpoint
 from mufinder.castep_io.output_parser import CastepMemoryReport, CastepResult
 from mufinder.services.cluster_status import (
     ClusterConnectionTone,
@@ -121,6 +122,7 @@ from mufinder.app.workflow_controllers import (
     controller_for_stage,
     dedupe_jobs,
     owning_controller,
+    planned_job_entry,
     planned_job_spec,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
@@ -161,7 +163,9 @@ from mufinder.services.job_paths import (
     job_directory_label,
 )
 from mufinder.services.job_monitoring import (
+    awaits_cluster_answer,
     has_unretrieved_cluster_output,
+    is_cluster_job,
     job_is_imported,
     job_resumes_from_checkpoint,
     unretrieved_output_note,
@@ -233,6 +237,80 @@ def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
         f"{found} {'has' if found == 1 else 'have'} a checkpoint; {len(unknown)} could not be "
         f"checked{because}. {without}"
     )
+
+
+#: Why a job about to run locally cannot continue: the checkpoint in its folder
+#: is from a local run, and a cluster run has rewritten the inputs beside it since.
+CHECKPOINT_OLDER_THAN_INPUTS: tuple[str, ...] = ("checkpoint older than its inputs",)
+
+
+def cannot_continue_lines(
+    blocked: Sequence[tuple[Job, tuple[str, ...]]],
+    labels: Mapping[UUID, str] | None = None,
+) -> tuple[str, str]:
+    """Return the run-again question's line on jobs that cannot continue, and its details.
+
+    ``blocked`` pairs each such job with the settings changed since its run
+    that a continuation would not apply, in the user's words, with nothing
+    when its run's inputs could not be read or its new ones built, or with
+    :data:`CHECKPOINT_OLDER_THAN_INPUTS`. ``labels``
+    names the jobs (:func:`~mufinder.app.workflow_submission.job_display_label`). The details name each job's
+    reason on a line of its own when there is more than one job.
+    """
+
+    names_by_id = dict(labels or {})
+
+    def label(job: Job) -> str:
+        return names_by_id.get(job.id, job.label)
+
+    older = [job for job, names in blocked if names == CHECKPOINT_OLDER_THAN_INPUTS]
+    changed = [
+        (job, names) for job, names in blocked if names and names != CHECKPOINT_OLDER_THAN_INPUTS
+    ]
+    unread = [job for job, names in blocked if not names]
+    lines: list[str] = []
+    if len(changed) == 1:
+        job, names = changed[0]
+        lines.append(
+            f"'{label(job)}' cannot continue: its {listed(list(names))} changed since its run, "
+            "and CASTEP would keep the checkpoint's values."
+        )
+    elif changed:
+        union = list(dict.fromkeys(name for _job, names in changed for name in names))
+        lines.append(
+            f"{plural(len(changed), 'job')} cannot continue: settings changed since their runs "
+            f"({listed(union)}), and CASTEP would keep the checkpoints' values."
+        )
+    if len(unread) == 1:
+        lines.append(
+            f"'{label(unread[0])}' cannot continue: the input files of its run could not be read "
+            "or its new ones built, so they cannot be compared."
+        )
+    elif unread:
+        lines.append(
+            f"{plural(len(unread), 'job')} cannot continue: the input files of their runs could "
+            "not be read or their new ones built, so they cannot be compared."
+        )
+    if len(older) == 1:
+        lines.append(
+            f"'{label(older[0])}' cannot continue: the checkpoint in its folder is from a local "
+            "run before its last cluster run, so it does not match the folder's input files."
+        )
+    elif older:
+        lines.append(
+            f"{plural(len(older), 'job')} cannot continue: the checkpoints in their folders are "
+            "from local runs before their last cluster runs, so they do not match the folders' "
+            "input files."
+        )
+    details = (
+        "\n".join(
+            f"{label(job)}: {listed(list(names)) if names else 'inputs not compared'}"
+            for job, names in blocked
+        )
+        if len(blocked) > 1
+        else ""
+    )
+    return " ".join(lines), details
 
 
 @dataclass
@@ -309,6 +387,19 @@ class JobsControllerDeps:
     job_dashboard: Callable[[], JobDashboard]
     #: Whether a coalesced dashboard refresh is waiting to run.
     dashboard_flush_pending: Callable[[], bool]
+
+
+def _may_still_write(job: Job) -> bool:
+    """Return whether ended cluster ``job`` may still put output into its folder.
+
+    Not once dismissed: its Dismiss confirmation says its output will not be
+    retrieved, and a later run owns the folder, so a check reads none
+    (:meth:`~mufinder.services.job_execution_controller.JobExecutionController.check_target`).
+    """
+
+    return job.dismissed_at is None and (
+        awaits_cluster_answer(job) or has_unretrieved_cluster_output(job)
+    )
 
 
 class JobsController(QObject):
@@ -579,20 +670,27 @@ class JobsController(QObject):
 
         Start again deletes a job's local output directory and its remote
         directory, so both must belong to that job alone (see
-        :meth:`JobFileCleanup.directory_ownership_refusals`). Reconfiguring
-        a relaxation row can leave an old failed job and its replacement
-        sharing one directory, which is the case this exists for. A job's
-        directory companions (the singlepoint an older project ran in a Quantum
-        Corrections phonon job's folder) do not count: they are not run, and
-        the clean-up may clear the folder they share.
+        :meth:`JobFileCleanup.directory_ownership_refusals`). The jobs of
+        earlier configurations of the job's own row do not count: a
+        reconfigured row runs in the same folder, and starting it again there
+        is what discards the earlier run's checkpoint; unless the earlier job
+        is running (it is no sharer), or, not dismissed, awaits its cluster's
+        answer or may still have output there to retrieve into the folder. Nor do a job's directory
+        companions (the singlepoint an older project ran in a Quantum
+        Corrections phonon job's folder): they are not run, and the clean-up
+        may clear the folder they share.
         """
 
         controllers = self._deps.workflow_controllers()
+        recorded = self._document.jobs if self._document is not None else {}
         companions = {
-            companion.id
+            sharer
             for job in jobs
             if (controller := owning_controller(controllers, job)) is not None
-            for companion in controller.directory_companions(job)
+            for sharer in controller.folder_sharers(job)
+            if sharer == job.id
+            or (other := recorded.get(sharer)) is None
+            or not _may_still_write(other)
         }
         moved = [job for job in jobs if self._job_has_planned_move(job.id)]
         unmoved = [job for job in jobs if not self._job_has_planned_move(job.id)]
@@ -986,6 +1084,9 @@ class JobsController(QObject):
             return controller.folder_sharers(job) if controller is not None else set()
 
         refused = self._job_file_cleanup.jobs_in_another_jobs_folder(jobs, together=sharers)
+        jobs = self._without_jobs_an_earlier_job_may_write(
+            [job for job in jobs if job not in refused], sharers
+        )
         if not refused:
             return jobs
         project_root = self._document.project_root
@@ -1008,6 +1109,59 @@ class JobsController(QObject):
         )
         refused_ids = {job.id for job in refused}
         return [job for job in jobs if job.id not in refused_ids]
+
+    def _without_jobs_an_earlier_job_may_write(
+        self, jobs: list[Job], sharers: Callable[[Job], set[UUID]]
+    ) -> list[Job]:
+        """Return ``jobs`` less those whose row's earlier job may still write into their folder.
+
+        Such a job, not dismissed, awaits its cluster's answer or has output
+        there not yet retrieved; the folder must wait for it. One message names the jobs left out.
+        """
+
+        recorded = self._document.jobs if self._document is not None else {}
+        waiting: dict[UUID, Job] = {}
+        for job in jobs:
+            folder = self._deps.job_output_directory(job)
+            for other_id in sharers(job) - {job.id}:
+                other = recorded.get(other_id)
+                if (
+                    other is not None
+                    and _may_still_write(other)
+                    and self._deps.job_output_directory(other) == folder
+                ):
+                    waiting[job.id] = other
+        if not waiting:
+            return jobs
+        left = [job for job in jobs if job.id in waiting]
+        charges = job_charge_states(self._document, left)
+        clusters = listed(
+            list(dict.fromkeys(waiting[job.id].execution_target.strip() for job in left))
+        )
+        text = (
+            f"'{job_display_label(left[0], charges)}' was not started: an earlier job of its row "
+            f"may still have output on {clusters} that has not been retrieved into its folder."
+            if len(left) == 1
+            else f"{plural(len(left), 'job')} were not started: earlier jobs of their rows may "
+            f"still have output on {clusters} that has not been retrieved into their folders."
+        )
+        show_detailed_warning(
+            self._parent(),
+            "Jobs not started",
+            f"{text} No files were changed.",
+            (
+                "On the Job Dashboard, select the earlier job and choose Check now, then run "
+                "the row again.",
+                "If its cluster can no longer be checked, select the earlier job and choose "
+                "Dismiss, then run the row again.",
+            ),
+            details="\n".join(
+                f"{job_display_label(job, charges)}: earlier job on "
+                f"{waiting[job.id].execution_target.strip()}"
+                for job in left
+            ),
+        )
+        return [job for job in jobs if job.id not in waiting]
 
     def submit_jobs_locally(
         self,
@@ -2268,7 +2422,9 @@ class JobsController(QObject):
             return None
         return controller.active_row_key_for_job(job)
 
-    def prepare_jobs_for_resubmission(self, jobs: Sequence[Job]) -> RunAgainPlan | None:
+    def prepare_jobs_for_resubmission(
+        self, jobs: Sequence[Job], *, target: str | None = None
+    ) -> RunAgainPlan | None:
         """Decide how ended jobs run again from their workflow row; change nothing yet.
 
         Bound into every controller's
@@ -2282,7 +2438,13 @@ class JobsController(QObject):
         :func:`~mufinder.services.job_monitoring.job_resumes_from_checkpoint`)
         has a checkpoint, or its checkpoint could not be checked, one question
         asks whether to continue from the previous run's files or start again.
-        Every other job starts again. When a job about to start again may still
+        A job continues only when continuing applies every difference between
+        the inputs it would write and those its run used
+        (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`);
+        one that cannot is named in the question with the settings responsible,
+        starts again whatever the answer, and makes ``Cancel`` the default. When
+        no job can continue the question is a start-again-or-cancel
+        confirmation. Every other job starts again. When a job about to start again may still
         have output on its cluster that was never retrieved, the question warns
         so and defaults to ``Cancel``; with nothing to continue from it is a
         start-again-or-cancel confirmation. With neither, nothing is asked.
@@ -2290,6 +2452,20 @@ class JobsController(QObject):
         A completed job among ``jobs`` is one whose row was edited (a Quantum
         Corrections row the user already confirmed replacing): it starts again
         without a question, and its result goes once the plan is applied.
+
+        A ready (``defined``) job among ``jobs`` would resume from a checkpoint
+        in its folder: an edited row's new job where its earlier job ran, or a
+        job ``Continue relaxation…`` made ready whose submission was cancelled.
+        It is compared with the inputs in its folder and asked about as an
+        ended job is, except that one the submission did not plan whose inputs
+        have not changed continues without a question.
+
+        ``target`` (``"local"`` or ``"cluster"``) is where the jobs will run;
+        by default, where each last ran. A job run locally is asked about by the
+        checkpoint in its local folder, and cannot continue when the job that
+        last ran in that folder ran on a cluster
+        (:data:`CHECKPOINT_OLDER_THAN_INPUTS`): only the inputs go to a
+        cluster, so the checkpoint is from an earlier local run.
 
         Returns the :class:`RunAgainPlan` the accept step applies once the
         submission is accepted
@@ -2308,9 +2484,13 @@ class JobsController(QObject):
         ended_jobs = [
             job for job in jobs if job.status == JobStatus.ENDED and not job_is_imported(job)
         ]
+        # Ready jobs given are run locally in a folder holding a checkpoint.
+        ready_jobs = [
+            job for job in jobs if job.status == JobStatus.DEFINED and not job_is_imported(job)
+        ]
         affected_jobs = [*ended_jobs, *replaced_jobs]
         analysis_note = self._analysis_note_for_jobs(affected_jobs)
-        if not ended_jobs:
+        if not ended_jobs and not ready_jobs:
             if replaced:
                 if analysis_note and not self._confirm_start_again(
                     replaced_jobs, analysis_note=analysis_note
@@ -2319,31 +2499,71 @@ class JobsController(QObject):
                 return RunAgainPlan(start_again_job_ids=replaced, apply=self._apply_run_again)
             return RunAgainPlan()
 
+        local = {
+            job.id
+            for job in [*ended_jobs, *ready_jobs]
+            if target == "local" or (target is None and not is_cluster_job(job))
+        }
         resumable = [job for job in ended_jobs if job_resumes_from_checkpoint(job)]
-        probes = self._checkpoint_probes(resumable) if resumable else {}
+        probes = self._checkpoint_probes(resumable, local=local) if resumable else {}
+        probes.update({job.id: CheckpointProbeResult.found() for job in ready_jobs})
         continuable = [
             job for job in resumable if probes[job.id].status != CheckpointProbeStatus.ABSENT
         ]
         continue_ids: frozenset[UUID] = frozenset()
-        kept: dict[UUID, JobInputTexts] = {}
-        if continuable:
-            answer = self._ask_continue_or_start_again(
-                continuable, probes, ended_jobs, analysis_note=analysis_note
-            )
-            if answer is None:
-                return None
-            if answer == "continue":
-                continue_ids = frozenset(job.id for job in continuable)
-                kept_inputs = self._kept_relaxation_inputs(continuable)
-                if kept_inputs is None:
+        kept_inputs, blocked, unchanged = self._continuation_check([*continuable, *ready_jobs])
+        for job in (job for job in [*continuable, *ready_jobs] if job.id in local):
+            last = self._last_run_in_folder(job)
+            if last is not None and is_cluster_job(last):
+                blocked[job.id] = CHECKPOINT_OLDER_THAN_INPUTS
+                unchanged -= {job.id}
+        # A ready job of a row that already ran, unedited since it was made
+        # ready to continue, continues without a second question.
+        settled = frozenset(
+            job.id for job in ready_jobs if job.id in unchanged and not self._is_planned(job)
+        )
+        asked = [*continuable, *(job for job in ready_jobs if job.id not in settled)]
+        running = [*ended_jobs, *(job for job in ready_jobs if job.id not in settled)]
+        affected_jobs = [*running, *replaced_jobs]
+        if asked:
+            can_continue = [job for job in asked if job.id not in blocked]
+            blocked_jobs = [(job, blocked[job.id]) for job in asked if job.id in blocked]
+            if can_continue:
+                answer = self._ask_continue_or_start_again(
+                    can_continue,
+                    probes,
+                    running,
+                    blocked=blocked_jobs,
+                    analysis_note=analysis_note,
+                )
+                if answer is None:
                     return None
-                kept = kept_inputs
-        elif any(has_unretrieved_cluster_output(job) for job in ended_jobs) or analysis_note:
+                if answer == "continue":
+                    continue_ids = frozenset(job.id for job in can_continue)
+            elif not self._confirm_start_again(
+                affected_jobs, analysis_note=analysis_note, blocked=blocked_jobs
+            ):
+                return None
+        elif (
+            any(has_unretrieved_cluster_output(job) for job in ended_jobs)
+            or analysis_note
+            # Run locally, output retrieved from a cluster run here would go unasked.
+            or any(
+                job.id in local
+                and is_cluster_job(self._last_run_in_folder(job) or job)
+                and self._holds_output(job)
+                for job in ended_jobs
+            )
+        ):
             if not self._confirm_start_again(affected_jobs, analysis_note=analysis_note):
                 return None
+        continue_ids |= settled
+        kept: dict[UUID, JobInputTexts] = {
+            job_id: inputs for job_id, inputs in kept_inputs.items() if job_id in continue_ids
+        }
         return RunAgainPlan(
             continue_job_ids=continue_ids,
-            start_again_job_ids=(frozenset(job.id for job in ended_jobs) - continue_ids) | replaced,
+            start_again_job_ids=(frozenset(job.id for job in running) - continue_ids) | replaced,
             apply=self._apply_run_again,
             keep_continued_inputs=partial(self._write_kept_inputs, kept),
             continued_inputs=dict(kept),
@@ -2371,13 +2591,26 @@ class JobsController(QObject):
         controller: RelaxationController,
         key: object,
         old: JobInputTexts,
+        *,
+        rendered: JobInputTexts | None = None,
+        job: Job | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
-        The row's inputs rebuilt from the row, with the project defaults it
+        The row's inputs (``rendered`` when the submission has already built
+        them, else rebuilt from the row, which expands the whole
+        configuration), with the project defaults it
         inherits rather than sets (cut-off, k-point grid, functional and their
         either-or partners) kept as ``old``, the run's inputs, hold them: a
         default adopted or changed since the run does not reach a continuation.
+        When the job that last ran in ``job``'s folder
+        (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.last_run_in_folder`)
+        is another job (an edited row's new job, or a row bound to an earlier
+        job again), the folder's inputs are that run's: only the defaults the
+        row inherited for it too
+        (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings_for_job`)
+        are kept, and none when it or its row is not found. Returning a setting
+        to the project default, or setting it on the row, is then an edit.
         ``None`` when the row cannot be rendered.
         """
 
@@ -2385,43 +2618,116 @@ class JobsController(QObject):
         if settings is None:
             return None
         values, advanced = settings
-        rendered = controller.render_row_inputs(key, values, advanced, already_stored=True)
+        if rendered is None:
+            rendered = controller.render_row_inputs(key, values, advanced, already_stored=True)
         if rendered is None:
             return None
-        kept_names = inherited_project_default_names(set(values) | set(advanced))
+        names = set(values) | set(advanced)
+        last = controller.last_run_in_folder(job) if job is not None else None
+        if last is None and job is not None and controller.planned_job(job.id) is None:
+            last = job  # A job of the project with no recorded run: its own files.
+        if job is None or (last is not None and last.id == job.id):
+            earlier: tuple[Mapping[str, object], Sequence[str]] | None = ({}, ())
+        else:
+            earlier = controller.row_settings_for_job(last) if last is not None else None
+        kept_names = (
+            inherited_project_default_names(names | set(earlier[0]) | set(earlier[1]))
+            if earlier is not None
+            else frozenset()
+        )
         return overlay_job_inputs(rendered, old, kept_names), kept_names
 
-    def _kept_relaxation_inputs(self, jobs: Sequence[Job]) -> dict[UUID, JobInputTexts] | None:
-        """Return the inputs each continuing relaxation in ``jobs`` writes.
+    def _last_run_in_folder(self, job: Job) -> Job | None:
+        controller = owning_controller(self._deps.workflow_controllers(), job)
+        return controller.last_run_in_folder(job) if controller is not None else None
 
-        See :meth:`_kept_row_inputs`. Jobs of other workflows are left out;
-        their inputs are rebuilt from their rows. ``None``, after saying so,
-        when a relaxation's inputs cannot be read or its row cannot be
-        rendered: it is not continued with values its run may never have used.
+    def _holds_output(self, job: Job) -> bool:
+        """Return whether ``job``'s local folder holds files besides its inputs."""
+
+        folder = self._deps.job_output_directory(job)
+        if folder is None or not folder.is_dir():
+            return False
+        inputs = {f"{self._deps.job_seed_name(job)}{suffix}" for suffix in (".cell", ".param")}
+        return any(path.name not in inputs for path in folder.iterdir())
+
+    def _is_planned(self, job: Job) -> bool:
+        """Return whether ``job`` is a new row's job the submission in progress planned."""
+
+        return planned_job_entry(self._deps.workflow_controllers(), job) is not None
+
+    def _continuation_check(
+        self, jobs: Sequence[Job]
+    ) -> tuple[dict[UUID, JobInputTexts], dict[UUID, tuple[str, ...]], frozenset[UUID]]:
+        """Compare what continuing each of ``jobs`` writes with the inputs its run used.
+
+        Returns the inputs each continuing relaxation keeps
+        (:meth:`_kept_row_inputs`; other jobs' inputs are rebuilt from their
+        rows, as the submission plans them), and the jobs that cannot continue:
+        each with the settings that differ and a continuation would not apply
+        (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`),
+        or with none when its run's inputs cannot be read or its new ones
+        cannot be built, so nothing can be compared; and the jobs whose inputs
+        do not differ at all. A ready job's "run inputs" are the ones in its
+        folder, beside the checkpoint.
         """
 
         kept: dict[UUID, JobInputTexts] = {}
-        unreadable: list[Job] = []
+        blocked: dict[UUID, tuple[str, ...]] = {}
+        unchanged: set[UUID] = set()
         for job in jobs:
-            controller = self._relaxation_controller(job.workflow_stage)
-            key = self._relaxation_row_key_for_job(job) if controller is not None else None
-            if controller is None or key is None:
-                continue
             output_dir = self._deps.job_output_directory(job)
             old = (
                 read_job_inputs(output_dir, self._deps.job_seed_name(job))
                 if output_dir is not None
                 else None
             )
-            result = self._kept_row_inputs(controller, key, old) if old is not None else None
-            if result is None:
-                unreadable.append(job)
+            new = self._continuation_inputs(job, old) if old is not None else None
+            if old is None or new is None:
+                blocked[job.id] = ()
                 continue
-            kept[job.id] = result[0]
-        if unreadable:
-            self._report_unreadable_relaxation_inputs(unreadable)
-            return None
-        return kept
+            if self._relaxation_controller(job.workflow_stage) is not None:
+                kept[job.id] = new
+            names = settings_kept_from_checkpoint(old, new)
+            if names:
+                blocked[job.id] = names
+            elif not inputs_differ(old, new):
+                unchanged.add(job.id)
+        return kept, blocked, frozenset(unchanged)
+
+    def _continuation_inputs(self, job: Job, old: JobInputTexts) -> JobInputTexts | None:
+        """Return the inputs continuing ``job`` writes, or ``None`` when they cannot be built.
+
+        Starts from the inputs the submission in progress plans for it; a
+        relaxation's keep the project defaults it inherits as ``old`` holds
+        them (:meth:`_kept_row_inputs`), and are rebuilt from its row when
+        nothing was planned.
+        """
+
+        spec = planned_job_spec(self._deps.workflow_controllers(), job)
+        planned: JobInputTexts | None = None
+        if spec is not None:
+            try:
+                cell, param = render_job(spec)
+            except ValueError:
+                return None
+            planned = JobInputTexts(cell=cell, param=param)
+        controller = self._relaxation_controller(job.workflow_stage)
+        if controller is None:
+            return planned
+        entry = planned_job_entry(self._deps.workflow_controllers(), job)
+        key = entry.key if entry is not None else self._relaxation_row_key_for_job(job)
+        result = (
+            self._kept_row_inputs(
+                controller,
+                key,
+                old,
+                rendered=planned,
+                job=job,
+            )
+            if key is not None
+            else None
+        )
+        return result[0] if result is not None else None
 
     def _report_unreadable_relaxation_inputs(self, jobs: Sequence[Job]) -> None:
         text = (
@@ -2516,21 +2822,26 @@ class JobsController(QObject):
         probes: Mapping[UUID, CheckpointProbeResult],
         ended_jobs: Sequence[Job],
         *,
+        blocked: Sequence[tuple[Job, tuple[str, ...]]] = (),
         analysis_note: str = "",
     ) -> str | None:
         """Ask whether ``continuable`` continue from their previous run's files.
 
         ``continuable`` are the jobs with a checkpoint, or whose checkpoint
-        could not be checked, which the question says. The rest of
-        ``ended_jobs`` start again whatever the answer. Returns ``"continue"``,
-        ``"start_again"``, or ``None`` when the user cancels. ``Continue``,
-        which deletes nothing, is the default, unless a job's output may still
-        be on its cluster unretrieved or an affected grouped analysis will be
-        cleared: then the question says so and ``Cancel`` is the default.
+        could not be checked, which the question says, and whose inputs a
+        continuation applies. ``blocked`` are the jobs with a checkpoint that
+        cannot continue, with their reasons (:func:`cannot_continue_lines`). The
+        rest of ``ended_jobs`` start again whatever the answer. Returns
+        ``"continue"``, ``"start_again"``, or ``None`` when the user cancels.
+        ``Continue``, which deletes nothing, is the default, unless a blocked
+        job's checkpoint would be deleted, a job's output may still be on its
+        cluster unretrieved or an affected grouped analysis will be cleared:
+        then the question says so and ``Cancel`` is the default.
         """
 
         count = len(continuable)
         charges = job_charge_states(self._document, ended_jobs)
+        labels = {job.id: job_display_label(job, charges) for job in ended_jobs}
         subject = (
             f"'{job_confirmation_label(continuable[0], charges)}'"
             if count == 1
@@ -2558,9 +2869,18 @@ class JobsController(QObject):
         lines = [checkpoint_line([probes[job.id] for job in continuable]), "\n".join(choices)]
         if count > 1 and (summary := job_charge_summary(continuable, charges)):
             lines.insert(0, summary)
-        others = len(ended_jobs) - count
+        blocked_line, blocked_details = cannot_continue_lines(blocked, labels)
+        if blocked:
+            restarted = "it" if len(blocked) == 1 else "them"
+            checkpoints = "its checkpoint" if len(blocked) == 1 else "their checkpoints"
+            counted = job_charge_summary([job for job, _names in blocked], charges)
+            lines.append(
+                f"{blocked_line} Continue and Start again both start {restarted} again, "
+                f"deleting {checkpoints}." + (f" {counted}" if counted and len(blocked) > 1 else "")
+            )
+        others = len(ended_jobs) - count - len(blocked)
         if others:
-            ids = {job.id for job in continuable}
+            ids = {job.id for job in continuable} | {job.id for job, _names in blocked}
             remaining = job_charge_summary(
                 [job for job in ended_jobs if job.id not in ids], charges
             )
@@ -2579,16 +2899,25 @@ class JobsController(QObject):
             "Run again",
             f"{subject} did not finish. Continue from the previous run's files, or start again?",
             [("continue", "Continue"), ("start_again", "Start again"), ("cancel", "Cancel")],
-            default="cancel" if (note or analysis_note) else "continue",
+            default="cancel" if (note or analysis_note or blocked) else "continue",
             escape="cancel",
             detail="\n\n".join(lines),
+            detailed_text=blocked_details,
             destructive=("start_again",),
         )
         return None if answer == "cancel" else answer
 
-    def _confirm_start_again(self, jobs: Sequence[Job], *, analysis_note: str = "") -> bool:
-        """Confirm starting ``jobs`` again when output may be unretrieved or an analysis is cleared.
+    def _confirm_start_again(
+        self,
+        jobs: Sequence[Job],
+        *,
+        analysis_note: str = "",
+        blocked: Sequence[tuple[Job, tuple[str, ...]]] = (),
+    ) -> bool:
+        """Confirm starting ``jobs`` again over a checkpoint, unretrieved output or an analysis.
 
+        Asked when no job can continue: ``blocked`` are those with a checkpoint
+        that cannot (:func:`cannot_continue_lines`), and the question says why.
         Starting again gives a cluster job a fresh remote folder (so output that
         finished there but was never retrieved could no longer be fetched) and
         clears any grouped relaxation analysis holding a restarted muon
@@ -2596,13 +2925,23 @@ class JobsController(QObject):
         """
 
         charges = job_charge_states(self._document, jobs)
+        labels = {job.id: job_display_label(job, charges) for job in jobs}
         subject = (
             f"'{job_confirmation_label(jobs[0], charges)}'"
             if len(jobs) == 1
             else plural(len(jobs), "job")
         )
-        # Asked only when no job has a checkpoint, so it names none.
-        lines = ["Start again deletes the previous output and rebuilds the inputs from the row."]
+        blocked_line, blocked_details = cannot_continue_lines(blocked, labels)
+        if blocked:
+            counted = job_charge_summary([job for job, _names in blocked], charges)
+            if counted and 1 < len(blocked) < len(jobs):
+                blocked_line = f"{blocked_line} {counted}"
+            lines = [blocked_line, START_AGAIN_LINE]
+        else:
+            # No job has a checkpoint, so the line names none.
+            lines = [
+                "Start again deletes the previous output and rebuilds the inputs from the row."
+            ]
         if len(jobs) > 1 and (summary := job_charge_summary(jobs, charges)):
             lines.insert(0, summary)
         output_note = unretrieved_output_note(list(jobs), action="Starting again")
@@ -2616,6 +2955,7 @@ class JobsController(QObject):
             f"Start {subject} again?",
             "\n\n".join(lines),
             "Start again",
+            detailed_text=blocked_details,
         )
 
     def _continue_relaxation_checkpoint_probe(self, job: Job) -> CheckpointProbeResult:
@@ -2645,12 +2985,16 @@ class JobsController(QObject):
             for controller in self._deps.workflow_controllers()
         )
 
-    def _checkpoint_probes(self, jobs: Sequence[Job]) -> dict[UUID, CheckpointProbeResult]:
+    def _checkpoint_probes(
+        self, jobs: Sequence[Job], *, local: Collection[UUID] = ()
+    ) -> dict[UUID, CheckpointProbeResult]:
         """Probe several jobs' ``{seed}.check`` files, with one remote round trip.
 
-        Per job this is exactly :meth:`_continue_relaxation_checkpoint_probe`;
-        every probed cluster path goes into a single remote check, so a batch
-        resubmission waits once rather than once per job.
+        Per job this is exactly :meth:`_continue_relaxation_checkpoint_probe`,
+        except that a job in ``local``, about to run locally, is probed in its
+        local folder wherever it last ran; every probed cluster path goes into
+        a single remote check, so a batch resubmission waits once rather than
+        once per job.
         """
 
         probes: dict[UUID, CheckpointProbeResult] = {}
@@ -2661,7 +3005,7 @@ class JobsController(QObject):
                 probes[job.id] = CheckpointProbeResult.absent()
                 continue
             seed_name = self._deps.job_seed_name(job)
-            if (job.execution_target or "").strip().casefold() == "local":
+            if job.id in local or (job.execution_target or "").strip().casefold() == "local":
                 output_dir = self._deps.job_output_directory(job)
                 if output_dir is None:
                     probes[job.id] = CheckpointProbeResult.unavailable(
@@ -2766,7 +3110,9 @@ class JobsController(QObject):
         )
 
         kept = (
-            self._kept_row_inputs(controller, key, old_inputs) if old_inputs is not None else None
+            self._kept_row_inputs(controller, key, old_inputs, job=job)
+            if old_inputs is not None
+            else None
         )
         if output_dir is None or old_inputs is None or kept is None:
             self._report_unreadable_relaxation_inputs([job])
@@ -2788,6 +3134,8 @@ class JobsController(QObject):
             execution_target=job.execution_target,
             reused_directory=reused_directory,
             analysis_note=self._analysis_note_for_jobs([job]),
+            # Only an ended row can run again, so only it can start again.
+            can_start_again=job.status == JobStatus.ENDED,
             parent=self._parent(),
         )
         try:

@@ -27,7 +27,11 @@ from mufinder.app.failed_job_dialog import FailedJobAction
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
-from mufinder.app.workflow_submission import READY_WORKFLOW_ROW_STATUSES
+from mufinder.app.workflow_submission import (
+    READY_WORKFLOW_ROW_STATUSES,
+    job_confirmation_label,
+)
+from mufinder.services.source_candidates import job_charge_states
 from mufinder.app.main_window import MainWindow
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
@@ -782,6 +786,87 @@ def test_running_jobs_again_refreshes_the_lazily_created_workflow_views(
     assert phonon_job.status == JobStatus.DEFINED
     assert table.item(0, status_col).text() != "failed"
     assert energy_barriers_refreshed
+
+
+@pytest.mark.parametrize(
+    ("row_settings", "remove_param", "expected"),
+    [
+        (None, False, "continue"),
+        # The SCF cycles apply to a continued phonon job, as the mixing does.
+        ({"max_scf_cycles": 90}, False, "continue"),
+        # A phonon job's list leaves out the smearing, so the job starts again.
+        ({"smearing_width": {"value": 0.2, "unit": "eV"}}, False, "smearing width"),
+        # Without the run's inputs nothing can be compared.
+        (None, True, "not compared"),
+    ],
+    ids=["unedited", "scf-cycles", "smearing", "inputs-missing"],
+)
+def test_a_phonon_job_continues_only_when_continuing_applies_its_changes(
+    main_window,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    row_settings: dict[str, object] | None,
+    remove_param: bool,
+    expected: str,
+) -> None:
+    from mufinder.app.workflow_config_codecs import store_workflow_row_configuration
+    from tests.support.jobs import set_job_state
+    from tests.support.main_window import open_project_with_host, stage_quantum_row
+
+    window = main_window
+    service, document, host = open_project_with_host(window, tmp_path)
+    definition, candidate, _singlepoint = stage_quantum_row(window, service, document)
+    candidate.structure.parent_structure_id = host.id
+    candidate.site.source_structure_id = host.id
+    controller = window._quantum_corrections_controller
+    choose_page_sites(controller, [c.key for c in controller.candidates()])
+    (phonon_job,) = controller.materialize([candidate.key])
+    set_job_state(phonon_job, "failed")
+    job_dir = window._job_output_directory(phonon_job)
+    seed = window._job_seed_name(phonon_job)
+    (job_dir / f"{seed}.check").write_bytes(b"checkpoint")
+    if remove_param:
+        (job_dir / f"{seed}.param").unlink()
+    if row_settings is not None:
+        store_workflow_row_configuration(
+            controller.active_definition(),
+            candidate.key,
+            {"parameter_values": row_settings, "added_advanced": sorted(row_settings)},
+        )
+    controller.refresh_view()
+    asked = _answer_run_again(monkeypatch, "continue" if expected == "continue" else "cancel")
+    confirmed: list[tuple] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, *prompt, **_kwargs: confirmed.append(prompt) or False,
+    )
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._jobs.handle_dashboard_action("resubmit", [phonon_job.id])
+
+    assert (job_dir / f"{seed}.check").is_file()
+    if expected == "continue":
+        (question,) = asked
+        assert question["default"] == "continue"
+        assert confirmed == []
+        assert submitted == [[phonon_job]]
+        if row_settings is not None:
+            assert "MAX_SCF_CYCLES : 90" in (job_dir / f"{seed}.param").read_text(encoding="utf-8")
+        return
+    assert submitted == []
+    assert asked == []
+    ((_title, text, detail, _label),) = confirmed
+    # The phonon job takes its source relaxation's charge state: badged here, in words below.
+    charges = job_charge_states(window._document, [phonon_job])
+    assert charges[phonon_job.id] == "positive_muon"
+    assert text == f"Start '{job_confirmation_label(phonon_job, charges)}' again?"
+    reason = (
+        "the input files of its run could not be read or its new ones built"
+        if expected == "not compared"
+        else f"its {expected} changed since its run"
+    )
+    assert detail.startswith(f"'{phonon_job.label} (positive muon)' cannot continue: {reason}")
 
 
 def test_running_a_failed_row_again_repaints_its_status_for_the_same_job(
@@ -3064,7 +3149,8 @@ def test_start_again_end_to_end_clears_grouped_analysis_and_combines_unretrieved
         tmp_path, job_status=JobStatus.ENDED, checkpoint=False
     )
     job.execution_target = "alpha"
-    job.remote_directory = "/remote/work/site1"
+    # The remote folder is named for the seed, as every submission names it.
+    job.remote_directory = "/remote/work/positivemuon_Site_1"
     job.end_reason = EndReason.INTERRUPTED
     expected_analysis_note = (
         "The grouping of analysis 'Positive muon analysis' will be cleared and its "
@@ -3084,7 +3170,7 @@ def test_start_again_end_to_end_clears_grouped_analysis_and_combines_unretrieved
     monkeypatch.setattr(
         window._jobs,
         "_checkpoint_probes",
-        lambda jobs: {item.id: CheckpointProbeResult.absent() for item in jobs},
+        lambda jobs, **_where: {item.id: CheckpointProbeResult.absent() for item in jobs},
     )
     confirmed: list[tuple] = []
     monkeypatch.setattr(

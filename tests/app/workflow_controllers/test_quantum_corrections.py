@@ -1390,7 +1390,7 @@ def test_quantum_controller_dismissed_failed_job_resubmits_without_a_new_job(
 
     start_again = start_again_by_reset(service)
 
-    def _reset(jobs):
+    def _reset(jobs, **_where):
         reset.append(list(jobs))
         return start_again(jobs)
 
@@ -1953,7 +1953,7 @@ def test_running_an_edited_row_starts_its_completed_job_again(
     asked_plans: list[list[Job]] = []
     local = RecordingBackend()
 
-    def _cancel(jobs):
+    def _cancel(jobs, **_where):
         asked_plans.append(list(jobs))
         return None
 
@@ -4616,7 +4616,7 @@ def test_mode_only_change_on_completed_row_submits_with_real_move_aware_folder_r
 
     resubmitted: list[list[UUID]] = []
 
-    def _prepare_resub(jobs):
+    def _prepare_resub(jobs, **_where):
         resubmitted.append([job.id for job in jobs])
         return RunAgainPlan(
             start_again_job_ids=frozenset(job.id for job in jobs),
@@ -4851,7 +4851,7 @@ def test_geometry_invalidated_completed_row_requires_confirmation_before_replaci
         local_backend=local_backend,
         job_output_directory=_resolve_dir,
         job_seed_name=_resolve_seed,
-        prepare_jobs_for_resubmission=lambda jobs: RunAgainPlan(
+        prepare_jobs_for_resubmission=lambda jobs, **_where: RunAgainPlan(
             start_again_job_ids=frozenset(job.id for job in jobs),
             apply=lambda _cont, restarted, _cleaned: [
                 setattr(job, "status", JobStatus.DEFINED) for job in restarted
@@ -5183,7 +5183,7 @@ def test_ensure_and_run_muon_hessian_returns_false_when_resubmission_cancelled_o
         document,
         output_root,
         local_backend=local_cancelled,
-        prepare_jobs_for_resubmission=lambda _jobs: None,
+        prepare_jobs_for_resubmission=lambda _jobs, **_where: None,
     )
     (ended_job,) = ctrl_cancelled.materialize([relaxed_ts_key])
     set_job_state(ended_job, "failed")
@@ -5421,7 +5421,7 @@ def test_ensure_and_run_muon_hessian_cancelled_dialog_and_never_launches_full_ce
         local_backend=local2,
         job_output_directory=_resolve_dir,
         job_seed_name=lambda job: job_seed(holders, job, _resolve_dir),
-        prepare_jobs_for_resubmission=lambda jobs: RunAgainPlan(
+        prepare_jobs_for_resubmission=lambda jobs, **_where: RunAgainPlan(
             start_again_job_ids=frozenset(job.id for job in jobs),
             apply=lambda _cont, restarted, _cleaned: [
                 setattr(job, "status", JobStatus.DEFINED) for job in restarted
