@@ -1294,24 +1294,22 @@ class JobsController(QObject):
                 submit_items, prepared_by_job
             )
             failed_submit.extend(batch_failed)
+        # The cancels asked for during the submission go at once, ahead of any
+        # warning the report opens. Once the window is closing, the worker takes
+        # no more work.
+        if cancels and not self._cluster_runner.closing:
+            self._cluster_runner.cancel(cancels)
 
-        try:
-            self._refresh_all_workflow_views()
-            self._report_cluster_submission(
-                plan,
-                submitted_jobs=submitted_jobs,
-                failed_submit=failed_submit,
-                labels=[job.label for job in jobs],
-                cluster_name=selected_cluster.name,
-                success_message=success_message,
-                cancelling=len(cancels),
-            )
-        finally:
-            # The cancels asked for during the submission go once it is reported,
-            # so what the scheduler answers is shown after the submission's summary.
-            # Once the window is closing, the worker takes no more work.
-            if cancels and not self._cluster_runner.closing:
-                self._cluster_runner.cancel(cancels)
+        self._refresh_all_workflow_views()
+        self._report_cluster_submission(
+            plan,
+            submitted_jobs=submitted_jobs,
+            failed_submit=failed_submit,
+            labels=[job.label for job in jobs],
+            cluster_name=selected_cluster.name,
+            success_message=success_message,
+            cancelling=len(cancels),
+        )
         return len(submitted_jobs)
 
     def _castep_executable_ready(self) -> bool:
@@ -1488,15 +1486,32 @@ class JobsController(QObject):
     ) -> None:
         """Report a dispatched cluster submission and record what was submitted.
 
-        Warns about the plan's missing input directories and every failed
-        submission (``labels`` are the submitted jobs' labels), lists the jobs
-        skipped because their remote directory already exists, then records the
-        submitted jobs in the journal, autosaves and shows the status-bar summary
-        (``success_message`` when given). ``cancelling`` counts the submitted
-        jobs whose cancel goes once they are reported; the summary says it
-        was requested, since the scheduler has not confirmed it yet.
+        Records the submitted jobs in the journal, autosaves and shows the
+        status-bar summary (``success_message`` when given), then warns about
+        the plan's missing input directories and every failed submission
+        (``labels`` are the submitted jobs' labels) and lists the jobs skipped
+        because their remote directory already exists. ``cancelling`` counts
+        the submitted jobs whose cancel was sent after they were submitted; the
+        summary says it was requested. It is written before any warning runs an
+        event loop, so a cancel the scheduler answers meanwhile (confirmed or
+        failed) is recorded and shown after it.
         """
 
+        if submitted_jobs:
+            if self._job_execution.record_submission(submitted_jobs, cluster_name):
+                self._deps.refresh_journal_view()
+            self._deps.persist_document_ui_state(
+                failure_message="Submitted cluster jobs, but autosave failed."
+            )
+            submitted = len(submitted_jobs)
+            message = (
+                success_message(submitted, cluster_name)
+                if success_message is not None
+                else f"Submitted {plural(submitted, 'cluster job')} on {cluster_name}"
+            )
+            if cancelling:
+                message += f"; cancellation requested for {plural(cancelling, 'job')}"
+            self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
         if plan.missing:
             QMessageBox.warning(
                 self._parent(),
@@ -1518,21 +1533,6 @@ class JobsController(QObject):
                 "Some jobs were not submitted because their remote directories already exist:\n"
                 + "\n".join(plan.skipped),
             )
-        if submitted_jobs:
-            if self._job_execution.record_submission(submitted_jobs, cluster_name):
-                self._deps.refresh_journal_view()
-            self._deps.persist_document_ui_state(
-                failure_message="Submitted cluster jobs, but autosave failed."
-            )
-            submitted = len(submitted_jobs)
-            message = (
-                success_message(submitted, cluster_name)
-                if success_message is not None
-                else f"Submitted {plural(submitted, 'cluster job')} on {cluster_name}"
-            )
-            if cancelling:
-                message += f"; cancellation requested for {plural(cancelling, 'job')}"
-            self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
 
     def _connect_for_cluster_submission(
         self, cluster: ClusterConfig, dialog_credentials: SSHCredentials | None

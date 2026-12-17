@@ -488,12 +488,16 @@ A cancel asked for while a job is being submitted, by that Cancel or by
 the scheduler yet, since the job has no scheduler job ID. The jobs controller
 remembers the job, on the GUI thread only, and a job asked about twice is
 remembered once. When ``job_submit_finished`` brings its scheduler job ID,
-the submission is recorded as usual (``finalize_cluster_submission``), and
-once the submission is reported the cancel goes through
+the submission is recorded as usual (``finalize_cluster_submission``). As
+soon as the batch's dialog has stopped waiting, before the submission is
+reported and while the window is not closing, the cancel goes through
 ``ClusterController.cancel`` with that ID and the job's cluster, as any cancel
 does: ``job_cancelled`` ends the job, and a refusal, a lost connection or
-another cluster is reported by ``cancels_failed``. The submission's
-status bar summary then adds ``cancellation requested for N jobs``.
+another cluster is reported by ``cancels_failed``. The report records the
+submitted jobs in the journal, autosaves and shows its status bar summary,
+which adds ``cancellation requested for N jobs``, before any of its warnings
+runs an event loop, so the scheduler's answer is recorded and shown after
+them.
 The cancel is sent even when the project was closed or replaced meanwhile,
 since the user asked for it. When the submission fails there is nothing to
 cancel: the failure is reported as usual and the request is dropped, and a

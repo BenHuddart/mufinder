@@ -2765,7 +2765,8 @@ def slow_submission(main_window, tmp_path, cluster_worker, monkeypatch):
     submission window shows that job, and then fails it when ``fails`` is set.
     A label given again submits the job it named before.
     ``release`` set to False keeps it held after ``during`` too, until the test
-    sets ``gate``. Every cancel the worker makes, the usual one and one for a
+    sets ``gate``. The submit of each label in ``rejected`` fails at once, and
+    ``on_warning(title)`` runs while a warning is shown. Every cancel the worker makes, the usual one and one for a
     batch given up on, goes into ``cluster_worker.events``, so they can be
     counted; ``messages`` holds every status bar message, ``warnings`` the
     titles of the warnings shown.
@@ -2785,6 +2786,8 @@ def slow_submission(main_window, tmp_path, cluster_worker, monkeypatch):
         ids={"a": "1001", "b": "4242", "c": "5005"},
         held=None,
         fails=False,
+        rejected=set(),
+        on_warning=None,
         messages=[],
         warnings=[],
     )
@@ -2798,6 +2801,8 @@ def slow_submission(main_window, tmp_path, cluster_worker, monkeypatch):
     def submit(**kwargs):  # on the cluster worker
         seed = kwargs["seed_name"]
         state.submitted.append(seed)
+        if seed in state.rejected:
+            raise RuntimeError("sbatch: error: invalid account")
         if seed == state.held:
             state.gate.wait(5)
             if state.fails:
@@ -2810,11 +2815,13 @@ def slow_submission(main_window, tmp_path, cluster_worker, monkeypatch):
         "cancel_scheduler_job",
         lambda remote_job_id: cluster_worker.events.append(("cancel", remote_job_id)),
     )
-    monkeypatch.setattr(
-        jobs_controller_module,
-        "show_detailed_warning",
-        lambda _parent, title, *_args, **_kwargs: state.warnings.append(title),
-    )
+
+    def warn(_parent, title, *_args, **_kwargs):
+        state.warnings.append(title)
+        if state.on_warning is not None:
+            state.on_warning(title)
+
+    monkeypatch.setattr(jobs_controller_module, "show_detailed_warning", warn)
     window.statusBar().messageChanged.connect(state.messages.append)
 
     def run(labels, *, held=None, during=None, release=True, fails=False, **options):
@@ -2928,6 +2935,65 @@ def test_a_cancel_asked_for_while_a_job_is_submitted_is_sent_once_it_has_a_job_i
     )
     assert slow_submission.messages[-1] == "Cancelled cluster job b"
     assert slow_submission.warnings == []
+
+
+@pytest.mark.parametrize("cancel", ["confirmed", "connection lost"])
+def test_a_cancel_reaches_the_cluster_while_the_submission_failure_is_shown(
+    main_window, slow_submission, cluster_worker, cancel
+):
+    # Job a is rejected and b's cancel was asked for while it was submitted. The
+    # cancel does not wait for the failure warning to be dismissed. Its answer,
+    # arriving while the warning is open, is recorded and shown after the
+    # submission's summary, once.
+    window = main_window
+    seen: list[tuple] = []
+
+    def while_warning_open(title):
+        if title == "Cluster submission failed":
+            _drain_worker(window)
+            b = next(job for job in slow_submission.doc.jobs.values() if job.label == "b")
+            seen.append((_cancels(cluster_worker), job_status_word(b)))
+
+    if cancel == "connection lost":
+        cluster_worker.dropping = {"4242"}
+    slow_submission.rejected = {"a"}
+    slow_submission.on_warning = while_warning_open
+    jobs = slow_submission.run(
+        ("a", "b"), held="b", during=lambda jobs: window._jobs.cancel_jobs([jobs["b"]])
+    )
+    _drain_worker(window)
+
+    confirmed = cancel == "confirmed"
+    assert seen == [([("cancel", "4242")], "cancelled" if confirmed else "queued")]
+    assert _cancels(cluster_worker) == [("cancel", "4242")]
+    summary = "Submitted 1 cluster job on alpha; cancellation requested for 1 job"
+    if not confirmed:
+        # It may still run, so it stays active; the failure is reported once.
+        assert slow_submission.warnings == [
+            "Cluster submission failed",
+            "Cluster cancellation failed",
+        ]
+        assert slow_submission.messages[-2:] == [
+            summary,
+            "Could not cancel 1 job on alpha: the connection was lost",
+        ]
+        assert job_status_word(jobs["b"]) == "queued"
+        return
+    assert slow_submission.warnings == ["Cluster submission failed"]
+    assert slow_submission.messages[-2:] == [summary, "Cancelled cluster job b"]
+    assert window._dashboard_flush_pending
+    window._flush_dashboard()
+    reopened = slow_submission.service.load_project(slow_submission.doc.project_root)
+    saved = reopened.jobs[jobs["b"].id]
+    assert job_status_word(saved) == "cancelled" and saved.remote_job_id == "4242"
+    # The journal records the submission, then the cancel.
+    b_id = jobs["b"].id
+    events = [
+        record.action
+        for record in reopened.provenance
+        if record.job_id == b_id or str(b_id) in str(record.parameters)
+    ]
+    assert events == ["submit_jobs", "job_cancelled"]
 
 
 def test_a_cancel_asked_for_while_a_submission_fails_is_dropped(
