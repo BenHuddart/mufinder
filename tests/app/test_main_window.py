@@ -78,6 +78,7 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.domain.cluster import ClusterConfig
 from mufinder.services.cluster_runner import CheckTarget, ClusterJobRunner
+from mufinder.services.cluster_submission_planner import ClusterSubmissionPlan
 from mufinder.services.job_execution_controller import ClusterJobSubmission
 from tests.support.cluster_ssh import FakeSSH
 from tests.support.dashboard import row_actions
@@ -911,14 +912,19 @@ def _prepared_cluster_jobs(window: MainWindow, labels: list[str]) -> tuple[list,
     service = window._project_service
     items: list[dict[str, object]] = []
     prepared_by_job: dict = {}
-    for label in labels:
-        job = service.add_job(
+    jobs = [
+        service.add_job(
             window._document,
             label=label,
             workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
             calc_type="castep_convergence_cutoff",
             execution_target="alpha",
         )
+        for label in labels
+    ]
+    # An accepted submission saves its defined jobs before it prepares them.
+    service.save_project(window._document)
+    for label, job in zip(labels, jobs, strict=True):
         prepared = window._job_execution.prepare_cluster_submission(
             ClusterJobSubmission(
                 job=job,
@@ -939,16 +945,33 @@ def _prepared_cluster_jobs(window: MainWindow, labels: list[str]) -> tuple[list,
     return items, prepared_by_job
 
 
+_CUT_OFF_NOTE = "Its submission was cut off while MuFinder was closing; it may be running on alpha."
+
+
 def _saved_job(window: MainWindow, label: str) -> Job:
     saved = ProjectService().load_project(window._document.project_root)
     return next(job for job in saved.jobs.values() if job.label == label)
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("ending", ["answered", "freed", "still-stuck"])
+@pytest.mark.parametrize(
+    ("ending", "answer"),
+    [
+        ("answered", "nothing"),
+        ("answered", "save"),
+        ("answered", "discard"),
+        ("at-question", "discard"),
+        ("freed", "nothing"),
+        ("freed", "discard"),
+        ("still-stuck", "nothing"),
+        ("still-stuck", "discard"),
+    ],
+)
 def test_closing_during_a_cluster_submission_saves_what_each_job_became(
-    visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch, ending: str
+    visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch, ending: str, answer: str
 ) -> None:
+    # What the cluster made of a job it was sent is recorded whatever the
+    # answer to the save question; "Don't save" still drops the user's edits.
     window = visible_project_window
     window._document.ui_state.pop("changed_viewer_choice")
     _quick_cluster_shutdown(monkeypatch)
@@ -973,28 +996,72 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         monkeypatch.setattr(window, "_closing_wait", answering_wait)
     monkeypatch.setattr(cluster.runner, "submit", lambda **_kwargs: cluster.stick("4242"))
     items, prepared_by_job = _prepared_cluster_jobs(window, ["in_hand", "not_reached"])
-    on_disk: dict[str, Job] = {}
+    asked: list[str] = []
+
+    def answer_question(*_args, **_kwargs) -> str:
+        asked.append(answer)
+        if ending == "at-question":
+            # The batch ends while the question is open, so closing finds none.
+            cluster.release.set()
+            deadline = time.monotonic() + 5.0
+            while window._cluster_runner._batches and time.monotonic() < deadline:
+                QApplication.processEvents()
+            assert not window._cluster_runner._batches
+        return answer
+
+    asked: list[str] = []
+    if answer != "nothing":
+        window._document.ui_state["unrelated_edit"] = True
+        monkeypatch.setattr(
+            main_window_module.workflow_table_utils, "confirm_choice", answer_question
+        )
+    after_close: list = []
 
     def close_while_stuck() -> None:
         if not cluster.stalled.is_set():
             QTimer.singleShot(10, close_while_stuck)
             return
         assert window.close() is True
-        on_disk.update({label: _saved_job(window, label) for label in ("in_hand", "not_reached")})
+        after_close.append(ProjectService().load_project(window._document.project_root))
         if ending == "still-stuck":
             # Stands in for the application quitting, which ends the dialog's wait.
             window._cluster_runner.blockSignals(False)
             cluster.release.set()
 
     QTimer.singleShot(0, close_while_stuck)
-    window._jobs._run_cluster_submit_batch(items, prepared_by_job)
+    submitted, failed, _cancels = window._jobs._run_cluster_submit_batch(items, prepared_by_job)
+    # The submission then reports what it sent, as it does once the window has closed.
+    monkeypatch.setattr(jobs_controller_module, "show_detailed_warning", lambda *_a, **_k: None)
+    window._jobs._report_cluster_submission(
+        ClusterSubmissionPlan(),
+        submitted_jobs=submitted,
+        failed_submit=failed,
+        labels=["in_hand", "not_reached"],
+        cluster_name="alpha",
+        success_message=None,
+    )
+    reopened = ProjectService().load_project(window._document.project_root)
+    on_disk = {job.label: job for job in reopened.jobs.values()}
 
+    assert asked == ([] if answer == "nothing" else [answer])
+    assert ("unrelated_edit" in after_close[0].ui_state) is (answer == "save")
+    assert ("unrelated_edit" in reopened.ui_state) is (answer == "save")
     not_reached = on_disk["not_reached"]
-    assert not_reached.status == JobStatus.ENDED
-    assert not_reached.end_reason == EndReason.SUBMISSION
-    assert not_reached.error_message == cluster_controller_module.CLOSED_BEFORE_SUBMITTING
+    if ending == "at-question":
+        # Both were submitted before the close began.
+        assert not_reached.remote_job_id == "4242"
+    elif answer == "discard":
+        # Never sent, so it is left as the user last saved it.
+        assert not_reached.status == JobStatus.DEFINED
+    else:
+        assert not_reached.status == JobStatus.ENDED
+        assert not_reached.end_reason == EndReason.SUBMISSION
+        assert not_reached.error_message == cluster_controller_module.CLOSED_BEFORE_SUBMITTING
     in_hand = on_disk["in_hand"]
-    if ending == "answered":
+    if ending != "at-question":
+        # The close wrote it; the report after the batch changed nothing.
+        assert {job.label: job for job in after_close[0].jobs.values()}["in_hand"] == in_hand
+    if ending in ("answered", "at-question"):
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.QUEUED)
         assert in_hand.remote_job_id == "4242"
     else:
@@ -1002,11 +1069,11 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         # scheduler job ID, which the next open shows with a marker.
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.SUBMITTING)
         assert not in_hand.remote_job_id
+        assert in_hand.last_status_message == _CUT_OFF_NOTE
     cluster.finish(window)
 
 
 _COMPLETE_OUTPUT = Path(__file__).parents[1] / "fixtures" / "uep" / "Si2.castep"
-_CUT_OFF_NOTE = "Its submission was cut off while MuFinder was closing; it may be running on alpha."
 
 
 def _fast_submission_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:

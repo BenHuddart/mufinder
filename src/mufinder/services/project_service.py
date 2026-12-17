@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 import copy
 from dataclasses import dataclass
 from datetime import datetime
@@ -1212,6 +1212,36 @@ class ProjectService:
             if self._upgrade_half_written(document):
                 raise
             _LOG.info("Left a tidied project unwritten: %s", exc)
+
+    def save_job_records(self, document: ProjectDocument, job_ids: Collection[UUID]) -> None:
+        """Write the records of the jobs ``job_ids`` and of their runs, and nothing else.
+
+        For a project closed without saving while a cluster submission was
+        under way: what the cluster made of a job it was sent (its scheduler
+        job ID, its state) is kept, so the job can still be checked and
+        cancelled, while every other unsaved change is left unwritten. Only
+        jobs already on disk are written, so no record is written without the
+        records it refers to. A project that opening upgraded and no save has
+        written yet is left as it is, since it is written whole or not at all.
+        """
+
+        root_key = self._resolved_root(document.project_root)
+        if (
+            document.pending_migration_save
+            or root_key in self._pending_migration_save
+            or root_key in self._upgraded_from_schema
+        ):
+            return
+        store = ProjectStore(document.project_root)
+        wanted = {job_id for job_id in job_ids if self.is_saved(document, "jobs", job_id)}
+        records = [("jobs", job) for job in document.jobs.values() if job.id in wanted]
+        records += [("runs", run) for run in document.runs.values() if run.job_id in wanted]
+        for entity_type, entity in records:
+            payload = to_jsonable(entity)
+            store.write_entity(entity_type, str(entity.id), payload)
+            self._content_hashes[(root_key, entity_type, str(entity.id))] = self._payload_hash(
+                payload
+            )
 
     def _upgrade_half_written(self, document: ProjectDocument) -> bool:
         root_key = self._resolved_root(document.project_root)

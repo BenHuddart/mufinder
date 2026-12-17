@@ -5896,3 +5896,47 @@ def test_load_reconciles_newer_legacy_edits_into_existing_schema11_durable_rows(
         again.magnetic_field_rows[page_row.id].nuclear_relaxation_options
         == reloaded_page.nuclear_relaxation_options
     )
+
+
+@pytest.mark.parametrize("migration_pending", [False, True], ids=["current", "migration-pending"])
+def test_saving_job_records_writes_those_jobs_and_their_runs_and_nothing_else(
+    tmp_path: Path, migration_pending: bool
+) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "records.mufinder", "Records")
+
+    def add(label: str) -> Job:
+        return service.add_job(
+            doc,
+            label=label,
+            workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+            calc_type="castep_convergence_cutoff",
+            execution_target="alpha",
+        )
+
+    sent, other = add("sent"), add("other")
+    service.save_project(doc)
+    never_saved = add("never_saved")
+    for job in (sent, other):
+        service.submit_job(job)
+    service.mark_job_active(sent, JobActivity.QUEUED, remote_job_id="4242")
+    run = CalculationRun(job_id=sent.id, status=JobStatus.ACTIVE)
+    doc.runs[run.id] = run
+    doc.ui_state["unrelated_edit"] = True
+    doc.pending_migration_save = migration_pending
+
+    service.save_job_records(doc, [sent.id, never_saved.id])
+
+    on_disk = ProjectService().load_project(doc.project_root)
+    assert "unrelated_edit" not in on_disk.ui_state
+    assert never_saved.id not in on_disk.jobs
+    assert on_disk.jobs[other.id].status == JobStatus.DEFINED
+    if migration_pending:
+        # Such a project is written whole or not at all.
+        assert on_disk.jobs[sent.id].status == JobStatus.DEFINED
+        assert run.id not in on_disk.runs
+    else:
+        assert on_disk.jobs[sent.id].remote_job_id == "4242"
+        assert on_disk.runs[run.id].job_id == sent.id
+    # Everything else is still unsaved.
+    assert service.unsaved_changes(doc) is UnsavedChanges.UI_STATE

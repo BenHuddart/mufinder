@@ -1672,6 +1672,13 @@ class JobsController(QObject):
         if submitted_jobs:
             if self._job_execution.record_submission(submitted_jobs, cluster_name):
                 self._deps.refresh_journal_view()
+            if self._cluster_runner.closing and self._document is not None:
+                # Kept even when the user closed with "Don't save", when the save below writes nothing.
+                try:
+                    sent = [job.id for job in submitted_jobs]
+                    self._project_service.save_job_records(self._document, sent)
+                except (OSError, ValueError):
+                    _LOG.warning("Could not record the jobs sent to a cluster", exc_info=True)
             self._deps.persist_document_ui_state(
                 failure_message="Submitted cluster jobs, but autosave failed."
             )

@@ -977,6 +977,7 @@ class MainWindow(QMainWindow):
         answer: str | None = None
         if self._document is not None and self.isVisible():
             answer = self._answer_for_saving_on_close()
+            self._close_discarded = answer == "discard"  # No autosave may write the project now.
             if answer == "cancel":
                 self._resume_after_abandoned_close()
                 event.ignore()
@@ -1017,7 +1018,7 @@ class MainWindow(QMainWindow):
         cluster_runner = getattr(self, "_cluster_runner", None)
         if cluster_runner is not None:
             cluster_runner.shutdown(wait=self._closing_wait())
-            if cluster_runner.results_arrived_while_closing:
+            if cluster_runner.results_arrived_while_closing or answer == "discard":
                 self._save_what_arrived_while_closing(answer)
         super().closeEvent(event)
 
@@ -1047,28 +1048,27 @@ class MainWindow(QMainWindow):
     def _save_what_arrived_while_closing(self, answer: str | None) -> None:
         """Save what changed after the close's save, once the cluster worker stopped.
 
-        A submission's scheduler job ID, say, applied while closing waited for
-        the worker; called only when such a result arrived. Skipped when the
-        user chose not to save. Nothing can be
-        shown now, so a failure is only logged.
+        A submission's scheduler job ID, say. After ``Don't save`` only the records of
+        the jobs sent are written. Nothing can be shown now, so a failure is only logged.
         """
 
         if answer is None:
             self._flush_dashboard()
             return
-        if answer == "discard" or self._document is None:
+        if self._document is None:
             return
         changes = self._project_service.unsaved_changes(self._document)
-        if changes is UnsavedChanges.NONE:
-            return
         try:
-            if changes is UnsavedChanges.TIDYING:
+            if answer == "discard":
+                sent = self._cluster_runner.jobs_sent_when_closing
+                self._project_service.save_job_records(self._document, sent)
+            elif changes is UnsavedChanges.TIDYING:
                 self._project_service.save_tidying(self._document)
-            else:
+            elif changes is not UnsavedChanges.NONE:
                 self._project_service.save_project(self._document)
         except (OSError, ValueError):
             _LOG.warning(
-                "Could not save the cluster results that arrived while closing", exc_info=True
+                "Could not save what arrived from the cluster while closing", exc_info=True
             )
 
     def _answer_for_saving_on_close(self) -> str:
@@ -1657,7 +1657,7 @@ class MainWindow(QMainWindow):
         self._refresh_navigator()
 
     def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
-        if self._document is None:
+        if self._document is None or getattr(self, "_close_discarded", False):
             return
         self._uep_controller.flush_analysis_dialogs()
         try:
