@@ -296,6 +296,7 @@ def test_relaxation_widget_lattice_columns_fit_a_value_and_its_change(qapp) -> N
         }
     )
     widget.show()
+    QApplication.processEvents()
     table = widget._table
     metrics = table.fontMetrics()
 

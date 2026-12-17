@@ -152,6 +152,15 @@ class TestWidgetStateRoundTrip:
         assert by_label["Imported Host_1"]["import_batch_id"] == str(BATCH_ID)
         assert by_label["Site 1"]["imported"] is False
         assert by_label["Site 1"]["import_batch_id"] is None
+        # The imported row's label is set in italics, the native one upright.
+        table = widget._table
+        italic = {
+            table.item(row, widget._LABEL_COLUMN).text(): table.item(row, widget._LABEL_COLUMN)
+            .font()
+            .italic()
+            for row in range(table.rowCount())
+        }
+        assert italic == {"Imported Host_1": True, "Site 1": False}
 
     def test_a_malformed_batch_id_in_widget_state_keeps_the_row_imported(self, main_window) -> None:
         widget = main_window._muon_relaxation_view

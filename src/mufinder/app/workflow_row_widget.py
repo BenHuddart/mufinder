@@ -623,19 +623,6 @@ class RowTableWidget(QWidget):
         )
         return table
 
-    def _italicise_read_only_labels(self) -> None:
-        """Set each read-only row's label in italics: it keeps the name it arrived with."""
-
-        for table in self._all_tables():
-            for row in range(table.rowCount()):
-                item = table.item(row, self._LABEL_COLUMN)
-                if item is None or item.font().italic():
-                    continue
-                if self._row_is_read_only(item.data(Qt.ItemDataRole.UserRole)):
-                    font = item.font()
-                    font.setItalic(True)
-                    item.setFont(font)
-
     def _all_tables(self) -> tuple[QTableWidget, ...]:
         return self._tables
 

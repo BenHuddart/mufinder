@@ -2387,7 +2387,7 @@ def _content(table: QTableWidget, column: int) -> int:
 
 
 def test_balance_table_columns_fits_contents_and_gives_the_main_column_the_spare(
-    qapp, designed_text_scale
+    qapp, restore_app_theme, designed_text_scale
 ) -> None:
     long_note = "a long free-text note " * 20
     table = _balanced_table(note=long_note)

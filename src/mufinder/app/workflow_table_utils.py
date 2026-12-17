@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 from typing import Callable
 
@@ -692,6 +693,7 @@ class _SpareColumnWidthDistributor(QObject):
         self._user_resized: set[int] = set()
         self._applying = False
         self._pending = False
+        self._pass = 0
         self._pending_after_drag = False
         self._connections: list[QMetaObject.Connection] = []
 
@@ -816,10 +818,19 @@ class _SpareColumnWidthDistributor(QObject):
         if self._cache_floors and column in self._measured:
             return self._measured[column]
         header = table.horizontalHeader()
-        width = max(header.sectionSizeHint(column), table.sizeHintForColumn(column))
-        holds_widgets = self._balanced and any(
-            table.cellWidget(row, column) is not None for row in range(table.rowCount())
+        widgets = (
+            [table.cellWidget(row, column) for row in range(table.rowCount())]
+            if self._balanced
+            else []
         )
+        holds_widgets = False
+        for widget in widgets:
+            if widget is not None:
+                # Measure a new cell widget as it will be drawn, styled, so the
+                # column is not sized again once it is shown.
+                widget.ensurePolished()
+                holds_widgets = True
+        width = max(header.sectionSizeHint(column), table.sizeHintForColumn(column))
         if self._cache_floors:
             self._measured[column] = (width, holds_widgets)
         return width, holds_widgets
@@ -859,13 +870,24 @@ class _SpareColumnWidthDistributor(QObject):
                 return
         self._schedule_redistribute()
 
-    def _schedule_redistribute(self) -> None:
-        if self._pending or self._pending_after_drag or not shiboken6.isValid(self):
+    def _schedule_redistribute(self, *, again: bool = False) -> None:
+        """Size the columns once control returns to the event loop.
+
+        ``again`` replaces a pass already scheduled with one that runs after the
+        events posted since, such as the layout of a table just shown.
+        """
+
+        if self._pending_after_drag or not shiboken6.isValid(self):
+            return
+        if self._pending and not again:
             return
         self._pending = True
-        QTimer.singleShot(0, self, self._run_scheduled)
+        self._pass += 1
+        QTimer.singleShot(0, self, partial(self._run_scheduled, self._pass))
 
-    def _run_scheduled(self) -> None:
+    def _run_scheduled(self, scheduled_pass: int) -> None:
+        if scheduled_pass != self._pass:
+            return
         self._pending = False
         self._redistribute()
 
@@ -1027,8 +1049,11 @@ class _SpareColumnWidthDistributor(QObject):
                 if not (self._cache_floors and self._pending):
                     self._redistribute()
             elif kind == QEvent.Type.Show:
-                self._redistribute()
-                self._schedule_redistribute()
+                # A balanced table waits for one pass after the layout has
+                # given the newly shown table its size.
+                if not self._balanced:
+                    self._redistribute()
+                self._schedule_redistribute(again=self._balanced)
             elif kind == QEvent.Type.LayoutRequest and self._balanced:
                 # A cell widget's size changed: measure the widget columns again.
                 for column in [

@@ -353,10 +353,20 @@ class _GroupedCoordinateHeader(QHeaderView):
         text = self.model().headerData(
             logical_index, self.orientation(), Qt.ItemDataRole.DisplayRole
         )
-        label_rect = QRect(rect)
+        # A column of numbers right-aligns its label as its cells; the rest centre it.
+        alignment = self.model().headerData(
+            logical_index, self.orientation(), Qt.ItemDataRole.TextAlignmentRole
+        )
+        horizontal = Qt.AlignmentFlag.AlignHCenter
+        if alignment is not None and Qt.AlignmentFlag(int(alignment)) & Qt.AlignmentFlag.AlignRight:
+            horizontal = Qt.AlignmentFlag.AlignRight
+        margin = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderMargin, None, self)
+        label_rect = QRect(rect).adjusted(margin, 0, -margin, 0)
         label_rect.setTop(rect.top() + rect.height() // 2)
         painter.drawText(
-            label_rect, Qt.AlignmentFlag.AlignCenter, "" if text is None else str(text)
+            label_rect,
+            horizontal | Qt.AlignmentFlag.AlignVCenter,
+            "" if text is None else str(text),
         )
         painter.restore()
 
@@ -1714,4 +1724,3 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                         pass
                 self._insert_row(row_id, label, table=table)
             self._last_seen_row_matrices = dict(self._supercells.matrices)
-        self._italicise_read_only_labels()

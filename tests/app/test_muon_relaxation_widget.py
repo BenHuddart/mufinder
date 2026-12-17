@@ -135,6 +135,64 @@ def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> 
     view.close()
 
 
+def test_muon_table_sizes_its_columns_once_when_the_first_sites_arrive(qapp) -> None:
+    view = MuonRelaxationWidget()
+    view.resize(1000, 670)
+    view.show()
+    QApplication.processEvents()
+    table = view._table
+    widths: list[int] = []
+    table.horizontalHeader().sectionResized.connect(
+        lambda column, _old, new: column == view._LABEL_COLUMN and widths.append(new)
+    )
+
+    # The tabs show with the first row; the columns wait for the layout to size
+    # the table rather than fitting its first, provisional geometry.
+    view.add_staged_sites(
+        [
+            {
+                "id": str(uuid4()),
+                "label": f"Attached-F Site {index}",
+                "fractional_position": [0.1, 0.2, 0.3],
+            }
+            for index in range(8)
+        ]
+    )
+    for _ in range(4):
+        QApplication.processEvents()
+
+    assert len(widths) == 1, widths
+    assert table.horizontalHeader().length() == table.viewport().width()
+    view.close()
+
+
+def test_muon_table_paints_final_coordinate_labels_where_their_numbers_sit(qapp) -> None:
+    view = MuonRelaxationWidget()
+    view.resize(1000, 400)
+    view.show()
+    QApplication.processEvents()
+    header = view._table.horizontalHeader()
+    image = header.grab().toImage()
+    background = image.pixelColor(header.sectionViewportPosition(2) + 2, image.height() - 6)
+
+    def ink_centre(column: int) -> float:
+        left = header.sectionViewportPosition(column)
+        width = header.sectionSize(column)
+        inked = [
+            x
+            for x in range(left + 2, left + width - 2)
+            for y in range(image.height() // 2 + 2, image.height() - 2)
+            if image.pixelColor(x, y) != background
+        ]
+        return (sum(inked) / len(inked) - left) / width
+
+    # The initial fX keeps its label centred; the final fX, a column of
+    # right-aligned numbers, paints its label at the right.
+    assert ink_centre(view._INITIAL_FX_COLUMN) == pytest.approx(0.5, abs=0.1)
+    assert ink_centre(view._FINAL_FX_COLUMN) > 0.6
+    view.close()
+
+
 def test_muon_table_preserves_dragged_supercell_width_across_resizes(designed_text_scale) -> None:
     view = MuonRelaxationWidget()
     view.add_staged_sites(
