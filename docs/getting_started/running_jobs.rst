@@ -1229,7 +1229,10 @@ Relaxation inputs, and those of a Quantum Corrections phonon job, contain
 ``CONTINUATION : DEFAULT``, so such a job run in its own folder resumes from
 the ``{seed}.check`` file its previous run left there. That includes the new
 job of an edited row, run locally in the folder the earlier job used; on a
-cluster a new job gets a new remote folder and nothing resumes. When at least
+cluster a new job gets a new remote folder and nothing resumes. The comparison
+below uses the ``.cell`` and ``.param`` in the folder, so for a row that ran
+locally, then on a cluster, then locally again, choose ``Start again``: the
+cluster submission rewrote those files beside the older local checkpoint. When at least
 one of the jobs has a checkpoint, or its checkpoint could not be checked (a
 cluster job while its cluster is not connected), MuFinder asks once, in ``Run
 again``:

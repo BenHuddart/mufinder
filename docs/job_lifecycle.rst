@@ -879,10 +879,10 @@ Every route that continues a job applies it:
   again`` or ``Cancel``. An unedited job has no difference, so its question is
   unchanged.
 - A ready job that would resume from a checkpoint is compared the same way.
-  Editing a row with ``Configure…``, a table edit or a batch edit gives it a
-  new definition, and the row a new job in the folder its earlier job ran in
-  (``folder_sharers``); run locally, CASTEP would resume from the ``.check``
-  left there. ``WorkflowJobController.submit`` hands such a job to
+  Editing a row with ``Configure…``, a table edit or a batch edit changes the
+  page's form; its ``Run`` registers a new definition, and the row a new job in
+  the folder its earlier job ran in (``folder_sharers``); run locally, CASTEP
+  would resume from the ``.check`` left there. ``WorkflowJobController.submit`` hands such a job to
   ``prepare_jobs_for_resubmission`` with the ended ones: locally when its
   folder holds ``{seed}.check``, on a cluster when it was made ready to
   continue in its own remote folder (a new job gets a new remote folder and
@@ -894,7 +894,11 @@ Every route that continues a job applies it:
   ``Continue relaxation…`` whose submission was cancelled, and whose inputs
   have not changed since, continues without a question. ``Continue`` writes,
   as for an ended relaxation, the project defaults the row inherits as the
-  folder's inputs hold them. The earlier job keeps its record.
+  folder's inputs hold them. The earlier job keeps its record. The folder's
+  ``.cell`` and ``.param`` stand for the checkpoint's run, so a row run on a
+  cluster in between (whose submission rewrites them beside an older local
+  checkpoint) can be compared with the wrong inputs; starting such a row again
+  is the safe choice.
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
   ``+ Add parameter``), says in a line that changing another needs ``Start

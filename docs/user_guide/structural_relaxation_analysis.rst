@@ -750,12 +750,13 @@ changes`` reads ``No parameter changes.``:
   changed since. Their editors open on the run's values. A keyword the run
   left to CASTEP stays out of the files, although its editor shows a starting
   value.
-- A setting the row stores itself is written as the row holds it. Editing the
-  row in its table or its ``Configure…`` dialog instead gives the row a new job
-  in the same folder, so the row reads ``ready`` and ``Continue relaxation…``
-  is not offered; its ``Run`` asks whether to continue from the checkpoint
-  there when the edit is one of the settings below, and offers only ``Start
-  again`` otherwise (see :doc:`/getting_started/running_jobs`).
+- A setting the row stores itself is written as the row holds it, as it was
+  when the job last ran or continued. An edit made in the row's table or its
+  ``Configure…`` dialog since then is not part of a continuation: the row reads
+  ``ready``, and its ``Run`` gives it a new job in the same folder and asks
+  whether to continue from the checkpoint there when the edit is one of the
+  settings below, or offers only ``Start again`` otherwise (see
+  :doc:`/getting_started/running_jobs`).
 - Only what you change in the dialog changes on top of that: an edited value
   or an added advanced parameter, among the settings below. Resetting an
   edited parameter returns it to the run's value. Your edits are stored on the
