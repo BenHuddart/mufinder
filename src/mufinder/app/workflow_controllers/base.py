@@ -69,7 +69,11 @@ from mufinder.services.job_file_cleanup import (
     JobFileCleanup,
 )
 from mufinder.services.job_file_export import JobFilesExport, job_files_export
-from mufinder.services.job_monitoring import awaits_cluster_answer, job_resumes_from_checkpoint
+from mufinder.services.job_monitoring import (
+    awaits_cluster_answer,
+    job_resumes_from_checkpoint,
+    removal_unretrieved_note,
+)
 from mufinder.services.job_paths import free_job_seed, job_output_directory, job_seed_name
 from mufinder.services.job_results import find_job_derived_structure
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
@@ -1418,20 +1422,25 @@ class WorkflowJobController:
         )
 
     def removal_note(self, keys: Sequence[object]) -> str:
-        """Return what removing the rows of ``keys`` does to the relaxation analyses, or ``""``.
+        """Return what removing the rows of ``keys`` does beyond them and their jobs, or ``""``.
 
-        For the page's confirmation: a relaxation job that leaves the project
-        leaves every analysis holding it, which clears that analysis's
-        grouping and its Muon Sites summary pin
+        For the page's confirmation and its scope question. A relaxation job
+        that leaves the project leaves every analysis holding it, which clears
+        that analysis's grouping and its Muon Sites summary pin
         (:func:`~mufinder.services.analysis_workspaces.relaxation_removal_note`).
+        A job that may still have output on its cluster gets a warning like
+        the one ``Dismiss`` gives
+        (:func:`~mufinder.services.job_monitoring.removal_unretrieved_note`).
         """
 
+        jobs = [job for item in self.removal_items(keys) for job in item.jobs]
         document = self._context.document()
-        if not has_analysis_workspaces(document):
-            return ""
-        return relaxation_removal_note(
-            document, [job.id for item in self.removal_items(keys) for job in item.jobs]
+        analyses = (
+            relaxation_removal_note(document, [job.id for job in jobs])
+            if has_analysis_workspaces(document)
+            else ""
         )
+        return " ".join(part for part in (analyses, removal_unretrieved_note(jobs)) if part)
 
     def row_removal_items(
         self,

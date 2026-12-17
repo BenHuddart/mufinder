@@ -23,6 +23,7 @@ from enum import StrEnum
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job
+from mufinder.domain.text import plural
 from mufinder.domain.workflows import calc_type_spec, stage_spec
 
 STALENESS_THRESHOLD_SECONDS = 180
@@ -419,6 +420,17 @@ def cluster_output_judged(job: Job) -> bool:
     )
 
 
+def _unretrieved_output(jobs: Sequence[Job]) -> tuple[list[Job], str]:
+    """Return the jobs in ``jobs`` with unretrieved output and their clusters, first seen first."""
+
+    unretrieved = [job for job in jobs if has_unretrieved_cluster_output(job)]
+    clusters: dict[str, str] = {}
+    for job in unretrieved:
+        target = job.execution_target.strip()
+        clusters.setdefault(target.casefold(), target)
+    return unretrieved, " or ".join(clusters.values())
+
+
 def unretrieved_output_note(
     jobs: Sequence[Job], *, prompt_job_count: int | None = None, action: str = "Dismissing"
 ) -> str:
@@ -433,14 +445,9 @@ def unretrieved_output_note(
     output" only when the prompt is about a single job.
     """
 
-    unretrieved = [job for job in jobs if has_unretrieved_cluster_output(job)]
+    unretrieved, where = _unretrieved_output(jobs)
     if not unretrieved:
         return ""
-    clusters: dict[str, str] = {}
-    for job in unretrieved:
-        target = job.execution_target.strip()
-        clusters.setdefault(target.casefold(), target)
-    where = " or ".join(clusters.values())
     if (len(jobs) if prompt_job_count is None else prompt_job_count) == 1:
         return (
             f"Its output may still be on {where} and has not been retrieved. {action} "
@@ -452,6 +459,25 @@ def unretrieved_output_note(
         f"retrieved. {action} does not retrieve it; use Check now or Refresh queue first "
         "to keep "
         f"the {'result' if count == 1 else 'results'}."
+    )
+
+
+def removal_unretrieved_note(jobs: Sequence[Job]) -> str:
+    """Return the warning a removal of ``jobs`` gives for their unretrieved output, or ``""``.
+
+    For the confirmation that removes rows or a sweep with their jobs. It
+    counts the jobs being removed whose output may still be on a cluster and
+    names them as such, so it reads the same whatever sentence comes before it.
+    """
+
+    unretrieved, where = _unretrieved_output(jobs)
+    if not unretrieved:
+        return ""
+    count = len(unretrieved)
+    return (
+        f"The output of {plural(count, 'job')} being removed may still be on {where} and has "
+        "not been retrieved. Removing does not retrieve it; use Check now or Refresh queue "
+        f"first to keep the {'result' if count == 1 else 'results'}."
     )
 
 

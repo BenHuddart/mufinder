@@ -52,6 +52,21 @@ def set_job_state(job: Job, word: str) -> Job:
     return job
 
 
+def leave_output_on_cluster(job: Job, cluster: str = "SCARF") -> Job:
+    """Make ``job`` a cluster job that stopped with its output never retrieved.
+
+    MuFinder lost track of it, and its remote folder may still hold the output
+    (:func:`~mufinder.services.job_monitoring.has_unretrieved_cluster_output`).
+    """
+
+    set_job_state(job, "stopped")
+    job.end_reason = EndReason.INTERRUPTED
+    job.execution_target = cluster
+    job.remote_job_id = "4127731"
+    job.remote_directory = f"/remote/{job.label}"
+    return job
+
+
 def make_job(
     label: str = "job",
     *,

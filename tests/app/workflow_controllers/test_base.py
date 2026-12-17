@@ -42,7 +42,7 @@ from mufinder.app.workflow_controllers.base import (
     validate_controller_artifacts,
 )
 
-from tests.support.jobs import make_job, set_job_state
+from tests.support.jobs import leave_output_on_cluster, make_job, set_job_state
 from mufinder.app.workflow_submission import RunAgainPlan
 from tests.support.controllers import (
     FakeRowState,
@@ -1286,6 +1286,43 @@ def test_a_row_whose_files_cannot_be_updated_stays_and_the_others_go(
     assert window.warnings[0][1].startswith("Could not update files for point b:")
     assert window.reports == ["Removed 2 points"]
     assert (window.dashboard_refreshes, page.refreshed) == (1, 1)
+
+
+_STRANDED_NOTE = (
+    "The output of {count} being removed may still be on SCARF and has not been retrieved. Removing does not retrieve "
+    "it; use Check now or Refresh queue first to keep the {result}."
+)
+
+
+@pytest.mark.parametrize(
+    ("stranded", "keys", "expected"),
+    [
+        ((), ["a", "b"], ""),
+        (("a",), ["b"], ""),
+        (("a",), ["a"], _STRANDED_NOTE.format(count="1 job", result="result")),
+        (
+            ("a",),
+            ["a", "b"],
+            _STRANDED_NOTE.format(count="1 job", result="result"),
+        ),
+        (
+            ("a", "b"),
+            ["a", "b"],
+            _STRANDED_NOTE.format(count="2 jobs", result="results"),
+        ),
+    ],
+)
+def test_the_removal_note_warns_of_output_left_on_a_cluster(
+    tmp_path: Path, stranded: tuple[str, ...], keys: list[str], expected: str
+) -> None:
+    page, _window, _document, _root, jobs = _removal_page(tmp_path, "a", "b")
+    for label, job in jobs.items():
+        if label in stranded:
+            leave_output_on_cluster(job)
+        else:
+            set_job_state(job, "completed")
+
+    assert page.removal_note(keys) == expected
 
 
 def test_the_removal_status_counts_the_rows_that_went(tmp_path: Path) -> None:

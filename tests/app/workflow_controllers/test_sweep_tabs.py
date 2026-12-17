@@ -45,7 +45,7 @@ from tests.support.convergence_sweeps import (
     sweep_page,
 )
 from tests.support.dashboard import job_row, open_context_menu, run_button
-from tests.support.jobs import set_job_state
+from tests.support.jobs import leave_output_on_cluster, set_job_state
 from tests.support.main_window import open_project_with_host
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
@@ -346,11 +346,33 @@ def test_renaming_the_unstored_sweep_names_its_first_run(
 # -- Remove Sweep ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", SWEEPS)
+@pytest.mark.parametrize(
+    ("kind", "stranded", "detail"),
+    [
+        *((kind, 0, "It holds 3 jobs.") for kind in SWEEPS),
+        (
+            "cutoff",
+            1,
+            "It holds 3 jobs. The output of 1 job being removed may still be on SCARF and has not "
+            "been retrieved. Removing does not retrieve it; use Check now or Refresh queue "
+            "first to keep the result.",
+        ),
+        (
+            "kpoint",
+            2,
+            "It holds 3 jobs. The output of 2 jobs being removed may still be on SCARF and has not "
+            "been retrieved. Removing does not retrieve it; use Check now or Refresh queue "
+            "first to keep the results.",
+        ),
+    ],
+)
 def test_remove_sweep_declined_keeps_everything(
-    main_window, tmp_path, monkeypatch, kind: str
+    main_window, tmp_path, monkeypatch, kind: str, stranded: int, detail: str
 ) -> None:
     page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    # A check changes the jobs just before the question; the page has not redrawn yet.
+    for job in list(jobs.values())[:stranded]:
+        leave_output_on_cluster(job)
     prompts: list[tuple[str, str, str, str]] = []
 
     def _decline(_parent, title, text, detail="", accept_label="Remove", *args, **kwargs):
@@ -361,9 +383,7 @@ def test_remove_sweep_declined_keeps_everything(
 
     _menu_action(page, 0, "Remove sweep").trigger()
 
-    assert prompts == [
-        ("Remove sweep", "Remove sweep 'sweep'?", "It holds 3 jobs.", "Remove sweep")
-    ]
+    assert prompts == [("Remove sweep", "Remove sweep 'sweep'?", detail, "Remove sweep")]
     assert _tab_names(page) == ["sweep", "Sweep 2"]
     assert all(job.id in main_window._document.jobs for job in jobs.values())
 

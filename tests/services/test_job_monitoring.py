@@ -28,10 +28,11 @@ from mufinder.services.job_monitoring import (
     job_where_text,
     jobs_in_states,
     parse_scheduler_elapsed_seconds,
+    removal_unretrieved_note,
     submission_cut_off_message,
     unretrieved_output_note,
 )
-from tests.support.jobs import make_job
+from tests.support.jobs import leave_output_on_cluster, make_job
 
 _NOW = datetime(2026, 7, 4, 12, 0, tzinfo=UTC)
 
@@ -299,6 +300,30 @@ def test_unretrieved_note_names_the_action_it_warns_about() -> None:
 
     assert "Dismissing does not retrieve it" in unretrieved_output_note(jobs)
     assert "Resetting does not retrieve it" in unretrieved_output_note(jobs, action="Resetting")
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        (("stranded",), "The output of 1 job being removed may still be on SCARF"),
+        # It counts the jobs with unretrieved output, whatever else goes.
+        (("stranded", "completed"), "The output of 1 job being removed may still be on SCARF"),
+        (("stranded", "stranded"), "The output of 2 jobs being removed may still be on SCARF"),
+        (("completed", "defined"), ""),
+    ],
+)
+def test_a_removal_warns_of_output_left_on_a_cluster(words, expected) -> None:
+    jobs = [
+        leave_output_on_cluster(make_job(f"j{index}"))
+        if word == "stranded"
+        else make_job(f"j{index}", status=word)
+        for index, word in enumerate(words)
+    ]
+
+    note = removal_unretrieved_note(jobs)
+
+    assert note.startswith(expected)
+    assert ("Removing does not retrieve it" in note) is bool(expected)
 
 
 @pytest.mark.parametrize(

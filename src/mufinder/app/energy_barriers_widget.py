@@ -1751,6 +1751,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             remover.cancelled_job_count(keys),
             noun=("hop", "hops"),
             submitted_jobs=remover.submitted_job_count(keys),
+            note=remover.removal_note(keys),
         )
 
     def _path_removal_consequence(self, keys: Sequence[str]) -> str:
@@ -1777,6 +1778,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         settled = max(submitted_jobs, displayed_submitted) - cancelling
         if settled > 0:
             parts.append(submitted_jobs_text(settled))
+        parts.append(remover.removal_note(keys))
         said = " ".join(part for part in parts if part)
         return said[:1].lower() + said[1:] if said else ""
 

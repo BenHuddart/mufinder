@@ -469,6 +469,11 @@ right-click menu, or Delete/Backspace):
   confirmation, so you are not asked twice. When removing rows, that prompt
   names each choice that would cancel a queued or running job and says how
   many (and, on the convergence pages, any jobs that stay in the project).
+- Removing rows or a convergence sweep says, in the same confirmation, when
+  a job it removes may still have output on its cluster, as ``Dismiss`` does,
+  counting those jobs (``The output of 1 job being removed may still be on
+  …``): removing does not retrieve it, so use ``Check now`` or ``Refresh
+  queue`` first to keep the result.
 - A single-row ``Cancel`` or ``Dismiss`` on the Job Dashboard, and ``Cancel``
   or ``Dismiss`` in a workflow table's or the dashboard's right-click menu, ask
   before acting, as does Delete or Backspace on the dashboard. Running a job

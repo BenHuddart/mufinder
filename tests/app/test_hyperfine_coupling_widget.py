@@ -314,7 +314,13 @@ def test_every_removal_entry_point_confirms_and_delegates_to_row_remover(
         removed.append(list(keys))
         widget.set_sources([row for row in widget._source_rows if row.key not in keys])
 
-    widget.set_row_remover(StubRowRemover(_drop, cancelling=lambda keys: int("a" in keys)))
+    widget.set_row_remover(
+        StubRowRemover(
+            _drop,
+            cancelling=lambda keys: int("a" in keys),
+            note=lambda keys: "Its output may still be on SCARF." if "a" in keys else "",
+        )
+    )
     widget.set_sources([_source_row("a", status="running"), _completed_row("b")])
     open_and_take_focus(widget)
     try:
@@ -337,9 +343,10 @@ def test_every_removal_entry_point_confirms_and_delegates_to_row_remover(
             trigger(open_row_menu(widget._sources_table, row=0), "Remove")
 
         assert len(confirmed_destructive_actions) == 1
-        assert (
-            "queued or running and will be cancelled" in confirmed_destructive_actions[0]["detail"]
-        )
+        detail = confirmed_destructive_actions[0]["detail"]
+        assert "queued or running and will be cancelled" in detail
+        # The remover's note (its unretrieved output) ends the confirmation.
+        assert detail.endswith(" Its output may still be on SCARF.")
         assert removed == [["a"]]
         assert [row.key for row in widget._source_rows] == ["b"]
     finally:
@@ -479,6 +486,7 @@ def test_multi_row_x_scope_prompt_discloses_submitted_jobs(
         StubRowRemover(
             lambda _keys: None,
             submitted=lambda keys: len(keys),
+            note=lambda keys: f"The output of 1 of these {len(keys)} jobs may still be on SCARF.",
         )
     )
     widget.set_sources(
@@ -509,6 +517,11 @@ def test_multi_row_x_scope_prompt_discloses_submitted_jobs(
     assert len(details) == 1
     assert "2 submitted jobs will be removed." in details[0]
     assert "1 submitted job will be removed." in details[0]
+    # The remover's note ends what each choice does, for that choice's own rows.
+    assert [line.rsplit(". ", 1)[1] for line in details[0].splitlines()] == [
+        "The output of 1 of these 2 jobs may still be on SCARF.",
+        "The output of 1 of these 1 jobs may still be on SCARF.",
+    ]
 
 
 def test_set_sources_preserves_keyboard_focus_on_row_button_across_rebuild(qapp) -> None:
