@@ -254,6 +254,8 @@ def test_clearing_the_structure_keeps_the_dragged_split(qapp) -> None:
 
     widget.set_structure(None)
     qapp.processEvents()
+    widget.set_structure(host)
+    qapp.processEvents()
 
     assert widget._atom_table.width() == dragged
 
@@ -364,10 +366,25 @@ def test_facts_card_falls_back_to_the_source_file_or_label(qapp, overrides, expe
     assert dict(widget._facts_card.facts()[0]) == expected
 
 
-def test_facts_card_without_a_structure(qapp) -> None:
+def test_empty_host_page_defers_render_windows_until_a_structure_is_loaded(qapp, monkeypatch):
+    interactors = count_created_interactors(monkeypatch)
     widget = HostStructureWidget()
-    widget.set_structure(magnetic_silicon_oxide_host())
     widget.set_structure(None)
+    widget.show()
+    qapp.processEvents()
+
+    assert widget._load_button.isVisible() and widget._load_button.isEnabled()
+    assert not widget._atom_table.isVisible()
+    assert interactors == []
+
+    widget.set_structure(magnetic_silicon_oxide_host())
+    qapp.processEvents()
+    assert widget._atom_table.isVisible() and widget._viewer.isVisible()
+    assert len(interactors) == 2
+
+    widget.set_structure(None)
+    qapp.processEvents()
+    assert not widget._atom_table.isVisible() and not widget._viewer.isVisible()
 
     assert widget._facts_card.message() == "No host structure loaded."
     assert widget._facts_card.facts() == []
@@ -943,6 +960,7 @@ def test_with_many_rows_the_scrollbar_takes_the_room_and_the_last_column_stays_w
 
 def test_the_help_icon_opens_a_bubble_from_the_mouse_and_the_keyboard(qapp) -> None:
     widget = HostStructureWidget()
+    widget.set_structure(magnetic_silicon_oxide_host())
     widget.resize(1100, 760)
     widget.show()
     qapp.processEvents()
@@ -985,6 +1003,7 @@ def test_columns_fill_again_after_a_host_with_wider_columns(qapp) -> None:
 
 def test_the_help_bubble_does_not_replay_the_click_that_closes_it(qapp) -> None:
     widget = HostStructureWidget()
+    widget.set_structure(magnetic_silicon_oxide_host())
     widget.show()
     widget._propagation_help.click()
     qapp.processEvents()
@@ -1032,6 +1051,7 @@ def test_at_the_default_size_the_propagation_row_is_one_line_with_the_tables_edg
 
 def test_the_help_icon_is_quiet_and_no_taller_than_the_boxes(qapp) -> None:
     widget = HostStructureWidget()
+    widget.set_structure(magnetic_silicon_oxide_host())
     widget.resize(1100, 760)
     widget.show()
     qapp.processEvents()
