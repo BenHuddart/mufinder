@@ -902,7 +902,11 @@ for the current row.
    made with ``Configure…`` and not run since included, and when the job has a
    checkpoint MuFinder asks whether to continue from it or start again (see
    :ref:`resubmit-continue-or-start-again`). Available for failed, stopped and
-   cancelled jobs whose row still holds them. The scheduler submit script is
+   cancelled jobs whose row still holds them. Cancelling it, or the row's
+   ``Run``, leaves the edit stored on the row, as the row's ``Run`` does;
+   ``Resubmit…`` stays available for the job and asks the same question again.
+   A relaxation row's ``Continue relaxation…`` is not offered until the row
+   runs: use ``Run`` or ``Resubmit…`` and choose ``Continue``. The scheduler submit script is
    regenerated on every submission, so an updated walltime, core count, or
    memory request takes effect on resubmission.
 

@@ -72,6 +72,7 @@ from tests.support.job_tables import (
     start_removal,
     status_message,
 )
+from tests.support.main_window import fake_local_submission
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
 from tests.support.keyboard import address
 from tests.support.row_menu import FakeMenu, trigger
@@ -656,6 +657,69 @@ def test_resubmit_after_an_edit_not_yet_run_writes_what_run_writes(
     select_rows(scene, [0, 1])
     click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
     assert snapshot(scene)["files"] == resubmitted
+
+
+@pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+@pytest.mark.parametrize("cancelled", ["resubmit", "run"])
+def test_resubmit_is_still_offered_after_a_cancelled_run_of_an_edited_row(
+    window, tmp_path, monkeypatch, name, cancelled
+) -> None:
+    """A cancelled ``Resubmit…`` or ``Run`` leaves the edit stored, and the ended job resubmittable.
+
+    The second ``Resubmit…`` writes what the row's own ``Run`` writes.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    edited = scene.jobs[0]
+    require(edited is not None, "row 0 has a job")
+    answer_parameter_dialogs(monkeypatch)
+    configure_rows(scene, [0])
+    before = snapshot(scene)["files"]
+    fake_local_submission(scene.window, monkeypatch, accept=False)
+    if cancelled == "resubmit":
+        scene.window._jobs._on_resubmit_from_dashboard([edited.id])
+    else:
+        select_rows(scene, [0])
+        click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    require(snapshot(scene)["files"] == before, "the cancelled submission wrote nothing")
+
+    assert scene.window._jobs.can_resubmit(edited)
+    submitted = fake_local_submission(scene.window, monkeypatch)
+    scene.window._jobs._on_resubmit_from_dashboard([edited.id])
+    assert submitted, "the second Resubmit submitted nothing"
+    resubmitted = snapshot(scene)["files"]
+    assert resubmitted != before
+    select_rows(scene, [0])
+    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    assert snapshot(scene)["files"] == resubmitted
+
+
+@pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+@pytest.mark.parametrize("then", ["run", "remove"])
+def test_an_earlier_job_is_not_resubmittable_once_its_row_ran_again_or_went(
+    window, tmp_path, monkeypatch, name, then
+) -> None:
+    """After a cancelled Run, the earlier job is the row's until the row runs again or is removed."""
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    edited = scene.jobs[0]
+    require(edited is not None, "row 0 has a job")
+    answer_parameter_dialogs(monkeypatch)
+    configure_rows(scene, [0])
+    fake_local_submission(scene.window, monkeypatch, accept=False)
+    select_rows(scene, [0])
+    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    require(scene.window._jobs.can_resubmit(edited), "the cancelled Run left it resubmittable")
+
+    if then == "run":
+        fake_local_submission(scene.window, monkeypatch)
+        select_rows(scene, [0])
+        click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    else:
+        answer_questions(scene, monkeypatch, confirm=True)
+        remove(scene, [0], "Delete", monkeypatch)
+
+    assert edited.id not in scene.document.jobs or not scene.window._jobs.can_resubmit(edited)
 
 
 # ------------------------------------------------------------------- names

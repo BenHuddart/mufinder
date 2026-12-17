@@ -1090,27 +1090,56 @@ def test_a_row_edited_again_after_starting_again_starts_again_in_its_folder(
     ran.window.close()
 
 
+@pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
+@pytest.mark.parametrize("cancelled", [None, "run", "resubmit"])
 def test_run_after_configure_continues_a_change_a_continuation_applies(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    qapp,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str,
+    key: str,
+    cancelled: str | None,
 ) -> None:
-    """The ordinary question, and Continue keeps the run's inherited defaults, as for an ended job."""
+    """The ordinary question, and Continue keeps the run's inherited defaults, as for an ended job.
 
-    ran = _run_rows(tmp_path, "pristine", defaults=(600.0, (4, 4, 6)))["row_1"]
+    After a ``Run`` or ``Resubmit…`` cancelled at the question, the edit is stored
+    on the row and the job is still offered ``Resubmit…``, which asks the same
+    question about the same run and writes the same files; ``Continue
+    relaxation…`` is not offered until the row runs.
+    """
+
+    ran = _run_rows(tmp_path, workflow, defaults=(600.0, (4, 4, 6)))[key]
     before = ran.inputs()
     _adopt_defaults(ran.window, ran.service, ran.doc, 900.0, (7, 7, 9))
     _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
     asked: list[dict[str, object]] = []
+    answers = ["cancel", "continue"] if cancelled else ["continue"]
 
     def answer(_parent, _title, text, _choices, **kwargs) -> str:
         asked.append({"text": text, **kwargs})
-        return "continue"
+        return answers.pop(0)
 
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
     submitted = fake_local_submission(ran.window, monkeypatch)
 
-    _run_on_page(ran)
+    if cancelled == "run":
+        _run_on_page(ran)
+    elif cancelled == "resubmit":
+        ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
+    if cancelled:
+        assert submitted == []
+        assert ran.inputs() == before
+        assert ran.stored()[0] == {"geom_max_iter": 250} | (
+            {"spin_polarized": True} if key.startswith("muonium") else {}
+        )
+        assert ran.window._jobs.can_resubmit(ran.job)
+        assert not ran.controller().row_is_continuable(key)
+        ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
+    else:
+        _run_on_page(ran)
 
-    (question,) = asked
+    question = asked[-1]
+    assert all(earlier == question for earlier in asked)
     assert question["default"] == "continue"
     assert "cannot continue" not in str(question["detail"])
     ((job,),) = submitted
