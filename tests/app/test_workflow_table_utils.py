@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QStyleOptionHeader,
     QTableWidget,
     QTableWidgetItem,
     QToolTip,
@@ -2589,8 +2590,30 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
         header.fontMetrics().horizontalAdvance(gap),
     ]
     assert all(4 <= width <= 8 for width in expected)
-    assert [a - b for a, b in zip(gapped, plain, strict=True)] == expected
+    # Within a pixel: the ink moves by the rasterised, not the rounded, advance.
+    shifts = [a - b for a, b in zip(gapped, plain, strict=True)]
+    assert all(abs(shift - width) <= 1 for shift, width in zip(shifts, expected, strict=True))
     assert table.columnWidth(2) >= max(table.sizeHintForColumn(2), header.sectionSizeHint(2))
+
+    # Every line of a label carries the gap, the units under a name as well.
+    table.horizontalHeaderItem(2).setText("Total Energy\n(eV)")
+    option = QStyleOptionHeader()
+    header.initStyleOptionForIndex(option, 2)
+    assert option.text == f"Total Energy{gap}\n(eV){gap}"
+
+    # A number dragged narrower than its text and gap is shortened, and its
+    # tooltip gives it whole.
+    header.resizeSection(
+        2, table.sizeHintForColumn(2) - workflow_table_utils.PADDED_CELL_HORIZONTAL_PADDING - 2
+    )
+    qapp.processEvents()
+    cell = table.visualRect(table.model().index(0, 2))
+    QApplication.sendEvent(
+        table.viewport(),
+        QHelpEvent(QEvent.Type.ToolTip, cell.center(), table.viewport().mapToGlobal(cell.center())),
+    )
+    assert QToolTip.text() == "-1234.56"
+    QToolTip.hideText()
 
     # Alignment changes how the cells are drawn, not their data, so copying and
     # exporting, which read the data, are unaffected; the editor opens right-aligned.

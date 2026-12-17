@@ -2383,7 +2383,7 @@ values, has none.
   designed text size), so it keeps clear of the next column; Qt measures, draws
   and elides them with the text. ``WorkflowTableHeader``, the header
   ``create_workflow_table`` gives every table, shows a right-aligned label the
-  same way. Labels, job IDs, grids such as ``4×4×4``, triples of numbers and a
+  same way, on every line of the label. Labels, job IDs, grids such as ``4×4×4``, triples of numbers and a
   sweep's typed values stay left-aligned.
   Only how the cells are drawn changes, so sorting, copying and exporting do not.
 

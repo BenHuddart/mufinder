@@ -73,11 +73,11 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
 from mufinder.app.workflow_table_utils import (
     JobTableTabs,
-    NUMBER_TRAILING_GAP,
     PaddedCellDelegate,
     WorkflowTableHeader,
     selected_table_rows,
     set_workflow_table_item,
+    with_number_gap,
 )
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Structure
@@ -360,7 +360,7 @@ class _GroupedCoordinateHeader(WorkflowTableHeader):
         horizontal = Qt.AlignmentFlag.AlignHCenter
         if self.right_aligned(logical_index):
             horizontal = Qt.AlignmentFlag.AlignRight
-            text += NUMBER_TRAILING_GAP
+            text = with_number_gap(text)
         margin = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderMargin, None, self)
         label_rect = QRect(rect).adjusted(margin, 0, -margin, 0)
         label_rect.setTop(rect.top() + rect.height() // 2)

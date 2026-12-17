@@ -502,6 +502,12 @@ NUMBER_TRAILING_GAP = "\u00a0\u00a0"
 _NUMBER_ALIGNMENT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 
 
+def with_number_gap(text: str) -> str:
+    """Return ``text`` as a right-aligned number shows it: each line ends in the gap."""
+
+    return "\n".join(line + NUMBER_TRAILING_GAP for line in text.split("\n"))
+
+
 class _NumberCellDelegate(QStyledItemDelegate):
     """Right-aligns a column of numbers, keeping the table's own cell padding.
 
@@ -515,7 +521,7 @@ class _NumberCellDelegate(QStyledItemDelegate):
         super().initStyleOption(option, index)
         option.displayAlignment = _NUMBER_ALIGNMENT
         if option.text:
-            option.text += NUMBER_TRAILING_GAP
+            option.text = with_number_gap(option.text)
 
     def _padding(self) -> int:
         view = self.parent()
@@ -571,7 +577,7 @@ class WorkflowTableHeader(QHeaderView):
     ) -> None:
         super().initStyleOptionForIndex(option, logical_index)
         if option.text and self.right_aligned(logical_index):
-            option.text += NUMBER_TRAILING_GAP
+            option.text = with_number_gap(option.text)
 
     def sectionSizeFromContents(self, logical_index: int) -> QSize:  # noqa: N802 - Qt API.
         # Qt measures a section without initStyleOptionForIndex, so the gap a
@@ -1102,8 +1108,6 @@ class _SpareColumnWidthDistributor(QObject):
         needed = table.sizeHintForIndex(index).width()
         if isinstance(table.itemDelegate(), PaddedCellDelegate):
             needed -= PADDED_CELL_HORIZONTAL_PADDING
-        if isinstance(table.itemDelegateForIndex(index), _NumberCellDelegate):
-            needed -= table.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP)
         if not text or needed <= rect.width():
             return False
         QToolTip.showText(event.globalPos(), str(text), table.viewport(), rect)
