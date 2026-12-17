@@ -385,9 +385,15 @@ On the worker, ``ClusterJobRunner.check_jobs``:
   ``read_output`` on:
   :func:`~mufinder.services.cluster_retrieval.retrieve_job_outputs` downloads
   the error files, scheduler log, ``.castep`` and the optional outputs the
-  retrieval flags request, parses them, and returns the ``OutputState``. The
-  secondary outputs are parsed once here and travel with the evidence. A folder
-  that raises is ``unreachable`` and the pass goes on;
+  retrieval flags request, parses them, and returns the ``OutputState``. A
+  CASTEP error file (``<seed>.err``, ``<seed>[_farmNNN].NNNN.err``), ``.castep``,
+  ``-out.cell``, ``.den_fmt`` or ``.magres`` last written on the cluster before
+  the ``{seed}.param`` uploaded at submission is an earlier run's in a kept
+  folder and is not downloaded (the stale ``-out.cell`` guard below says why
+  the comparison is made on the cluster). The scheduler log, named by this
+  run's job ID, is always downloaded. The secondary outputs are parsed once
+  here and travel with the evidence. A folder that raises is ``unreachable``
+  and the pass goes on;
 - emits ``job_checked(job_id, evidence)`` per job. A job the scheduler reports
   finished is reported twice, first with the scheduler's answer alone so it
   reads ``retrieving`` during the download, then with what its folder held;
@@ -1507,9 +1513,11 @@ journal without a ``job_reset`` or ``job_continuation`` entry; ``Inspect…``
 still works on it.
 A continued cluster job uploads its rebuilt inputs into its kept folder: the
 fresh ``{seed}.param`` is the marker ``retrieve_job_outputs`` orders the
-previous run's ``.castep`` and ``-out.cell`` against, so neither counts as this
-run's output, and the previous ``-out.cell`` stays older than the run for the
-relaxation controllers' ``validate_artifacts``. The row keeps its job, and a
+previous run's ``.castep``, ``-out.cell`` and CASTEP error files against, so
+none counts as this run's output, the previous ``-out.cell`` stays older than
+the run for the relaxation controllers' ``validate_artifacts``, and a previous
+error file stays older than the submission for the failure diagnosis and the
+log excerpt. The row keeps its job, and a
 cutoff-convergence job that starts again stays in its ``job_ids_by_cutoff``
 mapping.
 Imported jobs are never touched.

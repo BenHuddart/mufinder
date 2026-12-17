@@ -1141,7 +1141,9 @@ folder`` act on one job, so they are offered only when one job is selected.
 The cause is recorded when the job fails or stops, from the failure message and
 the job's logs in its local output directory: the scheduler's ``*-<id>.out``
 and CASTEP's ``<seed>.err`` / ``<seed>[_farmNNN].NNNN.err``, which the cluster
-runner downloads before reporting the failure. The causes, highest priority
+runner downloads before reporting the failure. A CASTEP error file the cluster
+shows as written before the job was submitted is an earlier run's in the same
+remote folder and is not downloaded. The causes, highest priority
 first, are:
 
 .. list-table::

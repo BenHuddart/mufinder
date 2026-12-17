@@ -67,16 +67,16 @@ def retrieve_job_outputs(
     this submission, and ``unreachable`` when the folder could not be read.
 
     A continuation run reuses its remote directory, so the *previous* run's
-    ``.castep`` and ``-out.cell`` are still sitting there and neither one's
-    existence proves this run wrote it. Retrieval therefore orders both
-    against the ``{seed}.param`` uploaded at submission — see
+    ``.castep``, ``-out.cell`` and CASTEP error files are still sitting there
+    and no file's existence proves this run wrote it. Retrieval therefore
+    orders them against the ``{seed}.param`` uploaded at submission — see
     :func:`submission_marker_mtime` and :func:`remote_output_predates_submission`.
     A stale primary ``.castep`` counts as no output (the alternative is completing
-    the job on the previous run's success banner); a stale ``-out.cell`` is
-    simply not downloaded, which leaves the local copy carrying its
-    previous-retrieval mtime so the workflow controllers' local stale-output
-    guard rejects it. Both comparisons fail open when the marker is
-    unavailable.
+    the job on the previous run's success banner); a stale ``-out.cell``,
+    ``.den_fmt``, ``.magres`` or error file is simply not downloaded, which
+    leaves the local copy carrying its previous-retrieval mtime so the local
+    stale-output and stale-log guards reject it. Every comparison fails open
+    when the marker is unavailable.
 
     Task farming renames every output to ``<seed>_farmNNN.<ext>``. When the
     flags request more than one farm and ``<seed>_farm001.castep`` exists it
@@ -112,6 +112,7 @@ def retrieve_job_outputs(
             remote_dir=remote_dir,
             seed_name=seed_name,
             local_output_dir=local_output_dir,
+            submitted_at=submitted_at,
         )
         use_farm = farm_count > 1 and ssh.exists(remote_farm_castep)
         primary_remote = remote_farm_castep if use_farm else remote_castep
@@ -245,11 +246,16 @@ def retrieve_error_files(
     remote_dir: str,
     seed_name: str,
     local_output_dir: Path,
+    submitted_at: float | None,
 ) -> None:
     """Download the job's error and scheduler log files, best effort.
 
-    A file that cannot be downloaded is skipped, and an unwritable local
-    directory skips them all: these logs only feed failure diagnosis.
+    A CASTEP error file older than ``submitted_at`` (see
+    :func:`remote_output_predates_submission`) is an earlier run's in a reused
+    directory and is not downloaded. Scheduler logs are named by this run's
+    job ID, so they are always this run's. A file that cannot be downloaded is
+    skipped, and an unwritable local directory skips them all: these logs only
+    feed failure diagnosis.
     """
 
     try:
@@ -263,8 +269,13 @@ def retrieve_error_files(
     for name in names:
         remote_path = posixpath.join(remote_dir, name)
         try:
-            if ssh.exists(remote_path):
-                ssh.get(remote_path, local_output_dir / name)
+            if not ssh.exists(remote_path):
+                continue
+            if name.endswith(".err") and remote_output_predates_submission(
+                ssh, remote_path, submitted_at
+            ):
+                continue
+            ssh.get(remote_path, local_output_dir / name)
         except Exception:  # noqa: BLE001
             continue
 
