@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtGui import QTextDocumentFragment
 
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
@@ -26,7 +27,11 @@ from mufinder.app.failed_job_dialog import FailedJobAction
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
-from mufinder.app.workflow_submission import READY_WORKFLOW_ROW_STATUSES
+from mufinder.app.workflow_submission import (
+    READY_WORKFLOW_ROW_STATUSES,
+    job_confirmation_label,
+)
+from mufinder.services.source_candidates import job_charge_states
 from mufinder.app.main_window import MainWindow
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
@@ -852,13 +857,16 @@ def test_a_phonon_job_continues_only_when_continuing_applies_its_changes(
     assert submitted == []
     assert asked == []
     ((_title, text, detail, _label),) = confirmed
-    assert text == f"Start '{phonon_job.label}' again?"
+    # The phonon job takes its source relaxation's charge state: badged here, in words below.
+    charges = job_charge_states(window._document, [phonon_job])
+    assert charges[phonon_job.id] == "positive_muon"
+    assert text == f"Start '{job_confirmation_label(phonon_job, charges)}' again?"
     reason = (
         "the input files of its run could not be read or its new ones built"
         if expected == "not compared"
         else f"its {expected} changed since its run"
     )
-    assert detail.startswith(f"'{phonon_job.label}' cannot continue: {reason}")
+    assert detail.startswith(f"'{phonon_job.label} (positive muon)' cannot continue: {reason}")
 
 
 def test_running_a_failed_row_again_repaints_its_status_for_the_same_job(
@@ -3086,9 +3094,10 @@ def test_start_again_without_checkpoint_confirms_affected_grouped_analysis(
     assert plan is None
     assert len(confirmed) == 1
     title, text, detail, accept_label = confirmed[0]
-    assert (title, text, accept_label) == (
+    visible_text = " ".join(QTextDocumentFragment.fromHtml(text).toPlainText().split())
+    assert (title, visible_text, accept_label) == (
         "Run again",
-        f"Start '{job.label}' again?",
+        f"Start ' μ⁺ {job.label} (positive muon)' again?",
         "Start again",
     )
     assert (
@@ -3116,9 +3125,10 @@ def test_restarting_completed_member_relaxation_confirms_affected_grouped_analys
     assert plan is None
     assert len(confirmed) == 1
     title, text, detail, accept_label = confirmed[0]
-    assert (title, text, accept_label) == (
+    visible_text = " ".join(QTextDocumentFragment.fromHtml(text).toPlainText().split())
+    assert (title, visible_text, accept_label) == (
         "Run again",
-        f"Start '{job.label}' again?",
+        f"Start ' μ⁺ {job.label} (positive muon)' again?",
         "Start again",
     )
     assert (

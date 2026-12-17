@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QThread, Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -51,6 +51,7 @@ class LocalSubmissionDialog(QDialog):
         self,
         *,
         job_labels: list[str],
+        charge_summary: str = "",
         mpirun_configured: bool,
         farm_counts: Mapping[str, int] | None = None,
         stage_title: str | None = None,
@@ -84,7 +85,11 @@ class LocalSubmissionDialog(QDialog):
         layout = QVBoxLayout(self)
 
         noun = f"{stage_title} job" if stage_title else "job"
-        self._heading = QLabel(f"Run {plural(job_count, noun)}", self)
+        title = f"Run {plural(job_count, noun)}"
+        self._heading = QLabel(f"{title} · {charge_summary}" if charge_summary else title, self)
+        self._heading.setTextFormat(
+            Qt.TextFormat.RichText if charge_summary and job_count == 1 else Qt.TextFormat.PlainText
+        )
         style_section_title(self._heading)
         self._heading.setWordWrap(True)
         self._heading.setToolTip(_labels_tooltip(self._job_labels))

@@ -43,7 +43,10 @@ from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure, utc_now
 from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
+from mufinder.services.cluster_runner import CheckpointProbeResult
 from mufinder.services.project_service import ProjectService
+from mufinder.services.source_candidates import job_charge_states
+from mufinder.app.workflow_submission import job_confirmation_label, job_display_label
 from tests.support.main_window import fake_local_submission
 
 _SUPERCELL_2X2X2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
@@ -379,6 +382,16 @@ def _folder_jobs(ran: _Ran) -> list[Job]:
     return [
         job for job in ran.doc.jobs.values() if ran.window._job_output_directory(job) == ran.job_dir
     ]
+
+
+def _names(ran: _Ran) -> tuple[str, str]:
+    """How a question names the row's job: badged as its subject, in plain words in its lines.
+
+    A muon relaxation's charge state is named whenever it is known.
+    """
+
+    charges = job_charge_states(ran.doc, [ran.job])
+    return job_confirmation_label(ran.job, charges), job_display_label(ran.job, charges)
 
 
 def _changes(before: JobInputTexts, after: JobInputTexts) -> list[tuple[str, str, str]]:
@@ -847,11 +860,13 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
 
     _run_on_page(ran)
 
-    label = ran.job.label
+    subject, label = _names(ran)
+    if workflow == "muon":
+        assert label == "Site 1 (positive muon)"
     ((prompt, kwargs),) = asked
     assert prompt == (
         "Run again",
-        f"Start '{label}' again?",
+        f"Start '{subject}' again?",
         f"'{label}' cannot continue: its {named} changed since its run, and CASTEP would keep "
         "the checkpoint's values.\n\n"
         "Start again deletes the previous output, including the checkpoint, and rebuilds the "
@@ -919,7 +934,7 @@ def test_run_after_configure_between_a_row_setting_and_the_project_default_start
 
     ((prompt, _kwargs),) = asked
     assert prompt[2].startswith(
-        f"'{ran.job.label}' cannot continue: its {named} changed since its run"
+        f"'{_names(ran)[1]}' cannot continue: its {named} changed since its run"
     )
     assert submitted == []
     assert ran.inputs() == before
@@ -1179,10 +1194,11 @@ def test_run_continues_the_jobs_that_can_and_says_which_start_again(
     _run_on_page(positive, muonium)
 
     (question,) = asked
-    # Both jobs are labelled 'Site 1', so the question names their charge states.
+    # Both jobs are labelled 'Site 1'; the question names their charge states.
+    subject, label = _names(positive)
+    assert (subject.endswith(" Site 1 (positive muon)"), label) == (True, "Site 1 (positive muon)")
     assert question["text"] == (
-        "'Site 1 (positive muon)' did not finish. Continue from the previous run's files, "
-        "or start again?"
+        f"'{subject}' did not finish. Continue from the previous run's files, or start again?"
     )
     assert (
         "'Site 1 (muonium)' cannot continue: its functional changed since its run, and CASTEP "
@@ -1209,6 +1225,96 @@ def test_run_continues_the_jobs_that_can_and_says_which_start_again(
         assert not (muonium.job_dir / f"{muonium.seed}.check").exists()
         assert ("param", "XC_FUNCTIONAL", "Added") in _changes(muonium_before, muonium.inputs())
     positive.window.close()
+
+
+@pytest.mark.parametrize(
+    "key, charge", [("positivemuon:Site 1", "positive muon"), ("muonium:Site 1", "muonium")]
+)
+def test_dashboard_resubmission_names_the_charge_in_both_questions(
+    qapp, tmp_path, monkeypatch, key, charge
+):
+    from mufinder.app.submission_dialog import LocalSubmissionDialog
+
+    ran = _run_rows(tmp_path, "muon")[key]
+    questions = []
+
+    def answer(_parent, _title, text, _choices, **kwargs):
+        questions.append(text)
+        return "start_again"
+
+    def decline(dialog):
+        questions.append(dialog._heading.text())
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
+    monkeypatch.setattr(LocalSubmissionDialog, "exec", decline)
+    monkeypatch.setattr(ran.window._jobs, "_castep_executable_ready", lambda: True)
+    ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
+    assert len(questions) == 2
+    symbol = "μ⁺" if charge == "positive muon" else "Mu"
+    assert all(symbol in text and f"Site 1 ({charge})" in text for text in questions)
+    assert ran.job.label == "Site 1"
+    assert ran.job.status == JobStatus.ENDED
+    ran.window.close()
+
+
+def test_the_run_again_question_counts_each_groups_charge_states(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The jobs that continue, those that cannot and the others are each counted by charge.
+
+    The lines name a job in plain words, a label's ``<`` and ``&`` included.
+    """
+
+    window = _run_rows(tmp_path, "pristine")["row_1"].window
+
+    def job(label: str, charge: str | None) -> Job:
+        if charge is None:
+            return Job(
+                label=label,
+                workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+                calc_type="castep_pristine_relaxation",
+            )
+        return Job(
+            label=label,
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=muon_relaxation_calc_type(charge),
+        )
+
+    going = [job("A", "positive_muon"), job("B", "muonium")]
+    blocked = [job("C <1> & co", "positive_muon"), job("D", "muonium")]
+    others = [job("E", "muonium"), job("F", None)]
+    asked: list[dict[str, object]] = []
+
+    def answer(_parent, _title, text, _choices, **kwargs) -> str:
+        asked.append({"text": text, **kwargs})
+        return "cancel"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
+
+    assert (
+        window._jobs._ask_continue_or_start_again(
+            going,
+            {item.id: CheckpointProbeResult.found() for item in going},
+            [*going, *blocked, *others],
+            blocked=[(blocked[0], ("cutoff energy",)), (blocked[1], ("functional",))],
+        )
+        is None
+    )
+
+    ((question,),) = [asked]
+    detail = str(question["detail"]).split("\n\n")
+    assert detail[0] == "1 μ⁺, 1 Mu"
+    assert detail[3] == (
+        "2 jobs cannot continue: settings changed since their runs (cutoff energy and functional), "
+        "and CASTEP would keep the checkpoints' values. Continue and Start again both start them "
+        "again, deleting their checkpoints. 1 μ⁺, 1 Mu"
+    )
+    assert detail[4] == "2 other jobs have no checkpoint and start again. 1 Mu, 1 other"
+    assert question["detailed_text"] == (
+        "C <1> & co (positive muon): cutoff energy\nD (muonium): functional"
+    )
+    window.close()
 
 
 def test_the_run_again_question_says_a_continued_relaxation_keeps_its_inputs(

@@ -7,6 +7,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFormLayout, QLabel
 
@@ -14,6 +15,8 @@ import mufinder.app.cluster_submission_dialog as dialog_module
 import mufinder.services.keychain as keychain_module
 from mufinder.app.cluster_submission_dialog import ClusterSubmissionDialog
 from mufinder.app.text_editing import install_text_editing_shortcuts
+from mufinder.app.workflow_submission import job_confirmation_label
+from tests.support.jobs import make_job
 from mufinder.domain.cluster import ClusterSubmissionConfig, ClusterConfig, ClusterNodeGroup
 from mufinder.services.kpoint_parallelism import InitialKpoints
 from mufinder.services.ssh_client import SSHCredentials
@@ -203,6 +206,19 @@ def test_cluster_submission_dialog_keyring_mode_names_linux_store(
     assert dialog._jump_secret_edit.isHidden() is True
     assert "System keyring passwords are enabled" in dialog._auth_hint.text()
     assert "from the keyring" in dialog._auth_hint.text()
+    dialog.close()
+
+
+def test_cluster_resubmission_shows_the_charge_beside_the_site(qapp):
+    job = make_job("Site <b>A</b> & B")
+    dialog = ClusterSubmissionDialog(
+        job_labels=[job.label],
+        charge_summary=job_confirmation_label(job, {job.id: "muonium"}),
+        cluster_configs=_configs(),
+    )
+    assert dialog._summary_label.textFormat() == Qt.TextFormat.RichText
+    visible = QTextDocumentFragment.fromHtml(dialog._summary_label.text()).toPlainText()
+    assert "Mu Site <b>A</b> & B (muonium)" in " ".join(visible.split())
     dialog.close()
 
 

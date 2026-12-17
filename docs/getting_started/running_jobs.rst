@@ -606,7 +606,22 @@ The table
 Each row has these columns:
 
 ``Job``
-   The job's label.
+   The job's label. A **μ⁺** badge marks a positive muon and **Mu** marks
+   muonium. The badge appears before the label for Relaxations, Quantum
+   Corrections, Hyperfine Coupling and Energy Barriers jobs whose charge
+   state is known. Hold the pointer over the label to read the charge state
+   in full. Jobs without a known muon charge state have no badge.
+
+   When you cancel or resubmit a job, the confirmation shows its badge
+   and names the charge state. This also applies when you reconnect to
+   cancel a job on a cluster. If the label is blank, the initial dashboard
+   prompt identifies the job by its row number. For several jobs the
+   prompt gives counts by charge state, separately for jobs to cancel
+   and jobs to dismiss.
+
+   This lets you distinguish two runs of the same site even when both are
+   called ``Random Site 1``. The badge leaves the saved label, CASTEP seed
+   and scheduler job name unchanged.
 
 ``Stage``
    The navigator's name for the page the job belongs to, such as ``Cutoff
@@ -1285,11 +1300,14 @@ formatting, keyword aliases, units and order are never differences, and an
 unedited job always continues.
 
 A job that cannot continue starts again whatever the answer, and the question
-names it with the settings responsible, for example ``'Site 1' cannot
-continue: its cutoff energy changed since its run, and CASTEP would keep the
-checkpoint's values.`` Since that deletes its checkpoint, ``Cancel`` is then
-the default; with several such jobs, ``Show details`` lists each one's
-settings. When no job can continue, the question is ``Start again`` or
+names it with the settings responsible, for example ``'Site 1 (muonium)'
+cannot continue: its cutoff energy changed since its run, and CASTEP would keep
+the checkpoint's values.`` A muon job is named with its charge state whenever
+it is known, in words in these lines and with its badge when the question is
+about that one job; for several jobs each group (those that continue, those
+that cannot and the others) is counted by charge state. Since that deletes its
+checkpoint, ``Cancel`` is then the default; with several such jobs, ``Show
+details`` lists each one's settings. When no job can continue, the question is ``Start again`` or
 ``Cancel``, with ``Cancel`` the default. A job ``Continue relaxation…`` left
 ready to continue (its submission cancelled) continues without a question
 while its inputs are unchanged.

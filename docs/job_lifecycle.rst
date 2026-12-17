@@ -877,7 +877,13 @@ Every route that continues a job applies it:
   again`` both start it again, deleting its checkpoint, and makes ``Cancel``
   the default. When no job can continue, ``confirm_destructive`` asks ``Start
   again`` or ``Cancel``. An unedited job has no difference, so its question is
-  unchanged.
+  unchanged. Jobs are named as every job confirmation names them
+  (``job_charge_states``): the subject of a one-job question with
+  ``job_confirmation_label``'s badge, the reason lines and ``Show details`` in
+  plain words (``job_display_label``), and several jobs counted by charge state
+  (``job_charge_summary``) for those that continue, those that cannot and the
+  rest. A confirmation's detail is plain text, so a label's ``<`` or ``&``
+  shows as typed.
 - A ready job that would resume from a checkpoint is compared the same way.
   Editing a row with ``Configure…``, a table edit or a batch edit changes the
   page's form; its ``Run`` registers a new definition, and the row a new job in

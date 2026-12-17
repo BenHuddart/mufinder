@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -50,6 +51,7 @@ from mufinder.app.theme import (
     muted_text_brush,
     status_brush,
 )
+from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.services.cluster_runner import QueueCheckSnapshot
@@ -73,6 +75,76 @@ from tests.support.qt import (
 )
 from tests.support.row_menu import FakeMenu, install_fake_menu
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
+
+
+def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
+    main_window, tmp_path, monkeypatch
+):
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "badges", "Badges")
+    for charge in ("positive_muon", "muonium"):
+        job = service.add_job(
+            doc,
+            label="Random Site 1",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=muon_relaxation_calc_type(charge),
+        )
+        set_job_state(job, "running")
+    add_dashboard_job(service, doc, "Cutoff", "running")
+    main_window._document = doc
+    main_window._refresh_jobs_table()
+    dashboard = main_window._job_dashboard
+    table = dashboard.table
+    prompts = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda parent, title, text, detail, *args: prompts.append((text, detail)),
+    )
+    sizes = []
+    for row, name in enumerate(("positive muon", "muonium")):
+        item = table.item(row, 0)
+        assert item.text() == "Random Site 1"
+        assert item.toolTip() == name.capitalize()
+        qualified = f"Random Site 1 ({name})"
+        assert item.data(Qt.ItemDataRole.AccessibleTextRole) == qualified
+        assert run_button(main_window, row).accessibleName() == f"Cancel {qualified}"
+        option = QStyleOptionViewItem()
+        table.itemDelegateForColumn(0).initStyleOption(option, table.indexFromItem(item))
+        assert not option.icon.isNull()
+        sizes.append(option.decorationSize.toTuple())
+        run_button(main_window, row).click()
+        assert prompts[-1][0].startswith("Cancel job '")
+        assert ("μ⁺", "Mu")[row] in prompts[-1][0]
+        assert prompts[-1][0].endswith(f"{qualified}'?")
+    assert sizes[0] == sizes[1]
+    assert not table.item(2, 0).toolTip()
+    details = []
+
+    def decline_scope(*args, **kwargs):
+        details.append(kwargs["detail"])
+        return SelectionScope.CANCEL
+
+    monkeypatch.setattr(selection_snapshot_module, "ask_selection_scope", decline_scope)
+    button = run_button(main_window, 1)
+    button.selection_snapshot_rows = (0, 1)
+    button.clicked.emit()
+    assert "1 μ⁺, 1 Mu" in details[0]
+    assert "row 2 (muonium)" in details[0]
+    dashboard.run_menu_action("cancel", list(doc.jobs)[:2])
+    assert prompts[-1][1] == "Cancel 1 μ⁺, 1 Mu."
+    table.selectAll()
+    dashboard.delete_selected()
+    assert prompts[-1][0] == "Cancel 3 jobs?"
+    assert prompts[-1][1] == "Cancel 1 μ⁺, 1 Mu, 1 other."
+
+    first, second, _ = doc.jobs.values()
+    first.label = "Site <b>A</b> & B"
+    set_job_state(second, "failed")
+    main_window._refresh_jobs_table()
+    select_table_rows(table, [0, 1])
+    dashboard.delete_selected()
+    assert prompts[-1][1].splitlines()[:2] == ["Cancel 1 μ⁺.", "Dismiss 1 Mu."]
 
 
 def test_main_window_runtime_column_updates_for_running_jobs(
@@ -3083,8 +3155,9 @@ def test_disconnected_active_cluster_job_gets_the_stale_icon(qapp, tmp_path: Pat
     window.close()
 
 
+@pytest.mark.parametrize("charge_suffix", ["", " (positive muon)"])
 def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
-    qapp, tmp_path: Path
+    qapp, tmp_path: Path, charge_suffix, monkeypatch
 ) -> None:
     window = MainWindow()
     try:
@@ -3094,6 +3167,9 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
         first.status = JobStatus.ACTIVE
         first.activity = JobActivity.RUNNING
         second = _add_job(service, doc, label="")
+        if charge_suffix:
+            second.workflow_stage = WorkflowStage.MUON_RELAXATION
+            second.calc_type = muon_relaxation_calc_type("positive_muon")
         second.status = JobStatus.ACTIVE
         second.activity = JobActivity.RUNNING
         window._document = doc
@@ -3114,7 +3190,8 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
             blank_row, window._job_dashboard.ACTION_COLUMN
         )
         shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
-        assert shown_names == ["Cancel row 2"]
+        actions = ["Cancel", "Inspect"] if charge_suffix else ["Cancel"]
+        assert shown_names == [f"{action} row 2{charge_suffix}" for action in actions]
 
         # Removing the first job shifts the blank row to row 1 and refreshes its accessible name.
         doc.jobs.pop(first.id)
@@ -3122,7 +3199,21 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
 
         cell = window._job_dashboard.table.cellWidget(0, window._job_dashboard.ACTION_COLUMN)
         shown_names = [btn.accessibleName() for btn in cell.row_controls if not btn.isHidden()]
-        assert shown_names == ["Cancel row 1"]
+        assert shown_names == [f"{action} row 1{charge_suffix}" for action in actions]
+        if charge_suffix:
+            prompts = []
+            monkeypatch.setattr(
+                workflow_table_utils,
+                "confirm_destructive",
+                lambda _parent, _title, text, *_args: prompts.append(text) or False,
+            )
+            run_button(window, 0).click()
+            window._job_dashboard.run_menu_action("cancel", [second.id])
+            window._job_dashboard.table.selectRow(0)
+            window._job_dashboard.delete_selected()
+            assert len(prompts) == 3
+            assert all("row 1 (positive muon)" in text for text in prompts)
+            assert second.label == ""
     finally:
         window.close()
 

@@ -260,7 +260,11 @@ def _message_box(
     detail: str,
     detailed_text: str,
 ) -> QMessageBox:
-    """Return a message box with its text set and no buttons yet."""
+    """Return a message box with its text set and no buttons yet.
+
+    ``text`` may be rich text (a charge badge); ``detail`` is always plain, so a
+    job label holding ``<`` or ``&`` shows as typed and line breaks stay.
+    """
 
     box = QMessageBox(parent)
     box.setIcon(icon)
@@ -268,6 +272,8 @@ def _message_box(
     box.setText(text)
     if detail:
         box.setInformativeText(detail)
+        if (informative := box.findChild(QLabel, "qt_msgbox_informativelabel")) is not None:
+            informative.setTextFormat(Qt.TextFormat.PlainText)
     if detailed_text:
         box.setDetailedText(detailed_text)
         make_message_box_resizable(box)
