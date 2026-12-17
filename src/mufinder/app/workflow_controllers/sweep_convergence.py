@@ -792,15 +792,32 @@ class SweepConvergenceController(WorkflowJobController):
         """Answer the page's tab requests: show, add, rename and remove a sweep.
 
         The page's row removals also end their confirmation with
-        :meth:`removal_note`.
+        :meth:`removal_note`, and Remove sweep with :meth:`sweep_removal_note`.
         """
 
         view: Any = self._view
-        view.set_removal_note_provider(self.removal_note)
+        view.set_removal_note_providers(self.removal_note, self.sweep_removal_note)
         view.sweep_shown.connect(self.show_sweep)
         view.new_sweep_requested.connect(self.add_sweep)
         view.rename_sweep_requested.connect(self.rename_sweep)
         view.remove_sweep_requested.connect(self.remove_sweep)
+
+    def sweep_removal_note(self, sweep_id: object) -> str:
+        """Return the warning removing the listed sweep ``sweep_id`` gives, or ``""``.
+
+        For Remove sweep's confirmation: the jobs the sweep takes (not those it
+        found by name, nor those another listed sweep shows, which stay) that
+        may still have output on a cluster
+        (:func:`~mufinder.services.job_monitoring.removal_unretrieved_note`).
+        """
+
+        definition = next((sweep for sweep in self.listed_sweeps() if sweep.id == sweep_id), None)
+        if definition is None or self.finds_jobs_by_name(definition):
+            return ""
+        others = self.jobs_other_sweeps_show(definition)
+        return removal_unretrieved_note(
+            [job for job in self.sweep_jobs(definition) if job.id not in others]
+        )
 
     def listed_sweeps(self) -> list[CalculationDefinition]:
         """Return the sweeps the page shows, in tab order.
@@ -878,12 +895,6 @@ class SweepConvergenceController(WorkflowJobController):
                 if other.id != definition.id and not self.finds_jobs_by_name(other)
                 for job in jobs_by_sweep[other.id]
             }
-            # The jobs removing the sweep takes with it.
-            leaving = (
-                []
-                if self.finds_jobs_by_name(definition)
-                else [job for job in jobs if job.id not in shared]
-            )
             tabs.append(
                 SweepTab(
                     sweep_id=definition.id,
@@ -903,7 +914,6 @@ class SweepConvergenceController(WorkflowJobController):
                         if self.finds_jobs_by_name(definition)
                         else sum(job.id in shared for job in jobs)
                     ),
-                    unretrieved_note=removal_unretrieved_note(leaving),
                 )
             )
         shown = self.shown_sweep()

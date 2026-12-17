@@ -3755,9 +3755,9 @@ when a job the removal takes may still have output on its cluster
 ``unretrieved_output_note`` for ``Removing`` over the removal's submitted
 jobs). The row tables, the relaxed-site tables and the Energy Barriers path
 table read it from their row remover; the convergence pages from the provider
-``connect_sweep_tabs`` gives them (``set_removal_note_provider``). Remove
+``connect_sweep_tabs`` gives them (``set_removal_note_providers``). Remove
 Sweep's confirmation ends with the same warning for the jobs the sweep takes
-(``SweepTab.unretrieved_note``). The
+(``sweep_removal_note``), asked as the question opens. The
 procedure's steps, in order:
 
 1. the clean-up items of the rows, in the order given (``removal_items``): one

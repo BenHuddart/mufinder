@@ -370,9 +370,9 @@ def test_remove_sweep_declined_keeps_everything(
     main_window, tmp_path, monkeypatch, kind: str, stranded: int, detail: str
 ) -> None:
     page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    # A check changes the jobs just before the question; the page has not redrawn yet.
     for job in list(jobs.values())[:stranded]:
         leave_output_on_cluster(job)
-    page.controller.refresh_view()
     prompts: list[tuple[str, str, str, str]] = []
 
     def _decline(_parent, title, text, detail="", accept_label="Remove", *args, **kwargs):

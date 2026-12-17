@@ -423,7 +423,6 @@ class _SweepTabState:
     active_job_count: int = 0
     jobs_found_by_name: bool = False
     shared_job_count: int = 0
-    unretrieved_note: str = ""
     parameter_values: dict[Hashable, dict[str, Any]] = dataclass_field(default_factory=dict)
     added_advanced: dict[Hashable, set[str]] = dataclass_field(default_factory=dict)
     runtime_states: dict[Hashable, SweepPointRunState] = dataclass_field(default_factory=dict)
@@ -565,9 +564,10 @@ class SweepConvergenceWidget(QWidget):
         # The key cells of the rows a removal in progress drops alongside its
         # keys (``_request_removals``), which go with them (``remove_keys``).
         self._rows_going_alongside: list[QTableWidgetItem | None] = []
-        # Says what removing some keys does beyond the rows and their jobs
-        # (``set_removal_note_provider``).
+        # Say what removing some rows, or a sweep, does beyond them and their
+        # jobs (``set_removal_note_providers``).
         self._removal_note_provider: Callable[[Sequence[Any]], str] | None = None
+        self._sweep_removal_note_provider: Callable[[UUID], str] | None = None
         self._updating_simulation_cell = False
         # What the selector last showed (``set_simulation_cell_options``).
         self._simulation_cell_shown: tuple[Any, ...] | None = None
@@ -843,7 +843,6 @@ class SweepConvergenceWidget(QWidget):
                 tab.active_job_count = sweep.active_job_count
                 tab.jobs_found_by_name = sweep.jobs_found_by_name
                 tab.shared_job_count = sweep.shared_job_count
-                tab.unretrieved_note = sweep.unretrieved_note
                 self._name_tab(tab)
                 if sweep.sweep_id is not None and (created or reset) and sweep.sweep_id in states:
                     self._restore_tab_rows(tab, states[sweep.sweep_id])
@@ -972,7 +971,9 @@ class SweepConvergenceWidget(QWidget):
             if kept := kept_jobs_text(for_another_sweep_count=tab.shared_job_count):
                 held += f" {kept}"
         cancelled = f" {cancelled_jobs_text(tab.active_job_count)}" if tab.active_job_count else ""
-        unretrieved = f" {tab.unretrieved_note}" if tab.unretrieved_note else ""
+        provider = self._sweep_removal_note_provider
+        note = provider(tab.sweep_id) if provider is not None and tab.sweep_id is not None else ""
+        unretrieved = f" {note}" if note else ""
         if not workflow_table_utils.confirm_destructive(
             self,
             "Remove sweep",
@@ -1280,14 +1281,21 @@ class SweepConvergenceWidget(QWidget):
             dict.fromkeys(option for item in species_options if (option := str(item).strip()))
         )
 
-    def set_removal_note_provider(self, provider: Callable[[Sequence[Any]], str] | None) -> None:
-        """End each row removal's confirmation with ``provider(keys)``.
+    def set_removal_note_providers(
+        self,
+        rows: Callable[[Sequence[Any]], str] | None,
+        sweep: Callable[[UUID], str] | None,
+    ) -> None:
+        """End each removal's confirmation with what the controller says, asked as it opens.
 
-        ``keys`` are the stored values of the rows being removed, as the
-        removal signal carries them; the controller's ``removal_note`` answers.
+        ``rows(keys)`` for a row removal, ``keys`` the stored values of the
+        rows being removed as the removal signal carries them (the
+        controller's ``removal_note``); ``sweep(sweep_id)`` for Remove sweep
+        (its ``sweep_removal_note``).
         """
 
-        self._removal_note_provider = provider
+        self._removal_note_provider = rows
+        self._sweep_removal_note_provider = sweep
 
     def set_runtime_states(self, states: Mapping[Any, SweepPointRunState]) -> None:
         """Update the rows of the tab on show from project job state: status, energy and force."""
