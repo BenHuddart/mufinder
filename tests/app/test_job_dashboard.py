@@ -74,6 +74,7 @@ from tests.support.qt import (
     send_keyboard_context_menu,
 )
 from tests.support.row_menu import FakeMenu, install_fake_menu
+from tests.support.structures import host_structure
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
 
 
@@ -1477,10 +1478,11 @@ def test_dashboard_down_goes_past_a_row_with_no_control_to_take_focus(main_windo
 
 
 def _host_structure_field(window):
+    window._project_service.add_structure(window._document, host_structure())
     window._refresh_ui_after_project_change()
     window.show_page("host_structure")
     QApplication.processEvents()
-    return next(field for field in window.findChildren(QLineEdit) if field.isVisible())
+    return window._host_structure_view._propagation_x
 
 
 def _leave(window, *jobs) -> None:

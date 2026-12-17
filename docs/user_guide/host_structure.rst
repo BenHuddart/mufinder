@@ -22,6 +22,8 @@ Importing a structure
 ---------------------
 
 1. **Open the panel.** Select ``Host Structure`` in the project navigator.
+   In a new project, the atom table and 3D viewer stay hidden until you load
+   a structure.
 2. **Load the file.** Click ``Load structure…`` and choose the file.
 3. **Check the result.** The facts card under ``Active host`` (formula, atom
    count, space group and lattice), the atom table and the 3D viewer show the
