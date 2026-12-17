@@ -77,6 +77,7 @@ from mufinder.domain.models import CalculationDefinition, Job, Structure
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.job_file_cleanup import JobCleanupItem
+from mufinder.services.job_monitoring import removal_unretrieved_note
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.supercell_assets import WorkflowStructureResolution
 from mufinder.services.convergence_sweeps import (
@@ -788,9 +789,14 @@ class SweepConvergenceController(WorkflowJobController):
     # --- sweep tabs ---
 
     def connect_sweep_tabs(self) -> None:
-        """Answer the page's tab requests: show, add, rename and remove a sweep."""
+        """Answer the page's tab requests: show, add, rename and remove a sweep.
+
+        The page's row removals also end their confirmation with
+        :meth:`removal_note`.
+        """
 
         view: Any = self._view
+        view.set_removal_note_provider(self.removal_note)
         view.sweep_shown.connect(self.show_sweep)
         view.new_sweep_requested.connect(self.add_sweep)
         view.rename_sweep_requested.connect(self.rename_sweep)
@@ -872,6 +878,12 @@ class SweepConvergenceController(WorkflowJobController):
                 if other.id != definition.id and not self.finds_jobs_by_name(other)
                 for job in jobs_by_sweep[other.id]
             }
+            # The jobs removing the sweep takes with it.
+            leaving = (
+                []
+                if self.finds_jobs_by_name(definition)
+                else [job for job in jobs if job.id not in shared]
+            )
             tabs.append(
                 SweepTab(
                     sweep_id=definition.id,
@@ -891,6 +903,7 @@ class SweepConvergenceController(WorkflowJobController):
                         if self.finds_jobs_by_name(definition)
                         else sum(job.id in shared for job in jobs)
                     ),
+                    unretrieved_note=removal_unretrieved_note(leaving),
                 )
             )
         shown = self.shown_sweep()

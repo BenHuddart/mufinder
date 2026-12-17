@@ -1308,7 +1308,7 @@ cluster, and say so in their monitor metadata, with no field of their own
 
 ``has_unretrieved_cluster_output`` holds for either with a remote folder: its
 row offers ``Check now``, ``Refresh queue`` stays shown for its cluster, the
-dismiss and run-again confirmations carry ``unretrieved_output_note``, and the
+dismiss, run-again and row-removal confirmations carry ``unretrieved_output_note``, and the
 status tooltip gives ``check_now_reason`` in place of the stamp's source and
 message. Only the scheduler's answer settles the question: a job it lists as
 pending or running is active again, and any other state, ``not_listed``

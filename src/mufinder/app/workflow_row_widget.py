@@ -3468,6 +3468,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         note = self._removal_catalogue_note([row for _index, row in matched])
         statuses = self._removal_statuses(matched)
         if self._row_remover is not None:
+            remover_note = self._row_remover.removal_note(keys)
             return confirm_removal_with_jobs(
                 self,
                 len(matched),
@@ -3475,7 +3476,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
                 self._row_remover.cancelled_job_count(keys),
                 noun=("site", "sites"),
                 submitted_jobs=self._row_remover.submitted_job_count(keys),
-                note=note,
+                note=" ".join(part for part in (note, remover_note) if part),
             )
         submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
         return confirm_row_removal(
@@ -3507,9 +3508,9 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
             submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
             if submitted > 0:
                 parts.append(submitted_jobs_text(submitted))
-        note = self._removal_catalogue_note([row for _index, row in matched])
-        if note:
-            parts.append(note)
+        parts.append(self._removal_catalogue_note([row for _index, row in matched]))
+        if self._row_remover is not None:
+            parts.append(self._row_remover.removal_note(keys))
         said = " ".join(part for part in parts if part)
         if not said or said.startswith("'"):
             return said

@@ -1448,8 +1448,13 @@ def test_energy_barriers_remove_selected_says_how_many_jobs_it_cancels(
 ) -> None:
     widget = EnergyBarriersWidget()
     widget.set_sources([_neb_source("path-a", "running"), _neb_source("path-b", "completed")])
-    # The controller counts the paths' queued or running jobs.
-    widget.set_row_remover(StubRowRemover(cancelling=lambda keys: int("path-a" in keys)))
+    # The controller counts the paths' queued or running jobs, and ends with its note.
+    widget.set_row_remover(
+        StubRowRemover(
+            cancelling=lambda keys: int("path-a" in keys),
+            note=lambda keys: f"The output of 1 of these {len(keys)} jobs may still be on SCARF.",
+        )
+    )
     prompts: list[tuple[str, ...]] = []
     monkeypatch.setattr(
         workflow_table_utils,
@@ -1464,10 +1469,15 @@ def test_energy_barriers_remove_selected_says_how_many_jobs_it_cancels(
         (
             "Remove hops",
             "Remove 2 hops?",
-            "1 job is queued or running and will be cancelled. 1 hop already has a submitted job.",
+            "1 job is queued or running and will be cancelled. 1 hop already has a submitted job. "
+            "The output of 1 of these 2 jobs may still be on SCARF.",
             "Remove 2 hops",
         )
     ]
+    # The scope question a row's x asks over the selection says it for each choice.
+    assert widget._path_removal_consequence(["path-b"]) == (
+        "1 submitted job will be removed. The output of 1 of these 1 jobs may still be on SCARF."
+    )
 
 
 def test_energy_barriers_run_all_when_nothing_selected_and_shared_menu(

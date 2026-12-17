@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from mufinder.app import job_dashboard as job_dashboard_module
-from mufinder.domain.enums import EndReason, WorkflowStage
-from tests.support.jobs import set_job_state
+from mufinder.domain.enums import WorkflowStage
+from tests.support.jobs import leave_output_on_cluster, set_job_state
 from tests.support.row_menu import FakeMenu
 
 #: The row's slots, by what they hold: run (Cancel or Resubmit…), look (Inspect…
@@ -86,12 +86,7 @@ def add_dashboard_job(service, doc, label, status):
 def orphaned_cluster_job(service, doc, label="o0"):
     """Add a stopped cluster job whose output may still be in its remote folder."""
 
-    job = add_dashboard_job(service, doc, label, "stopped")
-    job.end_reason = EndReason.INTERRUPTED
-    job.execution_target = "SCARF"
-    job.remote_job_id = "4127731"
-    job.remote_directory = f"/remote/{label}"
-    return job
+    return leave_output_on_cluster(add_dashboard_job(service, doc, label, "stopped"))
 
 
 def give_jobs_rows(window, monkeypatch) -> None:

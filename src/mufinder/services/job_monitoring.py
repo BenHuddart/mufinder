@@ -424,8 +424,8 @@ def unretrieved_output_note(
 ) -> str:
     """Return the warning for the jobs in ``jobs`` with unretrieved output.
 
-    ``action`` names what the prompt is about to do (``Dismissing`` or
-    ``Starting again``); neither retrieves the output.
+    ``action`` names what the prompt is about to do (``Dismissing``,
+    ``Starting again`` or ``Removing``); none retrieves the output.
 
     Empty when none has any. Names the clusters involved, first seen first.
     ``prompt_job_count`` is how many jobs the confirmation is about when it
@@ -452,6 +452,20 @@ def unretrieved_output_note(
         f"retrieved. {action} does not retrieve it; use Check now or Refresh queue first "
         "to keep "
         f"the {'result' if count == 1 else 'results'}."
+    )
+
+
+def removal_unretrieved_note(jobs: Sequence[Job]) -> str:
+    """Return the warning a removal of ``jobs`` gives for their unretrieved output.
+
+    For the confirmation that removes rows or a sweep with their jobs: the
+    :func:`unretrieved_output_note` ``Dismiss`` gives, for ``Removing``, about
+    the submitted jobs among ``jobs`` (a job only defined has no output), so it
+    says "Its output" only when the removal takes one submitted job.
+    """
+
+    return unretrieved_output_note(
+        [job for job in jobs if job.status != JobStatus.DEFINED], action="Removing"
     )
 
 

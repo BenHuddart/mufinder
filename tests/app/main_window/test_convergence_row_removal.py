@@ -39,7 +39,7 @@ from mufinder.services.job_file_cleanup import JobFileCleanup
 
 from tests.support.controllers import accept_submission
 from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
-from tests.support.jobs import set_job_state
+from tests.support.jobs import leave_output_on_cluster, set_job_state
 from tests.support.main_window import fake_local_submission, open_project_with_host
 from tests.support.qt import (
     answer_next_message_box,
@@ -1050,6 +1050,61 @@ def test_scope_question_combines_cancelled_and_kept_jobs_without_reconfirming(
     assert [job_id for job_id, _in_project, _folder in cancelled] == [jobs[second].id]
     assert jobs[first].id in window._document.jobs
     assert _listed(page) == [third]
+
+
+#: The warning a removal gives for a job whose output may still be on its cluster.
+UNRETRIEVED = (
+    "{start} may still be on SCARF and has not been retrieved. Removing does not retrieve it; "
+    "use Check now or Refresh queue first to keep the result."
+)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
+def test_removing_a_row_whose_output_was_not_retrieved_warns_in_its_confirmation(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs = _finished_page(window, tmp_path, kind)
+    first, second, _third = page.finished
+    leave_output_on_cluster(jobs[first])
+    page.controller.refresh_view()
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, _title, _text, detail="", *_a, **_k: prompts.append(detail) or False,
+    )
+
+    click_remove(page, first)
+
+    assert prompts == [
+        f"1 {WORDING[kind]['noun']} already has a submitted job. "
+        + UNRETRIEVED.format(start="Its output")
+    ]
+
+    # Over a selection, the scope question is the confirmation and says it for each choice.
+    view = page.view
+    table = view._table
+    rows = view._rows_for_keys((first, second))
+    assert window.show_page(f"convergence_{kind}")
+    try:
+        open_and_take_focus(window)
+        select_table_rows(table, rows)
+        seen = answer_next_message_box(click="Cancel")
+        QTest.mouseClick(table.cellWidget(rows[0], view._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
+        assert pump_until(lambda: "informative" in seen)
+        QApplication.processEvents()
+    finally:
+        window.hide()
+
+    assert seen["informative"] == (
+        "With 'All 2 selected rows', "
+        + UNRETRIEVED.format(start="the output of 1 of these jobs")
+        + "\nWith 'This row only', "
+        + UNRETRIEVED.format(start="its output")
+    )
+    assert jobs[first].id in window._document.jobs
+    assert _listed(page) == list(page.finished)
 
 
 @pytest.mark.parametrize("kind", SWEEPS)

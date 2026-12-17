@@ -319,3 +319,7 @@ class SweepTab:
     #: How many of its jobs another listed sweep also shows; removing the sweep
     #: leaves them to that sweep.
     shared_job_count: int = 0
+    #: The warning removing the sweep gives for the jobs it takes that may still
+    #: have output on a cluster
+    #: (:func:`~mufinder.services.job_monitoring.removal_unretrieved_note`).
+    unretrieved_note: str = ""
