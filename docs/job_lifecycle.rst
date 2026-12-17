@@ -386,8 +386,9 @@ On the worker, ``ClusterJobRunner.check_jobs``:
   :func:`~mufinder.services.cluster_retrieval.retrieve_job_outputs` downloads
   the error files, scheduler log, ``.castep`` and the optional outputs the
   retrieval flags request, parses them, and returns the ``OutputState``. A
-  CASTEP error file (``<seed>.err``, ``<seed>[_farmNNN].NNNN.err``), ``.castep``,
-  ``-out.cell``, ``.den_fmt`` or ``.magres`` last written on the cluster before
+  CASTEP error file (``<seed>.err``, ``<seed>[_farmNNN].NNNN.err``), the primary
+  ``.castep`` (``<seed>_farm001.castep`` for a farmed run), ``-out.cell``,
+  ``.den_fmt`` or ``.magres`` last written on the cluster before
   the ``{seed}.param`` uploaded at submission is an earlier run's in a kept
   folder and is not downloaded (the stale ``-out.cell`` guard below says why
   the comparison is made on the cluster). The scheduler log, named by this
