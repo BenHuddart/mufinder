@@ -2881,7 +2881,10 @@ submission silently. ``submit`` passes the plan to the backend as
 accepted the accept step rebuilds the jobs' inputs from their rows, clears the
 start-again jobs' output and returns the jobs to ``defined``, so a cancelled
 dialog changes no job or file. The Job Dashboard's ``Resubmit…`` runs the
-job's row through ``run_rows`` (``key_for_job`` finds the row), with
+job's row through ``run_rows`` (``key_for_job`` finds the row; after a
+cancelled ``Run`` of an edited row, ``earlier_row_for_job`` finds the row an
+earlier configuration bound the job to, while the job ran last in its folder
+and the row holds no job in the active one), with
 ``default_cluster_name`` set to the job's own cluster, so it stores the page's
 configuration first as the row's ``Run`` does and a ``Configure…`` edit not
 run since is never left out. Every step acts on the plan's own job objects, so a row

@@ -1212,6 +1212,29 @@ class WorkflowJobController:
         ]
         return max(candidates, key=ran_at, default=None)
 
+    def earlier_row_for_job(self, job: Job, keys: Iterable[object]) -> object | None:
+        """Return the row of ``keys`` an earlier configuration bound ``job`` to, if it ran last.
+
+        Only a row that holds no job in the active definition, bound to ``job``
+        in a definition sharing the active one's folders
+        (:meth:`folder_sharing_definitions`), with ``job`` the last to run in
+        its folder (:meth:`last_run_in_folder`): the run the row's next run
+        continues or starts again. ``None`` otherwise.
+        """
+
+        active = self.active_definition()
+        if active is None:
+            return None
+        scoped = self.folder_sharing_definitions(active)
+        definitions = self.row_definitions() if scoped is None else scoped
+        for key in keys:
+            if any(
+                bound.id == job.id for bound in self._jobs_in_definitions([str(key)], definitions)
+            ) and not self.jobs_for_keys([key]):
+                last = self.last_run_in_folder(job)
+                return key if last is None or last.id == job.id else None
+        return None
+
     def _row_job_ids(
         self,
         keys: Collection[str],

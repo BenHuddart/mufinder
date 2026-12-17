@@ -1087,6 +1087,16 @@ def test_a_row_edited_again_after_starting_again_starts_again_in_its_folder(
     assert shown == []
     assert len(_folder_jobs(ran)) == 3
     assert "CUT_OFF_ENERGY : 800" in ran.inputs().param
+
+    # Edited again and its Run cancelled: only the last run is offered Resubmit….
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(900.0, "eV")})
+    fake_local_submission(ran.window, monkeypatch, accept=False)
+    _run_on_page(ran)
+    assert [ran.window._jobs.can_resubmit(job) for job in _folder_jobs(ran)] == [
+        False,
+        False,
+        True,
+    ]
     ran.window.close()
 
 

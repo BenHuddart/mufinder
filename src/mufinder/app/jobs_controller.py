@@ -648,10 +648,11 @@ class JobsController(QObject):
     def _row_for_job(self, job: Job) -> tuple[WorkflowJobController, object] | None:
         """Return ``job``'s owning controller and its row key, or ``None`` without a row.
 
-        The row bound to ``job``, or else a row an earlier configuration bound
-        it to that holds no job in the active one: an edited row whose ``Run``
-        or ``Resubmit…`` was cancelled has stored its edit and not yet run it,
-        so ``job`` is still the run its next run continues or starts again.
+        The row bound to ``job``, or else the row an earlier configuration
+        bound it to while that row has not run since
+        (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.earlier_row_for_job`):
+        an edited row whose ``Run`` or ``Resubmit…`` was cancelled has stored
+        its edit and not yet run it.
         """
 
         controller = owning_controller(self._deps.workflow_controllers(), job)
@@ -659,18 +660,7 @@ class JobsController(QObject):
             return None
         key = controller.key_for_job(job.id)
         if key is None:
-            key = next(
-                (
-                    shown
-                    for shown in controller.build_states()
-                    if not controller.jobs_for_keys([shown])
-                    and any(
-                        earlier.id == job.id
-                        for earlier in controller.jobs_for_removed_rows([str(shown)])
-                    )
-                ),
-                None,
-            )
+            key = controller.earlier_row_for_job(job, controller.build_states())
         return None if key is None else (controller, key)
 
     def can_resubmit(self, job: Job) -> bool:

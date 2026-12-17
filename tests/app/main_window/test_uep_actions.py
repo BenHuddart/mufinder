@@ -843,11 +843,13 @@ def test_removing_ready_uep_row_discloses_hidden_jobs_on_other_structures(
 
 
 def test_switching_uep_source_structure_updates_dashboard_resubmit_button(
-    qapp, main_window, tmp_path: Path
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from PySide6.QtWidgets import QPushButton
 
-    doc, host, relaxed_a, _relaxed_b, _host_completed, _host_running, relaxed_failed = (
+    from tests.support.submission_snapshot import cancel_submission
+
+    doc, host, relaxed_a, relaxed_b, _host_completed, _host_running, relaxed_failed = (
         _multi_source_uep_project(tmp_path)
     )
     window = main_window
@@ -880,6 +882,16 @@ def test_switching_uep_source_structure_updates_dashboard_resubmit_button(
         # Switch back to relaxed_a: Resubmit… becomes enabled again.
         _choose_source_structure(window, relaxed_a, qapp)
         assert _resubmit_button_enabled(relaxed_failed.id) is True
+
+        # A Run on relaxed_b cancelled at its dialog stores relaxed_b's configuration:
+        # relaxed_a's job is still not that row's, so Resubmit… stays disabled.
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert cancel_submission(window, monkeypatch, "local") is not None
+        window._uep_view._table.selectRow(0)
+        window._uep_view._run_local_button.click()
+        qapp.processEvents()
+        assert window._uep_controller.active_definition().input_structure_ids == [relaxed_b.id]
+        assert window._jobs.can_resubmit(relaxed_failed) is False
     finally:
         window.close()
 
