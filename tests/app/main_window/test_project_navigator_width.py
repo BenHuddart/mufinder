@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame
 
+from mufinder.settings import application_settings
 from mufinder.app.main_window import MainWindow
 from mufinder.app.navigator_panel import WIDTH_SETTINGS_KEY
 from mufinder.app.project_navigator import ProjectNavigator
@@ -40,11 +41,11 @@ def _shown(window: MainWindow, size: tuple[int, int] = _WINDOW_SIZE) -> MainWind
 
 
 def _save_navigator_width(value: object) -> None:
-    QSettings("MuFinder", "MuFinder").setValue(WIDTH_SETTINGS_KEY, value)
+    application_settings().setValue(WIDTH_SETTINGS_KEY, value)
 
 
 def _saved_navigator_width() -> object:
-    return QSettings("MuFinder", "MuFinder").value(WIDTH_SETTINGS_KEY)
+    return application_settings().value(WIDTH_SETTINGS_KEY)
 
 
 def _drag_navigator_edge(window: MainWindow, delta: int) -> None:

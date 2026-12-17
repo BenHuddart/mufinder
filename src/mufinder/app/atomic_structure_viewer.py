@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.app.theme import (
+    SPACING,
     STRUCTURE_OVERLAY_COLOURS,
     body_font_family,
     current_palette,
@@ -2406,6 +2407,7 @@ class AtomicStructureViewer(QWidget):
         triad stay. Atom selection still works; only its text line is hidden.
         """
 
+        self._controls_layout.setSpacing(SPACING.sm if compact else SPACING.md)
         self._interaction_hint.setHidden(compact)
         self._selection_label.setHidden(compact)
         self._refresh_interaction_hint_layout()
@@ -2889,7 +2891,7 @@ class AtomicStructureViewer(QWidget):
         orientation_layout.addStretch(1)
         orientation_layout.addWidget(self._reset_view_button)
 
-        controls = WrappingRowLayout(spacing=12)
+        controls = WrappingRowLayout(spacing=SPACING.md)
         controls.addWidget(display_group)
         controls.addWidget(orientation_group)
         self._controls_layout = controls

@@ -1142,8 +1142,8 @@ def _reopened_window(
     settings_file = str(tmp_path / "reopened-settings.ini")
     monkeypatch.setattr(
         main_window_module,
-        "QSettings",
-        lambda *_args, **_kwargs: QSettings(settings_file, QSettings.Format.IniFormat),
+        "application_settings",
+        lambda: QSettings(settings_file, QSettings.Format.IniFormat),
     )
     reopened = MainWindow()
     try:

@@ -20,6 +20,7 @@ import sys
 
 import pytest
 import yaml
+from PySide6.QtGui import QImage
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -78,6 +79,7 @@ def test_the_pages_reference_exactly_the_screenshots_the_registry_renders() -> N
     )
 
 
+@pytest.mark.timeout(0)  # Each registry listing has its own subprocess timeout.
 def test_every_example_module_is_registered() -> None:
     per_example = [name for example in _examples() for name in _listed("--example", example)]
 
@@ -112,6 +114,7 @@ def _ci_screenshot_shards() -> int:
     return len(shards)
 
 
+@pytest.mark.timeout(0)  # Each registry listing has its own subprocess timeout.
 def test_the_ci_shards_render_every_screenshot_exactly_once() -> None:
     count = _ci_screenshot_shards()
     shards = [_listed("--shard", f"{shard}/{count}") for shard in range(1, count + 1)]
@@ -154,6 +157,6 @@ def test_the_renderer_renders_every_scene_of_an_example(example: str, tmp_path: 
         f"{name}{IMAGE_SUFFIX}" for name in names
     )
     for name in names:
-        assert (tmp_path / f"{name}{IMAGE_SUFFIX}").stat().st_size > 10_000, (
-            f"{name}{IMAGE_SUFFIX} is suspiciously small"
-        )
+        image = QImage(str(tmp_path / f"{name}{IMAGE_SUFFIX}"))
+        assert not image.isNull(), name
+        assert min(image.width(), image.height()) >= 64, name

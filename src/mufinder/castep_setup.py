@@ -11,6 +11,7 @@ import shutil
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
+from mufinder.settings import application_settings
 from mufinder.castep_io.keyword_catalog_file import (
     KeywordCatalogSummary,
     KeywordCatalogValidationError,
@@ -218,7 +219,7 @@ def apply_saved_castep_environment(settings: QSettings | None = None) -> CastepS
     adopted into the managed copy (see :func:`_adopt_legacy_keyword_catalog`).
     """
 
-    effective_settings = settings if settings is not None else QSettings("MuFinder", "MuFinder")
+    effective_settings = settings if settings is not None else application_settings()
     setup = load_castep_setup(effective_settings)
     if _adopt_legacy_keyword_catalog(setup, effective_settings):
         # Installing the copy repointed the setting, published it and rebuilt

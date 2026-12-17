@@ -718,17 +718,21 @@ def test_skyrmion_modes_fit_without_vertical_scrolling_at_default_size(
 
 
 @pytest.mark.parametrize("light_theme_at_text_scale", [2.0], indirect=True)
-def test_dialog_stacks_parameter_groups_to_fit_1440_screen_at_2x_text_scale(
-    light_theme_at_text_scale, monkeypatch
-) -> None:
-    available = QRect(0, 0, 1440, 900)
+def test_dialog_fits_1440_screen_at_2x_text_scale(light_theme_at_text_scale, monkeypatch) -> None:
+    # Measure the side-by-side minimum with the platform's actual fonts.
+    available = QRect(0, 0, 3000, 900)
     monkeypatch.setattr(screen_utils_module, "_available_geometry", lambda _w: available)
+    wide = MagneticTextureDialog(coo_structure())
+    side_by_side_width = wide.minimumWidth()
+    available.setWidth(1440)
+    wide.deleteLater()
 
     dialog = MagneticTextureDialog(coo_structure())
     dialog.show()
     QApplication.processEvents()
 
-    assert dialog._parameter_row.direction() == QBoxLayout.Direction.TopToBottom
+    if side_by_side_width > available.width():
+        assert dialog._parameter_row.direction() == QBoxLayout.Direction.TopToBottom
     assert dialog.minimumSize().width() <= available.width()
     assert dialog.frameGeometry().width() <= available.width()
     assert dialog._controls_scroll.horizontalScrollBar().maximum() == 0

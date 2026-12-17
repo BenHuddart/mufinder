@@ -145,11 +145,30 @@ def test_arrow_keys_move_between_cells_and_keep_focus_on_the_table(plain_form) -
     assert (table.currentRow(), table.currentColumn()) == (1, 1)
 
 
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter])
+def test_enter_in_an_editable_table_presses_the_dialog_default(qapp, key) -> None:
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    table = create_workflow_table(("A",), editable=True, accessible_name="Plain")
+    _plain_rows(table)
+    layout.addWidget(table)
+    button = QPushButton("Apply")
+    button.setDefault(True)
+    button.clicked.connect(dialog.accept)
+    layout.addWidget(button)
+    _show(dialog)
+    _focus(table)
+
+    press_key(key)
+
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+
 def test_tab_in_a_cell_editor_commits_the_edit_and_edits_the_next_cell(plain_form) -> None:
     table = plain_form.table
     table.setCurrentCell(2, 0)
     _focus(table)
-    press_key(Qt.Key.Key_F2)
+    table.editItem(table.currentItem())
     editor = QApplication.focusWidget()
     assert isinstance(editor, QLineEdit) and table.isAncestorOf(editor)
     editor.selectAll()
@@ -282,7 +301,7 @@ def test_tab_from_the_table_skips_an_open_cell_editor(plain_form) -> None:
     table = plain_form.table
     table.setCurrentCell(1, 1)
     _focus(table)
-    press_key(Qt.Key.Key_F2)
+    table.editItem(table.currentItem())
     assert table.state() == QTableWidget.State.EditingState
     _focus(table)
 
@@ -321,7 +340,7 @@ def test_tab_commits_a_spin_edit_on_the_atoms_table(qapp) -> None:
     try:
         table.setCurrentCell(0, spin_column)
         _focus(table)
-        press_key(Qt.Key.Key_F2)
+        table.editItem(table.currentItem())
         editor = QApplication.focusWidget()
         assert isinstance(editor, QLineEdit)
         editor.selectAll()

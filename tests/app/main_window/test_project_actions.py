@@ -61,22 +61,7 @@ def test_open_invalid_project_shows_error(
     window.close()
 
 
-def test_main_window_recent_projects_tracks_latest_first(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class FakeSettings:
-        def __init__(self, *args, **kwargs) -> None:
-            self._values: dict[str, object] = {}
-
-        def value(self, key: str, default=None, value_type=None):  # noqa: ANN001 - Qt compatibility.
-            return self._values.get(key, default)
-
-        def setValue(self, key: str, value) -> None:  # noqa: N802, ANN001 - Qt API compatibility.
-            self._values[key] = value
-
-    monkeypatch.setattr(main_window_module, "QSettings", FakeSettings)
-    monkeypatch.setattr(jobs_controller_module, "QSettings", FakeSettings)
-
+def test_main_window_recent_projects_tracks_latest_first(qapp, tmp_path: Path) -> None:
     service = ProjectService()
     first = service.create_project(tmp_path / "first_recent.mufinder", "FirstRecent")
     second = service.create_project(tmp_path / "second_recent.mufinder", "SecondRecent")
@@ -235,19 +220,6 @@ def test_page_routes_match_the_project_navigator(project_with_host) -> None:
 def test_open_recent_project_removes_missing_entry(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class FakeSettings:
-        def __init__(self, *args, **kwargs) -> None:
-            self._values: dict[str, object] = {}
-
-        def value(self, key: str, default=None, value_type=None):  # noqa: ANN001 - Qt compatibility.
-            return self._values.get(key, default)
-
-        def setValue(self, key: str, value) -> None:  # noqa: N802, ANN001 - Qt API compatibility.
-            self._values[key] = value
-
-    monkeypatch.setattr(main_window_module, "QSettings", FakeSettings)
-    monkeypatch.setattr(jobs_controller_module, "QSettings", FakeSettings)
-
     window = MainWindow()
     missing_path = str(tmp_path / "missing_recent.mufinder")
     window._recent_projects.set_paths([missing_path])
@@ -267,20 +239,6 @@ def test_open_recent_project_removes_missing_entry(
 def test_file_dialogs_use_scoped_last_selected_directory(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class FakeSettings:
-        def __init__(self, *args, **kwargs) -> None:
-            self._values: dict[str, str] = {}
-
-        def value(self, key: str, default: str = "", value_type: type[str] | None = None) -> str:
-            value = self._values.get(key, default)
-            return str(value) if value_type is str else value
-
-        def setValue(self, key: str, value: str) -> None:  # noqa: N802 - Qt API naming.
-            self._values[key] = value
-
-    monkeypatch.setattr(main_window_module, "QSettings", FakeSettings)
-    monkeypatch.setattr(jobs_controller_module, "QSettings", FakeSettings)
-
     project_root = tmp_path / "dialog_reuse.mufinder"
     ProjectService().create_project(project_root, "DialogReuse")
 

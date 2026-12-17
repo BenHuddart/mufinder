@@ -25,7 +25,14 @@ import sys
 import time
 
 # The render module configures Qt and VTK, so it is imported before them.
-from .render import DEFAULT_OUTPUT, IMAGE_SUFFIX, install_offscreen_viewers, remove_scratch, render
+from .render import (
+    DEFAULT_OUTPUT,
+    IMAGE_SUFFIX,
+    install_offscreen_viewers,
+    isolate_settings,
+    remove_scratch,
+    render,
+)
 from .registry import EXAMPLES, SCREENSHOTS
 from .shards import load_durations, parse_shard, partition, store_durations
 from .watchdog import scene_deadline
@@ -174,6 +181,7 @@ def _render_here(
     Each scene's name goes to ``done_file`` once its image is written.
     """
 
+    isolate_settings()
     app = QApplication(sys.argv[:1])
     from mufinder.app.gui_garbage_collector import install_gui_garbage_collector
 

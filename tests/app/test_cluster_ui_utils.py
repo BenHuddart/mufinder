@@ -27,6 +27,7 @@ from mufinder.services.ssh_client import (
     SSHUnknownHostKeyError,
     SignInFailure,
 )
+from tests.support.qt import message_box_title
 
 
 def _config(*, auth_method: str = "key") -> ClusterConfig:
@@ -90,7 +91,7 @@ def test_show_detailed_warning_shows_summary_checks_and_collapsed_details(
     ui_module.show_detailed_warning(None, "Title", " 'Site <b>'\n\nMore. ", checks, details)
 
     (box,) = shown
-    assert box.windowTitle() == "Title"
+    assert message_box_title(box) == "Title"
     # The summary is shown whole and literally, never cut to its first line or read as HTML.
     assert box.text() == "'Site <b>'\n\nMore."
     assert box.textFormat() == Qt.TextFormat.PlainText

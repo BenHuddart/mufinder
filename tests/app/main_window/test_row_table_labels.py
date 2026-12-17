@@ -16,9 +16,10 @@ definitions it ran from:
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 import pytest
 
 from mufinder.app import workflow_table_utils
@@ -544,11 +545,13 @@ def test_overlong_row_label_is_refused_when_typed(
     too_long = "x" * 140
 
     seen = answer_next_message_box(key=Qt.Key.Key_Return)
-    type_into_cell(table, 0, column, too_long)
-    assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
+    # The static warning helper discards the window title on macOS.
+    with patch.object(QMessageBox, "warning", wraps=QMessageBox.warning) as warning:
+        type_into_cell(table, 0, column, too_long)
+        assert pump_until(lambda: "text" in seen and QApplication.activeModalWidget() is None)
     assert pump_until(lambda: QApplication.focusWidget() is table, timeout=0.5)
 
-    assert seen["title"] == "Label too long"
+    assert warning.call_args.args[1] == "Label too long"
     assert "128-character limit" in str(seen["text"])
     assert f"The row keeps its label '{original}'." in str(seen["text"])
     assert _labels(scene) == [original]

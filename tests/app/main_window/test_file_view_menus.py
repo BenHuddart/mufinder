@@ -7,11 +7,12 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QApplication, QDockWidget, QMenu, QMessageBox
 import pytest
 
+from mufinder.settings import application_settings
 from mufinder.app import main_window as main_window_module
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import WorkflowStage
@@ -283,13 +284,13 @@ def test_closing_from_the_welcome_page_keeps_the_saved_dashboard(
 def test_a_first_run_saves_no_window_state_from_the_welcome_page(window: MainWindow) -> None:
     window.close()
 
-    assert not QSettings("MuFinder", "MuFinder").contains(MainWindow._MAIN_WINDOW_STATE_KEY)
+    assert not application_settings().contains(MainWindow._MAIN_WINDOW_STATE_KEY)
 
 
 def test_a_corrupt_saved_state_falls_back_to_the_default(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    QSettings("MuFinder", "MuFinder").setValue(
+    application_settings().setValue(
         MainWindow._MAIN_WINDOW_STATE_KEY, main_window_module.QByteArray(b"not a window state")
     )
 

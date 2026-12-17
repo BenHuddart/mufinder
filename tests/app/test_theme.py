@@ -1385,6 +1385,8 @@ def _focusable_tool_button() -> QToolButton:
 
 def _combo_box() -> QComboBox:
     combo = QComboBox()
+    # macOS defaults to TabFocus. This fixture also exercises mouse focus.
+    combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     combo.addItems(["One", "Two"])
     return combo
 
@@ -1474,6 +1476,13 @@ class _FocusScene:
         self.leading.setFocus()
         QApplication.processEvents()
 
+    def close_combo_popup(self) -> None:
+        self.control.hidePopup()
+        # Offscreen Qt on macOS leaves no window active when the popup closes.
+        self.window.activateWindow()
+        assert QTest.qWaitForWindowActive(self.window)
+        QApplication.processEvents()
+
     def tab_to_control(self) -> None:
         QTest.keyClick(self.leading, Qt.Key.Key_Tab)
         QApplication.processEvents()
@@ -1552,8 +1561,7 @@ def test_mouse_focus_leaves_no_ring(focus_scene, kind: str) -> None:
     QTest.mouseClick(scene.control, Qt.MouseButton.LeftButton)
     QApplication.processEvents()
     if isinstance(scene.control, QComboBox):
-        scene.control.hidePopup()
-        QApplication.processEvents()
+        scene.close_combo_popup()
 
     assert scene.control.hasFocus()
     assert scene.ring() is None
@@ -1651,8 +1659,7 @@ def test_open_combo_list_gets_no_ring(focus_scene) -> None:
         for ring in scene.control.view().findChildren(QWidget, "mufinderFocusRing")
         if ring.isVisible()
     ]
-    scene.control.hidePopup()
-    QApplication.processEvents()
+    scene.close_combo_popup()
 
     assert popup_rings == []
     assert scene.ring() is not None

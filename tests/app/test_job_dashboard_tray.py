@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QMouseEvent, QWheelEvent
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeySequence, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDockWidget, QPushButton, QScrollArea, QWidget
 import pytest
 
+from mufinder.settings import application_settings
 from mufinder.app import workflow_table_utils
 from mufinder.app.job_dashboard_tray import (
     COLLAPSED_SETTINGS_KEY,
@@ -182,7 +183,8 @@ def test_the_toggle_collapses_to_the_strip_and_expands_again(window, service) ->
     _add_jobs(window, service, ["running", "failed"])
     toggle = _toggle(window)
     assert toggle.accessibleName() == "Collapse Job Dashboard"
-    assert "Ctrl+J" in toggle.toolTip()
+    shortcut = QKeySequence("Ctrl+J").toString(QKeySequence.SequenceFormat.NativeText)
+    assert shortcut in toggle.toolTip()
 
     toggle.click()
     _settle()
@@ -191,7 +193,7 @@ def test_the_toggle_collapses_to_the_strip_and_expands_again(window, service) ->
     assert _table(window).isHidden()
     assert _dock(window).height() == _strip_height(window)
     assert toggle.accessibleName() == "Expand Job Dashboard"
-    assert "Ctrl+J" in toggle.toolTip()
+    assert shortcut in toggle.toolTip()
 
     toggle.click()
     _settle()
@@ -892,7 +894,7 @@ def _restarted(window: MainWindow, project: Path) -> MainWindow:
 def test_the_collapsed_state_survives_a_restart(window, tmp_path) -> None:
     _toggle(window).click()
     _settle()
-    assert QSettings("MuFinder", "MuFinder").value(COLLAPSED_SETTINGS_KEY) in (True, "true")
+    assert application_settings().value(COLLAPSED_SETTINGS_KEY) in (True, "true")
 
     restarted = _restarted(window, tmp_path / "Tray.mufinder")
     try:
@@ -904,7 +906,7 @@ def test_the_collapsed_state_survives_a_restart(window, tmp_path) -> None:
 
 
 def test_the_tray_starts_expanded_with_a_garbled_collapsed_setting(qapp, tmp_path) -> None:
-    QSettings("MuFinder", "MuFinder").setValue(COLLAPSED_SETTINGS_KEY, "not a bool")
+    application_settings().setValue(COLLAPSED_SETTINGS_KEY, "not a bool")
     project = ProjectService().create_project(tmp_path / "G.mufinder", "G").project_root
     window = MainWindow()
     window.resize(*WINDOW_SIZE)
@@ -935,7 +937,7 @@ def test_a_saved_floating_or_top_dock_comes_back_docked_at_the_bottom(
     else:
         first.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, dock)
     _settle()
-    QSettings("MuFinder", "MuFinder").setValue(MainWindow._MAIN_WINDOW_STATE_KEY, first.saveState())
+    application_settings().setValue(MainWindow._MAIN_WINDOW_STATE_KEY, first.saveState())
     first.hide()
 
     restarted = MainWindow()
@@ -953,9 +955,7 @@ def test_a_saved_floating_or_top_dock_comes_back_docked_at_the_bottom(
 
 
 def test_a_saved_window_state_with_no_dock_still_shows_the_tray(qapp, tmp_path) -> None:
-    QSettings("MuFinder", "MuFinder").setValue(
-        MainWindow._MAIN_WINDOW_STATE_KEY, QByteArray(b"garbage")
-    )
+    application_settings().setValue(MainWindow._MAIN_WINDOW_STATE_KEY, QByteArray(b"garbage"))
     project = ProjectService().create_project(tmp_path / "B.mufinder", "B").project_root
     window = MainWindow()
     window.resize(*WINDOW_SIZE)

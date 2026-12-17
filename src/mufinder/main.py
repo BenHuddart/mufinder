@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QEventLoop, QElapsedTimer, QSettings, QThread, QTimer
 from PySide6.QtWidgets import QApplication
 
+from mufinder.settings import application_settings
 from mufinder.native_threads import cap_native_thread_pools
 
 
@@ -269,7 +270,7 @@ def run() -> int:
     splash_clock.start()
 
     splash.set_progress(18, "Loading appearance…")
-    settings = QSettings("MuFinder", "MuFinder")
+    settings = application_settings()
     apply_theme, load_theme_mode = _theme_helpers()
     apply_theme(app, load_theme_mode(settings))
     _process_events(app, max_ms=10)

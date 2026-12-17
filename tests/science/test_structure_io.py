@@ -1251,13 +1251,13 @@ def test_load_mcif_wraps_images_a_rounding_error_below_zero_to_zero(tmp_path: Pa
     loaded = _load_mcif(
         tmp_path,
         _mcif(
-            # -0.1 + 0.3 - 1/5 is -2.8e-17 in floating point.
+            # The sign of the rounding error depends on the order of operations.
             atoms="Fe1 Fe 0.1 0.3 0.25",
             loops=_magnetic_symmetry_loops("1 x,y,z,+1 mx,my,mz\n2 -x+y-1/5,y,z+1/2,+1 mx,my,mz"),
         ),
     )
 
-    assert loaded.fractional_positions[1] == [0.0, pytest.approx(0.3), pytest.approx(0.75)]
+    assert loaded.fractional_positions[1] == pytest.approx([0.0, 0.3, 0.75], abs=1e-15)
 
 
 def test_load_mcif_keeps_one_atom_on_a_special_position(tmp_path: Path) -> None:

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.settings import application_settings
 from mufinder.app.cluster_connection_check import ClusterConnectionCheck
 from mufinder.app.cluster_ui_utils import (
     format_cluster_connection_error,
@@ -97,7 +98,7 @@ class CastepSetupDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._settings = settings if settings is not None else QSettings("MuFinder", "MuFinder")
+        self._settings = settings if settings is not None else application_settings()
         self._setup = load_castep_setup(self._settings)
         self._cluster_configs = {
             config.name: config for config in load_cluster_configs(self._settings)

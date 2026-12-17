@@ -105,6 +105,7 @@ the structural test in the same change.
 
 A few top-level modules sit outside the seven layers and are not checked by
 the structural test: ``mufinder.main`` (application entry point),
+``mufinder.settings`` (the application settings store),
 ``mufinder.branding`` (Qt icons), ``mufinder.assets`` / ``mufinder.data``
 (packaged resources, including the starter ``keyword_catalog.yaml`` and the
 shell script templates in ``mufinder/assets/shell/``),

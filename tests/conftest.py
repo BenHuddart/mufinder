@@ -10,15 +10,16 @@ from pathlib import Path
 import sys
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt, QThread
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread
 from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import mufinder.castep_io.schema as _schema_module
 from mufinder.app.gui_garbage_collector import GuiGarbageCollector, install_gui_garbage_collector
 from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
 from mufinder.app.workflow_table_utils import KEYBOARD_MENU_ECHO
+from mufinder.settings import use_temporary_settings
 from tests.support.qt import release_keyboard_modifiers, stop_waiting_message_box_answers
 
 
@@ -554,20 +555,18 @@ def _stop_unused_message_box_answers() -> Iterator[None]:
     stop_waiting_message_box_answers()
 
 
-def _redirect_qsettings(root: Path) -> None:
-    """Point every file-backed QSettings store under ``root``.
+@pytest.fixture(autouse=True)
+def _record_mac_message_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS discards message-box titles. Capture what the application requested."""
+    if sys.platform != "darwin":
+        return
+    set_title = QMessageBox.setWindowTitle
 
-    The app builds ``QSettings("MuFinder", "MuFinder")``, which always uses the
-    native format whatever the default format is, so both formats are redirected
-    in both scopes. On Linux the native format is an INI file, so this covers
-    every store the app opens; macOS and Windows keep native settings outside
-    the file system, where ``QSettings.setPath`` has no effect.
-    """
+    def record(box: QMessageBox, title: str) -> None:
+        box.setProperty("requestedTitle", title)
+        set_title(box, title)
 
-    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-    for settings_format in (QSettings.Format.NativeFormat, QSettings.Format.IniFormat):
-        for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
-            QSettings.setPath(settings_format, scope, str(root / scope.name))
+    monkeypatch.setattr(QMessageBox, "setWindowTitle", record)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -575,7 +574,7 @@ def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path
     """Redirect QSettings for the whole session, so wider-scoped fixtures are covered."""
 
     root = tmp_path_factory.mktemp("qsettings-session")
-    _redirect_qsettings(root)
+    use_temporary_settings(root)
     return root
 
 
@@ -583,9 +582,9 @@ def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path
 def _isolate_qsettings(tmp_path: Path, _isolate_qsettings_session: Path) -> Iterator[None]:
     """Give each test its own QSettings stores so xdist workers and tests never share state."""
 
-    _redirect_qsettings(tmp_path)
+    use_temporary_settings(tmp_path)
     yield
-    _redirect_qsettings(_isolate_qsettings_session)
+    use_temporary_settings(_isolate_qsettings_session)
 
 
 @pytest.fixture(autouse=True)

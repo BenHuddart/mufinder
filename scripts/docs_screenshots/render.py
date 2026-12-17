@@ -54,12 +54,19 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
+from mufinder.settings import use_temporary_settings  # noqa: E402
 from mufinder.domain.models import Structure  # noqa: E402
 from mufinder.services.analysis_workspaces import analysis_workspaces  # noqa: E402
 from mufinder.services.project_service import ProjectDocument, ProjectService  # noqa: E402
 
 if TYPE_CHECKING:
     from mufinder.app.main_window import MainWindow
+
+
+def isolate_settings() -> None:
+    """Keep the renderer out of native preferences on every platform."""
+    use_temporary_settings(_SCRATCH)
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = PROJECT_ROOT / "docs" / "_generated" / "screenshots"
@@ -179,8 +186,6 @@ def settle(app: QApplication) -> None:
 IMAGE_SUFFIX = ".webp"
 _IMAGE_FORMAT = "WEBP"
 _LOSSLESS_QUALITY = 100
-# A grab smaller than this is a blank or collapsed widget, not a screenshot.
-MIN_IMAGE_BYTES = 10_000
 
 
 def save(widget: QWidget, path: Path, rect: QRect | None = None) -> None:
@@ -188,10 +193,18 @@ def save(widget: QWidget, path: Path, rect: QRect | None = None) -> None:
 
     settle(QApplication.instance())
     pixmap = widget.grab() if rect is None else widget.grab(rect)
+    # Small text dialogs compress well. Check the grab itself for a collapsed
+    # widget or an empty surface, independent of the font and WebP encoder.
+    if min(pixmap.width(), pixmap.height()) < 64:
+        raise RuntimeError(
+            f"{path} is a collapsed screenshot ({pixmap.width()} × {pixmap.height()})"
+        )
+    sample = pixmap.toImage().scaled(64, 64).convertToFormat(QImage.Format.Format_RGB32)
+    pixels = np.frombuffer(sample.constBits(), dtype=np.uint32)
+    if np.all(pixels == pixels[0]):
+        raise RuntimeError(f"{path} is a blank screenshot")
     if not pixmap.save(str(path), _IMAGE_FORMAT, _LOSSLESS_QUALITY):
         raise RuntimeError(f"Could not write {path}")
-    if path.stat().st_size <= MIN_IMAGE_BYTES:
-        raise RuntimeError(f"{path} is suspiciously small: the grab may be blank")
     print(f"wrote {path}")
 
 

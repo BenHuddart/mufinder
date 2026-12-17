@@ -24,6 +24,10 @@ extensions = [
 ]
 
 autosummary_generate = True
+# Keep the constant and invalid_hop_reason() distinct on case-insensitive volumes.
+autosummary_filename_map = {
+    "mufinder.services.source_candidates.INVALID_HOP_REASON": "mufinder.services.source_candidates.INVALID_HOP_REASON_constant",
+}
 autodoc_typehints = "description"
 napoleon_google_docstring = True
 napoleon_numpy_docstring = False
