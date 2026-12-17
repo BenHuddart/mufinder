@@ -484,11 +484,19 @@ scheduler job ID and moves the job to ``queued``;
 ``submit_cluster_job`` does the same synchronously for callers off the GUI
 thread.
 
-A modal dialog reports progress and offers Cancel: the job the worker has in
-hand finishes submitting and is then cancelled as below, and jobs prepared but
-not yet submitted are cancelled in the project. ``canceled`` is disconnected
-before the dialog is closed, so a close by the program (the batch ending, the
-watchdog) is no Cancel.
+A dialog modal to the window reports progress and offers Cancel; Escape and
+the platform's other Cancel keys do the same. The job the worker has in hand
+finishes submitting and is then cancelled as below, and jobs prepared but not
+yet submitted are cancelled in the project. After Cancel the dialog stays,
+reading ``Cancelling…`` with its button disabled, until the job in hand has
+answered or the watchdog below gives the batch up. The busy dialogs of the
+waits before it (the connection, the remote folder checks, the check that a
+previous run has finished) have no Cancel and ignore Escape, the other Cancel
+keys and closing. So the window stays blocked, and no other project can be
+opened or created, until the submission's work is done: it records and saves
+its jobs in the project it started in. Closing the window still ends the
+submission as described under
+:ref:`closing the window <closing-during-cluster-work>`.
 
 A cancel asked for while a job is being submitted, by that Cancel or by
 ``JobsController.cancel_jobs`` (``CancelPlan.when_submitted``), cannot reach
@@ -505,9 +513,10 @@ submitted jobs in the journal, autosaves and shows its status bar summary,
 which adds ``cancellation requested for N jobs``, before any of its warnings
 runs an event loop, so the scheduler's answer is recorded and shown after
 them.
-The cancel is sent even when the project was closed or replaced meanwhile,
-since the user asked for it. When the submission fails there is nothing to
-cancel: the failure is reported as usual and the request is dropped, and a
+Once the window is closing the cancel is not sent; the job is recorded as
+submitted and opens active with its scheduler job ID and ``Cancel`` (see
+:ref:`closing the window <closing-during-cluster-work>`). When the
+submission fails there is nothing to cancel: the failure is reported as usual and the request is dropped, and a
 removed row's job (see :ref:`waiting-removals`) then goes. The batch's
 requests are dropped when its dialog stops waiting, so a later submission of
 the same job is never cancelled by them. On the worker the cancel waits
@@ -656,6 +665,8 @@ connection retried.
 - ``scheduler_job_is_active`` guards the deletion of an old run's folder before
   a resubmission. An ``sacct`` failure other than disabled accounting is an
   error there, and the folder is not deleted.
+
+.. _closing-during-cluster-work:
 
 Closing the window calls ``ClusterController.shutdown``, the one call that
 waits for the worker, and it waits a bounded time at most:
