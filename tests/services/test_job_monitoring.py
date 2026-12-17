@@ -305,11 +305,10 @@ def test_unretrieved_note_names_the_action_it_warns_about() -> None:
 @pytest.mark.parametrize(
     ("words", "expected"),
     [
-        (("stranded",), "Its output may still be on SCARF"),
-        # A job only defined has no output and does not make the note plural.
-        (("stranded", "defined"), "Its output may still be on SCARF"),
-        (("stranded", "completed"), "The output of 1 of these jobs may still be on SCARF"),
-        (("stranded", "stranded"), "The output of 2 of these jobs may still be on SCARF"),
+        (("stranded",), "The output of 1 job being removed may still be on SCARF"),
+        # It counts the jobs with unretrieved output, whatever else goes.
+        (("stranded", "completed"), "The output of 1 job being removed may still be on SCARF"),
+        (("stranded", "stranded"), "The output of 2 jobs being removed may still be on SCARF"),
         (("completed", "defined"), ""),
     ],
 )

@@ -2101,7 +2101,7 @@ class SweepConvergenceWidget(QWidget):
         return by_name, shared
 
     def _removal_note(self, rows: Sequence[int], repeats: frozenset[int]) -> str:
-        """What the provider says removing ``rows`` does beyond them (``set_removal_note_provider``)."""
+        """What the provider says removing ``rows`` does beyond them (``set_removal_note_providers``)."""
 
         if self._removal_note_provider is None:
             return ""

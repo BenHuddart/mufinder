@@ -3749,11 +3749,11 @@ jobs in total will be removed (``submitted_job_count``), both counted over
 Both end with ``removal_note``: the grouped relaxation analyses whose grouping
 the removal clears, and whether their sites are unpinned from the Muon Sites
 summary (``analysis_workspaces.relaxation_removal_note``; empty when no
-grouped analysis holds a job of the rows), then the warning ``Dismiss`` gives
-when a job the removal takes may still have output on its cluster
-(``job_monitoring.removal_unretrieved_note``, which words
-``unretrieved_output_note`` for ``Removing`` over the removal's submitted
-jobs). The row tables, the relaxed-site tables and the Energy Barriers path
+grouped analysis holds a job of the rows), then a warning like the one
+``Dismiss`` gives when a job the removal takes may still have output on its
+cluster (``job_monitoring.removal_unretrieved_note``). It counts those jobs as
+"being removed", so it reads the same after whatever sentence comes before
+it. The row tables, the relaxed-site tables and the Energy Barriers path
 table read it from their row remover; the convergence pages from the provider
 ``connect_sweep_tabs`` gives them (``set_removal_note_providers``). Remove
 Sweep's confirmation ends with the same warning for the jobs the sweep takes

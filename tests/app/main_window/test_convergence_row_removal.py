@@ -988,6 +988,31 @@ def test_a_selection_removes_its_own_jobs_and_leaves_the_one_another_sweep_shows
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
+def test_the_unretrieved_warning_names_the_job_being_removed_not_the_one_that_stays(
+    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    window = main_window
+    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    first, second, _third = page.finished
+    leave_output_on_cluster(jobs[second])
+    page.controller.refresh_view()
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, _title, _text, detail="", *_a, **_k: prompts.append(detail) or False,
+    )
+
+    _press_delete_on(window, page, (first, second))
+
+    assert prompts == [
+        f"1 {WORDING[kind]['noun']} already has a submitted job. "
+        "1 job another sweep also shows stays in the project. " + UNRETRIEVED
+    ]
+    assert _listed(page) == list(page.finished)
+
+
+@pytest.mark.parametrize("kind", SWEEPS)
 def test_rows_whose_job_another_sweep_shows_are_named_in_the_scope_question_without_reconfirming(
     main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
@@ -1054,8 +1079,8 @@ def test_scope_question_combines_cancelled_and_kept_jobs_without_reconfirming(
 
 #: The warning a removal gives for a job whose output may still be on its cluster.
 UNRETRIEVED = (
-    "{start} may still be on SCARF and has not been retrieved. Removing does not retrieve it; "
-    "use Check now or Refresh queue first to keep the result."
+    "The output of 1 job being removed may still be on SCARF and has not been retrieved. "
+    "Removing does not retrieve it; use Check now or Refresh queue first to keep the result."
 )
 
 
@@ -1077,10 +1102,7 @@ def test_removing_a_row_whose_output_was_not_retrieved_warns_in_its_confirmation
 
     click_remove(page, first)
 
-    assert prompts == [
-        f"1 {WORDING[kind]['noun']} already has a submitted job. "
-        + UNRETRIEVED.format(start="Its output")
-    ]
+    assert prompts == [f"1 {WORDING[kind]['noun']} already has a submitted job. " + UNRETRIEVED]
 
     # Over a selection, the scope question is the confirmation and says it for each choice.
     view = page.view
@@ -1097,11 +1119,9 @@ def test_removing_a_row_whose_output_was_not_retrieved_warns_in_its_confirmation
     finally:
         window.hide()
 
+    lowered = UNRETRIEVED[:1].lower() + UNRETRIEVED[1:]
     assert seen["informative"] == (
-        "With 'All 2 selected rows', "
-        + UNRETRIEVED.format(start="the output of 1 of these jobs")
-        + "\nWith 'This row only', "
-        + UNRETRIEVED.format(start="its output")
+        f"With 'All 2 selected rows', {lowered}\nWith 'This row only', {lowered}"
     )
     assert jobs[first].id in window._document.jobs
     assert _listed(page) == list(page.finished)

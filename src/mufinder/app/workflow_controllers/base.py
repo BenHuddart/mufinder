@@ -1428,8 +1428,8 @@ class WorkflowJobController:
         that leaves the project leaves every analysis holding it, which clears
         that analysis's grouping and its Muon Sites summary pin
         (:func:`~mufinder.services.analysis_workspaces.relaxation_removal_note`).
-        A job that may still have output on its cluster gets the warning
-        ``Dismiss`` gives
+        A job that may still have output on its cluster gets a warning like
+        the one ``Dismiss`` gives
         (:func:`~mufinder.services.job_monitoring.removal_unretrieved_note`).
         """
 

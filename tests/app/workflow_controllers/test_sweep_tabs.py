@@ -353,14 +353,14 @@ def test_renaming_the_unstored_sweep_names_its_first_run(
         (
             "cutoff",
             1,
-            "It holds 3 jobs. The output of 1 of these jobs may still be on SCARF and has not "
+            "It holds 3 jobs. The output of 1 job being removed may still be on SCARF and has not "
             "been retrieved. Removing does not retrieve it; use Check now or Refresh queue "
             "first to keep the result.",
         ),
         (
             "kpoint",
             2,
-            "It holds 3 jobs. The output of 2 of these jobs may still be on SCARF and has not "
+            "It holds 3 jobs. The output of 2 jobs being removed may still be on SCARF and has not "
             "been retrieved. Removing does not retrieve it; use Check now or Refresh queue "
             "first to keep the results.",
         ),

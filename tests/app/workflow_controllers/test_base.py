@@ -1289,7 +1289,7 @@ def test_a_row_whose_files_cannot_be_updated_stays_and_the_others_go(
 
 
 _STRANDED_NOTE = (
-    "{start} may still be on SCARF and has not been retrieved. Removing does not retrieve "
+    "The output of {count} being removed may still be on SCARF and has not been retrieved. Removing does not retrieve "
     "it; use Check now or Refresh queue first to keep the {result}."
 )
 
@@ -1299,16 +1299,16 @@ _STRANDED_NOTE = (
     [
         ((), ["a", "b"], ""),
         (("a",), ["b"], ""),
-        (("a",), ["a"], _STRANDED_NOTE.format(start="Its output", result="result")),
+        (("a",), ["a"], _STRANDED_NOTE.format(count="1 job", result="result")),
         (
             ("a",),
             ["a", "b"],
-            _STRANDED_NOTE.format(start="The output of 1 of these jobs", result="result"),
+            _STRANDED_NOTE.format(count="1 job", result="result"),
         ),
         (
             ("a", "b"),
             ["a", "b"],
-            _STRANDED_NOTE.format(start="The output of 2 of these jobs", result="results"),
+            _STRANDED_NOTE.format(count="2 jobs", result="results"),
         ),
     ],
 )
