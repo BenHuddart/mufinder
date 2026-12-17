@@ -957,24 +957,34 @@ def _saved_job(window: MainWindow, label: str) -> Job:
 
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize(
-    ("ending", "answer"),
+    ("ending", "answer", "sent_first"),
     [
-        ("answered", "nothing"),
-        ("answered", "save"),
-        ("answered", "discard"),
-        ("cancelling", "save"),
-        ("at-question", "discard"),
-        ("freed", "nothing"),
-        ("freed", "discard"),
-        ("still-stuck", "nothing"),
-        ("still-stuck", "discard"),
+        ("answered", "nothing", False),
+        ("answered", "save", False),
+        ("answered", "discard", False),
+        ("cancelling", "save", False),
+        ("at-question", "discard", False),
+        ("freed", "nothing", False),
+        ("freed", "nothing", True),
+        ("freed", "save", True),
+        ("freed", "discard", False),
+        ("freed", "discard", True),
+        ("still-stuck", "nothing", False),
+        ("still-stuck", "save", True),
+        ("still-stuck", "discard", False),
     ],
 )
 def test_closing_during_a_cluster_submission_saves_what_each_job_became(
-    visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch, ending: str, answer: str
+    visible_project_window: MainWindow,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    answer: str,
+    sent_first: bool,
 ) -> None:
     # What the cluster made of a job it was sent is recorded whatever the
     # answer to the save question; "Don't save" still drops the user's edits.
+    # With ``sent_first`` an earlier job of the batch was submitted, so the
+    # submission's report saves after the close (#409).
     window = visible_project_window
     window._document.ui_state.pop("changed_viewer_choice")
     _quick_cluster_shutdown(monkeypatch)
@@ -997,8 +1007,17 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
             return answer_then_wait
 
         monkeypatch.setattr(window, "_closing_wait", answering_wait)
-    monkeypatch.setattr(cluster.runner, "submit", lambda **_kwargs: cluster.stick("4242"))
-    items, prepared_by_job = _prepared_cluster_jobs(window, ["in_hand", "not_reached"])
+    submits: list[str] = []
+
+    def submit(**_kwargs) -> object:
+        submits.append("submit")
+        if sent_first and len(submits) == 1:
+            return "4241"
+        return cluster.stick("4242")
+
+    monkeypatch.setattr(cluster.runner, "submit", submit)
+    labels = ["sent", "in_hand", "not_reached"] if sent_first else ["in_hand", "not_reached"]
+    items, prepared_by_job = _prepared_cluster_jobs(window, labels)
     asked: list[str] = []
 
     def answer_question(*_args, **_kwargs) -> str:
@@ -1043,7 +1062,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         ClusterSubmissionPlan(),
         submitted_jobs=submitted,
         failed_submit=failed,
-        labels=["in_hand", "not_reached"],
+        labels=labels,
         cluster_name="alpha",
         success_message=None,
     )
@@ -1064,6 +1083,13 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         assert not_reached.status == JobStatus.ENDED
         assert not_reached.end_reason == EndReason.SUBMISSION
         assert not_reached.error_message == cluster_controller_module.CLOSED_BEFORE_SUBMITTING
+    if sent_first:
+        sent = on_disk["sent"]
+        assert (sent.status, sent.activity, sent.remote_job_id) == (
+            JobStatus.ACTIVE,
+            JobActivity.QUEUED,
+            "4241",
+        )
     in_hand = on_disk["in_hand"]
     if ending != "at-question":
         # The close wrote it; the report after the batch changed nothing.

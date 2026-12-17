@@ -721,6 +721,15 @@ run on the GUI thread inside ``closeEvent`` and write atomically
 so the project file is complete before the process ends; the worker never
 writes the project.
 
+Once the window has closed, the submission opens nothing more. Its report
+records and saves its jobs as above, but shows no warning: each failure is
+already on its job, ended with ``submission`` and the error, and opening the
+project shows it. A prompt the submission still had to ask is answered with
+its safe choice, and a later group of the same submission (the second charge
+state of a muon relaxation) is not submitted, so its jobs stay as they were.
+A window shown then would cancel the application's quit on its last window,
+and the process would run on with no window.
+
 What an operation the close cut short leaves in the saved project:
 
 - A check or download: the jobs keep what the last applied check gave them,
@@ -743,7 +752,10 @@ What an operation the close cut short leaves in the saved project:
   its monitor message (``last_status_message``, source ``submission``), which
   the status tooltip shows. Its remote folder is kept.
 
-  - A job still ``submitting`` stays so. On the next open it is not being
+  - A job still ``submitting`` stays so, also when an earlier job of its
+    batch was submitted and the report saves after the close: the batch's
+    end cancels a job with no result only when the window is not closing.
+    On the next open it is not being
     submitted any more, so it gets the ``no_job_id`` marker (*"no scheduler
     job ID was recorded"*); a check with no scheduler job ID keeps the note
     beside the marker rather than replacing it, and a requested check reads

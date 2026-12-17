@@ -1393,7 +1393,9 @@ class JobsController(QObject):
 
         if run_again is not None and on_accepted is None:
             raise ValueError("a run-again plan is applied by the submission's on_accepted step")
-        if self._document is None or not jobs:
+        # Once the window is closing nothing more is submitted or asked: the next
+        # group of a workflow's submission included.
+        if self._document is None or not jobs or self._cluster_runner.closing:
             return 0
 
         allowed_statuses = set(eligible_statuses or {JobStatus.DEFINED})
@@ -1457,6 +1459,9 @@ class JobsController(QObject):
             continue_job_ids=run_again.continue_job_ids if run_again is not None else (),
             moved_job_ids=moved_job_ids,
         )
+        if self._cluster_runner.closing:
+            # The window closed during a check: nothing was written or sent.
+            return 0
         failed_submit = refused_restarts + list(plan.failed)
         if on_accepted is not None:
             going = [item.submission.job for item in plan.items]
@@ -1722,6 +1727,10 @@ class JobsController(QObject):
             if cancelling:
                 message += f"; cancellation requested for {plural(cancelling, 'job')}"
             self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
+        if self._cluster_runner.closing:
+            # The window has closed: a window shown now would keep the application
+            # running. Each failure is on its job's record (ended, ``submission``).
+            return
         if plan.missing:
             QMessageBox.warning(
                 self._parent(),
@@ -1771,6 +1780,8 @@ class JobsController(QObject):
         try:
             self._connect_to_cluster_with_trust(cluster, credentials=credentials)
         except Exception as exc:  # noqa: BLE001
+            if self._cluster_runner.closing:
+                return False
             show_detailed_warning(
                 self._parent(),
                 "Cluster connection failed",
@@ -2110,13 +2121,18 @@ class JobsController(QObject):
             )
 
         # Jobs prepared but never submitted (cancelled mid-batch or timed out)
-        # are cancelled so they do not linger in the ``submitting`` state.
-        for job_id, prepared in prepared_by_job.items():
-            if job_id not in results_seen:
-                self._job_execution.cancel_job(prepared.job.id)
+        # are cancelled so they do not linger in the ``submitting`` state. Once
+        # the window is closing, a job with no result is one whose submit was
+        # cut off: it keeps that state and note, since the scheduler may have it.
+        if not self._cluster_runner.closing:
+            for job_id, prepared in prepared_by_job.items():
+                if job_id not in results_seen:
+                    self._job_execution.cancel_job(prepared.job.id)
         return submitted_jobs, failed, cancels
 
     def _prompt_remote_directory_overwrite(self, job_label: str, remote_dir: str) -> str:
+        if self._cluster_runner.closing:
+            return "no_to_all"
         return workflow_table_utils.confirm_choice(
             self._parent(),
             "Remote directory exists",
@@ -2137,6 +2153,8 @@ class JobsController(QObject):
     def _confirm_bulk_remote_delete(self, remote_dirs: list[str]) -> bool:
         if not remote_dirs:
             return True
+        if self._cluster_runner.closing:
+            return False
 
         unique_dirs = sorted(set(remote_dirs))
         return workflow_table_utils.confirm_destructive(

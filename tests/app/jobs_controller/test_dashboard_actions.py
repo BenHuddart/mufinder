@@ -12,14 +12,14 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QCoreApplication, Qt, QTimer
-from PySide6.QtWidgets import QProgressDialog, QPushButton
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
+from PySide6.QtWidgets import QDialog, QProgressDialog, QPushButton, QWidget
 from PySide6.QtTest import QTest
 
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
-from mufinder.app.cluster_controller import CANCEL_NOT_CONNECTED
+from mufinder.app.cluster_controller import CANCEL_NOT_CONNECTED, CLOSED_BEFORE_SUBMITTING
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.journal_widget import JournalWidget
@@ -3123,3 +3123,159 @@ def test_closing_the_window_while_a_cancel_waits_for_the_job_id_opens_nothing(
     saved = reopened.jobs[jobs["b"].id]
     assert job_status_word(saved) == "queued"
     assert saved.remote_job_id == "4242"
+
+
+class _WindowsShownWhileClosing(QObject):
+    """Record each window shown once ``window``'s cluster connection is closing."""
+
+    def __init__(self, window) -> None:
+        super().__init__()
+        self._window = window
+        self.shown: list[str] = []
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming
+        if (
+            event.type() == QEvent.Type.Show
+            and isinstance(watched, QWidget)
+            and watched.isWindow()
+            and self._window._cluster_runner.closing
+        ):
+            self.shown.append(type(watched).__name__)
+        return False
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("trouble", ["never started", "rejected"])
+def test_closing_during_a_submission_opens_nothing_more_and_the_application_quits(
+    main_window, slow_submission, cluster_worker, qapp, monkeypatch, trouble
+):
+    # A window shown after the close would cancel the application's quit on its
+    # last window, and the process would run on with no window (#411). What each
+    # job became is on its record instead: a failure is its ended state.
+    window = main_window
+    # The save question is answered Save; nothing else may open.
+    monkeypatch.setattr(window, "_answer_for_saving_on_close", lambda: "save")
+    opened: list[str] = []
+    for name in ("warning", "information", "critical"):
+        monkeypatch.setattr(
+            jobs_controller_module.QMessageBox,
+            name,
+            lambda _parent, title, *_args, **_kwargs: opened.append(title),
+        )
+    if trouble == "rejected":
+        slow_submission.rejected.add("a")
+    # A warning shows a window, as the real one does, without waiting on it.
+    warnings_shown: list[QDialog] = []
+    slow_submission.on_warning = lambda _title: (
+        warnings_shown.append(QDialog(window)),
+        warnings_shown[-1].show(),
+    )
+    watcher = _WindowsShownWhileClosing(window)
+    submitted: list[dict] = []
+
+    def close_while_b_is_sent(_jobs) -> None:
+        # The submit answers while the window waits for the worker to stop.
+        threading.Timer(0.05, slow_submission.gate.set).start()
+        window.close()
+
+    def submit() -> None:
+        submitted.append(
+            slow_submission.run(
+                ("a", "b", "c"), held="b", release=False, during=close_while_b_is_sent
+            )
+        )
+
+    gives_up = QTimer()
+    gives_up.setSingleShot(True)
+    gives_up.timeout.connect(lambda: qapp.exit(7))
+    window.show()
+    qapp.installEventFilter(watcher)
+    qapp.setQuitOnLastWindowClosed(True)
+    try:
+        QTimer.singleShot(0, submit)
+        gives_up.start(10_000)
+        code = qapp.exec()
+    finally:
+        gives_up.stop()
+        qapp.setQuitOnLastWindowClosed(False)
+        qapp.removeEventFilter(watcher)
+        slow_submission.gate.set()
+        for dialog in warnings_shown:
+            dialog.close()
+
+    assert code == 0  # The application quit on its own.
+    assert watcher.shown == [] and opened == [] and slow_submission.warnings == []
+    (jobs,) = submitted
+    reopened = slow_submission.service.load_project(slow_submission.doc.project_root)
+    a, b, c = (reopened.jobs[jobs[label].id] for label in ("a", "b", "c"))
+    if trouble == "rejected":
+        assert (a.status, a.end_reason) == (JobStatus.ENDED, EndReason.SUBMISSION)
+        assert "invalid account" in (a.error_message or "")
+    else:
+        assert (job_status_word(a), a.remote_job_id) == ("queued", "1001")
+    assert (job_status_word(b), b.remote_job_id) == ("queued", "4242")
+    assert (c.status, c.end_reason, c.error_message) == (
+        JobStatus.ENDED,
+        EndReason.SUBMISSION,
+        CLOSED_BEFORE_SUBMITTING,
+    )
+
+
+@pytest.mark.timeout(60)
+def test_closing_during_the_first_charge_state_of_a_muon_submission_sends_no_second(
+    main_window, slow_submission, cluster_worker, monkeypatch, tmp_path
+):
+    # A muon submission over both charge states sends each as its own group.
+    # Closed during the first, the second is neither asked about nor sent (#411).
+    from tests.app.workflow_controllers.test_muon_relaxation import (
+        _muon_two_row_submission_fixture,
+    )
+
+    window = main_window
+    service = slow_submission.service
+    document, _definition, _deps, _root = _muon_two_row_submission_fixture(
+        service, tmp_path / "muon"
+    )
+    service.save_project(document)
+    window._document = document
+    monkeypatch.setattr(window, "_answer_for_saving_on_close", lambda: "save")
+    dialogs: list[object] = []
+    fake_dialog = jobs_controller_module.ClusterSubmissionDialog
+
+    def cluster_dialog(**kwargs):
+        dialogs.append(kwargs["job_labels"])
+        return fake_dialog(**kwargs)
+
+    monkeypatch.setattr(jobs_controller_module, "ClusterSubmissionDialog", cluster_dialog)
+    gate = threading.Event()
+    sent: list[str] = []
+
+    def submit(**kwargs):  # on the cluster worker
+        sent.append(kwargs["seed_name"])
+        gate.wait(5)
+        return "7001"
+
+    monkeypatch.setattr(window._cluster_runner._runner, "submit", submit)
+
+    def close_while_sending(_batch, _index, _total, _label) -> None:
+        threading.Timer(0.05, gate.set).start()
+        window.close()
+
+    window._cluster_runner.submit_batch_progress.connect(close_while_sending)
+    try:
+        window._muon_relaxation_controller.submit(
+            ["positivemuon:Site 1", "muonium:Site 2"], target="cluster"
+        )
+    finally:
+        window._cluster_runner.submit_batch_progress.disconnect(close_while_sending)
+        gate.set()
+
+    assert len(dialogs) == 1 and len(sent) == 1
+    assert slow_submission.warnings == []
+    reopened = service.load_project(document.project_root)
+    by_calc = {job.calc_type: job for job in reopened.jobs.values()}
+    first = by_calc["castep_positivemuon_relaxation"]
+    assert (job_status_word(first), first.remote_job_id) == ("queued", "7001")
+    # The second charge state was never accepted: no job of it was sent.
+    second = by_calc.get("castep_muonium_relaxation")
+    assert second is None or (second.status, second.remote_job_id) == (JobStatus.DEFINED, None)
