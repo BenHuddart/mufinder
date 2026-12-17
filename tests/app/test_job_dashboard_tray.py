@@ -360,7 +360,7 @@ def test_the_tray_refits_when_the_horizontal_scroll_bar_shows(window, service) -
     table = _table(window)
     fitted = _dock(window).height()
 
-    table.horizontalHeader().resizeSection(window._job_dashboard.STAGE_COLUMN, 4000)
+    table.horizontalHeader().resizeSection(window._job_dashboard.CORES_COLUMN, 4000)
 
     assert pump_until(lambda: table.horizontalScrollBar().isVisible())
     assert pump_until(lambda: _dock(window).height() > fitted)

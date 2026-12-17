@@ -67,6 +67,7 @@ from mufinder.app.theme import (
     current_palette,
     is_theme_change_event,
     muted_text_brush,
+    scaled_to_text,
     status_brush,
     use_square_top_table_corners,
 )
@@ -81,6 +82,7 @@ from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     asks_for_context_menu,
     blank_row_name,
+    distribute_spare_column_width,
     name_row_control,
     partial_count_suffix,
     run_blocked_reason_for_rows,
@@ -99,6 +101,7 @@ from mufinder.services.job_monitoring import (
     awaits_cluster_answer,
     check_now_reason,
     has_unretrieved_cluster_output,
+    job_scheduler_id_text,
     job_status_counts,
     job_status_word,
     job_where_text,
@@ -265,18 +268,24 @@ class JobDashboard(QWidget):
     STAGE_COLUMN = 1
     STATUS_COLUMN = 2
     WHERE_COLUMN = 3
-    RUNTIME_COLUMN = 4
-    CORES_COLUMN = 5
-    ACTION_COLUMN = 6
-    # Columns sized to their contents by fit_columns; Job and Status stretch to
-    # share the remaining width.
-    CONTENT_SIZED_COLUMNS = (
-        STAGE_COLUMN,
-        WHERE_COLUMN,
-        RUNTIME_COLUMN,
-        CORES_COLUMN,
-        ACTION_COLUMN,
-    )
+    JOB_ID_COLUMN = 4
+    RUNTIME_COLUMN = 5
+    CORES_COLUMN = 6
+    ACTION_COLUMN = 7
+    # Columns sized to their contents by fit_columns.
+    CONTENT_SIZED_COLUMNS = (RUNTIME_COLUMN, CORES_COLUMN, ACTION_COLUMN)
+    # The columns that share the spare width, and their shares; Job takes most.
+    FLEX_COLUMN_WEIGHTS = {
+        LABEL_COLUMN: 3,
+        STAGE_COLUMN: 1,
+        STATUS_COLUMN: 1,
+        WHERE_COLUMN: 1,
+        JOB_ID_COLUMN: 1,
+    }
+    # The most width a status asks for, at the designed text size: enough for
+    # ``failed · SCF did not converge in 100 cycles``. A longer reason is
+    # shortened with ``…`` unless spare width reaches it; its tooltip has it in full.
+    STATUS_MAXIMUM_WIDTH = 320
     # The status item's record of whether it carries the stale icon.
     _STALE_ROLE = Qt.ItemDataRole.UserRole + 1
     # The status item's canonical status word (without any " · detail" suffix).
@@ -317,12 +326,12 @@ class JobDashboard(QWidget):
         self.runtime_timer.timeout.connect(self.refresh_runtime_cells)
 
         self._charges: dict[UUID, str] = {}
-        self.table = RowControlsTable(0, 7)
+        self.table = RowControlsTable(0, 8)
         self.table.setItemDelegateForColumn(self.LABEL_COLUMN, _JobLabelDelegate(self.table))
         # Named, as every table is, after the title of what holds it: the tray.
         self.table.setAccessibleName("Job Dashboard")
         self.table.setHorizontalHeaderLabels(
-            ["Job", "Stage", "Status", "Where", "Runtime", "Cores", "Action"]
+            ["Job", "Stage", "Status", "Where", "Job ID", "Runtime", "Cores", "Action"]
         )
         self.table.horizontalHeaderItem(self.STATUS_COLUMN).setToolTip(STATUS_COLUMN_TOOLTIP)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -616,6 +625,7 @@ class JobDashboard(QWidget):
         self.table.setItem(row, self.STATUS_COLUMN, status_item)
 
         self.table.setItem(row, self.WHERE_COLUMN, QTableWidgetItem(job_where_text(job)))
+        self.table.setItem(row, self.JOB_ID_COLUMN, QTableWidgetItem(job_scheduler_id_text(job)))
         self.table.setItem(row, self.RUNTIME_COLUMN, QTableWidgetItem(self._runtime_text(job)))
         self.table.setItem(
             row,
@@ -716,6 +726,7 @@ class JobDashboard(QWidget):
             self._apply_status_cell(status_item, job, now=now, can_resubmit=can_resubmit)
 
         self._set_row_item_text(row, self.WHERE_COLUMN, job_where_text(job))
+        self._set_row_item_text(row, self.JOB_ID_COLUMN, job_scheduler_id_text(job))
         self._set_row_item_text(row, self.RUNTIME_COLUMN, self._runtime_text(job))
         self._set_row_item_text(
             row,
@@ -799,22 +810,29 @@ class JobDashboard(QWidget):
             _set_item_text(item, text)
 
     def _configure_columns(self) -> None:
-        """Stretch Job and Status; size the rest to their contents.
+        """Size every column to its contents and share the spare width.
 
-        The content-sized columns are ``Fixed``, not ``ResizeToContents``: Qt
-        re-measures a ``ResizeToContents`` column over every row on each cell
-        change, which stalls a dashboard of a few hundred rows.
-        ``fit_columns`` sizes them instead, at most once per column per
-        refresh: every column when rows were added or removed, otherwise only
-        the columns whose text changed.
+        Every column is ``Fixed``, never ``ResizeToContents``: Qt re-measures a
+        ``ResizeToContents`` column over every row on each cell change, which
+        stalls a dashboard of a few hundred rows. ``fit_columns`` sizes
+        ``Runtime``, ``Cores`` and ``Action``; the shared spare-width helper
+        sizes the rest and gives them the spare width, ``Job`` the largest
+        share, with ``Status`` asking for at most ``STATUS_MAXIMUM_WIDTH``.
+        Each is measured at most once per refresh: every column when rows were
+        added or removed, otherwise only the columns whose cells changed, so a
+        runtime tick measures only ``Runtime``.
         """
 
         header = self.table.horizontalHeader()
-        for column in (self.LABEL_COLUMN, self.STATUS_COLUMN):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        for column in self.CONTENT_SIZED_COLUMNS:
+        for column in range(self.table.columnCount()):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
         self.fit_columns(self.CONTENT_SIZED_COLUMNS)
+        distribute_spare_column_width(
+            self.table,
+            self.FLEX_COLUMN_WEIGHTS,
+            maximum_floors={self.STATUS_COLUMN: scaled_to_text(self.STATUS_MAXIMUM_WIDTH)},
+            cache_floors=True,
+        )
 
     def fit_columns(self, columns=CONTENT_SIZED_COLUMNS) -> None:
         """Size each of ``columns`` to its contents (and header) once."""

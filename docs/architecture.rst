@@ -355,7 +355,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``distribute_spare_column_width`` for expanding designated flex columns
        proportionally across spare viewport width while keeping non-flex columns
        content-sized, enforcing each flex column's base or content floor so
-       narrow viewports scroll horizontally without clipping, and preserving
+       narrow viewports scroll horizontally without clipping (``maximum_floors``
+       caps a column's floor, so a longer cell elides; ``cache_floors`` measures a
+       column again only when its data changes, rows come or go, or the font or
+       style changes), and preserving
        user-dragged interactive column widths (with
        ``set_flex_column_base_width`` for programmatic floor updates, and
        ``table_natural_width`` counting managed flex columns at their floor),
@@ -1178,7 +1181,8 @@ defined by two of these modules, and a pinned count may only fall.
        word (``job_status_word``), the dashboard's counts by that word
        (``job_status_counts``) and the jobs in chosen states
        (``jobs_in_states``), staleness marker (``job_staleness``) and
-       where it runs (``job_where_text``); the scheduler's ``[D-]H:M:S``
+       where it runs (``job_where_text``) with its scheduler job ID
+       (``job_scheduler_id_text``); the scheduler's ``[D-]H:M:S``
        elapsed time a running cluster job's runtime counts on from
        (``parse_scheduler_elapsed_seconds``); and whether a job was imported
        (``job_is_imported``) or resumes from its checkpoint when run again

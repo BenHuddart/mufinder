@@ -646,7 +646,11 @@ Each row has these columns:
    folder is complete. ``Cancel`` ends either in the project.
 
 ``Where``
-   ``local``, or the cluster and its scheduler job id (``SCARF #4127731``).
+   ``local``, or the cluster's name (``SCARF``).
+
+``Job ID``
+   The scheduler's job ID (``4127731``). It is blank for a local job and for a
+   cluster job that has none yet.
 
 ``Runtime``
    How long the job has run.
@@ -658,6 +662,12 @@ Each row has these columns:
    Every action that applies to the job, each in its own place (see `Acting
    on jobs`_). Return, Enter or Space press them; see `Using the dashboard
    from the keyboard`_ for how to reach them.
+
+Every column is at least as wide as its contents, and ``Job``, ``Stage``,
+``Status``, ``Where`` and ``Job ID`` share the spare width, ``Job`` the most.
+A very long failure reason is shortened with ``…``; its tooltip gives it in
+full. When the window is too narrow for every column, the table scrolls
+sideways.
 
 Double-click a row to show its stage's page with the job's row selected. The
 counts in the header strip filter the table by state (see `Filtering by
