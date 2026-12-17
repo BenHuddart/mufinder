@@ -728,7 +728,9 @@ or to change one of the settings a continuation applies (listed under
    instead of the new value.`` This happens when the row was edited after its
    run, or when an advanced parameter the run used is removed in the dialog.
    For a failed, stopped or cancelled row the warning adds how to use the new
-   values: run the row and choose ``Start again``.
+   values: run the row and choose ``Start again``, after making the change on
+   the row when it was made only in the dialog. When no checkpoint was found
+   the run starts afresh and applies every setting, so nothing is locked.
 3. **Accept.** Click ``Continue``. The row keeps its job, which is made
    ready again, and MuFinder rewrites the ``.cell`` and ``.param`` into the same
    directory, locally or on the cluster, then resubmits the job to its original

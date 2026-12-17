@@ -69,11 +69,13 @@ def test_split_ignores_a_block_header_without_a_name() -> None:
 def test_unit_case_and_the_default_unit_are_not_a_change() -> None:
     assert diff_input_text("CUT_OFF_ENERGY : 500 eV", "cut_off_energy : 500 EV", "param") == ()
     assert diff_input_text("CUT_OFF_ENERGY : 500", "CUT_OFF_ENERGY : 500 eV", "param") == ()
-    # A value in another unit CASTEP converts is the same value.
-    hartree = f"CUT_OFF_ENERGY : {500 / HARTREE_EV!r} Ha"
-    assert diff_input_text("CUT_OFF_ENERGY : 500 eV", hartree, "param") == ()
-    assert diff_input_text("CUT_OFF_ENERGY : 501 eV", hartree, "param") != ()
-    spacing = f"KPOINT_MP_SPACING : {0.05 * BOHR_RADIUS_ANGSTROM!r} 1/bohr"
+    # A value in another unit CASTEP converts is the same value, written in
+    # full or to the 12 significant figures the writers use.
+    for hartrees in (repr(500 / HARTREE_EV), f"{500 / HARTREE_EV:.12g}"):
+        hartree = f"CUT_OFF_ENERGY : {hartrees} Ha"
+        assert diff_input_text("CUT_OFF_ENERGY : 500 eV", hartree, "param") == ()
+        assert diff_input_text("CUT_OFF_ENERGY : 501 eV", hartree, "param") != ()
+    spacing = f"KPOINT_MP_SPACING : {0.05 * BOHR_RADIUS_ANGSTROM:.12g} 1/bohr"
     assert diff_input_text("KPOINT_MP_SPACING : 0.05 1/ang", spacing, "cell") == ()
 
 

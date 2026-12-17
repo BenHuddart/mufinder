@@ -293,11 +293,21 @@ def _continue_through_run(monkeypatch: pytest.MonkeyPatch, ran: _Ran, entry: str
 
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
     submitted = fake_local_submission(ran.window, monkeypatch)
+    rebuilt: list[object] = []
+    render_row_inputs = ran.controller().render_row_inputs
+    monkeypatch.setattr(
+        ran.controller(),
+        "render_row_inputs",
+        lambda *args, **kwargs: rebuilt.append(args[0]) or render_row_inputs(*args, **kwargs),
+    )
     if entry == "row":
         ran.controller().submit([ran.key], target="local")
     else:
         ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
     (question,) = asked
+    # The comparison uses the inputs the submission planned rather than
+    # expanding the whole configuration again for each job.
+    assert rebuilt == []
     # A continuation that applies everything it changes asks the ordinary question.
     assert question["default"] == "continue"
     assert "cannot continue" not in str(question["detail"])
@@ -527,7 +537,8 @@ def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
     assert not seen["can_continue"]
     assert seen["blocked"] == (
         f"Cannot continue: CASTEP would keep the checkpoint's {named} instead of the new value. "
-        "To use the new values, run the row and choose 'Start again'."
+        "To make this change, cancel, make it on the row, then run the row and choose "
+        "'Start again'."
     )
     assert seen["submitted"] == []
     assert ran.inputs() == before
@@ -553,7 +564,7 @@ def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
 
     assert not seen["can_continue"]
     advice = (
-        " To use the new values, run the row and choose 'Start again'."
+        " To use the new value, run the row and choose 'Start again'."
         if status is JobStatus.ENDED
         else ""
     )
@@ -788,11 +799,14 @@ def test_run_continues_the_jobs_that_can_and_says_which_start_again(
     positive.controller().submit([positive.key, muonium.key], target="local")
 
     (question,) = asked
+    # Both jobs are labelled 'Site 1', so the question names their charge states.
     assert question["text"] == (
-        "'Site 1' did not finish. Continue from the previous run's files, or start again?"
+        "'Site 1 (positive muon)' did not finish. Continue from the previous run's files, "
+        "or start again?"
     )
     assert (
-        "'Site 1' cannot continue: its functional changed since its run, and CASTEP would keep "
+        "'Site 1 (muonium)' cannot continue: its functional changed since its run, and CASTEP "
+        "would keep "
         "the checkpoint's values. Continue and Start again both start it again, deleting its "
         "checkpoint."
     ) in str(question["detail"])

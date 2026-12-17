@@ -144,14 +144,18 @@ _UNIT_SCALES: dict[str, tuple[str, float]] = {
 
 
 def _comparable_physical(value: float, unit: str) -> tuple[str, float, str]:
-    """Return a physical value in its quantity's reference unit, to 12 significant figures."""
+    """Return a physical value in its quantity's reference unit, to 9 significant figures.
+
+    Fewer figures than the writers' 12, so a value converted, written and
+    converted back compares equal to the value it came from.
+    """
 
     name = "".join(unit.split()).casefold()
     scale = _UNIT_SCALES.get(name)
     if scale is None:
         return ("physical", float(value), name)
     quantity, size = scale
-    return ("physical", float(f"{float(value) * size:.12g}"), quantity)
+    return ("physical", float(f"{float(value) * size:.9g}"), quantity)
 
 
 def _comparable_parsed_value(

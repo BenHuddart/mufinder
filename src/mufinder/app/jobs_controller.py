@@ -17,6 +17,7 @@ controllers take theirs through ``WorkflowControllerContext``.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 import contextlib
 from dataclasses import replace
@@ -51,6 +52,7 @@ from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_arti
 from mufinder.services.job_paths import job_output_files
 from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
 from mufinder.services.analysis_workspaces import relaxation_removal_note
+from mufinder.services.source_candidates import charge_state_label_for_job
 from mufinder.services.ssh_client import (
     SSHAuthenticationError,
     SSHUnknownHostKeyError,
@@ -231,14 +233,38 @@ def checkpoint_line(probes: Sequence[CheckpointProbeResult]) -> str:
     )
 
 
-def cannot_continue_lines(blocked: Sequence[tuple[Job, tuple[str, ...]]]) -> tuple[str, str]:
+def question_labels(jobs: Sequence[Job]) -> dict[UUID, str]:
+    """Return how one question names each of ``jobs``.
+
+    A job's label, followed by its charge state when another of ``jobs`` has
+    the same label (the positive-muon and muonium relaxations of one site).
+    """
+
+    counts = Counter(job.label for job in jobs)
+    labels: dict[UUID, str] = {}
+    for job in jobs:
+        charge = charge_state_label_for_job(job) if counts[job.label] > 1 else ""
+        labels[job.id] = f"{job.label} ({charge})" if charge else job.label
+    return labels
+
+
+def cannot_continue_lines(
+    blocked: Sequence[tuple[Job, tuple[str, ...]]],
+    labels: Mapping[UUID, str] | None = None,
+) -> tuple[str, str]:
     """Return the run-again question's line on jobs that cannot continue, and its details.
 
     ``blocked`` pairs each such job with the settings changed since its run
     that a continuation would not apply, in the user's words, or with nothing
-    when its run's inputs could not be read or its new ones built. The details
-    name each job's reason on a line of its own when there is more than one job.
+    when its run's inputs could not be read or its new ones built. ``labels``
+    names the jobs (:func:`question_labels`). The details name each job's
+    reason on a line of its own when there is more than one job.
     """
+
+    names_by_id = dict(labels or {})
+
+    def label(job: Job) -> str:
+        return names_by_id.get(job.id, job.label)
 
     changed = [(job, names) for job, names in blocked if names]
     unread = [job for job, names in blocked if not names]
@@ -246,7 +272,7 @@ def cannot_continue_lines(blocked: Sequence[tuple[Job, tuple[str, ...]]]) -> tup
     if len(changed) == 1:
         job, names = changed[0]
         lines.append(
-            f"'{job.label}' cannot continue: its {listed(list(names))} changed since its run, "
+            f"'{label(job)}' cannot continue: its {listed(list(names))} changed since its run, "
             "and CASTEP would keep the checkpoint's values."
         )
     elif changed:
@@ -257,7 +283,7 @@ def cannot_continue_lines(blocked: Sequence[tuple[Job, tuple[str, ...]]]) -> tup
         )
     if len(unread) == 1:
         lines.append(
-            f"'{unread[0].label}' cannot continue: the input files of its run could not be read "
+            f"'{label(unread[0])}' cannot continue: the input files of its run could not be read "
             "or its new ones built, so they cannot be compared."
         )
     elif unread:
@@ -267,7 +293,7 @@ def cannot_continue_lines(blocked: Sequence[tuple[Job, tuple[str, ...]]]) -> tup
         )
     details = (
         "\n".join(
-            f"{job.label}: {listed(list(names)) if names else 'inputs not compared'}"
+            f"{label(job)}: {listed(list(names)) if names else 'inputs not compared'}"
             for job, names in blocked
         )
         if len(blocked) > 1
@@ -2401,10 +2427,14 @@ class JobsController(QObject):
         controller: RelaxationController,
         key: object,
         old: JobInputTexts,
+        *,
+        rendered: JobInputTexts | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
-        The row's inputs rebuilt from the row, with the project defaults it
+        The row's inputs (``rendered`` when the submission has already built
+        them, else rebuilt from the row, which expands the whole
+        configuration), with the project defaults it
         inherits rather than sets (cut-off, k-point grid, functional and their
         either-or partners) kept as ``old``, the run's inputs, hold them: a
         default adopted or changed since the run does not reach a continuation.
@@ -2415,7 +2445,8 @@ class JobsController(QObject):
         if settings is None:
             return None
         values, advanced = settings
-        rendered = controller.render_row_inputs(key, values, advanced, already_stored=True)
+        if rendered is None:
+            rendered = controller.render_row_inputs(key, values, advanced, already_stored=True)
         if rendered is None:
             return None
         kept_names = inherited_project_default_names(set(values) | set(advanced))
@@ -2458,24 +2489,30 @@ class JobsController(QObject):
     def _continuation_inputs(self, job: Job, old: JobInputTexts) -> JobInputTexts | None:
         """Return the inputs continuing ``job`` writes, or ``None`` when they cannot be built.
 
-        A relaxation's are its row's with the project defaults it inherits kept
-        as ``old`` holds them (:meth:`_kept_row_inputs`); any other job's are
-        the ones the submission in progress plans for it.
+        Starts from the inputs the submission in progress plans for it; a
+        relaxation's keep the project defaults it inherits as ``old`` holds
+        them (:meth:`_kept_row_inputs`), and are rebuilt from its row when
+        nothing was planned.
         """
 
-        controller = self._relaxation_controller(job.workflow_stage)
-        if controller is not None:
-            key = self._relaxation_row_key_for_job(job)
-            result = self._kept_row_inputs(controller, key, old) if key is not None else None
-            return result[0] if result is not None else None
         spec = planned_job_spec(self._deps.workflow_controllers(), job)
-        if spec is None:
-            return None
-        try:
-            cell, param = render_job(spec)
-        except ValueError:
-            return None
-        return JobInputTexts(cell=cell, param=param)
+        planned: JobInputTexts | None = None
+        if spec is not None:
+            try:
+                cell, param = render_job(spec)
+            except ValueError:
+                return None
+            planned = JobInputTexts(cell=cell, param=param)
+        controller = self._relaxation_controller(job.workflow_stage)
+        if controller is None:
+            return planned
+        key = self._relaxation_row_key_for_job(job)
+        result = (
+            self._kept_row_inputs(controller, key, old, rendered=planned)
+            if key is not None
+            else None
+        )
+        return result[0] if result is not None else None
 
     def _report_unreadable_relaxation_inputs(self, jobs: Sequence[Job]) -> None:
         text = (
@@ -2588,7 +2625,8 @@ class JobsController(QObject):
         """
 
         count = len(continuable)
-        subject = f"'{continuable[0].label}'" if count == 1 else plural(count, "job")
+        labels = question_labels([*continuable, *(job for job, _names in blocked)])
+        subject = f"'{labels[continuable[0].id]}'" if count == 1 else plural(count, "job")
         relaxations = [
             job
             for job in continuable
@@ -2609,7 +2647,7 @@ class JobsController(QObject):
                 f"• {START_AGAIN_LINE}",
             ]
         lines = [checkpoint_line([probes[job.id] for job in continuable]), "\n".join(choices)]
-        blocked_line, blocked_details = cannot_continue_lines(blocked)
+        blocked_line, blocked_details = cannot_continue_lines(blocked, labels)
         if blocked:
             restarted = "it" if len(blocked) == 1 else "them"
             checkpoints = "its checkpoint" if len(blocked) == 1 else "their checkpoints"
@@ -2658,8 +2696,9 @@ class JobsController(QObject):
         relaxation. ``Cancel`` is the default.
         """
 
-        subject = f"'{jobs[0].label}'" if len(jobs) == 1 else plural(len(jobs), "job")
-        blocked_line, blocked_details = cannot_continue_lines(blocked)
+        labels = question_labels(jobs)
+        subject = f"'{labels[jobs[0].id]}'" if len(jobs) == 1 else plural(len(jobs), "job")
+        blocked_line, blocked_details = cannot_continue_lines(blocked, labels)
         if blocked:
             lines = [blocked_line, START_AGAIN_LINE]
         else:
@@ -2852,11 +2891,7 @@ class JobsController(QObject):
             reused_directory=reused_directory,
             analysis_note=self._analysis_note_for_jobs([job]),
             # Only an ended row can run again, so only it can start again.
-            start_again_advice=(
-                "To use the new values, run the row and choose 'Start again'."
-                if job.status == JobStatus.ENDED
-                else ""
-            ),
+            can_start_again=job.status == JobStatus.ENDED,
             parent=self._parent(),
         )
         try:

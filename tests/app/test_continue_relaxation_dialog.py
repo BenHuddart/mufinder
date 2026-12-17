@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+import pytest
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
@@ -1003,31 +1004,46 @@ def test_only_the_settings_a_continuation_applies_can_be_edited(qapp, monkeypatc
         dialog.close()
 
 
-def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(qapp) -> None:
+@pytest.mark.parametrize("checkpoint", ["found", "absent"])
+def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(
+    qapp, checkpoint: str
+) -> None:
     run = _render_inputs({"basis_precision": "FINE", "cut_off_energy": 340.0}, ())
     edited = {"basis_precision": "FINE", "cut_off_energy": 500.0}
     dialog = _make_dialog(
         parameter_values=edited,
         old_inputs=run,
         kept_inputs=_render_inputs(edited, ()),
-        start_again_advice="To use the new values, run the row and choose 'Start again'.",
+        checkpoint_probe=getattr(CheckpointProbeResult, checkpoint)(),
+        can_start_again=True,
     )
     try:
+        if checkpoint == "absent":
+            # With no checkpoint the run starts afresh: every setting applies.
+            assert _continue_button(dialog).isEnabled()
+            assert dialog._blocked_label.isHidden()
+            assert dialog._rows["cut_off_energy"].editor.isEnabled()
+            assert dialog.layout().indexOf(dialog._locked_label) == -1
+            return
         assert not _continue_button(dialog).isEnabled()
         assert not dialog._blocked_label.isHidden()
         assert _label_text(dialog._blocked_label) == (
             "Cannot continue: CASTEP would keep the checkpoint's cutoff energy instead of the "
-            "new value. To use the new values, run the row and choose 'Start again'."
+            "new value. To use the new value, run the row and choose 'Start again'."
         )
         assert not dialog._rows["cut_off_energy"].editor.isEnabled()
     finally:
         dialog.close()
 
 
-def test_removing_a_setting_the_run_used_stops_the_continuation(qapp) -> None:
+@pytest.mark.parametrize("can_start_again", [False, True])
+def test_removing_a_setting_the_run_used_stops_the_continuation(
+    qapp, can_start_again: bool
+) -> None:
     dialog = _make_dialog(
         parameter_values={"basis_precision": "FINE", "mix_history_length": 7},
         added_advanced=("mix_history_length",),
+        can_start_again=can_start_again,
     )
     try:
         assert _continue_button(dialog).isEnabled()
@@ -1035,9 +1051,16 @@ def test_removing_a_setting_the_run_used_stops_the_continuation(qapp) -> None:
         dialog._remove_advanced("mix_history_length")
 
         assert not _continue_button(dialog).isEnabled()
+        # The removal is the dialog's, not the row's, so the advice says to make it there.
+        advice = (
+            " To make this change, cancel, make it on the row, then run the row and choose "
+            "'Start again'."
+            if can_start_again
+            else ""
+        )
         assert _label_text(dialog._blocked_label) == (
             "Cannot continue: CASTEP would keep the checkpoint's mixing history length instead "
-            "of the new value."
+            "of the new value." + advice
         )
 
         # Given a value again, the continuation applies it.
