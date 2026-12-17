@@ -1179,8 +1179,8 @@ class WorkflowJobController:
 
         Of :meth:`folder_sharers` with that folder, the one that has run
         (submitted, or with a run record: one made ready to continue has no
-        submission time) most recently: by its submission or its runs' start,
-        read as UTC, and by when it was added only when it has neither. A row
+        submission time) most recently: by its submission or its runs' start or
+        end, read as UTC, and by when it was added only when it has neither. A row
         bound to an earlier job again can run it after a later one.
         """
 
@@ -1191,9 +1191,9 @@ class WorkflowJobController:
         started: dict[UUID, list[datetime]] = {}
         for run in document.runs.values():
             if run.job_id is not None:
-                started.setdefault(run.job_id, [])
-                if run.started_at is not None:
-                    started[run.job_id].append(run.started_at)
+                # A run whose start was never seen may still have ended.
+                stamps = started.setdefault(run.job_id, [])
+                stamps.extend(filter(None, [run.started_at, run.completed_at]))
 
         def ran_at(other: Job) -> datetime:
             stamps = [*started.get(other.id, ()), *filter(None, [other.submitted_at])]

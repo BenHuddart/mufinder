@@ -901,8 +901,8 @@ Every route that continues a job applies it:
   have not changed since, continues without a question. ``Continue`` writes,
   as for an ended relaxation, the project defaults the row inherits as the
   folder's inputs hold them. The folder's inputs are those of the job that
-  last ran there (``last_run_in_folder``: the latest by submission or run
-  start, read as UTC, so a row bound to its first job again can run that job
+  last ran there (``last_run_in_folder``: the latest by submission or a run's
+  start or end, read as UTC, so a row bound to its first job again can run that job
   after a later one). When that is not the job about to run (an edited row's
   new job, or a row returned to settings an earlier job ran with, which
   ``sync_mappings`` binds to that job again), only the defaults its row also
@@ -910,8 +910,9 @@ Every route that continues a job applies it:
   ``RelaxationController.row_settings_for_job``), and none when it or its row
   is not found: a setting set for that run and returned to the project
   default, or the reverse, is compared. The earlier job keeps its record.
-- A job whose row's earlier job awaits its cluster's answer, or may have output
-  on its cluster still to retrieve into the folder, is left out before any
+- A job whose row's earlier job, in the same folder, awaits its cluster's
+  answer or may have output on its cluster still to retrieve into the folder,
+  is left out before any
   question (``without_jobs_in_another_jobs_folder``, ``Jobs not started``),
   naming the job and the earlier job's cluster and saying to use ``Check now``
   on the Job Dashboard; the rest of the selection runs. Behind it, such an
@@ -925,7 +926,8 @@ Every route that continues a job applies it:
   (``CHECKPOINT_OLDER_THAN_INPUTS``, a reason of its own in
   ``cannot_continue_lines``). A cluster job run locally with no local
   checkpoint but other files in its folder (retrieved output) is confirmed
-  with ``Start again`` or ``Cancel`` before they are cleared.
+  with ``Start again`` or ``Cancel`` before they are cleared, as is any job run
+  locally when the job that last ran in its folder ran on a cluster.
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
   ``+ Add parameter``), says in a line that changing another needs ``Start

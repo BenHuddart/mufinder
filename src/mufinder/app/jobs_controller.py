@@ -1109,10 +1109,13 @@ class JobsController(QObject):
         recorded = self._document.jobs if self._document is not None else {}
         waiting: dict[UUID, Job] = {}
         for job in jobs:
+            folder = self._deps.job_output_directory(job)
             for other_id in sharers(job) - {job.id}:
                 other = recorded.get(other_id)
-                if other is not None and (
-                    awaits_cluster_answer(other) or has_unretrieved_cluster_output(other)
+                if (
+                    other is not None
+                    and (awaits_cluster_answer(other) or has_unretrieved_cluster_output(other))
+                    and self._deps.job_output_directory(other) == folder
                 ):
                     waiting[job.id] = other
         if not waiting:
@@ -2494,10 +2497,8 @@ class JobsController(QObject):
         ]
         continue_ids: frozenset[UUID] = frozenset()
         kept_inputs, blocked, unchanged = self._continuation_check([*continuable, *ready_jobs])
-        controllers = self._deps.workflow_controllers()
         for job in (job for job in [*continuable, *ready_jobs] if job.id in local):
-            controller = owning_controller(controllers, job)
-            last = controller.last_run_in_folder(job) if controller is not None else None
+            last = self._last_run_in_folder(job)
             if last is not None and is_cluster_job(last):
                 blocked[job.id] = CHECKPOINT_OLDER_THAN_INPUTS
                 unchanged -= {job.id}
@@ -2531,9 +2532,11 @@ class JobsController(QObject):
         elif (
             any(has_unretrieved_cluster_output(job) for job in ended_jobs)
             or analysis_note
-            # Run locally, a cluster job's retrieved output here would go unasked.
+            # Run locally, output retrieved from a cluster run here would go unasked.
             or any(
-                job.id in local and is_cluster_job(job) and self._holds_output(job)
+                job.id in local
+                and is_cluster_job(self._last_run_in_folder(job) or job)
+                and self._holds_output(job)
                 for job in ended_jobs
             )
         ):
@@ -2618,6 +2621,10 @@ class JobsController(QObject):
             else frozenset()
         )
         return overlay_job_inputs(rendered, old, kept_names), kept_names
+
+    def _last_run_in_folder(self, job: Job) -> Job | None:
+        controller = owning_controller(self._deps.workflow_controllers(), job)
+        return controller.last_run_in_folder(job) if controller is not None else None
 
     def _holds_output(self, job: Job) -> bool:
         """Return whether ``job``'s local folder holds files besides its inputs."""

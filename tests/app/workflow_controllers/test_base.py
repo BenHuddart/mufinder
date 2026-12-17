@@ -1077,6 +1077,9 @@ def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
     # The row bound to its first job again, which runs after the later ones.
     jobs["x"].submitted_at = utc_now()
     assert controller.last_run_in_folder(ran) is jobs["x"]
+    # A run whose start was never seen still counts by its end.
+    document.runs[uuid4()] = CalculationRun(job_id=ready.id, completed_at=utc_now())
+    assert controller.last_run_in_folder(ran) is ready
 
 
 def test_a_rows_earlier_job_still_running_does_not_share_its_folder(tmp_path: Path) -> None:

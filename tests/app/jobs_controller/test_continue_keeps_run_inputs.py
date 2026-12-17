@@ -1228,8 +1228,33 @@ def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_name
     positive.window.close()
 
 
-def _start_again_after(ran: _Ran, monkeypatch: pytest.MonkeyPatch, submitted: list) -> Job:
-    """Run the row from its page, answer Start again, and end the job it ran with a checkpoint."""
+def test_a_row_whose_earlier_job_may_write_another_folder_still_runs(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an earlier job that would retrieve into this job's own folder holds it back."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _earlier_job_still_out(ran.job, "output-not-retrieved")
+    _page(ran)._name_prefix.setText("other")
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    assert shown == []
+    ((job,),) = submitted
+    assert job.label == "other_row_1"
+    ran.window.close()
+
+
+def _start_again_after(
+    ran: _Ran, monkeypatch: pytest.MonkeyPatch, submitted: list, *, asked_once: bool = True
+) -> Job:
+    """Run the row from its page, answer Start again, and end the job it ran with a checkpoint.
+
+    Without a checkpoint in the folder (``asked_once`` false) nothing is asked.
+    """
 
     asked: list[str] = []
     monkeypatch.setattr(
@@ -1243,7 +1268,7 @@ def _start_again_after(ran: _Ran, monkeypatch: pytest.MonkeyPatch, submitted: li
         lambda *_a, **_k: asked.append("continue or start again") or "start_again",
     )
     _run_on_page(ran)
-    assert len(asked) == 1
+    assert len(asked) == int(asked_once)
     (job,) = submitted[-1]
     _end_with_checkpoint(ran.service, job, ran.job_dir, ran.seed)
     return job
@@ -1332,6 +1357,35 @@ def test_a_row_run_again_at_its_first_settings_then_edited_keeps_that_runs_defau
     (question,) = asked
     assert "cannot continue" not in str(question["detail"])
     assert _changes(before, ran.inputs()) == [("param", "GEOM_MAX_ITER", "Changed")]
+    ran.window.close()
+
+
+@pytest.mark.parametrize("start_again", [False, True])
+def test_a_row_bound_again_to_a_local_job_asks_before_clearing_a_later_cluster_runs_output(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_again: bool
+) -> None:
+    """The folder holds output retrieved from the second job's cluster run, not the first's."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    submitted = fake_local_submission(ran.window, monkeypatch)
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    second = _start_again_after(ran, monkeypatch, submitted, asked_once=False)
+    # The second job ran on a cluster instead, and its output was retrieved here.
+    second.execution_target = "Cluster A"
+    second.remote_directory = "/scratch/pristine_relax_row_1"
+    second.submitted_at = utc_now()
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    _configure_on_page(monkeypatch, ran, {}, remove=("cut_off_energy",))
+    asked = _capture_start_again(monkeypatch, start_again)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert (
+        prompt[2] == "Start again deletes the previous output and rebuilds the inputs from the row."
+    )
+    assert (ran.job_dir / f"{ran.seed}.castep").is_file() is not start_again
     ran.window.close()
 
 
