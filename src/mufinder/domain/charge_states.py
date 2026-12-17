@@ -14,6 +14,9 @@ from collections.abc import Iterable, Sequence
 POSITIVE_MUON_CHARGE_STATE = "positive_muon"
 MUONIUM_CHARGE_STATE = "muonium"
 
+#: Compact labels shared by site generation and the Job Dashboard.
+CHARGE_STATE_BADGES = {POSITIVE_MUON_CHARGE_STATE: "μ⁺", MUONIUM_CHARGE_STATE: "Mu"}
+
 # Neutral muonium is open-shell: mu+ binds one electron (S = 1/2, ~1 muB). Seeding +1 on the muon
 # lets a spin-polarised SCF localise the unpaired electron there instead of converging to the wrong
 # closed-shell solution; the diamagnetic mu+ has no bound electron and stays 0.

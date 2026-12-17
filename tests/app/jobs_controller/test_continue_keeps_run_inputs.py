@@ -646,6 +646,37 @@ def test_a_setting_changed_on_the_row_since_the_run_applies_when_it_continues(
     ran.window.close()
 
 
+@pytest.mark.parametrize(
+    "key, charge", [("positivemuon:Site 1", "positive muon"), ("muonium:Site 1", "muonium")]
+)
+def test_dashboard_resubmission_names_the_charge_in_both_questions(
+    qapp, tmp_path, monkeypatch, key, charge
+):
+    from mufinder.app.submission_dialog import LocalSubmissionDialog
+
+    ran = _run_rows(tmp_path, "muon")[key]
+    questions = []
+
+    def answer(_parent, _title, text, _choices, **kwargs):
+        questions.append(text)
+        return "start_again"
+
+    def decline(dialog):
+        questions.append(dialog._heading.text())
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
+    monkeypatch.setattr(LocalSubmissionDialog, "exec", decline)
+    monkeypatch.setattr(ran.window._jobs, "_castep_executable_ready", lambda: True)
+    ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
+    assert len(questions) == 2
+    symbol = "μ⁺" if charge == "positive muon" else "Mu"
+    assert all(symbol in text and f"Site 1 ({charge})" in text for text in questions)
+    assert ran.job.label == "Site 1"
+    assert ran.job.status == JobStatus.ENDED
+    ran.window.close()
+
+
 def test_the_run_again_question_says_a_continued_relaxation_keeps_its_inputs(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

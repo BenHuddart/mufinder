@@ -115,6 +115,7 @@ class ClusterSubmissionDialog(QDialog):
         self,
         *,
         job_labels: list[str],
+        charge_summary: str = "",
         cluster_configs: list[ClusterConfig],
         default_cluster_name: str | None = None,
         initial_config: ClusterSubmissionConfig | None = None,
@@ -171,7 +172,19 @@ class ClusterSubmissionDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        self._summary_label = QLabel(self._job_summary_text())
+        summary = self._job_summary_text()
+        if charge_summary:
+            summary = (
+                f"You are about to submit {charge_summary}."
+                if len(job_labels) == 1
+                else f"{summary}\n{charge_summary}"
+            )
+        self._summary_label = QLabel(summary)
+        self._summary_label.setTextFormat(
+            Qt.TextFormat.RichText
+            if charge_summary and len(job_labels) == 1
+            else Qt.TextFormat.PlainText
+        )
         self._summary_label.setWordWrap(True)
         layout.addWidget(self._summary_label)
 

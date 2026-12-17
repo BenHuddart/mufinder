@@ -11,17 +11,19 @@ import sys
 import tempfile
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QEvent, QMargins, QObject, QRect, QRectF, QSettings, Qt
+from PySide6.QtCore import QEvent, QMargins, QObject, QRect, QRectF, QSettings, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QBrush,
     QFont,
     QFontDatabase,
+    QFontMetrics,
     QGuiApplication,
     QIcon,
     QPainter,
     QPalette,
     QPen,
+    QPixmap,
     QRegion,
 )
 from PySide6.QtWidgets import (
@@ -47,6 +49,8 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QWidget,
 )
+
+from mufinder.domain.charge_states import CHARGE_STATE_BADGES, MUONIUM_CHARGE_STATE
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -1297,6 +1301,50 @@ def current_palette() -> MuFinderPalette:
     """Return the currently active palette."""
 
     return _CURRENT_PALETTE
+
+
+def _charge_badge_colours(charge: str) -> tuple[str, str]:
+    palette = current_palette()
+    tint = palette.status_retrieving if charge == MUONIUM_CHARGE_STATE else palette.status_ready
+    ink = _mixed_colour(tint, palette.text_primary, 0.65)
+    fill = _mixed_colour(tint, palette.bg_surface, 0.16)
+    return ink, fill
+
+
+def charge_badge_html(charge: str) -> str:
+    """Inline equivalent of the dashboard icon for Qt rich-text confirmations."""
+
+    ink, fill = _charge_badge_colours(charge)
+    return (
+        f'<span style="color: {ink}; background-color: {fill}; font-weight: bold">'
+        f"&nbsp;{CHARGE_STATE_BADGES[charge]}&nbsp;</span>"
+    )
+
+
+def charge_badge_icon(charge: str, font: QFont) -> tuple[QIcon, QSize]:
+    """Draw an equal-width charge badge at the table's text scale."""
+
+    symbol = CHARGE_STATE_BADGES[charge]
+    ink, fill = _charge_badge_colours(charge)
+    face = QFont(font)
+    face.setWeight(QFont.Weight.DemiBold)
+    metrics = QFontMetrics(face)
+    height = metrics.height() + 2
+    width = max(metrics.horizontalAdvance(label) for label in CHARGE_STATE_BADGES.values()) + 10
+    pixmap = QPixmap(2 * width, 2 * height)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    with QPainter(pixmap) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(fill))
+        painter.drawRoundedRect(QRectF(0, 0, width, height), 5, 5)
+        painter.setFont(face)
+        painter.setPen(QColor(ink))
+        painter.drawText(QRect(0, 0, width, height), Qt.AlignmentFlag.AlignCenter, symbol)
+    icon = QIcon(pixmap)
+    icon.addPixmap(pixmap, QIcon.Mode.Selected)
+    return icon, QSize(width, height)
 
 
 def _status_map(palette: MuFinderPalette) -> dict[str, str]:
