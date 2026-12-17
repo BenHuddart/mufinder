@@ -68,6 +68,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QMessageBox,
@@ -319,7 +320,7 @@ class _HeldOpen(QObject):
     """Keep a submission's progress dialog up until the wait it shows ends.
 
     The submission records and saves its jobs in the open project, so the
-    window stays blocked until then (#401). Escape and closing the dialog only
+    window stays blocked until then (#401). A Cancel key and closing the dialog only
     call ``on_cancel``, when the wait has one. Remove the filter before the
     program closes the dialog.
     """
@@ -330,8 +331,12 @@ class _HeldOpen(QObject):
         dialog.installEventFilter(self)
 
     def eventFilter(self, _watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming
-        escape = event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
-        if not escape and event.type() != QEvent.Type.Close:
+        # Escape, the Cancel key and the platform's Cancel shortcut (Cmd+. on macOS).
+        cancel_key = event.type() == QEvent.Type.KeyPress and (
+            event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Cancel)
+            or event.matches(QKeySequence.StandardKey.Cancel)
+        )
+        if not cancel_key and event.type() != QEvent.Type.Close:
             return False
         event.ignore() if event.type() == QEvent.Type.Close else event.accept()
         if self._on_cancel is not None:

@@ -484,16 +484,17 @@ scheduler job ID and moves the job to ``queued``;
 ``submit_cluster_job`` does the same synchronously for callers off the GUI
 thread.
 
-A dialog modal to the window reports progress and offers Cancel; Escape does
-the same. The job the worker has in hand finishes submitting and is then
-cancelled as below, and jobs prepared but not yet submitted are cancelled in
-the project. After Cancel the dialog stays, reading ``Cancelling…`` with its
-button disabled, until the job in hand has answered or the watchdog below gives
-the batch up. The busy dialogs of the waits before it (the connection, the
-remote folder checks, the check that a previous run has finished) have no
-Cancel and ignore Escape. So the window stays blocked, and no other project
-can be opened or created, until the submission's work is done: it records and
-saves its jobs in the project it started in. Closing the window still ends the
+A dialog modal to the window reports progress and offers Cancel; Escape and
+the platform's other Cancel keys do the same. The job the worker has in hand
+finishes submitting and is then cancelled as below, and jobs prepared but not
+yet submitted are cancelled in the project. After Cancel the dialog stays,
+reading ``Cancelling…`` with its button disabled, until the job in hand has
+answered or the watchdog below gives the batch up. The busy dialogs of the
+waits before it (the connection, the remote folder checks, the check that a
+previous run has finished) have no Cancel and ignore Escape, the other Cancel
+keys and closing. So the window stays blocked, and no other project can be
+opened or created, until the submission's work is done: it records and saves
+its jobs in the project it started in. Closing the window still ends the
 submission as described under
 :ref:`closing the window <closing-during-cluster-work>`.
 

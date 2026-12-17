@@ -1112,10 +1112,12 @@ def _project_routes_taken(window: MainWindow, opened: list[str], created: list[s
 
 
 def _dismiss(dialog: QProgressDialog, how: str) -> None:
-    """Press Escape on ``dialog``, or click its Cancel button, as the window system delivers it."""
+    """Press Escape or the Cancel key on ``dialog``, or click its Cancel button, as the window
+    system delivers it."""
 
-    if how == "escape":
-        QTest.keyClick(dialog.windowHandle(), Qt.Key.Key_Escape)
+    if how in ("escape", "cancel key"):
+        key = Qt.Key.Key_Escape if how == "escape" else Qt.Key.Key_Cancel
+        QTest.keyClick(dialog.windowHandle(), key)
     else:
         button = dialog.findChild(QPushButton)
         point = button.mapTo(dialog, button.rect().center())
@@ -1128,7 +1130,13 @@ def _dismiss(dialog: QProgressDialog, how: str) -> None:
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     ("wait", "how"),
-    [("submission", "escape"), ("submission", "cancel"), ("folder check", "escape")],
+    [
+        ("submission", "escape"),
+        ("submission", "cancel"),
+        ("submission", "cancel key"),
+        ("folder check", "escape"),
+        ("folder check", "cancel key"),
+    ],
 )
 def test_a_cluster_submission_holds_its_project_until_its_wait_ends(
     visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch, wait: str, how: str
