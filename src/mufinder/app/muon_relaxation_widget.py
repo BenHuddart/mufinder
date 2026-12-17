@@ -73,6 +73,7 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
 from mufinder.app.workflow_table_utils import (
     JobTableTabs,
+    NUMBER_TRAILING_GAP,
     PaddedCellDelegate,
     WorkflowTableHeader,
     selected_table_rows,
@@ -353,20 +354,17 @@ class _GroupedCoordinateHeader(WorkflowTableHeader):
         text = self.model().headerData(
             logical_index, self.orientation(), Qt.ItemDataRole.DisplayRole
         )
+        text = "" if text is None else str(text)
         # A column of numbers right-aligns its label as its cells, the same
-        # inset in from the right; the rest centre it.
+        # gap in from the right; the rest centre it.
         horizontal = Qt.AlignmentFlag.AlignHCenter
         if self.right_aligned(logical_index):
             horizontal = Qt.AlignmentFlag.AlignRight
+            text += NUMBER_TRAILING_GAP
         margin = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderMargin, None, self)
-        inset = self.label_inset(logical_index, rect.width())
-        label_rect = QRect(rect).adjusted(margin, 0, -margin - inset, 0)
+        label_rect = QRect(rect).adjusted(margin, 0, -margin, 0)
         label_rect.setTop(rect.top() + rect.height() // 2)
-        painter.drawText(
-            label_rect,
-            horizontal | Qt.AlignmentFlag.AlignVCenter,
-            "" if text is None else str(text),
-        )
+        painter.drawText(label_rect, horizontal | Qt.AlignmentFlag.AlignVCenter, text)
         painter.restore()
 
     def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt override signature.

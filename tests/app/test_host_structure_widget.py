@@ -1237,7 +1237,8 @@ def test_a_very_long_source_is_shortened_and_the_facts_stay_on_one_line(qapp) ->
 def test_columns_are_measured_again_after_a_larger_text_size(qapp) -> None:
     widget = HostStructureWidget()
     widget.set_structure(magnetic_silicon_oxide_host())
-    widget.resize(1100, 760)
+    # Wide enough for the atoms at 30 px, whose numbers' trailing gap grows with the text.
+    widget.resize(1200, 760)
     widget.show()
     qapp.processEvents()
 

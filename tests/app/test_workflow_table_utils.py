@@ -16,14 +16,12 @@ import sys
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRect, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import (
     QContextMenuEvent,
     QHelpEvent,
-    QImage,
     QKeyEvent,
     QKeySequence,
-    QPainter,
 )
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -34,8 +32,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QStyle,
-    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QToolTip,
@@ -2434,14 +2430,18 @@ def test_balance_table_columns_fits_contents_and_gives_the_main_column_the_spare
     assert shown_alignment(table, 0, 1) == Qt.AlignmentFlag.AlignLeft
     assert table.item(0, 2).text() == "-1234.56"
 
-    # A few pixels too narrow: columns of text give up their cell padding, the
-    # main column first, rather than show a scroll bar; the text stays whole.
+    # A few pixels too narrow: columns of text give up their cell padding evenly
+    # rather than show a scroll bar; the text, a number's gap included, stays whole.
     pad = workflow_table_utils.PADDED_CELL_HORIZONTAL_PADDING
     table.resize(table.width() - table.viewport().width() + sum(floors.values()) - pad - 3, 200)
     qapp.processEvents()
     assert table.horizontalScrollBar().maximum() == 0
-    assert table.columnWidth(0) == floors[0] - pad
-    assert table.columnWidth(1) == floors[1] - 3
+    given = [floors[column] - table.columnWidth(column) for column in range(4)]
+    assert sum(given) == pad + 3
+    # The energy's floor is its header label, which has no padding to give.
+    shared = [amount for amount in given if amount]
+    assert len(shared) == 3 and max(shared) - min(shared) <= 1
+    assert table.columnWidth(2) >= header.sectionSizeHint(2)
     assert table.columnWidth(4) == floors[4]
 
     # Too narrow: every column keeps its floor and the table scrolls sideways by pixels.
@@ -2540,7 +2540,7 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
     table.resize(1000, 200)
     table.show()
     qapp.processEvents()
-    inset = workflow_table_utils.NUMBER_RIGHT_INSET
+    gap = workflow_table_utils.NUMBER_TRAILING_GAP
 
     def right_gap(image, left: int, width: int, top: int, bottom: int) -> int:
         scale = image.devicePixelRatio()
@@ -2577,13 +2577,19 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
         )
         return cell, label
 
-    # The energy's text and its header label each sit the inset further in from
-    # the right than a plain right-aligned text would, padding kept.
-    inset_gaps = gaps()
-    monkeypatch.setattr(workflow_table_utils, "NUMBER_RIGHT_INSET", 0)
-    plain_gaps = gaps()
+    # The energy's text and its header label each end the gap further in from
+    # the right than a plain right-aligned text would, padding kept: about 6 px
+    # at the designed text size.
+    gapped = gaps()
+    monkeypatch.setattr(workflow_table_utils, "NUMBER_TRAILING_GAP", "")
+    plain = gaps()
     monkeypatch.undo()
-    assert [a - b for a, b in zip(inset_gaps, plain_gaps, strict=True)] == [inset, inset]
+    expected = [
+        table.fontMetrics().horizontalAdvance(gap),
+        header.fontMetrics().horizontalAdvance(gap),
+    ]
+    assert all(4 <= width <= 8 for width in expected)
+    assert [a - b for a, b in zip(gapped, plain, strict=True)] == expected
     assert table.columnWidth(2) >= max(table.sizeHintForColumn(2), header.sectionSizeHint(2))
 
     # Alignment changes how the cells are drawn, not their data, so copying and
@@ -2594,46 +2600,4 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
     editor = table.indexWidget(table.model().index(0, 2))
     assert isinstance(editor, QLineEdit)
     assert editor.alignment() & Qt.AlignmentFlag.AlignRight
-    table.close()
-
-
-def test_a_focused_number_cell_shows_its_focus_across_the_cell(
-    qapp, restore_app_theme, designed_text_scale
-) -> None:
-    table = _balanced_table()
-    table.resize(1000, 200)
-    table.show()
-    qapp.processEvents()
-    index = table.model().index(0, 2)
-    width, height = 120, 30
-
-    def painted(focus: bool) -> QImage:
-        option = QStyleOptionViewItem()
-        option.initFrom(table.viewport())
-        option.rect = QRect(0, 0, width, height)
-        option.widget = table
-        option.state = (
-            QStyle.StateFlag.State_Enabled
-            | QStyle.StateFlag.State_Active
-            | QStyle.StateFlag.State_Selected
-        )
-        if focus:
-            option.state |= QStyle.StateFlag.State_HasFocus
-        image = QImage(width, height, QImage.Format.Format_ARGB32)
-        image.fill(0)
-        painter = QPainter(image)
-        table.itemDelegateForIndex(index).paint(painter, option, index)
-        painter.end()
-        return image
-
-    focused, unfocused = painted(True), painted(False)
-    changed = {
-        x
-        for x in range(width)
-        for y in range(height)
-        if focused.pixelColor(x, y) != unfocused.pixelColor(x, y)
-    }
-    # The focus shows from the cell's left edge to its middle, not only in the
-    # strip the text's inset leaves.
-    assert {0, width // 2} <= changed
     table.close()
