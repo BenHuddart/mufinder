@@ -133,6 +133,9 @@ OnAccepted = Callable[[Sequence[Job], Collection[UUID], ClearOutputs], "Accepted
 class RunAgainPlan:
     """How the ended jobs of one submission run again, decided but not yet applied.
 
+    It also covers the ready jobs that would resume from a checkpoint an
+    earlier job of their row left in their folder.
+
     The answer to the run-again question (see :doc:`/job_lifecycle`): the jobs
     that continue from their previous run's files and those that start again.
     A completed job whose row was edited (:data:`EDITED_ROW_STATUS`) always
@@ -169,18 +172,23 @@ class RunAgainPlan:
         return self.continue_job_ids | self.start_again_job_ids
 
     def prepare(self, jobs: Sequence[Job], *, cleaned: Collection[UUID] = ()) -> None:
-        """Return this plan's jobs among ``jobs`` to ``defined``, keeping continued jobs' inputs."""
+        """Return this plan's jobs among ``jobs`` to ``defined``, keeping continued jobs' inputs.
 
-        going = [job for job in jobs if job.id in self.job_ids and job.status in RUN_AGAIN_STATES]
+        A ready job in the plan (one run in a folder holding a checkpoint) is
+        already ``defined``: it only keeps its inputs when it continues.
+        """
+
+        planned = [job for job in jobs if job.id in self.job_ids]
+        continued = [job for job in planned if job.id in self.continue_job_ids]
+        going = [job for job in planned if job.status in RUN_AGAIN_STATES]
         if going:
-            continued = [job for job in going if job.id in self.continue_job_ids]
             self.apply(
-                continued,
+                [job for job in going if job.id in self.continue_job_ids],
                 [job for job in going if job.id not in self.continue_job_ids],
                 cleaned,
             )
-            if continued:
-                self.keep_continued_inputs(continued)
+        if continued:
+            self.keep_continued_inputs(continued)
 
 
 def effective_row_status(job: Job | None, *, ready_status: str = "ready") -> str:

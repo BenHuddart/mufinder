@@ -4,7 +4,9 @@ Through the real ``Continue relaxation…`` dialog and through ``Run`` or the Jo
 Dashboard's ``Resubmit…`` answered ``Continue``: an untouched continuation
 writes the job's own ``.cell`` and ``.param`` again, whatever the project's
 defaults are now; only an edit in the dialog, or a setting the row itself
-stores, changes what is written.
+stores, changes what is written. A setting CASTEP would take from the
+checkpoint instead never reaches a continuation: the job starts again, or does
+not run.
 """
 
 from __future__ import annotations
@@ -15,9 +17,13 @@ from pathlib import Path
 
 import pytest
 
+from PySide6.QtWidgets import QDialogButtonBox
+
 import mufinder.app.jobs_controller as jobs_controller_module
 import mufinder.app.main_window as main_window_module
+import mufinder.app.workflow_row_widget as workflow_row_widget_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
+from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.main_window import MainWindow
 from mufinder.app.relaxation_types import (
     MuonRelaxationConfig,
@@ -25,6 +31,7 @@ from mufinder.app.relaxation_types import (
     PristineRelaxationConfig,
     PristineRelaxationRow,
 )
+from mufinder.app.workflow_dialogs import RowParameterResult
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
     serialize_muon_relaxation_config,
@@ -33,9 +40,13 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_job_inputs
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_relaxation_calc_type
-from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
-from mufinder.domain.models import Job, MuonSite, Structure
+from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure, utc_now
+from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
+from mufinder.services.cluster_runner import CheckpointProbeResult
 from mufinder.services.project_service import ProjectService
+from mufinder.services.source_candidates import job_charge_states
+from mufinder.app.workflow_submission import job_confirmation_label, job_display_label
 from tests.support.main_window import fake_local_submission
 
 _SUPERCELL_2X2X2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
@@ -205,7 +216,11 @@ def _run_rows(
             )
         definition.parameters["job_ids_by_label"] = {key: str(job.id) for key, job in jobs.items()}
         doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
-        doc.ui_state["muon_relaxation_form"] = serialize_muon_relaxation_config(config)
+        form = serialize_muon_relaxation_config(config)
+        # The page's form names a row's position as the page does.
+        for row_state in form["rows"]:
+            row_state["fractional_position"] = row_state["initial_fractional_position"]
+        doc.ui_state["muon_relaxation_form"] = form
         window._refresh_ui_after_project_change()
         materialized = window._muon_relaxation_controller.materialize(list(jobs))
         assert {job.id for job in materialized} == {job.id for job in jobs.values()}
@@ -247,9 +262,18 @@ def _continue_through_dialog(
         seen["label"] = dialog._diff_no_changes_label.text()
         seen["dialog"] = dialog
         seen["values"] = dict(dialog.collect_values())
+        continue_button = dialog.findChild(QDialogButtonBox).button(
+            QDialogButtonBox.StandardButton.Ok
+        )
+        seen["can_continue"] = continue_button.isEnabled()
+        seen["blocked"] = (
+            ""
+            if dialog._blocked_label.isHidden()
+            else dialog._blocked_label.text().replace(ZERO_WIDTH_SPACE, "")
+        )
         return (
             main_window_module.QDialog.DialogCode.Accepted
-            if accept
+            if accept and continue_button.isEnabled()
             else main_window_module.QDialog.DialogCode.Rejected
         )
 
@@ -271,20 +295,108 @@ def _continue_through_dialog(
 def _continue_through_run(monkeypatch: pytest.MonkeyPatch, ran: _Ran, entry: str) -> list:
     """Run the ended row again from the row (``Run``) or the dashboard, answering ``Continue``."""
 
-    asked: list[str] = []
+    asked: list[dict[str, object]] = []
 
     def answer(_parent, _title, _text, _choices, **kwargs) -> str:
-        asked.append(str(kwargs.get("detail", "")))
+        asked.append(kwargs)
         return "continue"
 
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
     submitted = fake_local_submission(ran.window, monkeypatch)
+    rebuilt: list[object] = []
+    render_row_inputs = ran.controller().render_row_inputs
+    monkeypatch.setattr(
+        ran.controller(),
+        "render_row_inputs",
+        lambda *args, **kwargs: rebuilt.append(args[0]) or render_row_inputs(*args, **kwargs),
+    )
     if entry == "row":
         ran.controller().submit([ran.key], target="local")
     else:
         ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
-    assert len(asked) == 1
+    (question,) = asked
+    # The comparison uses the inputs the submission planned rather than
+    # expanding the whole configuration again for each job.
+    assert rebuilt == []
+    # A continuation that applies everything it changes asks the ordinary question.
+    assert question["default"] == "continue"
+    assert "cannot continue" not in str(question["detail"])
     return submitted
+
+
+def _page(ran: _Ran):
+    if ran.workflow == "pristine":
+        return ran.window._pristine_relaxation_view
+    return ran.window._muon_relaxation_view
+
+
+def _configure_on_page(
+    monkeypatch: pytest.MonkeyPatch,
+    ran: _Ran,
+    change: dict[str, object],
+    *,
+    remove: tuple[str, ...] = (),
+    add_advanced: tuple[str, ...] = (),
+) -> None:
+    """Accept the row's own ``Configure…`` dialog with ``change`` made and ``remove`` removed.
+
+    ``add_advanced`` names advanced parameters ``change`` adds to the row.
+    """
+
+    def accept(request, parent=None) -> RowParameterResult:
+        return RowParameterResult(
+            values=dict(change),
+            advanced_names=frozenset(),
+            row_values={
+                row_id: {
+                    name: value
+                    for name, value in {**values, **change}.items()
+                    if name not in remove
+                }
+                for row_id, values in request.row_values.items()
+            },
+            row_advanced={
+                row_id: (set(names) | set(add_advanced)) - set(remove)
+                for row_id, names in request.row_advanced.items()
+            },
+        )
+
+    monkeypatch.setattr(workflow_row_widget_module, "run_row_parameter_dialog", accept)
+    assert _page(ran).configure_row(ran.key)
+
+
+def _run_on_page(*rans: _Ran) -> None:
+    """Run the rows from their page, as its ``Run`` does with them selected.
+
+    The page first stores its rows' configuration, so an edited row gets a new
+    definition, then asks for the rows to run. (A muon page's ``Run`` covers
+    the charge state on show; this runs rows of both.)
+    """
+
+    page = _page(rans[0])
+    keys = [ran.key for ran in rans]
+    config = page.submission_config(keys)
+    assert config is not None
+    page.configure_requested.emit(config)
+    page.submit_local_requested.emit(keys)
+
+
+def _folder_jobs(ran: _Ran) -> list[Job]:
+    """Return the jobs whose output folder is ``ran``'s, oldest first."""
+
+    return [
+        job for job in ran.doc.jobs.values() if ran.window._job_output_directory(job) == ran.job_dir
+    ]
+
+
+def _names(ran: _Ran) -> tuple[str, str]:
+    """How a question names the row's job: badged as its subject, in plain words in its lines.
+
+    A muon relaxation's charge state is named whenever it is known.
+    """
+
+    charges = job_charge_states(ran.doc, [ran.job])
+    return job_confirmation_label(ran.job, charges), job_display_label(ran.job, charges)
 
 
 def _changes(before: JobInputTexts, after: JobInputTexts) -> list[tuple[str, str, str]]:
@@ -460,25 +572,31 @@ def _choose_spacing(dialog) -> None:
 
 
 @pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
-@pytest.mark.parametrize(
-    ("case", "edit", "expected"),
-    [
-        ("nothing-adopted", _set_max_iterations, [("param", "GEOM_MAX_ITER", "Changed")]),
-        # Choosing the cutoff over the basis precision drops BASIS_PRECISION and writes CUT_OFF_ENERGY.
-        (
-            "nothing-adopted",
-            _choose_cutoff,
-            [("param", "BASIS_PRECISION", "Removed"), ("param", "CUT_OFF_ENERGY", "Added")],
-        ),
-        (
-            "defaults-adopted",
-            _choose_spacing,
-            [("cell", "KPOINT_MP_GRID", "Removed"), ("cell", "KPOINT_MP_SPACING", "Added")],
-        ),
-    ],
-    ids=["max-iterations", "cutoff-over-basis", "spacing-over-grid"],
-)
 def test_an_edit_in_the_continue_dialog_is_written_and_only_that_edit(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, key: str
+) -> None:
+    ran = _run_rows(tmp_path, workflow)[key]
+    before = ran.inputs()
+
+    seen = _continue_through_dialog(monkeypatch, ran, _set_max_iterations)
+
+    expected = [("param", "GEOM_MAX_ITER", "Changed")]
+    assert _changes(before, ran.inputs()) == expected
+    assert _table_changes(seen) == expected
+    ran.window.close()
+
+
+@pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
+@pytest.mark.parametrize(
+    ("case", "edit", "named"),
+    [
+        # Choosing the cutoff over the basis precision, or a spacing over the grid.
+        ("nothing-adopted", _choose_cutoff, "cutoff energy"),
+        ("defaults-adopted", _choose_spacing, "k-point spacing"),
+    ],
+    ids=["cutoff-over-basis", "spacing-over-grid"],
+)
+def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
     qapp,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -486,15 +604,61 @@ def test_an_edit_in_the_continue_dialog_is_written_and_only_that_edit(
     key: str,
     case: str,
     edit,
-    expected,
+    named: str,
 ) -> None:
     ran = _run_rows(tmp_path, workflow, **_case(case))[key]
     before = ran.inputs()
+    stored = ran.stored()
 
-    seen = _continue_through_dialog(monkeypatch, ran, edit)
+    def locked_then_forced(dialog) -> None:
+        name = "cut_off_energy" if edit is _choose_cutoff else "kpoint_mp_spacing"
+        assert not dialog._rows[name].editor.isEnabled()
+        assert not dialog._rows[name].radio.isEnabled()
+        # Set anyway, as only code can: Continue is disabled and says why.
+        edit(dialog)
 
-    assert _changes(before, ran.inputs()) == expected
-    assert _table_changes(seen) == expected
+    seen = _continue_through_dialog(monkeypatch, ran, locked_then_forced)
+
+    assert not seen["can_continue"]
+    assert seen["blocked"] == (
+        f"Cannot continue: CASTEP would keep the checkpoint's {named} instead of the new value. "
+        "To make this change, cancel, make it on the row, then run the row and choose "
+        "'Start again'."
+    )
+    assert seen["submitted"] == []
+    assert ran.inputs() == before
+    assert ran.stored() == stored
+    ran.window.close()
+
+
+@pytest.mark.parametrize("status", [JobStatus.ENDED, JobStatus.COMPLETED])
+def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: JobStatus
+) -> None:
+    """The dialog names what changed, and gives advice only where the row can start again."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    before = ran.inputs()
+    ran.controller().update_row_parameters(
+        "row_1", {"cut_off_energy": ValueWithUnit(700.0, "eV")}, ()
+    )
+    if status is JobStatus.COMPLETED:
+        ran.job.status = JobStatus.COMPLETED
+
+    seen = _continue_through_dialog(monkeypatch, ran)
+
+    assert not seen["can_continue"]
+    advice = (
+        " To use the new value, run the row and choose 'Start again'."
+        if status is JobStatus.ENDED
+        else ""
+    )
+    assert seen["blocked"] == (
+        "Cannot continue: CASTEP would keep the checkpoint's cutoff energy instead of the new "
+        f"value.{advice}"
+    )
+    assert seen["submitted"] == []
+    assert ran.inputs() == before
     ran.window.close()
 
 
@@ -608,14 +772,31 @@ def test_continue_is_refused_when_the_jobs_inputs_are_missing(
     ran.window.close()
 
 
+def _capture_start_again(
+    monkeypatch: pytest.MonkeyPatch, answer: bool
+) -> list[tuple[tuple, dict[str, object]]]:
+    asked: list[tuple[tuple, dict[str, object]]] = []
+
+    def confirm(_parent, *prompt, **kwargs) -> bool:
+        asked.append((prompt, kwargs))
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", confirm)
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_a, **_k: pytest.fail("a job that cannot continue is not offered Continue"),
+    )
+    return asked
+
+
 @pytest.mark.parametrize("entry", ["row", "dashboard"])
-def test_run_answered_continue_is_refused_when_the_jobs_inputs_are_missing(
+def test_run_does_not_offer_continue_when_the_jobs_inputs_are_missing(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
     ran = _run_rows(tmp_path, "pristine")["row_1"]
     (ran.job_dir / f"{ran.seed}.cell").unlink()
-    warnings = _capture_warnings(monkeypatch)
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "continue")
+    asked = _capture_start_again(monkeypatch, False)
     submitted = fake_local_submission(ran.window, monkeypatch)
 
     if entry == "row":
@@ -623,27 +804,733 @@ def test_run_answered_continue_is_refused_when_the_jobs_inputs_are_missing(
     else:
         ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
 
-    assert [title for title, _text in warnings] == ["Relaxation not continued"]
+    ((prompt, _kwargs),) = asked
+    assert prompt[:2] == ("Run again", "Start 'pristine_relax_row_1' again?")
+    assert prompt[2].startswith(
+        "'pristine_relax_row_1' cannot continue: the input files of its run could not be read "
+        "or its new ones built, so they cannot be compared.\n\n"
+        "Start again deletes the previous output, including the checkpoint, and rebuilds the "
+        "inputs from the row."
+    )
     assert submitted == []
     assert ran.job.status is JobStatus.ENDED
-    assert not (ran.job_dir / f"{ran.seed}.cell").exists()
+    assert (ran.job_dir / f"{ran.seed}.check").is_file()
     ran.window.close()
 
 
-def test_a_setting_changed_on_the_row_since_the_run_applies_when_it_continues(
+def _capture_warnings_shown(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    shown: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, *_args, **_kwargs: shown.append(title),
+    )
+    return shown
+
+
+_EDITS = {
+    # A setting CASTEP takes from the checkpoint, changed on the row.
+    "cutoff": ({}, {"cut_off_energy": ValueWithUnit(700.0, "eV")}, (), "cutoff energy"),
+    # A setting the run used, removed from the row: the checkpoint's value would stay.
+    "smearing-removed": (_case("advanced-added"), {}, ("smearing_width",), "smearing width"),
+}
+
+
+@pytest.mark.parametrize("workflow", ["pristine", "muon"])
+@pytest.mark.parametrize("edit", list(_EDITS))
+@pytest.mark.parametrize("start_again", [False, True])
+def test_run_after_configure_starts_the_row_again_or_not_at_all(
+    qapp,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str,
+    edit: str,
+    start_again: bool,
+) -> None:
+    """A row edited with its own Configure… runs in the folder holding its run's checkpoint.
+
+    The edit gives the row a new job in the same folder, which would resume from
+    that checkpoint and keep its values, so Continue is not offered.
+    """
+
+    setup, change, remove, named = _EDITS[edit]
+    ran = _run_rows(tmp_path, workflow, **setup)[
+        "row_1" if workflow == "pristine" else "positivemuon:Site 1"
+    ]
+    before = ran.inputs()
+    _configure_on_page(monkeypatch, ran, change, remove=remove)
+    asked = _capture_start_again(monkeypatch, start_again)
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    subject, label = _names(ran)
+    if workflow == "muon":
+        assert label == "Site 1 (positive muon)"
+    ((prompt, kwargs),) = asked
+    assert prompt == (
+        "Run again",
+        f"Start '{subject}' again?",
+        f"'{label}' cannot continue: its {named} changed since its run, and CASTEP would keep "
+        "the checkpoint's values.\n\n"
+        "Start again deletes the previous output, including the checkpoint, and rebuilds the "
+        "inputs from the row.",
+        "Start again",
+    )
+    assert kwargs == {"detailed_text": ""}
+    # The earlier job keeps its record whatever the answer.
+    assert ran.job.status is JobStatus.ENDED
+    if start_again:
+        ((job,),) = submitted
+        assert job.id != ran.job.id
+        assert [other.id for other in _folder_jobs(ran)] == [ran.job.id, job.id]
+        assert sorted(path.name for path in ran.job_dir.iterdir()) == [
+            f"{ran.seed}.cell",
+            f"{ran.seed}.param",
+        ]
+        assert _changes(before, ran.inputs()) != []
+        # Not refused because the row's own earlier job used the folder.
+        assert shown == []
+    else:
+        assert submitted == []
+        assert [other.id for other in _folder_jobs(ran)] == [ran.job.id]
+        assert (ran.job_dir / f"{ran.seed}.check").is_file()
+        assert ran.inputs() == before
+    ran.window.close()
+
+
+_DEFAULT_EDITS = {
+    # Set on the row for the run, then returned to the project default.
+    "cutoff-to-default": ({"cut_off_energy": ValueWithUnit(700.0, "eV")}, {}, "cutoff energy"),
+    "grid-to-default": ({"kpoint_mp_grid": (5, 5, 5)}, {}, "k-point grid"),
+    "spacing-to-default": ({"kpoint_mp_spacing": ValueWithUnit(0.04, "1/ang")}, {}, "k-point grid"),
+    "functional-to-default": ({"xc_functional": "PBESOL"}, {}, "functional"),
+    # Inherited for the run, then set on the row.
+    "cutoff-from-default": ({}, {"cut_off_energy": ValueWithUnit(700.0, "eV")}, "cutoff energy"),
+    "functional-from-default": ({}, {"xc_functional": "PBESOL"}, "functional"),
+}
+
+
+@pytest.mark.parametrize("workflow", ["pristine", "muon"])
+@pytest.mark.parametrize("edit", list(_DEFAULT_EDITS))
+def test_run_after_configure_between_a_row_setting_and_the_project_default_starts_again(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, edit: str
+) -> None:
+    """A setting the row set for its run and no longer sets, or the reverse, is a row edit.
+
+    Continuing would keep the checkpoint's value whatever the inputs say, so the
+    run's value is not written over the new one: the row is compared, and the
+    setting named.
+    """
+
+    ran_values, change, named = _DEFAULT_EDITS[edit]
+    ran = _run_rows(tmp_path, workflow, parameter_values=ran_values, defaults=(600.0, (4, 4, 6)))[
+        "row_1" if workflow == "pristine" else "positivemuon:Site 1"
+    ]
+    ran.service.set_recommended_xc_functional(ran.doc, "PBE")
+    ran.window._refresh_ui_after_project_change()
+    before = ran.inputs()
+    _configure_on_page(monkeypatch, ran, change, remove=tuple(ran_values))
+    asked = _capture_start_again(monkeypatch, False)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt[2].startswith(
+        f"'{_names(ran)[1]}' cannot continue: its {named} changed since its run"
+    )
+    assert submitted == []
+    assert ran.inputs() == before
+    ran.window.close()
+
+
+def test_a_row_edited_again_after_starting_again_starts_again_in_its_folder(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row's own settings are taken from the row; the defaults it inherits are not."""
+    """Three jobs of one row in one folder: the earlier two never refuse the clean-up."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    asked = _capture_start_again(monkeypatch, True)
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+    for cutoff in (700.0, 800.0):
+        _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(cutoff, "eV")})
+        _run_on_page(ran)
+        (job,) = submitted[-1]
+        _end_with_checkpoint(ran.service, job, ran.job_dir, ran.seed)
+
+    assert len(asked) == 2
+    assert shown == []
+    assert len(_folder_jobs(ran)) == 3
+    assert "CUT_OFF_ENERGY : 800" in ran.inputs().param
+    ran.window.close()
+
+
+def test_run_after_configure_continues_a_change_a_continuation_applies(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ordinary question, and Continue keeps the run's inherited defaults, as for an ended job."""
 
     ran = _run_rows(tmp_path, "pristine", defaults=(600.0, (4, 4, 6)))["row_1"]
     before = ran.inputs()
     _adopt_defaults(ran.window, ran.service, ran.doc, 900.0, (7, 7, 9))
-    ran.controller().update_row_parameters("row_1", {"geom_max_iter": 250}, ())
+    _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
+    asked: list[dict[str, object]] = []
 
-    _continue_through_run(monkeypatch, ran, "row")
+    def answer(_parent, _title, text, _choices, **kwargs) -> str:
+        asked.append({"text": text, **kwargs})
+        return "continue"
 
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    (question,) = asked
+    assert question["default"] == "continue"
+    assert "cannot continue" not in str(question["detail"])
+    ((job,),) = submitted
+    assert job.id != ran.job.id
+    assert (ran.job_dir / f"{ran.seed}.check").is_file()
     assert _changes(before, ran.inputs()) == [("param", "GEOM_MAX_ITER", "Changed")]
     ran.window.close()
+
+
+def test_a_job_left_ready_to_continue_continues_without_a_second_question(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Continue relaxation… made it ready to continue; running it later asks nothing more."""
+
+    ran = _run_rows(tmp_path, "pristine", defaults=(600.0, (4, 4, 6)))["row_1"]
+    before = ran.inputs()
+    _continue_through_dialog(monkeypatch, ran)
+    assert ran.job.status is JobStatus.DEFINED
+    _adopt_defaults(ran.window, ran.service, ran.doc, 900.0, (7, 7, 9))
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        workflow_table_utils, "confirm_choice", lambda *_a, **_k: pytest.fail("asked again")
+    )
+    monkeypatch.setattr(
+        workflow_table_utils, "confirm_destructive", lambda *_a, **_k: pytest.fail("asked again")
+    )
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    assert submitted == [[ran.job]]
+    assert (ran.job_dir / f"{ran.seed}.check").is_file()
+    # The project defaults changed since are not written over the run's.
+    assert ran.inputs() == before
+    ran.window.close()
+
+
+@pytest.mark.parametrize("start_again", [False, True])
+def test_a_job_left_ready_to_continue_and_then_edited_starts_again_or_not_at_all(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_again: bool
+) -> None:
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    before = ran.inputs()
+    _continue_through_dialog(monkeypatch, ran)
+    monkeypatch.undo()
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    asked = _capture_start_again(monkeypatch, start_again)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt[2].startswith(
+        "'pristine_relax_row_1' cannot continue: its cutoff energy changed since its run"
+    )
+    if start_again:
+        assert len(submitted) == 1
+        assert not (ran.job_dir / f"{ran.seed}.check").exists()
+    else:
+        assert submitted == []
+        assert (ran.job_dir / f"{ran.seed}.check").is_file()
+        assert ran.inputs() == before
+    ran.window.close()
+
+
+def _ran_again_on_a_cluster(ran: _Ran) -> None:
+    """The row's job ran again on a cluster, which was sent only its ``.cell`` and ``.param``."""
+
+    ran.job.execution_target = "Cluster A"
+    ran.job.remote_directory = "/scratch/pristine_relax_row_1"
+    ran.job.submitted_at = utc_now()
+    run = CalculationRun(job_id=ran.job.id)
+    ran.doc.runs[run.id] = run
+
+
+@pytest.mark.parametrize("route", ["ended", "edited", "left-ready"])
+@pytest.mark.parametrize("start_again", [False, True])
+def test_a_local_run_after_a_cluster_run_cannot_continue_from_the_older_checkpoint(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, start_again: bool
+) -> None:
+    """The checkpoint in the folder is the earlier local run's, beside the cluster run's inputs.
+
+    Run locally, the job itself (or an edited row's new job) would resume from
+    it, so the inputs cannot be compared with the checkpoint's.
+    """
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _ran_again_on_a_cluster(ran)
+    if route == "edited":
+        # A change a continuation applies: only the older checkpoint blocks it.
+        _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
+    elif route == "left-ready":
+        # Continue relaxation… made it ready to continue on its cluster; that submission was cancelled.
+        ran.service.prepare_job_continuation(ran.job)
+    asked = _capture_start_again(monkeypatch, start_again)
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt[2].startswith(
+        "'pristine_relax_row_1' cannot continue: the checkpoint in its folder is from a local "
+        "run before its last cluster run, so it does not match the folder's input files.\n\n"
+    )
+    assert shown == []
+    assert (ran.job_dir / f"{ran.seed}.check").is_file() is not start_again
+    assert len(submitted) == int(start_again)
+    ran.window.close()
+
+
+@pytest.mark.parametrize("start_again", [False, True])
+def test_a_cluster_job_run_locally_without_a_local_checkpoint_asks_before_clearing_its_output(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_again: bool
+) -> None:
+    """The cluster's checkpoint never reaches the local folder, but its retrieved output did."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _ran_again_on_a_cluster(ran)
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    asked = _capture_start_again(monkeypatch, start_again)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt == (
+        "Run again",
+        "Start 'pristine_relax_row_1' again?",
+        "Start again deletes the previous output and rebuilds the inputs from the row.",
+        "Start again",
+    )
+    if start_again:
+        assert submitted == [[ran.job]]
+        assert sorted(path.name for path in ran.job_dir.iterdir()) == [
+            f"{ran.seed}.cell",
+            f"{ran.seed}.param",
+        ]
+    else:
+        assert submitted == []
+        assert (ran.job_dir / f"{ran.seed}.castep").is_file()
+    ran.window.close()
+
+
+def _earlier_job_still_out(job: Job, state: str) -> None:
+    """Leave the row's earlier job running, or ended with its cluster still to answer."""
+
+    if state == "active":
+        job.status = JobStatus.ACTIVE
+        job.activity = JobActivity.RUNNING
+        job.end_reason = None
+        return
+    job.execution_target = "Cluster A"
+    job.remote_directory = "/scratch/pristine_relax_row_1"
+    job.submitted_at = utc_now()
+    if state == "output-not-retrieved":
+        job.end_reason = EndReason.OUTPUT_UNAVAILABLE
+    else:
+        job.end_reason = EndReason.CANCELLED
+        job.last_status_source = CANCEL_NOT_SENT_SOURCE
+
+
+@pytest.mark.parametrize("state", ["active", "output-not-retrieved", "cancel-not-sent"])
+def test_start_again_keeps_a_folder_the_rows_earlier_job_may_still_write(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """An edited row's new job does not clear the folder while the earlier job may still use it."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    _earlier_job_still_out(ran.job, state)
+    if state == "active":
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    else:
+        monkeypatch.setattr(
+            workflow_table_utils, "confirm_destructive", lambda *_a, **_k: pytest.fail("asked")
+        )
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "start_again")
+    shown = _capture_warnings_shown(monkeypatch)
+    told: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module.QMessageBox,
+        "information",
+        lambda _parent, title, *_args, **_kwargs: told.append(title),
+    )
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    assert submitted == []
+    if state == "active":
+        # The row runs its running job, which cannot be submitted again.
+        assert (told, shown) == (["No eligible jobs"], [])
+    else:
+        # Said before any question, with what to do.
+        assert (told, shown) == ([], ["Jobs not started"])
+    assert (ran.job_dir / f"{ran.seed}.check").is_file()
+    assert (ran.job_dir / f"{ran.seed}.castep").is_file()
+    ran.window.close()
+
+
+@pytest.mark.parametrize("state", ["output-not-retrieved", "cancel-not-sent"])
+def test_a_dismissed_earlier_job_no_longer_holds_its_row_back(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Its cluster may never answer; dismissing it, the user gave up its output."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    earlier = ran.job
+    _earlier_job_still_out(earlier, state)
+    # Dismissed from the Job Dashboard, its confirmation accepted.
+    ran.window._job_dashboard.action_requested.emit("dismiss", [earlier.id])
+    assert earlier.dismissed_at is not None
+    asked: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_a, **_k: asked.append("start again or cancel") or True,
+    )
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_a, **_k: asked.append("continue or start again") or "start_again",
+    )
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    # The ordinary question, then a fresh start: no "Previous output not cleared".
+    assert (len(asked), shown) == (1, [])
+    ((job,),) = submitted
+    assert job is not earlier
+    assert sorted(path.name for path in ran.job_dir.iterdir()) == [
+        f"{ran.seed}.cell",
+        f"{ran.seed}.param",
+    ]
+    # Shown again and checked, the earlier job does not retrieve over the new
+    # run: the folder's inputs are the later submission's.
+    job.submitted_at = utc_now()
+    target = ran.window._job_execution.check_target(earlier, on_request=True)
+    assert target is not None and target.read_output is False
+    ran.window.close()
+
+
+def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_named(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One message before any question: which row, which earlier job, what to do; the rest run."""
+
+    ran = _run_rows(tmp_path, "muon")
+    positive, muonium = ran["positivemuon:Site 1"], ran["muonium:Site 1"]
+    _configure_on_page(monkeypatch, positive, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    _earlier_job_still_out(positive.job, "output-not-retrieved")
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "continue")
+    shown: list[tuple] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, *warning, **kwargs: shown.append((*warning, kwargs.get("details"))),
+    )
+    submitted = fake_local_submission(positive.window, monkeypatch)
+
+    _run_on_page(positive, muonium)
+
+    assert shown == [
+        (
+            "Jobs not started",
+            "'Site 1 (positive muon)' was not started: an earlier job of its row may still have "
+            "output on Cluster A that has not been retrieved into its folder. No files were "
+            "changed.",
+            (
+                "On the Job Dashboard, select the earlier job and choose Check now, then run the "
+                "row again.",
+                "If its cluster can no longer be checked, select the earlier job and choose "
+                "Dismiss, then run the row again.",
+            ),
+            "Site 1 (positive muon): earlier job on Cluster A",
+        )
+    ]
+    assert submitted == [[muonium.job]]
+    assert (positive.job_dir / f"{positive.seed}.check").is_file()
+    positive.window.close()
+
+
+def test_a_row_whose_earlier_job_may_write_another_folder_still_runs(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an earlier job that would retrieve into this job's own folder holds it back."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    _earlier_job_still_out(ran.job, "output-not-retrieved")
+    _page(ran)._name_prefix.setText("other")
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    shown = _capture_warnings_shown(monkeypatch)
+    submitted = fake_local_submission(ran.window, monkeypatch)
+
+    _run_on_page(ran)
+
+    assert shown == []
+    ((job,),) = submitted
+    assert job.label == "other_row_1"
+    ran.window.close()
+
+
+def _start_again_after(
+    ran: _Ran, monkeypatch: pytest.MonkeyPatch, submitted: list, *, asked_once: bool = True
+) -> Job:
+    """Run the row from its page, answer Start again, and end the job it ran with a checkpoint.
+
+    Without a checkpoint in the folder (``asked_once`` false) nothing is asked.
+    """
+
+    asked: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_a, **_k: asked.append("start again or cancel") or True,
+    )
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_a, **_k: asked.append("continue or start again") or "start_again",
+    )
+    _run_on_page(ran)
+    assert len(asked) == int(asked_once)
+    (job,) = submitted[-1]
+    _end_with_checkpoint(ran.service, job, ran.job_dir, ran.seed)
+    return job
+
+
+_RETURNED_EDITS = {
+    # Inherited for the first run, set for the second, inherited again.
+    "cutoff": (
+        {"cut_off_energy": ValueWithUnit(700.0, "eV")},
+        ("cut_off_energy",),
+        (),
+        "cutoff energy",
+    ),
+    "functional": ({"xc_functional": "PBESOL"}, ("xc_functional",), (), "functional"),
+    # Not set for the first run, added for the second, removed again.
+    "smearing": (
+        {"smearing_width": ValueWithUnit(0.15, "eV")},
+        ("smearing_width",),
+        ("smearing_width",),
+        "smearing width",
+    ),
+}
+
+
+@pytest.mark.parametrize("workflow", ["pristine", "muon"])
+@pytest.mark.parametrize("edit", list(_RETURNED_EDITS))
+def test_a_row_returned_to_its_first_runs_settings_is_compared_with_the_last_run(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, edit: str
+) -> None:
+    """600, then 700 started again in the same folder, then back to 600.
+
+    The row is bound to its first job again, but the folder's files and
+    checkpoint are the second job's: the setting is named, not taken from them.
+    """
+
+    change, remove, advanced, named = _RETURNED_EDITS[edit]
+    ran = _run_rows(tmp_path, workflow, defaults=(600.0, (4, 4, 6)))[
+        "row_1" if workflow == "pristine" else "positivemuon:Site 1"
+    ]
+    ran.service.set_recommended_xc_functional(ran.doc, "PBE")
+    ran.window._refresh_ui_after_project_change()
+    submitted = fake_local_submission(ran.window, monkeypatch)
+    _configure_on_page(monkeypatch, ran, change, add_advanced=advanced)
+    _start_again_after(ran, monkeypatch, submitted)
+    last_run = ran.inputs()
+    _configure_on_page(monkeypatch, ran, {}, remove=remove)
+    asked = _capture_start_again(monkeypatch, False)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert prompt[2].startswith(f"'{_names(ran)[1]}' cannot continue: its {named} changed")
+    assert ran.inputs() == last_run
+    ran.window.close()
+
+
+def test_a_row_run_again_at_its_first_settings_then_edited_keeps_that_runs_defaults(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first job, run again after the second, is the last run in the folder."""
+
+    ran = _run_rows(tmp_path, "pristine", defaults=(600.0, (4, 4, 6)))["row_1"]
+    submitted = fake_local_submission(ran.window, monkeypatch)
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    _start_again_after(ran, monkeypatch, submitted)
+    _configure_on_page(monkeypatch, ran, {}, remove=("cut_off_energy",))
+    assert _start_again_after(ran, monkeypatch, submitted) is ran.job
+    before = ran.inputs()
+    _adopt_defaults(ran.window, ran.service, ran.doc, 900.0, (7, 7, 9))
+    _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
+    asked: list[dict[str, object]] = []
+
+    def answer(_parent, _title, text, _choices, **kwargs) -> str:
+        asked.append({"text": text, **kwargs})
+        return "continue"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_a, **_k: asked.append({"detail": "cannot continue"}) or False,
+    )
+
+    _run_on_page(ran)
+
+    (question,) = asked
+    assert "cannot continue" not in str(question["detail"])
+    assert _changes(before, ran.inputs()) == [("param", "GEOM_MAX_ITER", "Changed")]
+    ran.window.close()
+
+
+@pytest.mark.parametrize("start_again", [False, True])
+def test_a_row_bound_again_to_a_local_job_asks_before_clearing_a_later_cluster_runs_output(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_again: bool
+) -> None:
+    """The folder holds output retrieved from the second job's cluster run, not the first's."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    submitted = fake_local_submission(ran.window, monkeypatch)
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    second = _start_again_after(ran, monkeypatch, submitted, asked_once=False)
+    # The second job ran on a cluster instead, and its output was retrieved here.
+    second.execution_target = "Cluster A"
+    second.remote_directory = "/scratch/pristine_relax_row_1"
+    second.submitted_at = utc_now()
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    _configure_on_page(monkeypatch, ran, {}, remove=("cut_off_energy",))
+    asked = _capture_start_again(monkeypatch, start_again)
+
+    _run_on_page(ran)
+
+    ((prompt, _kwargs),) = asked
+    assert (
+        prompt[2] == "Start again deletes the previous output and rebuilds the inputs from the row."
+    )
+    assert (ran.job_dir / f"{ran.seed}.castep").is_file() is not start_again
+    ran.window.close()
+
+
+def test_a_row_run_locally_on_a_cluster_and_locally_again_continues_its_last_local_run(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local, cluster, then the first job bound again: blocked once, then its own run continues."""
+
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    submitted = fake_local_submission(ran.window, monkeypatch)
+    _configure_on_page(monkeypatch, ran, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    second = _start_again_after(ran, monkeypatch, submitted)
+    # The second job ran on a cluster instead: only its inputs were written here,
+    # beside the first run's checkpoint.
+    second.execution_target = "Cluster A"
+    second.remote_directory = "/scratch/pristine_relax_row_1"
+    second.submitted_at = utc_now()
+    for name in (f"{ran.seed}.castep",):
+        (ran.job_dir / name).unlink()
+    _configure_on_page(monkeypatch, ran, {}, remove=("cut_off_energy",))
+    asked = _capture_start_again(monkeypatch, True)
+    _run_on_page(ran)
+    ((prompt, _kwargs),) = asked
+    assert "from a local run before its last cluster run" in prompt[2]
+    (job,) = submitted[-1]
+    assert job is ran.job
+    _end_with_checkpoint(ran.service, job, ran.job_dir, ran.seed)
+    questions: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda _parent, _title, _text, _choices, **kwargs: (
+            questions.append(kwargs["detail"]) or "continue"
+        ),
+    )
+
+    _run_on_page(ran)
+
+    (detail,) = questions
+    assert "cannot continue" not in detail
+    assert submitted[-1] == [ran.job]
+    assert (ran.job_dir / f"{ran.seed}.check").is_file()
+    ran.window.close()
+
+
+@pytest.mark.parametrize("answer", ["continue", "cancel"])
+def test_run_continues_the_jobs_that_can_and_says_which_start_again(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """Of two muon relaxations, the one whose functional changed on its row starts again."""
+
+    ran = _run_rows(tmp_path, "muon")
+    positive, muonium = ran["positivemuon:Site 1"], ran["muonium:Site 1"]
+    positive_before, muonium_before = positive.inputs(), muonium.inputs()
+    _configure_on_page(monkeypatch, muonium, {"xc_functional": "PBESOL"})
+    asked: list[dict[str, object]] = []
+
+    def respond(_parent, _title, text, _choices, **kwargs) -> str:
+        asked.append({"text": text, **kwargs})
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", respond)
+    submitted = fake_local_submission(positive.window, monkeypatch)
+
+    _run_on_page(positive, muonium)
+
+    (question,) = asked
+    # Both jobs are labelled 'Site 1'; the question names their charge states.
+    subject, label = _names(positive)
+    assert (subject.endswith(" Site 1 (positive muon)"), label) == (True, "Site 1 (positive muon)")
+    assert question["text"] == (
+        f"'{subject}' did not finish. Continue from the previous run's files, or start again?"
+    )
+    assert (
+        "'Site 1 (muonium)' cannot continue: its functional changed since its run, and CASTEP "
+        "would keep "
+        "the checkpoint's values. Continue and Start again both start it again, deleting its "
+        "checkpoint."
+    ) in str(question["detail"])
+    # A checkpoint would be deleted, so Cancel is the default.
+    assert question["default"] == "cancel"
+    if answer == "cancel":
+        assert submitted == []
+        assert positive.inputs() == positive_before
+        assert muonium.inputs() == muonium_before
+        assert (muonium.job_dir / f"{muonium.seed}.check").is_file()
+    else:
+        # The edited muonium row runs as a new job in the folder its run used.
+        (restarted,) = [job for job in _folder_jobs(muonium) if job.id != muonium.job.id]
+        assert {job.id for group in submitted for job in group} == {
+            positive.job.id,
+            restarted.id,
+        }
+        assert (positive.job_dir / f"{positive.seed}.check").is_file()
+        assert positive.inputs() == positive_before
+        assert not (muonium.job_dir / f"{muonium.seed}.check").exists()
+        assert ("param", "XC_FUNCTIONAL", "Added") in _changes(muonium_before, muonium.inputs())
+    positive.window.close()
 
 
 @pytest.mark.parametrize(
@@ -675,6 +1562,65 @@ def test_dashboard_resubmission_names_the_charge_in_both_questions(
     assert ran.job.label == "Site 1"
     assert ran.job.status == JobStatus.ENDED
     ran.window.close()
+
+
+def test_the_run_again_question_counts_each_groups_charge_states(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The jobs that continue, those that cannot and the others are each counted by charge.
+
+    The lines name a job in plain words, a label's ``<`` and ``&`` included.
+    """
+
+    window = _run_rows(tmp_path, "pristine")["row_1"].window
+
+    def job(label: str, charge: str | None) -> Job:
+        if charge is None:
+            return Job(
+                label=label,
+                workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+                calc_type="castep_pristine_relaxation",
+            )
+        return Job(
+            label=label,
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=muon_relaxation_calc_type(charge),
+        )
+
+    going = [job("A", "positive_muon"), job("B", "muonium")]
+    blocked = [job("C <1> & co", "positive_muon"), job("D", "muonium")]
+    others = [job("E", "muonium"), job("F", None)]
+    asked: list[dict[str, object]] = []
+
+    def answer(_parent, _title, text, _choices, **kwargs) -> str:
+        asked.append({"text": text, **kwargs})
+        return "cancel"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", answer)
+
+    assert (
+        window._jobs._ask_continue_or_start_again(
+            going,
+            {item.id: CheckpointProbeResult.found() for item in going},
+            [*going, *blocked, *others],
+            blocked=[(blocked[0], ("cutoff energy",)), (blocked[1], ("functional",))],
+        )
+        is None
+    )
+
+    ((question,),) = [asked]
+    detail = str(question["detail"]).split("\n\n")
+    assert detail[0] == "1 μ⁺, 1 Mu"
+    assert detail[3] == (
+        "2 jobs cannot continue: settings changed since their runs (cutoff energy and functional), "
+        "and CASTEP would keep the checkpoints' values. Continue and Start again both start them "
+        "again, deleting their checkpoints. 1 μ⁺, 1 Mu"
+    )
+    assert detail[4] == "2 other jobs have no checkpoint and start again. 1 Mu, 1 other"
+    assert question["detailed_text"] == (
+        "C <1> & co (positive muon): cutoff energy\nD (muonium): functional"
+    )
+    window.close()
 
 
 def test_the_run_again_question_says_a_continued_relaxation_keeps_its_inputs(
@@ -709,30 +1655,24 @@ def test_row_settings_reads_the_rows_own_values(qapp, tmp_path: Path) -> None:
     ran.window.close()
 
 
-def test_continuing_muonium_with_spin_polarized_unspecified_removes_keyword(
+def test_continuing_muonium_cannot_turn_spin_polarisation_off(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ran = _run_rows(tmp_path, "muon")["muonium:Site 1"]
     before = ran.inputs()
     assert "SPIN_POLARIZED : TRUE" in before.param
-    assert "SPIN=1" in before.cell
 
     def _choose_unspecified(dialog) -> None:
         editor = dialog._rows["spin_polarized"].editor
         assert editor.value() is True
+        assert not editor.isEnabled()
         editor._combo.setCurrentIndex(0)
 
     seen = _continue_through_dialog(monkeypatch, ran, _choose_unspecified)
 
     assert seen["table"] == [(".param", "SPIN_POLARIZED", "Removed", "TRUE")]
-    assert seen["submitted"] == [[ran.job]]
-    after = ran.inputs()
-    assert "SPIN_POLARIZED" not in after.param
-    assert "SPIN=" not in after.cell
-    before_muon = next(line for line in before.cell.splitlines() if "H:mu" in line)
-    after_muon = next(line for line in after.cell.splitlines() if "H:mu" in line)
-    assert after_muon.split()[:4] == before_muon.split()[:4]
-    assert _changes(before, after) == [("param", "SPIN_POLARIZED", "Removed")]
-    stored_values, _advanced = ran.stored()
-    assert stored_values["spin_polarized"] is None
+    assert not seen["can_continue"]
+    assert "spin polarisation" in seen["blocked"]
+    assert seen["submitted"] == []
+    assert ran.inputs() == before
     ran.window.close()

@@ -1993,8 +1993,8 @@ class MainWindow(QMainWindow):
             submit_jobs_on_cluster=lambda *args, **kwargs: self._jobs.submit_jobs_on_cluster(
                 *args, **kwargs
             ),
-            prepare_jobs_for_resubmission=lambda jobs: self._jobs.prepare_jobs_for_resubmission(
-                jobs
+            prepare_jobs_for_resubmission=lambda jobs, **kwargs: (
+                self._jobs.prepare_jobs_for_resubmission(jobs, **kwargs)
             ),
             show_info=lambda title, text: QMessageBox.information(self, title, text),
             request_dashboard_flush=lambda **kwargs: self._request_dashboard_flush(**kwargs),

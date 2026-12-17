@@ -144,6 +144,19 @@ folder holds a ``.check`` checkpoint MuFinder asks first (see
   job. On the job's own cluster its remote folder is deleted once the previous
   run has finished (see :doc:`/getting_started/running_jobs`).
 
+A phonon job continues only when the rebuilt inputs differ from its run's in
+nothing but the maximum SCF cycles and the mixing settings. CASTEP keeps most
+other settings from the checkpoint, and applies some, such as a dispersion
+correction or the pseudopotentials, only as far as the run had got, so a
+continued run could mix old and new settings in one result. Any other change, a farm count or a
+setting removed from the row included, means the job starts again: the question
+names the settings and makes ``Cancel`` the default, or asks only whether to
+start again when the job is the only one. A row on an unrelaxed transition state
+takes the cutoff, k-points and functional from the project's defaults, so a
+default changed since its run counts as a change too. The job's ``.cell`` and
+``.param`` must be readable for the comparison; when they are not, the job
+cannot continue either.
+
 With no checkpoint the row runs again from the beginning without a question.
 Cancel an active job before running it again. A job staged but never
 submitted (its row reads ``ready``) stays editable, because submitting the row

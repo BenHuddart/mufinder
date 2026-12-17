@@ -170,15 +170,16 @@ class TestResetIsBlocked:
         prompted: list[str] = []
         monkeypatch.setattr(
             workflow_table_utils,
-            "confirm_choice",
-            lambda _parent, title, *_a, **_k: prompted.append(title) or "start_again",
+            "confirm_destructive",
+            lambda _parent, title, *_a, **_k: prompted.append(title) or True,
         )
         monkeypatch.setattr(window, "_refresh_jobs_table", lambda: None)
         monkeypatch.setattr(window, "_persist_document_ui_state", lambda **kwargs: None)
         monkeypatch.setattr(window, "_job_output_directory", lambda _job: None)
 
         plan = window._jobs.prepare_jobs_for_resubmission([job])
-        # Its checkpoint could not be checked (no output folder), so it was asked about.
+        # Its checkpoint could not be checked (no output folder), so it was asked about;
+        # without its run's inputs it cannot continue, so the question is start again or not.
         assert prompted == ["Run again"]
         assert plan is not None and plan.start_again_job_ids == {job.id}
         # Nothing changes until the submission is accepted and the plan applied.

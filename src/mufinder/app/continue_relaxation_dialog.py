@@ -15,6 +15,14 @@ Continuing keeps the run's inputs: an unedited dialog writes ``kept_inputs``
 (the row's inputs with the project defaults it inherits kept as the run used
 them), and an edit takes only the edited keywords from a fresh rendering
 (:func:`mufinder.castep_io.input_diff.overlay_job_inputs`).
+
+Only the settings a continuation applies can be edited
+(:func:`mufinder.castep_io.continuation.continuation_settings`); the rest are
+locked. ``Continue`` is disabled while the files it would write differ from the
+run's in a setting the continuation would not apply
+(:func:`mufinder.castep_io.continuation.settings_kept_from_checkpoint`), such as
+a cutoff changed on the row since the run, and a line names those settings.
+With no checkpoint the run starts afresh, so nothing is locked or compared.
 """
 
 from __future__ import annotations
@@ -35,6 +43,7 @@ from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.theme import style_hint_text, style_warning_text, track_item_view_corners
 from mufinder.app.workflow_parameters import kpoint_exclusive_hint, reorder_workflow_parameter_specs
+from mufinder.castep_io.continuation import continuation_settings, settings_kept_from_checkpoint
 from mufinder.castep_io.gui_metadata import normalize_gui_value
 from mufinder.castep_io.input_diff import (
     InputKeywordChange,
@@ -45,7 +54,7 @@ from mufinder.castep_io.input_diff import (
 )
 from mufinder.castep_io.param_parser import parse_param_value
 from mufinder.castep_io.schema import KeywordSpec
-from mufinder.domain.text import plural
+from mufinder.domain.text import listed, plural
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
 
@@ -63,6 +72,10 @@ _CHECKPOINT_MESSAGES: dict[CheckpointProbeStatus, str] = {
 
 _NO_CHANGES_TEXT = "No parameter changes."
 _NOT_COMPARED_TEXT = "Could not compare the input files."
+_LOCKED_TEXT = (
+    "Locked settings keep the previous run's values: CASTEP takes them from the checkpoint. "
+    "Changing one needs 'Start again'."
+)
 
 #: A block of one line up to this long is shown in full; longer or multi-line
 #: blocks are summarised by their line count.
@@ -212,6 +225,7 @@ class ContinueRelaxationDialog(ParameterDialog):
         reused_directory: str,
         analysis_note: str = "",
         constraint_note: str = "",
+        can_start_again: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         # Workflow-injected locked keywords (always ``task``, plus workflow-owned
@@ -239,6 +253,7 @@ class ContinueRelaxationDialog(ParameterDialog):
             else dict(row_values)
         )
         initial_advanced = tuple(str(name) for name in added_advanced)
+        checkpoint_absent = checkpoint_probe.status == CheckpointProbeStatus.ABSENT
 
         super().__init__(
             specs=reorder_workflow_parameter_specs(list(specs)),
@@ -255,9 +270,22 @@ class ContinueRelaxationDialog(ParameterDialog):
             values=dict(initial_values),
             preferred_exclusive=kpoint_exclusive_hint([initial_values]),
             advanced_names=initial_advanced,
+            # With no checkpoint the run starts afresh and applies every setting.
+            editable_names=(
+                None
+                if checkpoint_absent
+                else continuation_settings(old_inputs)
+                if old_inputs is not None
+                else ()
+            ),
             parent=parent,
         )
         self.setWindowTitle("Continue relaxation")
+        self._checkpoint_absent = checkpoint_absent
+        self._can_start_again = can_start_again
+        # The settings that stopped a continuation when the dialog opened, so
+        # changed on the row since the run rather than in this dialog.
+        self._opening_kept: frozenset[str] | None = None
 
         self._render_inputs = render_inputs
         self._old_inputs = old_inputs
@@ -281,6 +309,15 @@ class ContinueRelaxationDialog(ParameterDialog):
             self._constraint_note_label = self._make_wrapped_label(cleaned_constraint_note)
             self._constraint_note_label.setAccessibleName("Muon constraint")
             style_hint_text(self._constraint_note_label)
+
+        self._locked_label = self._make_wrapped_label(_LOCKED_TEXT)
+        self._locked_label.setAccessibleName("Locked settings")
+        style_hint_text(self._locked_label)
+
+        self._blocked_label = self._make_wrapped_label("")
+        self._blocked_label.setAccessibleName("Cannot continue")
+        style_warning_text(self._blocked_label)
+        self._blocked_label.hide()
 
         self._checkpoint_label = self._make_wrapped_label(_checkpoint_status_text(checkpoint_probe))
         if checkpoint_probe.status == CheckpointProbeStatus.UNAVAILABLE:
@@ -322,8 +359,10 @@ class ContinueRelaxationDialog(ParameterDialog):
         # adds; grab it before inserting anything so "Continue" replaces "OK"
         # regardless of how many rows we insert above it.
         button_box = root.itemAt(root.count() - 1).widget()
+        self._continue_button = None
         if isinstance(button_box, QDialogButtonBox):
             ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
+            self._continue_button = ok_button
             if ok_button is not None:
                 ok_button.setText("Continue")
             if self._analysis_note_label is not None:
@@ -336,6 +375,11 @@ class ContinueRelaxationDialog(ParameterDialog):
                     cancel_button.setAutoDefault(True)
 
         insert_index = root.count() - 1
+        if checkpoint_absent:
+            self._locked_label.hide()
+        else:
+            root.insertWidget(insert_index, self._locked_label)
+            insert_index += 1
         if self._constraint_note_label is not None:
             root.insertWidget(insert_index, self._constraint_note_label)
             insert_index += 1
@@ -347,6 +391,8 @@ class ContinueRelaxationDialog(ParameterDialog):
             root.insertWidget(insert_index, self._analysis_note_label)
             insert_index += 1
         root.insertWidget(insert_index, self._diff_group)
+        insert_index += 1
+        root.insertWidget(insert_index, self._blocked_label)
 
         self._refresh_diff()
 
@@ -447,6 +493,35 @@ class ContinueRelaxationDialog(ParameterDialog):
         self._diff_table.setVisible(has_changes)
         self._diff_no_changes_label.setText(_NO_CHANGES_TEXT if compared else _NOT_COMPARED_TEXT)
         self._diff_no_changes_label.setVisible(not has_changes)
+
+        kept = (
+            settings_kept_from_checkpoint(old_inputs, new_inputs)
+            if compared and not self._checkpoint_absent
+            else ()
+        )
+        if self._opening_kept is None:
+            self._opening_kept = frozenset(kept)
+        self._blocked_label.setText(self._blocked_text(kept))
+        self._blocked_label.setVisible(bool(kept))
+        if self._continue_button is not None:
+            self._continue_button.setEnabled(not kept)
+
+    def _blocked_text(self, names: Sequence[str]) -> str:
+        if not names:
+            return ""
+        values = "value" if len(names) == 1 else "values"
+        text = (
+            f"Cannot continue: CASTEP would keep the checkpoint's {listed(list(names))} "
+            f"instead of the new {values}."
+        )
+        if not self._can_start_again:
+            return text
+        if self._opening_kept is not None and set(names) <= self._opening_kept:
+            return f"{text} To use the new {values}, run the row and choose 'Start again'."
+        return (
+            f"{text} To make this change, cancel, make it on the row, then run the row and "
+            "choose 'Start again'."
+        )
 
     # -- result -------------------------------------------------------------
 

@@ -834,12 +834,115 @@ from the row; a project default adopted or changed since the run is not.
   Resetting an editor returns it to the value it opened with.
 
 When the job's ``.cell`` or ``.param`` cannot be read, or the row cannot be
-rendered, neither route continues it: ``Relaxation not continued`` says so and
-nothing is submitted. ``keep_continued_inputs`` leaves a folder another job uses
-as the accept step's rewrite does. A write that fails stops the dialog's continuation
-before it is submitted; on the run-again route ``Relaxation inputs not kept``
-reports it and the job runs with the inputs rebuilt from the row. Quantum Corrections phonon jobs that continue rebuild their
-inputs from the row.
+rendered, neither route continues it: ``Continue relaxation…`` says so in
+``Relaxation not continued`` and submits nothing, and the run-again question
+offers only ``Start again`` (see :ref:`continuation-changes`).
+``keep_continued_inputs`` leaves a folder another job uses as the accept step's
+rewrite does. A write that fails stops the dialog's continuation before it is
+submitted; on the run-again route ``Relaxation inputs not kept`` reports it and
+the job runs with the inputs rebuilt from the row. Quantum Corrections phonon
+jobs that continue rebuild their inputs from the row: the spec the submission
+plans for the job (``planned_job_spec``), rendered.
+
+.. _continuation-changes:
+
+What a continuation may change
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+CASTEP continuing from a checkpoint takes some settings from the new inputs and
+keeps others from the checkpoint, mostly without saying so; a setting left out
+of the new inputs keeps the checkpoint's value rather than CASTEP's default.
+``castep_io.continuation`` holds what runs showed to apply, by the run's
+``TASK``: ``RELAXATION_CONTINUATION_SETTINGS`` for ``GEOMETRYOPTIMIZATION`` and
+``PHONON_CONTINUATION_SETTINGS`` for ``PHONON``. It is a list of what is safe,
+so a setting not on it, tried or not, is never taken to apply.
+
+``settings_kept_from_checkpoint(old, new)`` compares the inputs the run used
+with those a continuation would write (``diff_job_inputs``, which compares
+values as CASTEP reads them: formatting, case, keyword aliases, units and order
+are not differences) plus the structure (``geometry_differences``: lattice,
+atomic positions and per-atom spins). It returns, in the user's words
+(``setting_name``), every difference that is not a listed setting given a
+value in ``new``; when one keyword of an either-or pair replaces the other, the
+new one names the change.
+
+Every route that continues a job applies it:
+
+- The run-again question (``prepare_jobs_for_resubmission``, reached by
+  ``Run``, ``Run all``, ``Resubmit…`` and the ``Failed job`` dialog, local and
+  cluster) compares each job that has a checkpoint before it asks. A job with a
+  difference, or whose inputs cannot be read or built, cannot continue: the
+  question names it with the settings (``cannot_continue_lines``, per job under
+  ``Show details`` when there are several), says ``Continue`` and ``Start
+  again`` both start it again, deleting its checkpoint, and makes ``Cancel``
+  the default. When no job can continue, ``confirm_destructive`` asks ``Start
+  again`` or ``Cancel``. An unedited job has no difference, so its question is
+  unchanged. Jobs are named as every job confirmation names them
+  (``job_charge_states``): the subject of a one-job question with
+  ``job_confirmation_label``'s badge, the reason lines and ``Show details`` in
+  plain words (``job_display_label``), and several jobs counted by charge state
+  (``job_charge_summary``) for those that continue, those that cannot and the
+  rest. A confirmation's detail is plain text, so a label's ``<`` or ``&``
+  shows as typed.
+- A ready job that would resume from a checkpoint is compared the same way.
+  Editing a row with ``Configure…``, a table edit or a batch edit changes the
+  page's form; its ``Run`` registers a new definition, and the row a new job in
+  the folder its earlier job ran in (``folder_sharers``); run locally, CASTEP
+  would resume from the ``.check`` left there. ``WorkflowJobController.submit`` hands such a job to
+  ``prepare_jobs_for_resubmission`` with the ended ones: locally when its
+  folder holds ``{seed}.check``, on a cluster when it was made ready to
+  continue in its own remote folder (a new job gets a new remote folder and
+  only the ``.cell`` and ``.param`` are uploaded, so it never resumes there).
+  Its "run inputs" are the ``.cell`` and ``.param`` in the folder. It is asked
+  about as an ended job is, and ``Start again`` clears the folder once the
+  submission is accepted; the earlier jobs of its row do not count as other
+  jobs using the folder (``_fresh_start_refusals``). A job left ready by
+  ``Continue relaxation…`` whose submission was cancelled, and whose inputs
+  have not changed since, continues without a question. ``Continue`` writes,
+  as for an ended relaxation, the project defaults the row inherits as the
+  folder's inputs hold them. The folder's inputs are those of the job that
+  last ran there (``last_run_in_folder``: the latest by submission or a run's
+  start or end, read as UTC, so a row bound to its first job again can run that job
+  after a later one). When that is not the job about to run (an edited row's
+  new job, or a row returned to settings an earlier job ran with, which
+  ``sync_mappings`` binds to that job again), only the defaults its row also
+  inherited for that run are kept (read in a definition binding that job by
+  ``RelaxationController.row_settings_for_job``), and none when it or its row
+  is not found: a setting set for that run and returned to the project
+  default, or the reverse, is compared. The earlier job keeps its record.
+- A job whose row's earlier job, in the same folder, awaits its cluster's
+  answer or may have output on its cluster still to retrieve into the folder,
+  is left out before any
+  question (``without_jobs_in_another_jobs_folder``, ``Jobs not started``),
+  naming the job and the earlier job's cluster and saying to use ``Check now``
+  on the Job Dashboard, or ``Dismiss`` when its cluster can no longer be
+  checked; the rest of the selection runs. Behind it, such an earlier job
+  counts as another job using the folder, so the accept step refuses to clear
+  it (``Previous output not cleared``). A dismissed earlier job holds nothing
+  back (``_may_still_write``): its ``Dismiss`` confirmation says its output
+  will not be retrieved, and once the row's new job is submitted that job owns
+  the folder, so a later ``Check now`` of the earlier job, shown again, reads
+  no output into it (``JobExecutionController.check_target``'s
+  ``read_output``).
+- The submission passes where the jobs run (``target``). A job run locally is
+  probed in its local folder, wherever it ran last (``_checkpoint_probes``'s
+  ``local``): a cluster's checkpoint is never retrieved. When the job that last
+  ran in the folder ran on a cluster, the folder's ``.cell`` and ``.param`` are
+  that submission's, not the local checkpoint's, so the job cannot continue
+  (``CHECKPOINT_OLDER_THAN_INPUTS``, a reason of its own in
+  ``cannot_continue_lines``). A cluster job run locally with no local
+  checkpoint but other files in its folder (retrieved output) is confirmed
+  with ``Start again`` or ``Cancel`` before they are cleared, as is any job run
+  locally when the job that last ran in its folder ran on a cluster.
+- ``ContinueRelaxationDialog`` makes only the listed settings editable
+  (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
+  ``+ Add parameter``), says in a line that changing another needs ``Start
+  again``, and compares on every edit: while ``continuation_inputs`` differ in
+  a setting the continuation would not apply (a row edited since its run, an
+  advanced parameter the run used removed), ``Continue`` is disabled and a
+  warning names the settings, with the advice to run the row and choose ``Start
+  again`` for an ended job. A completed relaxation cannot run again from its
+  row, so its warning gives no advice.
 
 .. _remote-checkpoint-probe:
 
@@ -1443,8 +1546,9 @@ copied into a Magnetic Fields form is that form's input: neither the edit nor
 the rerun changes it or the form's field results.
 
 ``prepare_jobs_for_resubmission`` on ``WorkflowControllerContext`` decides how
-the plan's ended jobs run again and changes nothing. ``WorkflowJobController.submit``
-calls it before dispatch; ``JobsController`` asks what it must and returns a
+the plan's ended jobs, and its ready jobs that would resume from a checkpoint
+(:ref:`continuation-changes`), run again and changes nothing. ``WorkflowJobController.submit``
+calls it before dispatch, with ``target`` (where the jobs run); ``JobsController`` asks what it must and returns a
 ``RunAgainPlan`` (``mufinder.app.workflow_submission``): the jobs that continue
 and the jobs that start again. ``None`` (the user cancelled) aborts the
 submission silently.
@@ -1455,7 +1559,10 @@ submission silently.
   ``{seed}.check`` (:ref:`remote-checkpoint-probe`). When at least one is found
   or cannot be verified, one question, ``Run again``, asks ``Continue``,
   ``Start again`` or ``Cancel``. It says which checkpoints were found or could
-  not be checked. ``Continue`` is the default, unless a job may still have
+  not be checked, and which jobs cannot continue because continuing would not
+  apply a change to their inputs (:ref:`continuation-changes`).
+  ``Continue`` is the default, unless such a job's checkpoint would be
+  deleted, a job may still have
   output on its cluster that was never retrieved
   (``has_unretrieved_cluster_output``) or a restarted/continued muon relaxation
   belongs to a grouped relaxation analysis
@@ -1463,9 +1570,12 @@ submission silently.
   ``unretrieved_output_note`` (with ``Starting again``) and/or the analysis
   warning naming each cleared grouping and unpinned summary, and ``Cancel`` is
   the default.
-- Every other job starts again. When none could continue (or only completed
-  jobs are being replaced), if any job may still have unretrieved output on its
-  cluster or any muon relaxation belongs to a grouped analysis,
+- Every other job starts again. When none could continue because each job
+  with a checkpoint has a change continuing would not apply,
+  ``confirm_destructive`` asks ``Start again`` or ``Cancel`` (the default),
+  naming them. When none could continue for want of a checkpoint (or only
+  completed jobs are being replaced), if any job may still have unretrieved
+  output on its cluster or any muon relaxation belongs to a grouped analysis,
   ``confirm_destructive`` asks ``Start again`` or ``Cancel`` (the default) with
   the same note(s); otherwise nothing is asked. The user never gets two boxes.
 
