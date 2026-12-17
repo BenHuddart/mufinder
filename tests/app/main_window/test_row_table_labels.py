@@ -40,6 +40,7 @@ from tests.support.jobs import set_job_state
 from tests.support.submission_snapshot import reopen_saved
 from tests.support.qt import (
     answer_next_message_box,
+    open_and_take_focus,
     pump_until,
     record_warnings,
     select_table_rows,
@@ -99,6 +100,9 @@ def _reopen(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(window._recent_projects, "record", lambda _path: None)
     monkeypatch.setattr(window._file_dialogs, "remember", lambda *_args: None)
     reopen_saved(window, window._document)
+    # A slow reopen shows a progress dialog. Offscreen Qt can leave no window
+    # active when it closes, so restore the same precondition as open_job_table.
+    open_and_take_focus(window)
     put_table_on_show(window, scene.entry)
 
 
