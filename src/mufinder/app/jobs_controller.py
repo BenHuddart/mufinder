@@ -46,6 +46,7 @@ from mufinder.services.cluster_status import (
     cluster_status,
     refreshable_cluster_names,
 )
+from mufinder.services.source_candidates import job_charge_states
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_paths import job_output_files
 from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
@@ -108,6 +109,9 @@ from mufinder.app.workflow_submission import (
     RUN_AGAIN_STATES,
     OnAccepted,
     RunAgainPlan,
+    job_charge_summary,
+    job_confirmation_label,
+    job_display_label,
 )
 from mufinder.app.workflow_controllers import (
     ContinuationInputWriteError,
@@ -513,16 +517,17 @@ class JobsController(QObject):
             if key not in keys:
                 keys.append(key)
         if rowless:
+            charges = job_charge_states(self._document, rowless)
             QMessageBox.information(
                 self._parent(),
                 "Jobs not resubmitted",
                 (
-                    f"'{rowless[0].label}' has no row on its workflow page now, so it was "
+                    f"'{job_display_label(rowless[0], charges)}' has no row on its workflow page now, so it was "
                     "not resubmitted."
                     if len(rowless) == 1
                     else f"{plural(len(rowless), 'job has', 'jobs have')} no row on their "
                     "workflow pages now, so they were not resubmitted:\n\n"
-                    + "\n".join(f"- {job.label}" for job in rowless)
+                    + "\n".join(f"- {job_display_label(job, charges)}" for job in rowless)
                 ),
             )
 
@@ -870,6 +875,16 @@ class JobsController(QObject):
         )
         return None if answer == "cancel" else answer
 
+    def _resubmission_summary(self, jobs: Sequence[Job]) -> str:
+        """Keep the charge visible even when no checkpoint question is needed."""
+
+        if not any(job.status == JobStatus.ENDED for job in jobs):
+            return ""
+        charges = job_charge_states(self._document, jobs)
+        if len(jobs) == 1 and jobs[0].id in charges:
+            return job_confirmation_label(jobs[0], charges)
+        return job_charge_summary(jobs, charges)
+
     def _farm_counts_for_jobs(self, jobs: Sequence[Job]) -> dict[str, int]:
         """Map job label to configured farm count, for submission-time validation.
 
@@ -1051,6 +1066,7 @@ class JobsController(QObject):
 
         setup = load_castep_setup(self._settings)
         dialog = LocalSubmissionDialog(
+            charge_summary=self._resubmission_summary(eligible_jobs),
             job_labels=[job.label for job in eligible_jobs],
             mpirun_configured=bool(setup.mpirun_path),
             farm_counts=self._farm_counts_for_jobs(eligible_jobs),
@@ -1409,6 +1425,7 @@ class JobsController(QObject):
             else None
         )
         dialog = ClusterSubmissionDialog(
+            charge_summary=self._resubmission_summary(eligible_jobs),
             job_labels=[job.label for job in eligible_jobs],
             cluster_configs=cluster_configs,
             default_cluster_name=default_cluster_name
@@ -2038,8 +2055,13 @@ class JobsController(QObject):
             if self._cluster_runner.closing:
                 return
             jobs_asked = sum(len(group) for group in groups.values())
+            cancelling = [job for group in groups.values() for job in group]
+            charges = job_charge_states(document, cancelling)
             question = reconnect_to_cancel_question(
-                [(name, [f"'{job.label}'" for job in group]) for name, group in groups.items()],
+                [
+                    (name, [f"'{job_display_label(job, charges)}'" for job in group])
+                    for name, group in groups.items()
+                ],
                 failure,
             )
             choice = workflow_table_utils.confirm_choice(
@@ -2059,6 +2081,7 @@ class JobsController(QObject):
                     part
                     for part in (
                         "\n".join(f"• {check}" for check in question.checks[:-1]),
+                        job_charge_summary(cancelling, charges) if jobs_asked > 1 else "",
                         question.checks[-1],
                         removal_goes_ahead_note(removing_rows, jobs_asked) if removing_rows else "",
                     )
@@ -2192,8 +2215,14 @@ class JobsController(QObject):
             )
             for job in failed_jobs
         ]
+        charges = job_charge_states(self._document, failed_jobs)
         dialog = FailedJobDialog(
-            reports,
+            [
+                replace(report, label=job_display_label(job, charges))
+                if job.id in charges
+                else report
+                for job, report in zip(failed_jobs, reports, strict=True)
+            ],
             can_resubmit=can_resubmit,
             can_continue=continue_relaxation is not None,
             open_folder=open_containing_folder,
@@ -2495,7 +2524,12 @@ class JobsController(QObject):
         """
 
         count = len(continuable)
-        subject = f"'{continuable[0].label}'" if count == 1 else plural(count, "job")
+        charges = job_charge_states(self._document, ended_jobs)
+        subject = (
+            f"'{job_confirmation_label(continuable[0], charges)}'"
+            if count == 1
+            else plural(count, "job")
+        )
         relaxations = [
             job
             for job in continuable
@@ -2516,11 +2550,18 @@ class JobsController(QObject):
                 f"• {START_AGAIN_LINE}",
             ]
         lines = [checkpoint_line([probes[job.id] for job in continuable]), "\n".join(choices)]
+        if count > 1 and (summary := job_charge_summary(continuable, charges)):
+            lines.insert(0, summary)
         others = len(ended_jobs) - count
         if others:
+            ids = {job.id for job in continuable}
+            remaining = job_charge_summary(
+                [job for job in ended_jobs if job.id not in ids], charges
+            )
             lines.append(
                 f"{plural(others, 'other job has', 'other jobs have')} no checkpoint and "
                 f"{'starts' if others == 1 else 'start'} again."
+                + (f" {remaining}" if remaining else "")
             )
         note = unretrieved_output_note(list(ended_jobs), action="Starting again")
         if note:
@@ -2548,9 +2589,16 @@ class JobsController(QObject):
         relaxation. ``Cancel`` is the default.
         """
 
-        subject = f"'{jobs[0].label}'" if len(jobs) == 1 else plural(len(jobs), "job")
+        charges = job_charge_states(self._document, jobs)
+        subject = (
+            f"'{job_confirmation_label(jobs[0], charges)}'"
+            if len(jobs) == 1
+            else plural(len(jobs), "job")
+        )
         # Asked only when no job has a checkpoint, so it names none.
         lines = ["Start again deletes the previous output and rebuilds the inputs from the row."]
+        if len(jobs) > 1 and (summary := job_charge_summary(jobs, charges)):
+            lines.insert(0, summary)
         output_note = unretrieved_output_note(list(jobs), action="Starting again")
         if output_note:
             lines.append(output_note)

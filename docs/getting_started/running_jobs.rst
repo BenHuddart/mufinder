@@ -606,7 +606,17 @@ The table
 Each row has these columns:
 
 ``Job``
-   The job's label.
+   The job's label. A **μ⁺** badge marks a positive muon and **Mu** marks
+   muonium. The badge appears before the label for Relaxations, Quantum
+   Corrections, Hyperfine Coupling and Energy Barriers jobs whose charge
+   state is known. Hold the pointer over the label to read the charge state
+   in full. Jobs without a known muon charge state have no badge.
+
+   When you cancel or resubmit a job, the confirmation shows its badge
+   and names the charge state. For several jobs it gives counts by charge
+   state. This lets you distinguish two runs of the same site even when
+   both are called ``Random Site 1``. The badge leaves the saved label, CASTEP seed
+   and scheduler job name unchanged.
 
 ``Stage``
    The navigator's name for the page the job belongs to, such as ``Cutoff

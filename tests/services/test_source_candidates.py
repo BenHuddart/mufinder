@@ -37,6 +37,7 @@ from mufinder.services.source_candidates import (
     CompletedPristineJob,
     CompletedRelaxationAnalysisSource,
     charge_state_for_job,
+    job_charge_states,
     charge_state_label_for_job,
     coerce_fractional_triplet,
     completed_energy_barrier_neb_candidates,
@@ -186,6 +187,63 @@ def test_float_from_source_and_coerce_fractional_triplet() -> None:
     assert coerce_fractional_triplet((1, 2, 3)) == (1.0, 2.0, 3.0)
     assert coerce_fractional_triplet([1, "x", 3]) is None
     assert coerce_fractional_triplet([1, 2]) is None
+
+
+@pytest.mark.parametrize(
+    ("stage", "mapping"),
+    [
+        (WorkflowStage.QUANTUM_CORRECTIONS, "phonon_job_ids_by_label"),
+        (WorkflowStage.QUANTUM_CORRECTIONS, "singlepoint_job_ids_by_label"),
+        (WorkflowStage.HYPERFINE_COUPLING, "job_ids_by_label"),
+        (WorkflowStage.ENERGY_BARRIERS, "job_ids_by_label"),
+    ],
+)
+def test_dashboard_charges_follow_saved_sources_even_with_identical_labels(
+    document, stage, mapping
+):
+    service = ProjectService()
+    source = service.add_job(
+        document,
+        label="Site 1",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(MUONIUM_CHARGE_STATE),
+    )
+    run = CalculationRun(job_id=source.id)
+    document.runs[run.id] = run
+    first, second, third, unknown = [Job(label="Site 1", workflow_stage=stage) for _ in range(4)]
+    for job in (first, second, third, unknown):
+        document.jobs[job.id] = job
+    link = (
+        "reactant_job_id" if stage == WorkflowStage.ENERGY_BARRIERS else "source_relaxation_job_id"
+    )
+    definition = CalculationDefinition(
+        workflow_stage=stage,
+        parameters={
+            mapping: {
+                "one": str(first.id),
+                "two": str(second.id),
+                "three": str(third.id),
+                "unknown": str(unknown.id),
+            },
+            "configuration": {
+                "sources": [
+                    {"key": "one", "charge_state": POSITIVE_MUON_CHARGE_STATE},
+                    {"key": "two", link: str(source.id)},
+                    {"key": "three", link.replace("job_id", "run_id"): str(run.id)},
+                    {"key": "unknown", "charge_state": "invalid"},
+                ]
+            },
+        },
+    )
+    document.calculations[definition.id] = definition
+    service.save_project(document)
+    restored = service.load_project(document.project_root)
+    assert job_charge_states(restored, restored.jobs.values()) == {
+        source.id: MUONIUM_CHARGE_STATE,
+        first.id: POSITIVE_MUON_CHARGE_STATE,
+        second.id: MUONIUM_CHARGE_STATE,
+        third.id: MUONIUM_CHARGE_STATE,
+    }
 
 
 def test_charge_state_for_job_reads_muon_relaxation_calc_types() -> None:

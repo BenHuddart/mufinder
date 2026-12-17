@@ -4,15 +4,54 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from html import escape
 from typing import Generic, TypeVar
 
+from mufinder.app.theme import charge_badge_html
 from mufinder.castep_io.input_diff import JobInputTexts
+from mufinder.domain.charge_states import CHARGE_STATE_BADGES, muon_charge_state_label
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from uuid import UUID
 from mufinder.services.job_monitoring import ACTIVE_JOB_STATUS_WORDS, row_status_word
 
 _WorkflowKey = TypeVar("_WorkflowKey")
+
+
+def job_display_label(job: Job, charges: Mapping[UUID, str]) -> str:
+    """Name the job and its charge in prompts without changing the stored label."""
+
+    charge = charges.get(job.id)
+    if not charge:
+        return job.label
+    name = muon_charge_state_label(charge)
+    return f"{job.label} ({name})" if job.label.strip() else name
+
+
+def job_confirmation_label(job: Job, charges: Mapping[UUID, str]) -> str:
+    """Badge a single job in a confirmation, escaping user text before adding markup."""
+
+    charge = charges.get(job.id)
+    if not charge:
+        return job.label
+    return f"{charge_badge_html(charge)} {escape(job_display_label(job, charges), quote=False)}"
+
+
+def job_charge_summary(jobs: Sequence[Job], charges: Mapping[UUID, str]) -> str:
+    """Identify one job or give compact charge counts for a selection."""
+
+    if len(jobs) == 1 and jobs[0].id in charges:
+        return job_display_label(jobs[0], charges)
+    states = [charges.get(job.id) for job in jobs]
+    counts = [
+        f"{states.count(key)} {symbol}"
+        for key, symbol in CHARGE_STATE_BADGES.items()
+        if key in states
+    ]
+    if counts and None in states:
+        counts.append(f"{states.count(None)} other")
+    return ", ".join(counts)
+
 
 #: Runtime/display statuses a workflow row may be in and still be submittable.
 #: This is the single source of truth shared by the submit predicate

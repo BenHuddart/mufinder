@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -50,6 +51,7 @@ from mufinder.app.theme import (
     muted_text_brush,
     status_brush,
 )
+from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.services.cluster_runner import QueueCheckSnapshot
@@ -73,6 +75,68 @@ from tests.support.qt import (
 )
 from tests.support.row_menu import FakeMenu, install_fake_menu
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
+
+
+def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
+    main_window, tmp_path, monkeypatch
+):
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "badges", "Badges")
+    for charge in ("positive_muon", "muonium"):
+        job = service.add_job(
+            doc,
+            label="Random Site 1",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=muon_relaxation_calc_type(charge),
+        )
+        set_job_state(job, "running")
+    add_dashboard_job(service, doc, "Cutoff", "running")
+    main_window._document = doc
+    main_window._refresh_jobs_table()
+    dashboard = main_window._job_dashboard
+    table = dashboard.table
+    prompts = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda parent, title, text, detail, *args: prompts.append((text, detail)),
+    )
+    sizes = []
+    for row, name in enumerate(("positive muon", "muonium")):
+        item = table.item(row, 0)
+        assert item.text() == "Random Site 1"
+        assert item.toolTip() == name.capitalize()
+        qualified = f"Random Site 1 ({name})"
+        assert item.data(Qt.ItemDataRole.AccessibleTextRole) == qualified
+        assert run_button(main_window, row).accessibleName() == f"Cancel {qualified}"
+        option = QStyleOptionViewItem()
+        table.itemDelegateForColumn(0).initStyleOption(option, table.indexFromItem(item))
+        assert not option.icon.isNull()
+        sizes.append(option.decorationSize.toTuple())
+        run_button(main_window, row).click()
+        assert prompts[-1][0].startswith("Cancel job '")
+        assert ("μ⁺", "Mu")[row] in prompts[-1][0]
+        assert prompts[-1][0].endswith(f"{qualified}'?")
+    assert sizes[0] == sizes[1]
+    assert not table.item(2, 0).toolTip()
+    details = []
+
+    def decline_scope(*args, **kwargs):
+        details.append(kwargs["detail"])
+        return SelectionScope.CANCEL
+
+    monkeypatch.setattr(selection_snapshot_module, "ask_selection_scope", decline_scope)
+    button = run_button(main_window, 1)
+    button.selection_snapshot_rows = (0, 1)
+    button.clicked.emit()
+    assert "1 μ⁺, 1 Mu" in details[0]
+    assert "Random Site 1 (muonium)" in details[0]
+    dashboard.run_menu_action("cancel", list(doc.jobs)[:2])
+    assert prompts[-1][1] == "Cancel 1 μ⁺, 1 Mu."
+    table.selectAll()
+    dashboard.delete_selected()
+    assert prompts[-1][0] == "Cancel 3 jobs?"
+    assert prompts[-1][1] == "Cancel 1 μ⁺, 1 Mu, 1 other."
 
 
 def test_main_window_runtime_column_updates_for_running_jobs(

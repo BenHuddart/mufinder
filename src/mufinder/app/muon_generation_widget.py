@@ -56,6 +56,7 @@ from mufinder.app.workflow_table_utils import (
     distribute_spare_column_width,
 )
 from mufinder.domain.charge_states import (
+    CHARGE_STATE_BADGES,
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
@@ -85,11 +86,6 @@ CREATE_JOBS_ALL_TEXT = "Create relaxation jobs…"
 CREATE_JOBS_SELECTED_TEXT = "Create jobs from selected…"
 #: Canonical charge-state display order for the State column.
 _CHARGE_STATE_ORDER = (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
-#: Short badges shown inside ``Staged (...)`` in the State column.
-_CHARGE_STATE_BADGES = {
-    POSITIVE_MUON_CHARGE_STATE: "μ⁺",
-    MUONIUM_CHARGE_STATE: "Mu",
-}
 #: Spare-width weights for the generated-site table columns: Site, Method, State, fX, fY, fZ.
 _SITE_TABLE_FLEX_WEIGHTS = {0: 3, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
 #: Spare-width weights for the UEP sites picker: Source, Site, Size, E (eV), fX, fY, fZ.
@@ -1380,7 +1376,7 @@ class MuonGenerationWidget(QWidget):
         }
         ordered_charges = [charge for charge in _CHARGE_STATE_ORDER if charge in normalized_charges]
         if ordered_charges:
-            badges = ", ".join(_CHARGE_STATE_BADGES[charge] for charge in ordered_charges)
+            badges = ", ".join(CHARGE_STATE_BADGES[charge] for charge in ordered_charges)
             return f"Staged ({badges})"
         if not value:
             return ""

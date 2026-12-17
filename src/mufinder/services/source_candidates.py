@@ -409,6 +409,81 @@ def charge_state_for_job(job: Job | None) -> str | None:
     return None if job is None else muon_relaxation_charge_state(job.calc_type)
 
 
+def job_charge_states(document: ProjectDocument | None, jobs: Iterable[Job]) -> dict[UUID, str]:
+    """Resolve dashboard charges in one pass over each relevant stage's row bindings.
+
+    Relaxations carry their own charge. A downstream job inherits the charge of
+    its stored source, even when two rows refer to the same site. Never infer
+    a charge from a job label or default an unknown source to a positive muon.
+    """
+
+    charges: dict[UUID, str] = {}
+    pending: dict[WorkflowStage, set[UUID]] = {}
+    for job in jobs:
+        if charge := charge_state_for_job(job):
+            charges[job.id] = charge
+        elif job.workflow_stage in {
+            WorkflowStage.QUANTUM_CORRECTIONS,
+            WorkflowStage.HYPERFINE_COUPLING,
+            WorkflowStage.ENERGY_BARRIERS,
+        }:
+            pending.setdefault(job.workflow_stage, set()).add(job.id)
+    if document is None:
+        return charges
+
+    for stage, wanted in pending.items():
+        barriers = stage == WorkflowStage.ENERGY_BARRIERS
+        paths = (
+            {str(s.get("key")): s for s in energy_barrier_generated_sources(document)}
+            if barriers
+            else {}
+        )
+        for definition in definitions_for_stage(document, stage):
+            entries = _stored_sources_by_key(definition)
+            runs = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING)
+            for key, job_id in _source_row_jobs(definition):
+                if job_id not in wanted:
+                    continue
+                source = entries.get(key, {})
+                if barriers:
+                    charge = stored_hop_charge_state(document, source or paths.get(key, {}))
+                else:
+                    run_id = runs.get(key) if isinstance(runs, Mapping) else None
+                    charge = _stored_site_charge(document, source, run_id) or _site_key_charge(
+                        document, key
+                    )
+                if charge in {POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE}:
+                    charges[job_id] = charge
+                    wanted.remove(job_id)
+            if not wanted:
+                break
+    return charges
+
+
+def _stored_site_charge(
+    document: ProjectDocument, source: Mapping[str, object], run_id: object = None
+) -> str | None:
+    charge = canonical_charge_state(str(source.get("charge_state") or ""))
+    if charge:
+        return charge
+    job = _document_entity(document.jobs, source.get("source_relaxation_job_id"))
+    if isinstance(job, Job) and (charge := charge_state_for_job(job)):
+        return charge
+    run = _document_entity(document.runs, source.get("source_relaxation_run_id") or run_id)
+    if isinstance(run, CalculationRun) and run.job_id:
+        return charge_state_for_job(document.jobs.get(run.job_id))
+    return None
+
+
+def _site_key_charge(document: ProjectDocument, key: str) -> str | None:
+    site_id, _, suffix = key.partition(":")
+    if suffix.strip():
+        charge = canonical_charge_state(suffix)
+        return charge if charge in {POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE} else None
+    site = _document_entity(document.sites, site_id)
+    return site_key_charge_state(document, site) if isinstance(site, MuonSite) else None
+
+
 def charge_state_label_for_job(job: Job | None) -> str:
     """Return the user-facing charge-state label of a muon-relaxation job, or ``""``."""
 
@@ -1897,17 +1972,22 @@ def _relaxed_site_job_keys(
 ) -> list[str]:
     if document is None or definition is None:
         return []
-    keys: list[str] = []
+    return list(
+        dict.fromkeys(
+            key for key, job_id in _source_row_jobs(definition) if job_id in document.jobs
+        )
+    )
+
+
+def _source_row_jobs(definition: CalculationDefinition) -> Iterable[tuple[str, UUID]]:
+    """Yield row bindings, including legacy Quantum Corrections single points."""
+
     for mapping_name in (*ROW_JOB_MAPPING_KEYS, QUANTUM_SINGLEPOINT_JOB_MAPPING):
         mapping = definition.parameters.get(mapping_name)
-        for key, raw_job_id in mapping.items() if isinstance(mapping, dict) else ():
-            try:
-                job_id = UUID(str(raw_job_id))
-            except ValueError:
-                continue
-            if job_id in document.jobs and str(key) not in keys:
-                keys.append(str(key))
-    return keys
+        if isinstance(mapping, Mapping):
+            for key, raw_id in mapping.items():
+                if (job_id := uuid_or_none(str(raw_id))) is not None:
+                    yield str(key), job_id
 
 
 #: Prefix of a relaxed-site table key for a read-only historical or orphaned result row.
@@ -2000,19 +2080,22 @@ def _stored_source_entry(
 ) -> Mapping[str, object] | None:
     """Return the stored ``configuration['sources']`` entry matching ``bound_key``, if any."""
 
-    if definition is None or not bound_key:
-        return None
+    return _stored_sources_by_key(definition).get(bound_key) if definition and bound_key else None
+
+
+def _stored_sources_by_key(
+    definition: CalculationDefinition,
+) -> dict[str, Mapping[str, object]]:
     config = definition.parameters.get("configuration")
     sources = config.get("sources") if isinstance(config, Mapping) else None
-    if not isinstance(sources, list):
-        return None
-    for entry in sources:
-        if not isinstance(entry, Mapping):
-            continue
-        entry_key = str(entry.get("key") or entry.get("site_id") or "").strip()
-        if entry_key == bound_key:
-            return entry
-    return None
+    entries: dict[str, Mapping[str, object]] = {}
+    if isinstance(sources, list):
+        for entry in sources:
+            if isinstance(entry, Mapping):
+                key = str(entry.get("key") or entry.get("site_id") or "").strip()
+                if key:
+                    entries.setdefault(key, entry)
+    return entries
 
 
 def _site_label_for_provenance(
@@ -2125,15 +2208,8 @@ def orphan_result_charge_label(
     if bound_def is None and records is None and not bound_key:
         return fallback
     entry = _stored_source_entry(bound_def, bound_key)
-    if entry is not None:
-        entry_charge = entry.get("charge_state")
-        if isinstance(entry_charge, str) and entry_charge.strip():
-            return muon_charge_state_label(entry_charge)
-        entry_job = _document_entity(document.jobs, entry.get("source_relaxation_job_id"))
-        if isinstance(entry_job, Job):
-            label = charge_state_label_for_job(entry_job)
-            if label:
-                return label
+    if entry is not None and (charge := _stored_site_charge(document, entry)):
+        return muon_charge_state_label(charge)
     if bound_key and records:
         record = records.get(bound_key)
         if record is not None and record.charge_state.strip():
@@ -2143,18 +2219,8 @@ def orphan_result_charge_label(
         label = charge_state_label_for_job(source_job)
         if label:
             return label
-    if bound_key:
-        raw_site_id, sep, suffix = bound_key.partition(":")
-        if sep and suffix.strip():
-            parsed_charge = canonical_charge_state(suffix)
-            if parsed_charge in {POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE}:
-                return muon_charge_state_label(parsed_charge)
-        else:
-            key_site = _document_entity(document.sites, raw_site_id)
-            if isinstance(key_site, MuonSite):
-                site_charge = site_key_charge_state(document, key_site)
-                if site_charge is not None:
-                    return muon_charge_state_label(site_charge)
+    if bound_key and (charge := _site_key_charge(document, bound_key)):
+        return muon_charge_state_label(charge)
     return fallback
 
 
@@ -5134,6 +5200,7 @@ __all__ = [
     "SITE_KEY_CHARGE_STATE_PROPERTY",
     "UnrelaxedTransitionStateSource",
     "charge_state_for_job",
+    "job_charge_states",
     "charge_state_label_for_job",
     "coerce_fractional_triplet",
     "compare_relaxation_comparability",

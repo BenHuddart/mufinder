@@ -37,6 +37,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QStyle,
     QStyleOptionButton,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QHeaderView,
     QLabel,
     QMenu,
@@ -61,12 +63,19 @@ from mufinder.app.selection_snapshot import (
     resolve_target_keys,
 )
 from mufinder.app.theme import (
+    charge_badge_icon,
+    current_palette,
     is_theme_change_event,
     muted_text_brush,
     status_brush,
     use_square_top_table_corners,
 )
-from mufinder.app.workflow_submission import RESUBMITTABLE_JOB_STATES
+from mufinder.app.workflow_submission import (
+    RESUBMITTABLE_JOB_STATES,
+    job_charge_summary,
+    job_confirmation_label,
+    job_display_label,
+)
 from mufinder.app.workflow_table_utils import (
     KEYBOARD_MENU_ECHO,
     SelectionFeedback,
@@ -78,6 +87,10 @@ from mufinder.app.workflow_table_utils import (
     select_only_row,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
+from mufinder.domain.charge_states import (
+    CHARGE_STATE_BADGES,
+    muon_charge_state_label,
+)
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job, as_aware_utc, utc_now
 from mufinder.domain.text import plural
@@ -95,6 +108,7 @@ from mufinder.services.job_monitoring import (
 )
 from mufinder.services.job_progress import JobProgressMonitor, job_reports_geometry_progress
 from mufinder.services.project_document import ProjectDocument
+from mufinder.services.source_candidates import job_charge_states
 from mufinder.services.project_summary import job_stage_key, job_stage_name
 
 #: The job states the dashboard lists.
@@ -206,6 +220,27 @@ class RowSlotButton(SelectionSnapshotPushButton):
         return self.sizeHint()
 
 
+class _JobLabelDelegate(QStyledItemDelegate):
+    """Use the native decoration slot so text elision, selection and focus stay native."""
+
+    CHARGE_ROLE = Qt.ItemDataRole.UserRole + 4
+
+    def __init__(self, table: QWidget) -> None:
+        super().__init__(table)
+        self._icons: dict[tuple[str, str, str], tuple[QIcon, QSize]] = {}
+
+    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+        super().initStyleOption(option, index)
+        charge = index.data(self.CHARGE_ROLE)
+        if charge not in CHARGE_STATE_BADGES:
+            return
+        key = (current_palette().mode, option.font.key(), charge)
+        if key not in self._icons:
+            self._icons[key] = charge_badge_icon(charge, option.font)
+        option.icon, option.decorationSize = self._icons[key]
+        option.features |= QStyleOptionViewItem.ViewItemFeature.HasDecoration
+
+
 class JobDashboard(QWidget):
     """The Job Dashboard dock's contents: the jobs table and its actions."""
 
@@ -281,7 +316,9 @@ class JobDashboard(QWidget):
         self.runtime_timer.setInterval(1000)
         self.runtime_timer.timeout.connect(self.refresh_runtime_cells)
 
+        self._charges: dict[UUID, str] = {}
         self.table = RowControlsTable(0, 7)
+        self.table.setItemDelegateForColumn(self.LABEL_COLUMN, _JobLabelDelegate(self.table))
         # Named, as every table is, after the title of what holds it: the tray.
         self.table.setAccessibleName("Job Dashboard")
         self.table.setHorizontalHeaderLabels(
@@ -366,6 +403,7 @@ class JobDashboard(QWidget):
 
         document = self._deps.document()
         if document is None:
+            self._charges.clear()
             self._progress.follow(())
             had_rows = self.table.rowCount() > 0
             self.table.setRowCount(0)
@@ -386,6 +424,7 @@ class JobDashboard(QWidget):
         # Progress is followed for every listed job: an open progress dialog shows
         # it whether or not the filter shows the job's row.
         self._progress.follow(listed_jobs)
+        self._charges = job_charge_states(document, listed_jobs)
         # A job the state filter leaves out has no row, so nothing that acts on
         # rows (the selection, the row buttons, the menu, the Delete keys) reaches it.
         rows_changed = self._sync_rows(jobs_in_states(listed_jobs, self._state_filter), now=now)
@@ -632,7 +671,12 @@ class JobDashboard(QWidget):
                 text = "" if kind == "dismiss" else ACTION_TEXTS[kind]
                 if button.text() != text:
                     button.setText(text)
-                name_row_control(button, ACTION_TEXTS[kind].rstrip("…"), job.label, row=row)
+                name_row_control(
+                    button,
+                    ACTION_TEXTS[kind].rstrip("…"),
+                    job_display_label(job, self._charges),
+                    row=row,
+                )
             if kind in {"cancel", "resubmit"}:
                 applies = kind == "cancel" or can_resubmit
                 reason = "" if applies else self.resubmit_blocked_reason([job])
@@ -725,6 +769,16 @@ class JobDashboard(QWidget):
         tooltip = (
             f"Dismissed {self.format_relative_age(job.dismissed_at, now=now)}" if dismissed else ""
         )
+        charge = self._charges.get(job.id)
+        if item.data(_JobLabelDelegate.CHARGE_ROLE) != charge:
+            item.setData(_JobLabelDelegate.CHARGE_ROLE, charge)
+        accessible = job_display_label(job, self._charges) if charge else None
+        if item.data(Qt.ItemDataRole.AccessibleTextRole) != accessible:
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
+        if charge:
+            tooltip = "\n".join(
+                filter(None, (muon_charge_state_label(charge).capitalize(), tooltip))
+            )
         _set_item_tooltip(item, tooltip)
 
     def _set_row_item_text(self, row: int, column: int, text: str) -> None:
@@ -1159,7 +1213,18 @@ class JobDashboard(QWidget):
         # here; on a multi-row selection the three-way prompt is the
         # confirmation.
         clicked_job = document.jobs.get(job_id)
-        clicked_label = clicked_job.label if clicked_job is not None else ""
+        clicked_label = (
+            job_confirmation_label(clicked_job, self._charges) if clicked_job is not None else ""
+        )
+
+        def consequence(keys: tuple[UUID, ...]) -> str:
+            summary = job_charge_summary([document.jobs[key] for key in keys], self._charges)
+            if not summary:
+                return ""
+            return (
+                f"the selection includes {summary}." if len(keys) > 1 else f"the job is {summary}."
+            )
+
         clicked_row = self._row_for_job_id(job_id)
         single_confirmations = {
             "cancel": lambda: self.confirm_cancel_and_dismiss(
@@ -1184,6 +1249,7 @@ class JobDashboard(QWidget):
             action=actions[kind],
             noun=("job", "jobs"),
             confirm_unprompted=single_confirmations.get(kind),
+            consequence=consequence if kind in {"cancel", "dismiss", "resubmit"} else None,
             cancel_label=(workflow_table_utils.DONT_CANCEL_TEXT if kind == "cancel" else "Cancel"),
         )
         if not target_ids:
@@ -1327,19 +1393,25 @@ class JobDashboard(QWidget):
         document = self._deps.document()
         if kind in {"cancel", "dismiss"} and document is not None:
             jobs = [job for job_id in job_ids if (job := document.jobs.get(job_id)) is not None]
-            labels = [job.label for job in jobs]
+            labels = [job_confirmation_label(job, self._charges) for job in jobs]
             rows = (
                 [self._row_for_job_id(jobs[0].id)]
                 if len(jobs) == 1 and not jobs[0].label.strip()
                 else ()
             )
             confirmed = (
-                self.confirm_cancel_and_dismiss(labels, [], cancel_rows=rows)
+                self.confirm_cancel_and_dismiss(
+                    labels,
+                    [],
+                    cancel_rows=rows,
+                    cancel_summary=job_charge_summary(jobs, self._charges),
+                )
                 if kind == "cancel"
                 else self.confirm_cancel_and_dismiss(
                     [],
                     labels,
                     dismiss_rows=rows,
+                    dismiss_summary=job_charge_summary(jobs, self._charges),
                     unretrieved_note=unretrieved_output_note(jobs),
                 )
             )
@@ -1384,8 +1456,10 @@ class JobDashboard(QWidget):
             else ()
         )
         if not self.confirm_cancel_and_dismiss(
-            [job.label for job in active_jobs],
-            [job.label for job in dismissable_jobs],
+            [job_confirmation_label(job, self._charges) for job in active_jobs],
+            [job_confirmation_label(job, self._charges) for job in dismissable_jobs],
+            cancel_summary=job_charge_summary(active_jobs, self._charges),
+            dismiss_summary=job_charge_summary(dismissable_jobs, self._charges),
             cancel_rows=cancel_rows,
             dismiss_rows=dismiss_rows,
             unretrieved_note=unretrieved_output_note(
@@ -1402,6 +1476,8 @@ class JobDashboard(QWidget):
         cancel_labels: Sequence[str],
         dismiss_labels: Sequence[str],
         *,
+        cancel_summary: str = "",
+        dismiss_summary: str = "",
         cancel_rows: Sequence[int | None] = (),
         dismiss_rows: Sequence[int | None] = (),
         unretrieved_note: str = "",
@@ -1443,6 +1519,10 @@ class JobDashboard(QWidget):
                 with_note("The job stays in the project. Show it again with Show dismissed."),
                 "Dismiss job",
             )
+        if cancel_summary:
+            cancel_summary = f"Cancel {cancel_summary}."
+        if dismiss_summary:
+            dismiss_summary = f"Dismiss {dismiss_summary}."
         cancel_phrase = plural(len(cancel_labels), "job")
         dismiss_phrase = plural(len(dismiss_labels), "job")
         dismiss_note = "Dismissed jobs stay in the project. Show them again with Show dismissed."
@@ -1451,10 +1531,11 @@ class JobDashboard(QWidget):
                 parent,
                 "Cancel jobs",
                 f"Cancel {cancel_phrase}?",
-                "",
+                cancel_summary,
                 f"Cancel {cancel_phrase}",
                 workflow_table_utils.DONT_CANCEL_TEXT,
             )
+        dismiss_note = "\n".join(filter(None, (cancel_summary, dismiss_summary, dismiss_note)))
         if not cancel_labels:
             return workflow_table_utils.confirm_destructive(
                 parent,
