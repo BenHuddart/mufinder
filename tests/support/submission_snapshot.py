@@ -271,7 +271,7 @@ def reach_the_remote_check(
     monkeypatch.setattr(
         window._jobs,
         "_run_cluster_submit_batch",
-        lambda items, _prepared: (batches.append(list(items)), ([], []))[1],
+        lambda items, _prepared: (batches.append(list(items)), ([], [], []))[1],
     )
     return batches
 

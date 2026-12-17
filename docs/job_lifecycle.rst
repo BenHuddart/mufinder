@@ -453,6 +453,8 @@ active ``CalculationRun`` and hands the process request to
 ``LocalJobRunner.submit``. The batch is recorded in the journal once at least
 one job is accepted; a job the runner refuses ends with ``submission``.
 
+.. _cluster-submission-batches:
+
 Cluster submission
 ~~~~~~~~~~~~~~~~~~
 
@@ -476,8 +478,35 @@ scheduler job ID and moves the job to ``queued``;
 thread.
 
 A modal dialog reports progress and offers Cancel: the job the worker has in
-hand finishes submitting and its result is applied, and jobs prepared but not
-yet submitted are cancelled. When the worker reports no progress for three
+hand finishes submitting and is then cancelled as below, and jobs prepared but
+not yet submitted are cancelled in the project. ``canceled`` is disconnected
+before the dialog is closed, so a close by the program (the batch ending, the
+watchdog) is no Cancel.
+
+A cancel asked for while a job is being submitted, by that Cancel or by
+``JobsController.cancel_jobs`` (``CancelPlan.when_submitted``), cannot reach
+the scheduler yet, since the job has no scheduler job ID. The jobs controller
+remembers the job, on the GUI thread only, and a job asked about twice is
+remembered once. When ``job_submit_finished`` brings its scheduler job ID,
+the submission is recorded as usual (``finalize_cluster_submission``). As
+soon as the batch's dialog has stopped waiting, before the submission is
+reported and while the window is not closing, the cancel goes through
+``ClusterController.cancel`` with that ID and the job's cluster, as any cancel
+does: ``job_cancelled`` ends the job, and a refusal, a lost connection or
+another cluster is reported by ``cancels_failed``. The report records the
+submitted jobs in the journal, autosaves and shows its status bar summary,
+which adds ``cancellation requested for N jobs``, before any of its warnings
+runs an event loop, so the scheduler's answer is recorded and shown after
+them.
+The cancel is sent even when the project was closed or replaced meanwhile,
+since the user asked for it. When the submission fails there is nothing to
+cancel: the failure is reported as usual and the request is dropped, and a
+removed row's job (see :ref:`waiting-removals`) then goes. The batch's
+requests are dropped when its dialog stops waiting, so a later submission of
+the same job is never cancelled by them. On the worker the cancel waits
+behind the rest of its batch.
+
+When the worker reports no progress for three
 minutes the dialog gives the batch up through
 ``ClusterController.abandon_batch``, which stops the worker as Cancel does, and
 cancels the jobs it has no result for. A job of that batch the worker submits
@@ -486,7 +515,8 @@ after all is cancelled on the scheduler through
 ``cancelled``; if that cancel fails, the window warns with the job and its
 scheduler job ID. The worker makes that cancel as soon as the submit returns,
 before it starts any batch queued behind, which may submit the same job again
-into the same remote folder.
+into the same remote folder. A cancel asked for before the dialog gave up is
+made by that cancel alone.
 
 Each ``submit_batch`` call is a batch of its own: it returns a batch ID, and
 ``submit_batch_progress``, ``job_submit_finished`` and ``submit_batch_finished``
@@ -497,8 +527,8 @@ signals never reach a later batch's dialog.
 
 From ``submit_batch`` until a job's result arrives ``ClusterController.is_submitting``
 holds for it, in whichever batch holds it. Such a job has no scheduler job ID by
-design: checks leave it out, evidence about it changes nothing, and it carries
-no staleness marker.
+design: checks leave it out, evidence about it changes nothing, it carries
+no staleness marker, and its cancel waits for its scheduler job ID.
 
 Retrieval flags
 ~~~~~~~~~~~~~~~
@@ -670,6 +700,9 @@ What an operation the close cut short leaves in the saved project:
   downloaded file is downloaded again.
 - A geometry-progress read, a connect, a folder probe: nothing.
 - A cancel: the job stays active until a check sees the scheduler's answer.
+  A cancel waiting for its job's scheduler job ID is not sent: the job is
+  recorded as submitted when its submit answers while closing, so it opens
+  active with its scheduler job ID and ``Cancel``, or, cut off, as below.
 - A submission answered in time: recorded as usual. A batch step before the
   submit that the closed connection ended (deleting an old run's folder, or
   asking whether that run is still active): ``ended`` with ``submission`` and
@@ -1012,9 +1045,10 @@ actions:
        removal) goes through ``JobsController.cancel_jobs``, which takes
        where each job's cancel goes from
        ``JobExecutionController.plan_cancel``: a local job to the local
-       runner; a job the connected cluster can be asked about
-       (``can_cancel_on_cluster``: a scheduler job ID on the connected
-       cluster, or a job being submitted) to its scheduler through the worker;
+       runner; a job being submitted is cancelled once its scheduler job ID
+       arrives (see :ref:`cluster-submission-batches`); a job the connected
+       cluster can be asked about (``can_cancel_on_cluster``: a scheduler job
+       ID on the connected cluster) to its scheduler through the worker;
        a job with a scheduler job ID whose cluster is set up in ``Setup > HPC
        clusters`` but not connected waits for a connection; any other cluster
        job (no scheduler job ID, or no profile) is cancelled in the project,
@@ -1221,6 +1255,11 @@ state: nothing is left to cancel.
        ``active``, in the Job Dashboard
      - ``job_cancelled`` from the worker, or a check the scheduler answers with
        ``cancelled``, ``completed``, ``timed_out`` or ``failed``
+   * - cluster, being submitted
+     - ``active``, its cancel waiting for its scheduler job ID; once the
+       submission is recorded, as on the connected cluster above
+     - as on the connected cluster above; or its submission failing, which
+       leaves nothing to cancel
    * - cluster, set up but not connected, with a scheduler job ID
      - as ``Cancel`` answers its offer to reconnect: after ``Reconnect and
        cancel``, as on the connected cluster above; after ``Cancel in project

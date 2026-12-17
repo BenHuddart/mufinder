@@ -1071,7 +1071,7 @@ def test_closing_cuts_off_a_submission_the_dialog_gave_up_on_and_notes_it_on_the
     items, prepared_by_job = _prepared_cluster_jobs(window, ["in_hand"])
 
     # The dialog gives the batch up while its submit is stuck, and cancels the job.
-    _submitted, failed = window._jobs._run_cluster_submit_batch(items, prepared_by_job)
+    _submitted, failed, _cancels = window._jobs._run_cluster_submit_batch(items, prepared_by_job)
     assert failed[-1].startswith("- Cluster submission stopped responding")
     assert cluster.stalled.is_set()
 

@@ -11,6 +11,7 @@ signal the real runner emits.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,9 +25,10 @@ from mufinder.app.cluster_ui_utils import WarningText
 from mufinder.app.main_window import MainWindow
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
-from mufinder.domain.models import Job, utc_now
+from mufinder.domain.models import CalculationRun, Job, utc_now
 from mufinder.services.job_monitoring import cancel_not_sent_to_cluster
 from mufinder.services.cluster_runner import QueueCheckSnapshot
+from mufinder.services.job_execution_controller import PreparedClusterSubmission
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.project_document import DEFINITION_JOB_MAPPINGS
 from mufinder.services.project_service import ProjectService
@@ -512,6 +514,64 @@ def test_a_cluster_job_that_cannot_be_contacted_is_cancelled_awaiting_a_check(
     assert _on_dashboard(main_window, job)
     actions = row_actions(main_window, job_row(main_window, job.id))
     assert actions[1:] == ("Check now", "✕")
+
+
+@pytest.mark.parametrize("answer", ["4242", "error"])
+def test_a_row_removed_while_its_job_is_submitted_waits_for_the_submission(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    # Issue 388: the job has no scheduler job ID yet, so its cancel waits for one and
+    # its record waits with it. A failed submission leaves nothing to cancel.
+    row = _row(main_window, tmp_path, monkeypatch, "cutoff", state="submitting", target=CLUSTER)
+    job = row.job
+    cancels, _targets = _connect(main_window, monkeypatch)
+    controller = main_window._cluster_runner
+    gate = threading.Event()
+
+    def held_submit(**_kwargs) -> str:  # on the cluster worker
+        gate.wait(5)
+        if answer == "error":
+            raise RuntimeError("sbatch: error: invalid partition")
+        return answer
+
+    seen: list[tuple] = []
+
+    def remove_while_submitting(_batch, _index, _total, _label) -> None:
+        # Exceptions here do not reach pytest, so what it sees is asserted below.
+        try:
+            row.remove()
+            seen.append((list(cancels), job.status, main_window._document.jobs.get(job.id)))
+        finally:
+            gate.set()
+
+    monkeypatch.setattr(controller._runner, "submit", held_submit)
+    controller.submit_batch_progress.connect(remove_while_submitting)
+    run = CalculationRun(job_id=job.id, run_index=1, status=JobStatus.ACTIVE)
+    try:
+        _submitted, _failed, requests = main_window._jobs._run_cluster_submit_batch(
+            [{"job_id": job.id, "label": job.label, "submit_kwargs": {}}],
+            {job.id: PreparedClusterSubmission(job, run, {})},
+        )
+    finally:
+        controller.submit_batch_progress.disconnect(remove_while_submitting)
+        gate.set()
+
+    # Removed while submitting: no cancel yet, and the record waits.
+    assert seen == [([], JobStatus.ACTIVE, job)]
+    if answer == "error":
+        assert requests == []
+        assert job.id not in main_window._document.jobs
+        # Its deletion is saved with the next autosave, as a confirmed cancel's is.
+        assert main_window._dashboard_flush_pending
+        main_window._flush_dashboard()
+        reopened = ProjectService().load_project(main_window._document.project_root)
+        assert job.id not in reopened.jobs
+        return
+    assert requests == [(job.id, "4242", CLUSTER)]
+    assert job.remote_job_id == "4242"
+    _assert_waiting(row)
+    main_window._cluster_runner.job_cancelled.emit(job.id)
+    assert job.id not in main_window._document.jobs
 
 
 REMOVAL_NOTE = (
