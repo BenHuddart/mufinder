@@ -41,6 +41,7 @@ from uuid import UUID
 from mufinder.castep_io.cell_parser import ParsedCell
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.constants import IMPORTED_JOB_TAG
+from mufinder.persistence.codec import uuid_or_none
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -1212,27 +1213,42 @@ class WorkflowJobController:
         ]
         return max(candidates, key=ran_at, default=None)
 
-    def earlier_row_for_job(self, job: Job, keys: Iterable[object]) -> object | None:
-        """Return the row of ``keys`` an earlier configuration bound ``job`` to, if it ran last.
+    def earlier_row_for_job(self, job: Job) -> object | None:
+        """Return the row an earlier configuration bound ``job`` to, if it ran last.
 
         Only a row that holds no job in the active definition, bound to ``job``
         in a definition sharing the active one's folders
         (:meth:`folder_sharing_definitions`), with ``job`` the last to run in
         its folder (:meth:`last_run_in_folder`): the run the row's next run
-        continues or starts again. ``None`` otherwise.
+        continues or starts again. ``None`` otherwise. The bindings are read
+        first, so a job whose row holds a later job costs no row states.
         """
 
         active = self.active_definition()
         if active is None:
             return None
         scoped = self.folder_sharing_definitions(active)
-        definitions = self.row_definitions() if scoped is None else scoped
-        for key in keys:
+        bound = {
+            str(key)
+            for definition in (self.row_definitions() if scoped is None else scoped)
+            if isinstance(mapping := definition.parameters.get(self.mapping_name), dict)
+            for key, value in mapping.items()
+            if str(value) == str(job.id)
+        }
+        held = active.parameters.get(self.mapping_name)
+        held = held if isinstance(held, dict) else {}
+        jobs = document.jobs if (document := self._context.document()) is not None else {}
+        if not bound or any(uuid_or_none(held.get(key)) in jobs for key in bound):
+            return None
+        last = self.last_run_in_folder(job)
+        if last is not None and last.id != job.id:
+            return None
+        for key in self.build_states():
+            matches = self.row_key_matcher({str(key)})
             if any(
-                bound.id == job.id for bound in self._jobs_in_definitions([str(key)], definitions)
+                matches(name) and self.binding_fits(str(key), job.id) for name in bound
             ) and not self.jobs_for_keys([key]):
-                last = self.last_run_in_folder(job)
-                return key if last is None or last.id == job.id else None
+                return key
         return None
 
     def _row_job_ids(

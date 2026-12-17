@@ -660,7 +660,7 @@ class JobsController(QObject):
             return None
         key = controller.key_for_job(job.id)
         if key is None:
-            key = controller.earlier_row_for_job(job, controller.build_states())
+            key = controller.earlier_row_for_job(job)
         return None if key is None else (controller, key)
 
     def can_resubmit(self, job: Job) -> bool:
