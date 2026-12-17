@@ -829,8 +829,11 @@ for the current row.
    records it as submitted and then cancels it there, and the status bar says
    the cancellation was requested until the cluster confirms it. If the
    submission fails, there is nothing to cancel. If you close MuFinder before
-   the cluster accepts the job, the cancel is not sent: when you open the
-   project again the job is active with ``Cancel``, so cancel it then.
+   the cluster accepts the job, the cancel is not sent. A job the cluster
+   accepted as MuFinder closed opens ``queued`` with its scheduler job ID, so
+   use ``Cancel`` again. A job whose submission the close cut off opens with
+   no scheduler job ID, so ``Cancel`` can end it in the project only and it
+   may still be running on the cluster, as described above.
 
    If you close MuFinder while ``Cancel`` is connecting, nothing more is asked
    or cancelled; the jobs stay as they were. A removal waiting on that

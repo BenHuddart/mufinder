@@ -1309,7 +1309,8 @@ class JobsController(QObject):
         finally:
             # The cancels asked for during the submission go once it is reported,
             # so what the scheduler answers is shown after the submission's summary.
-            if cancels:
+            # Once the window is closing, the worker takes no more work.
+            if cancels and not self._cluster_runner.closing:
                 self._cluster_runner.cancel(cancels)
         return len(submitted_jobs)
 
@@ -1831,9 +1832,11 @@ class JobsController(QObject):
                 if outcome.submitted_job is not None:
                     # Sent even if the project closed meanwhile: the user asked for it.
                     cancels.append((job.id, str(remote_job_id), job.execution_target))
-                else:
+                elif self._settle_removal(job_id):
                     # Nothing to cancel: a removed row's job goes now.
-                    self._settle_removal(job_id)
+                    self._deps.request_dashboard_flush(
+                        failure_message="Removed job record was deleted, but autosave failed."
+                    )
             if outcome.journal_changed:
                 self._deps.refresh_journal_view()
             progress.setValue(progress.value() + 1)

@@ -534,11 +534,15 @@ def test_a_row_removed_while_its_job_is_submitted_waits_for_the_submission(
             raise RuntimeError("sbatch: error: invalid partition")
         return answer
 
+    seen: list[tuple] = []
+
     def remove_while_submitting(_batch, _index, _total, _label) -> None:
-        row.remove()
-        assert cancels == []
-        _assert_waiting(row)
-        gate.set()
+        # Exceptions here do not reach pytest, so what it sees is asserted below.
+        try:
+            row.remove()
+            seen.append((list(cancels), job.status, main_window._document.jobs.get(job.id)))
+        finally:
+            gate.set()
 
     monkeypatch.setattr(controller._runner, "submit", held_submit)
     controller.submit_batch_progress.connect(remove_while_submitting)
@@ -552,9 +556,16 @@ def test_a_row_removed_while_its_job_is_submitted_waits_for_the_submission(
         controller.submit_batch_progress.disconnect(remove_while_submitting)
         gate.set()
 
+    # Removed while submitting: no cancel yet, and the record waits.
+    assert seen == [([], JobStatus.ACTIVE, job)]
     if answer == "error":
         assert requests == []
         assert job.id not in main_window._document.jobs
+        # Its deletion is saved with the next autosave, as a confirmed cancel's is.
+        assert main_window._dashboard_flush_pending
+        main_window._flush_dashboard()
+        reopened = ProjectService().load_project(main_window._document.project_root)
+        assert job.id not in reopened.jobs
         return
     assert requests == [(job.id, "4242", CLUSTER)]
     assert job.remote_job_id == "4242"
