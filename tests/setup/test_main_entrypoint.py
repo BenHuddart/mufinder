@@ -652,7 +652,12 @@ def test_building_the_main_window_imports_no_pyvista(tmp_path):
         "print(loaded())\n"
         "from PySide6.QtWidgets import QApplication\n"
         "app = QApplication([])\n"
+        "from pathlib import Path\n"
+        "from mufinder.settings import use_temporary_settings\n"
+        "root = Path(sys.argv[1]).resolve()\n"
+        "use_temporary_settings(root)\n"
         "window = m.MainWindow()\n"
+        "assert Path(window._settings.fileName()).resolve().is_relative_to(root)\n"
         "print(loaded(), flush=True)\n"
         # Skip interpreter teardown, which this probe does not test.
         "import os; os._exit(0)\n"
@@ -661,7 +666,7 @@ def test_building_the_main_window_imports_no_pyvista(tmp_path):
     for variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "MPLCONFIGDIR"):
         environment[variable] = str(tmp_path / variable.lower())
     completed = subprocess.run(
-        [sys.executable, "-c", probe],
+        [sys.executable, "-c", probe, str(tmp_path)],
         capture_output=True,
         text=True,
         check=True,

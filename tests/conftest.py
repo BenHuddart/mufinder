@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt, QThread
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread
 from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -19,6 +19,7 @@ import mufinder.castep_io.schema as _schema_module
 from mufinder.app.gui_garbage_collector import GuiGarbageCollector, install_gui_garbage_collector
 from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
 from mufinder.app.workflow_table_utils import KEYBOARD_MENU_ECHO
+from mufinder.settings import use_temporary_settings
 from tests.support.qt import release_keyboard_modifiers, stop_waiting_message_box_answers
 
 
@@ -568,25 +569,12 @@ def _record_mac_message_title(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(QMessageBox, "setWindowTitle", record)
 
 
-def _redirect_qsettings(root: Path) -> None:
-    """Point every file-backed QSettings store under ``root``.
-
-    Application settings follow the default format. Use INI because setPath
-    cannot redirect native macOS preferences or the Windows registry.
-    """
-
-    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-    for settings_format in (QSettings.Format.NativeFormat, QSettings.Format.IniFormat):
-        for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
-            QSettings.setPath(settings_format, scope, str(root / scope.name))
-
-
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Redirect QSettings for the whole session, so wider-scoped fixtures are covered."""
 
     root = tmp_path_factory.mktemp("qsettings-session")
-    _redirect_qsettings(root)
+    use_temporary_settings(root)
     return root
 
 
@@ -594,9 +582,9 @@ def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path
 def _isolate_qsettings(tmp_path: Path, _isolate_qsettings_session: Path) -> Iterator[None]:
     """Give each test its own QSettings stores so xdist workers and tests never share state."""
 
-    _redirect_qsettings(tmp_path)
+    use_temporary_settings(tmp_path)
     yield
-    _redirect_qsettings(_isolate_qsettings_session)
+    use_temporary_settings(_isolate_qsettings_session)
 
 
 @pytest.fixture(autouse=True)

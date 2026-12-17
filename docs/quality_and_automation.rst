@@ -823,6 +823,8 @@ and system scopes to temporary directories. The two-string ``QSettings``
 constructor always selects the native format, which cannot be redirected on
 macOS or Windows. The fixtures in ``tests/conftest.py`` set a session directory
 for shared fixtures and switch to each test's ``tmp_path`` for the test.
+The startup probe calls ``use_temporary_settings`` in its child process and
+checks the settings path of the window it builds.
 ``tests/test_settings_isolation.py`` checks where the application store resolves.
 
 On macOS, Qt discards message-box titles. Tests record the title supplied by

@@ -43,7 +43,7 @@ for _variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "MPLCONF
     os.environ[_variable] = str(_SCRATCH / _variable.lower())
 
 import numpy as np  # noqa: E402
-from PySide6.QtCore import QEvent, QRect, QSettings, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QRect, QTimer  # noqa: E402
 import shiboken6  # noqa: E402
 from PySide6.QtGui import QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
+from mufinder.settings import use_temporary_settings  # noqa: E402
 from mufinder.domain.models import Structure  # noqa: E402
 from mufinder.services.analysis_workspaces import analysis_workspaces  # noqa: E402
 from mufinder.services.project_service import ProjectDocument, ProjectService  # noqa: E402
@@ -64,9 +65,7 @@ if TYPE_CHECKING:
 
 def isolate_settings() -> None:
     """Keep the renderer out of native preferences on every platform."""
-    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-    for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
-        QSettings.setPath(QSettings.Format.IniFormat, scope, str(_SCRATCH / scope.name))
+    use_temporary_settings(_SCRATCH)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
