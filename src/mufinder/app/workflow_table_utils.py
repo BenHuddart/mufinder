@@ -24,7 +24,7 @@ from PySide6.QtCore import (
     SIGNAL,
     Qt,
 )
-from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QPainter, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -546,15 +546,36 @@ class _NumberCellDelegate(QStyledItemDelegate):
         if inset == 0:
             style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, widget)
             return
-        # The cell's background, selection and focus span the whole cell; only
-        # the text moves in from the right.
+        # The cell's background, selection and focus span the whole cell, drawn
+        # without its text; the text is then drawn the inset in from the right.
         text = item.text
         item.text = ""
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, widget)
-        item.text = text
         item.rect = item.rect.adjusted(0, 0, -inset, 0)
-        item.state &= ~QStyle.StateFlag.State_HasFocus
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, widget)
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, item, widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, widget) + 1
+        text_rect = text_rect.adjusted(margin, 0, -margin, 0)
+        group = (
+            QPalette.ColorGroup.Disabled
+            if not item.state & QStyle.StateFlag.State_Enabled
+            else QPalette.ColorGroup.Normal
+            if item.state & QStyle.StateFlag.State_Active
+            else QPalette.ColorGroup.Inactive
+        )
+        role = (
+            QPalette.ColorRole.HighlightedText
+            if item.state & QStyle.StateFlag.State_Selected
+            else QPalette.ColorRole.Text
+        )
+        painter.save()
+        painter.setFont(item.font)
+        painter.setPen(item.palette.color(group, role))
+        painter.drawText(
+            text_rect,
+            int(item.displayAlignment),
+            item.fontMetrics.elidedText(text, item.textElideMode, text_rect.width()),
+        )
+        painter.restore()
 
     def createEditor(  # noqa: N802 - Qt API naming.
         self,
@@ -621,8 +642,11 @@ class WorkflowTableHeader(QHeaderView):
         option.text = ""
         painter.save()
         self.style().drawControl(QStyle.ControlElement.CE_Header, option, painter, self)
+        # The label goes where the style puts it, padding included, then the
+        # inset further in.
         option.text = text
-        option.rect = rect.adjusted(0, 0, -inset, 0)
+        label = self.style().subElementRect(QStyle.SubElement.SE_HeaderLabel, option, self)
+        option.rect = label.adjusted(0, 0, -inset, 0)
         self.style().drawControl(QStyle.ControlElement.CE_HeaderLabel, option, painter, self)
         painter.restore()
 

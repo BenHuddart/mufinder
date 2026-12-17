@@ -16,8 +16,15 @@ import sys
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
-from PySide6.QtGui import QContextMenuEvent, QHelpEvent, QKeyEvent, QKeySequence
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRect, Qt
+from PySide6.QtGui import (
+    QContextMenuEvent,
+    QHelpEvent,
+    QImage,
+    QKeyEvent,
+    QKeySequence,
+    QPainter,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -27,6 +34,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QStyle,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QToolTip,
@@ -2525,7 +2534,7 @@ def test_balance_table_columns_settles_in_one_pass_when_rows_come_or_it_shows_ag
 
 
 def test_a_right_aligned_number_keeps_clear_of_the_next_column(
-    qapp, restore_app_theme, designed_text_scale
+    qapp, restore_app_theme, designed_text_scale, monkeypatch
 ) -> None:
     table = _balanced_table()
     table.resize(1000, 200)
@@ -2536,32 +2545,45 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
     def right_gap(image, left: int, width: int, top: int, bottom: int) -> int:
         scale = image.devicePixelRatio()
         x0, x1 = round(left * scale), round((left + width) * scale)
-        y0, y1 = round(top * scale), round(bottom * scale)
+        # The middle half of the band: clear of borders at any display scale.
+        quarter = (bottom - top) * scale / 4
+        y0, y1 = round(top * scale + quarter), round(bottom * scale - quarter)
         background = image.pixelColor(x0 + 2, (y0 + y1) // 2)
         inked = [
             x
             for x in range(x0 + 1, x1 - 1)
-            for y in range(y0 + 2, y1 - 2)
+            for y in range(y0, y1)
             if image.pixelColor(x, y) != background
         ]
         return round((x1 - 1 - max(inked)) / scale)
 
-    # The energy's text and its header label both sit the inset in from the right,
-    # further than the left-aligned note's text sits from its left edge.
     rect = table.visualRect(table.model().index(0, 2))
-    cell_gap = right_gap(
-        table.viewport().grab().toImage(), rect.left(), rect.width(), rect.top(), rect.bottom()
-    )
     header = table.horizontalHeader()
-    header_gap = right_gap(
-        header.grab().toImage(),
-        header.sectionViewportPosition(2),
-        header.sectionSize(2),
-        0,
-        header.height(),
-    )
-    assert cell_gap >= inset
-    assert header_gap >= inset
+
+    def gaps() -> tuple[int, int]:
+        cell = right_gap(
+            table.viewport().grab().toImage(),
+            rect.left(),
+            rect.width(),
+            rect.top(),
+            rect.bottom(),
+        )
+        label = right_gap(
+            header.grab().toImage(),
+            header.sectionViewportPosition(2),
+            header.sectionSize(2),
+            0,
+            header.height(),
+        )
+        return cell, label
+
+    # The energy's text and its header label each sit the inset further in from
+    # the right than a plain right-aligned text would, padding kept.
+    inset_gaps = gaps()
+    monkeypatch.setattr(workflow_table_utils, "NUMBER_RIGHT_INSET", 0)
+    plain_gaps = gaps()
+    monkeypatch.undo()
+    assert [a - b for a, b in zip(inset_gaps, plain_gaps, strict=True)] == [inset, inset]
     assert table.columnWidth(2) >= max(table.sizeHintForColumn(2), header.sectionSizeHint(2))
 
     # Alignment changes how the cells are drawn, not their data, so copying and
@@ -2572,4 +2594,46 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
     editor = table.indexWidget(table.model().index(0, 2))
     assert isinstance(editor, QLineEdit)
     assert editor.alignment() & Qt.AlignmentFlag.AlignRight
+    table.close()
+
+
+def test_a_focused_number_cell_shows_its_focus_across_the_cell(
+    qapp, restore_app_theme, designed_text_scale
+) -> None:
+    table = _balanced_table()
+    table.resize(1000, 200)
+    table.show()
+    qapp.processEvents()
+    index = table.model().index(0, 2)
+    width, height = 120, 30
+
+    def painted(focus: bool) -> QImage:
+        option = QStyleOptionViewItem()
+        option.initFrom(table.viewport())
+        option.rect = QRect(0, 0, width, height)
+        option.widget = table
+        option.state = (
+            QStyle.StateFlag.State_Enabled
+            | QStyle.StateFlag.State_Active
+            | QStyle.StateFlag.State_Selected
+        )
+        if focus:
+            option.state |= QStyle.StateFlag.State_HasFocus
+        image = QImage(width, height, QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        table.itemDelegateForIndex(index).paint(painter, option, index)
+        painter.end()
+        return image
+
+    focused, unfocused = painted(True), painted(False)
+    changed = {
+        x
+        for x in range(width)
+        for y in range(height)
+        if focused.pixelColor(x, y) != unfocused.pixelColor(x, y)
+    }
+    # The focus shows from the cell's left edge to its middle, not only in the
+    # strip the text's inset leaves.
+    assert {0, width // 2} <= changed
     table.close()
