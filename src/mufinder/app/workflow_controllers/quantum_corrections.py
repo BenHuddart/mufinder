@@ -1092,6 +1092,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         with self._using_candidates(all_candidates), self._using_newest_results(newest_by_job):
             states = self._build_states_for(all_candidates, definition, newest_by_job)
             values_by_key: list[dict[str, object]] = []
+            defaults_by_key: list[dict[str, object]] = []
             row_default_overrides: list[dict[str, object]] = []
             advanced_names: set[str] = set()
             num_farms_values: list[int] = []
@@ -1104,6 +1105,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                     without_unset_optional_bools(
                         self.runtime_configuration(definition, candidate.key)
                     )
+                )
+                # The row with no settings of its own, which Reset goes back to.
+                defaults_by_key.append(
+                    without_unset_optional_bools(self.runtime_configuration(None, candidate.key))
                 )
                 spin_default = self._row_spin_default(candidate)
                 row_default_overrides.append(
@@ -1194,6 +1199,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             num_farms=_agreed(num_farms_values, default=1),
             species_options=merge_species_options(candidate.structure for candidate in candidates),
             default_overrides=default_overrides,
+            row_defaults=tuple(defaults_by_key),
             locked_reason=locked_reason,
             phonon_scope=resolved_scope,
             phonon_scope_mixed=phonon_scope_mixed,

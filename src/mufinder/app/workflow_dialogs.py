@@ -137,6 +137,8 @@ class RowParameterRequest(Generic[RowKeyT]):
     ``subject`` names the dialog: the title reads ``Configure <subject>``, or
     ``Inspect <subject>`` when ``read_only`` is set. ``intro_full_text`` is
     ``intro_text`` with every row named, when that is cut short.
+    ``row_defaults`` holds, for every targeted row, the values it takes with
+    none of its own: Reset puts a parameter back to them on each row.
     """
 
     specs: Sequence[KeywordSpec]
@@ -151,7 +153,7 @@ class RowParameterRequest(Generic[RowKeyT]):
     intro_text: str | None = None
     intro_full_text: str | None = None
     species_options: Sequence[str] = ()
-    row_default_overrides: Mapping[RowKeyT, Mapping[str, object]] = field(default_factory=dict)
+    row_defaults: Mapping[RowKeyT, Mapping[str, object]] = field(default_factory=dict)
     attach_extras: Callable[[ParameterDialog], Any] | None = None
     snapshot_extras: Callable[[Any], Any] | None = None
 
@@ -165,7 +167,8 @@ class RowParameterResult(Generic[RowKeyT]):
     differed between the rows and was left untouched keeps each row's own value
     and advanced-name visibility. ``extras`` carries the snapshot returned by
     ``RowParameterRequest.snapshot_extras`` (or ``attach_extras``), or ``None``
-    when the request attached no extra workflow controls.
+    when the request attached no extra workflow controls. ``reset_names`` are
+    the parameters the user reset, which each row now holds at its default.
     """
 
     values: dict[str, object]
@@ -173,6 +176,7 @@ class RowParameterResult(Generic[RowKeyT]):
     row_values: dict[RowKeyT, dict[str, object]]
     row_advanced: dict[RowKeyT, set[str]]
     extras: Any = None
+    reset_names: frozenset[str] = frozenset()
 
 
 def _dialog_reset_names(dialog: object) -> frozenset[str]:
@@ -207,6 +211,8 @@ def run_row_parameter_dialog(
         preferred_exclusive=kpoint_exclusive_hint(request.row_values.values()),
         advanced_names=seed_advanced,
         mixed_names=mixed_parameter_names(request.row_values.values()),
+        defaults=shared_parameter_values(request.row_defaults.values()),
+        mixed_defaults=mixed_parameter_names(request.row_defaults.values()),
         parent=parent,
     )
     try:
@@ -235,21 +241,16 @@ def run_row_parameter_dialog(
         # stay alive under it, editors and all.
         dialog.deleteLater()
 
-    overridden_default_names = (
-        {name for overrides in request.row_default_overrides.values() for name in overrides}
-        if reset
-        else set()
-    )
     resolved_row_values: dict[RowKeyT, dict[str, object]] = {}
     for key, row_values in request.row_values.items():
         merged = merge_batch_values(values, row_values, untouched)
-        if reset & overridden_default_names:
-            row_defaults = request.row_default_overrides.get(key, {})
-            for name in reset & overridden_default_names:
-                if name in row_defaults and row_defaults[name] is not None:
-                    merged[name] = row_defaults[name]
-                else:
-                    merged.pop(name, None)
+        row_defaults = request.row_defaults.get(key, {})
+        for name in reset:
+            # Each row goes back to its own default, or to none.
+            if row_defaults.get(name) is not None:
+                merged[name] = row_defaults[name]
+            else:
+                merged.pop(name, None)
         resolved_row_values[key] = merged
 
     return RowParameterResult(
@@ -261,6 +262,7 @@ def run_row_parameter_dialog(
             for key in request.row_values
         },
         extras=extras,
+        reset_names=frozenset(reset),
     )
 
 
@@ -273,7 +275,8 @@ class SourceConfigureRequest:
     any of them shows. The dialog opens on the values the rows share and marks
     the rest as mixed. ``num_farms`` is the farm count every row agrees on, else
     1. ``intro_full_text`` is ``intro_text`` with every row named, for the line's
-    tooltip and accessible name.
+    tooltip and accessible name. ``row_defaults`` are the rows' values with none
+    of their own, in the same order, which Reset puts back.
     """
 
     keys: tuple[str, ...]
@@ -286,6 +289,7 @@ class SourceConfigureRequest:
     species_options: tuple[str, ...]
     intro_full_text: str | None = field(default=None, kw_only=True)
     default_overrides: Mapping[str, object] = field(default_factory=dict, kw_only=True)
+    row_defaults: tuple[Mapping[str, object], ...] = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -330,6 +334,8 @@ def run_source_configure_dialog(
         preferred_exclusive=kpoint_exclusive_hint(request.row_values),
         advanced_names=tuple(sorted(request.advanced_names)),
         mixed_names=mixed_parameter_names(request.row_values),
+        defaults=shared_parameter_values(request.row_defaults),
+        mixed_defaults=mixed_parameter_names(request.row_defaults),
     )
     try:
         dialog.setWindowTitle(request.title)
@@ -372,6 +378,8 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         preferred_exclusive: str | None = None,
         advanced_names: Iterable[str] | None = None,
         mixed_names: Iterable[str] | None = None,
+        defaults: Mapping[str, object] | None = None,
+        mixed_defaults: Iterable[str] = (),
         parent=None,
     ) -> None:
         self._initial_phonon_scope = (
@@ -396,6 +404,8 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
             preferred_exclusive=preferred_exclusive,
             advanced_names=advanced_names,
             mixed_names=mixed_names,
+            defaults=defaults,
+            mixed_defaults=mixed_defaults,
             parent=parent,
         )
         self._num_farms_spin = QSpinBox(self)
@@ -546,6 +556,8 @@ class HyperfineCouplingConfigDialog(ParameterDialog):
         preferred_exclusive: str | None = None,
         advanced_names: Iterable[str] | None = None,
         mixed_names: Iterable[str] | None = None,
+        defaults: Mapping[str, object] | None = None,
+        mixed_defaults: Iterable[str] = (),
         parent=None,
     ) -> None:
         super().__init__(
@@ -559,6 +571,8 @@ class HyperfineCouplingConfigDialog(ParameterDialog):
             preferred_exclusive=preferred_exclusive,
             advanced_names=advanced_names,
             mixed_names=mixed_names,
+            defaults=defaults,
+            mixed_defaults=mixed_defaults,
             parent=parent,
         )
 
@@ -590,6 +604,8 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         preferred_exclusive: str | None = None,
         advanced_names: Iterable[str] | None = None,
         mixed_names: Iterable[str] | None = None,
+        defaults: Mapping[str, object] | None = None,
+        mixed_defaults: Iterable[str] = (),
         parent=None,
     ) -> None:
         super().__init__(
@@ -611,6 +627,8 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
             preferred_exclusive=preferred_exclusive,
             advanced_names=advanced_names,
             mixed_names=mixed_names,
+            defaults=defaults,
+            mixed_defaults=mixed_defaults,
             parent=parent,
         )
         self._num_farms_spin.setValue(max(1, int(num_farms)))

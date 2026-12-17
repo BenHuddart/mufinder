@@ -1620,6 +1620,56 @@ def test_relaxation_widget_keeps_explicit_cutoff_override_when_project_defaults_
     assert effective["kpoint_mp_grid"] == (4, 4, 4)
 
 
+@pytest.mark.parametrize(
+    ("stored", "shown_after_reset"),
+    [
+        ({"cut_off_energy": ValueWithUnit(350.0, "eV")}, ("cut_off_energy", 800.0)),
+        ({"kpoint_mp_grid": (3, 3, 3)}, ("kpoint_mp_grid", (4, 4, 4))),
+        ({"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")}, ("kpoint_mp_grid", (4, 4, 4))),
+    ],
+    ids=["cutoff", "grid", "spacing"],
+)
+@pytest.mark.parametrize("project_defaults", [False, True], ids=["no_defaults", "defaults"])
+def test_relaxation_reset_puts_back_the_row_default_and_stores_nothing(
+    qapp, monkeypatch, stored, shown_after_reset, project_defaults: bool
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget.set_host_lattice(lattice)
+    if project_defaults:
+        widget.set_project_defaults(
+            cutoff_energy=800.0, kpoint_grid=(4, 4, 4), kpoint_reference_lattice=lattice
+        )
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+    widget._row_parameter_values[row_id] = dict(stored)
+    expected = widget._draft_params_for_row(row_id, {})
+    name = next(iter(stored))
+    shown: dict[str, object] = {}
+
+    def _reset(dialog: ParameterDialog) -> int:
+        group = dialog._group_key_for_name(name) or (name,)
+        (button,) = [
+            dialog._reset_buttons[member] for member in group if member in dialog._reset_buttons
+        ]
+        assert not button.isHidden()
+        button.click()
+        assert button.isHidden()
+        shown.update(dialog.collect_values())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset)
+    widget._open_parameter_dialog((row_id,))
+
+    # The project's value where there is one, else the keyword's; nothing of the row's own.
+    key, value = shown_after_reset
+    if project_defaults:
+        assert shown[key] in (value, ValueWithUnit(value, "eV"))
+        assert shown[key] == expected[key]
+    assert widget._row_parameter_values.get(row_id, {}) == {}
+
+
 # ---------------------------------------------------------------------------
 # Multi-row snapshot tests (Windows selection-collapse simulation)
 # ---------------------------------------------------------------------------

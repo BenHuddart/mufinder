@@ -18,8 +18,8 @@ The Job Dashboard is counted like a page, with one job listed: the tray's
 header strip and its jobs table.
 
 The same count runs on every parameter dialog a workflow opens, and each must
-have no unnamed control; each parameter row's Reset and Info buttons have
-names of their own, which say the row's keyword. It also runs on the quantum
+have no unnamed control; each parameter's ⓘ and Reset buttons have names of
+their own, which say the keyword. It also runs on the quantum
 analysis dialog across its tabs, whose help buttons follow the same
 ``Info on <thing>`` naming pattern.
 """
@@ -45,7 +45,7 @@ from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
 from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
 from mufinder.app.hyperfine_coupling_widget import HyperfineSourceRow
 from mufinder.app.magnetic_analysis_dialogs import NuclearRelaxationDialog
-from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.param_dialog import INFO_GLYPH, ParameterDialog
 from mufinder.app.quantum_corrections_widget import QuantumSourceRow
 from mufinder.app.workflow_controllers.energy_barriers import EnergyBarriersController
 from mufinder.app.workflow_controllers.hyperfine_coupling import HyperfineCouplingController
@@ -629,19 +629,22 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
     qapp.processEvents()
     try:
         assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
-        # Every row has a Reset and an Info button; each name says which keyword it acts on.
+        # Every keyword has an ⓘ, and every row that can change a Reset (shown once changed);
+        # each name says which keyword it acts on, a pair's Reset both of them.
         row_buttons = [
             widget.accessibleName()
             for widget in counted_controls(dialog)
-            if isinstance(widget, QPushButton) and widget.text() in {"Reset", "Info"}
+            if isinstance(widget, QToolButton) and widget.text() == INFO_GLYPH
         ]
+        infos = sorted(name.removeprefix("Info on ") for name in row_buttons)
         resets = sorted(
-            name.removeprefix("Reset ") for name in row_buttons if name.startswith("Reset ")
+            label
+            for button in dialog._reset_buttons.values()
+            for label in button.accessibleName().removeprefix("Reset ").split(" or ")
         )
-        infos = sorted(
-            name.removeprefix("Info on ") for name in row_buttons if name.startswith("Info on ")
-        )
-        assert resets and resets == infos and len(row_buttons) == 2 * len(resets), row_buttons
+        assert len(infos) == len(dialog._rows) and set(resets) <= set(infos), row_buttons
+        assert len(set(resets)) == len(resets), resets
+        assert all(name.startswith("Info on ") for name in row_buttons), row_buttons
         assert len(set(row_buttons)) == len(row_buttons), row_buttons
         assert dialog._task_display.accessibleName() == "Task"
         assert dialog._search_input.accessibleName() == "Search"

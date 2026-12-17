@@ -2053,6 +2053,7 @@ class SweepConvergenceWidget(QWidget):
                 intro_text=included_rows_text(self._DIALOG_ROW_NOUN, names),
                 intro_full_text=included_rows_text(self._DIALOG_ROW_NOUN, names, every=True),
                 species_options=self._parameter_species_options,
+                row_defaults={key: dict(self._default_params) for key in keys},
             ),
             parent=self,
         )

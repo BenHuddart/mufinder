@@ -204,9 +204,9 @@ def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
 
     Checks the dialog shrunk to its least width at its opening height and at its
     least height (where the vertical scroll bar can appear): the parameter table
-    must need no sideways scroll, and every visible row action button
-    (discovered through its accessible name in the scroll area's widget tree)
-    must lie inside the scroll-area viewport. An empty list means every control
+    must need no sideways scroll, and every visible row button (ⓘ, a Reset
+    shown on a changed row, Remove; found through its accessible name in the
+    scroll area's widget tree) must lie inside the scroll-area viewport. An empty list means every control
     stays on show.
     """
 
@@ -258,10 +258,8 @@ def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
                     f"at {size}: {name!r} spans {left}..{right} outside viewport width "
                     f"{viewport.width()}"
                 )
-        if not any(name.startswith("Reset ") for name in checked_names) or not any(
-            name.startswith("Info on ") for name in checked_names
-        ):
-            problems.append(f"at {size}: Reset/Info controls were not found ({checked_names!r})")
+        if not any(name.startswith("Info on ") for name in checked_names):
+            problems.append(f"at {size}: no Info control was found ({checked_names!r})")
     return problems
 
 

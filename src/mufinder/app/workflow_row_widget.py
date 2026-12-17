@@ -512,7 +512,14 @@ class RowTableWidget(QWidget):
     def _initial_default_params(self) -> dict[str, object]:
         raise NotImplementedError
 
-    def _draft_params_for_row(self, row_id: int) -> dict[str, object]:
+    def _draft_params_for_row(
+        self, row_id: int, own: Mapping[str, object] | None = None
+    ) -> dict[str, object]:
+        """Return the parameters row ``row_id`` would run with now.
+
+        ``own`` stands in for the row's own values; ``{}`` gives its defaults.
+        """
+
         raise NotImplementedError
 
     def _effective_params_for_row(
@@ -2001,9 +2008,7 @@ class RowTableWidget(QWidget):
             intro_text=self._dialog_intro_text(names),
             intro_full_text=self._dialog_intro_text(names, every=True),
             species_options=self._parameter_species_options,
-            row_default_overrides={
-                row_id: self._row_default_overrides(row_id) for row_id in row_ids
-            },
+            row_defaults={row_id: self._draft_params_for_row(row_id, {}) for row_id in row_ids},
             attach_extras=(
                 (
                     lambda dialog: self._attach_parameter_dialog_extras(
@@ -2019,6 +2024,12 @@ class RowTableWidget(QWidget):
         if result is None:
             return False
         for row_id, values in result.row_values.items():
+            # A reset parameter is no longer the row's own, whatever it stored.
+            self._row_parameter_values[row_id] = {
+                name: value
+                for name, value in self._row_parameter_values.get(row_id, {}).items()
+                if name not in result.reset_names
+            }
             self._row_parameter_values[row_id] = self._stored_row_values(row_id, values)
             self._row_added_advanced[row_id] = result.row_advanced[row_id]
         if result.extras is not None:
@@ -2552,7 +2563,9 @@ class RelaxationRowTableWidget(RowTableWidget):
         del row_id
         return {}
 
-    def _draft_params_for_row(self, row_id: int) -> dict[str, object]:
+    def _draft_params_for_row(
+        self, row_id: int, own: Mapping[str, object] | None = None
+    ) -> dict[str, object]:
         if self._row_is_read_only(row_id):
             # A read-only row shows what its run used and nothing else.
             # Layering today's defaults underneath would present parameters the
@@ -2574,7 +2587,7 @@ class RelaxationRowTableWidget(RowTableWidget):
         # row gets its suggested grid (matching the radio default).
         values = dict(self._default_params)
         values.update(self._row_default_overrides(row_id))
-        row_values = self._row_parameter_values.get(row_id, {})
+        row_values = self._row_parameter_values.get(row_id, {}) if own is None else own
         values.update(row_values)
         values = without_unset_optional_bools(values, self._specs_by_name)
         drop_explicit_conflicts(values, self._specs_by_name, explicit_names=set(row_values))

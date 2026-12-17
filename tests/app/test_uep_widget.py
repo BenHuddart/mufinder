@@ -466,10 +466,12 @@ def test_uep_widget_configure_row_uses_current_parameter_dialog_api(qapp, monkey
             preferred_exclusive: str | None = None,
             advanced_names: set[str],
             mixed_names: set[str],
+            defaults: Mapping[str, object] | None = None,
+            mixed_defaults: tuple[str, ...] = (),
             parent: object | None = None,
         ) -> None:
             del specs, workflow_stage, locked_values, intro_text, read_only, species_options
-            del preferred_exclusive, mixed_names, parent
+            del preferred_exclusive, mixed_names, defaults, mixed_defaults, parent
             calls.append(("values", dict(values)))
             calls.append(("advanced_names", tuple(sorted(advanced_names))))
 
@@ -534,10 +536,12 @@ def test_uep_widget_reopens_dialog_with_saved_row_values(qapp, monkeypatch) -> N
             preferred_exclusive: str | None = None,
             advanced_names: set[str],
             mixed_names: set[str],
+            defaults: Mapping[str, object] | None = None,
+            mixed_defaults: tuple[str, ...] = (),
             parent: object | None = None,
         ) -> None:
             del specs, workflow_stage, locked_values, intro_text, read_only, species_options
-            del preferred_exclusive, advanced_names, mixed_names, parent
+            del preferred_exclusive, advanced_names, mixed_names, defaults, mixed_defaults, parent
             seen_values.append(dict(values))
             self._payload = next(dialog_payloads)
 

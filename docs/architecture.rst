@@ -4113,19 +4113,33 @@ opened through ``mufinder.app.workflow_dialogs``):
   showing a ``Mixed`` placeholder when rows edited together differ), numeric
   controls, triplets and unit-aware float inputs.
 - Always-visible advanced rows such as ``Spin Polarized`` are never added to
-  ``added_advanced`` and carry no remove button; ``Reset`` restores each row to
-  the workflow's effective default for the targeted rows (the inherited source
-  relaxation setting on Quantum Corrections and Energy Barriers, falling back to
-  ``True`` for muonium or spin-bearing rows, and ``Unspecified`` otherwise).
+  ``added_advanced`` and carry no remove button.
+- ``Reset`` shows only on a row whose value differs from its default, and the
+  column keeps its width while it is hidden. It puts back the value the dialog
+  would show for the targeted rows with no setting of their own: the project's
+  default where there is one (the inherited source relaxation setting on
+  Quantum Corrections, Hyperfine Coupling and Energy Barriers, falling back to
+  ``True`` for muonium or spin-bearing rows for ``Spin Polarized``), else the
+  keyword's. A pristine, muon or UEP row reset that way stores nothing of its
+  own and follows the project's defaults again. Where the targeted rows'
+  defaults differ, each row goes back to its own and the parameter shows
+  ``mixed``. The ``Continue relaxation`` dialog resets to the run's inputs.
+- Each either/or pair (``basis_precision`` or ``cut_off_energy``,
+  ``kpoint_mp_grid`` or ``kpoint_mp_spacing``) is one row: a choice of the
+  keyword to set, with one value and one ``Reset`` for the pair. Which keyword is
+  stored and written is unchanged by the layout.
+- A task the dialog cannot change reads as words (``Geometry optimisation``),
+  with the keyword's value in its tooltip.
   Choosing ``Unspecified`` on a row with an underlying inherited or workflow
   default stores ``None`` for that row and clears the keyword via
   ``ParamTemplate.cleared_keywords`` so the rendered ``.param`` omits it.
-- Each parameter has a help dialog sourced from the keyword metadata.
-- Each parameter row's ``Reset`` and ``Info`` buttons, and the remove button
-  of a parameter added with ``+ Add parameter``, are named for screen readers
-  after the row's keyword as the row shows it: ``Reset Cutoff Energy``,
-  ``Info on Cutoff Energy``, and ``Remove`` with the keyword for an added
-  parameter.
+- Each parameter has a help dialog sourced from the keyword metadata, opened
+  by the ``ⓘ`` beside its name, a Tab stop of its own.
+- Each parameter's ``ⓘ`` and ``Reset`` buttons, and the remove button of a
+  parameter added with ``+ Add parameter``, are named for screen readers after
+  the keyword as the row shows it: ``Info on Cutoff Energy``, ``Reset Cutoff
+  Energy`` (``Reset Basis Precision or Cutoff Energy`` for a pair), and
+  ``Remove`` with the keyword for an added parameter.
 - The dialog returns structured values that map onto ``InputTemplate`` /
   ``JobPatch`` data, never raw text.
 - The search box only filters which rows are shown. Pressing ``OK`` with a
@@ -4156,7 +4170,7 @@ reader sees, through ``breakable``) only when that name is wider than a whole
 line; the tooltip breaks such a name the same way. The dialog's opening size is clamped to the screen (``clamped_size``), and its
 minimum width follows its parameter table (reserving room for the vertical
 scroll bar and frame/viewport margins, capped to the available screen width) so
-every visible row's ``Reset``, ``Info`` and remove controls stay on show without
+every visible row's ``ⓘ``, ``Reset`` and remove controls stay on show without
 a sideways scroll whenever the table fits the screen. Its minimum
 height is its layout's least height at the dialog's width, so a narrower dialog
 grows taller rather than draw this line, or any other wrapped line, over the

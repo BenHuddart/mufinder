@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from html import escape
 from typing import Any, Iterable
@@ -74,6 +74,25 @@ _ALWAYS_VISIBLE_ADVANCED_NAMES = ("spin_polarized",)
 # been configured yet and the dialog should default to a sensible choice).
 _PREFERRED_EXCLUSIVE_NAMES = ("cut_off_energy", "kpoint_mp_grid")
 
+#: The task in words, as the dialog shows it; any other task shows as its keyword value.
+_TASK_WORDS = {
+    "SINGLEPOINT": "Single-point energy",
+    "GEOMETRYOPTIMIZATION": "Geometry optimisation",
+    "TRANSITIONSTATESEARCH": "Transition-state search",
+    "MAGRES": "Magnetic resonance",
+    "PHONON": "Phonons",
+}
+
+#: The glyph of the button beside a parameter's name that opens its information.
+INFO_GLYPH = "\u24d8"
+
+#: What the "mixed" marker beside a value says, and what it says once Reset gives each row its own default.
+_MIXED_TOOLTIP = (
+    "The selected rows have different values for this parameter. "
+    "Each row keeps its own value unless you change it here."
+)
+_OWN_DEFAULTS_TOOLTIP = "Each selected row goes back to its own default, and the defaults differ."
+
 
 @dataclass(slots=True)
 class _DialogRow:
@@ -82,9 +101,11 @@ class _DialogRow:
     radio: QRadioButton | None
     locked: bool
     advanced: bool
-    # The widgets the search filter shows or hides. A remove button the row
-    # cannot use is left out so it stays hidden.
+    # The widgets the search filter shows or hides: the row's name and value
+    # cells, which the two keywords of an either-or pair share.
     cells: tuple[QWidget, ...] = ()
+    # The keyword's own editor with its remove button, shown while it is chosen.
+    member: QWidget | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,6 +446,8 @@ class ParameterDialog(QDialog):
         preferred_exclusive: str | None = None,
         advanced_names: Iterable[str] | None = None,
         mixed_names: Iterable[str] | None = None,
+        defaults: Mapping[str, Any] | None = None,
+        mixed_defaults: Iterable[str] = (),
         parent: QWidget | None = None,
     ) -> None:
         """Build the dialog and its rows once.
@@ -437,6 +460,13 @@ class ParameterDialog(QDialog):
         Each exclusive group's
         choice therefore comes from the seed alone, never from the defaults of
         editors built along the way.
+
+        ``defaults`` are the values a row with none of its own takes, which
+        Reset puts back (the keyword's own default for a parameter not in it);
+        an either-or pair goes back to whichever of its two is in it, or to
+        neither. Without ``defaults`` Reset puts back what the dialog opened
+        with. ``mixed_defaults`` names the parameters whose default differs
+        between the rows being edited: resetting one gives each row its own.
         """
 
         super().__init__(parent)
@@ -497,6 +527,12 @@ class ParameterDialog(QDialog):
         self._mixed_names: set[str] = set()
         self._mixed_markers: dict[str, QLabel] = {}
         self._reset_names: set[str] = set()
+        self._defaults_given = defaults is not None
+        self._reset_values: dict[str, Any] = dict(defaults or {})
+        self._mixed_defaults = frozenset(mixed_defaults)
+        # Without given defaults, the pair choices the dialog opened with.
+        self._default_choices: frozenset[str] | None = None
+        self._reset_buttons: dict[str, QPushButton] = {}
 
         root = QVBoxLayout(self)
 
@@ -544,9 +580,10 @@ class ParameterDialog(QDialog):
             task_row.addWidget(self._task_editor, 1)
             task_control = self._task_editor
         else:
-            self._task_display = QLineEdit(self._task)
-            self._task_display.setReadOnly(True)
+            # A task the dialog cannot change reads as words, not as a field.
+            self._task_display = QLabel(_TASK_WORDS.get(self._task, self._task), self)
             self._task_display.setAccessibleName("Task")
+            self._task_display.setToolTip(f"TASK : {self._task}")
             task_row.addWidget(self._task_display, 1)
             task_control = self._task_display
         root.addLayout(task_row)
@@ -571,8 +608,6 @@ class ParameterDialog(QDialog):
         self._table_layout.setColumnStretch(0, 2)
         self._table_layout.setColumnStretch(1, 4)
         self._table_layout.setColumnStretch(2, 0)
-        self._table_layout.setColumnStretch(3, 0)
-        self._table_layout.setColumnStretch(4, 0)
         self._scroll_area.setWidget(self._table_widget)
         # QScrollArea handles its content widget's LayoutRequest internally without
         # propagating it to the dialog; observe it so in-table width changes keep
@@ -609,6 +644,7 @@ class ParameterDialog(QDialog):
         self._task_control = task_control
         self._rows_deferred = False
         self._rebuild_rows(preserve_current=False)
+        self._capture_opening_defaults()
 
     def _build_workflow_rows(self) -> tuple[WorkflowTableRow, ...]:
         """Return this dialog's rows that hold no keyword, parented to the table widget.
@@ -652,7 +688,20 @@ class ParameterDialog(QDialog):
         # Recompute exclusive defaults from newly provided values.
         self._preferred_exclusive = preferred_exclusive
         self._exclusive_selection.clear()
+        if not self._defaults_given:
+            self._reset_values = dict(self._values)
         self._rebuild_rows(preserve_current=False)
+        self._capture_opening_defaults()
+
+    def _capture_opening_defaults(self) -> None:
+        """Without given defaults, make the pair choices the dialog shows now Reset's."""
+
+        if self._rows_deferred or self._defaults_given:
+            return
+        self._default_choices = frozenset(
+            name for name in self._exclusive_selection.values() if name is not None
+        )
+        self._refresh_reset_buttons()
 
     def set_mixed_names(self, names: Iterable[str]) -> None:
         """Mark parameters whose value differs between the rows being edited.
@@ -1057,17 +1106,25 @@ class ParameterDialog(QDialog):
         query = self._search_input.text().strip().lower()
         return not query or self._matches_search(self._specs_by_name[name], query)
 
+    def _row_shown(self, name: str) -> bool:
+        """Whether the search shows ``name``'s row: a pair's while either keyword matches."""
+
+        return any(
+            self._row_matches_search(member) for member in self._group_key_for_name(name) or (name,)
+        )
+
     def _displayed_names(self) -> list[str]:
         """Return the rows currently shown, i.e. those matching the search."""
 
-        return [name for name in self._rows if self._row_matches_search(name)]
+        return [name for name in self._rows if self._row_shown(name)]
 
     def _apply_search_filter(self) -> None:
         # Hidden grid rows collapse to no height, so filtered rows leave no gap.
         for name, row in self._rows.items():
-            shown = self._row_matches_search(name)
+            shown = self._row_shown(name)
             for widget in row.cells:
                 widget.setVisible(shown)
+        self._refresh_reset_buttons()
         query = self._search_input.text().strip().lower()
         for workflow_row in self._workflow_rows:
             if workflow_row.search_text is not None:
@@ -1153,53 +1210,67 @@ class ParameterDialog(QDialog):
         parameter_header.setObjectName("parameterHeader")
         value_header = QLabel("Value")
         value_header.setObjectName("valueHeader")
-        reset_header = QLabel("Reset")
-        reset_header.setObjectName("resetHeader")
-        info_header = QLabel("Info")
-        info_header.setObjectName("infoHeader")
 
         self._table_layout.addWidget(parameter_header, 0, 0)
         self._table_layout.addWidget(value_header, 0, 1)
-        self._table_layout.addWidget(reset_header, 0, 2)
-        self._table_layout.addWidget(info_header, 0, 3)
-        self._table_layout.addWidget(QLabel(""), 0, 4)
 
+        self._reset_buttons.clear()
         row_indexes, workflow_row_indexes, row_count = self._table_row_indexes(visible_names)
+        # The name and value cells of each table row; an either-or pair shares one.
+        shared_cells: dict[int, tuple[QWidget, QVBoxLayout, QWidget, QHBoxLayout]] = {}
         for name in visible_names:
             row_index = row_indexes[name]
             spec = self._specs_by_name[name]
             group_key = self._group_key_for_name(name)
+            label_text = spec.label or spec.name.upper()
+            first_in_row = row_index not in shared_cells
+            if first_in_row:
+                # A pair's two names stand one above the other, each with its ⓘ.
+                name_cell = QWidget(self._table_widget)
+                name_layout = QVBoxLayout(name_cell)
+                name_layout.setContentsMargins(0, 0, 0, 0)
+                value_cell = QWidget(self._table_widget)
+                value_layout = QHBoxLayout(value_cell)
+                value_layout.setContentsMargins(0, 0, 0, 0)
+                shared_cells[row_index] = (name_cell, name_layout, value_cell, value_layout)
+                self._table_layout.addWidget(name_cell, row_index, 0)
+                self._table_layout.addWidget(value_cell, row_index, 1)
+            name_cell, name_layout, value_cell, value_layout = shared_cells[row_index]
 
             radio: QRadioButton | None = None
-            label_text = spec.label or spec.name.upper()
             if group_key is not None:
-                label_widget = QWidget(self._table_widget)
-                label_layout = QHBoxLayout(label_widget)
-                label_layout.setContentsMargins(0, 0, 0, 0)
-                radio = QRadioButton(label_widget)
+                radio = QRadioButton(label_text, name_cell)
                 radio.setAccessibleName(label_text)
                 radio.setChecked(self._exclusive_selection.get(group_key) == name)
                 radio.setEnabled(self._is_name_editable(name))
                 radio.toggled.connect(
                     lambda checked, g=group_key, n=name: self._on_exclusive_toggled(g, n, checked)
                 )
-                # Each row's radio lives under its own label container; Qt
-                # only auto-excludes siblings of the same parent, so we
-                # explicitly register every radio in this group's
-                # QButtonGroup to get cross-row mutual exclusion.
+                # The radios of a pair have no shared layout of their own, so a
+                # QButtonGroup makes choosing one unchoose the other.
                 button_group = self._exclusive_button_groups.get(group_key)
                 if button_group is None:
                     button_group = QButtonGroup(self)
                     button_group.setExclusive(True)
                     self._exclusive_button_groups[group_key] = button_group
                 button_group.addButton(radio)
-                label_layout.addWidget(radio)
-                label_layout.addWidget(QLabel(label_text, label_widget))
-                label_layout.addStretch(1)
+                name_widget: QWidget = radio
             else:
-                label_widget = QLabel(label_text, self._table_widget)
-
-            self._table_layout.addWidget(label_widget, row_index, 0)
+                name_widget = QLabel(label_text, name_cell)
+            # The information on the parameter is one button beside its name.
+            info_button = QToolButton(name_cell)
+            info_button.setText(INFO_GLYPH)
+            info_button.setAutoRaise(True)
+            info_button.setAccessibleName(f"Info on {label_text}")
+            info_button.setToolTip(f"Info on {label_text}")
+            info_button.clicked.connect(
+                lambda _checked=False, row_spec=spec: self._show_help(row_spec)
+            )
+            name_line = QHBoxLayout()
+            name_line.addWidget(name_widget)
+            name_line.addWidget(info_button)
+            name_line.addStretch(1)
+            name_layout.addLayout(name_line)
 
             locked = self._is_locked_name(name)
             editor: ParamEditorBase | None = None
@@ -1225,7 +1296,7 @@ class ParameterDialog(QDialog):
                     self._table_widget,
                     species_options=self._species_options,
                 )
-                self._row_default_values[name] = self._default_editor_value(spec)
+                self._row_default_values[name] = self._reset_editor_value(editor)
                 if name in self._values:
                     try:
                         editor.set_value(self._values[name])
@@ -1244,48 +1315,29 @@ class ParameterDialog(QDialog):
                 elif not self._is_name_editable(name):
                     editor.setEnabled(False)
                 value_widget = editor
-                if self._mixed_names:
+                if self._mixed_names or self._mixed_defaults:
                     # The editor cannot show several values at once, so a
                     # marker beside it says the rows differ; it is hidden once
                     # the parameter is edited.
                     value_widget = QWidget(self._table_widget)
-                    value_layout = QHBoxLayout(value_widget)
-                    value_layout.setContentsMargins(0, 0, 0, 0)
-                    value_layout.addWidget(editor, 1)
+                    marked_layout = QHBoxLayout(value_widget)
+                    marked_layout.setContentsMargins(0, 0, 0, 0)
+                    marked_layout.addWidget(editor, 1)
                     marker = QLabel("mixed", value_widget)
                     marker.setObjectName("mixedValueMarker")
-                    marker.setToolTip(
-                        "The selected rows have different values for this parameter. "
-                        "Each row keeps its own value unless you change it here."
-                    )
+                    marker.setToolTip(_MIXED_TOOLTIP)
                     marker.setVisible(self._is_untouched_mixed(name))
-                    value_layout.addWidget(marker)
+                    marked_layout.addWidget(marker)
                     self._mixed_markers[name] = marker
 
-            self._table_layout.addWidget(value_widget, row_index, 1)
-
-            # Every row has its own Reset, Info and Remove, so each name says which row.
-            reset_button = QPushButton("Reset", self._table_widget)
-            reset_button.setAccessibleName(f"Reset {label_text}")
-            reset_button.setMaximumWidth(scaled_to_text(58))
-            reset_button.setEnabled(
-                self._is_name_editable(name) and not locked and editor is not None
-            )
-            if self._is_name_editable(name) and not locked and editor is not None:
-                reset_button.clicked.connect(
-                    lambda _checked=False, param=name: self._reset_parameter(param)
-                )
-            self._table_layout.addWidget(reset_button, row_index, 2)
-
-            info_button = QPushButton("Info", self._table_widget)
-            info_button.setAccessibleName(f"Info on {label_text}")
-            info_button.setMaximumWidth(scaled_to_text(52))
-            info_button.clicked.connect(
-                lambda _checked=False, row_spec=spec: self._show_help(row_spec)
-            )
-            self._table_layout.addWidget(info_button, row_index, 3)
-
-            remove_button = QToolButton(self._table_widget)
+            # The keyword's value with its remove button; of a pair, only the
+            # chosen keyword's shows.
+            member = QWidget(value_cell)
+            member_layout = QHBoxLayout(member)
+            member_layout.setContentsMargins(0, 0, 0, 0)
+            value_widget.setParent(member)
+            member_layout.addWidget(value_widget, 1)
+            remove_button = QToolButton(member)
             remove_button.setText("x")
             remove_button.setAccessibleName(f"Remove {label_text}")
             can_remove = (
@@ -1300,7 +1352,25 @@ class ParameterDialog(QDialog):
                 remove_button.clicked.connect(
                     lambda _checked=False, param=name: self._remove_advanced(param)
                 )
-            self._table_layout.addWidget(remove_button, row_index, 4)
+            member_layout.addWidget(remove_button)
+            value_layout.addWidget(member, 1)
+
+            if self._is_name_editable(name) and not locked and editor is not None:
+                if first_in_row:
+                    reset_button = QPushButton("Reset", self._table_widget)
+                    reset_button.setAccessibleName(f"Reset {label_text}")
+                    reset_button.setMaximumWidth(scaled_to_text(58))
+                    reset_button.clicked.connect(
+                        lambda _checked=False, param=name: self._reset_parameter(param)
+                    )
+                    self._table_layout.addWidget(reset_button, row_index, 2)
+                    self._reset_buttons[name] = reset_button
+                elif group_key is not None and group_key[0] in self._reset_buttons:
+                    # One Reset puts the whole pair back.
+                    reset_button = self._reset_buttons[group_key[0]]
+                    reset_button.setAccessibleName(
+                        f"{reset_button.accessibleName()} or {label_text}"
+                    )
 
             self._rows[name] = _DialogRow(
                 spec=spec,
@@ -1308,15 +1378,12 @@ class ParameterDialog(QDialog):
                 radio=radio,
                 locked=locked,
                 advanced=self._is_advanced_name(name),
-                cells=(
-                    label_widget,
-                    value_widget,
-                    reset_button,
-                    info_button,
-                    *((remove_button,) if can_remove else ()),
-                ),
+                cells=(name_cell, value_cell),
+                member=member,
             )
 
+        for group_key in self._exclusive_groups:
+            self._show_chosen(group_key)
         for button_group in self._exclusive_button_groups.values():
             keep_tab_on_chosen_option(button_group)
         self._place_workflow_rows(workflow_row_indexes)
@@ -1347,8 +1414,20 @@ class ParameterDialog(QDialog):
         workflow_row_indexes = [0] * len(self._workflow_rows)
         next_index = 1
         for name in visible_names:
-            row_indexes[name] = next_index
-            next_index += 1
+            # The two keywords of an either-or pair share one row.
+            partner = next(
+                (
+                    member
+                    for member in self._group_key_for_name(name) or ()
+                    if member in row_indexes
+                ),
+                None,
+            )
+            if partner is not None:
+                row_indexes[name] = row_indexes[partner]
+            else:
+                row_indexes[name] = next_index
+                next_index += 1
             for position in below.get(name, ()):
                 workflow_row_indexes[position] = next_index
                 next_index += 1
@@ -1360,7 +1439,7 @@ class ParameterDialog(QDialog):
     def _place_workflow_rows(self, row_indexes: list[int]) -> None:
         for workflow_row, row_index in zip(self._workflow_rows, row_indexes, strict=True):
             self._table_layout.addWidget(workflow_row.label, row_index, 0)
-            self._table_layout.addWidget(workflow_row.value, row_index, 1, 1, 4)
+            self._table_layout.addWidget(workflow_row.value, row_index, 1, 1, 2)
 
     def _show_help(self, spec: KeywordSpec) -> None:
         dialog = ParameterHelpDialog(spec, self)
@@ -1416,74 +1495,153 @@ class ParameterDialog(QDialog):
             if member_row is not None and member_row.editor is not None:
                 member_row.editor.setEnabled(False)
 
-    def _reset_parameter(self, name: str) -> None:
-        row = self._rows.get(name)
-        if row is None or row.editor is None:
-            return
+    def _reset_editor_value(self, editor: ParamEditorBase) -> object:
+        """Return the value Reset gives ``editor``, read back from it, leaving it as it was.
 
-        if name not in self._row_default_values:
-            return
-        default_value = self._row_default_values[name]
+        The row's default when there is one (see ``defaults``), else the keyword's.
+        """
 
-        group_key = self._group_key_for_name(name)
-        selected = self._exclusive_selection.get(group_key) if group_key is not None else None
-        is_inactive_partner = group_key is not None and selected is not None and selected != name
-        clears_unseeded_group = (
-            group_key is not None
-            and group_key in self._unseeded_exclusive_groups
-            and not is_inactive_partner
+        name = editor.spec.name
+        if name not in self._reset_values:
+            return self._default_editor_value(editor.spec)
+        shown = editor.value()
+        try:
+            editor.set_value(self._reset_values[name])
+            default = editor.value()
+            editor.set_value(shown)
+        except (TypeError, ValueError):
+            return self._default_editor_value(editor.spec)
+        return default
+
+    def _default_member(self, group_key: tuple[str, ...]) -> str | None:
+        """The keyword of an either-or pair that Reset chooses, or ``None`` for neither."""
+
+        if self._default_choices is not None:
+            return next((name for name in group_key if name in self._default_choices), None)
+        return next(
+            (
+                name
+                for name in group_key
+                if name in self._reset_values or name in self._mixed_defaults
+            ),
+            None,
         )
 
-        if clears_unseeded_group and (self._is_untouched_mixed(name) or selected is not None):
-            assert group_key is not None
-            group_labels = ", ".join(
-                self._specs_by_name[member].label or member.upper() for member in group_key
-            )
-            if self._is_untouched_mixed(name):
-                title = "Reset mixed parameters"
-                text = "Reset these parameters for every selected row?"
-                detail = (
-                    f"The selected rows hold different settings for {group_labels}. "
-                    "Resetting clears row overrides for this group so workflow defaults apply."
-                )
-            else:
-                title = "Reset parameter group"
-                text = "Reset these parameters to workflow defaults?"
-                detail = (
-                    f"Resetting clears settings for {group_labels} and restores the workflow "
-                    "default."
-                )
-            if not workflow_table_utils.confirm_destructive(
-                self,
-                title,
-                text,
-                detail,
-                accept_label="Reset",
-                reject_label="Keep current values",
-            ):
-                return
+    def _differs_from_default(self, name: str) -> bool:
+        """Whether Reset would change ``name``'s row, a pair's choice included."""
 
-        if clears_unseeded_group:
-            assert group_key is not None
+        group_key = self._group_key_for_name(name)
+        members = group_key or (name,)
+        if any(self._is_untouched_mixed(member) for member in members):
+            # The rows differ; after Reset each already holds its own default.
+            return not self._reset_names.intersection(members) and not any(
+                member in self._mixed_defaults for member in members
+            )
+        if group_key is not None:
+            chosen = self._exclusive_selection.get(group_key)
+            if chosen != self._default_member(group_key):
+                return True
+            if chosen is None:
+                return False
+            name = chosen
+        editor = self._rows[name].editor
+        return editor is not None and editor.value() != self._row_default_values.get(name)
+
+    def _refresh_reset_buttons(self) -> None:
+        """Show each row's Reset only while Reset would change the row.
+
+        A hidden Reset keeps its room while its row shows, so the rows never
+        move as it comes and goes.
+        """
+
+        for name, button in self._reset_buttons.items():
+            shown = self._row_shown(name)
+            policy = button.sizePolicy()
+            policy.setRetainSizeWhenHidden(shown)
+            button.setSizePolicy(policy)
+            button.setVisible(shown and self._differs_from_default(name))
+
+    def _show_chosen(self, group_key: tuple[str, ...]) -> None:
+        """Show the editor of a pair's chosen keyword, or of its first when neither is."""
+
+        chosen = self._exclusive_selection.get(group_key) or group_key[0]
+        for member in group_key:
+            row = self._rows.get(member)
+            if row is not None and row.member is not None:
+                row.member.setVisible(member == chosen)
+
+    def _reset_parameter(self, name: str) -> None:
+        """Put ``name``'s row back to its default; a pair's goes back as a whole."""
+
+        group_key = self._group_key_for_name(name)
+        members = group_key or (name,)
+        if any(
+            self._rows.get(member) is None or self._rows[member].editor is None
+            for member in members
+        ):
+            return
+        chosen = name if group_key is None else self._default_member(group_key)
+
+        if group_key is not None and chosen is None:
+            # The default is neither of the pair, so Reset clears the choice.
+            if self._is_untouched_mixed(name) or self._exclusive_selection.get(group_key):
+                group_labels = ", ".join(
+                    self._specs_by_name[member].label or member.upper() for member in group_key
+                )
+                if self._is_untouched_mixed(name):
+                    title = "Reset mixed parameters"
+                    text = "Reset these parameters for every selected row?"
+                    detail = (
+                        f"The selected rows hold different settings for {group_labels}. "
+                        "Resetting clears row overrides for this group so workflow defaults apply."
+                    )
+                else:
+                    title = "Reset parameter group"
+                    text = "Reset these parameters to workflow defaults?"
+                    detail = (
+                        f"Resetting clears settings for {group_labels} and restores the "
+                        "workflow default."
+                    )
+                if not workflow_table_utils.confirm_destructive(
+                    self,
+                    title,
+                    text,
+                    detail,
+                    accept_label="Reset",
+                    reject_label="Keep current values",
+                ):
+                    return
             self._unselect_exclusive_group(group_key)
             self._reset_names.update(group_key)
             self._mark_edited(name)
+            self._show_chosen(group_key)
+            self._refresh_reset_buttons()
             return
 
-        try:
-            row.editor.set_value(default_value)
-        except (TypeError, ValueError):
-            return
-
-        self._values[name] = row.editor.value()
+        assert chosen is not None
+        row = self._rows[chosen]
+        assert row.editor is not None
+        if row.radio is not None:
+            row.radio.setChecked(True)
+        self._mark_edited(chosen)
+        if chosen in self._mixed_defaults:
+            # Each row goes back to its own default, so the rows differ again.
+            self._mixed_names.add(chosen)
+            row.editor.set_mixed(True)
+            marker = self._mixed_markers.get(chosen)
+            if marker is not None:
+                marker.setToolTip(_OWN_DEFAULTS_TOOLTIP)
+            self._refresh_mixed_markers()
+        else:
+            try:
+                row.editor.set_value(self._row_default_values[chosen])
+            except (TypeError, ValueError):
+                return
+            self._values[chosen] = row.editor.value()
         # Resetting is a deliberate choice of the default for every row, even
-        # when the editor already showed it and so emitted no change. The
-        # inactive member of an either/or pair is the exception: its value is
-        # not collected, so resetting it chooses nothing, and treating it as a
-        # choice would write the pair's active member to every row.
-        if not is_inactive_partner:
-            self._reset_names.add(name)
-            self._mark_edited(name)
+        # when the editor already showed it and so emitted no change.
+        self._reset_names.update(members)
+        self._refresh_reset_buttons()
 
     def _build_exclusive_groups(self, visible_names: list[str]) -> None:
         editable_names = [name for name in visible_names if not self._is_locked_name(name)]
@@ -1621,6 +1779,7 @@ class ParameterDialog(QDialog):
         self._reset_names.discard(name)
         self._mark_edited(name)
         self._on_editor_changed()
+        self._refresh_reset_buttons()
 
     def _on_editor_changed(self) -> None:
         self._capture_editor_values()
@@ -1638,6 +1797,8 @@ class ParameterDialog(QDialog):
             if row is None or row.editor is None:
                 continue
             row.editor.setEnabled(candidate == name and self._is_name_editable(candidate))
+        self._show_chosen(group_key)
+        self._refresh_reset_buttons()
 
     def _available_advanced_specs(self) -> list[KeywordSpec]:
         shown = set(self._visible_names())

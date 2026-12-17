@@ -122,13 +122,15 @@ Application shell
 - In a CASTEP parameter dialog, Tab goes through the controls
   above the parameter table, including the search box, then each shown
   parameter row from top to bottom, left to right along the row (its choice
-  button, value, ``Reset``, ``Info`` and remove button), then
-  ``+ Add parameter``, anything below it, and the dialog's buttons. Rows the
-  search hides are skipped, and the order is kept as parameters are added and
-  removed. Of an either-or pair, such as ``Basis Precision`` and
-  ``Cutoff Energy``, only the chosen option's choice button is a stop, or,
-  while the search hides the chosen option or it cannot be changed, the first
-  option shown that can; the arrow keys move the choice. In a read-only dialog
+  button, the ``ⓘ`` beside its name that opens what the parameter means, its
+  value, remove button and ``Reset``), then ``+ Add parameter``, anything below
+  it, and the dialog's buttons. ``Reset`` shows only on a row you have changed
+  from its default, and puts back the project's value, or else the keyword's.
+  Rows the search hides are skipped, and the order is kept as parameters are
+  added and removed. An either-or pair, such as ``Basis Precision`` or
+  ``Cutoff Energy``, is one row with a choice of which to set; only the chosen
+  option's choice button is a stop, or, while it cannot be changed, the first
+  option that can; the arrow keys move the choice. In a read-only dialog
   with more rows than fit, the table itself is a stop, so the arrow and page
   keys can scroll it.
 - The project home reminds you what the project has found and where you left

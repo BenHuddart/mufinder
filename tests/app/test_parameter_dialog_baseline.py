@@ -15,10 +15,10 @@ no parameter that is already a row in the dialog; Configure and Inspect
 titles follow one pattern, in sentence case (``docs/ui_text.rst``); the dialog
 names the rows it applies to; made as short as it goes at each of several
 widths from the narrowest, the dialog shows every wrapped line above and below
-its rows in full; at its least width every row's ``Reset`` and ``Info`` controls
-stay on show without a sideways scroll; OK is the default
+its rows in full; at its least width every row's ⓘ, and the ``Reset`` of
+every changed row, stay on show without a sideways scroll; OK is the default
 button and Escape cancels; a read-only dialog changes nothing when it is
-accepted; and the row writes the same `.cell` and `.param` for the same
+accepted; and the row writes the same ``.cell`` and ``.param`` for the same
 settings, kept under ``tests/data/parameter_dialog_inputs/``, however the
 dialog shows them (a missing file is written and the test fails once). ``tests/app/test_accessible_names.py`` and
 ``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
@@ -288,6 +288,11 @@ def test_every_row_control_stays_on_show_at_the_least_width(
     found: dict[str, object] = {}
 
     def _shrink(dialog: ParameterDialog) -> None:
+        # Changed rows show their Reset, which must stay on show too.
+        _other_choices(dialog)
+        found["resets"] = [
+            name for name, button in dialog._reset_buttons.items() if not button.isHidden()
+        ]
         try:
             found["hidden"] = hidden_row_controls_at_least_width(dialog)
         finally:
@@ -296,7 +301,7 @@ def test_every_row_control_stays_on_show_at_the_least_width(
 
     _open_dialog(scene, monkeypatch, rows=(0,), on_open=_shrink, accept=False)
 
-    require("hidden" in found, "the dialog was not measured")
+    require("hidden" in found and found["resets"], found)
     assert found["hidden"] == []
 
 
@@ -425,6 +430,14 @@ def _other_choices(dialog: ParameterDialog) -> None:
         tolerance.editor.set_value(ValueWithUnit(value.value / 10, value.unit))
 
 
+def _reset_every_changed_row(dialog: ParameterDialog) -> None:
+    # Reset shows on each row that differs from its default; take it on every one.
+    for button in list(dialog._reset_buttons.values()):
+        if not button.isHidden():
+            button.click()
+    require(all(button.isHidden() for button in dialog._reset_buttons.values()), "Reset left")
+
+
 ANSWERS = {"as_opened": _as_opened, "other_choices": _other_choices}
 
 
@@ -450,7 +463,7 @@ def _written_inputs(scene: Scene, monkeypatch) -> str:
     return "".join(parts)
 
 
-@pytest.mark.parametrize("answer", ANSWERS)
+@pytest.mark.parametrize("answer", [*ANSWERS, "reset"])
 @pytest.mark.parametrize("project_defaults", [False, True], ids=["no_defaults", "defaults"])
 @pytest.mark.parametrize("workflow", cases("written_inputs_unchanged"))
 def test_the_written_inputs_follow_the_settings_not_the_dialog(
@@ -466,18 +479,25 @@ def test_the_written_inputs_follow_the_settings_not_the_dialog(
         require(scene.document.project.recommended_kpoint_grid == (4, 4, 4), "no grid")
     opened: list[ParameterDialog] = []
 
+    answers = [_other_choices, _reset_every_changed_row] if answer == "reset" else [ANSWERS[answer]]
+
     def _exec(dialog: ParameterDialog) -> int:
+        answers[len(opened)](dialog)
         opened.append(dialog)
-        ANSWERS[answer](dialog)
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ParameterDialog, "exec", _exec)
-    configure_rows(scene, [0])
-    require(len(opened) == 1, f"{len(opened)} dialogs opened")
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    for _answer in answers:
+        configure_rows(scene, [0])
+    require(len(opened) == len(answers), f"{len(opened)} dialogs opened")
 
     written = _written_inputs(scene, monkeypatch)
     defaults = "defaults" if project_defaults else "no_defaults"
     expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-{answer}.txt"
+    if answer == "reset":
+        # Reset after other choices writes what the unchanged row writes.
+        expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-as_opened.txt"
     if not expected.exists():
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_text(written, encoding="utf-8")

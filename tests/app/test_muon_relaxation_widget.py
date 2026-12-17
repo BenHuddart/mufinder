@@ -1543,13 +1543,14 @@ def test_mixed_positive_and_muonium_batch_reset_restores_each_rows_own_spin_defa
         MUONIUM_CHARGE_STATE: True,
     }
 
-    # Clicking Reset then immediately re-selecting Unspecified (index stays 0, so Qt emits activated)
+    # Reset returns each row to its own default, shown mixed; then choosing Unspecified
     # clears the pending per-row reset and applies Unspecified to both rows.
     def _reset_then_reselect_unspecified(dialog: ParameterDialog) -> QDialog.DialogCode:
         dialog._reset_parameter("spin_polarized")
         assert dialog.reset_names() == frozenset({"spin_polarized"})
         editor = dialog._rows["spin_polarized"].editor
-        assert editor._combo.currentIndex() == 0
+        assert editor._combo.currentIndex() == -1
+        editor._combo.setCurrentIndex(0)
         editor._combo.activated.emit(0)
         assert dialog.reset_names() == frozenset()
         return QDialog.DialogCode.Accepted
