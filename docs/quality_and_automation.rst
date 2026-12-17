@@ -289,6 +289,10 @@ to have a job through ``Run selected locally`` with a recording runner (so each
 job has its input folder on disk and nothing runs) and puts each job in its
 state.
 
+The row-label tests wait for the main window to be active again after
+reopening a project. On the offscreen Qt platform, closing the progress
+dialog for a slow load can leave the cell editor without keyboard focus.
+
 ``tests/app/test_job_table_baseline.py`` runs one contract against every
 registered table, one test per clause and table: every removal entry point (the row's
 control, Remove selected, Delete, Backspace, the row menu) asks before anything
