@@ -1023,7 +1023,8 @@ def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(
             assert _continue_button(dialog).isEnabled()
             assert dialog._blocked_label.isHidden()
             assert dialog._rows["cut_off_energy"].editor.isEnabled()
-            assert dialog.layout().indexOf(dialog._locked_label) == -1
+            dialog.show()
+            assert not dialog._locked_label.isVisible()
             return
         assert not _continue_button(dialog).isEnabled()
         assert not dialog._blocked_label.isHidden()

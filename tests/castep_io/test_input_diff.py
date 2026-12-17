@@ -75,6 +75,11 @@ def test_unit_case_and_the_default_unit_are_not_a_change() -> None:
         hartree = f"CUT_OFF_ENERGY : {hartrees} Ha"
         assert diff_input_text("CUT_OFF_ENERGY : 500 eV", hartree, "param") == ()
         assert diff_input_text("CUT_OFF_ENERGY : 501 eV", hartree, "param") != ()
+    rydberg = f"CUT_OFF_ENERGY : {30.9 * HARTREE_EV / 2:.12g} eV"
+    assert diff_input_text("CUT_OFF_ENERGY : 30.9 Ry", rydberg, "param") == ()
+    # In one unit, any difference in the number is a change.
+    spacings = ("KPOINT_MP_SPACING : 0.03333333333", "KPOINT_MP_SPACING : 0.03333333334")
+    assert diff_input_text(*spacings, "cell") != ()
     spacing = f"KPOINT_MP_SPACING : {0.05 * BOHR_RADIUS_ANGSTROM:.12g} 1/bohr"
     assert diff_input_text("KPOINT_MP_SPACING : 0.05 1/ang", spacing, "cell") == ()
 

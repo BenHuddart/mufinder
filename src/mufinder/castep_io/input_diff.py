@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import re
 from typing import Literal
@@ -143,19 +144,48 @@ _UNIT_SCALES: dict[str, tuple[str, float]] = {
 }
 
 
-def _comparable_physical(value: float, unit: str) -> tuple[str, float, str]:
-    """Return a physical value in its quantity's reference unit, to 9 significant figures.
+#: How far apart, relatively, two values in different units of one quantity
+#: may be and still be the same value: the writers give 12 significant figures.
+_CONVERTED_TOLERANCE = 1e-10
 
-    Fewer figures than the writers' 12, so a value converted, written and
-    converted back compares equal to the value it came from.
+
+@dataclass(frozen=True, eq=False)
+class _PhysicalValue:
+    """A physical value as it compares: exactly in one unit, converted across units.
+
+    Two values in the same unit are equal only when their numbers are, as on
+    any other line. Values in two units of one quantity are equal when they
+    agree, in the quantity's reference unit, to the precision the writers
+    give, so ``500 eV`` and the same cutoff written in Ha are one value.
     """
+
+    value: float
+    unit: str
+    quantity: str | None
+    reference: float
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _PhysicalValue):
+            return NotImplemented
+        if self.unit == other.unit:
+            return self.value == other.value
+        if self.quantity is None or self.quantity != other.quantity:
+            return False
+        return math.isclose(self.reference, other.reference, rel_tol=_CONVERTED_TOLERANCE)
+
+    def __hash__(self) -> int:
+        return hash(self.quantity or self.unit)
+
+
+def _comparable_physical(value: float, unit: str) -> _PhysicalValue:
+    """Return a physical value as it compares (:class:`_PhysicalValue`)."""
 
     name = "".join(unit.split()).casefold()
     scale = _UNIT_SCALES.get(name)
     if scale is None:
-        return ("physical", float(value), name)
+        return _PhysicalValue(float(value), name, None, float(value))
     quantity, size = scale
-    return ("physical", float(f"{float(value) * size:.9g}"), quantity)
+    return _PhysicalValue(float(value), name, quantity, float(value) * size)
 
 
 def _comparable_parsed_value(

@@ -375,7 +375,9 @@ class ContinueRelaxationDialog(ParameterDialog):
                     cancel_button.setAutoDefault(True)
 
         insert_index = root.count() - 1
-        if not checkpoint_absent:
+        if checkpoint_absent:
+            self._locked_label.hide()
+        else:
             root.insertWidget(insert_index, self._locked_label)
             insert_index += 1
         if self._constraint_note_label is not None:
