@@ -666,10 +666,17 @@ class _SpareColumnWidthDistributor(QObject):
         flex_weights: dict[int, int],
         *,
         extra_padding: int = 0,
+        maximum_floors: Mapping[int, int] | None = None,
+        cache_floors: bool = False,
     ) -> None:
         super().__init__(table)
         self._flex_weights = dict(flex_weights)
         self._extra_padding = max(0, int(extra_padding))
+        self._maximum_floors = dict(maximum_floors or {})
+        # With cache_floors, each measured column's content width until its
+        # data changes, rows come or go, or the font or style changes.
+        self._cache_floors = cache_floors
+        self._measured: dict[int, int] = {}
         self._interactive_columns: set[int] = set()
         self._pending_initial_base: set[int] = set()
         self._original_modes: dict[int, QHeaderView.ResizeMode] = {}
@@ -701,8 +708,8 @@ class _SpareColumnWidthDistributor(QObject):
 
         model = table.model()
         if model is not None:
+            self._connections.append(model.dataChanged.connect(self._on_data_changed))
             for signal in (
-                model.dataChanged,
                 model.rowsInserted,
                 model.rowsRemoved,
                 model.modelReset,
@@ -773,14 +780,23 @@ class _SpareColumnWidthDistributor(QObject):
         header = table.horizontalHeader()
         if column in self._interactive_columns:
             return max(self._base_widths.get(column, 0), header.minimumSectionSize())
-        return (
-            max(
-                header.sectionSizeHint(column),
-                table.sizeHintForColumn(column),
-                header.minimumSectionSize(),
+        content = self._content_width(table, column)
+        if column in self._maximum_floors:
+            content = max(
+                header.sectionSizeHint(column), min(content, self._maximum_floors[column])
             )
-            + self._extra_padding
-        )
+        return max(content, header.minimumSectionSize()) + self._extra_padding
+
+    def _content_width(self, table: QTableWidget, column: int) -> int:
+        """Return the width of the column's header and cells, measured once while cached."""
+
+        if self._cache_floors and column in self._measured:
+            return self._measured[column]
+        header = table.horizontalHeader()
+        width = max(header.sectionSizeHint(column), table.sizeHintForColumn(column))
+        if self._cache_floors:
+            self._measured[column] = width
+        return width
 
     def set_base_width(self, column: int, width: int) -> None:
         table = self._table()
@@ -792,7 +808,13 @@ class _SpareColumnWidthDistributor(QObject):
         self._user_resized.discard(column)
         self._redistribute()
 
+    def _on_data_changed(self, top_left: QModelIndex, bottom_right: QModelIndex, *_roles) -> None:
+        for column in range(top_left.column(), bottom_right.column() + 1):
+            self._measured.pop(column, None)
+        self._schedule_redistribute()
+
     def _on_model_changed(self, *_args: object) -> None:
+        self._measured.clear()
         self._schedule_redistribute()
 
     def _on_section_resized(self, logical_index: int, old_size: int, new_size: int) -> None:
@@ -855,9 +877,7 @@ class _SpareColumnWidthDistributor(QObject):
             elif header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed:
                 floors[column] = table.columnWidth(column)
             else:
-                floors[column] = max(
-                    header.sectionSizeHint(column), table.sizeHintForColumn(column)
-                )
+                floors[column] = self._content_width(table, column)
 
         visible_flex = [
             column
@@ -898,12 +918,16 @@ class _SpareColumnWidthDistributor(QObject):
         kind = event.type()
         if watched is table.viewport():
             if kind == QEvent.Type.Resize:
-                self._redistribute()
+                # A cached table changing rows (a scroll bar coming or going)
+                # waits for the pass already scheduled, so it measures once.
+                if not (self._cache_floors and self._pending):
+                    self._redistribute()
             elif kind == QEvent.Type.Show:
                 self._redistribute()
                 self._schedule_redistribute()
         elif watched is table:
             if kind in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+                self._measured.clear()
                 self._schedule_redistribute()
         elif shiboken6.isValid(self._header) and watched is self._header.viewport():
             if self._pending_after_drag and kind in (
@@ -927,6 +951,8 @@ def distribute_spare_column_width(
     flex_columns: Mapping[int, int] | Sequence[int],
     *,
     extra_padding: int = 0,
+    maximum_floors: Mapping[int, int] | None = None,
+    cache_floors: bool = False,
 ) -> None:
     """Expand ``flex_columns`` across spare viewport width while enforcing content floors.
 
@@ -945,6 +971,14 @@ def distribute_spare_column_width(
     flush with the viewport edge. When the viewport is narrower than the total
     floor, every flex column returns to its floor and Qt's horizontal scrollbar
     takes over without clipping cell text.
+
+    ``maximum_floors`` maps flex columns to the most width their contents may
+    claim as a floor: a longer cell is shortened with ``…`` unless spare width
+    reaches it. With ``cache_floors`` each column is measured once and again
+    only when its data changes, rows come or go, or the table's font or style
+    changes, so a table whose cells change often (a ticking clock, say) is not
+    re-measured over every row on each change; a cell whose size changes
+    without a change of data, such as a resized cell widget, is not seen.
     """
 
     if isinstance(flex_columns, Mapping):
@@ -963,13 +997,23 @@ def distribute_spare_column_width(
                 f"flex column weight for column {column} must be positive, got {weight}"
             )
 
+    for column in maximum_floors or {}:
+        if column not in weights:
+            raise ValueError(f"maximum floor for column {column}, which is not a flex column")
+
     existing = _spare_width_distributor(table)
     if existing is not None:
         existing.detach()
     if not weights:
         return
 
-    _SpareColumnWidthDistributor(table, weights, extra_padding=extra_padding)
+    _SpareColumnWidthDistributor(
+        table,
+        weights,
+        extra_padding=extra_padding,
+        maximum_floors=maximum_floors,
+        cache_floors=cache_floors,
+    )
 
 
 def set_flex_column_base_width(table: QTableWidget, column: int, width: int) -> None:

@@ -23,6 +23,7 @@ from mufinder.services.job_monitoring import (
     job_is_imported,
     job_resumes_from_checkpoint,
     job_staleness,
+    job_scheduler_id_text,
     job_status_counts,
     job_where_text,
     jobs_in_states,
@@ -109,18 +110,22 @@ def test_naive_last_checked_stamp_is_treated_as_utc() -> None:
 
 
 @pytest.mark.parametrize(
-    ("target", "remote_id", "expected"),
+    ("target", "remote_id", "where", "scheduler_id"),
     [
-        ("local", None, "local"),
-        ("", None, "local"),
-        ("SCARF", None, "SCARF"),
-        ("SCARF", "4127731", "SCARF #4127731"),
+        ("local", None, "local", ""),
+        ("", None, "local", ""),
+        ("local", "4127731", "local", ""),
+        ("SCARF", None, "SCARF", ""),
+        (" SCARF ", " 4127731 ", "SCARF", "4127731"),
     ],
 )
-def test_job_where_text_names_the_cluster_and_its_job_id(target, remote_id, expected) -> None:
+def test_job_where_text_names_the_cluster_and_scheduler_id_text_its_job_id(
+    target, remote_id, where, scheduler_id
+) -> None:
     job = make_job(execution_target=target, remote_job_id=remote_id)
 
-    assert job_where_text(job) == expected
+    assert job_where_text(job) == where
+    assert job_scheduler_id_text(job) == scheduler_id
 
 
 def test_the_marker_of_the_last_check_outranks_its_age() -> None:

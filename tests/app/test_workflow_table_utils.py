@@ -2187,6 +2187,50 @@ def test_distribute_spare_column_width_accepts_sequence_and_validates_inputs(qap
     table.close()
 
 
+def test_distribute_spare_column_width_caps_floors_and_measures_only_changed_columns(
+    qapp, monkeypatch
+) -> None:
+    table = _make_flex_test_table()
+    table.setItem(0, 1, QTableWidgetItem("failed · " + "SCF did not converge " * 10))
+    measured: list[int] = []
+    measure = table.sizeHintForColumn
+    monkeypatch.setattr(
+        table, "sizeHintForColumn", lambda column: measured.append(column) or measure(column)
+    )
+    with pytest.raises(ValueError, match="not a flex column"):
+        workflow_table_utils.distribute_spare_column_width(
+            table, {1: 1, 2: 1}, maximum_floors={0: 100}
+        )
+    workflow_table_utils.distribute_spare_column_width(
+        table, {1: 1, 2: 1}, maximum_floors={1: 150}, cache_floors=True
+    )
+    table.resize(300, 200)
+    table.show()
+    qapp.processEvents()
+
+    # Narrower than the floors: the long status asks for its cap, not its text.
+    assert measure(1) > 150
+    assert table.columnWidth(1) == 150
+    assert table.horizontalScrollBar().maximum() > 0
+
+    # A change measures its own column once; a resize or another column measures none.
+    measured.clear()
+    table.item(0, 2).setText("-1234567.89")
+    table.item(0, 0).setText("job_1 renamed")
+    table.resize(320, 200)
+    qapp.processEvents()
+    assert measured.count(2) == 1
+    assert 1 not in measured
+    assert table.columnWidth(2) >= measure(2)
+
+    # Rows coming or going measure every column again.
+    measured.clear()
+    table.setRowCount(2)
+    qapp.processEvents()
+    assert {1, 2} <= set(measured)
+    table.close()
+
+
 def test_distribute_spare_column_width_defers_model_updates_during_header_drag(
     qapp, monkeypatch
 ) -> None:

@@ -506,8 +506,7 @@ class TabStopTable(QTableWidget):
             if next:
                 controls = reachable_controls(self.row_tab_controls(self.currentRow()), self)
                 if controls:
-                    self.scrollTo(self.currentIndex())
-                    controls[0].setFocus(Qt.FocusReason.TabFocusReason)
+                    self._focus_row_control(controls[0], Qt.FocusReason.TabFocusReason)
                     return True
             return super().focusNextPrevChild(next)
         located = self._locate_control(focused)
@@ -529,11 +528,24 @@ class TabStopTable(QTableWidget):
                 self.setFocus(Qt.FocusReason.OtherFocusReason)
                 return True
         if neighbour is not None:
-            neighbour.setFocus(
-                Qt.FocusReason.TabFocusReason if next else Qt.FocusReason.BacktabFocusReason
+            self._focus_row_control(
+                neighbour,
+                Qt.FocusReason.TabFocusReason if next else Qt.FocusReason.BacktabFocusReason,
             )
             return True
         return self._tab_out_of_row(row, column, next)
+
+    def _focus_row_control(self, control: QWidget, reason: Qt.FocusReason) -> None:
+        """Scroll ``control``'s cell into view, leaving the selection, and focus it."""
+
+        located = self._locate_control(control)
+        index = (
+            self.model().index(located[0], located[1])
+            if located is not None
+            else self.currentIndex()
+        )
+        self.scrollTo(index)
+        control.setFocus(reason)
 
     def edit(self, *args) -> bool:
         # Qt edits the current cell when it changes and when its delayed edit after a
