@@ -898,7 +898,8 @@ for the current row.
 ``Resubmit…``
    Runs the job's workflow row again, as the row's ``Run`` does, on the job's
    own target: locally, or on its own cluster, which the submission dialog
-   preselects. The inputs are rebuilt from the row, and when the job has a
+   preselects. The inputs are rebuilt from the row as it shows now, an edit
+   made with ``Configure…`` and not run since included, and when the job has a
    checkpoint MuFinder asks whether to continue from it or start again (see
    :ref:`resubmit-continue-or-start-again`). Available for failed, stopped and
    cancelled jobs whose row still holds them. The scheduler submit script is
@@ -1241,8 +1242,9 @@ A failed, stopped or cancelled job runs again from its workflow row: the row's
 row. The job's inputs are rebuilt from the row's current settings, and the job
 keeps its identity and its row. A row whose job ended can also be edited
 first, in its table or its ``Configure…`` dialog: the edited row reads
-``ready`` and runs as a new job in the same folder, and the failed job keeps
-its record on the dashboard. Either way the edit takes effect on this run; a
+``ready`` and runs as a new job in the same folder, from its ``Run`` or from
+``Resubmit…`` on the failed job, and the failed job keeps its record on the
+dashboard. Either way the edit takes effect on this run; a
 continued relaxation keeps the project defaults its run used, and an edit a
 continuation would not apply means starting again (see ``Continue`` below).
 

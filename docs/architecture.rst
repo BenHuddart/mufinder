@@ -2778,6 +2778,14 @@ overriding these hooks.
    * - ``pre_submit_check(keys)``
      - Refuse the submission before any plan is built (host-mismatch guards).
      - muon relaxation, quantum corrections, energy barriers
+   * - ``store_shown_configuration(keys)``
+     - Store the configuration the page shows, as its ``Run`` does before it
+       submits, and say whether to go on. ``run_rows(keys, target=…)`` calls
+       it, then ``submit``. The default stores nothing, for a page whose
+       ``Configure…`` stores each edit when it is made.
+     - pristine and muon relaxation, UEP (``LabelledRowController``: the
+       page's ``submission_config``, then ``configure``); cutoff and k-point
+       convergence (the sweep on show)
    * - ``sync_mappings(definition)``
      - Copy job bindings into a definition from its equivalent definitions
        (see Definition mappings and row removal). The default does nothing.
@@ -2869,9 +2877,11 @@ submission silently. ``submit`` passes the plan to the backend as
 ``run_again`` and the accept step as ``on_accepted``; once the submission is
 accepted the accept step rebuilds the jobs' inputs from their rows, clears the
 start-again jobs' output and returns the jobs to ``defined``, so a cancelled
-dialog changes no job or file. The Job Dashboard's ``Resubmit…`` reaches the
-same ``submit`` through ``key_for_job``, with ``default_cluster_name`` set to
-the job's own cluster. Every step acts on the plan's own job objects, so a row
+dialog changes no job or file. The Job Dashboard's ``Resubmit…`` runs the
+job's row through ``run_rows`` (``key_for_job`` finds the row), with
+``default_cluster_name`` set to the job's own cluster, so it stores the page's
+configuration first as the row's ``Run`` does and a ``Configure…`` edit not
+run since is never left out. Every step acts on the plan's own job objects, so a row
 never gains a duplicate job (see :doc:`/job_lifecycle`, Ended rows are
 submittable and editable; Dismiss only hides).
 
@@ -3363,7 +3373,8 @@ Controller summary
        without showing the page), ``configure_row`` (the row's own
        ``Configure…`` dialog, parented to the window), ``run_row`` (the page's
        checks through ``RowTableWidget.submission_config``, which its own run
-       buttons use, then ``configure`` and ``submit`` for that row alone),
+       buttons use, then ``configure`` (``store_shown_configuration``) and
+       ``submit`` for that row alone),
        ``remove_row`` (the row's removal and its question, over the window and
        ending with the caller's note, refused while a definition binds the
        key to another site's job), ``row_run_settings`` (the cut-off, basis

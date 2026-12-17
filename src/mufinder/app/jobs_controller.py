@@ -568,10 +568,12 @@ class JobsController(QObject):
         """Run each ended job's workflow row again, as the row's Run does.
 
         Each job goes to its owning controller's
-        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.submit`
+        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.run_rows`
         for its row, on its own target: locally, or on its own cluster, which the
-        cluster submission dialog preselects. Inputs are rebuilt from the row,
-        and the row's continue-or-start-again question is asked there. A
+        cluster submission dialog preselects. That stores the page's
+        configuration first, as the row's Run does, so inputs are rebuilt from
+        the row as shown, an edit not yet run included, and the row's
+        continue-or-start-again question is asked there. A
         selection is submitted once per workflow and target. A job with no row
         (:meth:`can_resubmit`) is not offered Resubmit; one that lost its row
         since is reported and left as it is.
@@ -639,9 +641,9 @@ class JobsController(QObject):
 
         for controller, target, keys in groups.values():
             if target == "local":
-                controller.submit(keys, target="local")
+                controller.run_rows(keys, target="local")
             else:
-                controller.submit(keys, target="cluster", default_cluster_name=target)
+                controller.run_rows(keys, target="cluster", default_cluster_name=target)
 
     def _row_for_job(self, job: Job) -> tuple[WorkflowJobController, object] | None:
         """Return ``job``'s owning controller and its row key, or ``None`` without a row."""
@@ -2601,6 +2603,7 @@ class JobsController(QObject):
         *,
         rendered: JobInputTexts | None = None,
         job: Job | None = None,
+        settings: tuple[Mapping[str, object], Sequence[str]] | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
@@ -2618,10 +2621,12 @@ class JobsController(QObject):
         (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings_for_job`)
         are kept, and none when it or its row is not found. Returning a setting
         to the project default, or setting it on the row, is then an edit.
+        ``settings`` are the row's ``(parameter_values, added_advanced)``
+        (default: :meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings`).
         ``None`` when the row cannot be rendered.
         """
 
-        settings = controller.row_settings(key)
+        settings = settings if settings is not None else controller.row_settings(key)
         if settings is None:
             return None
         values, advanced = settings
@@ -3116,8 +3121,12 @@ class JobsController(QObject):
             else None
         )
 
+        # The row as the page shows it: a Configure… edit not run since is
+        # compared with the run, and continued or refused, as one stored is.
         kept = (
-            self._kept_row_inputs(controller, key, old_inputs, job=job)
+            self._kept_row_inputs(
+                controller, key, old_inputs, job=job, settings=controller.shown_row_settings(key)
+            )
             if old_inputs is not None
             else None
         )

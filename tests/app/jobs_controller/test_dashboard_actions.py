@@ -1400,7 +1400,7 @@ def test_main_window_dashboard_handlers_forward_selected_jobs(
     )
     monkeypatch.setattr(
         window._convergence_controller,
-        "submit",
+        "run_rows",
         lambda keys, **kwargs: routed.append((list(keys), kwargs)),
     )
     # Resubmit checks for a CASTEP executable before the row asks anything.
@@ -1411,7 +1411,7 @@ def test_main_window_dashboard_handlers_forward_selected_jobs(
     )
     window._jobs._on_resubmit_from_dashboard([job.id])
 
-    # Resubmit is the row's Run: the owning controller submits the job's row.
+    # Resubmit is the row's Run: the owning controller runs the job's row.
     assert routed == [([300.0], {"target": "local"})]
     window.close()
 

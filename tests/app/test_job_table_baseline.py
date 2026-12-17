@@ -125,6 +125,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "row_configure_opens_that_row": (),
     "configure_selected_opens_selection": (),
     "completed_row_dialog_read_only": (),
+    "resubmit_writes_what_run_writes": (),
     "accessible_names": (),
     "blank_row_controls_named": (),
     "status_colors_follow_theme": (),
@@ -622,6 +623,39 @@ def test_a_completed_rows_dialog_is_read_only(window, tmp_path, monkeypatch, nam
         and button.isEnabled()
     ]
     assert not accept, f"{dialog.windowTitle()!r} opens editable: {accept}"
+
+
+@pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+def test_resubmit_after_an_edit_not_yet_run_writes_what_run_writes(
+    window, tmp_path, monkeypatch, name
+) -> None:
+    """``Resubmit…`` of an ended job whose row was edited and not run takes the edit.
+
+    The inputs it writes are those the row's own ``Run`` then writes again, and
+    the other row's job, whose row was not edited, gets its inputs byte for byte.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    edited, unedited = scene.jobs[0], scene.jobs[1]
+    require(edited is not None and unedited is not None, "both rows have a job")
+    answer_parameter_dialogs(monkeypatch)
+    configure_rows(scene, [0])
+    require(configured_rows(scene) == {0}, "the edit is on row 0 alone")
+    unedited_folder = scene.folder(unedited)
+    require(unedited_folder is not None, "the unedited job has a folder")
+    before = snapshot(scene)["files"]
+
+    scene.window._jobs._on_resubmit_from_dashboard([edited.id, unedited.id])
+
+    resubmitted = snapshot(scene)["files"]
+    folder = str(unedited_folder.relative_to(scene.document.project_root / "files"))
+    assert {path: digest for path, digest in resubmitted.items() if path.startswith(folder)} == {
+        path: digest for path, digest in before.items() if path.startswith(folder)
+    }
+    assert resubmitted != before, "Resubmit wrote the inputs the row had before its edit"
+    select_rows(scene, [0, 1])
+    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    assert snapshot(scene)["files"] == resubmitted
 
 
 # ------------------------------------------------------------------- names

@@ -572,13 +572,20 @@ def _choose_spacing(dialog) -> None:
 
 
 @pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
+@pytest.mark.parametrize("where", ["dialog", "configure"])
 def test_an_edit_in_the_continue_dialog_is_written_and_only_that_edit(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, key: str
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str, key: str, where: str
 ) -> None:
+    """An edit made in the dialog, or on the row with ``Configure…`` and not run since."""
+
     ran = _run_rows(tmp_path, workflow)[key]
     before = ran.inputs()
+    if where == "configure":
+        _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
 
-    seen = _continue_through_dialog(monkeypatch, ran, _set_max_iterations)
+    seen = _continue_through_dialog(
+        monkeypatch, ran, _set_max_iterations if where == "dialog" else lambda _dialog: None
+    )
 
     expected = [("param", "GEOM_MAX_ITER", "Changed")]
     assert _changes(before, ran.inputs()) == expected
@@ -631,17 +638,27 @@ def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
     ran.window.close()
 
 
-@pytest.mark.parametrize("status", [JobStatus.ENDED, JobStatus.COMPLETED])
+@pytest.mark.parametrize(
+    ("status", "edited"),
+    [
+        (JobStatus.ENDED, "stored"),
+        (JobStatus.COMPLETED, "stored"),
+        # Edited with the row's own Configure… and not run since.
+        (JobStatus.ENDED, "configured"),
+    ],
+)
 def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: JobStatus
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: JobStatus, edited: str
 ) -> None:
     """The dialog names what changed, and gives advice only where the row can start again."""
 
     ran = _run_rows(tmp_path, "pristine")["row_1"]
     before = ran.inputs()
-    ran.controller().update_row_parameters(
-        "row_1", {"cut_off_energy": ValueWithUnit(700.0, "eV")}, ()
-    )
+    cutoff = {"cut_off_energy": ValueWithUnit(700.0, "eV")}
+    if edited == "configured":
+        _configure_on_page(monkeypatch, ran, cutoff)
+    else:
+        ran.controller().update_row_parameters("row_1", cutoff, ())
     if status is JobStatus.COMPLETED:
         ran.job.status = JobStatus.COMPLETED
 
@@ -836,6 +853,7 @@ _EDITS = {
 }
 
 
+@pytest.mark.parametrize("entry", ["row", "dashboard"])
 @pytest.mark.parametrize("workflow", ["pristine", "muon"])
 @pytest.mark.parametrize("edit", list(_EDITS))
 @pytest.mark.parametrize("start_again", [False, True])
@@ -843,11 +861,14 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
     qapp,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    entry: str,
     workflow: str,
     edit: str,
     start_again: bool,
 ) -> None:
     """A row edited with its own Configure… runs in the folder holding its run's checkpoint.
+
+    From its ``Run`` or from ``Resubmit…`` on the Job Dashboard, which runs the row as shown.
 
     The edit gives the row a new job in the same folder, which would resume from
     that checkpoint and keep its values, so Continue is not offered.
@@ -863,7 +884,10 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
     shown = _capture_warnings_shown(monkeypatch)
     submitted = fake_local_submission(ran.window, monkeypatch)
 
-    _run_on_page(ran)
+    if entry == "row":
+        _run_on_page(ran)
+    else:
+        ran.window._jobs._on_resubmit_from_dashboard([ran.job.id])
 
     subject, label = _names(ran)
     if workflow == "muon":

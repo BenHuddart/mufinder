@@ -855,9 +855,16 @@ class RelaxationController(LabelledRowController):
         document = self._context.document()
         if document is not None and isinstance(normalized, dict):
             document.ui_state[self.form_state_key] = normalized
-        rows = normalized.get("rows", []) if isinstance(normalized, dict) else []
+        return self._form_row_settings(normalized, row_key)
+
+    def _form_row_settings(
+        self, state: object, row_key: str
+    ) -> tuple[dict[str, object], tuple[str, ...]] | None:
+        """Return row ``row_key``'s ``(parameter_values, added_advanced)`` in form ``state``."""
+
+        rows = state.get("rows", []) if isinstance(state, dict) else []
         for row in rows:
-            if not isinstance(row, dict) or not matches(row):
+            if not isinstance(row, dict) or not self._form_row_matches_key(row, row_key):
                 continue
             raw_params = row.get(self.form_parameter_key, {})
             raw_advanced = row.get("added_advanced", [])
@@ -866,6 +873,16 @@ class RelaxationController(LabelledRowController):
                 tuple(str(name) for name in raw_advanced) if isinstance(raw_advanced, list) else (),
             )
         return None
+
+    def shown_row_settings(self, key: object) -> tuple[dict[str, object], tuple[str, ...]] | None:
+        """Return :meth:`row_settings` as the page shows row ``key``, an edit not yet run included.
+
+        A ``Configure…`` edit is stored in the definition only when the row
+        runs; until then the page holds it. ``None`` when the page does not
+        list the row.
+        """
+
+        return self._form_row_settings(self._view.collect_state(), str(key))
 
     # --- continuation ("Continue relaxation…") ---
 

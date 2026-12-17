@@ -1585,8 +1585,7 @@ class MuonRelaxationController(RelaxationController):
         Returns whether anything was submitted.
         """
 
-        config = self._view.submission_config([key])
-        if config is None or not self.configure(config):
+        if not self.store_shown_configuration([key]):
             return False
         self.submit([key], target=target)
         # The page's state after a run, as its run buttons leave it.
