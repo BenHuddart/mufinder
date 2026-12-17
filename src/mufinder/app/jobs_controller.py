@@ -1480,6 +1480,7 @@ class JobsController(QObject):
                         labels=[job.label for job in jobs],
                         cluster_name=selected_cluster.name,
                         success_message=success_message,
+                        jobs_changed=False,
                     )
                     return 0
                 failed_submit.extend(accepted.errors)
@@ -1516,6 +1517,7 @@ class JobsController(QObject):
             cluster_name=selected_cluster.name,
             success_message=success_message,
             cancelling=len(cancels),
+            jobs_changed=bool(prepared_by_job),
         )
         return len(submitted_jobs)
 
@@ -1690,12 +1692,14 @@ class JobsController(QObject):
         labels: Sequence[str],
         cluster_name: str,
         success_message: Callable[[int, str], str] | None,
+        jobs_changed: bool,
         cancelling: int = 0,
     ) -> None:
         """Report a dispatched cluster submission and record what was submitted.
 
-        Records the submitted jobs in the journal, autosaves and shows the
-        status-bar summary (``success_message`` when given), then warns about
+        Records the submitted jobs in the journal, autosaves when
+        ``jobs_changed`` (a job of the batch was submitted, failed, was
+        cancelled or timed out) and shows the status-bar summary (``success_message`` when given), then warns about
         the plan's missing input directories and every failed submission
         (``labels`` are the submitted jobs' labels) and lists the jobs skipped
         because their remote directory already exists. ``cancelling`` counts
@@ -1715,9 +1719,11 @@ class JobsController(QObject):
                     self._project_service.save_job_records(self._document, sent)
                 except (OSError, ValueError):
                     _LOG.warning("Could not record the jobs sent to a cluster", exc_info=True)
+        if jobs_changed:
             self._deps.persist_document_ui_state(
-                failure_message="Submitted cluster jobs, but autosave failed."
+                failure_message="Cluster submission finished, but autosave failed."
             )
+        if submitted_jobs:
             submitted = len(submitted_jobs)
             message = (
                 success_message(submitted, cluster_name)

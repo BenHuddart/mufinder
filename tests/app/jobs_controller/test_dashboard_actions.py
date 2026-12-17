@@ -3063,6 +3063,73 @@ def test_a_cancel_asked_for_before_the_submission_window_gives_up_is_sent_once(
     assert job_status_word(jobs["a"]) == "queued"
 
 
+class _QuickSubmissionWatchdog(jobs_controller_module.QTimer):
+    def setInterval(self, msec: int) -> None:
+        super().setInterval(500 if msec == 180_000 else msec)
+
+
+@pytest.mark.parametrize("ending", ["refused", "timed out", "cancelled"])
+def test_a_submission_that_sends_no_job_is_saved_as_it_ended(
+    main_window, slow_submission, monkeypatch, ending
+):
+    # No job reached the scheduler, but each one ended: the project on disk says
+    # so at once, as the dashboard and the Journal do.
+    window = main_window
+    options: dict = {}
+    if ending == "refused":
+        slow_submission.rejected = {"a", "b"}
+    elif ending == "timed out":
+        monkeypatch.setattr(jobs_controller_module, "QTimer", _QuickSubmissionWatchdog)
+        options = {"held": "a", "release": False}
+    else:
+        # Cancel stops b; a, being sent, is refused.
+        options = {
+            "held": "a",
+            "fails": True,
+            "during": lambda _jobs: _press_cancel_in_submission_window(window),
+        }
+    for label in ("a", "b"):
+        add_cluster_input_job(slow_submission.service, slow_submission.doc, label)
+    slow_submission.service.save_project(slow_submission.doc)
+    jobs = slow_submission.run(("a", "b"), **options)
+
+    reopened = slow_submission.service.load_project(slow_submission.doc.project_root)
+    saved = {label: reopened.jobs[job.id] for label, job in jobs.items()}
+    assert {label: (job.status, job.end_reason) for label, job in saved.items()} == {
+        label: (job.status, job.end_reason) for label, job in jobs.items()
+    }
+    assert all(job.status is JobStatus.ENDED for job in jobs.values())
+    slow_submission.gate.set()
+    _drain_worker(window)
+
+
+def test_a_submission_that_changes_no_job_writes_nothing(main_window, slow_submission, monkeypatch):
+    # Every job is skipped because its remote directory exists: nothing is saved.
+    window = main_window
+    runner = window._cluster_runner._runner
+    monkeypatch.setattr(runner, "remote_directory_exists", lambda _path: True)
+    monkeypatch.setattr(
+        window._jobs, "_prompt_remote_directory_overwrite", lambda *_args: "no_to_all"
+    )
+    skipped: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module.QMessageBox,
+        "information",
+        lambda _parent, title, *_args: skipped.append(title),
+    )
+    saves: list = []
+    save = window._project_service.save_project
+    monkeypatch.setattr(
+        window._project_service, "save_project", lambda doc: (saves.append(doc), save(doc))
+    )
+    jobs = slow_submission.run(("a", "b"))
+
+    assert skipped == ["Cluster submission skipped"]
+    assert slow_submission.submitted == []
+    assert all(job.status is JobStatus.DEFINED for job in jobs.values())
+    assert saves == []
+
+
 @pytest.mark.parametrize("project", ["closed", "replaced"])
 def test_a_cancel_asked_for_while_submitting_is_sent_after_the_project_went(
     main_window, slow_submission, cluster_worker, tmp_path, project

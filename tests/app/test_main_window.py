@@ -1066,6 +1066,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         labels=labels,
         cluster_name="alpha",
         success_message=None,
+        jobs_changed=True,
     )
     reopened = ProjectService().load_project(window._document.project_root)
     on_disk = {job.label: job for job in reopened.jobs.values()}
@@ -1239,6 +1240,7 @@ def test_a_cluster_submission_holds_its_project_until_its_wait_ends(
         labels=["in_hand", "not_reached"],
         cluster_name="alpha",
         success_message=None,
+        jobs_changed=True,
     )
     on_disk = _saved_job(window, "in_hand")
     assert (on_disk.status, on_disk.activity, on_disk.remote_job_id) == (

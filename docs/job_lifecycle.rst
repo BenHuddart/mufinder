@@ -509,7 +509,9 @@ reported and while the window is not closing, the cancel goes through
 ``ClusterController.cancel`` with that ID and the job's cluster, as any cancel
 does: ``job_cancelled`` ends the job, and a refusal, a lost connection or
 another cluster is reported by ``cancels_failed``. The report records the
-submitted jobs in the journal, autosaves and shows its status bar summary,
+submitted jobs in the journal, autosaves when a job of the batch changed state
+(submitted, failed, cancelled or given up on, also when none was sent; a
+submission that changed no job writes nothing) and shows its status bar summary,
 which adds ``cancellation requested for N jobs``, before any of its warnings
 runs an event loop, so the scheduler's answer is recorded and shown after
 them.
