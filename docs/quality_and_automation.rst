@@ -13,6 +13,24 @@ All implemented and future functionality must satisfy these gates:
 - Sphinx documentation must build with warnings treated as errors.
 - New functionality is incomplete until tests and docs are included.
 
+.. _agent-verification:
+
+Agent verification
+~~~~~~~~~~~~~~~~~~
+
+Before review, run focused tests for the affected files with ``make test-fast FILES="…"``,
+then ``make lint``, ``make harness``, ``make docs`` and ``make test`` locally.
+
+When the maintainer approves a batch of changes for autonomous execution, agents
+may leave the full suite and coverage check to CI for each pull request in that
+batch. All other local checks still apply. Record the focused tests and identify
+CI as the source of the full results in the pull request. This exception applies
+whether the agent stops at draft pull requests or has separate permission to merge.
+
+Every merge requires full CI on the current pull request head, including all test
+and screenshot shards and the combined coverage gate. After a push, check the new
+commit. If CI is unavailable or incomplete, leave the pull request open.
+
 Local commands
 --------------
 
@@ -958,8 +976,8 @@ The local CASTEP execution feature is validated by targeted tests that cover:
 - CASTEP output parsing for success/failure cases, including zero-K energy and force extraction
 
 ``make test-fast`` runs these targeted checks (the ``FILES`` default in the
-``Makefile``) during focused iteration; ``make test`` runs the full
-coverage-enabled suite before merge.
+``Makefile``) during focused iteration. See :ref:`agent-verification` for
+when to run the full suite locally.
 
 Agent harness checks
 --------------------
