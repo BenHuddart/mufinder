@@ -278,6 +278,10 @@ def _message_box(
     if detailed_text:
         box.setDetailedText(detailed_text)
         make_message_box_resizable(box)
+        # Show Details is the only button so far: a helper, never the default.
+        for button in box.buttons():
+            if isinstance(button, QPushButton):
+                button.setAutoDefault(False)
     return box
 
 

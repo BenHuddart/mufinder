@@ -436,7 +436,7 @@ def test_additional_action_disabled_when_multiple_rows_selected(qapp, monkeypatc
 
 @pytest.mark.parametrize(("click_accept", "expected"), [(True, True), (False, False)])
 def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
-    qapp, monkeypatch, click_accept, expected
+    restore_app_theme, monkeypatch, click_accept, expected
 ) -> None:
     from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -456,7 +456,7 @@ def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
-    apply_base_style(qapp)
+    apply_base_style(restore_app_theme)
 
     parent = QWidget()
     result = _real_confirm_destructive(
@@ -485,6 +485,9 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
     def _fake_exec(box):
         seen["detailed"] = box.detailedText()
         seen["size_grip"] = box.isSizeGripEnabled()
+        # Show Details is a helper: it never takes the default from the safe answer.
+        details = next(b for b in box.buttons() if b.text().startswith("Show Details"))
+        seen["details_auto_default"] = details.autoDefault()
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
@@ -499,7 +502,11 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
         )
         is False
     )
-    assert seen == {"detailed": "- /a\n- /b", "size_grip": True}
+    assert seen == {
+        "detailed": "- /a\n- /b",
+        "size_grip": True,
+        "details_auto_default": False,
+    }
 
 
 def test_a_confirmations_detail_shows_a_label_as_typed_beside_a_rich_subject(
@@ -540,7 +547,7 @@ _SAVE_CHOICES = [("save", "Save"), ("discard", "Don't save"), ("cancel", "Cancel
     [("Save", "save"), ("Don't save", "discard"), ("Cancel", "cancel"), (None, "cancel")],
 )
 def test_confirm_choice_returns_the_key_of_the_clicked_action(
-    qapp, monkeypatch, click, expected
+    restore_app_theme, monkeypatch, click, expected
 ) -> None:
     from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -561,7 +568,7 @@ def test_confirm_choice_returns_the_key_of_the_clicked_action(
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
-    apply_base_style(qapp)
+    apply_base_style(restore_app_theme)
 
     result = _real_confirm_choice(
         QWidget(),

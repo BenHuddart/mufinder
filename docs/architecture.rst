@@ -4509,12 +4509,16 @@ each platform's native look:
   make a safe answer such as ``Don't cancel`` read as the dangerous one
   (``default_button_colours``). Only an answer in the dialog's
   ``QDialogButtonBox`` takes the fill. The base style is Fusion wrapped in a
-  proxy whose ``polish`` makes every other push button in a dialog, and every
-  destructive answer, not auto-default: ``Browse…``, ``Reset`` or ``Info`` never
-  becomes the default while it has focus, so Enter presses the dialog's default
-  from them, and the safe default of a destructive question stays the one
-  filled. A dialog with no button box keeps Qt's behaviour, since its plain
-  buttons are its answers. Dialogs need no code of their own for this.
+  proxy whose ``polish`` makes a reset, help or destructive button in a button
+  box not auto-default, and every push button outside the box too when the box
+  holds an accept answer: ``Browse…``, ``Reset`` or ``Info`` never becomes the
+  default while it has focus, so Enter presses the dialog's default from them,
+  and the safe default of a destructive question stays the one filled. A dialog
+  whose box holds only ``Close`` or ``Cancel``, or that has no box, keeps Qt's
+  behaviour, since an action outside the box (``Calculate``) is its answer.
+  ``confirm_destructive`` and ``confirm_choice`` keep ``Show Details…`` from
+  becoming the default, and ``ask_selection_scope`` does the same for both
+  scope answers of a destructive action. Other dialogs need no code of their own.
 - A page marks its one main action with ``mark_main_action``
   (``mufinder.app.theme``): an accent outline and heavier text. ``SelectionFeedback``
   marks a job page's ``Run all on cluster``, and Magnetic Fields and Site

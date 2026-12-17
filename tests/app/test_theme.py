@@ -1929,7 +1929,8 @@ def test_ring_runs_inside_a_main_actions_outline(focus_scene, mode: str) -> None
     image = button.grab().toImage()
     ratio = button.devicePixelRatioF()
     y = int(button.height() / 2 * ratio)
-    outline, keyline, ring = (image.pixelColor(int(x * ratio), y) for x in (1, 2, 4))
+    # Sample each stroke at its middle, so a fractional scale's blended edges are missed.
+    outline, keyline, ring = (image.pixelColor(int(x * ratio), y) for x in (1, 2.5, 4))
 
     accent = QColor(theme_module.current_palette().accent)
     assert outline == accent
@@ -1938,45 +1939,81 @@ def test_ring_runs_inside_a_main_actions_outline(focus_scene, mode: str) -> None
     assert _wcag_ratio(keyline, accent) >= 3
 
 
-def test_in_a_dialog_only_non_destructive_answers_are_auto_default(qapp) -> None:
-    theme_module.apply_base_style(qapp)
+def _shown_dialog(*buttons: tuple[str, QDialogButtonBox.ButtonRole | None]) -> QDialog:
+    """A dialog with each named button in its box under a role, or outside it for None."""
+
     dialog = QDialog()
     layout = QVBoxLayout(dialog)
-    browse = QPushButton("Browse…", dialog)
-    box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
-    ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
-    remove = box.addButton("Remove", QDialogButtonBox.ButtonRole.DestructiveRole)
-    layout.addWidget(browse)
+    box = QDialogButtonBox(dialog)
+    for text, role in buttons:
+        if role is None:
+            layout.addWidget(QPushButton(text, dialog))
+        else:
+            box.addButton(text, role)
     layout.addWidget(box)
-    ok.setDefault(True)
     dialog.show()
     QApplication.processEvents()
+    return dialog
 
-    assert ok.autoDefault()
-    assert box.button(QDialogButtonBox.StandardButton.Cancel).autoDefault()
-    assert not browse.autoDefault()
-    assert not remove.autoDefault()
-    # Focus on a helper leaves the default, and its fill, where it was.
-    browse.setFocus()
-    QApplication.processEvents()
-    assert ok.isDefault()
-    assert not browse.isDefault()
-    # A dialog with no button box keeps Qt's behaviour: its plain buttons are its answers.
-    plain = QDialog()
-    answer = QPushButton("Analyse", plain)
-    QVBoxLayout(plain).addWidget(answer)
-    plain.show()
-    QApplication.processEvents()
-    assert answer.autoDefault()
-    plain.close()
-    plain.deleteLater()
-    # A page's button is left as it is: outside a dialog only code makes one auto-default.
+
+_ROLE = QDialogButtonBox.ButtonRole
+
+
+@pytest.mark.parametrize(
+    ("buttons", "auto_default"),
+    [
+        # Answers stay auto-default; helpers and destructive answers do not.
+        (
+            [
+                ("Browse…", None),
+                ("OK", _ROLE.AcceptRole),
+                ("Cancel", _ROLE.RejectRole),
+                ("Open", _ROLE.ActionRole),
+                ("Remove", _ROLE.DestructiveRole),
+                ("Reset", _ROLE.ResetRole),
+                ("Help", _ROLE.HelpRole),
+            ],
+            {"OK", "Cancel", "Open"},
+        ),
+        # With only Close in the box, an action outside it is what Enter presses.
+        ([("Calculate", None), ("Close", _ROLE.RejectRole)], {"Calculate", "Close"}),
+        # A dialog with no button box keeps Qt's behaviour.
+        ([("Analyse", None)], {"Analyse"}),
+    ],
+)
+def test_in_a_dialog_only_answers_are_auto_default(
+    restore_app_theme, buttons, auto_default
+) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    dialog = _shown_dialog(*buttons)
+    try:
+        found = {b.text(): b.autoDefault() for b in dialog.findChildren(QPushButton)}
+        assert {text for text, auto in found.items() if auto} == auto_default
+        assert len(found) == len(buttons)
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_focus_on_a_helper_leaves_the_default_and_pages_are_untouched(restore_app_theme) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    dialog = _shown_dialog(("Browse…", None), ("OK", _ROLE.AcceptRole))
+    try:
+        buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        buttons["OK"].setDefault(True)
+        buttons["Browse…"].setFocus()
+        QApplication.processEvents()
+        # Focus on a helper leaves the default, and its fill, where it was.
+        assert buttons["OK"].isDefault()
+        assert not buttons["Browse…"].isDefault()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+    # Outside a dialog a push button is left as it is: only code makes one auto-default.
     page_button = QPushButton("Open")
     page_button.setAutoDefault(True)
     page_button.ensurePolished()
     assert page_button.autoDefault()
-    dialog.close()
-    dialog.deleteLater()
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])

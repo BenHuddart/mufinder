@@ -45,7 +45,6 @@ from PySide6.QtWidgets import (
     QScrollBar,
     QSlider,
     QStyle,
-    QStyleFactory,
     QStyleOptionButton,
     QTabBar,
     QTableWidget,
@@ -3820,17 +3819,32 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     return "\n".join(sections)
 
 
+# Buttons in a button box that are not answers: they never become the default.
+_HELPER_BUTTON_ROLES = (
+    QDialogButtonBox.ButtonRole.ResetRole,
+    QDialogButtonBox.ButtonRole.HelpRole,
+    QDialogButtonBox.ButtonRole.DestructiveRole,
+)
+# A button box with one of these answers is where a dialog's Enter goes.
+_ANSWER_BUTTON_ROLES = (
+    QDialogButtonBox.ButtonRole.AcceptRole,
+    QDialogButtonBox.ButtonRole.YesRole,
+    QDialogButtonBox.ButtonRole.ApplyRole,
+)
+
+
 class _MuFinderStyle(QProxyStyle):
     """The Fusion style, with only a dialog's answers auto-default.
 
     Qt makes every push button in a dialog auto-default: while one has focus it is
     the default button, so Enter presses it and it takes the default button's fill.
     A click gives a button focus on Linux, so the fill would move to ``Browse…`` or
-    ``Reset``. Here a button in a dialog stays auto-default only if it is an answer
-    in the dialog's button box and not a destructive one, so Enter presses the
-    dialog's default from anywhere else, and the safe default of a destructive
-    question stays the one filled. A dialog with no button box, whose answers are
-    plain buttons, keeps Qt's behaviour.
+    ``Reset``. Here a reset, help or destructive button in a button box is not
+    auto-default, and nor is a button outside the box when the box holds an accept
+    answer, so Enter presses the dialog's default from them and the safe default of
+    a destructive question stays the one filled. A dialog whose box holds only
+    ``Close`` or ``Cancel``, or that has no box, keeps Qt's behaviour: an action
+    button outside the box, such as ``Calculate``, is what Enter presses there.
     """
 
     def polish(self, target: Any) -> Any:  # One override for QStyle's three overloads.
@@ -3840,11 +3854,15 @@ class _MuFinderStyle(QProxyStyle):
         window = target.window()
         if not isinstance(window, QDialog):
             return result
-        box = target.parentWidget()
-        if isinstance(box, QDialogButtonBox):
-            if box.buttonRole(target) == QDialogButtonBox.ButtonRole.DestructiveRole:
-                target.setAutoDefault(False)
-        elif window.findChild(QDialogButtonBox) is not None:
+        parent = target.parentWidget()
+        if isinstance(parent, QDialogButtonBox):
+            helper = parent.buttonRole(target) in _HELPER_BUTTON_ROLES
+        else:
+            box = window.findChild(QDialogButtonBox)
+            helper = box is not None and any(
+                box.buttonRole(button) in _ANSWER_BUTTON_ROLES for button in box.buttons()
+            )
+        if helper:
             target.setAutoDefault(False)
         return result
 
@@ -3865,7 +3883,7 @@ def apply_base_style(app: QApplication) -> None:
 
     if _BASE_STYLE_APP is app:
         return
-    app.setStyle(_MuFinderStyle(QStyleFactory.create(_BASE_STYLE)))
+    app.setStyle(_MuFinderStyle(_BASE_STYLE))
     _BASE_STYLE_APP = app
 
 

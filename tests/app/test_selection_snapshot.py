@@ -399,6 +399,7 @@ def test_ask_selection_scope_maps_each_button(
         seen["labels"] = [button.text() for button in buttons]
         seen["default"] = box.defaultButton().text()
         seen["escape"] = box.escapeButton().text()
+        seen["auto_default"] = {button.text(): button.autoDefault() for button in buttons}
         # QMessageBox.exec() records the clicked button; emulate a click.
         monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: _ordered(box)[button_index])
         return 0
@@ -429,6 +430,9 @@ def test_ask_selection_scope_maps_each_button(
     # A destructive action defaults to Cancel; Escape always answers Cancel.
     assert seen["default"] == default
     assert seen["escape"] == "Cancel"
+    # Neither scope answer takes the default from Cancel when the action is destructive.
+    scopes = {seen["auto_default"][label] for label in ("All 3 selected rows", "This row only")}
+    assert scopes == {not destructive}
 
 
 @pytest.mark.parametrize("click", ["Don't cancel", None])
