@@ -251,7 +251,10 @@ class HostStructureWidget(QWidget):
         self._viewer.setMinimumWidth(380)
         self._seed_splitter()
 
+        # Showing the viewer creates native render windows even without a host.
+        self._splitter.hide()
         layout.addWidget(self._splitter, 1)
+        layout.addStretch(0)
 
     def _fit_atom_columns(self) -> None:
         """Make each column as wide as its widest value, whatever the row count.
@@ -430,6 +433,8 @@ class HostStructureWidget(QWidget):
             and self._current_structure.id == structure.id
         )
         self._current_structure = structure
+        if structure is None:
+            self._splitter.hide()
         self._atom_table.setRowCount(0)
         # One viewer render for the structure and its spins.
         with self._viewer.batch_update():
@@ -472,6 +477,7 @@ class HostStructureWidget(QWidget):
             self._seed_splitter()
             self._viewer.set_spins(self._atomic_spins)
             self._updating = False
+        self._splitter.show()
 
     def _show_facts(self, structure: Structure | None, source: str) -> None:
         """Fill the facts card, searching for the space group only when the geometry changed."""
