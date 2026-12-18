@@ -4551,7 +4551,7 @@ def test_uep_analysis_dialog_theme_switch_updates_colorbar_styles_and_overlays(
             assert palette.bg_surface_alt in sheet
             assert palette.text_primary in sheet
             assert palette.accent in sheet
-            assert palette.text_muted in sheet
+            assert palette.text_disabled in sheet
             assert palette.bg_surface in sheet
 
         # Add a slice plane through the dialog's Add plane… flow.
