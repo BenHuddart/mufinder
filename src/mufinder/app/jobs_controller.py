@@ -628,20 +628,21 @@ class JobsController(QObject):
 
         groups: dict[tuple[int, str], tuple[WorkflowJobController, str, list[object]]] = {}
         rowless: list[Job] = []
-        for job in dedupe_jobs(selected):
-            located = None if job_is_imported(job) else self._row_for_job(job)
-            if located is None:
-                rowless.append(job)
-                continue
-            controller, key = located
-            target = (job.execution_target or "").strip() or "local"
-            if target.casefold() == "local":
-                target = "local"
-            _controller, _target, keys = groups.setdefault(
-                (id(controller), target.casefold()), (controller, target, [])
-            )
-            if key not in keys:
-                keys.append(key)
+        with self.answering_rows_once():
+            for job in dedupe_jobs(selected):
+                located = None if job_is_imported(job) else self._row_for_job(job)
+                if located is None:
+                    rowless.append(job)
+                    continue
+                controller, key = located
+                target = (job.execution_target or "").strip() or "local"
+                if target.casefold() == "local":
+                    target = "local"
+                _controller, _target, keys = groups.setdefault(
+                    (id(controller), target.casefold()), (controller, target, [])
+                )
+                if key not in keys:
+                    keys.append(key)
         if rowless:
             charges = job_charge_states(self._document, rowless)
             QMessageBox.information(
