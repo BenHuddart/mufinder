@@ -141,6 +141,12 @@ Application shell
   asks to save only when layouts or viewer choices changed since then; otherwise
   it writes anything still waiting for an autosave and closes. An upgrade that
   cannot be written, on a read-only folder say, does not stop it closing.
+- While jobs are being sent to a cluster, the ``Submitting to cluster`` dialog
+  stays open until the submission has finished, so no other project can be
+  opened meanwhile. ``Cancel``, or Escape, stops the jobs not yet sent and
+  cancels the one being sent once the cluster has taken it; the dialog then
+  reads ``Cancelling…`` until that job has answered, at most about three
+  minutes.
 - Closing never waits more than a few seconds for the cluster connection. If a
   cluster job check, download or submission is still talking to the cluster,
   a ``Closing the cluster connection…`` dialog shows while MuFinder gives it a
