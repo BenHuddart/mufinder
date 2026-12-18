@@ -35,9 +35,18 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.blocking_call import BlockingCallCancelled
-from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
+from mufinder.app.theme import (
+    THEME_DARK,
+    THEME_LIGHT,
+    apply_theme,
+    scaled_to_text,
+    status_brush,
+)
 from mufinder.app.workflow_table_utils import (
     CANCEL_ACTION_TEXT,
+    PADDED_CELL_HORIZONTAL_PADDING,
+    TEXT_COLUMN_MAXIMUM_FLOOR,
+    _spare_width_distributor,
     REMOVE_SELECTED_TEXT,
     RUN_CLUSTER_ACTION_TEXT,
     RUN_LOCAL_ACTION_TEXT,
@@ -75,6 +84,7 @@ from tests.support.job_tables import (
 from tests.support.main_window import fake_local_submission
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
 from tests.support.keyboard import address
+from tests.support.qt import shown_alignment
 from tests.support.row_menu import FakeMenu, trigger
 
 SWEEPS = ("convergence_cutoff", "convergence_kpoint")
@@ -130,6 +140,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "accessible_names": (),
     "blank_row_controls_named": (),
     "status_colors_follow_theme": (),
+    "columns_follow_the_rule": ("fit_contents", "short_columns_stay_near_contents", "aligned"),
 }
 
 
@@ -799,6 +810,107 @@ def test_status_colors_follow_theme_changes(
                 row,
                 item.text(),
             )
+
+
+# ------------------------------------------------------------------- columns
+
+#: Window widths the columns are measured at: the default and the narrowest a user sets.
+COLUMN_WINDOW_WIDTHS = (1280, 1100)
+
+
+def _column_floors(table) -> dict[int, int]:
+    """Each shown column's contents (header and cells), a long text counted at its cap."""
+
+    header = table.horizontalHeader()
+    cap = scaled_to_text(TEXT_COLUMN_MAXIMUM_FLOOR)
+    return {
+        column: max(
+            min(max(table.sizeHintForColumn(column), header.sectionSizeHint(column)), cap),
+            header.sectionSizeHint(column),
+            header.minimumSectionSize(),
+        )
+        for column in range(table.columnCount())
+        if not table.isColumnHidden(column)
+    }
+
+
+@pytest.mark.parametrize("name", cases("columns_follow_the_rule"))
+def test_columns_fit_their_contents_and_share_the_spare_width(
+    subtests, window, tmp_path, monkeypatch, name
+) -> None:
+    """The rule for table columns in ``docs/architecture.rst``, measured on every job table.
+
+    No column is narrower than its contents while the viewport has room, and the
+    columns then fill it without a scroll bar; only the main column takes more
+    than half its contents again of the spare width; a column's cells and header
+    are aligned alike.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "running")
+    table = scene.table
+    height = window.height()
+
+    def at_each_width(check: Callable[[int], None]) -> None:
+        for width in COLUMN_WINDOW_WIDTHS:
+            window.resize(width, height)
+            QApplication.processEvents()
+            check(width)
+
+    def fit_contents(width: int) -> None:
+        floors = _column_floors(table)
+        widths = {column: table.columnWidth(column) for column in floors}
+        viewport = table.viewport().width()
+        # Columns of text may give up their cell padding to save a scroll bar.
+        padding = (
+            PADDED_CELL_HORIZONTAL_PADDING if table.horizontalScrollBar().maximum() == 0 else 0
+        )
+        short = {
+            column: (widths[column], floor)
+            for column, floor in floors.items()
+            if widths[column] < floor - padding
+        }
+        assert not short, (width, short)
+        if sum(floors.values()) <= viewport:
+            assert table.horizontalScrollBar().maximum() == 0, (width, widths, viewport)
+            assert table.horizontalHeader().length() == viewport, (width, widths, viewport)
+
+    def near_contents(width: int) -> None:
+        floors = _column_floors(table)
+        spare = {column: table.columnWidth(column) - floor for column, floor in floors.items()}
+        if _spare_width_distributor(table)._main_column is None:
+            # No main column: the columns that grow share in proportion to contents.
+            ratios = [spare[column] / floors[column] for column in floors if spare[column] > 0]
+            assert not ratios or max(ratios) - min(ratios) < 0.05, (width, spare, floors)
+            return
+        main = max(spare, key=spare.__getitem__)
+        wide = {
+            column: (spare[column], floors[column])
+            for column in floors
+            if column != main and spare[column] > floors[column] // 2 + 1
+        }
+        assert not wide, (width, main, wide)
+
+    def aligned(_width: int) -> None:
+        for column in range(table.columnCount()):
+            header_item = table.horizontalHeaderItem(column)
+            header_right = bool(
+                header_item is not None
+                and header_item.textAlignment() & Qt.AlignmentFlag.AlignRight
+            )
+            for row in range(table.rowCount()):
+                if table.item(row, column) is None:
+                    continue
+                cell_right = shown_alignment(table, row, column) == Qt.AlignmentFlag.AlignRight
+                assert cell_right == header_right, (column, row, table.item(row, column).text())
+
+    checks = {
+        "fit_contents": fit_contents,
+        "short_columns_stay_near_contents": near_contents,
+        "aligned": aligned,
+    }
+    each_variant(
+        subtests, "columns_follow_the_rule", name, lambda variant: at_each_width(checks[variant])
+    )
 
 
 # ------------------------------------------------------------------- the registry

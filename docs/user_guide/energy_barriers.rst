@@ -699,9 +699,9 @@ The ``Hops`` table has these columns:
   with the charge state when the page holds more than one. Rows that would
   share a name also give the hop's direction in the host's axes when it tells
   them apart (``along c``, ``along [1 -1 0]``, with the components scaled to a
-  largest value of 1 when they are no simple ratio). The column takes the
-  table's spare width and shortens a long name with ``…``; the row tooltip and
-  the step card give it in full;
+  largest value of 1 when they are no simple ratio). The column takes
+  most of the table's spare width and shortens a long name with ``…``; the row
+  tooltip and the step card give it in full. The barriers are right-aligned;
 - ``Status``, the NEB job's status in the colours of every workflow table,
   ``stale endpoint`` or ``stale saddle`` when an endpoint or linked saddle was
   reclassified, or, for a hop without a job or band, ``not valid`` when ``Add

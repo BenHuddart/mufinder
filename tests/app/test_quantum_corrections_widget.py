@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QGroupBox,
-    QHeaderView,
     QLabel,
     QPushButton,
 )
@@ -172,21 +171,6 @@ def test_every_header_has_a_one_line_tooltip(qapp) -> None:
         assert item.text() == title
         assert item.toolTip() == tooltip
         assert tooltip and "\n" not in tooltip
-
-
-def test_column_resize_modes_distribute_spare_width_and_fix_remove_column(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    table = widget._sources_table
-    header = table.horizontalHeader()
-
-    # distribute_spare_column_width owns cols 0 (Site), 7 (Widths), and 9 (Hessian) in Fixed mode.
-    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionResizeMode(7) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionResizeMode(_HESSIAN_COLUMN) == QHeaderView.ResizeMode.Fixed
-    for column in (1, 2, 3, 4, 5, 6, 8, 10, 11):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.ResizeToContents
-    assert header.sectionResizeMode(_REMOVE_COLUMN) == QHeaderView.ResizeMode.Fixed
-    assert table.columnWidth(_REMOVE_COLUMN) == max(34, header.minimumSectionSize())
 
 
 def test_displacements_source_job_and_modes_move_to_the_row_tooltip(qapp) -> None:

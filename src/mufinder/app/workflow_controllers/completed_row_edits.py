@@ -340,6 +340,9 @@ class CompletedRowEditsController(WorkflowJobController):
             for name in result.reset_names:
                 if name in row_defaults and row_defaults[name] is not None:
                     effective_values[name] = row_defaults[name]
+                elif name in result.untouched_mixed:
+                    # Reset to each row's own default: the row derives it again.
+                    effective_values.pop(name, None)
                 else:
                     spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
                     if spec is not None and is_optional_bool_spec(spec):
@@ -381,7 +384,9 @@ class CompletedRowEditsController(WorkflowJobController):
             result.advanced_names,
             self.row_payload_extras(definition, key, extras),
         )
-        return batch_row_payload(definition, key, payload, result.untouched_mixed)
+        return batch_row_payload(
+            definition, key, payload, result.untouched_mixed - result.reset_names
+        )
 
     def _fixed_keyword_names(self) -> set[str]:
         return {name.strip().lower() for name in self.fixed_keyword_names}
