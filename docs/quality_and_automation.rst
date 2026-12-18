@@ -18,15 +18,9 @@ All implemented and future functionality must satisfy these gates:
 Agent verification
 ~~~~~~~~~~~~~~~~~~
 
-Before review, run focused tests for the affected files with ``make test-fast FILES="…"``,
-then ``make lint``, ``make harness``, ``make docs`` and the local test gate:
-
-- Changes that do not touch ``src/mufinder/app/``, ``tests/conftest.py`` or
-  ``tests/support/`` may verify locally with ``make test-unit`` alongside
-  focused ``make test-fast`` runs, ``make lint``, ``make harness`` and
-  ``make docs``.
-- Changes that touch ``src/mufinder/app/``, ``tests/conftest.py`` or
-  ``tests/support/`` require full ``make test`` locally.
+Before review, run focused tests for the affected files with ``make test-fast FILES="…"``
+(or ``make test-unit`` for a fast local feedback loop over pure unit tests),
+then ``make lint``, ``make harness``, ``make docs`` and ``make test`` locally.
 
 When the maintainer approves a batch of changes for autonomous execution, agents
 may omit local ``make test`` for each pull request in the batch. All other local
@@ -62,9 +56,10 @@ README, the pull-request template and CI refer to its targets. Pass
   The gate is ``fail_under`` in ``[tool.coverage.report]``, the one place the
   threshold is set.
 - ``make test-unit`` runs the non-``app`` tests marked ``unit`` on
-  ``pytest-xdist`` workers without coverage (``--ignore=tests/app -m unit``).
-  Because ``tests/conftest.py`` imports Qt and widget helpers lazily, pure
-  unit workers run without importing ``PySide6.QtWidgets``.
+  ``pytest-xdist`` workers without coverage (``--ignore=tests/app -m unit``) as
+  a fast local unit feedback loop. Because ``tests/conftest.py`` imports Qt and
+  widget helpers lazily, pure unit workers run without importing
+  ``PySide6.QtWidgets``.
 - ``make test-shard SHARD=n SHARDS=m`` runs group ``n`` of ``m`` groups of the
   suite (``pytest-split``) and writes that group's coverage data to
   ``.coverage.shard-n`` with no report and no gate. ``make coverage`` combines
@@ -88,10 +83,10 @@ README, the pull-request template and CI refer to its targets. Pass
 - ``make format`` applies ``ruff format`` to the same files.
 - ``make quality`` runs ``lint``, ``test`` and ``docs``, the gates CI enforces.
 
-To skip the Qt widget tests while iterating, select by marker with
-``python -m pytest --no-cov -m "not gui"``. ``tests/conftest.py`` marks every
-test under ``tests/app/`` or using the ``qapp`` fixture as ``gui`` and every
-other test as ``unit``.
+To skip the Qt widget tests while iterating, run ``make test-unit`` or select by
+marker with ``python -m pytest --no-cov -m "not gui"``. ``tests/conftest.py``
+marks every test under ``tests/app/`` or using the ``qapp`` fixture as ``gui``
+and every other test as ``unit``.
 
 Code formatting
 ---------------

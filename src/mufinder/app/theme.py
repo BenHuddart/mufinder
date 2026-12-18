@@ -762,13 +762,25 @@ def template_editor_colours(palette: MuFinderPalette | None = None) -> TemplateE
     )
 
 
+@dataclass(frozen=True)
+class _AppliedThemeState:
+    """Snapshot of the last theme state installed by :func:`apply_theme`."""
+
+    app: QApplication
+    mode: str
+    type_scale: TypeScale
+    stylesheet: str
+    app_palette: QPalette
+    tooltip_palette: QPalette
+    font: QFont
+
+
 _CURRENT_PALETTE: MuFinderPalette = light_palette()
 _TABLE_CORNER_STYLER: "_TableCornerStyler | None" = None
 _FOCUS_RING_TRACKER: "_FocusRingTracker | None" = None
 _BASE_STYLE_APP: "QApplication | None" = None
 _FONTS_LOADED: bool = False
-_APPLIED_THEME_KEY: "tuple[QApplication, str, TypeScale] | None" = None
-_APPLIED_STYLESHEET: str = ""
+_APPLIED_THEME_STATE: _AppliedThemeState | None = None
 
 
 def _repolish_widget(widget: QWidget) -> None:
@@ -3969,21 +3981,30 @@ def apply_base_style(app: QApplication) -> None:
 def apply_theme(app: QApplication, mode: str) -> str:
     """Apply MuFinder look-and-feel and return resolved light/dark mode."""
 
-    global _CURRENT_PALETTE, _CURRENT_TYPE_SCALE, _APPLIED_THEME_KEY, _APPLIED_STYLESHEET
+    global _CURRENT_PALETTE, _CURRENT_TYPE_SCALE, _APPLIED_THEME_STATE
 
     ensure_fonts_loaded()
     apply_base_style(app)
 
     resolved = resolve_theme_mode(mode)
     desired_scale = _scaled_type_scale(text_scale())
-    theme_key = (app, resolved, desired_scale)
+    applied = _APPLIED_THEME_STATE
     if (
-        _APPLIED_THEME_KEY == theme_key
+        applied is not None
+        and applied.app is app
+        and applied.mode == resolved
+        and applied.type_scale == desired_scale
         and _CURRENT_PALETTE.mode == resolved
         and _CURRENT_TYPE_SCALE == desired_scale
-        and _APPLIED_STYLESHEET
-        and app.styleSheet() == _APPLIED_STYLESHEET
+        and applied.stylesheet
+        and app.styleSheet() == applied.stylesheet
     ):
+        if app.palette() != applied.app_palette:
+            app.setPalette(applied.app_palette)
+        if QToolTip.palette() != applied.tooltip_palette:
+            QToolTip.setPalette(applied.tooltip_palette)
+        if app.font() != applied.font:
+            app.setFont(applied.font)
         _ensure_table_corner_styler(app)
         _ensure_focus_ring_tracker(app)
         return resolved
@@ -4008,6 +4029,13 @@ def apply_theme(app: QApplication, mode: str) -> str:
     # type_scale().
     font.setPixelSize(type_scale().caption)
     app.setFont(font)
-    _APPLIED_THEME_KEY = theme_key
-    _APPLIED_STYLESHEET = stylesheet
+    _APPLIED_THEME_STATE = _AppliedThemeState(
+        app=app,
+        mode=resolved,
+        type_scale=desired_scale,
+        stylesheet=stylesheet,
+        app_palette=QPalette(app.palette()),
+        tooltip_palette=QPalette(QToolTip.palette()),
+        font=QFont(app.font()),
+    )
     return resolved

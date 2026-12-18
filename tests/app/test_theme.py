@@ -3144,6 +3144,68 @@ def test_apply_theme_skips_reapplying_when_mode_scale_and_stylesheet_match(
     assert builds == 3
 
 
+def test_apply_theme_restores_drifted_font_and_palettes_without_rebuilding_stylesheet(
+    restore_app_theme, monkeypatch
+) -> None:
+    from PySide6.QtGui import QFont, QPalette
+    from PySide6.QtWidgets import QToolTip
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+    expected_palette = QPalette(qapp.palette())
+    expected_tooltip_palette = QPalette(QToolTip.palette())
+    expected_font = QFont(qapp.font())
+
+    builds = 0
+    stylesheet_sets = 0
+    real_build = theme_module._build_stylesheet
+    real_set_stylesheet = QApplication.setStyleSheet
+
+    def _counting_build(palette):
+        nonlocal builds
+        builds += 1
+        return real_build(palette)
+
+    def _counting_set_stylesheet(app_instance, sheet):
+        nonlocal stylesheet_sets
+        stylesheet_sets += 1
+        return real_set_stylesheet(app_instance, sheet)
+
+    monkeypatch.setattr(theme_module, "_build_stylesheet", _counting_build)
+    monkeypatch.setattr(QApplication, "setStyleSheet", _counting_set_stylesheet)
+
+    # No-op reapply skips both stylesheet building and setStyleSheet.
+    assert theme_module.apply_theme(qapp, theme_module.THEME_LIGHT) == theme_module.THEME_LIGHT
+    assert builds == 0
+    assert stylesheet_sets == 0
+
+    # Mutate application font, application palette, and tooltip palette directly.
+    drifted_font = QFont(expected_font)
+    drifted_font.setPixelSize(expected_font.pixelSize() + 8)
+    qapp.setFont(drifted_font)
+
+    drifted_palette = QPalette(expected_palette)
+    drifted_palette.setColor(QPalette.ColorRole.Window, QColor("#123456"))
+    qapp.setPalette(drifted_palette)
+
+    drifted_tooltip = QPalette(expected_tooltip_palette)
+    drifted_tooltip.setColor(QPalette.ColorRole.ToolTipBase, QColor("#654321"))
+    QToolTip.setPalette(drifted_tooltip)
+
+    assert qapp.font() != expected_font
+    assert qapp.palette() != expected_palette
+    assert QToolTip.palette() != expected_tooltip_palette
+
+    # Re-applying the same theme restores all three while avoiding stylesheet churn.
+    assert theme_module.apply_theme(qapp, theme_module.THEME_LIGHT) == theme_module.THEME_LIGHT
+    assert qapp.font() == expected_font
+    assert qapp.palette() == expected_palette
+    assert QToolTip.palette() == expected_tooltip_palette
+    assert builds == 0
+    assert stylesheet_sets == 0
+
+
 def test_cleanup_theme_runtime_emits_no_disconnect_warnings(restore_app_theme) -> None:
     qapp = restore_app_theme
     theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)

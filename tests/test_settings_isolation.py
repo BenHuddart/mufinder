@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -90,25 +91,72 @@ def test_catalog_directory_is_allocated_lazily(_catalog_root: Path) -> None:
     assert len(set(_catalog_root.iterdir()) - before) == 1
 
 
-def test_unit_worker_does_not_import_qtwidgets() -> None:
-    """Running pure unit tests through ``tests/conftest.py`` does not load ``PySide6.QtWidgets``."""
-
-    import subprocess
-
-    script = (
-        "import sys, pytest; "
-        "code = pytest.main(['-q', '--no-cov', '-o', 'addopts=', '-m', 'unit', "
-        "'tests/test_settings_isolation.py::test_unit_settings_resolve_under_the_session_temp_dir', "
-        "'tests/services/test_local_runner.py::test_local_runner_rejects_missing_executable', "
-        "'tests/docs/test_docs_gdru2si2.py::test_the_principal_zpes_the_example_reports']); "
-        "assert code == 0, f'pytest exited {code}'; "
-        "assert 'PySide6.QtWidgets' not in sys.modules, 'PySide6.QtWidgets was imported in unit run'"
+def _run_unit_qtwidgets_check(
+    targets: list[str], *, import_qtwidgets: bool = False
+) -> subprocess.CompletedProcess[str]:
+    inject = (
+        "class _Inject:\n"
+        "    def pytest_runtest_setup(self, item):\n"
+        "        import PySide6.QtWidgets  # noqa: F401\n"
+        "plugins.append(_Inject())\n"
+        if import_qtwidgets
+        else ""
     )
-    completed = subprocess.run(
+    # Check inside pytest_sessionfinish (tryfirst) and exit via os._exit(1) on
+    # violation so tests/conftest.py's atexit _force_exit_before_extension_teardown
+    # cannot replace a post-pytest AssertionError with pytest's 0 exit status.
+    script = (
+        "import os, sys, pytest\n"
+        "class _NoQtWidgets:\n"
+        "    @pytest.hookimpl(tryfirst=True)\n"
+        "    def pytest_sessionfinish(self, session, exitstatus):\n"
+        "        if 'PySide6.QtWidgets' in sys.modules:\n"
+        "            sys.stdout.flush()\n"
+        "            sys.stderr.write('PySide6.QtWidgets was imported in unit run\\n')\n"
+        "            sys.stderr.flush()\n"
+        "            os._exit(1)\n"
+        "plugins = [_NoQtWidgets()]\n"
+        f"{inject}"
+        f"code = pytest.main(['-q', '--no-cov', '-o', 'addopts=', '-m', 'unit', *{targets!r}], "
+        "plugins=plugins)\n"
+        "if code != 0:\n"
+        "    sys.stdout.flush()\n"
+        "    sys.stderr.flush()\n"
+        "    os._exit(int(code))\n"
+    )
+    return subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
+
+
+def test_unit_worker_does_not_import_qtwidgets() -> None:
+    """Running pure unit tests through ``tests/conftest.py`` does not load ``PySide6.QtWidgets``."""
+
+    completed = _run_unit_qtwidgets_check(
+        [
+            "tests/test_settings_isolation.py::test_unit_settings_resolve_under_the_session_temp_dir",
+            "tests/services/test_local_runner.py::test_local_runner_rejects_missing_executable",
+            "tests/docs/test_docs_gdru2si2.py::test_the_principal_zpes_the_example_reports",
+        ]
+    )
     assert completed.returncode == 0, completed.stdout + "\n" + completed.stderr
+
+
+def test_unit_qtwidgets_guard_fails_when_qtwidgets_is_imported() -> None:
+    """Importing ``PySide6.QtWidgets`` in a unit worker must fail with a non-zero exit code."""
+
+    completed = _run_unit_qtwidgets_check(
+        ["tests/test_settings_isolation.py::test_unit_settings_resolve_under_the_session_temp_dir"],
+        import_qtwidgets=True,
+    )
+    assert completed.returncode != 0, (
+        "Expected non-zero exit when PySide6.QtWidgets is imported; got 0.\n"
+        + completed.stdout
+        + "\n"
+        + completed.stderr
+    )
+    assert "PySide6.QtWidgets was imported" in completed.stderr

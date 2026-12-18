@@ -391,8 +391,7 @@ def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QAppl
     previous_style = qapp.style().objectName() if qapp.style() is not None else ""
     previous_theme_palette = theme_module._CURRENT_PALETTE
     previous_type_scale = theme_module._CURRENT_TYPE_SCALE
-    previous_applied_key = theme_module._APPLIED_THEME_KEY
-    previous_applied_sheet = theme_module._APPLIED_STYLESHEET
+    previous_applied_state = theme_module._APPLIED_THEME_STATE
 
     # Changing the application style repolishes every live widget. Wait until
     # the windows are gone, even if the test or its cleanup raised.
@@ -410,8 +409,7 @@ def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QAppl
         qapp.setFont(previous_font)
         theme_module._CURRENT_PALETTE = previous_theme_palette
         theme_module._CURRENT_TYPE_SCALE = previous_type_scale
-        theme_module._APPLIED_THEME_KEY = previous_applied_key
-        theme_module._APPLIED_STYLESHEET = previous_applied_sheet
+        theme_module._APPLIED_THEME_STATE = previous_applied_state
         QToolTip.setPalette(previous_tooltip_palette)
         _drain_qt_deferred_deletes(qapp)
 
