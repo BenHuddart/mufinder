@@ -599,10 +599,12 @@ class JobsController(QObject):
         """Run each ended job's workflow row again, as the row's Run does.
 
         Each job goes to its owning controller's
-        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.submit`
+        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.run_rows`
         for its row, on its own target: locally, or on its own cluster, which the
-        cluster submission dialog preselects. Inputs are rebuilt from the row,
-        and the row's continue-or-start-again question is asked there. A
+        cluster submission dialog preselects. That stores the page's
+        configuration first, as the row's Run does, so inputs are rebuilt from
+        the row as shown, an edit not yet run included, and the row's
+        continue-or-start-again question is asked there. A
         selection is submitted once per workflow and target. A job with no row
         (:meth:`can_resubmit`) is not offered Resubmit; one that lost its row
         since is reported and left as it is.
@@ -670,17 +672,26 @@ class JobsController(QObject):
 
         for controller, target, keys in groups.values():
             if target == "local":
-                controller.submit(keys, target="local")
+                controller.run_rows(keys, target="local")
             else:
-                controller.submit(keys, target="cluster", default_cluster_name=target)
+                controller.run_rows(keys, target="cluster", default_cluster_name=target)
 
     def _row_for_job(self, job: Job) -> tuple[WorkflowJobController, object] | None:
-        """Return ``job``'s owning controller and its row key, or ``None`` without a row."""
+        """Return ``job``'s owning controller and its row key, or ``None`` without a row.
+
+        The row bound to ``job``, or else the row an earlier configuration
+        bound it to while that row has not run since
+        (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.earlier_row_for_job`):
+        an edited row whose ``Run`` or ``Resubmit…`` was cancelled has stored
+        its edit and not yet run it.
+        """
 
         controller = owning_controller(self._deps.workflow_controllers(), job)
         if controller is None:
             return None
         key = controller.key_for_job(job.id)
+        if key is None:
+            key = controller.earlier_row_for_job(job)
         return None if key is None else (controller, key)
 
     def can_resubmit(self, job: Job) -> bool:
@@ -1393,7 +1404,9 @@ class JobsController(QObject):
 
         if run_again is not None and on_accepted is None:
             raise ValueError("a run-again plan is applied by the submission's on_accepted step")
-        if self._document is None or not jobs:
+        # Once the window is closing nothing more is submitted or asked: the next
+        # group of a workflow's submission included.
+        if self._document is None or not jobs or self._cluster_runner.closing:
             return 0
 
         allowed_statuses = set(eligible_statuses or {JobStatus.DEFINED})
@@ -1457,6 +1470,9 @@ class JobsController(QObject):
             continue_job_ids=run_again.continue_job_ids if run_again is not None else (),
             moved_job_ids=moved_job_ids,
         )
+        if self._cluster_runner.closing:
+            # The window closed during a check: nothing was written or sent.
+            return 0
         failed_submit = refused_restarts + list(plan.failed)
         if on_accepted is not None:
             going = [item.submission.job for item in plan.items]
@@ -1475,6 +1491,7 @@ class JobsController(QObject):
                         labels=[job.label for job in jobs],
                         cluster_name=selected_cluster.name,
                         success_message=success_message,
+                        jobs_changed=False,
                     )
                     return 0
                 failed_submit.extend(accepted.errors)
@@ -1511,6 +1528,7 @@ class JobsController(QObject):
             cluster_name=selected_cluster.name,
             success_message=success_message,
             cancelling=len(cancels),
+            jobs_changed=bool(prepared_by_job),
         )
         return len(submitted_jobs)
 
@@ -1685,12 +1703,14 @@ class JobsController(QObject):
         labels: Sequence[str],
         cluster_name: str,
         success_message: Callable[[int, str], str] | None,
+        jobs_changed: bool,
         cancelling: int = 0,
     ) -> None:
         """Report a dispatched cluster submission and record what was submitted.
 
-        Records the submitted jobs in the journal, autosaves and shows the
-        status-bar summary (``success_message`` when given), then warns about
+        Records the submitted jobs in the journal, autosaves when
+        ``jobs_changed`` (a job of the batch was submitted, failed, was
+        cancelled or timed out) and shows the status-bar summary (``success_message`` when given), then warns about
         the plan's missing input directories and every failed submission
         (``labels`` are the submitted jobs' labels) and lists the jobs skipped
         because their remote directory already exists. ``cancelling`` counts
@@ -1710,9 +1730,11 @@ class JobsController(QObject):
                     self._project_service.save_job_records(self._document, sent)
                 except (OSError, ValueError):
                     _LOG.warning("Could not record the jobs sent to a cluster", exc_info=True)
+        if jobs_changed:
             self._deps.persist_document_ui_state(
-                failure_message="Submitted cluster jobs, but autosave failed."
+                failure_message="Cluster submission finished, but autosave failed."
             )
+        if submitted_jobs:
             submitted = len(submitted_jobs)
             message = (
                 success_message(submitted, cluster_name)
@@ -1722,6 +1744,10 @@ class JobsController(QObject):
             if cancelling:
                 message += f"; cancellation requested for {plural(cancelling, 'job')}"
             self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
+        if self._cluster_runner.closing:
+            # The window has closed: a window shown now would keep the application
+            # running. Each failure is on its job's record (ended, ``submission``).
+            return
         if plan.missing:
             QMessageBox.warning(
                 self._parent(),
@@ -1771,6 +1797,8 @@ class JobsController(QObject):
         try:
             self._connect_to_cluster_with_trust(cluster, credentials=credentials)
         except Exception as exc:  # noqa: BLE001
+            if self._cluster_runner.closing:
+                return False
             show_detailed_warning(
                 self._parent(),
                 "Cluster connection failed",
@@ -1801,9 +1829,14 @@ class JobsController(QObject):
         A watchdog aborts the wait after three minutes and returns a
         ``TimeoutError``: the dialog has no cancel button, so without it a
         worker that never emits (or a request stuck behind a long queue-poll
-        batch) would trap the user in the modal dialog forever.
+        batch) would trap the user in the modal dialog forever. Once the window
+        is closing the worker has stopped, so nothing is started and a
+        ``ConnectionError`` is returned at once.
         """
 
+        if self._cluster_runner.closing:
+            # The worker has stopped and would never answer.
+            return ConnectionError(f"{title} did not run: MuFinder was closing.")
         captured: dict[str, object] = {}
         loop = QEventLoop()
 
@@ -1846,7 +1879,7 @@ class JobsController(QObject):
             title="Checking remote directories",
             label="Checking existing remote job directories…",
         )
-        if isinstance(payload, TimeoutError):
+        if isinstance(payload, Exception):  # Timed out, or not run while closing.
             # Fail every checked job rather than silently submitting over
             # directories whose state is unknown.
             return {
@@ -1869,7 +1902,7 @@ class JobsController(QObject):
             title="Checking previous runs",
             label="Checking the previous runs are no longer queued or running…",
         )
-        if isinstance(payload, TimeoutError):
+        if isinstance(payload, Exception):  # Timed out, or not run while closing.
             return {"active": [], "errors": {job_id: str(payload) for job_id, _id in targets}}
         return payload if isinstance(payload, dict) else {"active": [], "errors": {}}
 
@@ -1936,7 +1969,7 @@ class JobsController(QObject):
             title="Checking remote checkpoint",
             label="Checking for an existing CASTEP checkpoint…",
         )
-        if isinstance(payload, TimeoutError):
+        if isinstance(payload, Exception):  # Timed out, or not run while closing.
             return {
                 "existing": [],
                 "errors": {job_id: str(payload) for job_id, _target in targets},
@@ -2110,13 +2143,18 @@ class JobsController(QObject):
             )
 
         # Jobs prepared but never submitted (cancelled mid-batch or timed out)
-        # are cancelled so they do not linger in the ``submitting`` state.
+        # are cancelled so they do not linger in the ``submitting`` state. A job
+        # whose submit the close cut off keeps that state and its note, since the
+        # scheduler may have it.
+        cut_off = set(self._cluster_runner.jobs_sent_when_closing)
         for job_id, prepared in prepared_by_job.items():
-            if job_id not in results_seen:
+            if job_id not in results_seen and job_id not in cut_off:
                 self._job_execution.cancel_job(prepared.job.id)
         return submitted_jobs, failed, cancels
 
     def _prompt_remote_directory_overwrite(self, job_label: str, remote_dir: str) -> str:
+        if self._cluster_runner.closing:
+            return "no_to_all"
         return workflow_table_utils.confirm_choice(
             self._parent(),
             "Remote directory exists",
@@ -2137,6 +2175,8 @@ class JobsController(QObject):
     def _confirm_bulk_remote_delete(self, remote_dirs: list[str]) -> bool:
         if not remote_dirs:
             return True
+        if self._cluster_runner.closing:
+            return False
 
         unique_dirs = sorted(set(remote_dirs))
         return workflow_table_utils.confirm_destructive(
@@ -2647,6 +2687,7 @@ class JobsController(QObject):
         *,
         rendered: JobInputTexts | None = None,
         job: Job | None = None,
+        settings: tuple[Mapping[str, object], Sequence[str]] | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
@@ -2664,10 +2705,15 @@ class JobsController(QObject):
         (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings_for_job`)
         are kept, and none when it or its row is not found. Returning a setting
         to the project default, or setting it on the row, is then an edit.
+        ``settings`` are the row's ``(parameter_values, added_advanced)``
+        (default: :meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings`,
+        the row as stored); when they are the row as the page shows it, a
+        setting the stored row set and they leave to the project default is
+        not kept either, as the job's own run used the stored row.
         ``None`` when the row cannot be rendered.
         """
 
-        settings = controller.row_settings(key)
+        settings = settings if settings is not None else controller.row_settings(key)
         if settings is None:
             return None
         values, advanced = settings
@@ -2679,8 +2725,13 @@ class JobsController(QObject):
         last = controller.last_run_in_folder(job) if job is not None else None
         if last is None and job is not None and controller.planned_job(job.id) is None:
             last = job  # A job of the project with no recorded run: its own files.
-        if job is None or (last is not None and last.id == job.id):
-            earlier: tuple[Mapping[str, object], Sequence[str]] | None = ({}, ())
+        earlier: tuple[Mapping[str, object], Sequence[str]] | None
+        if job is None:
+            earlier = ({}, ())
+        elif last is not None and last.id == job.id:
+            # The job's own run, made from the row as stored: a setting the row
+            # stored and ``settings`` (the page) no longer hold is an edit too.
+            earlier = controller.row_settings(key) or ({}, ())
         else:
             earlier = controller.row_settings_for_job(last) if last is not None else None
         kept_names = (
@@ -3150,7 +3201,7 @@ class JobsController(QObject):
         def render_inputs(
             values: Mapping[str, object], advanced: tuple[str, ...]
         ) -> JobInputTexts | None:
-            return controller.render_row_inputs(key, values, advanced)
+            return controller.render_row_inputs(key, values, advanced, as_shown=True)
 
         # The inputs are written locally for every job before it is submitted
         # (a cluster job's files are uploaded from there), and Continue
@@ -3162,8 +3213,23 @@ class JobsController(QObject):
             else None
         )
 
+        # The row as the page shows it: an edit not run since, made with
+        # Configure… or to the row's supercell, Fix cell or muon constraint, is
+        # compared with the run, and continued or refused, as one stored is.
+        shown = controller.shown_row_settings(key)
         kept = (
-            self._kept_row_inputs(controller, key, old_inputs, job=job)
+            self._kept_row_inputs(
+                controller,
+                key,
+                old_inputs,
+                rendered=(
+                    controller.render_row_inputs(key, *shown, already_stored=True, as_shown=True)
+                    if shown is not None
+                    else None
+                ),
+                job=job,
+                settings=shown,
+            )
             if old_inputs is not None
             else None
         )
@@ -3217,6 +3283,7 @@ class JobsController(QObject):
                     parameter_values,
                     added_advanced,
                     write_continuation_inputs=_write_inputs,
+                    as_shown=True,
                 )
                 if continuation_inputs is not None
                 else None

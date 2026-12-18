@@ -25,10 +25,19 @@ MUON_CONSTRAINT_LABELS: dict[MuonConstraintMode, str] = {
 }
 
 
-def constraint_continue_note(mode: MuonConstraintMode, locus_summary: str) -> str:
-    """Return the read-only constraint lock notice shown in ``Continue relaxation``."""
+def constraint_continue_note(
+    mode: MuonConstraintMode, locus_summary: str, *, changed: bool = False
+) -> str:
+    """Return the read-only constraint lock notice shown in ``Continue relaxation``.
+
+    ``changed``: the row's constraint differs from the run's, so the
+    continuation writes it (or is refused); the note names it without the lock.
+    """
 
     label = MUON_CONSTRAINT_LABELS.get(mode, mode)
+    if changed:
+        summary = locus_summary.strip()
+        return f"Muon constraint: {label} — {summary}." if summary else f"Muon constraint: {label}."
     if mode == "free":
         return (
             f"Muon constraint: {label} — locked when continuing a checkpoint; "

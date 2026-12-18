@@ -1653,6 +1653,20 @@ class SweepConvergenceController(WorkflowJobController):
 
         raise NotImplementedError
 
+    def store_shown_configuration(self, keys: Sequence[object]) -> bool:
+        """Store the sweep on show as the page's ``Run`` does (:meth:`configure`).
+
+        ``False`` when the page's checks failed (each warns). ``keys`` are rows
+        of the sweep on show, the only sweep whose jobs the Job Dashboard runs.
+        """
+
+        del keys
+        config = self._view.build_config()
+        if config is None:
+            return False
+        self.configure(config)
+        return True
+
     def configure(self, config: ConvergenceConfig) -> None:
         """Store ``config``, sent by the page's Run, in the sweep on show.
 

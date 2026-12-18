@@ -377,6 +377,7 @@ JOB_TABLES: dict[str, JobTable] = {
                 "row_configure_opens_that_row": NO_CONFIGURE,
                 "configure_selected_opens_selection": NO_CONFIGURE,
                 "completed_row_dialog_read_only": NO_CONFIGURE,
+                "resubmit_writes_what_run_writes": NO_CONFIGURE,
             },
         ),
     )

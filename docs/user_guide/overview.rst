@@ -158,7 +158,11 @@ Application shell
   submission was cut off without an answer keeps no scheduler job ID, and its
   status tooltip says the submission was cut off while MuFinder was closing
   and that it may be running on its cluster. ``Check now`` or ``Refresh
-  queue`` reads its folder, and completes it if its output is there.
+  queue`` reads its folder, and completes it if its output is there. Nothing
+  else of the submission opens after the window has closed: a job the cluster
+  refused, or one MuFinder closed before sending, shows as failed with the
+  reason when you next open the project, and jobs not yet sent (such as the
+  second charge state of a muon relaxation) stay as they were.
 
 Workflow stages
 ---------------

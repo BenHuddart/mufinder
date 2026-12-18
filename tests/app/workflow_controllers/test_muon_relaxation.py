@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from mufinder.services.job_monitoring import job_status_word
 import copy
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 
+from mufinder.app.relaxation_adapter import FIXED_MUON_CONSTRAINT_NORMALS
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, Structure
@@ -86,6 +88,11 @@ class _FakeMuonRelaxationView:
 
     def remove_rows_for_keys(self, keys) -> None:
         self.removed_keys.append(list(keys))
+
+    def shown_config_row(self, key: object):
+        """The row as the page would run it: ``shown_rows[key]``, else not listed."""
+
+        return getattr(self, "shown_rows", {}).get(str(key))
 
 
 _MUON_OUT_CELL_TEXT = """
@@ -3646,6 +3653,40 @@ def test_muon_controller_continue_locks_spin_polarized_when_symmetry_locus_depen
     assert rendered is not None
     assert "SPIN_POLARIZED : FALSE" in rendered.param
     assert "GEOM_MAX_ITER : 400" in rendered.param
+
+    # Continuing the row as the page shows it: the page's row lacks the anchor
+    # fingerprint configure resolved; storing it resolves it again, as Run does.
+    resolved = deserialize_muon_relaxation_config(definition.parameters["configuration"]).rows[0]
+    assert resolved.constraint_anchor_fingerprint is not None
+    view.shown_rows = {  # type: ignore[attr-defined]
+        "muonium:AFM Line": dataclasses.replace(resolved, constraint_anchor_fingerprint=None)
+    }
+    assert controller.update_row_parameters(
+        "muonium:AFM Line",
+        {"spin_polarized": False, "geom_max_iter": 500},
+        (),
+        as_shown=True,
+    )
+    after = deserialize_muon_relaxation_config(definition.parameters["configuration"]).rows[0]
+    assert after.constraint_anchor_fingerprint == resolved.constraint_anchor_fingerprint
+    assert after.constraint_normals_cartesian == resolved.constraint_normals_cartesian
+    assert after.parameter_values["geom_max_iter"] == 500
+
+    # A constraint changed on the page and not run since is the one the dialog describes.
+    view.shown_rows = {  # type: ignore[attr-defined]
+        "muonium:AFM Line": dataclasses.replace(
+            resolved,
+            muon_constraint="fixed",
+            constraint_normals_cartesian=FIXED_MUON_CONSTRAINT_NORMALS,
+            constraint_locus_summary="fixed",
+            constraint_anchor_fingerprint=None,
+        )
+    }
+    seed = controller.continue_relaxation_dialog_seed("muonium:AFM Line")
+    assert seed is not None
+    # It is the one a continuation writes, so the note does not call it locked.
+    assert seed["constraint_note"] == "Muon constraint: Fix muon position — fixed."
+    assert "spin_polarized" not in seed["locked_values"]
 
 
 def test_muon_controller_build_result_measures_supercell_excursion_and_feeds_drift_corrected_analysis(

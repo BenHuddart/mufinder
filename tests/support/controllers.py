@@ -452,6 +452,11 @@ class FakeRelaxationView:
     def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
         return getattr(self, "dialog_seeds", {}).get(str(key))
 
+    def shown_config_row(self, key: object):
+        """The row as the page would run it: ``shown_rows[key]``, else not listed."""
+
+        return getattr(self, "shown_rows", {}).get(str(key))
+
     def remove_rows_for_keys(self, keys) -> None:
         self.dropped.append(sorted(keys))
         rows = self.form_state.get("rows", [])

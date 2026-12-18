@@ -351,6 +351,8 @@ def test_main_window_resubmits_failed_cluster_job_through_its_row_with_rebuilt_i
     )
 
     window._document = doc
+    # The page lists the sweep's row, as Resubmit… runs it as the page shows it.
+    window._refresh_ui_after_project_change()
 
     cluster = ClusterConfig(
         name="alpha",
@@ -499,6 +501,8 @@ def test_main_window_resubmit_passes_updated_resources_to_runner(
     )
 
     window._document = doc
+    # The page lists the sweep's row, as Resubmit… runs it as the page shows it.
+    window._refresh_ui_after_project_change()
 
     cluster = ClusterConfig(
         name="alpha",
