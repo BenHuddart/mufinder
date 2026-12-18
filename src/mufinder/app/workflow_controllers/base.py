@@ -1895,11 +1895,13 @@ class WorkflowJobController:
         :meth:`store_shown_configuration`, then :meth:`submit`, so a row edited
         and not run since runs with its edit, and whether its job can continue
         is decided on the row as shown. The Job Dashboard's ``Resubmit…`` runs
-        a job's row through this.
+        a job's row through this. A refused configuration stops here, with no
+        :meth:`submit` to clear ``_configure_refused``, so it is cleared here.
         """
 
         self._last_submit_dispatched = False
         if not self.store_shown_configuration(keys):
+            self._configure_refused = False
             return False
         self.submit(list(keys), target=target, default_cluster_name=default_cluster_name)
         return self._last_submit_dispatched
