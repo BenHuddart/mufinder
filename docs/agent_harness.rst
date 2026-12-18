@@ -24,8 +24,7 @@ The harness has four parts:
   and compatibility policy.
 - ``tests/`` contains both feature tests and structural tests that enforce architecture
   and harness invariants.
-- CI runs the same core gates that local agents are expected to run before a change is
-  ready for review.
+- CI runs the full quality gates on every pull request.
 
 Agent workflow
 --------------
@@ -37,8 +36,8 @@ For non-trivial changes, use this loop:
    shared home for any cross-workflow concern (:doc:`/architecture`, Shared
    workflow infrastructure).
 3. Update implementation, tests, and documentation together.
-4. Run focused tests for the touched area.
-5. Run the full quality gates before merging or publishing.
+4. Run the local checks in :ref:`agent-verification` before review.
+5. Confirm that full CI passed on the current pull request head before merging.
 
 When an agent finds a missing capability, stale assumption, repeated pattern, or
 architectural ambiguity, prefer turning that lesson into a rule in ``AGENTS.md``, a
