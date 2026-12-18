@@ -16,7 +16,7 @@ import sys
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRect, Qt
 from PySide6.QtGui import (
     QContextMenuEvent,
     QHelpEvent,
@@ -526,6 +526,10 @@ def _long_details() -> str:
     return "\n".join(f"{index}: {sentence} and gave no further reason." for index in range(300))
 
 
+#: Lines above the details, so that a short screen cannot hold the box with them open.
+_LONG_LEAD = "\n".join(f"Job {index} was refused by the scheduler." for index in range(8))
+
+
 def _ask_with_details():
     return _real_confirm_choice(
         None,
@@ -534,6 +538,7 @@ def _ask_with_details():
         [("run", "Run again"), ("cancel", "Cancel")],
         default="run",
         escape="cancel",
+        detail=_LONG_LEAD,
         detailed_text=_long_details(),
     )
 
@@ -541,30 +546,50 @@ def _ask_with_details():
 def _warn_with_details():
     from mufinder.app.cluster_ui_utils import show_detailed_warning
 
-    show_detailed_warning(None, "Jobs not started", "3 jobs were not started.", (), _long_details())
+    checks = _LONG_LEAD.splitlines()
+    show_detailed_warning(
+        None, "Jobs not started", "3 jobs were not started.", checks, _long_details()
+    )
     return None
 
 
+class _ShortScreen:
+    """A screen whose work area is shorter than a box with its details open."""
+
+    def __init__(self, height: int) -> None:
+        self._area = QRect(0, 0, 1200, height)
+
+    def availableGeometry(self) -> QRect:  # noqa: N802 - Qt's name
+        return self._area
+
+    def geometry(self) -> QRect:
+        return self._area
+
+
+@pytest.mark.parametrize("short_screen", [False, True], ids=["screen", "short-screen"])
 @pytest.mark.parametrize(
     ("show_box", "default", "after_enter"),
     [(_ask_with_details, "Run again", "run"), (_warn_with_details, "OK", None)],
     ids=["question", "warning"],
 )
 def test_a_box_with_details_names_its_toggle_keeps_enter_and_stays_on_screen(
-    qapp, show_box, default, after_enter
+    qapp, monkeypatch, show_box, default, after_enter, short_screen
 ) -> None:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QMessageBox
 
     from mufinder.app.screen_utils import available_screen_area
 
+    if short_screen:
+        screen = _ShortScreen(320)
+        monkeypatch.setattr(QMessageBox, "screen", lambda _box: screen)
     seen: dict[str, object] = {}
 
     def _drive() -> None:
         box = QApplication.activeModalWidget()
         if not isinstance(box, QMessageBox) or not box.isVisible():
-            QTimer.singleShot(10, _drive)
             return
+        poll.stop()
         try:
             _inspect(box)
         except Exception as error:  # an exception would leave the modal box open
@@ -593,8 +618,15 @@ def test_a_box_with_details_names_its_toggle_keeps_enter_and_stays_on_screen(
         QTest.qWait(20)
         seen["open after enter"] = box.isVisible()
 
-    QTimer.singleShot(10, _drive)
-    result = show_box()
+    # A timer this test owns and stops, so it never answers a later test's box.
+    poll = QTimer()
+    poll.setInterval(10)
+    poll.timeout.connect(_drive)
+    poll.start()
+    try:
+        result = show_box()
+    finally:
+        poll.stop()
 
     assert seen == {
         "closed": ("Show details…", "Show details…", False),

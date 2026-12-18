@@ -62,7 +62,7 @@ from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.adapter_common import coerce_supercell_matrix, supercell_label
 from mufinder.app.relaxation_adapter import suggested_grid_for_row
 from mufinder.app.relaxation_types import SupercellMatrix
-from mufinder.app.screen_utils import clamp_to_screen
+from mufinder.app.screen_utils import available_screen_area, clamp_to_screen
 from mufinder.app.selection_snapshot import SelectionSnapshotComboBox, resolve_target_keys
 from mufinder.app.theme import (
     mark_main_action,
@@ -295,7 +295,26 @@ class _DetailsToggleFilter(QObject):
             return
         self.name_toggle()
         if self._box.isVisible():
+            self._fit_screen_height()
             clamp_to_screen(self._box)
+
+    def _fit_screen_height(self) -> None:
+        """Let the box be no taller than the screen: the details give up the height."""
+
+        box = self._box
+        screen = box.screen()
+        if screen is None:
+            return
+        frame = box.frameGeometry().height() - box.height()
+        room = available_screen_area(screen).height() - frame
+        excess = box.minimumHeight() - room
+        view = box.findChild(QTextEdit)
+        if excess <= 0 or view is None or not self._details_open():
+            return
+        # The details scroll, so they shrink, down to a few lines; the box follows.
+        lines = 3 * view.fontMetrics().lineSpacing()
+        view.setMinimumHeight(max(lines, view.minimumHeight() - excess))
+        box.setMinimumHeight(max(room, box.minimumHeight() - excess))
 
     def _after_press(self) -> None:
         self.name_toggle()

@@ -836,10 +836,10 @@ def test_a_message_box_shows_the_familys_icon_and_follows_a_theme_change(
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_a_line_edits_clear_button_is_the_familys_cross(qapp) -> None:
+def test_a_line_edits_clear_button_is_the_familys_cross(restore_app_theme) -> None:
     from mufinder.app.icons import icon
 
-    theme_module.apply_theme(qapp, theme_module.current_palette().mode)
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
     edit = QLineEdit()
     edit.setClearButtonEnabled(True)
     (clear,) = [action for action in edit.findChildren(QAction) if not action.icon().isNull()]
