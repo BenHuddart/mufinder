@@ -16,16 +16,20 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from PySide6.QtWidgets import QMessageBox
+
 from mufinder.services.job_monitoring import job_status_word
-from mufinder.app.main_window import MainWindow
 from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
 from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_config
+from mufinder.app.workflow_controllers.pristine_relaxation import PristineRelaxationController
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import Job, utc_now
 from mufinder.services.job_execution_controller import SubmissionOutcome
 
+from tests.support.controllers import FakeRelaxationView, stub_relaxation_deps
 from tests.support.jobs import set_job_state
+from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 from tests.app.test_job_folder_removal_guards import _Project, host  # noqa: F401
 from tests.app.test_relaxation_import_wizard import _document
 
@@ -44,7 +48,7 @@ def _hashes(root: Path) -> dict[str, str]:
 class _Submission(_Project):
     """A scratch project whose submissions stop at the runner, recording who reached the dialog."""
 
-    def __init__(self, window: MainWindow, tmp_path: Path, host, monkeypatch) -> None:  # noqa: F811
+    def __init__(self, window: StandaloneJobsHarness, tmp_path: Path, host, monkeypatch) -> None:  # noqa: F811
         super().__init__(window, tmp_path, host, monkeypatch)
         self.controller = window._muon_relaxation_controller
         self.started: list[str] = []
@@ -69,7 +73,8 @@ class _Submission(_Project):
             window._job_execution, "submit_local_jobs", lambda *_a, **_k: SubmissionOutcome()
         )
         monkeypatch.setattr(
-            "mufinder.app.main_window.QMessageBox.information",
+            QMessageBox,
+            "information",
             lambda *args, **kwargs: self.infos.append(args[2]),
         )
         monkeypatch.setattr(window._jobs, "_castep_executable_ready", lambda: True)
@@ -118,8 +123,9 @@ class _Submission(_Project):
 
 
 @pytest.fixture()
-def project(main_window: MainWindow, tmp_path: Path, host, monkeypatch) -> _Submission:  # noqa: F811
-    return _Submission(main_window, tmp_path, host, monkeypatch)
+def project(qapp, tmp_path: Path, host, monkeypatch) -> _Submission:  # noqa: F811
+    harness = standalone_jobs_controller(tmp_path, create_document=False)
+    return _Submission(harness, tmp_path, host, monkeypatch)
 
 
 class TestAnImportsFolder:
@@ -487,26 +493,31 @@ class TestAProjectAlreadyHoldingBothInOneFolder:
 class TestPristineRelaxation:
     def test_a_row_whose_folder_another_job_uses_gets_its_own(
         self,
-        main_window: MainWindow,
+        qapp,
         tmp_path: Path,
         host,  # noqa: F811
     ) -> None:
-        window = main_window
-        window._document = _document(tmp_path, host)
-        document = window._document
+        harness = standalone_jobs_controller(tmp_path, create_document=False)
+        harness._document = _document(tmp_path, host)
+        document = harness._document
         output_root = document.project_root / "files" / "pristine_relaxation"
-        controller = window._pristine_relaxation_controller
+        controller = PristineRelaxationController(
+            view=FakeRelaxationView(),
+            context=harness.workflow_context(),
+            deps=stub_relaxation_deps(),
+        )
+        harness._workflow_controllers.append(controller)
         config = PristineRelaxationConfig(
             name_prefix="pristine", rows=(PristineRelaxationRow(label="Host"),)
         )
-        definition = window._project_service.register_pristine_relaxation_definition(
+        definition = harness._project_service.register_pristine_relaxation_definition(
             document,
             input_structure_id=host.id,
             parameters=serialize_pristine_relaxation_config(config),
             output_directory=output_root,
         )
-        document.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
-        other = window._project_service.add_job(
+        document.ui_state[PristineRelaxationController.active_key] = str(definition.id)
+        other = harness._project_service.add_job(
             document,
             label="pristine_Host",
             workflow_stage=WorkflowStage.PRISTINE_RELAXATION,

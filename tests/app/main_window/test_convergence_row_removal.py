@@ -38,8 +38,15 @@ from mufinder.services.convergence_sweeps import drop_convergence_sweep
 from mufinder.services.job_file_cleanup import JobFileCleanup
 
 from tests.support.controllers import accept_submission
-from tests.support.convergence_sweeps import SweepPage, click_remove, finish_sweep, sweep_page
+from tests.support.convergence_sweeps import (
+    SweepPage,
+    click_remove,
+    finish_sweep,
+    standalone_sweep_harness,
+    sweep_page,
+)
 from tests.support.jobs import leave_output_on_cluster, set_job_state
+from tests.support.jobs_controller import StandaloneJobsHarness
 from tests.support.main_window import fake_local_submission, open_project_with_host
 from tests.support.qt import (
     answer_next_message_box,
@@ -85,7 +92,12 @@ def _finished_page(window: MainWindow, tmp_path: Path, kind: str) -> tuple[Sweep
     return page, finish_sweep(page)
 
 
-def _job_folder(window: MainWindow, page: SweepPage, job: Job) -> Path:
+def _finished_harness(tmp_path: Path, kind: str) -> tuple[StandaloneJobsHarness, SweepPage, dict]:
+    harness, page = standalone_sweep_harness(tmp_path, kind)
+    return harness, page, finish_sweep(page)
+
+
+def _job_folder(window: MainWindow | StandaloneJobsHarness, page: SweepPage, job: Job) -> Path:
     """Write a file into ``job``'s folder, under the sweep's output folder, and return it."""
 
     folder = window._document.project_root / "files" / page.controller.output_folder / job.label
@@ -150,11 +162,11 @@ def test_removing_a_finished_row_removes_its_job_from_the_project(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_row_removal_saves_the_project_so_reopening_shows_it_gone(
-    main_window, tmp_path, kind: str, answered_choices
+    qapp, tmp_path, kind: str, answered_choices
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
-    service = main_window._project_service
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
+    service = window._project_service
     first, *rest = page.finished
     definition = page.controller.active_definition()
     service.save_project(document)
@@ -174,24 +186,24 @@ def test_a_row_removal_saves_the_project_so_reopening_shows_it_gone(
     form = reopened.ui_state[page.controller.form_state_key]
     codec = page.controller.key_codec
     assert [codec.coerce(raw) for raw in form[page.controller.keys_state_field]] == rest
-    assert main_window.statusBar().currentMessage() == WORDING[kind]["removed"]
+    assert window.statusBar().currentMessage() == WORDING[kind]["removed"]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_row_removal_whose_save_fails_says_so_in_its_status(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
-    main_window._project_service.save_project(document)
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
+    window._project_service.save_project(document)
     first, *rest = page.finished
-    folder = _job_folder(main_window, page, jobs[first])
+    folder = _job_folder(window, page, jobs[first])
     _answer(monkeypatch, "delete")
 
     def fail_to_save(_document) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(main_window._project_service, "save_project", fail_to_save)
+    monkeypatch.setattr(window._project_service, "save_project", fail_to_save)
 
     click_remove(page, first)
 
@@ -199,7 +211,7 @@ def test_a_row_removal_whose_save_fails_says_so_in_its_status(
     assert not folder.exists()
     assert jobs[first].id not in document.jobs
     assert _listed(page) == rest
-    assert main_window.statusBar().currentMessage() == (
+    assert window.statusBar().currentMessage() == (
         f"{WORDING[kind]['removed']}; autosave failed; deleted 1 folder"
     )
 
@@ -207,13 +219,13 @@ def test_a_row_removal_whose_save_fails_says_so_in_its_status(
 @pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize("answer", ["archive", "delete"])
 def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     first, *rest = page.finished
     job = jobs[first]
-    folder = _job_folder(main_window, page, job)
+    folder = _job_folder(window, page, job)
     asked = _answer(monkeypatch, answer)
 
     click_remove(page, first)
@@ -231,18 +243,18 @@ def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
     assert _listed(page) == rest
     # "Move files" moved the folder.
     verb = "moved" if answer == "archive" else "deleted"
-    assert main_window.statusBar().currentMessage() == f"{wording['removed']}; {verb} 1 folder"
+    assert window.statusBar().currentMessage() == f"{wording['removed']}; {verb} 1 folder"
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_cancelling_the_file_question_keeps_the_row_its_job_and_its_files(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     first = page.finished[0]
     job = jobs[first]
-    folder = _job_folder(main_window, page, job)
+    folder = _job_folder(window, page, job)
     definition = page.controller.active_definition()
     asked = _answer(monkeypatch, "cancel")
 
@@ -260,10 +272,10 @@ def test_cancelling_the_file_question_keeps_the_row_its_job_and_its_files(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_row_without_a_job_removes_with_no_question(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answered_choices
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answered_choices
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     monkeypatch.setattr(page.view, "prompt_new_key", lambda: page.extra)
     page.view._add_button.click()
     job_ids = set(document.jobs)
@@ -277,7 +289,11 @@ def test_a_row_without_a_job_removes_with_no_question(
 
 
 def _run(
-    window: MainWindow, page: SweepPage, jobs: dict, keys, monkeypatch: pytest.MonkeyPatch
+    window: MainWindow | StandaloneJobsHarness,
+    page: SweepPage,
+    jobs: dict,
+    keys,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[Any, bool, bool]]:
     """Put the jobs of ``keys`` in the running state; record each cancellation asked for.
 
@@ -304,7 +320,11 @@ def _run(
 
 
 def _press_delete_on(
-    window: MainWindow, page: SweepPage, keys, *, answer: dict | None = None
+    window: MainWindow | StandaloneJobsHarness,
+    page: SweepPage,
+    keys,
+    *,
+    answer: dict | None = None,
 ) -> dict[str, object]:
     """Select the rows of ``keys`` on the shown page and press Delete.
 
@@ -313,7 +333,8 @@ def _press_delete_on(
     """
 
     table = page.view._table
-    assert window.show_page(f"convergence_{page.kind}")
+    if isinstance(window, MainWindow):
+        assert window.show_page(f"convergence_{page.kind}")
     seen: dict[str, object] = {}
     try:
         open_and_take_focus(window)
@@ -329,13 +350,13 @@ def _press_delete_on(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_running_job_without_files_is_cancelled_and_removed_after_one_question(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     first = page.finished[0]
     job = jobs[first]
-    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    cancelled = _run(window, page, jobs, [first], monkeypatch)
     asked = _answer(monkeypatch, "cancel")
 
     click_remove(page, first)
@@ -351,12 +372,12 @@ def test_a_running_job_without_files_is_cancelled_and_removed_after_one_question
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_declining_the_row_confirmation_leaves_a_running_job_running(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first = page.finished[0]
-    folder = _job_folder(main_window, page, jobs[first])
-    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    folder = _job_folder(window, page, jobs[first])
+    cancelled = _run(window, page, jobs, [first], monkeypatch)
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
     asked = _answer(monkeypatch, "archive")
 
@@ -371,14 +392,14 @@ def test_declining_the_row_confirmation_leaves_a_running_job_running(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_cancel_at_the_file_question_leaves_a_running_job_running(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     first = page.finished[0]
     job = jobs[first]
-    folder = _job_folder(main_window, page, job)
-    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    folder = _job_folder(window, page, job)
+    cancelled = _run(window, page, jobs, [first], monkeypatch)
     asked = _answer(monkeypatch, "cancel")
 
     click_remove(page, first)
@@ -396,14 +417,14 @@ def test_cancel_at_the_file_question_leaves_a_running_job_running(
 @pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize("answer", ["archive", "delete"])
 def test_going_ahead_at_the_file_question_cancels_the_job_before_its_files_go(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     first = page.finished[0]
     job = jobs[first]
-    folder = _job_folder(main_window, page, job)
-    cancelled = _run(main_window, page, jobs, [first], monkeypatch)
+    folder = _job_folder(window, page, job)
+    cancelled = _run(window, page, jobs, [first], monkeypatch)
     _answer(monkeypatch, answer)
 
     click_remove(page, first)
@@ -423,17 +444,17 @@ def test_going_ahead_at_the_file_question_cancels_the_job_before_its_files_go(
     [("cancel", False), ("archive_all", True), ("delete_all", True)],
 )
 def test_several_running_rows_are_cancelled_only_when_their_removal_goes_ahead(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, goes: bool
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, goes: bool
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     first, second, third = page.finished
-    folders = {key: _job_folder(main_window, page, jobs[key]) for key in (first, second)}
+    folders = {key: _job_folder(window, page, jobs[key]) for key in (first, second)}
     # The third row's job has no folder: it goes with the others, or stays with them.
-    cancelled = _run(main_window, page, jobs, [first, second, third], monkeypatch)
+    cancelled = _run(window, page, jobs, [first, second, third], monkeypatch)
     asked = _answer(monkeypatch, answer)
 
-    _press_delete_on(main_window, page, (first, second, third))
+    _press_delete_on(window, page, (first, second, third))
 
     assert len(asked) == 1
     if not goes:
@@ -453,15 +474,13 @@ def test_several_running_rows_are_cancelled_only_when_their_removal_goes_ahead(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_removing_a_row_leaves_older_definitions_as_they_were(
-    main_window, tmp_path, kind: str
-) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
-    document = main_window._document
+def test_removing_a_row_leaves_older_definitions_as_they_were(qapp, tmp_path, kind: str) -> None:
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    document = window._document
     controller = page.controller
     first, *rest = page.finished
     active = controller.active_definition()
-    earlier_job = main_window._project_service.add_job(
+    earlier_job = window._project_service.add_job(
         document,
         label=jobs[first].label,
         workflow_stage=controller.stage,
@@ -513,7 +532,9 @@ SEVERAL_ROW_ANSWERS = [
 ]
 
 
-def _assert_kept(window: MainWindow, page: SweepPage, jobs: dict, folders: dict) -> None:
+def _assert_kept(
+    window: MainWindow | StandaloneJobsHarness, page: SweepPage, jobs: dict, folders: dict
+) -> None:
     """Every finished row, and the jobs and files of ``folders``, are as they were."""
 
     assert _listed(page) == list(page.finished)
@@ -523,7 +544,9 @@ def _assert_kept(window: MainWindow, page: SweepPage, jobs: dict, folders: dict)
         assert page.controller.build_states()[key].status == "completed"
 
 
-def _assert_done(window: MainWindow, jobs: dict, folders: dict, done: str) -> None:
+def _assert_done(
+    window: MainWindow | StandaloneJobsHarness, jobs: dict, folders: dict, done: str
+) -> None:
     """The folders of ``folders`` were deleted or moved, and their jobs left the project."""
 
     for key, folder in folders.items():
@@ -536,11 +559,11 @@ def _assert_done(window: MainWindow, jobs: dict, folders: dict, done: str) -> No
 @pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize(("answer", "done"), ONE_ROW_ANSWERS)
 def test_the_file_question_for_one_row_defaults_to_cancel(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, *rest = page.finished
-    folders = {first: _job_folder(main_window, page, jobs[first])}
+    folders = {first: _job_folder(window, page, jobs[first])}
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
 
     seen = answer_next_message_box(**answer)
@@ -551,20 +574,20 @@ def test_the_file_question_for_one_row_defaults_to_cancel(
     assert seen["default"] == "Cancel"
     assert seen["escape"] == "Cancel"
     if done is None:
-        _assert_kept(main_window, page, jobs, folders)
+        _assert_kept(window, page, jobs, folders)
     else:
-        _assert_done(main_window, jobs, folders, done)
+        _assert_done(window, jobs, folders, done)
         assert _listed(page) == rest
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize(("answer", "done"), SEVERAL_ROW_ANSWERS)
 def test_the_file_question_for_several_rows_defaults_to_cancel(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, second, *rest = page.finished
-    folders = {key: _job_folder(main_window, page, jobs[key]) for key in (first, second)}
+    folders = {key: _job_folder(window, page, jobs[key]) for key in (first, second)}
     questions: list[str] = []
 
     def _first_question_only(*args, **kwargs) -> str:
@@ -578,7 +601,7 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", _first_question_only)
     # One answer covers both rows: Delete all and Move all answer for the second
     # too, and Cancel at the first keeps it and every row after it.
-    seen = _press_delete_on(main_window, page, (first, second), answer=answer)
+    seen = _press_delete_on(window, page, (first, second), answer=answer)
 
     assert questions == [WORDING[kind]["title"]]
     assert sorted(seen["buttons"]) == [
@@ -591,9 +614,9 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
     assert seen["default"] == "Cancel"
     assert seen["escape"] == "Cancel"
     if done is None:
-        _assert_kept(main_window, page, jobs, folders)
+        _assert_kept(window, page, jobs, folders)
     else:
-        _assert_done(main_window, jobs, folders, done)
+        _assert_done(window, jobs, folders, done)
         assert _listed(page) == rest
 
 
@@ -601,17 +624,17 @@ def test_the_file_question_for_several_rows_defaults_to_cancel(
 
 
 def _legacy_sweep_with_a_twin(
-    window: MainWindow, tmp_path: Path, kind: str
-) -> tuple[SweepPage, dict, Any, Any, Job]:
+    tmp_path: Path, kind: str
+) -> tuple[StandaloneJobsHarness, SweepPage, dict, Any, Any, Job]:
     """A sweep written before job mappings, on show, beside a sweep binding a namesake job.
 
     The legacy sweep finds its rows' jobs by name. The other sweep binds a newer job
     named as the legacy sweep's first row's job, so that row's name finds the other
-    sweep's job. Returns the page, the legacy sweep's own jobs by value, the legacy
-    and the other definition, and the namesake job.
+    sweep's job. Returns the harness, page, the legacy sweep's own jobs by value,
+    the legacy and the other definition, and the namesake job.
     """
 
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     document = window._document
     controller = page.controller
     first = page.finished[0]
@@ -634,7 +657,7 @@ def _legacy_sweep_with_a_twin(
     controller.refresh_view()
     assert controller.active_definition() is legacy
     assert controller.build_states()[first].job_id == twin.id
-    return page, jobs, legacy, other, twin
+    return window, page, jobs, legacy, other, twin
 
 
 #: The status bar's note on jobs a removal leaves because they were found by name.
@@ -643,10 +666,9 @@ KEPT_BY_NAME = "kept {count} on the Job Dashboard"
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_a_row_known_by_name_leaves_its_job_and_files(
-    main_window, tmp_path, kind: str, answered_choices, confirmed_destructive_actions
+    qapp, tmp_path, kind: str, answered_choices, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    window, page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     document = window._document
     controller = page.controller
     first, second, third = page.finished
@@ -702,10 +724,9 @@ def test_removing_a_row_known_by_name_leaves_its_job_and_files(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_running_job_known_by_name_is_not_cancelled_when_its_row_goes(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    window, page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     first = page.finished[0]
     window._jobs.check_timer.stop()
     set_job_state(twin, "running")
@@ -726,10 +747,9 @@ def test_a_running_job_known_by_name_is_not_cancelled_when_its_row_goes(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_remove_sweep_leaves_the_jobs_a_sweep_knows_by_name(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    window, page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     document = window._document
     folders = {key: _job_folder(window, page, job) for key, job in jobs.items()}
     asked = _answer(monkeypatch, "delete_all")
@@ -756,11 +776,8 @@ def test_remove_sweep_leaves_the_jobs_a_sweep_knows_by_name(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_sweep_with_a_job_mapping_still_removes_its_rows_job(
-    main_window, tmp_path, kind: str
-) -> None:
-    window = main_window
-    page, jobs, _legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+def test_a_sweep_with_a_job_mapping_still_removes_its_rows_job(qapp, tmp_path, kind: str) -> None:
+    window, page, jobs, _legacy, other, twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     page.controller.show_sweep(other.id)
 
     click_remove(page, page.finished[0])
@@ -772,10 +789,9 @@ def test_a_sweep_with_a_job_mapping_still_removes_its_rows_job(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_row_known_by_name_with_no_job_leaves_a_folder_of_its_name(
-    main_window, tmp_path, kind: str, answered_choices
+    qapp, tmp_path, kind: str, answered_choices
 ) -> None:
-    window = main_window
-    page, jobs, legacy, _other, _twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    window, page, jobs, legacy, _other, _twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     third = page.finished[2]
     # The row's name finds no job any more, but a folder of that name is on disk.
     folder = _job_folder(window, page, jobs[third])
@@ -794,14 +810,12 @@ def test_a_row_known_by_name_with_no_job_leaves_a_folder_of_its_name(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_several_rows_known_by_name_are_named_in_the_scope_question_without_reconfirming(
-    main_window, tmp_path, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    window, page, jobs, _legacy, _other, twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     view = page.view
     table = view._table
     rows = view._rows_for_keys(tuple(page.finished))
-    assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         select_table_rows(table, rows)
@@ -822,10 +836,9 @@ def test_several_rows_known_by_name_are_named_in_the_scope_question_without_reco
 
 
 def test_two_cutoffs_whose_names_find_one_job_count_it_once(
-    main_window, tmp_path, confirmed_destructive_actions
+    qapp, tmp_path, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, legacy, _other, twin = _legacy_sweep_with_a_twin(window, tmp_path, "cutoff")
+    window, page, jobs, legacy, _other, twin = _legacy_sweep_with_a_twin(tmp_path, "cutoff")
     first, second, third = page.finished
     legacy.parameters["job_labels"] = [twin.label, twin.label, jobs[third].label]
     page.controller.refresh_view()
@@ -842,10 +855,9 @@ def test_two_cutoffs_whose_names_find_one_job_count_it_once(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_remove_sweep_with_a_job_mapping_removes_a_job_a_legacy_sweep_finds_by_name(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(window, tmp_path, kind)
+    window, page, jobs, legacy, other, twin = _legacy_sweep_with_a_twin(tmp_path, kind)
     index = page.controller.listed_sweeps().index(other)
     menu = page.view.sweep_tab_menu(index)
     (remove,) = [action for action in menu.actions() if action.text() == "Remove sweep"]
@@ -887,16 +899,33 @@ def _sweep_sharing_a_job(
     return page, jobs, shown, other
 
 
+def _harness_sharing_a_job(
+    tmp_path: Path, kind: str
+) -> tuple[StandaloneJobsHarness, SweepPage, dict, Any, Any]:
+    window, page, jobs = _finished_harness(tmp_path, kind)
+    controller = page.controller
+    first = page.finished[0]
+    shown = controller.active_definition()
+    controller.add_sweep("other", page.view.shown_rows_state())
+    page.view.configure_requested.emit(page.view.build_config())
+    other = controller.active_definition()
+    other.parameters[controller.mapping_name] = {controller.mapping_key(first): str(jobs[first].id)}
+    controller.show_sweep(shown.id)
+    window._refresh_jobs_table()
+    controller.refresh_view()
+    assert controller.active_definition() is shown
+    return window, page, jobs, shown, other
+
+
 #: The status bar's note on jobs a removal leaves to another listed sweep.
 KEPT_FOR_ANOTHER_SWEEP = "kept {count} another sweep also shows"
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_a_row_whose_job_another_sweep_shows_leaves_the_job_to_it(
-    main_window, tmp_path, kind: str, answered_choices, confirmed_destructive_actions
+    qapp, tmp_path, kind: str, answered_choices, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, shown, other = _harness_sharing_a_job(tmp_path, kind)
     document = window._document
     controller = page.controller
     first, second, third = page.finished
@@ -938,10 +967,9 @@ def test_removing_a_row_whose_job_another_sweep_shows_leaves_the_job_to_it(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_running_job_another_sweep_shows_is_not_cancelled_when_its_row_goes(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, _shown, _other = _harness_sharing_a_job(tmp_path, kind)
     first = page.finished[0]
     cancelled = _run(window, page, jobs, (first,), monkeypatch)
 
@@ -958,10 +986,9 @@ def test_a_running_job_another_sweep_shows_is_not_cancelled_when_its_row_goes(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_selection_removes_its_own_jobs_and_leaves_the_one_another_sweep_shows(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, _shown, other = _harness_sharing_a_job(tmp_path, kind)
     first, second, third = page.finished
     folders = {key: _job_folder(window, page, jobs[key]) for key in (first, second)}
     asked = _answer(monkeypatch, "delete")
@@ -989,10 +1016,9 @@ def test_a_selection_removes_its_own_jobs_and_leaves_the_one_another_sweep_shows
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_the_unretrieved_warning_names_the_job_being_removed_not_the_one_that_stays(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, _shown, _other = _harness_sharing_a_job(tmp_path, kind)
     first, second, _third = page.finished
     leave_output_on_cluster(jobs[second])
     page.controller.refresh_view()
@@ -1014,15 +1040,13 @@ def test_the_unretrieved_warning_names_the_job_being_removed_not_the_one_that_st
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_rows_whose_job_another_sweep_shows_are_named_in_the_scope_question_without_reconfirming(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, _shown, _other = _harness_sharing_a_job(tmp_path, kind)
     view = page.view
     table = view._table
     rows = view._rows_for_keys(tuple(page.finished[:2]))
     _answer(monkeypatch, "delete")
-    assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         select_table_rows(table, rows)
@@ -1044,17 +1068,15 @@ def test_rows_whose_job_another_sweep_shows_are_named_in_the_scope_question_with
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_scope_question_combines_cancelled_and_kept_jobs_without_reconfirming(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _shown, _other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, _shown, _other = _harness_sharing_a_job(tmp_path, kind)
     first, second, third = page.finished
     cancelled = _run(window, page, jobs, (first, second), monkeypatch)
     view = page.view
     table = view._table
     rows = view._rows_for_keys((first, second))
     _answer(monkeypatch, "delete")
-    assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         select_table_rows(table, rows)
@@ -1086,10 +1108,9 @@ UNRETRIEVED = (
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_a_row_whose_output_was_not_retrieved_warns_in_its_confirmation(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, second, _third = page.finished
     leave_output_on_cluster(jobs[first])
     page.controller.refresh_view()
@@ -1108,7 +1129,6 @@ def test_removing_a_row_whose_output_was_not_retrieved_warns_in_its_confirmation
     view = page.view
     table = view._table
     rows = view._rows_for_keys((first, second))
-    assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         select_table_rows(table, rows)
@@ -1129,10 +1149,9 @@ def test_removing_a_row_whose_output_was_not_retrieved_warns_in_its_confirmation
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_job_only_an_unlisted_older_sweep_binds_still_goes_with_its_row(
-    main_window, tmp_path, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, _shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, _shown, other = _harness_sharing_a_job(tmp_path, kind)
     first = page.finished[0]
     # The other sweep is an older configuration the page no longer lists.
     drop_convergence_sweep(window._document, page.controller.stage, other.id)
@@ -1147,10 +1166,9 @@ def test_a_job_only_an_unlisted_older_sweep_binds_still_goes_with_its_row(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_remove_sweep_says_a_job_another_sweep_shows_stays(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    window = main_window
-    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, shown, other = _harness_sharing_a_job(tmp_path, kind)
     _answer(monkeypatch, "delete_all")
     index = page.controller.listed_sweeps().index(shown)
     menu = page.view.sweep_tab_menu(index)
@@ -1170,12 +1188,11 @@ def test_remove_sweep_says_a_job_another_sweep_shows_stays(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_value_added_again_never_writes_into_the_folder_of_the_job_it_left(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """The job stays with the other listed sweep, whatever an unlisted older one binds."""
 
-    window = main_window
-    page, jobs, shown, other = _sweep_sharing_a_job(window, tmp_path, kind)
+    window, page, jobs, shown, other = _harness_sharing_a_job(tmp_path, kind)
     controller = page.controller
     first = page.finished[0]
     # An older configuration the page no longer lists binds the job too.
@@ -1382,22 +1399,21 @@ def test_a_removed_value_submitted_again_reopens_with_its_new_job(
 # -- Several rows: every question first ---------------------------------------------
 
 
-def _three_running_rows(window: MainWindow, tmp_path: Path, kind: str, monkeypatch):
+def _three_running_rows(tmp_path: Path, kind: str, monkeypatch):
     """Three running rows; the first has no job folder, the other two hold files."""
 
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, second, third = page.finished
     folders = {key: _job_folder(window, page, jobs[key]) for key in (second, third)}
     cancelled = _run(window, page, jobs, page.finished, monkeypatch)
-    return page, jobs, folders, cancelled
+    return window, page, jobs, folders, cancelled
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_cancel_at_a_file_question_of_several_rows_changes_nothing(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs, folders, cancelled = _three_running_rows(window, tmp_path, kind, monkeypatch)
+    window, page, jobs, folders, cancelled = _three_running_rows(tmp_path, kind, monkeypatch)
     asked = _answer(monkeypatch, "cancel")
 
     _press_delete_on(window, page, page.finished)
@@ -1415,10 +1431,9 @@ def test_cancel_at_a_file_question_of_several_rows_changes_nothing(
 @pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize(("answer", "done"), [("archive_all", "archive"), ("delete_all", "delete")])
 def test_an_all_answer_cancels_and_removes_every_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, done: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, done: str
 ) -> None:
-    window = main_window
-    page, jobs, folders, cancelled = _three_running_rows(window, tmp_path, kind, monkeypatch)
+    window, page, jobs, folders, cancelled = _three_running_rows(tmp_path, kind, monkeypatch)
     asked = _answer(monkeypatch, answer)
 
     _press_delete_on(window, page, page.finished)
@@ -1434,10 +1449,9 @@ def test_an_all_answer_cancels_and_removes_every_row(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_per_row_answers_are_applied_only_after_the_last_question(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs, folders, cancelled = _three_running_rows(window, tmp_path, kind, monkeypatch)
+    window, page, jobs, folders, cancelled = _three_running_rows(tmp_path, kind, monkeypatch)
     _first, second, third = page.finished
     answers = iter(["delete", "archive"])
     # At each question: what had been cancelled, which jobs were gone, which folders.
@@ -1471,10 +1485,9 @@ def test_per_row_answers_are_applied_only_after_the_last_question(
 )
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_folder_that_cannot_be_deleted_keeps_its_row_job_and_files(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, *rest = page.finished
     folder = _job_folder(window, page, jobs[first])
     definition = page.controller.active_definition()
@@ -1506,10 +1519,9 @@ def test_a_folder_that_cannot_be_deleted_keeps_its_row_job_and_files(
 @pytest.mark.parametrize("kind", SWEEPS)
 @pytest.mark.parametrize("answer", ["cancel", "delete"])
 def test_a_repeated_row_in_the_batch_goes_only_when_the_removal_does(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     view = page.view
     first, second, _third = page.finished
     folder = _job_folder(window, page, jobs[second])
@@ -1523,7 +1535,6 @@ def test_a_repeated_row_in_the_batch_goes_only_when_the_removal_does(
     _answer(monkeypatch, answer)
 
     table = view._table
-    assert window.show_page(f"convergence_{kind}")
     try:
         open_and_take_focus(window)
         table.setFocus()
@@ -1542,11 +1553,14 @@ def test_a_repeated_row_in_the_batch_goes_only_when_the_removal_does(
     assert jobs[second].id not in window._document.jobs
 
 
-def _press_delete_on_rows(window: MainWindow, page: SweepPage, rows) -> None:
+def _press_delete_on_rows(
+    window: MainWindow | StandaloneJobsHarness, page: SweepPage, rows
+) -> None:
     """Select the table rows ``rows`` on the shown page and press Delete."""
 
     table = page.view._table
-    assert window.show_page(f"convergence_{page.kind}")
+    if isinstance(window, MainWindow):
+        assert window.show_page(f"convergence_{page.kind}")
     try:
         open_and_take_focus(window)
         table.setFocus()
@@ -1572,10 +1586,9 @@ def _repeat_and_unreadable_rows(page: SweepPage, repeated: Any) -> tuple[int, in
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_removal_with_a_repeated_and_an_unreadable_row_counts_every_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, second, third = page.finished
     folder = _job_folder(window, page, jobs[second])
     repeat_row, unreadable_row = _repeat_and_unreadable_rows(page, first)
@@ -1607,10 +1620,9 @@ def test_a_removal_with_a_repeated_and_an_unreadable_row_counts_every_row(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_repeated_and_an_unreadable_row_stay_removed_when_the_project_is_reopened(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, second, third = page.finished
     _job_folder(window, page, jobs[second])
     repeat_row, unreadable_row = _repeat_and_unreadable_rows(page, first)
@@ -1630,10 +1642,9 @@ def test_a_repeated_and_an_unreadable_row_stay_removed_when_the_project_is_reope
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_the_file_questions_name_every_button_and_say_which_row_of_how_many(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first, _second, third = page.finished
     folders = {key: _job_folder(window, page, jobs[key]) for key in (first, third)}
     asked = _answer(monkeypatch, "delete")
@@ -1665,11 +1676,11 @@ def test_the_file_questions_name_every_button_and_say_which_row_of_how_many(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_the_file_question_for_one_row_names_its_buttons_and_no_position(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first = page.finished[0]
-    folder = _job_folder(main_window, page, jobs[first])
+    folder = _job_folder(window, page, jobs[first])
     asked = _answer(monkeypatch, "cancel")
 
     click_remove(page, first)
@@ -1703,10 +1714,9 @@ def test_the_file_question_for_one_row_names_its_buttons_and_no_position(
     ],
 )
 def test_a_running_row_whose_folder_cannot_be_updated_keeps_its_job_running(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first = page.finished[0]
     job = jobs[first]
     folder = _job_folder(window, page, job)
@@ -1738,12 +1748,11 @@ def test_a_running_row_whose_folder_cannot_be_updated_keeps_its_job_running(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_row_whose_files_fail_after_its_job_was_cancelled_shows_the_job_cancelled(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     # A failure no check can foresee (a file another program holds): the job was
     # cancelled first, and the row that stays says so.
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    window, page, jobs = _finished_harness(tmp_path, kind)
     first = page.finished[0]
     job = jobs[first]
     folder = _job_folder(window, page, job)

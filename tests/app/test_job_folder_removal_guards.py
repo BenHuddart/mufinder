@@ -14,8 +14,23 @@ from uuid import uuid4
 
 import pytest
 
+from PySide6.QtWidgets import QMessageBox, QStatusBar
+
+from mufinder.app import cluster_ui_utils as cluster_ui_utils_module
 from mufinder.app import workflow_table_utils
+from mufinder.app.convergence_pages import bind_sweep_page
+from mufinder.app.convergence_widget import CutoffConvergenceWidget
 from mufinder.app.main_window import MainWindow
+from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+from mufinder.app.workflow_controllers.energy_barriers import (
+    EnergyBarriersController,
+    EnergyBarriersDeps,
+)
+from mufinder.app.workflow_controllers.imported_relaxations import (
+    ImportedRelaxationsController,
+    ImportedRelaxationsDeps,
+)
+from mufinder.app.workflow_controllers.muon_relaxation import MuonRelaxationController
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import Job, Structure
 from mufinder.domain.text import KeptFolder, folder_outcome_status
@@ -26,6 +41,8 @@ from mufinder.services.relaxation_import_removal import import_batches
 
 from tests.app.test_relaxation_import_wizard import _document, _scan, _tree
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder
+from tests.support.controllers import RecordingSweepWindow, stub_muon_deps
+from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 
 
 @pytest.fixture()
@@ -40,15 +57,73 @@ def host() -> Structure:
 
 
 class _Project:
-    """A scratch project with one import batch, driven through the window's handlers."""
+    """A scratch project with one import batch, driven through standalone controllers."""
 
-    def __init__(self, window: MainWindow, tmp_path: Path, host: Structure, monkeypatch) -> None:
+    def __init__(
+        self,
+        window: StandaloneJobsHarness | MainWindow,
+        tmp_path: Path,
+        host: Structure,
+        monkeypatch,
+    ) -> None:
         self.window = window
         self.tmp_path = tmp_path
         self.host = host
         self.monkeypatch = monkeypatch
         window._document = _document(tmp_path, host)
         self.document = window._document
+        if isinstance(window, StandaloneJobsHarness):
+            ctx = window.workflow_context()
+            muon_view = MuonRelaxationWidget()
+            muon_controller = MuonRelaxationController(
+                view=muon_view,
+                context=ctx,
+                deps=stub_muon_deps(dialog_parent=lambda: window),
+            )
+            muon_view.set_row_remover(muon_controller)
+            muon_view.submit_local_requested.connect(
+                lambda keys: muon_controller.submit(list(keys), target="local")
+            )
+            muon_view.submit_cluster_requested.connect(
+                lambda keys: muon_controller.submit(list(keys), target="cluster")
+            )
+            muon_view.configure_requested.connect(muon_controller.configure)
+            imported_controller = ImportedRelaxationsController(
+                view=muon_view,
+                context=ctx,
+                deps=ImportedRelaxationsDeps(
+                    dialog_parent=lambda: window,
+                    set_import_enabled=lambda _enabled: None,
+                    clear_status=lambda: window.statusBar().clearMessage(),
+                    active_muon_relaxation_definition=muon_controller.active_definition,
+                    refresh_muon_relaxation_rows=muon_controller.refresh_view,
+                    refresh_jobs_table=window._refresh_jobs_table,
+                    refresh_muon_sites_summary=lambda: None,
+                    show_kept_folders=window._show_kept_folders,
+                ),
+            )
+            sweep_client = RecordingSweepWindow()
+            conv_view = CutoffConvergenceWidget()
+            conv_controller = bind_sweep_page(
+                conv_view, ctx, shutting_down=lambda: False, **sweep_client.deps()
+            )
+            eb_controller = EnergyBarriersController(
+                ctx,
+                EnergyBarriersDeps(
+                    handle_structure_host_mismatch=lambda _m: False,
+                    handle_site_host_mismatch=lambda _m: False,
+                    show_warning=lambda title, text: QMessageBox.warning(window, title, text),
+                    dialog_parent=lambda: window,
+                ),
+                lambda: None,
+            )
+            window._muon_relaxation_view = muon_view  # type: ignore[attr-defined]
+            window._muon_relaxation_controller = muon_controller  # type: ignore[attr-defined]
+            window._imported_relaxations_controller = imported_controller  # type: ignore[attr-defined]
+            window._convergence_view = conv_view  # type: ignore[attr-defined]
+            window._convergence_controller = conv_controller  # type: ignore[attr-defined]
+            window._energy_barriers_controller = eb_controller  # type: ignore[attr-defined]
+            window._workflow_controllers.extend([muon_controller, conv_controller, eb_controller])
         self.files = self.document.project_root / "files"
         self.output_root = self.files / "muon_relaxation"
         self.charge = self.output_root / "positivemuon"
@@ -57,32 +132,29 @@ class _Project:
         self.asked: list[str] = []
         self.boxes: list[str] = []
         monkeypatch.setattr(
-            "mufinder.app.main_window.QMessageBox.warning",
+            QMessageBox,
+            "warning",
             lambda *args, **kwargs: self.warned.append(args[2]),
         )
-        monkeypatch.setattr(
-            "mufinder.app.main_window.show_detailed_warning",
-            lambda _parent, title, text, *_args, **kwargs: (
-                self.boxes if title == "Folders kept" else self.warned
-            ).append(f"{text}\n{kwargs.get('details', '')}"),
-        )
-        monkeypatch.setattr(
-            "mufinder.app.jobs_controller.show_detailed_warning",
-            lambda _parent, title, text, *_args, **kwargs: (
-                self.boxes if title == "Folders kept" else self.warned
-            ).append(f"{text}\n{kwargs.get('details', '')}"),
-        )
+
+        def _record_detailed(_parent, title, text, *_args, **kwargs):
+            (self.boxes if title == "Folders kept" else self.warned).append(
+                f"{text}\n{kwargs.get('details', '')}"
+            )
+
+        monkeypatch.setattr(cluster_ui_utils_module, "show_detailed_warning", _record_detailed)
+        monkeypatch.setattr("mufinder.app.main_window.show_detailed_warning", _record_detailed)
+        monkeypatch.setattr("mufinder.app.jobs_controller.show_detailed_warning", _record_detailed)
         monkeypatch.setattr(
             "mufinder.app.workflow_controllers.imported_relaxations.show_detailed_warning",
-            lambda _parent, title, text, *_args, **kwargs: (
-                self.boxes if title == "Folders kept" else self.warned
-            ).append(f"{text}\n{kwargs.get('details', '')}"),
+            _record_detailed,
         )
         monkeypatch.setattr(
             workflow_table_utils, "confirm_destructive", lambda *args, **kwargs: True
         )
         monkeypatch.setattr(window, "_persist_document_ui_state", lambda **kwargs: None)
-        monkeypatch.setattr(window, "_refresh_muon_sites_summary", lambda **kwargs: None)
+        if hasattr(window, "_refresh_muon_sites_summary"):
+            monkeypatch.setattr(window, "_refresh_muon_sites_summary", lambda **kwargs: None)
 
         def _delete(*, title, text, keep_text, include_apply_all=False):
             self.asked.append(text)
@@ -162,8 +234,9 @@ class _Project:
 
 
 @pytest.fixture()
-def project(main_window: MainWindow, tmp_path: Path, host: Structure, monkeypatch) -> _Project:
-    return _Project(main_window, tmp_path, host, monkeypatch)
+def project(qapp, tmp_path: Path, host: Structure, monkeypatch) -> _Project:
+    harness = standalone_jobs_controller(tmp_path, create_document=False)
+    return _Project(harness, tmp_path, host, monkeypatch)
 
 
 class TestNativeRowInASharedFolder:
@@ -612,7 +685,11 @@ class TestCutoffRoute:
         definition.parameters["job_ids_by_cutoff"] = {"300": str(job.id)}
         window = project.window
         window._document = document
-        window._refresh_ui_after_project_change()
+        if hasattr(window, "_refresh_ui_after_project_change"):
+            window._refresh_ui_after_project_change()
+        else:
+            window._convergence_controller.restore_view()
+            window._convergence_controller.refresh_view()
         project.document = document
         project.files = document.project_root / "files"
         asked: list[str] = []
@@ -982,8 +1059,8 @@ class TestTheBoxAndTheBarFit:
             folder_outcome_status("Removed 999 energy-barrier paths", deleted=999, kept=999),
         ],
     )
-    def test_the_longest_status_fits(self, main_window: MainWindow, text: str) -> None:
-        metrics = main_window.statusBar().fontMetrics()
+    def test_the_longest_status_fits(self, qapp, text: str) -> None:
+        metrics = QStatusBar().fontMetrics()
 
         assert metrics.horizontalAdvance(text) <= self.FREE_STATUS_WIDTH
 
@@ -1452,13 +1529,14 @@ class TestABatchWithMissingRecords:
         assert not healthy.job_directory.exists()
 
     def test_the_integrity_warning_goes_once_the_removal_has_mended_the_project(
-        self, project: _Project
+        self, main_window: MainWindow, tmp_path: Path, host: Structure, monkeypatch
     ) -> None:
         """Through File > Open Project: warned once on opening, never again after the removal.
 
         The removal's save must not carry the warning into the saved project.
         """
 
+        project = _Project(main_window, tmp_path, host, monkeypatch)
         outcome = project.import_batch("runs", (1, 2))
         orphan = outcome.imported[0]
         service = project.window._project_service

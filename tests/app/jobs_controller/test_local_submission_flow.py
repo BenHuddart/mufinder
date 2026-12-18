@@ -17,10 +17,18 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, S
 from mufinder.services.project_service import ProjectService
 
 
+from tests.support.jobs_controller import standalone_jobs_controller
+
+
+@pytest.fixture
+def jobs_harness(qapp, tmp_path: Path):
+    return standalone_jobs_controller(tmp_path, create_document=False)
+
+
 def test_main_window_submit_jobs_locally_creates_run_and_calls_runner(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "local_submit_ui.mufinder", "LocalSubmit")
 
@@ -102,9 +110,9 @@ def test_main_window_submit_jobs_locally_creates_run_and_calls_runner(
 
 
 def test_main_window_submit_jobs_locally_uses_definition_output_for_non_convergence_stage(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "local_submit_generic.mufinder", "LocalSubmitGeneric")
 
@@ -172,9 +180,9 @@ def test_main_window_submit_jobs_locally_uses_definition_output_for_non_converge
 
 
 def test_main_window_submit_jobs_locally_resets_execution_target_after_cluster_reset(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "local_submit_resets_target.mufinder", "LocalSubmitResetsTarget"
@@ -225,9 +233,9 @@ def test_main_window_submit_jobs_locally_resets_execution_target_after_cluster_r
 
 
 def test_main_window_submit_jobs_locally_warns_if_castep_unconfigured(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answered_choices
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answered_choices
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "submit_warn_no_exec.mufinder", "WarnNoExec")
     job = service.add_job(
@@ -260,9 +268,9 @@ def test_main_window_submit_jobs_locally_warns_if_castep_unconfigured(
 
 
 def test_main_window_submit_from_dashboard_dispatches_local_and_cluster(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "submit_dashboard_mix.mufinder", "SubmitDashboardMix")
 
@@ -299,9 +307,9 @@ def test_main_window_submit_from_dashboard_dispatches_local_and_cluster(
 
 
 def test_main_window_submit_jobs_locally_warns_missing_output_paths(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "submit_missing_output.mufinder", "SubmitMissingOutput")
     job = service.add_job(
@@ -345,8 +353,8 @@ def test_main_window_submit_jobs_locally_warns_missing_output_paths(
     window.close()
 
 
-def test_main_window_local_status_handlers_update_job_and_run(main_window, tmp_path: Path) -> None:
-    window = main_window
+def test_main_window_local_status_handlers_update_job_and_run(jobs_harness, tmp_path: Path) -> None:
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "local_statuses.mufinder", "LocalStatuses")
     job = service.add_job(
@@ -387,9 +395,9 @@ def test_main_window_local_status_handlers_update_job_and_run(main_window, tmp_p
 
 
 def test_main_window_local_finish_creates_result_and_completes_job(
-    main_window, tmp_path: Path
+    jobs_harness, tmp_path: Path
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "local_finish.mufinder", "LocalFinish")
     job = service.add_job(
@@ -431,9 +439,9 @@ def test_main_window_local_finish_creates_result_and_completes_job(
 
 
 def test_main_window_close_invokes_runner_shutdown(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     called: list[bool] = []
     monkeypatch.setattr(window._local_runner, "shutdown", lambda: called.append(True))
 
@@ -443,9 +451,9 @@ def test_main_window_close_invokes_runner_shutdown(
 
 
 def test_main_window_submit_jobs_locally_handles_no_eligible_defined_jobs(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "submit_no_defined.mufinder", "SubmitNoDefined")
     job = service.add_job(
@@ -471,9 +479,9 @@ def test_main_window_submit_jobs_locally_handles_no_eligible_defined_jobs(
 
 
 def test_main_window_submit_jobs_locally_dialog_rejected(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "submit_dialog_reject.mufinder", "SubmitDialogReject")
     job = service.add_job(
@@ -517,9 +525,9 @@ def test_main_window_submit_jobs_locally_dialog_rejected(
 
 
 def test_main_window_local_submission_remembers_cores_per_project(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "remember_cores.mufinder", "RememberCores")
     host = Structure(

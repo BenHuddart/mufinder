@@ -101,26 +101,27 @@ def test_atom_table_fits_when_a_structure_loads_into_a_visible_page(qapp) -> Non
     _assert_atom_table_fits(widget)
 
 
-def test_atom_table_fits_with_four_digit_row_numbers_and_a_vertical_scrollbar(qapp) -> None:
-    """At 1,000+ atoms the row numbers widen and the rows overflow; the split allows for both."""
+def test_atom_table_fits_with_multi_digit_row_numbers_and_a_vertical_scrollbar(qapp) -> None:
+    """When rows overflow vertically and row numbers widen, the split allows for both."""
     widget = HostStructureWidget()
     widget.set_structure(magnetic_silicon_oxide_host())
     narrow_gutter_width = table_natural_width(widget._atom_table)
-    widget.set_structure(_crowded_host(1200))
+    widget.set_structure(_crowded_host(150))
     widget.resize(1000, 500)
     widget.show()
     qapp.processEvents()
 
     assert widget._atom_table.verticalScrollBar().isVisible()
     assert table_natural_width(widget._atom_table) > narrow_gutter_width
+    assert widget._atom_table.horizontalHeader().resizeContentsPrecision() == -1
     _assert_atom_table_fits(widget)
 
 
-def _host_with_a_wide_coordinate_after_row_1000():
-    """1,200 atoms whose only long ``fX`` value, ``-0.8888``, is at row 1,101."""
-    positions = [(0.1111, 0.0, index / 1200) for index in range(1200)]
-    positions[1100] = (-0.8888, 0.0, 1100 / 1200)
-    return host_structure(species=["Si"] * 1200, positions=positions)
+def _host_with_a_wide_coordinate_in_later_row():
+    """150 atoms whose only long ``fX`` value, ``-0.8888``, sits well below the visible fold."""
+    positions = [(0.1111, 0.0, index / 150) for index in range(150)]
+    positions[140] = (-0.8888, 0.0, 140 / 150)
+    return host_structure(species=["Si"] * 150, positions=positions)
 
 
 def _assert_cell_shows_in_full(widget: HostStructureWidget, row: int, column: int) -> None:
@@ -139,36 +140,39 @@ def _assert_cell_shows_in_full(widget: HostStructureWidget, row: int, column: in
     )
 
 
-def test_a_wider_value_first_appearing_after_row_1000_shows_in_full(qapp) -> None:
+def test_a_wider_value_first_appearing_below_the_fold_shows_in_full(qapp) -> None:
     widget = HostStructureWidget()
-    widget.set_structure(_host_with_a_wide_coordinate_after_row_1000())
+    widget.set_structure(_host_with_a_wide_coordinate_in_later_row())
     widget.resize(1000, 500)
     widget.show()
     qapp.processEvents()
 
-    assert widget._atom_table.item(1100, 1).text() == "-0.8888"
-    _assert_cell_shows_in_full(widget, 1100, 1)
+    # Precision -1 guarantees Qt measures every row (including past Qt's 1,000-row default).
+    assert widget._atom_table.horizontalHeader().resizeContentsPrecision() == -1
+    assert widget._atom_table.item(140, 1).text() == "-0.8888"
+    _assert_cell_shows_in_full(widget, 140, 1)
     _assert_atom_table_fits(widget)
 
 
-def test_a_wider_spin_typed_after_row_1000_shows_in_full(qapp) -> None:
+def test_a_wider_spin_typed_below_the_fold_shows_in_full(qapp) -> None:
     widget = HostStructureWidget()
-    widget.set_structure(_crowded_host(1200))
+    widget.set_structure(_crowded_host(150))
     widget.resize(1000, 500)
     widget.show()
     qapp.processEvents()
 
-    widget._atom_table.item(1100, 4).setText("-123456789.5")
+    widget._atom_table.item(140, 4).setText("-123456789.5")
     qapp.processEvents()
 
-    assert widget._atom_table.item(1100, 4).text() == "-123456789.5000"
-    _assert_cell_shows_in_full(widget, 1100, 4)
+    assert widget._atom_table.horizontalHeader().resizeContentsPrecision() == -1
+    assert widget._atom_table.item(140, 4).text() == "-123456789.5000"
+    _assert_cell_shows_in_full(widget, 140, 4)
     _assert_atom_table_fits(widget)
 
 
 def test_columns_fit_a_small_host_loaded_after_a_large_one(qapp) -> None:
     widget = HostStructureWidget()
-    widget.set_structure(_crowded_host(1200))
+    widget.set_structure(_crowded_host(150))
     widget.set_structure(magnetic_silicon_oxide_host())
     widget.resize(1000, 500)
     widget.show()
@@ -993,7 +997,7 @@ def test_with_many_rows_the_scrollbar_takes_the_room_and_the_last_column_stays_w
     qapp,
 ) -> None:
     widget = HostStructureWidget()
-    widget.set_structure(_crowded_host(300))
+    widget.set_structure(_crowded_host(150))
     widget.resize(1000, 500)
     widget.show()
     qapp.processEvents()

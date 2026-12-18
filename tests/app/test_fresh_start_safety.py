@@ -16,14 +16,14 @@ from types import SimpleNamespace
 
 import pytest
 
-import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
-from mufinder.app.main_window import MainWindow
+from mufinder.app.workflow_controllers.pristine_relaxation import PristineRelaxationController
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition
 from mufinder.services.job_file_cleanup import JobFileCleanup
-from mufinder.services.project_service import ProjectService
+from tests.support.controllers import FakeRelaxationView, stub_relaxation_deps
 from tests.support.jobs import set_job_state
+from tests.support.jobs_controller import standalone_jobs_controller
 from tests.support.main_window import (
     patch_continuation_cluster_dialog,
     patch_continuation_cluster_runner,
@@ -33,11 +33,15 @@ SEED = "pristine_relax_unit"
 
 
 def _project(tmp_path: Path):
-    window = MainWindow()
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "safety.mufinder", "Safety")
-    window._document = doc
-    return window, service, doc
+    harness = standalone_jobs_controller(tmp_path, name="safety")
+    controller = PristineRelaxationController(
+        view=FakeRelaxationView(),
+        context=harness.workflow_context(),
+        deps=stub_relaxation_deps(),
+    )
+    harness._workflow_controllers.append(controller)
+    assert harness.document is not None
+    return harness, harness.service, harness.document
 
 
 def _pristine_job(service, doc, status: JobStatus, *, row_key: str = "unit"):
@@ -245,7 +249,6 @@ def test_two_fresh_starts_sharing_a_remote_directory_delete_nothing(
 
     patch_continuation_cluster_dialog(monkeypatch)
     recorded = patch_continuation_cluster_runner(monkeypatch, window, directory_exists=True)
-    monkeypatch.setattr(main_window_module, "show_detailed_warning", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         jobs_controller_module, "show_detailed_warning", lambda *_args, **_kwargs: None
     )
@@ -284,11 +287,6 @@ def test_a_fresh_start_into_a_protected_directory_is_dropped(
         window._cluster_runner._runner, "scheduler_job_is_active", lambda _remote_job_id: False
     )
     failures: list[str] = []
-    monkeypatch.setattr(
-        main_window_module,
-        "show_detailed_warning",
-        lambda _parent, _title, text, *_args, **_kw: failures.append(text),
-    )
     monkeypatch.setattr(
         jobs_controller_module,
         "show_detailed_warning",
@@ -350,7 +348,6 @@ def test_a_failed_cluster_connection_deletes_nothing(
         raise ConnectionError("host unreachable")
 
     monkeypatch.setattr(window._jobs, "_connect_to_cluster_with_trust", _refuse)
-    monkeypatch.setattr(main_window_module, "show_detailed_warning", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         jobs_controller_module, "show_detailed_warning", lambda *_args, **_kwargs: None
     )

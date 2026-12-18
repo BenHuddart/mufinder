@@ -17,26 +17,29 @@ from pathlib import Path
 
 import pytest
 
-from PySide6.QtWidgets import QDialogButtonBox
+from PySide6.QtWidgets import QDialog, QDialogButtonBox
 
 import mufinder.app.jobs_controller as jobs_controller_module
-import mufinder.app.main_window as main_window_module
 import mufinder.app.workflow_row_widget as workflow_row_widget_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
-from mufinder.app.main_window import MainWindow
+from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.relaxation_types import (
     MuonRelaxationConfig,
     MuonRelaxationRow,
     PristineRelaxationConfig,
     PristineRelaxationRow,
 )
+from mufinder.app.relaxation_widget import PristineRelaxationWidget
+from mufinder.app.workflow_controllers.muon_relaxation import MuonRelaxationController
+from mufinder.app.workflow_controllers.pristine_relaxation import PristineRelaxationController
 from mufinder.app.workflow_dialogs import RowParameterResult
 from mufinder.app.workflow_config_codecs import (
     deserialize_muon_relaxation_config,
     serialize_muon_relaxation_config,
     serialize_pristine_relaxation_config,
 )
+from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_job_inputs
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_relaxation_calc_type
@@ -47,6 +50,8 @@ from mufinder.services.cluster_runner import CheckpointProbeResult
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import job_charge_states
 from mufinder.app.workflow_submission import job_confirmation_label, job_display_label
+from tests.support.controllers import stub_muon_deps, stub_relaxation_deps
+from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 from tests.support.main_window import fake_local_submission
 
 _SUPERCELL_2X2X2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
@@ -57,7 +62,7 @@ _CHARGE_PREFIX = {"positive_muon": "positivemuon", "muonium": "muonium"}
 class _Ran:
     """One relaxation row whose job ran and ended with a checkpoint."""
 
-    window: MainWindow
+    window: StandaloneJobsHarness
     service: ProjectService
     doc: object
     workflow: str
@@ -91,13 +96,15 @@ def _host() -> Structure:
     )
 
 
-def _adopt_defaults(window: MainWindow, service: ProjectService, doc, cutoff: float, grid) -> None:
+def _adopt_defaults(
+    window: StandaloneJobsHarness, service: ProjectService, doc, cutoff: float, grid
+) -> None:
     host = doc.structures[doc.project.host_structure_id]
     service.set_recommended_cutoff(doc, cutoff, cell_id=str(host.id))
     service.set_recommended_kpoint_grid(
         doc, grid, lattice_vectors=host.lattice_vectors, cell_id=str(host.id)
     )
-    window._refresh_ui_after_project_change()
+    window._refresh_ui_after_project_change()  # type: ignore[attr-defined]
 
 
 def _end_with_checkpoint(service: ProjectService, job: Job, job_dir: Path, seed: str) -> None:
@@ -105,6 +112,73 @@ def _end_with_checkpoint(service: ProjectService, job: Job, job_dir: Path, seed:
     service.end_job(job, EndReason.WALLTIME, "walltime reached")
     (job_dir / f"{seed}.castep").write_text("previous run\n", encoding="utf-8")
     (job_dir / f"{seed}.check").write_bytes(b"checkpoint")
+
+
+def _make_continue_harness(
+    tmp_path: Path, workflow: str
+) -> tuple[StandaloneJobsHarness, ProjectService, object]:
+    """Build a standalone ``JobsController`` harness wired with one relaxation page+controller."""
+
+    harness = standalone_jobs_controller(tmp_path, name=workflow)
+    service = harness.service
+    doc = harness.document
+    assert doc is not None
+    ctx = harness.workflow_context()
+    if workflow == "pristine":
+        view = PristineRelaxationWidget()
+        controller = PristineRelaxationController(
+            view=view, context=ctx, deps=stub_relaxation_deps()
+        )
+        harness._pristine_relaxation_view = view  # type: ignore[attr-defined]
+        harness._pristine_relaxation_controller = controller  # type: ignore[attr-defined]
+        harness._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY = (  # type: ignore[attr-defined]
+            PristineRelaxationController.active_key
+        )
+    else:
+        view = MuonRelaxationWidget()
+        controller = MuonRelaxationController(
+            view=view,
+            context=ctx,
+            deps=stub_muon_deps(dialog_parent=lambda: harness),
+        )
+        harness._muon_relaxation_view = view  # type: ignore[attr-defined]
+        harness._muon_relaxation_controller = controller  # type: ignore[attr-defined]
+        harness._ACTIVE_MUON_RELAXATION_DEFINITION_KEY = (  # type: ignore[attr-defined]
+            MuonRelaxationController.active_key
+        )
+    view.set_row_remover(controller)
+    view.configure_requested.connect(controller.configure)
+    view.form_state_changed.connect(controller.store_form_state)
+    view.submit_local_requested.connect(lambda keys: controller.submit(list(keys), target="local"))
+    view.submit_cluster_requested.connect(
+        lambda keys: controller.submit(list(keys), target="cluster")
+    )
+    harness._workflow_controllers.append(controller)
+
+    def _refresh_ui_after_project_change() -> None:
+        current = harness._document
+        if current is None:
+            return
+        structure = service.active_host_structure(current)
+        view.set_parameter_species_options(structure_species_options(structure))
+        view.set_host_lattice(
+            None if structure is None else [list(row) for row in structure.lattice_vectors]
+        )
+        if hasattr(view, "set_host_structure"):
+            view.set_host_structure(structure)
+        project = current.project
+        view.set_project_defaults(
+            cutoff_energy=project.recommended_cutoff_energy,
+            kpoint_grid=project.recommended_kpoint_grid,
+            kpoint_reference_lattice=project.recommended_kpoint_lattice,
+            xc_functional=project.recommended_xc_functional,
+        )
+        view.set_form_state(current.ui_state.get(controller.form_state_key, {}))
+        controller.refresh_view()
+        harness._refresh_jobs_table()
+
+    harness._refresh_ui_after_project_change = _refresh_ui_after_project_change  # type: ignore[attr-defined]
+    return harness, service, doc
 
 
 def _run_rows(
@@ -123,13 +197,10 @@ def _run_rows(
     """
 
     values = dict(parameter_values or {})
-    window = MainWindow()
-    service = ProjectService()
-    doc = service.create_project(tmp_path / f"{workflow}.mufinder", "Continue")
+    window, service, doc = _make_continue_harness(tmp_path, workflow)
     host = _host()
     service.add_structure(doc, host)
     doc.project.host_structure_id = host.id
-    window._document = doc
     if defaults is not None:
         _adopt_defaults(window, service, doc, *defaults)
 
@@ -272,9 +343,9 @@ def _continue_through_dialog(
             else dialog._blocked_label.text().replace(ZERO_WIDTH_SPACE, "")
         )
         return (
-            main_window_module.QDialog.DialogCode.Accepted
+            QDialog.DialogCode.Accepted
             if accept and continue_button.isEnabled()
-            else main_window_module.QDialog.DialogCode.Rejected
+            else QDialog.DialogCode.Rejected
         )
 
     monkeypatch.setattr(jobs_controller_module.ContinueRelaxationDialog, "exec", exec_dialog)

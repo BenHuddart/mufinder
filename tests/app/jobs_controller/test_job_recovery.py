@@ -23,8 +23,15 @@ from PySide6.QtGui import QTextDocumentFragment
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
+from mufinder.app.convergence_pages import bind_sweep_page
+from mufinder.app.convergence_widget import CutoffConvergenceWidget
 from mufinder.app.failed_job_dialog import FailedJobAction
+from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.relaxation_widget import PristineRelaxationWidget
+from mufinder.app.workflow_controllers.muon_relaxation import MuonRelaxationController
+from mufinder.app.workflow_controllers.pristine_relaxation import PristineRelaxationController
+from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.workflow_submission import (
@@ -49,6 +56,8 @@ from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
 from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
+from tests.support.controllers import RecordingSweepWindow, stub_muon_deps, stub_relaxation_deps
+from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 from tests.support.row_menu import install_fake_menu, open_row_menu
 from tests.support.main_window import (
     add_cluster_input_job,
@@ -59,10 +68,106 @@ from tests.support.main_window import (
 )
 
 
+@pytest.fixture
+def jobs_harness(qapp, tmp_path: Path) -> StandaloneJobsHarness:
+    return standalone_jobs_controller(tmp_path, create_document=False)
+
+
+def _attach_workflow(harness: StandaloneJobsHarness, kind: str) -> None:
+    """Attach one workflow widget + controller to ``harness`` with project-change refresh."""
+
+    ctx = harness.workflow_context()
+    if kind == "pristine":
+        view = PristineRelaxationWidget()
+        controller = PristineRelaxationController(
+            view=view, context=ctx, deps=stub_relaxation_deps()
+        )
+        harness._pristine_relaxation_view = view  # type: ignore[attr-defined]
+        harness._pristine_relaxation_controller = controller  # type: ignore[attr-defined]
+        harness._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY = (  # type: ignore[attr-defined]
+            PristineRelaxationController.active_key
+        )
+        view.set_row_remover(controller)
+        view.configure_requested.connect(controller.configure)
+        view.form_state_changed.connect(controller.store_form_state)
+        view.submit_local_requested.connect(
+            lambda keys: controller.submit(list(keys), target="local")
+        )
+        view.submit_cluster_requested.connect(
+            lambda keys: controller.submit(list(keys), target="cluster")
+        )
+    elif kind == "muon":
+        view = MuonRelaxationWidget()
+        controller = MuonRelaxationController(
+            view=view, context=ctx, deps=stub_muon_deps(dialog_parent=lambda: harness)
+        )
+        harness._muon_relaxation_view = view  # type: ignore[attr-defined]
+        harness._muon_relaxation_controller = controller  # type: ignore[attr-defined]
+        harness._ACTIVE_MUON_RELAXATION_DEFINITION_KEY = (  # type: ignore[attr-defined]
+            MuonRelaxationController.active_key
+        )
+        view.set_row_remover(controller)
+        view.configure_requested.connect(controller.configure)
+        view.form_state_changed.connect(controller.store_form_state)
+        view.submit_local_requested.connect(
+            lambda keys: controller.submit(list(keys), target="local")
+        )
+        view.submit_cluster_requested.connect(
+            lambda keys: controller.submit(list(keys), target="cluster")
+        )
+    elif kind == "cutoff":
+        view = CutoffConvergenceWidget()
+        sweep_client = RecordingSweepWindow()
+        controller = bind_sweep_page(view, ctx, shutting_down=lambda: False, **sweep_client.deps())
+        harness._convergence_view = view  # type: ignore[attr-defined]
+        harness._convergence_controller = controller  # type: ignore[attr-defined]
+    else:
+        raise ValueError(kind)
+
+    harness._workflow_controllers.append(controller)
+    attached: list[tuple[object, object]] = getattr(harness, "_attached_workflows", [])
+    attached.append((view, controller))
+    harness._attached_workflows = attached  # type: ignore[attr-defined]
+
+    def _refresh_ui_after_project_change() -> None:
+        current = harness._document
+        if current is None:
+            return
+        structure = harness.service.active_host_structure(current)
+        project = current.project
+        for attached_view, attached_controller in attached:
+            if hasattr(attached_view, "set_parameter_species_options"):
+                attached_view.set_parameter_species_options(structure_species_options(structure))
+            if hasattr(attached_view, "set_host_lattice"):
+                attached_view.set_host_lattice(
+                    None if structure is None else [list(row) for row in structure.lattice_vectors]
+                )
+            if hasattr(attached_view, "set_host_structure"):
+                attached_view.set_host_structure(structure)
+            if hasattr(attached_view, "set_project_defaults"):
+                attached_view.set_project_defaults(
+                    cutoff_energy=project.recommended_cutoff_energy,
+                    kpoint_grid=project.recommended_kpoint_grid,
+                    kpoint_reference_lattice=project.recommended_kpoint_lattice,
+                    xc_functional=project.recommended_xc_functional,
+                )
+            if hasattr(attached_controller, "restore_view"):
+                attached_controller.restore_view()
+                attached_controller.refresh_simulation_cell()
+            else:
+                attached_view.set_form_state(
+                    current.ui_state.get(attached_controller.form_state_key, {})
+                )
+            attached_controller.refresh_view()
+        harness._refresh_jobs_table()
+
+    harness._refresh_ui_after_project_change = _refresh_ui_after_project_change  # type: ignore[attr-defined]
+
+
 def test_main_window_inspect_failed_jobs_no_failed_shows_info(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "inspect_no_failed.mufinder", "InspectNoFailed")
     job = service.add_job(
@@ -101,9 +206,9 @@ def _failed_job(
 
 
 def test_inspect_shows_the_failed_job_dialog_with_its_details(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "inspect_failed.mufinder", "InspectFailed")
     job = _failed_job(service, doc, "job_failed")
@@ -131,9 +236,9 @@ def test_inspect_shows_the_failed_job_dialog_with_its_details(
 
 
 def test_inspect_resubmit_runs_the_dashboard_resubmit_path(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "inspect_resubmit.mufinder", "InspectResubmit")
     jobs = [_failed_job(service, doc, f"job_{index}") for index in range(3)]
@@ -151,9 +256,9 @@ def test_inspect_resubmit_runs_the_dashboard_resubmit_path(
 
 
 def test_inspect_close_does_nothing_further(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "inspect_close.mufinder", "InspectClose")
     job = _failed_job(service, doc, "job_failed")
@@ -197,11 +302,11 @@ def _make_failed_cluster_job(service, doc, *, label: str, cluster: str = "scarf"
 
 
 def test_dashboard_check_now_is_offered_only_where_output_may_still_be_on_the_cluster(
-    main_window, tmp_path: Path
+    jobs_harness, tmp_path: Path
 ) -> None:
     """Check now is for unfetched cluster output, connected or not; the refresh covers the rest."""
 
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "retry.mufinder", "Retry")
 
@@ -246,9 +351,9 @@ def test_dashboard_check_now_is_offered_only_where_output_may_still_be_on_the_cl
 
 
 def test_dashboard_check_now_asks_the_cluster_and_leaves_the_job_as_it_is(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "retry_click.mufinder", "RetryClick")
     job = _make_failed_cluster_job(service, doc, label="conn", cluster="scarf")
@@ -279,9 +384,9 @@ def test_dashboard_check_now_asks_the_cluster_and_leaves_the_job_as_it_is(
 
 
 def test_dashboard_check_now_completes_a_local_job_whose_output_is_complete(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "check_local.mufinder", "CheckLocal")
     job = service.add_job(
@@ -319,9 +424,9 @@ def test_dashboard_check_now_completes_a_local_job_whose_output_is_complete(
 
 
 def test_dashboard_dismiss_hides_row_after_flush(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "dismiss.mufinder", "Dismiss")
     failed_job = service.add_job(
@@ -363,9 +468,9 @@ def test_dashboard_dismiss_hides_row_after_flush(
 
 
 def test_dashboard_dismiss_multi_select(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "dismiss_multi.mufinder", "DismissMulti")
     job0 = service.add_job(
@@ -1044,10 +1149,18 @@ def _wire_fake_cluster_submission(
     return submit_calls
 
 
-def _pristine_continue_fixture(tmp_path: Path):
-    window = MainWindow()
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "continue_pristine.mufinder", "ContinuePristine")
+def _pristine_continue_fixture(tmp_path: Path, *, use_main_window: bool = False):
+    if use_main_window:
+        window = MainWindow()
+        service = ProjectService()
+        doc = service.create_project(tmp_path / "continue_pristine.mufinder", "ContinuePristine")
+        window._document = doc
+    else:
+        window = standalone_jobs_controller(tmp_path, name="continue_pristine")
+        _attach_workflow(window, "pristine")
+        service = window.service
+        doc = window.document
+        assert doc is not None
     host = Structure(
         label="Host",
         lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
@@ -1056,7 +1169,6 @@ def _pristine_continue_fixture(tmp_path: Path):
     )
     service.add_structure(doc, host)
     doc.project.host_structure_id = host.id
-    window._document = doc
 
     row = PristineRelaxationRow(label="row_1", parameter_values={"geom_max_iter": 120})
     output_root = doc.project_root / "files" / "pristine_relaxation"
@@ -1095,10 +1207,18 @@ def _pristine_continue_fixture(tmp_path: Path):
     return window, service, doc, definition, job, output_root, param_path
 
 
-def _muon_continue_fixture(tmp_path: Path):
-    window = MainWindow()
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "continue_muon.mufinder", "ContinueMuon")
+def _muon_continue_fixture(tmp_path: Path, *, use_main_window: bool = False):
+    if use_main_window:
+        window = MainWindow()
+        service = ProjectService()
+        doc = service.create_project(tmp_path / "continue_muon.mufinder", "ContinueMuon")
+        window._document = doc
+    else:
+        window = standalone_jobs_controller(tmp_path, name="continue_muon")
+        _attach_workflow(window, "muon")
+        service = window.service
+        doc = window.document
+        assert doc is not None
     host = Structure(
         label="Host",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
@@ -1108,7 +1228,6 @@ def _muon_continue_fixture(tmp_path: Path):
     service.add_structure(doc, host)
     site = MuonSite(label="Site 1", initial_fractional_position=[0.1, 0.2, 0.3], status="staged")
     doc.sites[site.id] = site
-    window._document = doc
 
     row = MuonRelaxationRow(
         site_id=site.id,
@@ -1352,7 +1471,7 @@ def test_dashboard_opens_a_muon_relaxation_on_its_charge_state_row(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window, _service, _doc, _definition, job, _output_root, _param_path = _muon_continue_fixture(
-        tmp_path
+        tmp_path, use_main_window=True
     )
     job.status = JobStatus.ENDED
     job.end_reason = EndReason.UNKNOWN
@@ -1871,7 +1990,7 @@ def test_continue_relaxation_pristine_context_menu_action_invokes_the_real_handl
     row context menu rather than calling the handler method directly."""
 
     window, service, doc, definition, job, output_root, param_path = _pristine_continue_fixture(
-        tmp_path
+        tmp_path, use_main_window=True
     )
     job.status = JobStatus.COMPLETED
     window._refresh_ui_after_project_change()
@@ -1897,7 +2016,7 @@ def test_continue_relaxation_muon_context_menu_action_invokes_the_real_handler(
     """Muon counterpart of the pristine context-menu wiring check above."""
 
     window, service, doc, definition, job, output_root, param_path = _muon_continue_fixture(
-        tmp_path
+        tmp_path, use_main_window=True
     )
     job.status = JobStatus.COMPLETED
     window._refresh_ui_after_project_change()
@@ -1919,14 +2038,14 @@ def test_continue_relaxation_muon_context_menu_action_invokes_the_real_handler(
 
 
 def test_await_remote_file_check_reports_found(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Audit finding 4: drive the real nested-QEventLoop wait in
     ``_await_remote_file_check`` end to end (worker thread + signal), rather
     than only unit-testing ``ClusterController.check_remote_files`` in
     isolation (already covered by ``tests/app/test_cluster_controller.py``)."""
 
-    window = main_window
+    window = jobs_harness
     job_id = uuid4()
     monkeypatch.setattr(
         window._cluster_runner._runner,
@@ -1941,9 +2060,9 @@ def test_await_remote_file_check_reports_found(
 
 
 def test_await_remote_file_check_reports_absent(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     job_id = uuid4()
     monkeypatch.setattr(window._cluster_runner._runner, "remote_file_exists", lambda _path: False)
 
@@ -1954,9 +2073,9 @@ def test_await_remote_file_check_reports_absent(
 
 
 def test_await_remote_file_check_reports_worker_exception_as_unavailable(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     job_id = uuid4()
 
     def _boom(_path: str) -> bool:
@@ -2000,9 +2119,9 @@ def _write_previous_run_output(job_dir: Path, label: str) -> None:
 
 @pytest.mark.parametrize("accounting_state", ["FAILED", "RUNNING", "ERROR"])
 def test_main_window_start_again_on_cluster_deletes_its_own_directory_without_prompting(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accounting_state
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accounting_state
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "start_again_cluster.mufinder", "StartAgainCluster")
     window._document = doc
@@ -2074,9 +2193,9 @@ def test_main_window_start_again_on_cluster_deletes_its_own_directory_without_pr
 
 
 def test_main_window_start_again_locally_clears_the_previous_output(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "start_again_local.mufinder", "StartAgainLocal")
     window._document = doc
@@ -2124,9 +2243,9 @@ def test_main_window_start_again_locally_clears_the_previous_output(
 
 
 def test_main_window_start_again_skips_a_job_whose_output_cannot_be_cleared(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "start_again_locked.mufinder", "StartAgainLocked")
     window._document = doc
@@ -2456,6 +2575,7 @@ def test_dashboard_resubmit_runs_each_row_on_its_own_target(
     window, service, doc, _definition, relaxation, _job_dir, _param_path = _ended_pristine_row(
         tmp_path, checkpoint=False, target="alpha"
     )
+    _attach_workflow(window, "cutoff")
     cutoff = service.add_job(
         doc,
         label="conv_ecut_300",
@@ -2608,8 +2728,8 @@ def test_no_configured_cluster_offers_hpc_cluster_setup_before_the_question(
     window.close()
 
 
-def test_local_checkpoint_probe(main_window, tmp_path: Path) -> None:
-    window = main_window
+def test_local_checkpoint_probe(jobs_harness, tmp_path: Path) -> None:
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "probe.mufinder", "Probe")
     window._document = doc
@@ -2838,9 +2958,11 @@ def test_start_again_on_a_cluster_deletes_the_old_folder_once_the_previous_run_f
 
 
 def _ended_cutoff_row(tmp_path: Path, *, reason: EndReason, target: str):
-    window = MainWindow()
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "ended_cutoff.mufinder", "EndedCutoff")
+    window = standalone_jobs_controller(tmp_path, name="ended_cutoff")
+    _attach_workflow(window, "cutoff")
+    service = window.service
+    doc = window.document
+    assert doc is not None
     host = Structure(
         label="Host",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],

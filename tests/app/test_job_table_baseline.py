@@ -186,9 +186,13 @@ def each_variant(subtests, clause: str, name: str, check: Callable[[str], None])
     """
 
     entry = JOB_TABLES[name]
+    if clause in entry.not_applicable:
+        with subtests.test(clause):
+            pytest.skip(f"not applicable: {entry.not_applicable[clause]}")
+        return
     for variant in CLAUSES[clause]:
         key = f"{clause}:{variant}"
-        with subtests.test(variant):
+        with subtests.test(key):
             reason = entry.not_applicable.get(key)
             if reason:
                 pytest.skip(f"not applicable: {reason}")
@@ -197,6 +201,36 @@ def each_variant(subtests, clause: str, name: str, check: Callable[[str], None])
                 continue
             with pytest.raises(AssertionError):
                 check(variant)
+
+
+def _run_clause(
+    subtests,
+    clause: str,
+    name: str,
+    check: Callable[[], None],
+    *,
+    label: str | None = None,
+) -> None:
+    """Run a single non-variant ``clause`` on table ``name`` as a subtest."""
+
+    entry = JOB_TABLES[name]
+    with subtests.test(label or clause):
+        reason = entry.not_applicable.get(clause)
+        if reason:
+            pytest.skip(f"not applicable: {reason}")
+        if (clause, name) not in KNOWN_DIVERGENCES:
+            check()
+            return
+        with pytest.raises(AssertionError):
+            check()
+
+
+def _reset_and_assert_unchanged(scene: Scene, initial, *, when: str) -> None:
+    """Restore neutral selection/status and verify the shared scene did not leak state."""
+
+    select_rows(scene, [])
+    scene.window.statusBar().clearMessage()
+    _assert_unchanged(initial, snapshot(scene), when=when)
 
 
 @pytest.fixture(autouse=True)
@@ -221,29 +255,243 @@ def _assert_unchanged(before, after, *, when: str = "") -> None:
     assert not changed, f"{when}: {changed}" if when else changed
 
 
-# ------------------------------------------------------------------- removal
+# ------------------------------------------------------------------- shared non-mutating scenes
 
 
-@pytest.mark.parametrize("name", cases("removal_asks_first"))
-def test_every_removal_entry_point_asks_first_and_declining_changes_nothing(
-    window, tmp_path, monkeypatch, subtests, name
+@pytest.mark.parametrize("name", list(JOB_TABLES))
+def test_non_mutating_clauses_on_failed_and_running_rows(
+    restore_app_theme, window, tmp_path, monkeypatch, subtests, name
 ) -> None:
-    # The question is the shared confirmation, whose safe button is the default and
-    # the Escape choice (tests/app/test_workflow_table_utils.py checks that box).
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    """Share one ``("failed", "running", "failed")`` scene across every non-mutating clause.
 
-    def check(via: str) -> None:
-        asked = answer_questions(scene, monkeypatch, confirm=False)
-        trigger = start_removal(scene, [0], via, monkeypatch)
-        before = snapshot(scene)
+    Each clause runs with a fresh monkeypatch context and restores neutral
+    selection/window geometry, verifying ``_assert_unchanged`` against the
+    initial snapshot so any state leakage fails immediately.
+    """
 
-        trigger()
+    app = restore_app_theme
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "running", "failed")
+    select_rows(scene, [])
+    initial = snapshot(scene)
+    failed_rows = scene.rows_with("failed")
+    (running_row,) = scene.rows_with("running")
+    require(len(failed_rows) == 2, f"{name}: expected two failed rows, got {scene.states}")
 
-        assert asked.confirmations, "removed without the shared confirmation"
-        _assert_unchanged(before, asked.confirmations[0]["page"], when="as it asked")
-        _assert_unchanged(before, snapshot(scene), when="after declining")
+    # 1. removal_asks_first (all REMOVAL_ENTRY_POINTS)
+    def check_removal_asks_first(via: str) -> None:
+        with monkeypatch.context() as patch:
+            asked = answer_questions(scene, patch, confirm=False)
+            trigger = start_removal(scene, [failed_rows[0]], via, patch)
+            before = snapshot(scene)
 
-    each_variant(subtests, "removal_asks_first", name, check)
+            trigger()
+
+            assert asked.confirmations, "removed without the shared confirmation"
+            _assert_unchanged(before, asked.confirmations[0]["page"], when="as it asked")
+            _assert_unchanged(before, snapshot(scene), when="after declining")
+        _reset_and_assert_unchanged(scene, initial, when=f"removal_asks_first:{via}")
+
+    each_variant(subtests, "removal_asks_first", name, check_removal_asks_first)
+
+    # 2. every_question_before_any_change
+    def check_every_question() -> None:
+        with monkeypatch.context() as patch:
+            asked = answer_questions(scene, patch, files=("delete", "delete", "cancel"))
+            folders = [scene.folder(job).name for job in scene.jobs]
+            trigger = start_removal(scene, [0, 1, 2], "Delete", patch)
+            before = snapshot(scene)
+
+            trigger()
+
+            asked_about = [
+                next((row for row, folder in enumerate(folders) if folder in str(q["text"])), None)
+                for q in asked.questions
+            ]
+            assert asked_about == [0, 1, 2], f"asked about rows {asked_about}"
+            for number, question in enumerate(asked.questions, start=1):
+                _assert_unchanged(before, question["page"], when=f"at question {number}")
+            _assert_unchanged(before, snapshot(scene))
+        _reset_and_assert_unchanged(scene, initial, when="every_question_before_any_change")
+
+    _run_clause(subtests, "every_question_before_any_change", name, check_every_question)
+
+    # 3. closing-window cancel stops removal without changing anything
+    def check_closing_window_cancel() -> None:
+        with monkeypatch.context() as patch:
+            answer_questions(scene, patch, files=("delete",))
+            stopped: list[int] = []
+
+            def closing_cancel(jobs, *, removing_rows: int = 0) -> int:
+                stopped.append(removing_rows)
+                raise BlockingCallCancelled("the window closed while Cancel was reconnecting")
+
+            patch.setattr(window._jobs, "cancel_jobs", closing_cancel)
+            select_rows(scene, [running_row])
+            before = snapshot(scene)
+
+            remove(scene, [running_row], "Delete", patch)
+
+            assert stopped == [1]
+            _assert_unchanged(before, snapshot(scene))
+        _reset_and_assert_unchanged(scene, initial, when="closing_window_cancel")
+
+    _run_clause(
+        subtests,
+        "running_job_cancelled_before_record_goes",
+        name,
+        check_closing_window_cancel,
+        label="closing_window_cancel_changes_nothing",
+    )
+
+    # 4. cancel_asks_first
+    def check_cancel_asks_first() -> None:
+        with monkeypatch.context() as patch:
+            asked = answer_questions(scene, patch, confirm=False)
+            install_fake_menus(patch)
+            select_rows(scene, [running_row])
+            before = snapshot(scene)
+
+            menu = right_click(scene, running_row)
+            require(menu is not None, f"{name}: no row menu")
+            action = menu_action(menu, CANCEL_ACTION_TEXT)
+            assert action is not None and action.enabled, menu.texts()
+            action.triggered.emit()
+            QApplication.processEvents()
+
+            assert asked.confirmations, "cancelled without a confirmation"
+            _assert_unchanged(before, asked.confirmations[0]["page"])
+            _assert_unchanged(before, snapshot(scene))
+        _reset_and_assert_unchanged(scene, initial, when="cancel_asks_first")
+
+    _run_clause(subtests, "cancel_asks_first", name, check_cancel_asks_first)
+
+    # 5. menu_opens_on_right_click
+    def check_menu_right_click() -> None:
+        with monkeypatch.context() as patch:
+            install_fake_menus(patch)
+            menu = right_click(scene, 0)
+            assert menu is not None and menu.actions
+        _reset_and_assert_unchanged(scene, initial, when="menu_opens_on_right_click")
+
+    _run_clause(subtests, "menu_opens_on_right_click", name, check_menu_right_click)
+
+    # 6. menu_opens_from_keyboard
+    def check_menu_keyboard(key: str) -> None:
+        with monkeypatch.context() as patch:
+            install_fake_menus(patch)
+            select_rows(scene, [0], current=1)
+            if key == "Menu":
+                press_on_table(scene, Qt.Key.Key_Menu)
+            else:
+                press_on_table(scene, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+            assert [menu for menu in FakeMenu.instances if menu.shown], f"{key} showed no menu"
+            assert selected_table_rows(scene.table) == (1,)
+        _reset_and_assert_unchanged(scene, initial, when=f"menu_opens_from_keyboard:{key}")
+
+    each_variant(subtests, "menu_opens_from_keyboard", name, check_menu_keyboard)
+
+    # 7. accessible_names
+    def check_accessible_names() -> None:
+        area = window._job_tray.dock if scene.entry.is_dashboard else scene.view
+        assert unnamed_controls(area, buddy_addresses(window)) == []
+        _reset_and_assert_unchanged(scene, initial, when="accessible_names")
+
+    _run_clause(subtests, "accessible_names", name, check_accessible_names)
+
+    # 8. columns_follow_the_rule
+    table = scene.table
+    orig_size = (window.width(), window.height())
+
+    def at_each_width(check: Callable[[int], None]) -> None:
+        try:
+            for width in COLUMN_WINDOW_WIDTHS:
+                window.resize(width, orig_size[1])
+                QApplication.processEvents()
+                check(width)
+        finally:
+            window.resize(*orig_size)
+            QApplication.processEvents()
+        _reset_and_assert_unchanged(scene, initial, when="columns_follow_the_rule")
+
+    def fit_contents(width: int) -> None:
+        floors = _column_floors(table)
+        widths = {column: table.columnWidth(column) for column in floors}
+        viewport = table.viewport().width()
+        padding = (
+            PADDED_CELL_HORIZONTAL_PADDING if table.horizontalScrollBar().maximum() == 0 else 0
+        )
+        short = {
+            column: (widths[column], floor)
+            for column, floor in floors.items()
+            if widths[column] < floor - padding
+        }
+        assert not short, (width, short)
+        if sum(floors.values()) <= viewport:
+            assert table.horizontalScrollBar().maximum() == 0, (width, widths, viewport)
+            assert table.horizontalHeader().length() == viewport, (width, widths, viewport)
+
+    def near_contents(width: int) -> None:
+        floors = _column_floors(table)
+        spare = {column: table.columnWidth(column) - floor for column, floor in floors.items()}
+        if _spare_width_distributor(table)._main_column is None:
+            ratios = [spare[column] / floors[column] for column in floors if spare[column] > 0]
+            assert not ratios or max(ratios) - min(ratios) < 0.05, (width, spare, floors)
+            return
+        main = max(spare, key=spare.__getitem__)
+        wide = {
+            column: (spare[column], floors[column])
+            for column in floors
+            if column != main and spare[column] > floors[column] // 2 + 1
+        }
+        assert not wide, (width, main, wide)
+
+    def aligned(_width: int) -> None:
+        for column in range(table.columnCount()):
+            header_item = table.horizontalHeaderItem(column)
+            header_right = bool(
+                header_item is not None
+                and header_item.textAlignment() & Qt.AlignmentFlag.AlignRight
+            )
+            for row in range(table.rowCount()):
+                if table.item(row, column) is None:
+                    continue
+                cell_right = shown_alignment(table, row, column) == Qt.AlignmentFlag.AlignRight
+                assert cell_right == header_right, (column, row, table.item(row, column).text())
+
+    column_checks = {
+        "fit_contents": fit_contents,
+        "short_columns_stay_near_contents": near_contents,
+        "aligned": aligned,
+    }
+    each_variant(
+        subtests,
+        "columns_follow_the_rule",
+        name,
+        lambda variant: at_each_width(column_checks[variant]),
+    )
+
+    # 9. status_colors_follow_theme (runs last; restore_app_theme resets the app theme at teardown)
+    def check_status_colors() -> None:
+        status_column = _status_column(scene.table)
+        for mode in (THEME_DARK, THEME_LIGHT, THEME_DARK):
+            apply_theme(app, mode)
+            QApplication.processEvents()
+            for row in range(scene.table.rowCount()):
+                item = scene.table.item(row, status_column)
+                assert item is not None, (name, mode, row)
+                word = item.text().split(" · ", 1)[0]
+                assert item.foreground().color().name() == status_brush(word).color().name(), (
+                    name,
+                    mode,
+                    row,
+                    item.text(),
+                )
+        _reset_and_assert_unchanged(scene, initial, when="status_colors_follow_theme")
+
+    _run_clause(subtests, "status_colors_follow_theme", name, check_status_colors)
+
+
+# ------------------------------------------------------------------- removal
 
 
 @pytest.mark.parametrize("name", cases("file_question_cancel_changes_nothing"))
@@ -292,54 +540,6 @@ def test_removing_a_running_job_cancels_it_first_and_says_so(
     assert scene.cancel_rows == [1]
     assert job.id not in scene.document.jobs
     assert scene.jobs[1].id in scene.document.jobs
-
-
-@pytest.mark.parametrize("name", cases("running_job_cancelled_before_record_goes"))
-def test_a_removal_the_closing_window_stops_at_its_cancel_changes_nothing(
-    window, tmp_path, monkeypatch, name
-) -> None:
-    # Cancel raises BlockingCallCancelled when the window closes while a removal's
-    # reconnect is open: every table's removal then stops with its rows, job records
-    # and files as they were.
-    scene = _open(window, tmp_path, monkeypatch, name, "running", "failed")
-    answer_questions(scene, monkeypatch, files=("delete",))
-    stopped: list[int] = []
-
-    def closing_cancel(jobs, *, removing_rows: int = 0) -> int:
-        stopped.append(removing_rows)
-        raise BlockingCallCancelled("the window closed while Cancel was reconnecting")
-
-    monkeypatch.setattr(window._jobs, "cancel_jobs", closing_cancel)
-    select_rows(scene, [0])
-    before = snapshot(scene)
-
-    remove(scene, [0], "Delete", monkeypatch)
-
-    assert stopped == [1]
-    _assert_unchanged(before, snapshot(scene))
-
-
-@pytest.mark.parametrize("name", cases("every_question_before_any_change"))
-def test_every_question_for_several_rows_is_asked_in_table_order_before_anything_changes(
-    window, tmp_path, monkeypatch, name
-) -> None:
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "running", "failed")
-    # Each row answered on its own: the first two go ahead, the last is cancelled.
-    asked = answer_questions(scene, monkeypatch, files=("delete", "delete", "cancel"))
-    folders = [scene.folder(job).name for job in scene.jobs]
-    trigger = start_removal(scene, [0, 1, 2], "Delete", monkeypatch)
-    before = snapshot(scene)
-
-    trigger()
-
-    asked_about = [
-        next((row for row, folder in enumerate(folders) if folder in str(q["text"])), None)
-        for q in asked.questions
-    ]
-    assert asked_about == [0, 1, 2], f"asked about rows {asked_about}"
-    for number, question in enumerate(asked.questions, start=1):
-        _assert_unchanged(before, question["page"], when=f"at question {number}")
-    _assert_unchanged(before, snapshot(scene))
 
 
 @pytest.mark.parametrize("name", cases("status_counts_rows_removed"))
@@ -399,39 +599,6 @@ def _describe_focus(widget) -> str:
 # ------------------------------------------------------------------- the row menu
 
 
-@pytest.mark.parametrize("name", cases("menu_opens_on_right_click"))
-def test_a_right_click_opens_the_row_menu(window, tmp_path, monkeypatch, name) -> None:
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
-    install_fake_menus(monkeypatch)
-
-    menu = right_click(scene, 0)
-
-    assert menu is not None and menu.actions
-
-
-@pytest.mark.parametrize("name", cases("menu_opens_from_keyboard"))
-def test_the_keyboard_opens_the_row_menu_for_the_current_row(
-    window, tmp_path, monkeypatch, subtests, name
-) -> None:
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
-
-    def check(key: str) -> None:
-        # A fresh record of menus, so a menu the other key opened is not counted.
-        install_fake_menus(monkeypatch)
-        # The current row is outside the selection: the menu is about the current row.
-        select_rows(scene, [0], current=1)
-
-        if key == "Menu":
-            press_on_table(scene, Qt.Key.Key_Menu)
-        else:
-            press_on_table(scene, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
-
-        assert [menu for menu in FakeMenu.instances if menu.shown], f"{key} showed no menu"
-        assert selected_table_rows(scene.table) == (1,)
-
-    each_variant(subtests, "menu_opens_from_keyboard", name, check)
-
-
 @pytest.mark.parametrize("name", cases("menu_on_row_outside_selection"))
 def test_a_menu_raised_on_a_row_outside_the_selection_acts_on_that_row(
     window, tmp_path, monkeypatch, name
@@ -455,29 +622,6 @@ def test_a_menu_raised_on_a_row_outside_the_selection_acts_on_that_row(
     trigger(menu, "Configure…")
     QApplication.processEvents()
     assert configured_rows(scene) == {1}
-
-
-@pytest.mark.parametrize("name", cases("cancel_asks_first"))
-def test_cancel_from_the_menu_asks_before_anything_changes(
-    window, tmp_path, monkeypatch, name
-) -> None:
-    scene = _open(window, tmp_path, monkeypatch, name, "running", "failed")
-    asked = answer_questions(scene, monkeypatch, confirm=False)
-    install_fake_menus(monkeypatch)
-    (running,) = scene.rows_with("running")
-    select_rows(scene, [running])
-    before = snapshot(scene)
-
-    menu = right_click(scene, running)
-    require(menu is not None, f"{name}: no row menu")
-    action = menu_action(menu, CANCEL_ACTION_TEXT)
-    assert action is not None and action.enabled, menu.texts()
-    action.triggered.emit()
-    QApplication.processEvents()
-
-    assert asked.confirmations, "cancelled without a confirmation"
-    _assert_unchanged(before, asked.confirmations[0]["page"])
-    _assert_unchanged(before, snapshot(scene))
 
 
 @pytest.mark.parametrize("name", cases("cancel_asks_first"))
@@ -509,49 +653,77 @@ def _not_runnable(name: str) -> tuple[str, ...]:
     return tuple(("completed", "running")[index % 2] for index in range(count))
 
 
-@pytest.mark.parametrize("name", cases("run_buttons_disabled_with_reason"))
-def test_run_buttons_are_disabled_with_a_reason_when_no_row_can_run(
-    window, tmp_path, monkeypatch, name
+@pytest.mark.parametrize("name", list(JOB_TABLES))
+def test_non_mutating_clauses_on_non_runnable_rows(
+    window, tmp_path, monkeypatch, subtests, name
 ) -> None:
-    entry = JOB_TABLES[name]
-    if entry.is_dashboard:
-        pytest.fail("the dashboard has no run buttons")
-    scene = _open(window, tmp_path, monkeypatch, name, *_not_runnable(name))
+    """Share one non-runnable scene across run-disabled and read-only dialog clauses."""
 
-    for rows in ((), (0,)):
-        select_rows(scene, rows)
-        buttons = [
-            button
-            for button in scene.view.findChildren(QPushButton)
-            if button.isVisible() and button.text().startswith("Run ")
-        ]
-        require(buttons, f"{name} shows no run button")
-        assert [(b.text(), b.isEnabled(), bool(b.toolTip())) for b in buttons] == [
-            (b.text(), False, True) for b in buttons
-        ]
-
-
-@pytest.mark.parametrize("name", cases("run_menu_disabled_with_reason"))
-def test_run_menu_entries_are_disabled_with_a_reason_when_no_row_can_run(
-    window, tmp_path, monkeypatch, name
-) -> None:
     entry = JOB_TABLES[name]
     states = ("running", "running") if entry.is_dashboard else _not_runnable(name)
     scene = _open(window, tmp_path, monkeypatch, name, *states)
-    install_fake_menus(monkeypatch)
-    select_rows(scene, [0])
+    select_rows(scene, [])
+    initial = snapshot(scene)
 
-    menu = right_click(scene, 0)
-    require(menu is not None, f"{name}: no row menu")
+    def check_run_buttons_disabled() -> None:
+        if entry.is_dashboard:
+            pytest.fail("the dashboard has no run buttons")
+        for rows in ((), (0,)):
+            select_rows(scene, rows)
+            buttons = [
+                button
+                for button in scene.view.findChildren(QPushButton)
+                if button.isVisible() and button.text().startswith("Run ")
+            ]
+            require(buttons, f"{name} shows no run button")
+            assert [(b.text(), b.isEnabled(), bool(b.toolTip())) for b in buttons] == [
+                (b.text(), False, True) for b in buttons
+            ]
+        _reset_and_assert_unchanged(scene, initial, when="run_buttons_disabled_with_reason")
 
-    texts = (
-        ("Resubmit…",) if entry.is_dashboard else (RUN_LOCAL_ACTION_TEXT, RUN_CLUSTER_ACTION_TEXT)
-    )
-    entries = {text: menu_action(menu, text) for text in texts}
-    require(all(action is not None for action in entries.values()), menu.texts())
-    assert {text: (a.enabled, bool(a.tooltip)) for text, a in entries.items()} == {
-        text: (False, True) for text in texts
-    }
+    _run_clause(subtests, "run_buttons_disabled_with_reason", name, check_run_buttons_disabled)
+
+    def check_run_menu_disabled() -> None:
+        with monkeypatch.context() as patch:
+            install_fake_menus(patch)
+            select_rows(scene, [0])
+
+            menu = right_click(scene, 0)
+            require(menu is not None, f"{name}: no row menu")
+
+            texts = (
+                ("Resubmit…",)
+                if entry.is_dashboard
+                else (RUN_LOCAL_ACTION_TEXT, RUN_CLUSTER_ACTION_TEXT)
+            )
+            entries = {text: menu_action(menu, text) for text in texts}
+            require(all(action is not None for action in entries.values()), menu.texts())
+            assert {text: (a.enabled, bool(a.tooltip)) for text, a in entries.items()} == {
+                text: (False, True) for text in texts
+            }
+        _reset_and_assert_unchanged(scene, initial, when="run_menu_disabled_with_reason")
+
+    _run_clause(subtests, "run_menu_disabled_with_reason", name, check_run_menu_disabled)
+
+    def check_completed_row_read_only() -> None:
+        with monkeypatch.context() as patch:
+            opened = answer_parameter_dialogs(patch)
+            configure_rows(scene, [0])
+
+            assert len(opened) == 1
+            dialog = opened[0]
+            accept = [
+                button.text()
+                for box in dialog.findChildren(QDialogButtonBox)
+                for button in box.buttons()
+                if box.buttonRole(button) == QDialogButtonBox.ButtonRole.AcceptRole
+                and button.isVisibleTo(dialog)
+                and button.isEnabled()
+            ]
+            assert not accept, f"{dialog.windowTitle()!r} opens editable: {accept}"
+        _reset_and_assert_unchanged(scene, initial, when="completed_row_dialog_read_only")
+
+    _run_clause(subtests, "completed_row_dialog_read_only", name, check_completed_row_read_only)
 
 
 @pytest.mark.parametrize("name", cases("blank_rows_run_nothing"))
@@ -692,25 +864,6 @@ def test_configure_selected_opens_the_selection(window, tmp_path, monkeypatch, n
     assert configured_rows(scene) == set(chosen)
 
 
-@pytest.mark.parametrize("name", cases("completed_row_dialog_read_only"))
-def test_a_completed_rows_dialog_is_read_only(window, tmp_path, monkeypatch, name) -> None:
-    scene = _open(window, tmp_path, monkeypatch, name, "completed", READY)
-    opened = answer_parameter_dialogs(monkeypatch)
-    configure_rows(scene, [0])
-
-    assert len(opened) == 1
-    dialog = opened[0]
-    accept = [
-        button.text()
-        for box in dialog.findChildren(QDialogButtonBox)
-        for button in box.buttons()
-        if box.buttonRole(button) == QDialogButtonBox.ButtonRole.AcceptRole
-        and button.isVisibleTo(dialog)
-        and button.isEnabled()
-    ]
-    assert not accept, f"{dialog.windowTitle()!r} opens editable: {accept}"
-
-
 @pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
 def test_resubmit_after_an_edit_not_yet_run_writes_what_run_writes(
     window, tmp_path, monkeypatch, name
@@ -745,9 +898,8 @@ def test_resubmit_after_an_edit_not_yet_run_writes_what_run_writes(
 
 
 @pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
-@pytest.mark.parametrize("cancelled", ["resubmit", "run"])
 def test_resubmit_is_still_offered_after_a_cancelled_run_of_an_edited_row(
-    window, tmp_path, monkeypatch, name, cancelled
+    window, tmp_path, monkeypatch, subtests, name
 ) -> None:
     """A cancelled ``Resubmit…`` or ``Run`` leaves the edit stored, and the ended job resubmittable.
 
@@ -760,15 +912,19 @@ def test_resubmit_is_still_offered_after_a_cancelled_run_of_an_edited_row(
     answer_parameter_dialogs(monkeypatch)
     configure_rows(scene, [0])
     before = snapshot(scene)["files"]
-    fake_local_submission(scene.window, monkeypatch, accept=False)
-    if cancelled == "resubmit":
-        scene.window._jobs._on_resubmit_from_dashboard([edited.id])
-    else:
-        select_rows(scene, [0])
-        click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
-    require(snapshot(scene)["files"] == before, "the cancelled submission wrote nothing")
 
-    assert scene.window._jobs.can_resubmit(edited)
+    for cancelled in ("resubmit", "run"):
+        with subtests.test(cancelled):
+            with monkeypatch.context() as patch:
+                fake_local_submission(scene.window, patch, accept=False)
+                if cancelled == "resubmit":
+                    scene.window._jobs._on_resubmit_from_dashboard([edited.id])
+                else:
+                    select_rows(scene, [0])
+                    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+            require(snapshot(scene)["files"] == before, "the cancelled submission wrote nothing")
+            assert scene.window._jobs.can_resubmit(edited)
+
     submitted = fake_local_submission(scene.window, monkeypatch)
     scene.window._jobs._on_resubmit_from_dashboard([edited.id])
     assert submitted, "the second Resubmit submitted nothing"
@@ -810,14 +966,6 @@ def test_an_earlier_job_is_not_resubmittable_once_its_row_ran_again_or_went(
 # ------------------------------------------------------------------- names
 
 
-@pytest.mark.parametrize("name", cases("accessible_names"))
-def test_every_control_of_the_table_area_has_a_name(window, tmp_path, monkeypatch, name) -> None:
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
-    area = window._job_tray.dock if scene.entry.is_dashboard else scene.view
-
-    assert unnamed_controls(area, buddy_addresses(window)) == []
-
-
 def _row_control_names(table, row: int) -> list[str]:
     names: list[str] = []
     for column in range(table.columnCount()):
@@ -850,7 +998,7 @@ def test_a_blank_rows_controls_are_named_row_n_and_refresh_when_rows_leave(
     assert all(label.endswith(f" row 1{suffix}") for label in after), after
 
 
-# ------------------------------------------------------------------- theme
+# ------------------------------------------------------------------- theme & columns
 
 
 def _status_column(table) -> int:
@@ -860,33 +1008,6 @@ def _status_column(table) -> int:
             return column
     raise AssertionError("table has no Status column")
 
-
-@pytest.mark.parametrize("name", cases("status_colors_follow_theme"))
-def test_status_colors_follow_theme_changes(
-    restore_app_theme, window, tmp_path, monkeypatch, name
-) -> None:
-    app = restore_app_theme
-    apply_theme(app, THEME_DARK)
-    QApplication.processEvents()
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "running")
-    status_column = _status_column(scene.table)
-
-    for mode in (THEME_DARK, THEME_LIGHT, THEME_DARK):
-        apply_theme(app, mode)
-        QApplication.processEvents()
-        for row in range(scene.table.rowCount()):
-            item = scene.table.item(row, status_column)
-            assert item is not None, (name, mode, row)
-            word = item.text().split(" · ", 1)[0]
-            assert item.foreground().color().name() == status_brush(word).color().name(), (
-                name,
-                mode,
-                row,
-                item.text(),
-            )
-
-
-# ------------------------------------------------------------------- columns
 
 #: Window widths the columns are measured at: the default and the narrowest a user sets.
 COLUMN_WINDOW_WIDTHS = (1280, 1100)
@@ -906,85 +1027,6 @@ def _column_floors(table) -> dict[int, int]:
         for column in range(table.columnCount())
         if not table.isColumnHidden(column)
     }
-
-
-@pytest.mark.parametrize("name", cases("columns_follow_the_rule"))
-def test_columns_fit_their_contents_and_share_the_spare_width(
-    subtests, window, tmp_path, monkeypatch, name
-) -> None:
-    """The rule for table columns in ``docs/architecture.rst``, measured on every job table.
-
-    No column is narrower than its contents while the viewport has room, and the
-    columns then fill it without a scroll bar; only the main column takes more
-    than half its contents again of the spare width; a column's cells and header
-    are aligned alike.
-    """
-
-    scene = _open(window, tmp_path, monkeypatch, name, "failed", "running")
-    table = scene.table
-    height = window.height()
-
-    def at_each_width(check: Callable[[int], None]) -> None:
-        for width in COLUMN_WINDOW_WIDTHS:
-            window.resize(width, height)
-            QApplication.processEvents()
-            check(width)
-
-    def fit_contents(width: int) -> None:
-        floors = _column_floors(table)
-        widths = {column: table.columnWidth(column) for column in floors}
-        viewport = table.viewport().width()
-        # Columns of text may give up their cell padding to save a scroll bar.
-        padding = (
-            PADDED_CELL_HORIZONTAL_PADDING if table.horizontalScrollBar().maximum() == 0 else 0
-        )
-        short = {
-            column: (widths[column], floor)
-            for column, floor in floors.items()
-            if widths[column] < floor - padding
-        }
-        assert not short, (width, short)
-        if sum(floors.values()) <= viewport:
-            assert table.horizontalScrollBar().maximum() == 0, (width, widths, viewport)
-            assert table.horizontalHeader().length() == viewport, (width, widths, viewport)
-
-    def near_contents(width: int) -> None:
-        floors = _column_floors(table)
-        spare = {column: table.columnWidth(column) - floor for column, floor in floors.items()}
-        if _spare_width_distributor(table)._main_column is None:
-            # No main column: the columns that grow share in proportion to contents.
-            ratios = [spare[column] / floors[column] for column in floors if spare[column] > 0]
-            assert not ratios or max(ratios) - min(ratios) < 0.05, (width, spare, floors)
-            return
-        main = max(spare, key=spare.__getitem__)
-        wide = {
-            column: (spare[column], floors[column])
-            for column in floors
-            if column != main and spare[column] > floors[column] // 2 + 1
-        }
-        assert not wide, (width, main, wide)
-
-    def aligned(_width: int) -> None:
-        for column in range(table.columnCount()):
-            header_item = table.horizontalHeaderItem(column)
-            header_right = bool(
-                header_item is not None
-                and header_item.textAlignment() & Qt.AlignmentFlag.AlignRight
-            )
-            for row in range(table.rowCount()):
-                if table.item(row, column) is None:
-                    continue
-                cell_right = shown_alignment(table, row, column) == Qt.AlignmentFlag.AlignRight
-                assert cell_right == header_right, (column, row, table.item(row, column).text())
-
-    checks = {
-        "fit_contents": fit_contents,
-        "short_columns_stay_near_contents": near_contents,
-        "aligned": aligned,
-    }
-    each_variant(
-        subtests, "columns_follow_the_rule", name, lambda variant: at_each_width(checks[variant])
-    )
 
 
 # ------------------------------------------------------------------- the registry

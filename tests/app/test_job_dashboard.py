@@ -70,6 +70,7 @@ from tests.support.dashboard import (
     run_button,
     slot_button,
 )
+from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 from tests.support.qt import (
     answer_next_message_box,
     press_key,
@@ -81,8 +82,26 @@ from tests.support.structures import host_structure
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
 
 
+@pytest.fixture
+def dashboard_window(qapp, tmp_path: Path) -> StandaloneJobsHarness:
+    """Standalone ``JobDashboard`` + ``JobsController`` harness mounted in a lightweight widget."""
+
+    harness = standalone_jobs_controller(tmp_path, create_document=False)
+    layout = QVBoxLayout(harness)
+    before_field = QLineEdit(harness)
+    after_button = QPushButton("After", harness)
+    layout.addWidget(before_field)
+    layout.addWidget(harness._job_dashboard.show_dismissed_box)
+    layout.addWidget(harness._job_dashboard)
+    layout.addWidget(after_button)
+    harness._before_field = before_field  # type: ignore[attr-defined]
+    harness._after_button = after_button  # type: ignore[attr-defined]
+    harness._job_dashboard.bind_delete_keys(harness)
+    return harness
+
+
 def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
     service = ProjectService()
     doc = service.create_project(tmp_path / "badges", "Badges")
@@ -95,9 +114,9 @@ def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
         )
         set_job_state(job, "running")
     add_dashboard_job(service, doc, "Cutoff", "running")
-    main_window._document = doc
-    main_window._refresh_jobs_table()
-    dashboard = main_window._job_dashboard
+    dashboard_window._document = doc
+    dashboard_window._refresh_jobs_table()
+    dashboard = dashboard_window._job_dashboard
     table = dashboard.table
     prompts = []
     monkeypatch.setattr(
@@ -112,12 +131,12 @@ def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
         assert item.toolTip() == name.capitalize()
         qualified = f"Random Site 1 ({name})"
         assert item.data(Qt.ItemDataRole.AccessibleTextRole) == qualified
-        assert run_button(main_window, row).accessibleName() == f"Cancel {qualified}"
+        assert run_button(dashboard_window, row).accessibleName() == f"Cancel {qualified}"
         option = QStyleOptionViewItem()
         table.itemDelegateForColumn(0).initStyleOption(option, table.indexFromItem(item))
         assert not option.icon.isNull()
         sizes.append(option.decorationSize.toTuple())
-        run_button(main_window, row).click()
+        run_button(dashboard_window, row).click()
         assert prompts[-1][0].startswith("Cancel job '")
         assert ("μ⁺", "Mu")[row] in prompts[-1][0]
         assert prompts[-1][0].endswith(f"{qualified}'?")
@@ -130,7 +149,7 @@ def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
         return SelectionScope.CANCEL
 
     monkeypatch.setattr(selection_snapshot_module, "ask_selection_scope", decline_scope)
-    button = run_button(main_window, 1)
+    button = run_button(dashboard_window, 1)
     button.selection_snapshot_rows = (0, 1)
     button.clicked.emit()
     assert "1 μ⁺, 1 Mu" in details[0]
@@ -145,16 +164,16 @@ def test_same_named_relaxations_have_distinct_badges_and_cancel_prompts(
     first, second, _ = doc.jobs.values()
     first.label = "Site <b>A</b> & B"
     set_job_state(second, "failed")
-    main_window._refresh_jobs_table()
+    dashboard_window._refresh_jobs_table()
     select_table_rows(table, [0, 1])
     dashboard.delete_selected()
     assert prompts[-1][1].splitlines()[:2] == ["Cancel 1 μ⁺.", "Dismiss 1 Mu."]
 
 
 def test_main_window_runtime_column_updates_for_running_jobs(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "runtime_tick.mufinder", "RuntimeTick")
 
@@ -201,9 +220,9 @@ def test_main_window_runtime_column_updates_for_running_jobs(
 
 
 def test_main_window_cluster_runtime_uses_queue_elapsed_and_ticks_between_polls(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_runtime_tick.mufinder", "ClusterRuntimeTick")
 
@@ -275,11 +294,11 @@ def _runtime_cells(window: MainWindow) -> dict[str, str]:
 
 
 def test_main_window_a_check_of_one_job_keeps_the_other_jobs_scheduler_runtime(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Check now on one job replaced every job's scheduler elapsed time,
     # so another running job's runtime cell lost its scheduler time.
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "partial_check.mufinder", "PartialCheck")
     first = _running_cluster_job(service, doc, "first_running")
@@ -312,9 +331,9 @@ def test_main_window_a_check_of_one_job_keeps_the_other_jobs_scheduler_runtime(
 
 
 def test_main_window_a_checked_job_without_a_scheduler_time_loses_its_runtime(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "partial_check_drop.mufinder", "PartialCheckDrop")
     first = _running_cluster_job(service, doc, "first_running")
@@ -340,11 +359,11 @@ def test_main_window_a_checked_job_without_a_scheduler_time_loses_its_runtime(
 
 
 def test_main_window_a_resubmitted_job_does_not_take_its_last_runs_scheduler_runtime(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A job drops out of the checks once it ends, so the time its last check
     # gave is still known when it is submitted again; the new run must not use it.
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "resubmitted.mufinder", "Resubmitted")
     job = _running_cluster_job(service, doc, "resubmitted_running")
@@ -439,8 +458,10 @@ def _cluster_job_with_retrieval_failure(service, doc, label="r0"):
         ("cancelled", ("Resubmit…", "", "✕")),
     ],
 )
-def test_dashboard_row_slots_fit_the_state(main_window, tmp_path, monkeypatch, status, expected):
-    window = main_window
+def test_dashboard_row_slots_fit_the_state(
+    dashboard_window, tmp_path, monkeypatch, status, expected
+):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "slots.mufinder", "Slots")
     job = add_dashboard_job(service, doc, "j0", status)
@@ -463,9 +484,9 @@ def test_dashboard_row_slots_fit_the_state(main_window, tmp_path, monkeypatch, s
 
 
 def test_dashboard_row_offers_check_now_in_place_of_inspect_connected_or_not(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "check_slot.mufinder", "CheckSlot")
     job = _cluster_job_with_retrieval_failure(service, doc)
@@ -513,10 +534,10 @@ _CHECK_NOW_CASES = {
 
 @pytest.mark.parametrize("case", list(_CHECK_NOW_CASES))
 def test_dashboard_row_offers_check_now_while_cluster_state_is_still_to_fetch(
-    main_window, tmp_path, monkeypatch, case
+    dashboard_window, tmp_path, monkeypatch, case
 ):
     expected, reason = _CHECK_NOW_CASES[case]
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "check_cases.mufinder", "CheckCases")
     job = _cluster_job_with_retrieval_failure(service, doc)
@@ -558,11 +579,11 @@ def test_dashboard_row_offers_check_now_while_cluster_state_is_still_to_fetch(
 
 
 def test_dashboard_tooltip_keeps_the_stamp_where_it_gives_no_check_now_reason(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
     # Without a remote folder the row offers no Check now, so the tooltip has no
     # reason to give and keeps the stamp's own lines.
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "no_folder.mufinder", "NoFolder")
     job = _cluster_job_with_retrieval_failure(service, doc)
@@ -606,11 +627,11 @@ NO_ROW_REASON = "The selected job is imported or has no workflow row on show."
     ],
 )
 def test_dashboard_resubmit_button_follows_the_menus_rule_and_reason(
-    main_window, tmp_path, monkeypatch, status, imported, has_row, expected
+    dashboard_window, tmp_path, monkeypatch, status, imported, has_row, expected
 ):
     """Issue 80: the row's Resubmit… is enabled when the menu's is, else greyed with its reason."""
 
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "run_slot.mufinder", "RunSlot")
     job = add_dashboard_job(service, doc, "j0", status)
@@ -631,11 +652,11 @@ def test_dashboard_resubmit_button_follows_the_menus_rule_and_reason(
 
 
 def test_dashboard_running_job_offers_cancel_and_no_resubmit_button(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
     """A running job's run slot is Cancel; the menu's Resubmit… says why it does not apply."""
 
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "running_slot.mufinder", "RunningSlot")
     add_dashboard_job(service, doc, "j0", "running")
@@ -655,9 +676,9 @@ def test_dashboard_running_job_offers_cancel_and_no_resubmit_button(
     [(False, ("Resubmit…", "Inspect…", "")), (True, ("Resubmit…", "Check now", ""))],
 )
 def test_dashboard_dismissed_row_keeps_its_actions_but_dismiss(
-    main_window, tmp_path, monkeypatch, unretrieved, expected
+    dashboard_window, tmp_path, monkeypatch, unretrieved, expected
 ):
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "dismissed_slots.mufinder", "DismissedSlots")
     job = (
@@ -720,8 +741,8 @@ def test_dashboard_slots_line_up_down_the_table_whatever_each_row_shows(
         window.hide()
 
 
-def test_dashboard_has_no_more_actions_button(main_window, tmp_path, monkeypatch):
-    window = main_window
+def test_dashboard_has_no_more_actions_button(dashboard_window, tmp_path, monkeypatch):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "no_more.mufinder", "NoMore")
     for status in ("running", "failed", "cancelled"):
@@ -753,8 +774,8 @@ def test_dashboard_jobs_table_is_named_after_the_tray(main_window):
     assert [table.accessibleName() for table in tables] == ["Job Dashboard"]
 
 
-def test_dashboard_dismiss_button_is_an_icon_with_a_name_and_a_tooltip(main_window, tmp_path):
-    window = main_window
+def test_dashboard_dismiss_button_is_an_icon_with_a_name_and_a_tooltip(dashboard_window, tmp_path):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "dismiss_icon.mufinder", "DismissIcon")
     add_dashboard_job(service, doc, "j0", "failed")
@@ -771,8 +792,10 @@ def test_dashboard_dismiss_button_is_an_icon_with_a_name_and_a_tooltip(main_wind
     window.close()
 
 
-def test_dashboard_dismiss_button_confirms_before_dismissing(main_window, tmp_path, monkeypatch):
-    window = main_window
+def test_dashboard_dismiss_button_confirms_before_dismissing(
+    dashboard_window, tmp_path, monkeypatch
+):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "dismiss_click.mufinder", "DismissClick")
     job = add_dashboard_job(service, doc, "j0", "failed")
@@ -806,8 +829,10 @@ def test_dashboard_dismiss_button_confirms_before_dismissing(main_window, tmp_pa
     window.close()
 
 
-def test_dashboard_row_buttons_run_their_action_for_their_job(main_window, tmp_path, monkeypatch):
-    window = main_window
+def test_dashboard_row_buttons_run_their_action_for_their_job(
+    dashboard_window, tmp_path, monkeypatch
+):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "slot_click.mufinder", "SlotClick")
     jobs = [
@@ -845,9 +870,9 @@ def test_dashboard_row_buttons_run_their_action_for_their_job(main_window, tmp_p
 
 
 def test_dashboard_row_buttons_follow_the_job_without_being_rebuilt(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "slot_change.mufinder", "SlotChange")
     job = add_dashboard_job(service, doc, "j0", "running")
@@ -883,9 +908,9 @@ def test_dashboard_row_buttons_follow_the_job_without_being_rebuilt(
 
 @pytest.mark.parametrize("status", ["failed", "stopped", "cancelled"])
 def test_dashboard_context_menu_of_an_ended_job_offers_no_reset(
-    main_window, tmp_path, monkeypatch, status
+    dashboard_window, tmp_path, monkeypatch, status
 ):
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "context_ended.mufinder", "ContextEnded")
     add_dashboard_job(service, doc, "j0", status)
@@ -911,9 +936,9 @@ def test_dashboard_context_menu_of_an_ended_job_offers_no_reset(
 
 
 def test_dashboard_context_menu_offers_check_now_only_with_output_to_fetch(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "context_check.mufinder", "ContextCheck")
     add_dashboard_job(service, doc, "running", "running")
@@ -941,9 +966,9 @@ def test_dashboard_context_menu_offers_check_now_only_with_output_to_fetch(
 
 
 def test_dashboard_row_button_on_a_selected_row_asks_about_the_selection(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "slot_scope.mufinder", "SlotScope")
     failed = add_dashboard_job(service, doc, "j0", "failed")
@@ -968,8 +993,10 @@ def test_dashboard_row_button_on_a_selected_row_asks_about_the_selection(
     window.close()
 
 
-def test_dashboard_scope_prompt_survives_the_row_going_away(main_window, tmp_path, monkeypatch):
-    window = main_window
+def test_dashboard_scope_prompt_survives_the_row_going_away(
+    dashboard_window, tmp_path, monkeypatch
+):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "prompt_gone.mufinder", "PromptGone")
     first = add_dashboard_job(service, doc, "j0", "failed")
@@ -994,8 +1021,8 @@ def test_dashboard_scope_prompt_survives_the_row_going_away(main_window, tmp_pat
     window.close()
 
 
-def test_dashboard_rows_show_stage_status_where_and_cores(main_window, tmp_path):
-    window = main_window
+def test_dashboard_rows_show_stage_status_where_and_cores(dashboard_window, tmp_path):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "cells.mufinder", "Cells")
     job = service.add_job(
@@ -1043,9 +1070,11 @@ def _shown_dashboard(window, tmp_path, statuses):
         for index, status in enumerate(statuses)
     ]
     window._document = doc
-    window._sync_project_panels()
+    if hasattr(window, "_sync_project_panels"):
+        window._sync_project_panels()
     window._refresh_jobs_table()
-    window._job_tray.set_collapsed(False)
+    if hasattr(window, "_job_tray"):
+        window._job_tray.set_collapsed(False)
     window.resize(1400, 1000)
     window.show()
     window.activateWindow()
@@ -1072,10 +1101,12 @@ def _focus(window):
     return QApplication.focusWidget()
 
 
-def test_dashboard_tab_goes_through_the_current_row_and_out_of_the_table(main_window, tmp_path):
+def test_dashboard_tab_goes_through_the_current_row_and_out_of_the_table(
+    dashboard_window, tmp_path
+):
     """The table is one stop on the way round the window, however many rows it has."""
 
-    window = main_window
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 20)
     table = window._job_dashboard.table
     try:
@@ -1105,8 +1136,10 @@ def test_dashboard_tab_goes_through_the_current_row_and_out_of_the_table(main_wi
         window.hide()
 
 
-def test_dashboard_shift_tab_comes_back_through_the_row_and_out_of_the_table(main_window, tmp_path):
-    window = main_window
+def test_dashboard_shift_tab_comes_back_through_the_row_and_out_of_the_table(
+    dashboard_window, tmp_path
+):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed", "failed"])
     table = window._job_dashboard.table
     try:
@@ -1129,10 +1162,10 @@ def test_dashboard_shift_tab_comes_back_through_the_row_and_out_of_the_table(mai
         window.hide()
 
 
-def test_a_shifted_key_press_leaves_no_modifier_held(main_window, tmp_path):
+def test_a_shifted_key_press_leaves_no_modifier_held(dashboard_window, tmp_path):
     """Shift+Tab lets Shift go, so a later selection replaces rather than extends."""
 
-    window = main_window
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 3)
     table = window._job_dashboard.table
     try:
@@ -1146,8 +1179,8 @@ def test_a_shifted_key_press_leaves_no_modifier_held(main_window, tmp_path):
         window.hide()
 
 
-def test_dashboard_shift_tab_from_after_the_table_lands_on_the_table(main_window, tmp_path):
-    window = main_window
+def test_dashboard_shift_tab_from_after_the_table_lands_on_the_table(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed", "failed"])
     table = window._job_dashboard.table
     try:
@@ -1162,8 +1195,8 @@ def test_dashboard_shift_tab_from_after_the_table_lands_on_the_table(main_window
         window.hide()
 
 
-def test_dashboard_tab_leaves_an_empty_table(main_window, tmp_path):
-    window = main_window
+def test_dashboard_tab_leaves_an_empty_table(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"])
     table = window._job_dashboard.table
     # A filter that lists none of the jobs empties the table and leaves the tray open.
@@ -1182,11 +1215,11 @@ def test_dashboard_tab_leaves_an_empty_table(main_window, tmp_path):
 
 
 def test_dashboard_tab_leaves_a_clicked_control_from_its_own_row(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
     """A click inside a selection focuses a button without moving the table's current cell."""
 
-    window = main_window
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed", "failed", "failed"])
     table = window._job_dashboard.table
     monkeypatch.setattr(window._job_dashboard, "dispatch_action", lambda *_args, **_kwargs: None)
@@ -1211,8 +1244,8 @@ def test_dashboard_tab_leaves_a_clicked_control_from_its_own_row(
         window.hide()
 
 
-def test_dashboard_tab_through_a_row_keeps_a_multi_row_selection(main_window, tmp_path):
-    window = main_window
+def test_dashboard_tab_through_a_row_keeps_a_multi_row_selection(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 3)
     table = window._job_dashboard.table
     try:
@@ -1231,11 +1264,11 @@ def test_dashboard_tab_through_a_row_keeps_a_multi_row_selection(main_window, tm
 
 
 def test_dashboard_tab_past_a_row_outside_the_selection_leaves_the_selection(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
     """Passing through changes nothing; pressing the button moves the highlight as a click does."""
 
-    window = main_window
+    window = dashboard_window
     (_first, _second, third) = _shown_dashboard(window, tmp_path, ["failed"] * 3)
     table = window._job_dashboard.table
     inspected: list[list[object]] = []
@@ -1264,8 +1297,8 @@ def test_dashboard_tab_past_a_row_outside_the_selection_leaves_the_selection(
     "key",
     [Qt.Key.Key_PageDown, Qt.Key.Key_PageUp, Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_A],
 )
-def test_dashboard_other_keys_on_a_button_do_not_move_the_table(main_window, tmp_path, key):
-    window = main_window
+def test_dashboard_other_keys_on_a_button_do_not_move_the_table(dashboard_window, tmp_path, key):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 20)
     table = window._job_dashboard.table
     try:
@@ -1283,8 +1316,8 @@ def test_dashboard_other_keys_on_a_button_do_not_move_the_table(main_window, tmp
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right])
-def test_dashboard_shift_arrow_on_a_button_does_nothing(main_window, tmp_path, key):
-    window = main_window
+def test_dashboard_shift_arrow_on_a_button_does_nothing(dashboard_window, tmp_path, key):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 3)
     try:
         _focus_cell(window, 1, window._job_dashboard.LABEL_COLUMN)
@@ -1298,8 +1331,8 @@ def test_dashboard_shift_arrow_on_a_button_does_nothing(main_window, tmp_path, k
         window.hide()
 
 
-def test_dashboard_arrow_onto_the_action_cell_stays_in_the_table(main_window, tmp_path):
-    window = main_window
+def test_dashboard_arrow_onto_the_action_cell_stays_in_the_table(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"])
     table = window._job_dashboard.table
     try:
@@ -1313,8 +1346,8 @@ def test_dashboard_arrow_onto_the_action_cell_stays_in_the_table(main_window, tm
         window.hide()
 
 
-def test_dashboard_up_and_down_on_a_button_move_between_rows(main_window, tmp_path):
-    window = main_window
+def test_dashboard_up_and_down_on_a_button_move_between_rows(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 3)
     table = window._job_dashboard.table
     try:
@@ -1346,8 +1379,8 @@ def test_dashboard_up_and_down_on_a_button_move_between_rows(main_window, tmp_pa
         window.hide()
 
 
-def test_dashboard_down_inside_a_multi_row_selection_keeps_it(main_window, tmp_path):
-    window = main_window
+def test_dashboard_down_inside_a_multi_row_selection_keeps_it(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 3)
     table = window._job_dashboard.table
     try:
@@ -1370,8 +1403,8 @@ def test_dashboard_down_inside_a_multi_row_selection_keeps_it(main_window, tmp_p
         window.hide()
 
 
-def test_dashboard_left_and_right_stay_on_the_row(main_window, tmp_path):
-    window = main_window
+def test_dashboard_left_and_right_stay_on_the_row(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 2)
     try:
         _focus_cell(window, 0, window._job_dashboard.LABEL_COLUMN)
@@ -1400,8 +1433,8 @@ def _put_out_of_reach(control, hide: bool) -> None:
 
 
 @pytest.mark.parametrize("hide", [False, True], ids=["disabled", "hidden"])
-def test_dashboard_tab_skips_a_control_that_cannot_take_focus(main_window, tmp_path, hide):
-    window = main_window
+def test_dashboard_tab_skips_a_control_that_cannot_take_focus(dashboard_window, tmp_path, hide):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 2)
     table = window._job_dashboard.table
     try:
@@ -1428,8 +1461,10 @@ def test_dashboard_tab_skips_a_control_that_cannot_take_focus(main_window, tmp_p
 
 
 @pytest.mark.parametrize("hide", [False, True], ids=["disabled", "hidden"])
-def test_dashboard_tab_goes_past_a_row_with_no_control_to_take_focus(main_window, tmp_path, hide):
-    window = main_window
+def test_dashboard_tab_goes_past_a_row_with_no_control_to_take_focus(
+    dashboard_window, tmp_path, hide
+):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"])
     table = window._job_dashboard.table
     try:
@@ -1445,8 +1480,10 @@ def test_dashboard_tab_goes_past_a_row_with_no_control_to_take_focus(main_window
         window.hide()
 
 
-def test_dashboard_control_disabled_while_focused_passes_focus_along_the_row(main_window, tmp_path):
-    window = main_window
+def test_dashboard_control_disabled_while_focused_passes_focus_along_the_row(
+    dashboard_window, tmp_path
+):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"])
     try:
         _focus_cell(window, 0, window._job_dashboard.LABEL_COLUMN)
@@ -1459,8 +1496,8 @@ def test_dashboard_control_disabled_while_focused_passes_focus_along_the_row(mai
         window.hide()
 
 
-def test_dashboard_last_control_disabled_while_focused_stays_on_the_row(main_window, tmp_path):
-    window = main_window
+def test_dashboard_last_control_disabled_while_focused_stays_on_the_row(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"])
     try:
         _focus_cell(window, 0, window._job_dashboard.LABEL_COLUMN)
@@ -1475,8 +1512,8 @@ def test_dashboard_last_control_disabled_while_focused_stays_on_the_row(main_win
         window.hide()
 
 
-def test_dashboard_down_goes_past_a_row_with_no_control_to_take_focus(main_window, tmp_path):
-    window = main_window
+def test_dashboard_down_goes_past_a_row_with_no_control_to_take_focus(dashboard_window, tmp_path):
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed"] * 3)
     try:
         for control in (look_button(window, 1), dismiss_button(window, 1)):
@@ -1496,6 +1533,8 @@ def test_dashboard_down_goes_past_a_row_with_no_control_to_take_focus(main_windo
 
 
 def _host_structure_field(window):
+    if hasattr(window, "_before_field"):
+        return window._before_field
     window._project_service.add_structure(window._document, host_structure())
     window._refresh_ui_after_project_change()
     window._job_tray.set_collapsed(False)
@@ -1533,8 +1572,8 @@ def test_dashboard_field_keeps_focus_when_a_job_leaves(main_window, tmp_path):
         window.hide()
 
 
-def test_dashboard_table_keeps_focus_when_a_job_leaves(main_window, tmp_path):
-    window = main_window
+def test_dashboard_table_keeps_focus_when_a_job_leaves(dashboard_window, tmp_path):
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["running"] * 3)
     table = window._job_dashboard.table
     try:
@@ -1549,9 +1588,9 @@ def test_dashboard_table_keeps_focus_when_a_job_leaves(main_window, tmp_path):
 
 
 def test_dashboard_clicked_button_passes_focus_to_the_next_row_when_its_row_leaves(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
-    window = main_window
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["running"] * 3)
     table = window._job_dashboard.table
     monkeypatch.setattr(window._job_dashboard, "dispatch_action", lambda *_args, **_kwargs: None)
@@ -1573,9 +1612,9 @@ def test_dashboard_clicked_button_passes_focus_to_the_next_row_when_its_row_leav
 
 
 def test_dashboard_tabbed_menu_button_passes_focus_to_the_same_control_with_one_ring(
-    main_window, tmp_path
+    dashboard_window, tmp_path
 ):
-    window = main_window
+    window = dashboard_window
     apply_theme(QApplication.instance(), "light")
     jobs = _shown_dashboard(window, tmp_path, ["failed"] * 3)
     try:
@@ -1593,8 +1632,8 @@ def test_dashboard_tabbed_menu_button_passes_focus_to_the_same_control_with_one_
         window.hide()
 
 
-def test_dashboard_last_row_passes_focus_up_when_it_leaves(main_window, tmp_path):
-    window = main_window
+def test_dashboard_last_row_passes_focus_up_when_it_leaves(dashboard_window, tmp_path):
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["running"] * 3)
     try:
         _focus_cell(window, 2, window._job_dashboard.LABEL_COLUMN)
@@ -1607,8 +1646,8 @@ def test_dashboard_last_row_passes_focus_up_when_it_leaves(main_window, tmp_path
         window.hide()
 
 
-def test_dashboard_focus_passes_over_rows_leaving_at_the_same_time(main_window, tmp_path):
-    window = main_window
+def test_dashboard_focus_passes_over_rows_leaving_at_the_same_time(dashboard_window, tmp_path):
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["running"] * 4)
     try:
         _focus_cell(window, 1, window._job_dashboard.LABEL_COLUMN)
@@ -1622,8 +1661,8 @@ def test_dashboard_focus_passes_over_rows_leaving_at_the_same_time(main_window, 
         window.hide()
 
 
-def test_dashboard_focus_skips_a_neighbour_with_no_control_to_take_it(main_window, tmp_path):
-    window = main_window
+def test_dashboard_focus_skips_a_neighbour_with_no_control_to_take_it(dashboard_window, tmp_path):
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["failed"] * 3)
     try:
         for control in (look_button(window, 2), dismiss_button(window, 2)):
@@ -1654,10 +1693,10 @@ def test_dashboard_focus_moves_to_show_dismissed_when_the_last_job_leaves(main_w
         window.hide()
 
 
-def test_dashboard_hand_over_leaves_the_selection_alone(main_window, tmp_path):
+def test_dashboard_hand_over_leaves_the_selection_alone(dashboard_window, tmp_path):
     """A job leaving in the background does not replace what the user selected."""
 
-    window = main_window
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["running"] * 4)
     table = window._job_dashboard.table
     try:
@@ -1679,10 +1718,12 @@ def test_dashboard_hand_over_leaves_the_selection_alone(main_window, tmp_path):
         window.hide()
 
 
-def test_dashboard_row_leaving_under_another_window_hands_over_on_return(main_window, tmp_path):
+def test_dashboard_row_leaving_under_another_window_hands_over_on_return(
+    dashboard_window, tmp_path
+):
     """A prompt has the application's focus; the window's own focus still has to move."""
 
-    window = main_window
+    window = dashboard_window
     jobs = _shown_dashboard(window, tmp_path, ["running"] * 2)
     other = QDialog(window)
     other.setLayout(QVBoxLayout())
@@ -1731,9 +1772,9 @@ def test_dashboard_focus_survives_the_project_closing(main_window, tmp_path):
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space])
 def test_dashboard_keyboard_presses_every_button_on_the_row(
-    main_window, tmp_path, monkeypatch, key
+    dashboard_window, tmp_path, monkeypatch, key
 ):
-    window = main_window
+    window = dashboard_window
     give_jobs_rows(window, monkeypatch)
     (job,) = _shown_dashboard(window, tmp_path, ["failed"])
     calls: list[tuple[str, list[object]]] = []
@@ -1761,8 +1802,10 @@ def test_dashboard_keyboard_presses_every_button_on_the_row(
         window.hide()
 
 
-def test_dashboard_tab_goes_through_the_three_slots_in_order(main_window, tmp_path, monkeypatch):
-    window = main_window
+def test_dashboard_tab_goes_through_the_three_slots_in_order(
+    dashboard_window, tmp_path, monkeypatch
+):
+    window = dashboard_window
     give_jobs_rows(window, monkeypatch)
     _shown_dashboard(window, tmp_path, ["failed", "queued"])
     table = window._job_dashboard.table
@@ -1795,9 +1838,9 @@ def test_dashboard_tab_goes_through_the_three_slots_in_order(main_window, tmp_pa
     ids=["menu-key", "shift-f10"],
 )
 def test_dashboard_menu_key_opens_the_context_menu_on_the_current_row(
-    main_window, tmp_path, monkeypatch, key, modifier
+    dashboard_window, tmp_path, monkeypatch, key, modifier
 ):
-    window = main_window
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed", "running"])
     FakeMenu.instances = []
     monkeypatch.setattr(job_dashboard_module, "QMenu", FakeMenu)
@@ -1829,11 +1872,11 @@ def test_dashboard_menu_key_opens_the_context_menu_on_the_current_row(
 
 
 def test_dashboard_menu_key_press_after_its_menu_closed_opens_no_second_menu(
-    main_window, tmp_path, monkeypatch
+    dashboard_window, tmp_path, monkeypatch
 ):
     """X11 can deliver the Menu key's press after the menu its context-menu event opened."""
 
-    window = main_window
+    window = dashboard_window
     _shown_dashboard(window, tmp_path, ["failed", "running"])
     install_fake_menu(monkeypatch, also=(job_dashboard_module,))
     try:
@@ -1873,8 +1916,8 @@ def _visible_rings(control) -> list[QWidget]:
     return [child for child in control.findChildren(QWidget, _FOCUS_RING_NAME) if child.isVisible()]
 
 
-def test_dashboard_focus_ring_shows_once_on_both_controls(main_window, tmp_path):
-    window = main_window
+def test_dashboard_focus_ring_shows_once_on_both_controls(dashboard_window, tmp_path):
+    window = dashboard_window
     apply_theme(QApplication.instance(), "light")
     _shown_dashboard(window, tmp_path, ["failed"])
     try:
@@ -1886,10 +1929,10 @@ def test_dashboard_focus_ring_shows_once_on_both_controls(main_window, tmp_path)
         window.hide()
 
 
-def test_dashboard_down_after_a_click_shows_the_focus_ring(main_window, tmp_path, monkeypatch):
+def test_dashboard_down_after_a_click_shows_the_focus_ring(dashboard_window, tmp_path, monkeypatch):
     """The arrow is keyboard use even though it moves focus from a handler."""
 
-    window = main_window
+    window = dashboard_window
     apply_theme(QApplication.instance(), "light")
     _shown_dashboard(window, tmp_path, ["failed"] * 2)
     monkeypatch.setattr(window._job_dashboard, "dispatch_action", lambda *_args, **_kwargs: None)
@@ -1904,17 +1947,17 @@ def test_dashboard_down_after_a_click_shows_the_focus_ring(main_window, tmp_path
         window.hide()
 
 
-def test_dashboard_table_is_not_editable(main_window):
+def test_dashboard_table_is_not_editable(dashboard_window):
     assert (
-        main_window._job_dashboard.table.editTriggers()
+        dashboard_window._job_dashboard.table.editTriggers()
         == QAbstractItemView.EditTrigger.NoEditTriggers
     )
 
 
 def test_main_window_dashboard_status_uses_color_cues(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "jobs_status_colors.mufinder", "JobsStatusColors")
     job = service.add_job(
@@ -1934,8 +1977,8 @@ def test_main_window_dashboard_status_uses_color_cues(
     window.close()
 
 
-def test_main_window_dashboard_shows_job_process_count(main_window, tmp_path: Path) -> None:
-    window = main_window
+def test_main_window_dashboard_shows_job_process_count(dashboard_window, tmp_path: Path) -> None:
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "jobs_process_count.mufinder", "JobsProcessCount")
     job = service.add_job(
@@ -1976,9 +2019,9 @@ def delete_key_shortcut(request):
 
 
 def test_dashboard_delete_keys_cancel_active_jobs_and_dismiss_the_rest(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delete_key_shortcut
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delete_key_shortcut
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "delete_keys.mufinder", "DeleteKeys")
     running, queued, failed, stopped, cancelled = _dashboard_with_jobs(
@@ -2078,9 +2121,9 @@ def test_dashboard_confirmations_centre_on_the_main_window(
     ],
 )
 def test_dashboard_delete_key_refused_touches_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status, expected_prompt
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status, expected_prompt
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "delete_refused.mufinder", "DeleteRefused")
     (job,) = _dashboard_with_jobs(window, service, doc, [status])
@@ -2102,9 +2145,9 @@ def test_dashboard_delete_key_refused_touches_nothing(
 
 
 def test_dashboard_delete_key_with_nothing_selected_asks_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "delete_none.mufinder", "DeleteNone")
     add_dashboard_job(service, doc, "j0", "failed")
@@ -2132,10 +2175,10 @@ def _dashboard_row_widgets(window, row):
 
 
 def test_dashboard_reconcile_reuses_widgets_when_jobs_unchanged(
-    main_window, tmp_path: Path
+    dashboard_window, tmp_path: Path
 ) -> None:
     """Two consecutive refreshes with the same jobs must reuse every cell widget."""
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "reconcile_reuse.mufinder", "ReconcileReuse")
     add_dashboard_job(service, doc, "r0", "running")
@@ -2161,9 +2204,11 @@ def test_dashboard_reconcile_reuses_widgets_when_jobs_unchanged(
     window.close()
 
 
-def test_dashboard_reconcile_status_change_updates_in_place(main_window, tmp_path: Path) -> None:
+def test_dashboard_reconcile_status_change_updates_in_place(
+    dashboard_window, tmp_path: Path
+) -> None:
     """A status change updates the status cell + action button without widget churn."""
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "reconcile_status.mufinder", "ReconcileStatus")
     job = add_dashboard_job(service, doc, "s0", "running")
@@ -2187,9 +2232,11 @@ def test_dashboard_reconcile_status_change_updates_in_place(main_window, tmp_pat
     window.close()
 
 
-def test_dashboard_reconcile_remove_job_removes_only_its_row(main_window, tmp_path: Path) -> None:
+def test_dashboard_reconcile_remove_job_removes_only_its_row(
+    dashboard_window, tmp_path: Path
+) -> None:
     """Dismissing a job removes exactly its row; the surviving row keeps its widgets."""
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "reconcile_remove.mufinder", "ReconcileRemove")
     job0 = add_dashboard_job(service, doc, "x0", "failed")
@@ -2217,10 +2264,10 @@ def test_dashboard_reconcile_remove_job_removes_only_its_row(main_window, tmp_pa
 
 
 def test_dashboard_reconcile_add_job_inserts_row_preserving_others(
-    main_window, tmp_path: Path
+    dashboard_window, tmp_path: Path
 ) -> None:
     """Adding a job appends a row; existing rows keep their widgets."""
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "reconcile_add.mufinder", "ReconcileAdd")
     add_dashboard_job(service, doc, "a0", "running")
@@ -2247,10 +2294,10 @@ def test_dashboard_reconcile_add_job_inserts_row_preserving_others(
 
 
 def test_dashboard_reconcile_button_dispatches_correct_job_id_after_churn(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """After several reconciliations, a button still dispatches its own job id."""
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "reconcile_closure.mufinder", "ReconcileClosure")
     job0 = add_dashboard_job(service, doc, "c0", "cancelled")
@@ -2285,9 +2332,9 @@ def utc_now_for_test():
 
 
 def test_main_window_dashboard_scope_prompt_cancel_does_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "snap_scope_cancel.mufinder", "SnapScopeCancel")
     for label in ("j0", "j1"):
@@ -2350,7 +2397,7 @@ def test_main_window_dashboard_scope_prompt_cancel_does_nothing(
     ],
 )
 def test_main_window_dashboard_destructive_prompt_defaults_to_the_safe_answer(
-    main_window,
+    dashboard_window,
     tmp_path: Path,
     monkeypatch,
     kind,
@@ -2364,7 +2411,7 @@ def test_main_window_dashboard_destructive_prompt_defaults_to_the_safe_answer(
     # Cancelling and dismissing act at once, and on a multi-row selection the
     # three-way prompt is their only confirmation: Enter and Escape answer the
     # safe button, which acts on nothing.
-    window = main_window
+    window = dashboard_window
     acted: list[set[object]] = []
     monkeypatch.setattr(window._jobs, handler, lambda ids: acted.append(set(ids)))
     jobs = _shown_dashboard(window, tmp_path, statuses)
@@ -2396,10 +2443,10 @@ def test_main_window_dashboard_destructive_prompt_defaults_to_the_safe_answer(
     "answer", [{"key": Qt.Key.Key_Return}, {"key": Qt.Key.Key_Escape}, {"click": "Don't cancel"}]
 )
 def test_main_window_dashboard_single_cancel_prompt_safe_answer_cancels_nothing(
-    main_window, tmp_path: Path, monkeypatch, status, answer
+    dashboard_window, tmp_path: Path, monkeypatch, status, answer
 ) -> None:
     # One job's Cancel asks "Cancel job 'j0'?"; its safe answer is not a second "Cancel".
-    window = main_window
+    window = dashboard_window
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
     cancelled: list[list[object]] = []
     monkeypatch.setattr(
@@ -2423,9 +2470,9 @@ def test_main_window_dashboard_single_cancel_prompt_safe_answer_cancels_nothing(
 
 
 def test_main_window_dashboard_menu_cancel_of_several_jobs_safe_answer_cancels_nothing(
-    main_window, tmp_path: Path, monkeypatch
+    dashboard_window, tmp_path: Path, monkeypatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
     cancelled: list[list[object]] = []
     monkeypatch.setattr(
@@ -2446,10 +2493,10 @@ def test_main_window_dashboard_menu_cancel_of_several_jobs_safe_answer_cancels_n
 
 
 def test_main_window_dashboard_resubmit_prompt_keeps_all_selected_as_default(
-    main_window, tmp_path: Path, monkeypatch
+    dashboard_window, tmp_path: Path, monkeypatch
 ) -> None:
     # Resubmitting removes and cancels nothing, so Enter still acts on the selection.
-    window = main_window
+    window = dashboard_window
     acted: list[set[object]] = []
     give_jobs_rows(window, monkeypatch)
     monkeypatch.setattr(
@@ -2470,9 +2517,9 @@ def test_main_window_dashboard_resubmit_prompt_keeps_all_selected_as_default(
 
 
 def test_main_window_dashboard_single_row_cancel_button_is_confirmed(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "single_cancel.mufinder", "Single")
     job = add_dashboard_job(service, doc, "j0", "running")
@@ -2503,9 +2550,9 @@ def test_main_window_dashboard_single_row_cancel_button_is_confirmed(
 
 
 def test_main_window_dashboard_dismiss_button_is_confirmed_on_its_own_row(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "single_dismiss.mufinder", "Single")
     job = add_dashboard_job(service, doc, "j0", "failed")
@@ -2540,9 +2587,9 @@ def test_main_window_dashboard_dismiss_button_is_confirmed_on_its_own_row(
 
 
 def test_main_window_dashboard_multi_row_cancel_is_confirmed_by_the_scope_prompt_alone(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "multi_cancel.mufinder", "MultiCancel")
     jobs = []
@@ -2577,8 +2624,14 @@ def test_main_window_dashboard_multi_row_cancel_is_confirmed_by_the_scope_prompt
     window.close()
 
 
-def _dashboard_window_with_statuses(tmp_path: Path, name: str, statuses):
-    window = MainWindow()
+def _dashboard_window_with_statuses(
+    tmp_path: Path, name: str, statuses, *, use_main_window: bool = False
+):
+    window = (
+        MainWindow()
+        if use_main_window
+        else standalone_jobs_controller(tmp_path, create_document=False)
+    )
     service = ProjectService()
     doc = service.create_project(tmp_path / f"{name}.mufinder", name)
     jobs = []
@@ -2610,7 +2663,7 @@ def test_main_window_dashboard_hint_appears_only_for_a_multi_row_selection(
     qapp, tmp_path: Path
 ) -> None:
     window, _jobs = _dashboard_window_with_statuses(
-        tmp_path, "hint", ["failed", "failed", "running"]
+        tmp_path, "hint", ["failed", "failed", "running"], use_main_window=True
     )
     hint = window._job_dashboard.selection_hint
     dock = window.findChild(QDockWidget, "jobDashboardDock")
@@ -2877,11 +2930,11 @@ def _rows_in_jobs_viewport(window) -> set[int]:
 
 
 def test_dashboard_refresh_with_no_job_changes_writes_no_cells(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """At 300 rows a refresh with nothing changed sets no text, brush or tooltip."""
 
-    window = main_window
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "scaled_refresh.mufinder", "ScaledRefresh")
     now = datetime(2026, 4, 20, 16, 0, 0, tzinfo=UTC)
@@ -2955,11 +3008,11 @@ def test_dashboard_runtime_tick_writes_only_visible_active_rows_that_changed(
 
 
 def test_dashboard_columns_are_sized_once_not_per_cell(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No column re-measures itself per cell change; the runtime column still widens."""
 
-    window = main_window
+    window = dashboard_window
     header = window._job_dashboard.table.horizontalHeader()
     assert all(
         header.sectionResizeMode(column) != QHeaderView.ResizeMode.ResizeToContents
@@ -3184,8 +3237,10 @@ def _dashboard_labels(window) -> list[str]:
     ]
 
 
-def test_show_dismissed_brings_dismissed_jobs_back_greyed_with_their_actions(main_window, tmp_path):
-    window = main_window
+def test_show_dismissed_brings_dismissed_jobs_back_greyed_with_their_actions(
+    dashboard_window, tmp_path
+):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "show_dismissed.mufinder", "ShowDismissed")
     kept = add_dashboard_job(service, doc, "kept", "failed")
@@ -3221,8 +3276,8 @@ def test_show_dismissed_brings_dismissed_jobs_back_greyed_with_their_actions(mai
     window.close()
 
 
-def test_a_dismissed_job_made_active_again_shows_without_show_dismissed(main_window, tmp_path):
-    window = main_window
+def test_a_dismissed_job_made_active_again_shows_without_show_dismissed(dashboard_window, tmp_path):
+    window = dashboard_window
     service = ProjectService()
     doc = service.create_project(tmp_path / "reappeared.mufinder", "Reappeared")
     job = orphaned_cluster_job(service, doc)
@@ -3288,7 +3343,7 @@ def test_format_relative_age_branches(qapp) -> None:
 
 
 def test_status_tooltip_is_empty_without_metadata(qapp, tmp_path: Path) -> None:
-    window = MainWindow()
+    window = standalone_jobs_controller(tmp_path, create_document=False)
     service = ProjectService()
     doc = service.create_project(tmp_path / "nometa.mufinder", "NoMeta")
     job = _add_job(service, doc, label="cancelled")
@@ -3303,7 +3358,7 @@ def test_status_tooltip_is_empty_without_metadata(qapp, tmp_path: Path) -> None:
 
 
 def test_status_tooltip_carries_the_last_check(qapp, tmp_path: Path) -> None:
-    window = MainWindow()
+    window = standalone_jobs_controller(tmp_path, create_document=False)
     service = ProjectService()
     doc = service.create_project(tmp_path / "meta.mufinder", "Meta")
     job = _add_job(service, doc, label="running")
@@ -3332,7 +3387,7 @@ def test_status_tooltip_carries_the_last_check(qapp, tmp_path: Path) -> None:
 
 
 def test_disconnected_active_cluster_job_gets_the_stale_icon(qapp, tmp_path: Path) -> None:
-    window = MainWindow()
+    window = standalone_jobs_controller(tmp_path, create_document=False)
     service = ProjectService()
     doc = service.create_project(tmp_path / "stale.mufinder", "Stale")
     job = _add_job(service, doc, label="queued")
@@ -3368,7 +3423,7 @@ def test_disconnected_active_cluster_job_gets_the_stale_icon(qapp, tmp_path: Pat
 def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
     qapp, tmp_path: Path, charge_suffix, monkeypatch
 ) -> None:
-    window = MainWindow()
+    window = standalone_jobs_controller(tmp_path, create_document=False)
     try:
         service = ProjectService()
         doc = service.create_project(tmp_path / "blank_job.mufinder", "BlankJob")
@@ -3430,7 +3485,7 @@ def test_dashboard_blank_job_label_controls_are_named_row_n_and_refresh(
 def test_dashboard_blank_job_cancel_and_dismiss_confirmations_name_row_n(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = MainWindow()
+    window = standalone_jobs_controller(tmp_path, create_document=False)
     try:
         service = ProjectService()
         doc = service.create_project(tmp_path / "blank_confirm.mufinder", "BlankConfirm")
@@ -3468,7 +3523,7 @@ def test_dashboard_status_with_detail_and_dismissed_label_colors_follow_theme(
     restore_app_theme, tmp_path: Path
 ) -> None:
     qapp = restore_app_theme
-    window = MainWindow()
+    window = standalone_jobs_controller(tmp_path, create_document=False)
     try:
         apply_theme(qapp, THEME_DARK)
         qapp.processEvents()

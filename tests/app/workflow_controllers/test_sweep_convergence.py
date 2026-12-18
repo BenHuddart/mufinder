@@ -10,17 +10,14 @@ and Add and the generator put the rows in order of sweep value.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-import mufinder.app.main_window as main_window_module
 from mufinder.app.convergence_widget import CutoffRangeDialog
 from mufinder.app.kpoint_convergence_widget import KPointSpacingDialog
-from mufinder.app.main_window import MainWindow
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
@@ -30,26 +27,29 @@ from mufinder.app.convergence_types import sweep_point_params
 from mufinder.app.workflow_config_codecs import deserialize_convergence_config
 from mufinder.services.convergence_sweeps import convergence_sweep_ids, rename_convergence_sweep
 
-from tests.support.controllers import accept_submission, start_again_by_reset
 from tests.support.jobs import set_job_state
 from tests.support.convergence_sweeps import (
     SweepPage,
     change_host,
     click_remove,
     finish_sweep,
+    save_supercell,
     standalone_sweep,
-    sweep_page,
 )
-from tests.support.main_window import open_project_with_host
-from tests.support.submission_snapshot import reopen_saved
 
 SWEEPS = ("cutoff", "kpoint")
 
 
-def _finished_page(window: MainWindow, tmp_path, kind: str) -> tuple[SweepPage, dict[Any, Job]]:
-    open_project_with_host(window, tmp_path)
-    page = sweep_page(window, kind)
+def _finished_page(tmp_path, kind: str) -> tuple[SweepPage, dict[Any, Job]]:
+    page = standalone_sweep(tmp_path, kind)
     return page, finish_sweep(page)
+
+
+def _refresh_project_defaults(page: SweepPage) -> None:
+    project = page.document.project
+    page.view.set_xc_functional_default(project.recommended_xc_functional)
+    if page.kind == "kpoint":
+        page.view.set_cutoff_default(project.recommended_cutoff_energy)
 
 
 def _row_texts(page: SweepPage) -> dict[Any, tuple[str, str, str]]:
@@ -280,17 +280,13 @@ def test_the_selection_and_row_buttons_move_with_their_rows(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_project_saved_with_replace_ticked_generates_without_replacing(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     view, controller = page.view, page.controller
-    document = window._document
-    form = document.ui_state[controller.form_state_key]
+    form = page.document.ui_state[controller.form_state_key]
     form["range"] = {**form["range"], "replace_existing": True}
-    window._project_service.save_project(document)
-    window._document = window._project_service.load_project(document.project_root)
-    window._refresh_ui_after_project_change()
+    page.reopen()
 
     assert "replace_existing" not in view.collect_state()["range"]
     dialog_type = CutoffRangeDialog if kind == "cutoff" else KPointSpacingDialog
@@ -302,7 +298,7 @@ def test_a_project_saved_with_replace_ticked_generates_without_replacing(
     assert set(page.finished) < set(keys)
     assert keys == sorted(keys, key=view._CODEC.order)
     _assert_finished_rows_kept(page, jobs)
-    saved = window._document.ui_state[controller.form_state_key]
+    saved = page.document.ui_state[controller.form_state_key]
     assert "replace_existing" not in saved["range"]
 
 
@@ -341,9 +337,9 @@ def test_a_finished_row_stays_locked_while_the_list_has_an_added_value(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_rows_while_a_value_is_unsaved_keeps_the_other_finished_rows(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     _add(page, monkeypatch, page.extra)
     first, *rest = page.finished
 
@@ -374,67 +370,36 @@ def test_jobs_for_keys_finds_the_finished_rows_while_the_list_has_an_added_value
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_examine_with_an_unrun_row_examines_the_finished_rows_and_adopts_from_the_run(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     definition = page.controller.active_definition()
     _add(page, monkeypatch, page.extra)
-    dialogs: list[SimpleNamespace] = []
-
-    class _FakeExaminer:
-        def __init__(self, points, **kwargs) -> None:
-            self.record = SimpleNamespace(points=points, kwargs=kwargs, adopted=[])
-            dialogs.append(self.record)
-            self.default_adopted = SimpleNamespace(connect=self.record.adopted.append)
-            self.state_changed = SimpleNamespace(connect=lambda _callback: None)
-
-        def exec(self) -> int:
-            return 0
-
-        def state_snapshot(self) -> dict[str, object]:
-            return {}
-
-    monkeypatch.setattr(main_window_module, "ConvergenceExaminerDialog", _FakeExaminer)
 
     page.view._examine_button.click()
 
-    (dialog,) = dialogs
-    completed = [state.job_id for state in dialog.points.values() if state.status == "completed"]
+    ((points, _options),) = page.client.examiner_calls
+    completed = [state.job_id for state in points.values() if state.status == "completed"]
     assert completed == [jobs[key].id for key in page.finished]
 
-    (adopted,) = dialog.adopted
-    adopted(page.finished[-1], "converged", 0.001, 0.05, None)
+    assert page.client.on_adopted is not None
+    page.client.on_adopted(page.finished[-1], "converged", 0.001, 0.05, None)
     assert page.controller.active_definition() is definition
     if kind == "cutoff":
-        assert window._document.project.recommended_cutoff_energy == page.finished[-1]
+        assert page.document.project.recommended_cutoff_energy == page.finished[-1]
     else:
-        assert window._document.project.recommended_kpoint_grid == page.finished[-1]
+        assert page.document.project.recommended_kpoint_grid == page.finished[-1]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_run_all_after_adding_a_value_submits_only_the_new_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     _add(page, monkeypatch, page.extra)
     # The backends start only the defined jobs they are given; finished ones stay as they are.
-    started: list[list[Job]] = []
-    monkeypatch.setattr(
-        window._jobs,
-        "submit_jobs_locally",
-        lambda jobs, **kwargs: (
-            started.append([job for job in jobs if job.status == JobStatus.DEFINED]),
-            accept_submission(jobs, kwargs),
-        ),
-    )
-    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
-    page.view._table.clearSelection()
+    batch = _run_all(page)
 
-    page.view._run_local_button.click()
-
-    (batch,) = started
     new_label = page.controller.job_name("sweep", page.extra)
     assert [job.label for job in batch] == [new_label]
     assert all(job.status == JobStatus.COMPLETED for job in jobs.values())
@@ -442,10 +407,7 @@ def test_run_all_after_adding_a_value_submits_only_the_new_row(
     assert page.controller.build_states()[page.extra].job_id == batch[0].id
 
     # Saved and opened again, every row keeps its job.
-    document = window._document
-    window._project_service.save_project(document)
-    window._document = window._project_service.load_project(document.project_root)
-    window._refresh_ui_after_project_change()
+    page.reopen()
 
     _assert_finished_rows_kept(page, jobs)
     states = page.controller.build_states()
@@ -457,11 +419,8 @@ def test_run_all_after_adding_a_value_submits_only_the_new_row(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_run_sweep_keeps_its_name_whatever_name_the_form_saved(
-    main_window, tmp_path, kind: str
-) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+def test_a_run_sweep_keeps_its_name_whatever_name_the_form_saved(qapp, tmp_path, kind: str) -> None:
+    page, jobs = _finished_page(tmp_path, kind)
     controller = page.controller
     sweep = controller.active_definition()
     page.view.set_form_state(
@@ -510,10 +469,9 @@ def test_an_added_row_edited_to_a_finished_value_stays_editable(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_legacy_definition_keeps_its_label_bindings_beside_another_prefix(
-    main_window, tmp_path, kind: str
+    qapp, tmp_path, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     controller = page.controller
     legacy = controller.active_definition()
     first, *rest = page.finished
@@ -521,8 +479,8 @@ def test_a_legacy_definition_keeps_its_label_bindings_beside_another_prefix(
     controller.add_sweep("other", page.view.shown_rows_state())
     page.view.configure_requested.emit(page.view.build_config())
     other = controller.active_definition()
-    own = window._project_service.add_job(
-        window._document,
+    own = page.service.add_job(
+        page.document,
         label=controller.job_name("other", first),
         workflow_stage=controller.stage,
         calc_type=controller.job_calc_type,
@@ -726,34 +684,29 @@ def test_configure_on_a_repeated_value_says_so_and_changes_nothing(
 # -- One definition per sweep, updated in place ---------------------------------------
 
 
-def _run_all(window: MainWindow, page: SweepPage, monkeypatch: pytest.MonkeyPatch) -> list[Job]:
+def _run_all(page: SweepPage) -> list[Job]:
     """Press Run All Locally; return the jobs it starts (new or ended), which the backend accepts.
 
     The backends start only the defined and ended jobs they are given; a finished
     one in the batch stays as it is.
     """
 
-    given: list[Job] = []
-    monkeypatch.setattr(
-        window._jobs,
-        "submit_jobs_locally",
-        lambda jobs, **kwargs: (
-            given.extend(job for job in jobs if job.status in {JobStatus.DEFINED, JobStatus.ENDED}),
-            accept_submission(jobs, kwargs),
-        ),
-    )
-    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    assert page.local_backend is not None
+    before = len(page.local_backend.calls)
     page.view._table.clearSelection()
     # The run buttons follow a change to the rows once the event loop runs.
     QApplication.processEvents()
     page.view._run_local_button.click()
+    given: list[Job] = []
+    for batch, _kwargs in page.local_backend.calls[before:]:
+        given.extend(job for job in batch if job.status in {JobStatus.DEFINED, JobStatus.ENDED})
     return given
 
 
-def _stage_definitions(window: MainWindow, page: SweepPage) -> list[Any]:
+def _stage_definitions(page: SweepPage) -> list[Any]:
     return [
         definition
-        for definition in window._document.calculations.values()
+        for definition in page.document.calculations.values()
         if definition.workflow_stage == page.controller.stage
     ]
 
@@ -764,31 +717,30 @@ def _ran_with(page: SweepPage, key: Any) -> dict[str, object]:
     return sweep_point_params(config, key)
 
 
-def _configure_records(window: MainWindow, page: SweepPage) -> list[Any]:
+def _configure_records(page: SweepPage) -> list[Any]:
     return [
         record
-        for record in window._document.provenance
+        for record in page.document.provenance
         if record.action == f"configure_{page.controller.stage.value}"
     ]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_sweep_keeps_one_definition_through_runs_added_values_and_row_parameters(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     sweep = page.controller.active_definition()
 
     _add(page, monkeypatch, page.extra)
-    (first_run,) = _run_all(window, page, monkeypatch)
+    (first_run,) = _run_all(page)
     set_job_state(first_run, "completed")
     _add(page, monkeypatch, page.another)
     page.view._set_parameter_values(page.another, {"max_scf_cycles": 123}, set())
-    (second_run,) = _run_all(window, page, monkeypatch)
+    (second_run,) = _run_all(page)
 
-    assert _stage_definitions(window, page) == [sweep]
-    assert convergence_sweep_ids(window._document, page.controller.stage) == [sweep.id]
+    assert _stage_definitions(page) == [sweep]
+    assert convergence_sweep_ids(page.document, page.controller.stage) == [sweep.id]
     mapping = sweep.parameters[page.controller.mapping_name]
     assert mapping[page.controller.mapping_key(page.extra)] == str(first_run.id)
     assert mapping[page.controller.mapping_key(page.another)] == str(second_run.id)
@@ -798,17 +750,16 @@ def test_a_sweep_keeps_one_definition_through_runs_added_values_and_row_paramete
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_finished_rows_keep_their_results_and_parameters_when_the_functional_changes(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     before = {key: _ran_with(page, key) for key in page.finished}
     functional = "LDA" if before[page.finished[0]].get("xc_functional") != "LDA" else "PBE"
-    window._document.project.recommended_xc_functional = functional
-    window._refresh_convergence_project_defaults()
+    page.document.project.recommended_xc_functional = functional
+    _refresh_project_defaults(page)
     _add(page, monkeypatch, page.extra)
 
-    given = _run_all(window, page, monkeypatch)
+    given = _run_all(page)
 
     assert [job.label for job in given] == [page.controller.job_name("sweep", page.extra)]
     _assert_finished_rows_kept(page, jobs)
@@ -821,16 +772,15 @@ def test_finished_rows_keep_their_results_and_parameters_when_the_functional_cha
 
 
 def test_finished_kpoint_rows_keep_their_cutoff_when_the_adopted_cutoff_changes(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, "kpoint")
+    page, jobs = _finished_page(tmp_path, "kpoint")
     before = {key: _ran_with(page, key) for key in page.finished}
-    window._document.project.recommended_cutoff_energy = 777.0
-    window._refresh_convergence_project_defaults()
+    page.document.project.recommended_cutoff_energy = 777.0
+    _refresh_project_defaults(page)
     _add(page, monkeypatch, page.extra)
 
-    given = _run_all(window, page, monkeypatch)
+    given = _run_all(page)
 
     assert len(given) == 1
     _assert_finished_rows_kept(page, jobs)
@@ -839,50 +789,41 @@ def test_finished_kpoint_rows_keep_their_cutoff_when_the_adopted_cutoff_changes(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_run_with_every_row_finished_offers_nothing(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    window = main_window
-    page, _jobs = _finished_page(window, tmp_path, kind)
-    window._document.project.recommended_xc_functional = "PBE0"
-    window._refresh_convergence_project_defaults()
+def test_run_with_every_row_finished_offers_nothing(qapp, tmp_path, kind: str) -> None:
+    page, _jobs = _finished_page(tmp_path, kind)
+    page.document.project.recommended_xc_functional = "PBE0"
+    _refresh_project_defaults(page)
 
-    assert _run_all(window, page, monkeypatch) == []
+    assert _run_all(page) == []
     assert {state.status for state in page.controller.build_states().values()} == {"completed"}
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_failed_row_with_new_parameters_runs_again_in_its_own_job_and_folder(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     first = page.finished[0]
     failed = set_job_state(jobs[first], "failed")
     page.controller.refresh_view()
     page.view._set_parameter_values(first, {"max_scf_cycles": 321}, set())
-    monkeypatch.setattr(
-        window._jobs,
-        "prepare_jobs_for_resubmission",
-        start_again_by_reset(window._project_service),
-    )
 
-    given = _run_all(window, page, monkeypatch)
+    given = _run_all(page)
 
     assert [job.id for job in given] == [failed.id]
     assert failed.label == page.controller.job_name("sweep", first)
     assert _ran_with(page, first)["max_scf_cycles"] == 321
-    folder = window._job_output_directory(failed)
+    folder = page.controller._context.job_output_directory(failed)
     assert folder is not None and folder.name == failed.label
     param = (folder / f"{failed.label}.param").read_text(encoding="utf-8")
     assert "321" in param
-    assert len(window._document.jobs) == len(jobs)
-    assert _stage_definitions(window, page) == [page.controller.active_definition()]
+    assert len(page.document.jobs) == len(jobs)
+    assert _stage_definitions(page) == [page.controller.active_definition()]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_configuration_sent_after_the_host_changed_is_not_stored(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """The selector is locked once the sweep ran; a new host is still another cell.
 
@@ -890,19 +831,14 @@ def test_a_configuration_sent_after_the_host_changed_is_not_stored(
     it sends first stores nothing.
     """
 
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     controller = page.controller
     first = controller.active_definition()
     saved = to_jsonable(first)
-    document = window._document
+    document = page.document
     calculations = len(document.calculations)
-    change_host(window)
+    change_host(page)
     _add(page, monkeypatch, page.extra)
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda _parent, title, *_a, **_k: warnings.append(title)
-    )
 
     page.view.configure_requested.emit(page.view.build_config())
 
@@ -911,16 +847,14 @@ def test_a_configuration_sent_after_the_host_changed_is_not_stored(
     assert len(document.calculations) == calculations
     assert convergence_sweep_ids(document, controller.stage) == [first.id]
     assert all(job.id in document.jobs for job in jobs.values())
-    assert warnings == []
+    assert page.client.warnings == []
     assert not controller.pre_submit_check([page.extra])
-    assert warnings == ["Simulation cell not available"]
+    assert [title for title, _text in page.client.warnings] == ["Simulation cell not available"]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_cell_change_before_a_run_moves_the_sweep(main_window, tmp_path, kind: str) -> None:
-    window = main_window
-    open_project_with_host(window, tmp_path)
-    page = sweep_page(window, kind)
+def test_a_cell_change_before_a_run_moves_the_sweep(qapp, tmp_path, kind: str) -> None:
+    page = standalone_sweep(tmp_path, kind)
     controller = page.controller
     page.view.set_form_state(
         {
@@ -930,14 +864,7 @@ def test_a_cell_change_before_a_run_moves_the_sweep(main_window, tmp_path, kind:
     )
     page.view.configure_requested.emit(page.view.build_config())
     sweep = controller.active_definition()
-    document = window._document
-    asset = window._project_service.create_workflow_supercell_asset(
-        document,
-        workflow_stage=controller.stage,
-        host_structure_id=document.project.host_structure_id,
-        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
-        reuse_existing=False,
-    )
+    asset = save_supercell(page)
     controller.select_simulation_cell(str(asset.id))
 
     page.view.configure_requested.emit(page.view.build_config())
@@ -945,78 +872,60 @@ def test_a_cell_change_before_a_run_moves_the_sweep(main_window, tmp_path, kind:
     assert controller.active_definition() is sweep
     assert sweep.input_structure_ids == [asset.id]
     assert sweep.parameters["simulation_cell_mode"] == "saved_supercell"
-    assert _stage_definitions(window, page) == [sweep]
+    assert _stage_definitions(page) == [sweep]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_run_that_changed_the_sweep_records_it_as_configured_and_one_that_did_not_does_not(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+    page, jobs = _finished_page(tmp_path, kind)
     _add(page, monkeypatch, page.extra)
 
-    _run_all(window, page, monkeypatch)
-    assert len(_configure_records(window, page)) == 1
+    _run_all(page)
+    assert len(_configure_records(page)) == 1
 
     # A run of a failed row, the sweep unchanged, adds no record.
     set_job_state(jobs[page.finished[0]], "failed")
     page.controller.refresh_view()
-    monkeypatch.setattr(
-        window._jobs,
-        "prepare_jobs_for_resubmission",
-        start_again_by_reset(window._project_service),
-    )
-    _run_all(window, page, monkeypatch)
-    assert len(_configure_records(window, page)) == 1
+    _run_all(page)
+    assert len(_configure_records(page)) == 1
 
     _add(page, monkeypatch, page.another)
-    _run_all(window, page, monkeypatch)
-    records = _configure_records(window, page)
+    _run_all(page)
+    records = _configure_records(page)
     assert len(records) == 2
     assert len(records[-1].parameters["configuration"]["sweep_values"]) == len(page.finished) + 2
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_moving_a_recorded_sweep_to_another_cell_records_it_as_configured(
-    main_window, tmp_path, kind: str
+    qapp, tmp_path, kind: str
 ) -> None:
-    window = main_window
-    open_project_with_host(window, tmp_path)
-    page = sweep_page(window, kind)
+    page = standalone_sweep(tmp_path, kind)
     controller = page.controller
     key = page.view._CODEC.to_state(page.finished[0])
     page.view.set_form_state({"name_prefix": "sweep", controller.keys_state_field: [key]})
     page.view.configure_requested.emit(page.view.build_config())
     controller.write_held_records()
-    document = window._document
-    asset = window._project_service.create_workflow_supercell_asset(
-        document,
-        workflow_stage=controller.stage,
-        host_structure_id=document.project.host_structure_id,
-        matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
-        reuse_existing=False,
-    )
+    asset = save_supercell(page)
     controller.select_simulation_cell(str(asset.id))
 
     page.view.configure_requested.emit(page.view.build_config())
     controller.write_held_records()
 
-    records = _configure_records(window, page)
+    records = _configure_records(page)
     assert len(records) == 2
     assert asset.id in records[-1].input_entity_ids
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    window = main_window
-    page, jobs = _finished_page(window, tmp_path, kind)
+def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(qapp, tmp_path, kind: str) -> None:
+    page, jobs = _finished_page(tmp_path, kind)
     controller = page.controller
     first = page.finished[0]
     # Each finished job of the first sweep has its folder, as a run leaves it.
-    output = window._document.project_root / "files" / controller.output_folder
+    output = page.document.project_root / "files" / controller.output_folder
     for job in jobs.values():
         (output / job.label).mkdir(parents=True, exist_ok=True)
         (output / job.label / f"{job.label}.castep").write_text("first sweep", encoding="utf-8")
@@ -1025,9 +934,6 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
     # The second sweep runs one row, then its prefix is set back to the first sweep's name.
     (row,) = page.view._rows_for_keys((page.finished[-1],))
     page.view._table.selectRow(row)
-    monkeypatch.setattr(
-        window._jobs, "submit_jobs_locally", lambda run, **kwargs: accept_submission(run, kwargs)
-    )
     page.view._run_local_button.click()
     second = controller.active_definition()
     assert second.parameters["configuration"]["name_prefix"] == "sweep 2"
@@ -1035,7 +941,7 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
     rename_convergence_sweep(second, "sweep")
     controller.refresh_view()
 
-    given = _run_all(window, page, monkeypatch)
+    given = _run_all(page)
 
     assert given
     assert not {job.label for job in jobs.values()} & {job.label for job in given}
@@ -1046,11 +952,9 @@ def test_a_new_job_never_takes_the_folder_of_another_sweeps_job(
 
 
 def test_a_cutoff_typed_with_many_figures_keeps_its_job_and_parameters_through_a_reopen(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
-    open_project_with_host(window, tmp_path)
-    page = sweep_page(window, "cutoff")
+    page = standalone_sweep(tmp_path, "cutoff")
     run = 500.123456789
     jobs = finish_sweep(page, keys=(300.0, run), row_parameters={run: {"max_scf_cycles": 77}})
     # An unrun row edited in place to a cutoff with many figures, then configured.
@@ -1067,9 +971,8 @@ def test_a_cutoff_typed_with_many_figures_keeps_its_job_and_parameters_through_a
     monkeypatch.setattr(ParameterDialog, "exec", _accept)
     _button(page, row, view._CONFIGURE_COLUMN).click()
 
-    reopen_saved(window, window._document)
+    page.reopen()
 
-    page = sweep_page(window, "cutoff")
     view = page.view
     keys = [view._table.item(row, view._KEY_COLUMN).text() for row in range(view._table.rowCount())]
     assert keys == ["300", "500.123456789", "600.123456789"]
