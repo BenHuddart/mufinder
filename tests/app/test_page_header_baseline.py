@@ -9,8 +9,8 @@ page (its editable name) are left out on purpose; a saved analysis workspace's
 row opens a tab of the Analysis page, whose title stays ``Analysis``.
 
 Every page that runs jobs holds its run buttons, right-aligned, in one
-``Run Jobs`` box: at the foot of the page, or on Energy Barriers right under the
-``Hops`` table.
+``Run Jobs`` box at the foot of the page. Energy Barriers is the exception
+(``RUN_BOX_EXCEPTIONS``): its run buttons end the ``Hops`` row.
 """
 
 from __future__ import annotations
@@ -114,17 +114,33 @@ def test_a_header_grows_to_show_a_subtitle_that_wraps(qapp) -> None:
     page.close()
 
 
-#: Every page that runs jobs, and what its Run Jobs box sits under.
-JOB_PAGES = {
-    "convergence_cutoff": "foot",
-    "convergence_kpoint": "foot",
-    "pristine_relaxation": "foot",
-    "uep": "foot",
-    "muon_relaxations": "foot",
-    "hyperfine_coupling": "foot",
-    "quantum_corrections": "foot",
-    "energy_barriers": "Hops",
+#: Every page that runs jobs with a Run Jobs box at its foot.
+JOB_PAGES = (
+    "convergence_cutoff",
+    "convergence_kpoint",
+    "pristine_relaxation",
+    "uep",
+    "muon_relaxations",
+    "hyperfine_coupling",
+    "quantum_corrections",
+)
+
+#: Job pages with no Run Jobs box, the group their run buttons end, and why.
+RUN_BOX_EXCEPTIONS = {
+    "energy_barriers": (
+        "Hops",
+        "A box under the Hops table would cost the hop viewer its height whenever the "
+        "Job Dashboard lists jobs, so the run buttons end the Hops row.",
+    ),
 }
+
+
+def _right_aligned(button, group) -> bool:
+    """Whether ``button`` ends at the right padding of ``group``."""
+
+    right = button.mapTo(group, QPoint(button.width(), 0)).x()
+    padding = group.contentsMargins().right() + group.layout().contentsMargins().right()
+    return group.width() - right <= padding
 
 
 def test_every_job_page_has_one_run_jobs_box_holding_its_run_buttons(
@@ -139,7 +155,7 @@ def test_every_job_page_has_one_run_jobs_box_holding_its_run_buttons(
     window.resize(1280, 900)
     window.show()
     qapp.processEvents()
-    for route, place in JOB_PAGES.items():
+    for route in (*JOB_PAGES, *RUN_BOX_EXCEPTIONS):
         assert window.show_page(route), route
         qapp.processEvents()
         page = window._main_stack.currentWidget()
@@ -148,29 +164,25 @@ def test_every_job_page_has_one_run_jobs_box_holding_its_run_buttons(
             for box in page.findChildren(QGroupBox)
             if box.title() == RUN_JOBS_TITLE and box.isVisibleTo(page)
         ]
-        assert len(boxes) == 1, route
-        (box,) = boxes
-        texts = [button.text() for button in box.findChildren(QPushButton)]
-        assert texts == [RUN_ALL_LOCAL_TEXT, RUN_ALL_CLUSTER_TEXT], route
-        # No run button anywhere else on the page.
-        others = [
+        run_buttons = [
             button
             for button in page.findChildren(QPushButton)
             if button.text() in (RUN_ALL_LOCAL_TEXT, RUN_ALL_CLUSTER_TEXT)
-            and not box.isAncestorOf(button)
         ]
-        assert others == [], route
-        # Right-aligned: the cluster button ends at the box's right padding.
-        cluster = box.findChildren(QPushButton)[-1]
-        right = cluster.mapTo(box, QPoint(cluster.width(), 0)).x()
-        assert (
-            box.width() - right
-            <= box.contentsMargins().right() + box.layout().contentsMargins().right()
-        ), route
+        assert [button.text() for button in run_buttons] == [
+            RUN_ALL_LOCAL_TEXT,
+            RUN_ALL_CLUSTER_TEXT,
+        ], route
+        if route in RUN_BOX_EXCEPTIONS:
+            assert boxes == [], route
+            title = RUN_BOX_EXCEPTIONS[route][0]
+            group = next(g for g in page.findChildren(QGroupBox) if g.title().startswith(title))
+            assert all(group.isAncestorOf(button) for button in run_buttons), route
+            assert _right_aligned(run_buttons[-1], group), route
+            continue
+        assert len(boxes) == 1, route
+        (box,) = boxes
+        assert all(box.isAncestorOf(button) for button in run_buttons), route
+        assert _right_aligned(run_buttons[-1], box), route
         top = box.mapTo(page, QPoint(0, 0)).y()
-        if place == "foot":
-            assert top + box.height() == page.height() - page_margins().bottom(), route
-        else:
-            above = next(g for g in page.findChildren(QGroupBox) if g.title().startswith(place))
-            gap = top - (above.mapTo(page, QPoint(0, 0)).y() + above.height())
-            assert 0 <= gap <= page.layout().spacing(), route
+        assert top + box.height() == page.height() - page_margins().bottom(), route

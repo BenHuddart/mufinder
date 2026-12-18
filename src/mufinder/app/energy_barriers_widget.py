@@ -65,7 +65,7 @@ from mufinder.app.export_dialogs import (
     write_export,
 )
 from mufinder.app.icons import icon
-from mufinder.app.page_layout import PageHeader, run_jobs_box
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, PlotFrame, create_plot_canvas
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotToolButton,
@@ -811,14 +811,6 @@ class EnergyBarriersWidget(SourceTableWidget):
             )
         )
         layout.addWidget(self._build_hops_group())
-        # Right under the hops it runs, not at the foot of a page the viewer fills;
-        # as tight as the Hops box, so the viewer keeps its height.
-        self._run_box = run_jobs_box(
-            (self._submit_neb_local_button, self._submit_neb_cluster_button),
-            tight=True,
-            parent=self,
-        )
-        layout.addWidget(self._run_box)
 
         self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._lower_splitter.setChildrenCollapsible(False)
@@ -847,11 +839,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         self.clear_neb_preview()
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
             self._sources_group, self._delete_selected_sources, action="removing hops"
-        )
-        # The run buttons act on the selected hops too, so the keys work from them;
-        # the viewer and the step card stay out of it.
-        self._run_box_delete_shortcuts = bind_delete_shortcuts(
-            self._run_box, self._delete_selected_sources, action="removing hops"
         )
         self._update_actions()
         self._refresh_card_empty_state()
@@ -1032,8 +1019,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._remove_sources_button.clicked.connect(self._delete_selected_sources)
         self._batch_configure_button = QPushButton("Configure…", self._sources_group)
         self._batch_configure_button.clicked.connect(self._emit_batch_configure)
-        self._submit_neb_local_button = QPushButton()
-        self._submit_neb_cluster_button = QPushButton()
+        self._submit_neb_local_button = QPushButton(self._sources_group)
+        self._submit_neb_cluster_button = QPushButton(self._sources_group)
         self._submit_neb_local_button.clicked.connect(self._emit_submit_local)
         self._submit_neb_cluster_button.clicked.connect(self._emit_submit_cluster)
 
@@ -1042,6 +1029,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         actions.addWidget(self._remove_sources_button)
         actions.addStretch(1)
         actions.addWidget(self._selection_count_label)
+        # The one job page with no Run Jobs box: a box under the table would cost the
+        # viewer its height whenever the Job Dashboard lists jobs, so the run buttons
+        # end the Hops row.
+        actions.addWidget(self._submit_neb_local_button)
+        actions.addWidget(self._submit_neb_cluster_button)
         sources_layout.addLayout(actions)
 
         self._sources_feedback = SelectionFeedback(
@@ -1911,9 +1903,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = AtomicStructureViewer()
         viewer.setAccessibleName("Hop viewer")
         viewer.set_compact_chrome(True)
-        # The room the Run Jobs box takes comes out of the viewer's minimum, so the
-        # page is no taller at the smallest window.
-        viewer.let_axes_shrink()
         viewer.set_interaction_hint_as_tooltip(True)
         viewer.add_control_widget(self._clip_to_hop_check)
         viewer.add_control_widget(self._popout_viewer_button)

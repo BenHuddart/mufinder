@@ -53,6 +53,7 @@ from mufinder.app.energy_barriers_widget import (
     EnergyBarrierSourceRow,
     EnergyBarriersWidget,
 )
+from mufinder.app.workflow_table_utils import RUN_SELECTED_CLUSTER_TEXT, RUN_SELECTED_LOCAL_TEXT
 from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import (
     HopSymmetry,
@@ -370,7 +371,7 @@ def test_energy_barriers_delete_keys_on_a_run_button_remove_the_selected_hop(
     open_and_take_focus(widget)
     widget._sources_table.selectRow(0)
     button = widget._submit_neb_cluster_button
-    assert widget._run_box.isAncestorOf(button)
+    assert widget._sources_group.isAncestorOf(button)
     button.setFocus()
     qapp.processEvents()
 
@@ -2968,17 +2969,18 @@ def test_energy_barriers_main_window_1160x776_keeps_the_viewer_large(
         qapp.processEvents()
 
 
-def test_energy_barriers_at_the_smallest_window_shows_the_viewer_and_card_without_overlap(
+def test_energy_barriers_1160x776_keeps_the_viewer_large_with_a_job_listed(
     restore_app_theme, qapp, tmp_path: Path
 ) -> None:
-    """At the window's minimum size, with a band, the Run Jobs box under the hops leaves
-    the viewer and the step card their content: nothing in them overlaps or is cut off."""
+    """With a job listed the Job Dashboard is open, and the viewer still keeps 350 px.
 
-    from PySide6.QtCore import QRect
+    The run buttons end the Hops row rather than taking a box of their own, so
+    the open tray is the only thing that shares the height with the viewer.
+    """
 
-    from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
     from mufinder.app.main_window import MainWindow
     from mufinder.services.project_service import ProjectService
+    from tests.support.dashboard import add_dashboard_job
 
     project_dir = tmp_path / "eb_small"
     ProjectService().create_project(project_dir, "Energy Barriers small")
@@ -2986,11 +2988,12 @@ def test_energy_barriers_at_the_smallest_window_shows_the_viewer_and_card_withou
     window = MainWindow()
     try:
         assert window.open_project(project_dir) is True
+        add_dashboard_job(ProjectService(), window._document, "j0", "failed")
+        window._refresh_jobs_table()
         window.resize(1160, 776)
         window.show()
         for _ in range(4):
             qapp.processEvents()
-        minimum_height_without_the_page = window.minimumSizeHint().height()
         assert window.show_page("energy_barriers") is True
         eb = window._energy_barriers_view
         eb.set_sources(
@@ -3028,33 +3031,34 @@ def test_energy_barriers_at_the_smallest_window_shows_the_viewer_and_card_withou
         )
         for _ in range(4):
             qapp.processEvents()
-        assert window.minimumSizeHint().height() <= minimum_height_without_the_page
+        assert not window._job_tray.is_collapsed()
+        assert window._job_tray.dock.height() > window._job_tray.dock.minimumSizeHint().height()
+        assert eb._preview_viewer.width() >= 560
+        assert eb._preview_viewer.height() >= 350
 
+        # At the smallest window the Hops row keeps all five buttons whole on one line.
         window.resize(window.minimumSizeHint())
-        for _ in range(6):
+        for _ in range(4):
             qapp.processEvents()
-        assert not window._page_area.is_clipped()
-
-        def parts(widget) -> list[QRect]:
-            return [
-                child.geometry()
-                for child in widget.findChildren(
-                    QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
-                )
-                if child.isVisible() and not child.isWindow()
-            ]
-
-        viewer = eb._preview_viewer
-        assert isinstance(viewer, AtomicStructureViewer)
-        for widget in (viewer, eb._hop_card):
-            rects = parts(widget)
-            assert rects
-            for index, rect in enumerate(rects):
-                assert widget.rect().contains(rect), (type(widget).__name__, rect)
-                for other in rects[index + 1 :]:
-                    assert not rect.intersects(other), (type(widget).__name__, rect, other)
-        # The scene keeps room to show the hop beside its axes.
-        assert viewer._canvas.height() >= viewer._triad_canvas.height() > 0
+        row = [
+            eb._add_hops_button,
+            eb._batch_configure_button,
+            eb._remove_sources_button,
+            eb._submit_neb_local_button,
+            eb._submit_neb_cluster_button,
+        ]
+        assert [button.text() for button in row[3:]] == [
+            RUN_SELECTED_LOCAL_TEXT,
+            RUN_SELECTED_CLUSTER_TEXT,
+        ]
+        group = eb._sources_group.contentsRect()
+        for left, right in zip(row, row[1:], strict=False):
+            assert left.geometry().right() < right.geometry().left()
+            assert left.geometry().top() == right.geometry().top()
+        for button in row:
+            assert button.isVisible()
+            assert button.width() >= button.sizeHint().width()
+            assert group.contains(button.geometry())
     finally:
         window.hide()
         window.close()

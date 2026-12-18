@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import QMargins, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -93,7 +93,6 @@ def run_jobs_box(
     *,
     name_prefix: QLineEdit | None = None,
     below: Sequence[QWidget] = (),
-    tight: bool = False,
     parent: QWidget | None = None,
 ) -> QGroupBox:
     """Return a job page's ``Run Jobs`` box: its run ``buttons`` on the right of one row.
@@ -101,13 +100,11 @@ def run_jobs_box(
     ``name_prefix``, when the page names its jobs, takes the rest of the row with
     its ``Job name prefix`` label on the left. ``below`` (a warning about the
     prefix) goes under the row. Tab goes through the row left to right.
-    ``tight`` leaves out the padding inside the box, for a page whose other
-    boxes have none and whose height goes to a viewer.
     """
 
     box = QGroupBox(RUN_JOBS_TITLE, parent)
     layout = QVBoxLayout(box)
-    layout.setContentsMargins(QMargins() if tight else card_margins())
+    layout.setContentsMargins(card_margins())
     layout.setSpacing(form_spacing())
     row = QHBoxLayout()
     row.setSpacing(form_spacing())

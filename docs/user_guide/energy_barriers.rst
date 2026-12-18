@@ -166,9 +166,8 @@ Running the workflow
 7. **Configure the NEB jobs.** Click a row's ``Configure…`` button or the
    card's, or select several hops and click ``Configure…`` below the table
    (see `Configuration UI`_ and :doc:`/user_guide/parameter_dialog`).
-8. **Run them.** Click ``Run all locally`` or ``Run all on cluster`` in the
-   ``Run Jobs`` box under the ``Hops`` table; the buttons read ``Run selected …``
-   when rows are selected. The card's ``Band``
+8. **Run them.** Click ``Run all locally`` or ``Run all on cluster``; the
+   buttons read ``Run selected …`` when rows are selected. The card's ``Band``
    line runs the current hop alone. MuFinder builds and submits the NEB jobs
    (see :doc:`/getting_started/running_jobs`), snapshotting each job's seeding
    mode and linked saddle identity into job and result provenance so later
@@ -196,7 +195,7 @@ The Energy Barriers page
 ------------------------
 
 The page has no tabs. Under its title, the ``Hops`` table runs across the top,
-with the ``Run Jobs`` box right under it, and the structure viewer below them on the left and the step card for the
+with the structure viewer below it on the left and the step card for the
 current hop on the right. Drag the divider between the viewer and the card to
 widen either; the card's width is remembered, and the viewer keeps at least
 560 px of width however wide the card is dragged, wherever the page has room
@@ -208,7 +207,9 @@ The ``Hops`` table
   then by length, with a finished band whose hop is no
   longer generated listed after them (see `Path generation and assumptions`_
   for the columns). ``Add hops…``, ``Configure…`` and ``Remove selected`` sit
-  below it, and the run buttons in the ``Run Jobs`` box under that.
+  below it, with ``Run all locally`` and ``Run all on cluster`` at the right
+  of the same row. This page has no ``Run Jobs`` box: one under the table
+  would take height from the viewer whenever the Job Dashboard lists jobs.
 
 The viewer
   Shows the current hop: before its band, the pristine supercell framed on the

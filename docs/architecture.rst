@@ -356,9 +356,11 @@ defined by two of these modules, and a pinned count may only fall.
        of each. Project Home, titled with the project's name, and a comparison
        table, titled by its editable name, keep their own layouts. A page that
        runs jobs puts its run buttons, and its job-name prefix when it has one,
-       in ``run_jobs_box``: one ``Run Jobs`` box at the bottom of the page, or
-       on Energy Barriers right under the ``Hops`` table. The same test checks
-       each job page has one.
+       in ``run_jobs_box``: one ``Run Jobs`` box at the bottom of the page.
+       Energy Barriers is the exception (``RUN_BOX_EXCEPTIONS`` in the same
+       test): its run buttons end the ``Hops`` row, because a box under the
+       table would take height from the hop viewer whenever the Job Dashboard
+       lists jobs. The same test checks each job page.
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of

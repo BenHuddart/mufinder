@@ -1992,10 +1992,6 @@ class _PyVistaTriadCanvas(QWidget):
         self._light_direction = _DEFAULT_PYVISTA_LIGHT_DIRECTION.copy()
         self._style_signature: tuple[str, ...] | None = None
 
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
-        # Its full size, also when a short viewer lets it shrink (let_axes_shrink).
-        return QSize(132, 130)
-
     @property
     def plotter(self):
         return self._plotter
@@ -2921,18 +2917,6 @@ class AtomicStructureViewer(QWidget):
 
         layout.addLayout(viewer_row, stretch=1)
         layout.addWidget(self._selection_label)
-
-    def let_axes_shrink(self) -> None:
-        """Let the axes beside the scene shrink with it when the viewer is short.
-
-        They keep their full height whenever there is room. The scene then has
-        no minimum height of its own, so the viewer's controls, wrapped onto as
-        many lines as its width needs, always keep their room above it. A page
-        whose viewer must fit the smallest window calls this.
-        """
-
-        # One pixel, not zero: Qt reads a zero minimum as none and keeps the full height.
-        self._triad_canvas.setMinimumHeight(1)
 
     def has_structure(self) -> bool:
         """Return whether the viewer holds a structure."""
