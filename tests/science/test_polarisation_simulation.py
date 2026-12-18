@@ -1462,7 +1462,9 @@ def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
         float(np.max(np.abs(mixed_lf.static.site_polarisations[1] - ref_4800.polarisation))) < 2e-3
     )
 
-    # 3. Unconverged tolerance exhausts the final step (4800), records status, and warns.
+    # 3. Unconverged tolerance exhausts the final step, records status, and warns.
+    assert ADAPTIVE_SPHERE_POINTS_STEPS[-1] == 4800
+    monkeypatch.setattr(ps_mod, "ADAPTIVE_SPHERE_POINTS_STEPS", (60, 120))
     monkeypatch.setattr(ps_mod, "ADAPTIVE_SPHERE_POINTS_TOLERANCE", 1e-12)
     capped = simulate_polarisation(
         PolarisationSettings(
@@ -1475,10 +1477,10 @@ def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
         [aniso_site],
         lattice_vectors=CUBIC,
     )
-    assert capped.sphere_points == ADAPTIVE_SPHERE_POINTS_STEPS[-1] == 4800
+    assert capped.sphere_points == 120
     assert capped.static.parameters["sphere_points_converged"] is False
     assert float(capped.static.parameters["sphere_points_max_diff"]) >= 1e-12
-    assert any("4800-orientation limit" in w for w in capped.warnings)
+    assert any("120-orientation limit" in w for w in capped.warnings)
 
     # 4. ZF powder and single-crystal LF/TF skip the sphere sweep and record sphere_points=None.
     zf_sim = simulate_polarisation(
@@ -1894,8 +1896,14 @@ def test_grain_isotropy_warning_on_cof2_and_bcc_fe_backends(real_muesr) -> None:
 # --- MnSi, the incommensurate-helix worked example (tests/support/mnsi.py) ------------
 
 
-@pytest.fixture
-def mnsi_sites(real_muesr):
+@pytest.fixture(scope="module")
+def mnsi_sites():
+    from mufinder.science.magnetic_fields import MagneticFieldDependencyError, _load_muesr_engines
+
+    try:
+        _load_muesr_engines()
+    except MagneticFieldDependencyError as exc:
+        pytest.skip(str(exc))
     return calculate_incommensurate_field_distributions(
         mnsi_structure(),
         mnsi_helix(),
@@ -1996,10 +2004,10 @@ def test_powder_in_a_field_warns_for_the_largest_grain_field(monkeypatch) -> Non
     from mufinder.science import polarisation_simulation as ps_mod
 
     # 0.3 T internal across a 0.3 T applied field: a grain with its internal field along the
-    # applied one sees 0.6 T (~81.3 MHz). The cap is lowered sixteenfold, and the end time with
-    # it, so the grid's Nyquist limit stays at 65.5 MHz and the 4800-orientation sweep stays
-    # quick: at the real cap of 65,536 points over 500 μs it takes close to a minute in CI.
+    # applied one sees 0.6 T (~81.3 MHz). Both caps are lowered together so the grid's Nyquist
+    # limit stays at 65.5 MHz and the cap-exhaustion path stays quick in CI.
     monkeypatch.setattr(ps_mod, "MAX_TIME_POINTS", 4096)
+    monkeypatch.setattr(ps_mod, "ADAPTIVE_SPHERE_POINTS_STEPS", (60, 120))
     site = _field((0.3, 0.0, 0.3), applied=(0.0, 0.0, 0.3))
     settings = PolarisationSettings(
         geometry="longitudinal",
@@ -2013,7 +2021,7 @@ def test_powder_in_a_field_warns_for_the_largest_grain_field(monkeypatch) -> Non
     assert simulation.time_points == 4096
     assert any("600 mT" in warning for warning in simulation.warnings)
     assert simulation.static.parameters["sphere_points_converged"] is False
-    assert any("4800-orientation limit" in warning for warning in simulation.warnings)
+    assert any("120-orientation limit" in warning for warning in simulation.warnings)
 
 
 def test_simulation_payload_with_string_warnings_is_refused() -> None:

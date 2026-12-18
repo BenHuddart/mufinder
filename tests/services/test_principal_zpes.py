@@ -7,23 +7,17 @@ another symmetry image of the site than its relaxed cell does, so its axes must 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from mufinder.science.quantum_phonons import parse_phonon_path
 from mufinder.services.principal_zpes import site_principal_zpes
-from tests.support.symmetry_hosts import gdru2si2_host, gdru2si2_relaxed_site
-
-FIXTURES = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
+from tests.support.symmetry_hosts import gdru2si2_host, gdru2si2_phonon, gdru2si2_relaxed_site
 
 
 def _principal(number: int, **overrides):
     arguments = {"host": gdru2si2_host(), "relaxed_site": gdru2si2_relaxed_site(number)} | overrides
-    return site_principal_zpes(
-        parse_phonon_path(FIXTURES / f"GdRu2Si2_site{number}.phonon"), **arguments
-    )
+    return site_principal_zpes(gdru2si2_phonon(number), **arguments)
 
 
 def test_site_2s_249_mev_axis_is_1_bar_1_0_in_the_host_frame() -> None:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -26,7 +25,6 @@ from mufinder.science.quantum_phonons import (
     muon_zpe,
     muon_zpe_along,
     muon_mode_participations,
-    parse_phonon_path,
     order_muon_neighbours,
     parse_phonon_text,
     real_mode_displacements,
@@ -47,6 +45,7 @@ from tests.support.phonon_fixtures import (
     phonon_calculation_from_dynamical_matrix,
     uncoupled_muon_dynamical_matrix,
 )
+from tests.support.symmetry_hosts import gdru2si2_phonon
 
 
 PHONON_TEXT = """ BEGIN header
@@ -758,7 +757,6 @@ def test_the_nearest_atom_count_must_be_positive() -> None:
 
 # --- The ZPE along a direction: the muon block D(0) of the dynamical matrix ---------
 
-_GDRU2SI2 = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
 _TOY_LATTICE = ((6.0, 0.0, 0.0), (0.0, 6.0, 0.0), (0.0, 0.0, 6.0))
 _TOY_SPECIES = ("Si", "H:mu", "Si")
 _TOY_POSITIONS = ((0.0, 0.0, 0.0), (0.25, 0.25, 0.25), (0.5, 0.5, 0.5))
@@ -804,7 +802,7 @@ def _rotated(calculation, rotation: np.ndarray):
 def test_the_gdru2si2_site_2_zpe_along_the_1_to_1_prime_line_is_the_papers() -> None:
     """Huddart et al., PRB 111, 054440, supplement: 0.25 eV along (-1, 1, 0) at site 2."""
 
-    calculation = parse_phonon_path(_GDRU2SI2 / "GdRu2Si2_site2.phonon")
+    calculation = gdru2si2_phonon(2)
 
     along = muon_zpe_along(calculation, np.array([-1.0, 1.0, 0.0]) / math.sqrt(2.0))
 
@@ -846,7 +844,7 @@ def test_the_stored_phonon_files_hold_complete_muon_eigenvector_rows() -> None:
     """D(0) needs sum_n e_mu,n e_mu,n^dagger = 1: CASTEP's orthonormal, mass-weighted modes."""
 
     for site in (1, 2):
-        calculation = parse_phonon_path(_GDRU2SI2 / f"GdRu2Si2_site{site}.phonon")
+        calculation = gdru2si2_phonon(site)
         muon = calculation.atom_index_for_species("H:mu") - 1
         vectors = calculation.gamma_point().eigenvectors[:, muon, :]
         assert np.einsum("na,nb->ab", vectors, vectors.conj()).real == pytest.approx(
@@ -864,7 +862,7 @@ def test_eigenvectors_that_are_not_complete_give_an_error() -> None:
 
 
 def test_turning_the_cell_and_the_direction_together_keeps_the_zpe() -> None:
-    calculation = parse_phonon_path(_GDRU2SI2 / "GdRu2Si2_site2.phonon")
+    calculation = gdru2si2_phonon(2)
     direction = np.array([0.3, -0.8, 0.5])
     expected = muon_zpe_along(calculation, direction).zpe_eV
 
@@ -875,7 +873,7 @@ def test_turning_the_cell_and_the_direction_together_keeps_the_zpe() -> None:
 
 
 def test_the_direction_is_normalised() -> None:
-    calculation = parse_phonon_path(_GDRU2SI2 / "GdRu2Si2_site1.phonon")
+    calculation = gdru2si2_phonon(1)
     unit = np.array([0.0, 1.0, 0.0])
 
     assert muon_zpe_along(calculation, 3.7 * unit).zpe_eV == pytest.approx(
@@ -888,7 +886,7 @@ def test_the_direction_is_normalised() -> None:
 
 @pytest.mark.parametrize("site", [1, 2])
 def test_the_principal_zpes_of_d0_agree_with_its_eigenvalues(site: int) -> None:
-    calculation = parse_phonon_path(_GDRU2SI2 / f"GdRu2Si2_site{site}.phonon")
+    calculation = gdru2si2_phonon(site)
     d0 = muon_dynamical_block_cm2(calculation)
     eigenvalues, axes = np.linalg.eigh(d0)
 
@@ -938,7 +936,7 @@ def test_a_zero_or_malformed_direction_is_rejected(direction) -> None:
     [(1, (70.2, 199.9, 287.1)), (2, (131.6, 249.1, 272.5))],
 )
 def test_the_gdru2si2_principal_zpes(site: int, expected_meV) -> None:
-    calculation = parse_phonon_path(_GDRU2SI2 / f"GdRu2Si2_site{site}.phonon")
+    calculation = gdru2si2_phonon(site)
 
     principal = muon_principal_zpes(calculation)
 
@@ -950,7 +948,7 @@ def test_the_gdru2si2_principal_zpes(site: int, expected_meV) -> None:
 
 
 def test_site_2s_249_mev_axis_is_the_papers_direction() -> None:
-    calculation = parse_phonon_path(_GDRU2SI2 / "GdRu2Si2_site2.phonon")
+    calculation = gdru2si2_phonon(2)
 
     middle = muon_principal_zpes(calculation)[1]
 
@@ -962,7 +960,7 @@ def test_site_2s_249_mev_axis_is_the_papers_direction() -> None:
 
 
 def test_the_principal_zpes_turn_with_the_cell() -> None:
-    calculation = parse_phonon_path(_GDRU2SI2 / "GdRu2Si2_site2.phonon")
+    calculation = gdru2si2_phonon(2)
     rotation = _rotation(4)
 
     before = muon_principal_zpes(calculation)

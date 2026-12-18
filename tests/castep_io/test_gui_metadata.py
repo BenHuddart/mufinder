@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
+import json
+from pathlib import Path
 
 import pytest
 
@@ -29,7 +31,14 @@ from mufinder.castep_io.gui_metadata import (
 from mufinder.castep_io.catalog_overrides import KEYWORD_OVERRIDES
 from mufinder.castep_io.cell_writer import write_cell
 from mufinder.castep_io.param_writer import write_param
-from mufinder.castep_io.schema import KeywordSpec, get_keyword_spec
+from mufinder.castep_io.schema import (
+    KeywordSpec,
+    get_keyword_spec,
+    keyword_catalog_revision,
+    keyword_catalog_status,
+    keyword_specs,
+    refresh_keyword_catalog,
+)
 from mufinder.castep_io.types import (
     AtomicPosition,
     BlockSection,
@@ -413,3 +422,54 @@ def test_written_cell_keeps_the_castep_spacing_unit() -> None:
     )
 
     assert "KPOINT_MP_SPACING 0.04 1/ang" in write_cell(cell).splitlines()
+
+
+def test_unmarked_test_after_starter_catalog_still_reads_configured_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``starter_catalog`` fixture must not leak into unmarked tests in the same module."""
+
+    catalog_path = tmp_path / "castep_keywords.json"
+    catalog_path.write_text(
+        json.dumps(
+            {
+                "castep_version": "99.9",
+                "cell": {
+                    "custom_cell_key": {
+                        "option_type": "Text",
+                        "level": "Basic",
+                        "docstring": "Custom test cell keyword.",
+                    }
+                },
+                "param": {
+                    "task": {
+                        "option_type": "Text",
+                        "level": "Basic",
+                        "docstring": "Calculation task.",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MUFINDER_CASTEP_KEYWORDS_JSON", str(catalog_path))
+
+    refresh_keyword_catalog()
+
+    status = keyword_catalog_status()
+    assert not status.is_starter
+    assert status.castep_version == "99.9"
+    assert get_keyword_spec("cell", "custom_cell_key") is not None
+
+    before_pin = keyword_catalog_revision()
+    with pinned_starter_catalog():
+        assert keyword_catalog_status().is_starter
+        assert get_keyword_spec("cell", "custom_cell_key") is None
+        assert keyword_catalog_revision() > before_pin
+        # In-place mutation of the installed schema dict must not pollute the cached snapshot.
+        keyword_specs("cell").pop("symmetry_generate", None)
+
+    assert not keyword_catalog_status().is_starter
+    assert get_keyword_spec("cell", "custom_cell_key") is not None
+    with pinned_starter_catalog():
+        assert get_keyword_spec("cell", "symmetry_generate") is not None

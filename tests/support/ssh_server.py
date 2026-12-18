@@ -8,6 +8,7 @@ have: PEM and OpenSSH, with and without a passphrase.
 
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
 import select
 import socket
@@ -82,10 +83,17 @@ class _Server(paramiko.ServerInterface):
         return paramiko.OPEN_SUCCEEDED
 
 
+@cache
+def session_host_key() -> paramiko.RSAKey:
+    """Return one cached RSA host key reused across local SSH test servers in this process."""
+
+    return paramiko.RSAKey.generate(2048)
+
+
 def _relay(channel: paramiko.Channel, sock: socket.socket, stopping: threading.Event) -> None:
     with sock:
         while True:
-            readable, _, _ = select.select([channel, sock], [], [], 0.5)
+            readable, _, _ = select.select([channel, sock], [], [], 0.02)
             if channel.closed:
                 return
             source, sink = (channel, sock) if channel in readable else (sock, channel)
@@ -124,7 +132,7 @@ class LocalSSHServer:
         self.password = password
         self.speaks_ssh = speaks_ssh
         self.passwords_tried: list[str] = []
-        self.host_key = paramiko.RSAKey.generate(2048)
+        self.host_key = session_host_key()
         self._stopping = threading.Event()
         self._listener_thread: threading.Thread | None = None
         self._transports: list[paramiko.Transport] = []

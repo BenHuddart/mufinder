@@ -9,7 +9,6 @@ import pytest
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_state_file
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import Structure
@@ -40,7 +39,7 @@ from mufinder.science.energy_barriers import (
     uep_registered,
 )
 from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
-from mufinder.science.quantum_phonons import parse_phonon_path, structure_from_phonon_calculation
+from mufinder.science.quantum_phonons import structure_from_phonon_calculation
 from mufinder.science.site_symmetry import SiteVerdict
 from mufinder.science.spglib_compat import (
     spglib_cell,
@@ -59,7 +58,14 @@ from tests.support.structures import (
     relaxed_muon_supercell,
     si_pair_host,
 )
-from tests.support.symmetry_hosts import cof2_host, gdru2si2_host, hcp_host, magnetic_cof2_host
+from tests.support.symmetry_hosts import (
+    cof2_host,
+    gdru2si2_host,
+    gdru2si2_phonon,
+    gdru2si2_relaxed_site,
+    hcp_host,
+    magnetic_cof2_host,
+)
 from tests.support.uep_sources import si2_uep_field
 
 
@@ -702,17 +708,13 @@ def test_band_distances_normalise_to_castep_reaction_coordinate(
 
 # --- The rotation from a site's phonon calculation onto another image of the site ----
 
-_GDRU2SI2 = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
-
 
 def _phonon_site(number: int) -> Structure:
-    return structure_from_phonon_calculation(
-        parse_phonon_path(_GDRU2SI2 / f"GdRu2Si2_site{number}.phonon")
-    )
+    return structure_from_phonon_calculation(gdru2si2_phonon(number))
 
 
 def _relaxed_muon(number: int) -> np.ndarray:
-    cell = parse_cell_file(_GDRU2SI2 / f"GdRu2Si2_site{number}-out.cell")
+    cell = gdru2si2_relaxed_site(number)
     muon = list(cell.species).index("H:mu")
     return np.asarray(cell.fractional_positions[muon]) @ np.asarray(cell.lattice_vectors)
 
@@ -1582,16 +1584,18 @@ def test_idpp_and_candidate_enumeration_preserve_explicit_unwrapped_hops() -> No
 def test_enumerate_ts_candidates_aligns_permuted_host_atoms_when_endpoints_already_aligned() -> (
     None
 ):
-    host = host_structure(
-        label="Cu",
-        lattice=3.0,
-        species=("Cu",),
-        positions=((0.0, 0.0, 0.0),),
+    # Orthorhombic (2, 1, 1) supercell exercises host-atom permutation and non-trailing
+    # muon indexing without the 384-operation cubic 2x2x2 symmetry overhead.
+    host = Structure(
+        label="OrthoCu",
+        lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 3.5, 0.0], [0.0, 0.0, 4.0]],
+        species=["Cu"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
     )
-    reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.25, 0.5, 0.5))
-    product = relaxed_muon_supercell(host, (2, 2, 2), (0.75, 0.5, 0.5))
-    # Permute host atoms and relocate the muon to index 2 while keeping muons already on anchors.
-    perm = [5, 2, 8, 0, 7, 1, 6, 3, 4]
+    reactant = relaxed_muon_supercell(host, (2, 1, 1), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (2, 1, 1), (0.75, 0.5, 0.5))
+    # Permute the two host atoms and relocate the muon to index 1 while keeping muons on anchors.
+    perm = [1, 2, 0]
     shuffled_product = Structure(
         label="shuffled-product",
         lattice_vectors=product.lattice_vectors,

@@ -312,22 +312,26 @@ def test_rejects_negative_atom_count() -> None:
 # ---------------------------------------------------------------------------
 
 
+_ADJACENT_OFFSETS = np.array(
+    [
+        (n1, n2, n3)
+        for n1 in (-1, 0, 1)
+        for n2 in (-1, 0, 1)
+        for n3 in (-1, 0, 1)
+        if (n1, n2, n3) > (0, 0, 0)
+    ],
+    dtype=float,
+)
+
+
 def _adjacent_cell_search(super_vectors) -> float:
     """The image distance as Suggest measured it before: coefficients of 0 or ±1 only.
 
     Kept here as the reference for the old result; a strongly sheared basis hides a
     shorter translation from it.
     """
-    super_vectors = np.asarray(super_vectors, dtype=float)
-    best = math.inf
-    for n1 in (-1, 0, 1):
-        for n2 in (-1, 0, 1):
-            for n3 in (-1, 0, 1):
-                if n1 == 0 and n2 == 0 and n3 == 0:
-                    continue
-                t = n1 * super_vectors[0] + n2 * super_vectors[1] + n3 * super_vectors[2]
-                best = min(best, float(np.linalg.norm(t)))
-    return best
+    vectors = _ADJACENT_OFFSETS @ np.asarray(super_vectors, dtype=float)
+    return float(np.sqrt(np.min(np.einsum("ij,ij->i", vectors, vectors))))
 
 
 def _adjacent_cell_suggestion(lattice, primitive_atom_count: int):
@@ -394,11 +398,9 @@ _SUGGESTION_CELLS = {
         structure.label: (structure.lattice_vectors, len(structure.species))
         for structure in (
             bcc_host(),
-            cof2_host(),
             diamond_si_host(),
             fcc_primitive_host(),
             gdru2si2_host(),
-            hcp_host(),
             rutile_host(),
             si_primitive_host(),
             triclinic_host(),

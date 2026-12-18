@@ -15,19 +15,16 @@ import re
 import numpy as np
 import pytest
 
-from mufinder.castep_io.cell_parser import parse_cell_file
-from mufinder.domain.models import Structure
 from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import band_distances_ang
 from mufinder.science.quantum_phonons import (
     muon_mass_warning,
     muon_zpe,
-    parse_phonon_path,
     principal_zpe_parts,
     w1_entanglement_witness,
 )
 from mufinder.services.principal_zpes import site_principal_zpes
-from tests.support.symmetry_hosts import gdru2si2_host
+from tests.support.symmetry_hosts import gdru2si2_host, gdru2si2_phonon, gdru2si2_relaxed_site
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
 NEB = FIXTURES / "GdRu2Si2_12_neb.ts"
@@ -78,7 +75,7 @@ def test_the_neb_band_from_site_1_to_site_2() -> None:
 def test_the_relaxed_muons_sit_at_the_table_si_sites(
     number: int, conventional: tuple[float, ...]
 ) -> None:
-    cell = parse_cell_file(FIXTURES / f"GdRu2Si2_site{number}-out.cell")
+    cell = gdru2si2_relaxed_site(number)
     muon = np.asarray(cell.fractional_positions[list(cell.species).index("H:mu")], dtype=float)
 
     assert len(cell.species) == 41
@@ -95,7 +92,7 @@ def test_the_relaxed_muons_sit_at_the_table_si_sites(
 def test_the_phonons_of_each_site(
     number: int, modes_cm: tuple[float, ...], zpe_eV: float, w1: float
 ) -> None:
-    calculation = parse_phonon_path(FIXTURES / f"GdRu2Si2_site{number}.phonon")
+    calculation = gdru2si2_phonon(number)
     zpe = muon_zpe(calculation)
 
     # The three most muon-like modes are the three highest of the 123.
@@ -107,7 +104,7 @@ def test_the_phonons_of_each_site(
 
 
 def test_the_phonon_runs_used_a_muon_mass_the_mass_check_accepts() -> None:
-    calculation = parse_phonon_path(FIXTURES / "GdRu2Si2_site1.phonon")
+    calculation = gdru2si2_phonon(1)
     muon = calculation.atoms[calculation.atom_index_for_species("H:mu") - 1]
 
     # The runs set SPECIES_MASS to 0.1138 amu, 0.33 % above the muon mass, so
@@ -126,16 +123,10 @@ def test_the_phonon_runs_used_a_muon_mass_the_mass_check_accepts() -> None:
 def test_the_principal_zpes_the_example_reports(number: int, expected: str) -> None:
     """Each site's analysis window, read on its relaxed cell in the host's axes."""
 
-    cell = parse_cell_file(FIXTURES / f"GdRu2Si2_site{number}-out.cell")
-    relaxed = Structure(
-        label=f"site {number}",
-        lattice_vectors=[list(row) for row in cell.lattice_vectors],
-        species=list(cell.species),
-        fractional_positions=[list(row) for row in cell.fractional_positions],
-    )
+    relaxed = gdru2si2_relaxed_site(number)
     host = gdru2si2_host()
     principal = site_principal_zpes(
-        parse_phonon_path(FIXTURES / f"GdRu2Si2_site{number}.phonon"),
+        gdru2si2_phonon(number),
         host=host,
         relaxed_site=relaxed,
     )

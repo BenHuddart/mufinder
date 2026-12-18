@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import mufinder.castep_io.schema as _schema_module
@@ -496,6 +497,36 @@ BUILDERS = {
 }
 
 
+_STARTER_SCHEMA_SNAPSHOT: dict[str, Any] | None = None
+
+
+def _starter_schema_snapshot() -> dict[str, Any]:
+    """Build and cache the bundled starter schema globals once per process."""
+
+    global _STARTER_SCHEMA_SNAPSHOT
+    if _STARTER_SCHEMA_SNAPSHOT is None:
+        saved = {
+            name: getattr(_schema_module, name)
+            for name in _SCHEMA_GLOBAL_NAMES
+            if hasattr(_schema_module, name)
+        }
+        try:
+            # Suppress every catalog source so refresh falls back to the bundled
+            # starter schema — the same path CI takes when no catalog is configured.
+            _schema_module._candidate_catalog_sources = lambda: ()
+            _schema_module.refresh_keyword_catalog(allow_fallback=True)
+            _STARTER_SCHEMA_SNAPSHOT = {
+                name: getattr(_schema_module, name)
+                for name in _SCHEMA_GLOBAL_NAMES
+                if name != "_candidate_catalog_sources" and hasattr(_schema_module, name)
+            }
+        finally:
+            for name, value in saved.items():
+                setattr(_schema_module, name, value)
+            _schema_module._CATALOG_REVISION += 1
+    return _STARTER_SCHEMA_SNAPSHOT
+
+
 @contextmanager
 def pinned_starter_catalog() -> Iterator[None]:
     """Pin the CASTEP keyword schema to the bundled starter catalog.
@@ -507,23 +538,38 @@ def pinned_starter_catalog() -> Iterator[None]:
     bundled starter catalog. Prior schema state is always restored.
     """
 
+    snapshot = _starter_schema_snapshot()
     saved_globals = {
         name: getattr(_schema_module, name)
         for name in _SCHEMA_GLOBAL_NAMES
         if hasattr(_schema_module, name)
     }
-    # Suppress every catalog source so refresh falls back to the bundled
-    # starter schema — the same path CI takes when no catalog is configured.
+    # Copy top-level mutable mappings so an in-place mutation during one test
+    # cannot corrupt the cached starter snapshot for subsequent callers.
     # The renderers read the order/schema live via schema.serialization_order()
-    # and keyword_specs(), so refreshing the schema module reaches them directly;
-    # no per-module binding sync is needed.
-    _schema_module._candidate_catalog_sources = lambda: ()
-    _schema_module.refresh_keyword_catalog(allow_fallback=True)
+    # and keyword_specs(), so swapping schema globals reaches them directly.
+    cell_keywords = dict(snapshot["CELL_KEYWORDS"])
+    param_keywords = dict(snapshot["PARAM_KEYWORDS"])
+    installed: dict[str, Any] = {
+        **snapshot,
+        "CELL_KEYWORDS": cell_keywords,
+        "PARAM_KEYWORDS": param_keywords,
+        "SOURCE_KEYWORDS": dict(snapshot["SOURCE_KEYWORDS"]),
+        "SCHEMA": {"cell": cell_keywords, "param": param_keywords},
+        "SERIALIZATION_INDEX": {
+            file: dict(index) for file, index in snapshot["SERIALIZATION_INDEX"].items()
+        },
+        "_candidate_catalog_sources": lambda: (),
+    }
+    for name, value in installed.items():
+        setattr(_schema_module, name, value)
+    _schema_module._CATALOG_REVISION += 1
     try:
         yield
     finally:
         for name, value in saved_globals.items():
             setattr(_schema_module, name, value)
+        _schema_module._CATALOG_REVISION += 1
 
 
 def iter_golden_cases():

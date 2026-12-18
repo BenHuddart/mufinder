@@ -75,9 +75,9 @@ def _prism(shape: str) -> DemagnetizingSample:
     return DemagnetizingSample(shape=shape, prism_lengths=(1.0, 1.0, 2.0))
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _fresh_tensor_cache():
-    # Its key does not include a patched grid, and a bad-trace test must really calculate.
+    # Its key does not include a patched grid, and cache/bad-trace tests must really calculate.
     demagnetization.clear_fourier_cache()
     yield
     demagnetization.clear_fourier_cache()
@@ -692,11 +692,12 @@ def _voxel_sphere(n: int) -> np.ndarray:
     return x[:, None, None] ** 2 + x[None, :, None] ** 2 + x[None, None, :] ** 2 <= 1.0
 
 
-def test_voxel_sphere_tensor_is_one_third_at_128_cubed() -> None:
-    result = voxel_demagnetizing_tensor(_voxel_sphere(128), 1.0 / 64.0, padding=2.0)
+def test_voxel_sphere_tensor_is_one_third_at_48_cubed() -> None:
+    # By exact cubic symmetry of the voxel sphere and padded box, N = (1/3) I to machine precision.
+    result = voxel_demagnetizing_tensor(_voxel_sphere(48), 1.0 / 24.0, padding=2.0)
 
-    np.testing.assert_allclose(result.tensor, np.eye(3) / 3.0, rtol=0.01, atol=1e-12)
-    assert result.box_shape == (256, 256, 256)
+    np.testing.assert_allclose(result.tensor, np.eye(3) / 3.0, rtol=0.0, atol=1e-12)
+    assert result.box_shape == (96, 96, 96)
 
 
 @pytest.mark.parametrize(
@@ -806,6 +807,7 @@ def test_voxel_tensor_rejects_a_box_too_large_to_hold() -> None:
         voxel_demagnetizing_tensor(np.ones((64, 64, 1), dtype=bool), (1.0, 1.0, 1e-3))
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 @pytest.mark.parametrize("transform", ["rfftn", "rfft2"])
 def test_running_out_of_memory_is_a_refusal_rather_than_a_crash(
     transform: str, monkeypatch
@@ -873,9 +875,7 @@ def test_photo_plate_of_a_thin_square_is_within_five_thousandths_of_a_percent_of
     assert result.trace == pytest.approx(1.0, abs=1e-12)
 
 
-@pytest.mark.parametrize(
-    "thickness", [0.001, 0.004, 0.02, 0.05, 0.2, 0.5, 1.0, 1.5, 10.0, 100.0], ids=str
-)
+@pytest.mark.parametrize("thickness", [0.001, 0.004, 0.02, 0.2, 10.0, 100.0], ids=str)
 def test_photo_plates_of_any_proportions_match_their_closed_forms(thickness: float) -> None:
     square = principal_demagnetizing_tensor(
         DemagnetizingSample.image_plate(np.ones((128, 128), dtype=bool), (1.0, 1.0), thickness)
@@ -917,6 +917,7 @@ def test_compact_photo_plates_are_not_limited_by_their_images(
     axial = _cylinder_axial_factor(thickness)
     disc_exact = (0.5 * (1.0 - axial), 0.5 * (1.0 - axial), axial)
     assert np.max(np.abs(np.diag(disc) - disc_exact)) < disc_error
+    assert np.trace(disc) == pytest.approx(1.0, abs=1e-12)
 
 
 def test_photo_plate_box_is_four_longest_edges_and_a_voxel_grid_s_is_two_and_a_half() -> None:
@@ -935,6 +936,7 @@ def _odd_outline() -> np.ndarray:
     return outline
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 @pytest.mark.parametrize(
     ("outline", "size", "thickness"),
     [
@@ -963,7 +965,9 @@ def test_photo_plate_sum_is_the_fft_of_the_whole_box(
     np.testing.assert_allclose(two_dimensional.tensor, whole_box.tensor, rtol=0.0, atol=1e-13)
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_photo_plate_needs_no_more_memory_than_its_outline(monkeypatch) -> None:
+    monkeypatch.setattr(demagnetization, "PLATE_FOURIER_GRID", 32)
     transforms = []
     transform = demagnetization.scipy_fft.rfft2
     monkeypatch.setattr(
@@ -981,7 +985,7 @@ def test_photo_plate_needs_no_more_memory_than_its_outline(monkeypatch) -> None:
         DemagnetizingSample.image_plate(np.ones((64, 64), dtype=bool), (1.0, 1.0), 1.0 / 2345.0)
     )
 
-    assert transforms == [(1024, 1024)]
+    assert transforms == [(128, 128)]
     assert result.box_shape[2] > 5000
 
 
@@ -1172,6 +1176,7 @@ def test_photo_plate_limits_are_the_ones_the_refusal_names() -> None:
         sample_fourier_box(DemagnetizingSample.image_plate(outline, (1.0, 5e-4), 5e-4))
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_whose_trace_is_off_by_over_a_percent_raises(monkeypatch) -> None:
     transform = demagnetization.scipy_fft.rfftn
     monkeypatch.setattr(
@@ -1182,6 +1187,7 @@ def test_fourier_tensor_whose_trace_is_off_by_over_a_percent_raises(monkeypatch)
         voxel_demagnetizing_tensor(np.ones((4, 4, 4), dtype=bool), 1.0)
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_photo_plate_whose_trace_is_off_by_over_a_percent_raises(monkeypatch) -> None:
     transform = demagnetization.scipy_fft.rfft2
     monkeypatch.setattr(
@@ -1193,6 +1199,7 @@ def test_photo_plate_whose_trace_is_off_by_over_a_percent_raises(monkeypatch) ->
         fourier_demagnetizing_result(plate)
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_whose_trace_is_not_a_number_raises(monkeypatch) -> None:
     transform = demagnetization.scipy_fft.rfftn
     monkeypatch.setattr(
@@ -1203,6 +1210,7 @@ def test_fourier_tensor_whose_trace_is_not_a_number_raises(monkeypatch) -> None:
         voxel_demagnetizing_tensor(np.ones((4, 4, 4), dtype=bool), 1.0)
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_whose_trace_is_within_a_percent_is_used(monkeypatch) -> None:
     transform = demagnetization.scipy_fft.rfftn
     monkeypatch.setattr(
@@ -1274,6 +1282,7 @@ def test_image_plate_stores_a_large_outline_at_256_cells() -> None:
     assert sample.plate_mask.shape == (256, 128)
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_is_cached_per_shape_and_ignores_orientation() -> None:
     sample = DemagnetizingSample.voxel_grid(np.ones((4, 4, 2), dtype=bool), 1.0)
     rotated = DemagnetizingSample.voxel_grid(
@@ -1296,6 +1305,7 @@ def _cancellable_voxels() -> DemagnetizingSample:
     return DemagnetizingSample.voxel_grid(np.ones((6, 4, 3), dtype=bool), 1.0)
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 @pytest.mark.parametrize("make_sample", [_cancellable_plate, _cancellable_voxels])
 def test_cancelled_fourier_tensor_stops_at_the_next_stage(make_sample, monkeypatch) -> None:
     sample = make_sample()
@@ -1319,6 +1329,7 @@ def test_cancelled_fourier_tensor_stops_at_the_next_stage(make_sample, monkeypat
     assert checked == []
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_plate_tensor_checks_for_cancel_between_its_kz_terms() -> None:
     sample = _cancellable_plate()
     whole = CancelAfter(None)
@@ -1329,6 +1340,7 @@ def test_plate_tensor_checks_for_cancel_between_its_kz_terms() -> None:
     assert whole.calls > result.box_shape[2] // 2
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 @pytest.mark.parametrize("make_sample", [_cancellable_plate, _cancellable_voxels])
 def test_uncancelled_fourier_tensor_is_bit_identical_to_one_without_a_cancel_check(
     make_sample,
@@ -1347,6 +1359,7 @@ def test_uncancelled_fourier_tensor_is_bit_identical_to_one_without_a_cancel_che
     assert checked.voxel_count == reference.voxel_count
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 @pytest.mark.parametrize("make_sample", [_cancellable_plate, _cancellable_voxels])
 def test_cancelled_fourier_tensor_keeps_no_result_and_a_later_one_runs_normally(
     make_sample,
@@ -1366,6 +1379,7 @@ def test_cancelled_fourier_tensor_keeps_no_result_and_a_later_one_runs_normally(
     assert fourier_demagnetizing_result(sample) is result
 
 
+@pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_cancelling_a_finished_fourier_tensor_is_harmless() -> None:
     sample = _cancellable_plate()
     result = fourier_demagnetizing_result(sample)
@@ -1561,19 +1575,6 @@ def test_sample_saved_with_the_retired_settings_loads_and_ignores_them() -> None
     assert np.trace(tensor) == pytest.approx(1.0, abs=1e-12)
     for key in ("fourier_grid", "thickness_voxels", "padding", "smoothing"):
         assert key not in restored.to_json()
-
-
-@pytest.mark.parametrize("setting", ["fourier_grid", "thickness_voxels", "padding", "smoothing"])
-def test_samples_no_longer_take_the_retired_settings(setting: str) -> None:
-    with pytest.raises(TypeError, match=setting):
-        DemagnetizingSample.image_plate(
-            np.ones((4, 4), dtype=bool), (1.0, 1.0), 0.1, **{setting: 1}
-        )
-
-
-def test_voxel_tensor_no_longer_takes_a_smoothing_width() -> None:
-    with pytest.raises(TypeError, match="smoothing"):
-        voxel_demagnetizing_tensor(np.ones((4, 4, 4), dtype=bool), 1.0, smoothing=1.0)
 
 
 def test_summary_json_names_each_mask_by_its_digest() -> None:

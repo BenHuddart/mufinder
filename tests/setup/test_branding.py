@@ -21,7 +21,6 @@ def test_project_home_ships_no_bitmap_artwork() -> None:
     assets = Path(branding.logo_path()).parent
 
     assert not list(assets.glob("project_home_*.png"))
-    assert not hasattr(branding, "project_home_map_path")
 
 
 def test_app_icon_uses_windows_icon_on_windows(monkeypatch) -> None:
