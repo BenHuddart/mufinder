@@ -455,6 +455,24 @@ class RowTableWidget(QWidget):
 
         return self.build_config_for_rows(rows, use_recorded=True)
 
+    def shown_config_row(self, key: object) -> object | None:
+        """Return row ``key`` as :meth:`config_for_rows` builds it for ``Run``, or ``None``.
+
+        An edit made on the page and not run since is part of it. ``None`` when
+        the page does not list the row.
+        """
+
+        location = self._row_location_for_key(str(key))
+        if location is None:
+            return None
+        table, row = location
+        row_id = self._row_id_at(row, table=table)
+        if row_id is None:
+            return None
+        entry = RowEntry(table, row, row_id, self._label_at_row(row, table=table))
+        rows = getattr(self.config_for_rows([entry]), "rows", ())
+        return rows[0] if rows else None
+
     def ownership_config_for_rows(self, rows: Sequence[RowEntry]) -> object:
         """Return configuration rows used for duplicate-label ownership and rename checks.
 

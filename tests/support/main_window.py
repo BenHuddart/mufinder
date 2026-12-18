@@ -377,7 +377,12 @@ def stage_muon_relaxation_row(
         output_directory=doc.project_root / "files" / "muon_relaxation",
     )
     doc.ui_state[window._ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
-    doc.ui_state["muon_relaxation_form"] = serialize_muon_relaxation_config(config)
+    form = serialize_muon_relaxation_config(config)
+    # The page's form names a row's position as the page does, so the page
+    # shows the rows the definition stores.
+    for row_state in form["rows"]:
+        row_state["fractional_position"] = row_state["initial_fractional_position"]
+    doc.ui_state["muon_relaxation_form"] = form
 
 
 def capture_failed_job_dialogs(

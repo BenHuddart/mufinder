@@ -41,6 +41,7 @@ from uuid import UUID
 from mufinder.castep_io.cell_parser import ParsedCell
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.constants import IMPORTED_JOB_TAG
+from mufinder.persistence.codec import uuid_or_none
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -1212,6 +1213,44 @@ class WorkflowJobController:
         ]
         return max(candidates, key=ran_at, default=None)
 
+    def earlier_row_for_job(self, job: Job) -> object | None:
+        """Return the row an earlier configuration bound ``job`` to, if it ran last.
+
+        Only a row that holds no job in the active definition, bound to ``job``
+        in a definition sharing the active one's folders
+        (:meth:`folder_sharing_definitions`), with ``job`` the last to run in
+        its folder (:meth:`last_run_in_folder`): the run the row's next run
+        continues or starts again. ``None`` otherwise. The bindings are read
+        first, so a job whose row holds a later job costs no row states.
+        """
+
+        active = self.active_definition()
+        if active is None:
+            return None
+        scoped = self.folder_sharing_definitions(active)
+        bound = {
+            str(key)
+            for definition in (self.row_definitions() if scoped is None else scoped)
+            if isinstance(mapping := definition.parameters.get(self.mapping_name), dict)
+            for key, value in mapping.items()
+            if str(value) == str(job.id)
+        }
+        held = active.parameters.get(self.mapping_name)
+        held = held if isinstance(held, dict) else {}
+        jobs = document.jobs if (document := self._context.document()) is not None else {}
+        if not bound or any(uuid_or_none(held.get(key)) in jobs for key in bound):
+            return None
+        last = self.last_run_in_folder(job)
+        if last is not None and last.id != job.id:
+            return None
+        for key in self.build_states():
+            matches = self.row_key_matcher({str(key)})
+            if any(
+                matches(name) and self.binding_fits(str(key), job.id) for name in bound
+            ) and not self.jobs_for_keys([key]):
+                return key
+        return None
+
     def _row_job_ids(
         self,
         keys: Collection[str],
@@ -1827,6 +1866,40 @@ class WorkflowJobController:
         """Return whether submission may proceed. Default: always."""
 
         return True
+
+    def store_shown_configuration(self, keys: Sequence[object]) -> bool:
+        """Store the configuration the page shows, as its ``Run`` does before submitting ``keys``.
+
+        A page that keeps a ``Configure…`` edit until its rows run (the row,
+        relaxation and sweep pages) stores it here, after the checks its
+        ``Run`` makes (each warns). Returns whether to go on and submit.
+        Default: nothing to store, as on a page whose ``Configure…`` stores
+        each edit when it is made.
+        """
+
+        del keys
+        return True
+
+    def run_rows(
+        self,
+        keys: Sequence[object],
+        *,
+        target: Literal["local", "cluster"],
+        default_cluster_name: str | None = None,
+    ) -> bool:
+        """Run rows ``keys`` on ``target`` as the page's ``Run`` does; return whether any was submitted.
+
+        :meth:`store_shown_configuration`, then :meth:`submit`, so a row edited
+        and not run since runs with its edit, and whether its job can continue
+        is decided on the row as shown. The Job Dashboard's ``Resubmit…`` runs
+        a job's row through this.
+        """
+
+        self._last_submit_dispatched = False
+        if not self.store_shown_configuration(keys):
+            return False
+        self.submit(list(keys), target=target, default_cluster_name=default_cluster_name)
+        return self._last_submit_dispatched
 
     def completed_jobs_to_run_again(self, plan: WorkflowSubmissionPlan) -> list[Job]:
         """Return the plan's completed jobs that start again, replacing their results.
