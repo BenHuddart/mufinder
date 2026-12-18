@@ -200,6 +200,15 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``mkdtemp`` avoids a second scan of all earlier tests' directories.
   The harness shares read-only syntax trees keyed by source text between
   checks and releases them at module teardown.
+- **Theme restoration.** Tests that use ``restore_app_theme`` save the
+  application's style before changing it. The per-test Qt cleanup deletes
+  the test's windows before restoring that style, so Qt does not restyle
+  widgets that are about to disappear. The restoration also detaches any
+  event filters installed while reapplying a theme.
+- **Local SSH tests.** The loopback server stops accepting connections and
+  waits for the listener to finish registering any negotiated transport
+  before closing the transports. Channel workers poll every 50 ms and
+  shutdown checks that the listener, channel and forwarding threads exited.
 
 Test cost
 ~~~~~~~~~
@@ -214,6 +223,11 @@ Test cost
   use labelled subtests with fresh patches and compare the original snapshot
   after each attempt. The planned-job tests do this for ready, ended and
   mixed row selections. Cases that change the project get a fresh window.
+- The energy-barrier drift tests compute the undrifted reference once per
+  group and check each direction in a named subtest. Each direction still
+  runs every magnitude in its sweep. For muonium hopping between images
+  of site A in CoF2 the two directions run as separate tests so each has
+  its own timeout and can run on a different worker.
 - A test that needs more than about a second locally says why in a comment,
   and uses the smallest structure and grid that still shows the behaviour.
 - ``--timeout=60`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
@@ -344,7 +358,9 @@ the count label, the jobs, cancellation requests, the files under ``files/``,
 the stored form and definitions, and whether the project has unsaved changes.
 A clause's variants (its entry points, keys or answers) run as subtests in one
 scene: each sets the selection it starts from and otherwise leaves the page
-as it found it.
+as it found it. The dashboard read-count checks reset the counters and
+menu patches for redraw, context menu, row button and resubmission, and
+compare the project with the same snapshot after each action.
 
 ``tests/app/test_parameter_dialog_baseline.py`` opens each workflow's
 parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that

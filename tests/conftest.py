@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 from collections.abc import Generator, Iterator
+from contextlib import ExitStack
 import gc
 import os
 from pathlib import Path
@@ -314,7 +315,15 @@ def fresh_focus_tracker(qapp: QApplication) -> None:
 
 
 @pytest.fixture
-def restore_app_theme(qapp: QApplication) -> Iterator[QApplication]:
+def _after_qt_cleanup() -> Iterator[ExitStack]:
+    """Restore application state after the per-test cleanup has deleted the widgets."""
+
+    with ExitStack() as callbacks:
+        yield callbacks
+
+
+@pytest.fixture
+def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QApplication:
     """Snapshot and restore the QApplication's exact theme and style state around a test.
 
     On a fresh pytest worker where ``apply_theme`` has not yet run, ``current_palette()``
@@ -336,28 +345,27 @@ def restore_app_theme(qapp: QApplication) -> Iterator[QApplication]:
     previous_style = qapp.style().objectName() if qapp.style() is not None else ""
     previous_theme_palette = theme_module._CURRENT_PALETTE
     previous_type_scale = theme_module._CURRENT_TYPE_SCALE
-    try:
-        yield qapp
-    finally:
-        if not previous_sheet:
-            cleanup_theme_runtime(qapp)
-            if previous_style:
-                qapp.setStyle(previous_style)
-            qapp.setStyleSheet("")
-            qapp.setPalette(previous_palette)
-            qapp.setFont(previous_font)
-            theme_module._CURRENT_PALETTE = previous_theme_palette
-            theme_module._CURRENT_TYPE_SCALE = previous_type_scale
-        else:
+
+    # Changing the application style repolishes every live widget. Wait until
+    # the windows are gone, even if the test or its cleanup raised.
+    @_after_qt_cleanup.callback
+    def restore() -> None:
+        if previous_sheet:
             apply_theme(qapp, previous_theme_palette.mode)
-            if qapp.styleSheet() != previous_sheet:
-                qapp.setStyleSheet(previous_sheet)
-            if qapp.font() != previous_font:
-                qapp.setFont(previous_font)
-            theme_module._CURRENT_PALETTE = previous_theme_palette
-            theme_module._CURRENT_TYPE_SCALE = previous_type_scale
+            # apply_theme installs event filters. Teardown has already run.
+            cleanup_theme_runtime(qapp)
+        elif previous_style:
+            qapp.setStyle(previous_style)
+        if qapp.styleSheet() != previous_sheet:
+            qapp.setStyleSheet(previous_sheet)
+        qapp.setPalette(previous_palette)
+        qapp.setFont(previous_font)
+        theme_module._CURRENT_PALETTE = previous_theme_palette
+        theme_module._CURRENT_TYPE_SCALE = previous_type_scale
         QToolTip.setPalette(previous_tooltip_palette)
-        qapp.processEvents()
+        _drain_qt_deferred_deletes(qapp)
+
+    return qapp
 
 
 @pytest.fixture
@@ -406,7 +414,7 @@ def without_session_garbage_collector(qapp: QApplication) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _cleanup_qt_state_per_test(
-    request: pytest.FixtureRequest, _fake_pyvista_qt_backend: None
+    request: pytest.FixtureRequest, _fake_pyvista_qt_backend: None, _after_qt_cleanup: ExitStack
 ) -> Iterator[None]:
     """Ensure Qt widgets and filters from one test do not leak into the next.
 

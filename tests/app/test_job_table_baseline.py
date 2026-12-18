@@ -142,7 +142,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "configure_selected_opens_selection": (),
     "completed_row_dialog_read_only": (),
     "resubmit_writes_what_run_writes": (),
-    "dashboard_redraw_reads_rows_once": (),
+    "dashboard_redraw_reads_rows_once": ("redraw", "menu", "row_button", "resubmit"),
     "accessible_names": (),
     "blank_row_controls_named": (),
     "status_colors_follow_theme": (),
@@ -593,9 +593,8 @@ def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
 
 
 @pytest.mark.parametrize("name", cases("dashboard_redraw_reads_rows_once"))
-@pytest.mark.parametrize("via", ["redraw", "menu", "row_button", "resubmit"])
 def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_lists(
-    window, tmp_path, monkeypatch, name, via
+    window, tmp_path, monkeypatch, name, subtests
 ) -> None:
     """Finding every ended job's row costs one read of the page, not one per job.
 
@@ -619,7 +618,7 @@ def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_list
     ]
     require(len(shown) == 6, "the failed jobs and their copies are on the dashboard")
     select_table_rows(dashboard.table, shown)
-    install_fake_menus(monkeypatch)
+    before = snapshot(scene)
     for controller in window._workflow_controllers:
         monkeypatch.setattr(controller, "run_rows", lambda *_a, **_k: None)
     reads: Counter[tuple[int, str]] = Counter()
@@ -633,20 +632,32 @@ def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_list
             monkeypatch.setattr(controller, method, counted)
     rows = scene.table.rowCount()
 
-    if via == "redraw":
-        dashboard.refresh()
-    elif via == "menu":
-        require(dashboard._open_context_menu_on_row(shown[0], QPoint()) is not None, "a menu")
-    elif via == "row_button":
-        button = dashboard.table.cellWidget(shown[0], dashboard.ACTION_COLUMN).row_controls[0]
-        button.selection_snapshot_rows = tuple(shown)
-        dashboard.dispatch_action(button, dashboard.job_id_at_row(shown[0]), "resubmit")
-    else:
-        window._jobs._on_resubmit_from_dashboard(sorted(asked))
+    def check(via: str) -> None:
+        select_table_rows(dashboard.table, shown)
+        with monkeypatch.context() as patch:
+            install_fake_menus(patch)
+            reads.clear()
+            if via == "redraw":
+                dashboard.refresh()
+            elif via == "menu":
+                require(
+                    dashboard._open_context_menu_on_row(shown[0], QPoint()) is not None, "a menu"
+                )
+            elif via == "row_button":
+                button = dashboard.table.cellWidget(shown[0], dashboard.ACTION_COLUMN).row_controls[
+                    0
+                ]
+                patch.setattr(button, "selection_snapshot_rows", tuple(shown))
+                dashboard.dispatch_action(button, dashboard.job_id_at_row(shown[0]), "resubmit")
+            else:
+                window._jobs._on_resubmit_from_dashboard(sorted(asked))
 
-    for controller in window._workflow_controllers:
-        assert reads[(id(controller), "build_states")] <= 2, type(controller).__name__
-        assert reads[(id(controller), "jobs_for_keys")] <= rows + 1, type(controller).__name__
+        for controller in window._workflow_controllers:
+            assert reads[(id(controller), "build_states")] <= 2, type(controller).__name__
+            assert reads[(id(controller), "jobs_for_keys")] <= rows + 1, type(controller).__name__
+        _assert_unchanged(before, snapshot(scene), when=via)
+
+    each_variant(subtests, "dashboard_redraw_reads_rows_once", name, check)
 
 
 # ------------------------------------------------------------------- configuring

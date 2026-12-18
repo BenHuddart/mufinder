@@ -11,7 +11,12 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QProgressDialog, QWidget
 
-from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call, wait_for_event
+from mufinder.app.blocking_call import (
+    _POLL_INTERVAL_MS,
+    BlockingCallCancelled,
+    run_blocking_call,
+    wait_for_event,
+)
 
 
 def _busy_dialogs() -> list[QProgressDialog]:
@@ -341,11 +346,18 @@ def test_run_blocking_call_confirm_cancel_keeps_waiting_when_declined_and_cancel
     # 2. If the worker finishes while a modal confirmation dialog is open, it is dismissed automatically.
     release_fast = threading.Event()
     dismissed: list[int] = []
+    active_while_waiting: list[bool] = []
 
     def _modal_confirm_dismissed_by_worker(progress) -> bool:
         box = QDialog(progress)
         box.setModal(True)
-        QTimer.singleShot(20, release_fast.set)
+
+        def finish_worker() -> None:
+            active_while_waiting.append(QApplication.activeModalWidget() is box)
+            release_fast.set()
+
+        # Let the busy dialog poll while the confirmation is still open.
+        QTimer.singleShot(3 * _POLL_INTERVAL_MS, finish_worker)
         code = box.exec()
         dismissed.append(code)
         return code == int(QDialog.DialogCode.Accepted)
@@ -362,6 +374,7 @@ def test_run_blocking_call_confirm_cancel_keeps_waiting_when_declined_and_cancel
             confirm_cancel=_modal_confirm_dismissed_by_worker,
         )
         assert result == "finished-during-confirm"
+        assert active_while_waiting == [True]
         assert dismissed == [int(QDialog.DialogCode.Rejected)]
     finally:
         poller_fast.stop()
