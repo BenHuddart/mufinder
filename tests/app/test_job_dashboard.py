@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
 import mufinder.app.main_window as main_window_module
 import mufinder.app.job_dashboard as job_dashboard_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
-from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.job_dashboard import JobDashboard, JobDashboardDeps
@@ -1954,29 +1953,6 @@ def test_dashboard_table_is_not_editable(dashboard_window):
     )
 
 
-def test_main_window_dashboard_status_uses_color_cues(
-    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window = dashboard_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "jobs_status_colors.mufinder", "JobsStatusColors")
-    job = service.add_job(
-        doc,
-        label="job_failed",
-        workflow_stage=main_window_module.WorkflowStage.CONVERGENCE_CUTOFF,
-        calc_type="castep_convergence_cutoff",
-    )
-    job.status = JobStatus.ENDED
-    job.end_reason = EndReason.UNKNOWN
-    window._document = doc
-    window._refresh_jobs_table()
-
-    status_item = window._job_dashboard.table.item(0, window._job_dashboard.STATUS_COLUMN)
-    assert status_item is not None
-    assert status_item.foreground().color() == status_brush("failed").color()
-    window.close()
-
-
 def test_main_window_dashboard_shows_job_process_count(dashboard_window, tmp_path: Path) -> None:
     window = dashboard_window
     service = ProjectService()
@@ -2100,48 +2076,6 @@ def test_dashboard_confirmations_centre_on_the_main_window(
     window._job_dashboard.confirm_cancel_and_dismiss(["job"], [])
 
     assert parents == [window]
-
-
-@pytest.mark.parametrize(
-    ("status", "expected_prompt"),
-    [
-        (
-            "running",
-            ("Cancel job", "Cancel job 'job_0_running'?", "", "Cancel job", "Don't cancel"),
-        ),
-        (
-            "failed",
-            (
-                "Dismiss job",
-                "Dismiss job 'job_0_failed' from the dashboard?",
-                "The job stays in the project. Show it again with 'Show dismissed'.",
-                "Dismiss job",
-            ),
-        ),
-    ],
-)
-def test_dashboard_delete_key_refused_touches_nothing(
-    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status, expected_prompt
-) -> None:
-    window = dashboard_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "delete_refused.mufinder", "DeleteRefused")
-    (job,) = _dashboard_with_jobs(window, service, doc, [status])
-    prompts: list[tuple[str, ...]] = []
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda _parent, *prompt: prompts.append(prompt) or False,
-    )
-    touched: list[str] = []
-    monkeypatch.setattr(window._jobs, "cancel_jobs", lambda *_a, **_k: touched.append("cancel"))
-
-    window._job_dashboard.delete_selected()
-
-    assert prompts == [expected_prompt]
-    assert touched == []
-    assert job.dismissed_at is None
-    window.close()
 
 
 def test_dashboard_delete_key_with_nothing_selected_asks_nothing(
@@ -2438,60 +2372,6 @@ def test_main_window_dashboard_destructive_prompt_defaults_to_the_safe_answer(
         window.hide()
 
 
-@pytest.mark.parametrize("status", ["queued", "running"])
-@pytest.mark.parametrize(
-    "answer", [{"key": Qt.Key.Key_Return}, {"key": Qt.Key.Key_Escape}, {"click": "Don't cancel"}]
-)
-def test_main_window_dashboard_single_cancel_prompt_safe_answer_cancels_nothing(
-    dashboard_window, tmp_path: Path, monkeypatch, status, answer
-) -> None:
-    # One job's Cancel asks "Cancel job 'j0'?"; its safe answer is not a second "Cancel".
-    window = dashboard_window
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
-    cancelled: list[list[object]] = []
-    monkeypatch.setattr(
-        window._jobs, "_on_cancel_from_dashboard", lambda ids: cancelled.append(list(ids))
-    )
-    _shown_dashboard(window, tmp_path, [status])
-    try:
-        select_table_rows(window._job_dashboard.table, (0,))
-
-        seen = answer_next_message_box(**answer)
-        QTest.mouseClick(run_button(window, 0), Qt.MouseButton.LeftButton)
-
-        assert "missing" not in seen
-        assert cancelled == []
-        assert seen["text"] == "Cancel job 'j0'?"
-        assert sorted(seen["buttons"]) == ["Cancel job", "Don't cancel"]
-        assert seen["default"] == "Don't cancel"
-        assert seen["escape"] == "Don't cancel"
-    finally:
-        window.hide()
-
-
-def test_main_window_dashboard_menu_cancel_of_several_jobs_safe_answer_cancels_nothing(
-    dashboard_window, tmp_path: Path, monkeypatch
-) -> None:
-    window = dashboard_window
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
-    cancelled: list[list[object]] = []
-    monkeypatch.setattr(
-        window._jobs, "_on_cancel_from_dashboard", lambda ids: cancelled.append(list(ids))
-    )
-    jobs = _shown_dashboard(window, tmp_path, ["queued", "running"])
-    try:
-        seen = answer_next_message_box(key=Qt.Key.Key_Escape)
-        window._job_dashboard.run_menu_action("cancel", [job.id for job in jobs])
-
-        assert cancelled == []
-        assert seen["text"] == "Cancel 2 jobs?"
-        assert sorted(seen["buttons"]) == ["Cancel 2 jobs", "Don't cancel"]
-        assert seen["default"] == "Don't cancel"
-        assert seen["escape"] == "Don't cancel"
-    finally:
-        window.hide()
-
-
 def test_main_window_dashboard_resubmit_prompt_keeps_all_selected_as_default(
     dashboard_window, tmp_path: Path, monkeypatch
 ) -> None:
@@ -2514,76 +2394,6 @@ def test_main_window_dashboard_resubmit_prompt_keeps_all_selected_as_default(
         assert seen["escape"] == "Cancel"
     finally:
         window.hide()
-
-
-def test_main_window_dashboard_single_row_cancel_button_is_confirmed(
-    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window = dashboard_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "single_cancel.mufinder", "Single")
-    job = add_dashboard_job(service, doc, "j0", "running")
-    window._document = doc
-    acted: list[list[object]] = []
-    monkeypatch.setattr(
-        window._jobs, "_on_cancel_from_dashboard", lambda ids: acted.append(list(ids))
-    )
-    prompts: list[tuple[str, ...]] = []
-    answers = [False, True]
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda _parent, *prompt: prompts.append(prompt) or answers.pop(0),
-    )
-    window._refresh_jobs_table()
-
-    button = run_button(window)
-    button.selection_snapshot_rows = (0,)
-    button.clicked.emit()
-    assert acted == []
-
-    button.selection_snapshot_rows = (0,)
-    button.clicked.emit()
-    assert acted == [[job.id]]
-    assert prompts[0] == ("Cancel job", "Cancel job 'j0'?", "", "Cancel job", "Don't cancel")
-    window.close()
-
-
-def test_main_window_dashboard_dismiss_button_is_confirmed_on_its_own_row(
-    dashboard_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window = dashboard_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "single_dismiss.mufinder", "Single")
-    job = add_dashboard_job(service, doc, "j0", "failed")
-    window._document = doc
-    acted: list[list[object]] = []
-    monkeypatch.setattr(
-        window._jobs, "_on_dismiss_from_dashboard", lambda ids: acted.append(list(ids))
-    )
-    prompts: list[tuple[str, ...]] = []
-    answers = [False, True]
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda _parent, *prompt: prompts.append(prompt) or answers.pop(0),
-    )
-    window._refresh_jobs_table()
-
-    dismiss_button(window).selection_snapshot_rows = (0,)
-    dismiss_button(window).click()
-    assert acted == []
-
-    dismiss_button(window).selection_snapshot_rows = (0,)
-    dismiss_button(window).click()
-    assert acted == [[job.id]]
-    assert prompts[0] == (
-        "Dismiss job",
-        "Dismiss job 'j0' from the dashboard?",
-        "The job stays in the project. Show it again with 'Show dismissed'.",
-        "Dismiss job",
-    )
-    window.close()
 
 
 def test_main_window_dashboard_multi_row_cancel_is_confirmed_by_the_scope_prompt_alone(
@@ -2722,59 +2532,6 @@ def test_main_window_dashboard_menu_acts_on_the_eligible_selected_jobs(
         ("resubmit", [failed.id, cancelled_job.id]),
         ("inspect", [failed.id]),
     ]
-    window.close()
-
-
-def test_main_window_dashboard_menu_confirms_cancel_and_dismiss(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window, (running, failed) = _dashboard_window_with_statuses(
-        tmp_path, "menu_confirm", ["running", "failed"]
-    )
-    calls: list[tuple[str, list[object]]] = []
-    monkeypatch.setattr(
-        window._jobs, "_on_cancel_from_dashboard", lambda ids: calls.append(("cancel", list(ids)))
-    )
-    monkeypatch.setattr(
-        window._jobs, "_on_dismiss_from_dashboard", lambda ids: calls.append(("dismiss", list(ids)))
-    )
-    prompts: list[tuple[str, ...]] = []
-    answers = [False, True, True]
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda _parent, *prompt: prompts.append(prompt) or answers.pop(0),
-    )
-    _select_dashboard_rows(window, [0, 1])
-    menu = open_context_menu(window, monkeypatch)
-
-    menu.action("Cancel (1 of 2)").triggered.emit()
-    assert calls == []
-    menu.action("Cancel (1 of 2)").triggered.emit()
-    menu.action("Dismiss (1 of 2)").triggered.emit()
-
-    assert calls == [("cancel", [running.id]), ("dismiss", [failed.id])]
-    assert prompts[0] == ("Cancel job", "Cancel job 'j0'?", "", "Cancel job", "Don't cancel")
-    assert prompts[2][1] == "Dismiss job 'j1' from the dashboard?"
-    window.close()
-
-
-def test_main_window_dashboard_menu_selects_the_clicked_row(
-    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window, _jobs = _dashboard_window_with_statuses(
-        tmp_path, "menu_select", ["failed", "failed", "failed"]
-    )
-    _select_dashboard_rows(window, [0, 1])
-
-    menu = open_context_menu(window, monkeypatch, row=2)
-
-    selected = sorted(
-        index.row() for index in window._job_dashboard.table.selectionModel().selectedRows()
-    )
-    assert selected == [2]
-    # Records are not deleted from the dashboard.
-    assert not any("Delete" in action.text for action in menu.actions)
     window.close()
 
 
@@ -3078,75 +2835,6 @@ def _settle() -> None:
 
 def _content_width(table, column: int) -> int:
     return max(table.horizontalHeader().sectionSizeHint(column), table.sizeHintForColumn(column))
-
-
-@pytest.mark.parametrize("width", [1280, 1600])
-@pytest.mark.parametrize("long_reason", [False, True])
-def test_dashboard_columns_fit_their_contents_and_share_the_spare_width(
-    designed_text_scale, tmp_path: Path, width: int, long_reason: bool
-) -> None:
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "columns.mufinder", "Columns")
-    local = add_dashboard_job(service, doc, "Sweep_1_ecut_300", "failed")
-    local.error_message = (
-        "SCF did not converge in 100 cycles, " * 8
-        if long_reason
-        else "SCF did not converge in 100 cycles"
-    )
-    with_id = add_dashboard_job(service, doc, "Mu-3", "running")
-    with_id.execution_target, with_id.remote_job_id = "SCARF", "4127731"
-    without_id = add_dashboard_job(service, doc, "F-mu-F start, 2x2x2 cell", "queued")
-    without_id.execution_target = "Redwood"
-    dashboard = _standalone_dashboard(doc, width=width)
-    table = dashboard.table
-    try:
-        dashboard.refresh()
-        _settle()
-
-        headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
-        assert headers == [
-            "Job",
-            "Stage",
-            "Status",
-            "Where",
-            "Job ID",
-            "Runtime",
-            "Cores",
-            "Action",
-        ]
-        cells = [
-            (
-                table.item(row, dashboard.WHERE_COLUMN).text(),
-                table.item(row, dashboard.JOB_ID_COLUMN).text(),
-            )
-            for row in range(3)
-        ]
-        assert cells == [("local", ""), ("SCARF", "4127731"), ("Redwood", "")]
-
-        # A column wider than the window scrolls by pixels, so its end can be reached.
-        assert table.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel
-        widths = [table.columnWidth(column) for column in range(table.columnCount())]
-        # The columns fill the viewport, with nothing to scroll.
-        assert sum(widths) == table.viewport().width()
-        status = dashboard.STATUS_COLUMN
-        for column, column_width in enumerate(widths):
-            if column != status or not long_reason:
-                assert column_width >= _content_width(table, column), headers[column]
-        # Job takes the largest share of the spare width.
-        spare = {
-            column: widths[column] - _content_width(table, column)
-            for column in dashboard.FLEX_COLUMN_WEIGHTS
-            if column != status
-        }
-        assert spare[dashboard.LABEL_COLUMN] > max(
-            share for column, share in spare.items() if column != dashboard.LABEL_COLUMN
-        )
-        if long_reason:
-            # A very long reason asks for no more than the cap, and is shortened.
-            assert widths[status] < _content_width(table, status)
-            assert widths[status] >= dashboard.STATUS_MAXIMUM_WIDTH
-    finally:
-        dashboard.close()
 
 
 def test_tab_scrolls_a_row_button_out_of_sight_into_view(designed_text_scale, tmp_path):

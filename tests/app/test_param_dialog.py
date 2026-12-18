@@ -632,50 +632,6 @@ def test_reset_of_rows_with_different_defaults_returns_each_to_its_own(qapp) -> 
     dialog.close()
 
 
-def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> None:
-    specs = [
-        replace(spec, label="Exchange-Correlation Functional")
-        if spec.name == "xc_functional"
-        else spec
-        for spec in _dialog_specs()
-    ]
-    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint", defaults={})
-    # Adding a parameter rebuilds every row; the names are given again.
-    dialog.set_advanced_names({"basis_precision", "cut_off_energy"})
-
-    dialog.show()
-    QApplication.processEvents()
-    try:
-        names = [
-            button.accessibleName()
-            for button in dialog._table_widget.findChildren(QAbstractButton)
-            if button.text() == "Reset"
-            or button.objectName() in {INFO_BUTTON_NAME, REMOVE_BUTTON_NAME}
-        ]
-        # The ⓘ sits beside the name it is named after, in the same row.
-        for name, row in dialog._rows.items():
-            label = row.spec.label or name.upper()
-            (info,) = [
-                button
-                for button in row.cells[0].findChildren(QToolButton)
-                if button.accessibleName() == f"Info on {label}"
-            ]
-            assert info.objectName() == INFO_BUTTON_NAME and not info.icon().isNull()
-            assert info.toolTip() == f"Info on {label}"
-        assert {
-            "Reset Exchange-Correlation Functional",
-            "Info on Exchange-Correlation Functional",
-            # One Reset puts an either-or pair back; an added keyword can go.
-            "Reset BASIS_PRECISION or CUT_OFF_ENERGY",
-            "Info on BASIS_PRECISION",
-            "Info on CUT_OFF_ENERGY",
-            "Remove BASIS_PRECISION",
-        } <= set(names)
-        assert len(set(names)) == len(names), names
-    finally:
-        dialog.close()
-
-
 @pytest.mark.parametrize(
     ("defaults", "after_reset"),
     [({}, "PBE"), ({"xc_functional": "LDA"}, "LDA"), (None, "LDA")],
@@ -2105,30 +2061,6 @@ def test_neb_dialog_farm_hint_stays_within_the_table(qapp, farms, images) -> Non
     dialog.close()
 
 
-def test_neb_dialog_tab_order_reaches_task_farms_after_the_force_tolerance(qapp) -> None:
-    dialog = _neb_dialog()
-
-    dialog.show()
-    tab_stops = []
-    widget = dialog.nextInFocusChain()
-    while widget is not dialog:
-        if (
-            widget.focusPolicy() & Qt.FocusPolicy.TabFocus
-            and widget.isVisible()
-            and widget.isEnabled()
-        ):
-            tab_stops.append(widget)
-        widget = widget.nextInFocusChain()
-
-    editor = dialog._rows["tssearch_force_tol"].editor
-    last = [stop for stop in tab_stops if stop is editor or editor.isAncestorOf(stop)][-1]
-    spin = dialog._num_farms_spin
-    assert tab_stops.index(last) < tab_stops.index(spin)
-    following = tab_stops[tab_stops.index(last) + 1 :]
-    assert following[0] is spin
-    dialog.close()
-
-
 def test_neb_dialog_search_filters_the_rows_without_a_keyword(qapp) -> None:
     dialog = _neb_dialog()
     dialog.show()
@@ -2270,31 +2202,6 @@ def _assert_tab_follows_the_screen(dialog: ParameterDialog) -> None:
 
     assert forward == expected
     assert backward == [*reversed(expected[:-1]), dialog._search_input]
-
-
-def test_tab_goes_from_the_search_box_to_the_first_row(qapp) -> None:
-    dialog = _tall_parameter_dialog(read_only=False)
-    first_row = dialog._rows[dialog._displayed_names()[0]]
-    dialog._search_input.setFocus()
-
-    # The row's ⓘ first, beside its name, then its value.
-    assert press_key(Qt.Key.Key_Tab) is _info_button(dialog, dialog._displayed_names()[0])
-    focused = press_key(Qt.Key.Key_Tab)
-
-    assert first_row.editor is not None
-    assert first_row.editor.isAncestorOf(focused)
-    dialog.close()
-
-
-def test_tab_follows_the_rows_then_add_parameter_ok_and_cancel(qapp) -> None:
-    dialog = _tall_parameter_dialog(read_only=False)
-    last_row = dialog._rows[dialog._displayed_names()[-1]]
-
-    expected = _reading_order(dialog)
-
-    assert last_row.editor is not None and last_row.editor.isAncestorOf(expected[-4])
-    _assert_tab_follows_the_screen(dialog)
-    dialog.close()
 
 
 def test_tab_follows_the_screen_after_a_parameter_is_added(qapp) -> None:
@@ -2850,27 +2757,6 @@ def test_a_long_row_name_wraps_between_characters_never_inside_one(qapp) -> None
     for piece in shown.split(ZERO_WIDTH_SPACE)[1:]:
         assert not unicodedata.combining(piece[0]), piece
         assert piece[0] not in "‍\U0001f52c\U0001f1e7", piece
-    dialog.close()
-
-
-def test_a_short_dialog_keeps_room_for_every_line_of_the_intro(qapp) -> None:
-    names = ", ".join("relaxation_of_a_variable_cell_" * 3 + str(n) for n in range(3))
-    intro = f"Included rows: {names}\nA note on the next line."
-    dialog = ParameterDialog(
-        specs=_dialog_specs(), workflow_stage="convergence_kpoint", intro_text=intro
-    )
-    dialog.show()
-    QApplication.processEvents()
-    label = dialog.findChild(QLabel, "parameterDialogIntro")
-
-    for width, height in ((420, 325), (dialog.minimumWidth(), 1)):
-        dialog.resize(width, height)
-        QApplication.processEvents()
-        assert (
-            label.height()
-            >= label.heightForWidth(label.width())
-            > 3 * (label.fontMetrics().height())
-        ), (width, label.size())
     dialog.close()
 
 

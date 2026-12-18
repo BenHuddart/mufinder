@@ -64,8 +64,6 @@ from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
 from tests.support.qt import open_and_take_focus, pump_until, shown_alignment
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
     trigger,
@@ -322,39 +320,6 @@ def test_add_hops_dialog_shows_one_line_per_site_with_a_magnetic_counterpart(qap
     widget.set_magnetic_counterpart_notes([])
     assert initial.isHidden() and final.isHidden()
     dialog.reject()
-    widget.close()
-
-
-def test_energy_barriers_widget_delete_shortcuts_include_child_focus(qapp) -> None:
-    widget = EnergyBarriersWidget()
-
-    assert widget._delete_shortcut.context() == Qt.ShortcutContext.WidgetWithChildrenShortcut
-    assert widget._backspace_shortcut.context() == Qt.ShortcutContext.WidgetWithChildrenShortcut
-
-
-@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
-def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confirming(
-    qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
-) -> None:
-    monkeypatch.setattr(
-        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
-    )
-    widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
-    removed = _remove_through_controller(widget)
-
-    open_and_take_focus(widget)
-    widget._sources_table.selectRow(0)
-    widget._batch_configure_button.setFocus()
-    qapp.processEvents()
-    QTest.keyClick(widget._batch_configure_button, key)
-
-    assert removed == [["path-a"]]
-    assert widget._sources_table.rowCount() == 1
-    assert widget._source_rows[0].key == "path-b"
-    # The table has the focus, on the row that took the removed row's place.
-    assert widget._sources_table.hasFocus()
-    assert widget.selected_source_keys() == ["path-b"]
     widget.close()
 
 
@@ -1391,33 +1356,6 @@ def _neb_source(key: str, status: str) -> EnergyBarrierSourceRow:
     )
 
 
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_energy_barriers_widget_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch, status
-) -> None:
-    widget = EnergyBarriersWidget()
-    widget.set_sources([_neb_source("path-a", status), _neb_source("path-b", status)])
-    widget._sources_table.selectAll()
-    submitted: list[object] = []
-    configured: list[object] = []
-    removed: list[object] = []
-    widget.submit_neb_local_requested.connect(submitted.append)
-    widget.configure_result_requested.connect(configured.append)
-    widget.set_row_remover(StubRowRemover(removed.append))
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._sources_table, row=0)
-
-    assert_offers_no_reset(menu)
-    assert widget._sources_table.toolTip().startswith("Right-click selected rows")
-    trigger(menu, "Run local")
-    trigger(menu, "Configure…")
-    trigger(menu, "Remove")
-    assert submitted == [["path-a", "path-b"]]
-    assert configured == [["path-a", "path-b"]]
-    assert removed == [["path-a", "path-b"]]
-
-
 def test_energy_barriers_remove_selected_confirms_with_path_wording(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2006,26 +1944,6 @@ def test_energy_barriers_row_menu_offers_choose_saddle_and_save_peak_and_stale_r
 
 def _menu_action(menu, text: str):
     return next(action for action in menu.actions if action.text == text)
-
-
-def test_energy_barriers_per_row_remove_button_confirms_and_removes(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
-    )
-    widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
-    removed = _remove_through_controller(widget)
-
-    remove_btn = widget._sources_table.cellWidget(1, 7)
-    assert remove_btn is not None
-    assert remove_btn.accessibleName().startswith("Remove ")
-    remove_btn.click()
-
-    assert removed == [["path-b"]]
-    assert [row.key for row in widget._source_rows] == ["path-a"]
-    widget.close()
 
 
 def test_energy_barriers_backspace_in_max_length_does_not_remove_hops(

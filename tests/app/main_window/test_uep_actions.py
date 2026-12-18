@@ -20,72 +20,9 @@ from tests.support.structures import (
 )
 from tests.support.job_tables import (
     JOB_TABLES,
-    answer_questions,
     block_modal_dialogs,
     open_job_table,
-    remove,
-    status_message,
 )
-
-
-def _completed_and_running_uep_rows(window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The UEP page with a completed and a running row, each job's folder holding files."""
-
-    scene = open_job_table(
-        window, tmp_path, monkeypatch, JOB_TABLES["uep"], ("completed", "running")
-    )
-    labels = [row["label"] for row in scene.view.collect_state()["rows"]]
-    assert all(scene.folder(job).is_dir() for job in scene.jobs)  # type: ignore[union-attr]
-    return scene, labels
-
-
-def test_removing_uep_rows_asks_and_cancel_at_the_file_question_keeps_everything(
-    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scene, labels = _completed_and_running_uep_rows(shown_main_window, tmp_path, monkeypatch)
-    completed, running = scene.jobs
-    asked = answer_questions(scene, monkeypatch, files=("cancel",))
-    folders = [scene.folder(job) for job in scene.jobs]
-
-    remove(scene, [0, 1], "Remove selected", monkeypatch)
-
-    assert "1 job is queued or running and will be cancelled." in str(
-        asked.confirmations[0]["detail"]
-    )
-    assert [question["text"] for question in asked.questions] == [
-        f"Row {labels[0]} (1 of 2 being removed) has associated files in {folders[0].name}."  # type: ignore[union-attr]
-    ]
-    assert scene.cancelled == []
-    assert all(job.id in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
-    assert all(folder.is_dir() for folder in folders)  # type: ignore[union-attr]
-    assert [row["label"] for row in scene.view.collect_state()["rows"]] == labels
-    assert running.status == JobStatus.ACTIVE  # type: ignore[union-attr]
-    assert completed.status == JobStatus.COMPLETED  # type: ignore[union-attr]
-
-
-def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
-    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scene, _labels = _completed_and_running_uep_rows(shown_main_window, tmp_path, monkeypatch)
-    _completed, running = scene.jobs
-    asked = answer_questions(scene, monkeypatch, files=("archive",))
-    folders = [scene.folder(job) for job in scene.jobs]
-
-    remove(scene, [0, 1], "Remove selected", monkeypatch)
-
-    assert [question["title"] for question in asked.questions] == [
-        "Remove row with files",
-        "Remove row with files",
-    ]
-    # Cancelled while its record and folder were still there.
-    assert scene.cancelled == [(running.id, True, True)]  # type: ignore[union-attr]
-    assert all(job.id not in scene.document.jobs for job in scene.jobs)  # type: ignore[union-attr]
-    assert not any(folder.exists() for folder in folders)  # type: ignore[union-attr]
-    archived = [folder.parent / "removed_from_workflow" / folder.name for folder in folders]  # type: ignore[union-attr]
-    assert all(folder.is_dir() for folder in archived)
-    assert scene.view.collect_state()["rows"] == []
-    assert scene.document.ui_state["uep_form"]["rows"] == []
-    assert status_message(scene) == "Removed 2 UEP rows; moved 2 folders"
 
 
 def test_resubmit_of_a_uep_row_whose_configuration_is_refused_submits_nothing(

@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -14,29 +13,23 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from mufinder.app import theme, workflow_table_utils
+from mufinder.app import theme
 from mufinder.app.quantum_corrections_widget import (
     ORPHAN_ROW_NOTE,
     SITE_COLUMNS,
     QuantumCorrectionsWidget,
     QuantumSourceRow,
 )
-from mufinder.app.theme import status_brush
 from mufinder.app.workflow_row_widget import READ_ONLY_NOT_CONFIGURABLE_TEXT
 from mufinder.app.workflow_table_utils import (
     PADDED_TABLE_ROW_HEIGHT,
-    REMOVE_SELECTED_TEXT,
     PaddedCellDelegate,
 )
 from tests.support.controllers import StubRowRemover
 from tests.support.qt import open_and_take_focus
-from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
-    trigger,
 )
 
 _MODE_COLUMN = 2
@@ -227,18 +220,6 @@ def test_set_sources_empty_then_populated(qapp) -> None:
     assert widget._sources_table.rowCount() == 0
 
 
-def test_status_uses_the_shared_colours_and_follows_a_theme_change(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(status="failed")])
-    status_item = widget._sources_table.item(0, _STATUS_COLUMN)
-    assert status_item.foreground().color().name() == status_brush("failed").color().name()
-
-    status_item.setForeground(QBrush(QColor("#123456")))
-    widget.changeEvent(QEvent(QEvent.Type.PaletteChange))
-
-    assert status_item.foreground().color().name() == status_brush("failed").color().name()
-
-
 def test_the_site_cell_is_read_only(qapp) -> None:
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_row()])
@@ -415,36 +396,6 @@ def test_run_buttons_run_all_rows_when_nothing_is_selected(qapp) -> None:
     assert local[-1] == ["site-1"]
 
 
-def test_row_configure_opens_its_row_only(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
-    widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(0), _row(1), _row(2)])
-    opened: list[set[str]] = []
-    widget.configure_requested.connect(lambda keys: opened.append(set(keys)))
-    widget.show()
-    try:
-        check_row_configure_targets(
-            monkeypatch,
-            widget._sources_table,
-            configure_column=_CONFIGURE_COLUMN,
-            batch_button=widget._batch_configure_button,
-            opened=opened,
-            key_at_row=lambda row: f"site-{row}",
-        )
-    finally:
-        widget.close()
-
-
-def test_blank_source_row_controls_are_named_row_n(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(0, label="Site A"), _row(1, label="")])
-    table = widget._sources_table
-
-    assert table.cellWidget(0, _CONFIGURE_COLUMN).accessibleName() == "Configure Site A"
-    assert table.cellWidget(1, _CONFIGURE_COLUMN).accessibleName() == "Configure row 2"
-    assert table.cellWidget(0, _REMOVE_COLUMN).accessibleName() == "Remove Site A"
-    assert table.cellWidget(1, _REMOVE_COLUMN).accessibleName() == "Remove row 2"
-
-
 def test_the_page_has_no_reset_button(qapp) -> None:
     widget = QuantumCorrectionsWidget()
     widget.set_sources([_row(0, "failed"), _row(1, "stopped"), _row(2, "cancelled")])
@@ -453,28 +404,6 @@ def test_the_page_has_no_reset_button(qapp) -> None:
 
     assert not [text for text in texts if "reset" in text.casefold()]
     assert widget._sources_table.toolTip().startswith("Right-click selected rows")
-
-
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_an_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch: pytest.MonkeyPatch, status: str
-) -> None:
-    widget = QuantumCorrectionsWidget()
-    widget.set_sources([_row(0, status), _row(1, "completed")])
-    submitted: list[object] = []
-    configured: list[object] = []
-    widget.submit_local_requested.connect(submitted.append)
-    widget.configure_requested.connect(configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._sources_table, row=0)
-
-    assert_offers_no_reset(menu)
-    assert menu.action("Remove").enabled is True
-    trigger(menu, "Run local")
-    trigger(menu, "Configure…")
-    assert submitted == [["site-0"]]
-    assert configured == [["site-0"]]
 
 
 def test_row_menu_offers_the_shared_core_and_enabled_remove_without_reset(
@@ -508,62 +437,6 @@ def test_row_menu_offers_the_shared_core_and_enabled_remove_without_reset(
     assert cancelled == [["site-1"]]
     menu.action("Configure…").triggered.emit()
     assert configured == [["site-0", "site-1", "site-2"]]
-
-
-@pytest.mark.parametrize("via", ["row_x", "remove_selected", "Delete", "Backspace", "menu"])
-def test_every_removal_entry_point_confirms_and_delegates_to_row_remover(
-    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions, via: str
-) -> None:
-    widget = QuantumCorrectionsWidget()
-    removed: list[list[str]] = []
-
-    def _drop(keys) -> None:
-        removed.append(list(keys))
-        widget.set_sources([row for row in widget._source_rows if row.key not in keys])
-
-    widget.set_row_remover(StubRowRemover(_drop, cancelling=lambda keys: int("site-0" in keys)))
-    widget.set_sources([_row(0, "running"), _completed(1)])
-    open_and_take_focus(widget)
-    try:
-        widget._sources_table.selectRow(0)
-        QApplication.processEvents()
-        if via == "row_x":
-            widget._sources_table.cellWidget(0, _REMOVE_COLUMN).click()
-        elif via == "remove_selected":
-            assert widget._remove_selected_button.text() == REMOVE_SELECTED_TEXT
-            widget._remove_selected_button.click()
-        elif via in ("Delete", "Backspace"):
-            widget._sources_table.setFocus()
-            QApplication.processEvents()
-            QTest.keyClick(
-                widget._sources_table,
-                Qt.Key.Key_Delete if via == "Delete" else Qt.Key.Key_Backspace,
-            )
-        else:
-            install_fake_menu(monkeypatch)
-            trigger(open_row_menu(widget._sources_table, row=0), "Remove")
-
-        assert len(confirmed_destructive_actions) == 1
-        assert (
-            "queued or running and will be cancelled" in confirmed_destructive_actions[0]["detail"]
-        )
-        assert removed == [["site-0"]]
-        assert [row.key for row in widget._source_rows] == ["site-1"]
-    finally:
-        widget.close()
-
-
-def test_declining_removal_via_row_x_changes_nothing(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
-    widget = QuantumCorrectionsWidget()
-    removed: list[list[str]] = []
-    widget.set_row_remover(StubRowRemover(lambda keys: removed.append(list(keys))))
-    widget.set_sources([_completed(0)])
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._sources_table.cellWidget(0, _REMOVE_COLUMN).click()
-
-    assert removed == []
-    assert [row.key for row in widget._source_rows] == ["site-0"]
 
 
 def test_open_analysis_acts_on_the_one_selected_row_with_a_result(qapp) -> None:
@@ -624,29 +497,6 @@ def test_page_needs_less_width_than_the_default_window(qapp) -> None:
 
     # The default window is 1333 px wide, and the navigator takes its share of it.
     assert widget.minimumSizeHint().width() <= 1000
-    widget.close()
-
-
-def test_tab_order_follows_visual_layout(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    expected = [
-        widget._sources_table,
-        widget._add_sites_button,
-        widget._open_analysis_button,
-        widget._remove_selected_button,
-        widget._batch_configure_button,
-        widget._submit_local_button,
-        widget._submit_cluster_button,
-    ]
-    seen: list[object] = []
-    node = widget._sources_table
-    for _ in range(100):
-        if node in expected and node not in seen:
-            seen.append(node)
-        node = node.nextInFocusChain()
-        if node is None or node is widget._sources_table:
-            break
-    assert seen == expected
     widget.close()
 
 

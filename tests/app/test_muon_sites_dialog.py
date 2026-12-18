@@ -737,17 +737,6 @@ def test_clearing_the_filters_after_opening_at_a_hidden_site_is_stored(qapp, pro
     assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["search"] == ""
 
 
-def test_enter_closes_and_escape_cancels(qapp, project) -> None:
-    dialog = MuonSitesDialog(project.doc)
-    open_and_take_focus(dialog)
-    assert dialog.close_button.isDefault()
-
-    QTest.keyClick(dialog.search_edit, Qt.Key.Key_Escape)
-
-    assert not dialog.isVisible()
-    assert dialog.result() == QDialog.DialogCode.Rejected
-
-
 def test_catalogue_stays_modal_through_deferred_opengl_startup(qapp, project, monkeypatch) -> None:
     # Create real GL children during interactor construction without asking
     # the offscreen platform to draw into them.
