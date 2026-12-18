@@ -87,11 +87,7 @@ class UEPWidget(RowTableWidget):
         "Analysis",
         "",
     )
-    _FLEX_COLUMN_WEIGHTS = {
-        _LABEL_COLUMN: 3,
-        _SUPERCELL_COLUMN: 3,
-        _TOTAL_ENERGY_COLUMN: 3,
-    }
+    _NUMBER_COLUMNS = (_TOTAL_ENERGY_COLUMN,)
 
     _WORKFLOW_STAGE = "uep"
     _PINNED_PARAMS = {"write_formatted_density": True}
@@ -271,14 +267,16 @@ class UEPWidget(RowTableWidget):
                 del stored[name]
         return stored
 
-    def _draft_params_for_row(self, row_id: int) -> dict[str, object]:
+    def _draft_params_for_row(
+        self, row_id: int, own: Mapping[str, object] | None = None
+    ) -> dict[str, object]:
         # The row's effective values reflect what would land in the rendered
         # .cell: only ONE of kpoint_mp_grid / kpoint_mp_spacing, never both.
         # The defaults carry the project grid; a row that chose spacing drops
         # it, and a supercell row without its own choice gets the grid rescaled
         # to its supercell.
         effective = dict(self._default_params)
-        row_values = self._row_parameter_values.get(row_id, {})
+        row_values = self._row_parameter_values.get(row_id, {}) if own is None else own
         effective.update(row_values)
         # A row's own cutoff or basis precision wins over the other's default.
         drop_explicit_conflicts(effective, self._specs_by_name, explicit_names=set(row_values))

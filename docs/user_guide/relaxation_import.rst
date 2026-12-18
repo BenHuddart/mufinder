@@ -142,8 +142,9 @@ What can be imported
 - When the project has no active muon-relaxation definition, the import creates
   one and makes it active.
 - Each imported row is labelled ``Imported <seed>``, with a suffix when that label
-  is already in use: ``Imported <seed> (2)``. The table's ``Label`` column widens to fit it, and its
-  tooltip gives it whole.
+  is already in use: ``Imported <seed> (2)``. The table's ``Label`` column widens to fit it as far
+  as the window allows; a long label claims only about 240 px of a narrow window
+  and is shortened with ``…``. Its tooltip gives it whole.
 - A ``.castep`` that repeats another of the same name byte for byte, as a copied
   results folder does, counts once. The per-image ``<seed>_farmNNN.castep``
   outputs of a task farm are not runs.

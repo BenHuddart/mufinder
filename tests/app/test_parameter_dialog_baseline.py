@@ -15,10 +15,12 @@ no parameter that is already a row in the dialog; Configure and Inspect
 titles follow one pattern, in sentence case (``docs/ui_text.rst``); the dialog
 names the rows it applies to; made as short as it goes at each of several
 widths from the narrowest, the dialog shows every wrapped line above and below
-its rows in full; at its least width every row's ``Reset`` and ``Info`` controls
-stay on show without a sideways scroll; OK is the default
+its rows in full; at its least width every row's ⓘ, and the ``Reset`` of
+every changed row, stay on show without a sideways scroll; OK is the default
 button and Escape cancels; a read-only dialog changes nothing when it is
-accepted. ``tests/app/test_accessible_names.py`` and
+accepted; and the row writes the same ``.cell`` and ``.param`` for the same
+settings, kept under ``tests/data/parameter_dialog_inputs/``, however the
+dialog shows them (a missing file is written and the test fails once). ``tests/app/test_accessible_names.py`` and
 ``tests/app/test_keyboard_baseline.py`` check a parameter dialog's names and Tab
 order on dialogs they build directly; this module opens each workflow's own.
 
@@ -31,17 +33,20 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 import mufinder.app
 import mufinder.app.param_dialog as param_dialog_module
+from mufinder.app import workflow_table_utils
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.workflow_parameters import SHARED_ROW_EXCEPTIONS
 from mufinder.castep_io.catalog_overrides import KNOWN_WORKFLOWS
+from mufinder.castep_io.types import ValueWithUnit
 from tests.support.job_tables import (
     JOB_TABLES,
     READY,
@@ -61,7 +66,9 @@ from tests.support.job_tables import (
 from tests.support.keyboard import DialogKeys
 from tests.support.parameter_dialogs import (
     add_parameter_offers,
+    choose_exclusive,
     cut_lines_at_the_shortest,
+    exclusive_names,
     hidden_row_controls_at_least_width,
     wrapped_lines,
 )
@@ -110,6 +117,7 @@ CLAUSES = (
     "row_controls_at_least_width",
     "ok_default_escape_cancels",
     "read_only_changes_nothing",
+    "written_inputs_unchanged",
 )
 
 
@@ -280,6 +288,11 @@ def test_every_row_control_stays_on_show_at_the_least_width(
     found: dict[str, object] = {}
 
     def _shrink(dialog: ParameterDialog) -> None:
+        # Changed rows show their Reset, which must stay on show too.
+        _other_choices(dialog)
+        found["resets"] = [
+            name for name, button in dialog._reset_buttons.items() if not button.isHidden()
+        ]
         try:
             found["hidden"] = hidden_row_controls_at_least_width(dialog)
         finally:
@@ -288,7 +301,7 @@ def test_every_row_control_stays_on_show_at_the_least_width(
 
     _open_dialog(scene, monkeypatch, rows=(0,), on_open=_shrink, accept=False)
 
-    require("hidden" in found, "the dialog was not measured")
+    require("hidden" in found and found["resets"], found)
     assert found["hidden"] == []
 
 
@@ -392,3 +405,101 @@ def test_every_shared_row_exception_names_a_dialog_here_a_shared_row_and_a_reaso
 def test_every_divergence_names_a_workflow_and_a_clause() -> None:
     for clause, workflow in KNOWN_DIVERGENCES:
         assert workflow in PARAMETER_DIALOGS and clause in CLAUSES, (clause, workflow)
+
+
+# ------------------------------------------------------------------- the written inputs
+
+#: Each workflow's written inputs, one file per workflow and way of answering its dialog.
+WRITTEN_INPUTS = Path(__file__).parents[1] / "data" / "parameter_dialog_inputs"
+
+
+def _as_opened(dialog: ParameterDialog) -> None:
+    del dialog
+
+
+def _other_choices(dialog: ParameterDialog) -> None:
+    # The other keyword of each either-or pair, and a tighter SCF tolerance.
+    others = [
+        name for name in exclusive_names(dialog) if dialog._in_inactive_exclusive_choice(name)
+    ]
+    for name in others:
+        choose_exclusive(dialog, name)
+    tolerance = dialog._rows.get("elec_energy_tol")
+    if tolerance is not None and tolerance.editor is not None:
+        value = tolerance.editor.value()
+        tolerance.editor.set_value(ValueWithUnit(value.value / 10, value.unit))
+
+
+def _reset_every_changed_row(dialog: ParameterDialog) -> None:
+    # Reset shows on each row that differs from its default; take it on every one.
+    for button in list(dialog._reset_buttons.values()):
+        if not button.isHidden():
+            button.click()
+    require(all(button.isHidden() for button in dialog._reset_buttons.values()), "Reset left")
+
+
+ANSWERS = {"as_opened": _as_opened, "other_choices": _other_choices}
+
+
+def _written_inputs(scene: Scene, monkeypatch) -> str:
+    shown = block_modal_dialogs(monkeypatch)
+    select_rows(scene, [0])
+    (run,) = [
+        button
+        for button in scene.view.findChildren(QPushButton)
+        if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
+    ]
+    run.click()
+    QApplication.processEvents()
+    if not scene.submitted:
+        # The page refused to run the row; what it said is the outcome to keep.
+        return "".join(f"=== {title}\n{text}\n" for title, text in shown)
+    parts = []
+    for job in scene.submitted[-1]:
+        folder = scene.folder(job)
+        require(folder is not None, job.label)
+        for path in sorted(folder.glob("*.cell")) + sorted(folder.glob("*.param")):
+            parts.append(f"=== {path.name}\n{path.read_text(encoding='utf-8')}")
+    return "".join(parts)
+
+
+@pytest.mark.parametrize("answer", [*ANSWERS, "reset"])
+@pytest.mark.parametrize("project_defaults", [False, True], ids=["no_defaults", "defaults"])
+@pytest.mark.parametrize("workflow", cases("written_inputs_unchanged"))
+def test_the_written_inputs_follow_the_settings_not_the_dialog(
+    window, tmp_path, monkeypatch, workflow, project_defaults, answer
+) -> None:
+    # The same settings write the same .cell and .param, however the dialog shows them.
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
+    if project_defaults:
+        # As when a cutoff and a grid are typed into the page's Project Defaults.
+        strip = window._kpoint_convergence_view.project_defaults_strip
+        strip.cutoff_energy_change_requested.emit(500.0)
+        strip.kpoint_grid_change_requested.emit((4, 4, 4))
+        require(scene.document.project.recommended_kpoint_grid == (4, 4, 4), "no grid")
+    opened: list[ParameterDialog] = []
+
+    answers = [_other_choices, _reset_every_changed_row] if answer == "reset" else [ANSWERS[answer]]
+
+    def _exec(dialog: ParameterDialog) -> int:
+        answers[len(opened)](dialog)
+        opened.append(dialog)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _exec)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    for _answer in answers:
+        configure_rows(scene, [0])
+    require(len(opened) == len(answers), f"{len(opened)} dialogs opened")
+
+    written = _written_inputs(scene, monkeypatch)
+    defaults = "defaults" if project_defaults else "no_defaults"
+    expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-{answer}.txt"
+    if answer == "reset":
+        # Reset after other choices writes what the unchanged row writes.
+        expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-as_opened.txt"
+    if not expected.exists() and answer != "reset":
+        expected.parent.mkdir(parents=True, exist_ok=True)
+        expected.write_text(written, encoding="utf-8")
+        pytest.fail(f"wrote {expected.name}; check it and run again")
+    assert written == expected.read_text(encoding="utf-8")

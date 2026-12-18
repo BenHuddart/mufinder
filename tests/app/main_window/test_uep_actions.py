@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import mufinder.app.workflow_controllers.uep as uep_controller_module
 from mufinder.app.uep_types import UepConfig, UepSourceRow
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import Structure
@@ -20,6 +21,7 @@ from tests.support.structures import (
 from tests.support.job_tables import (
     JOB_TABLES,
     answer_questions,
+    block_modal_dialogs,
     open_job_table,
     remove,
     status_message,
@@ -84,6 +86,36 @@ def test_removing_uep_rows_cancels_the_running_job_and_removes_both_jobs(
     assert scene.view.collect_state()["rows"] == []
     assert scene.document.ui_state["uep_form"]["rows"] == []
     assert status_message(scene) == "Removed 2 UEP rows; moved 2 folders"
+
+
+def test_resubmit_of_a_uep_row_whose_configuration_is_refused_submits_nothing(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row edit the page cannot store is not run with the inputs from before it."""
+
+    shown = block_modal_dialogs(monkeypatch)
+    scene = open_job_table(shown_main_window, tmp_path, monkeypatch, JOB_TABLES["uep"], ("failed",))
+    (job,) = scene.jobs
+
+    expand = uep_controller_module.expand_uep_jobs
+    calls: list[None] = []
+
+    def refuse_first(**kwargs):
+        # Storing the page's rows expands them first, and refuses them; the
+        # stored rows would still expand.
+        calls.append(None)
+        if len(calls) == 1:
+            raise ValueError("refused for the test")
+        return expand(**kwargs)
+
+    monkeypatch.setattr(uep_controller_module, "expand_uep_jobs", refuse_first)
+    before = len(scene.submitted)
+
+    scene.window._jobs._on_resubmit_from_dashboard([job.id])  # type: ignore[union-attr]
+
+    assert shown == [("UEP setup invalid", "refused for the test")]
+    assert len(scene.submitted) == before
+    assert job.status == JobStatus.ENDED  # type: ignore[union-attr]
 
 
 def test_materialize_uep_rewrites_defined_job_inputs_when_project_defaults_change(
@@ -811,11 +843,13 @@ def test_removing_ready_uep_row_discloses_hidden_jobs_on_other_structures(
 
 
 def test_switching_uep_source_structure_updates_dashboard_resubmit_button(
-    qapp, main_window, tmp_path: Path
+    qapp, main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from PySide6.QtWidgets import QPushButton
 
-    doc, host, relaxed_a, _relaxed_b, _host_completed, _host_running, relaxed_failed = (
+    from tests.support.submission_snapshot import cancel_submission
+
+    doc, host, relaxed_a, relaxed_b, _host_completed, _host_running, relaxed_failed = (
         _multi_source_uep_project(tmp_path)
     )
     window = main_window
@@ -848,6 +882,16 @@ def test_switching_uep_source_structure_updates_dashboard_resubmit_button(
         # Switch back to relaxed_a: Resubmit… becomes enabled again.
         _choose_source_structure(window, relaxed_a, qapp)
         assert _resubmit_button_enabled(relaxed_failed.id) is True
+
+        # A Run on relaxed_b cancelled at its dialog stores relaxed_b's configuration:
+        # relaxed_a's job is still not that row's, so Resubmit… stays disabled.
+        _choose_source_structure(window, relaxed_b, qapp)
+        assert cancel_submission(window, monkeypatch, "local") is not None
+        window._uep_view._table.selectRow(0)
+        window._uep_view._run_local_button.click()
+        qapp.processEvents()
+        assert window._uep_controller.active_definition().input_structure_ids == [relaxed_b.id]
+        assert window._jobs.can_resubmit(relaxed_failed) is False
     finally:
         window.close()
 

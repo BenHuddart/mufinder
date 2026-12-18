@@ -661,6 +661,8 @@ class MuonRelaxationController(RelaxationController):
         key: object,
         parameter_values: Mapping[str, object],
         added_advanced: Sequence[str] | None = None,
+        *,
+        as_shown: bool = False,
     ) -> bool:
         """Rewrite one row's CASTEP parameters, refusing edits that alter a locked symmetry locus."""
 
@@ -690,7 +692,9 @@ class MuonRelaxationController(RelaxationController):
                     )
                 except ValueError:
                     return False
-        return super().update_row_parameters(key, parameter_values, added_advanced)
+        return super().update_row_parameters(
+            key, parameter_values, added_advanced, as_shown=as_shown
+        )
 
     def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
         seed = super().continue_relaxation_dialog_seed(key)
@@ -699,9 +703,15 @@ class MuonRelaxationController(RelaxationController):
         row = self._active_row_for_key(str(key))
         if row is None:
             return seed
+        shown = self.shown_row(str(key))
+        changed = shown is not None and shown.muon_constraint != row.muon_constraint
+        if changed:
+            # A constraint changed on the page and not run since is the one a
+            # continuation would write (or refuse), so the dialog describes it.
+            row = shown
         enriched = dict(seed)
         enriched["constraint_note"] = constraint_continue_note(
-            row.muon_constraint, row.constraint_locus_summary
+            row.muon_constraint, row.constraint_locus_summary, changed=changed
         )
         if row.muon_constraint != "free" or row.workflow_owns_ionic_constraints:
             locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
@@ -1585,8 +1595,7 @@ class MuonRelaxationController(RelaxationController):
         Returns whether anything was submitted.
         """
 
-        config = self._view.submission_config([key])
-        if config is None or not self.configure(config):
+        if not self.store_shown_configuration([key]):
             return False
         self.submit([key], target=target)
         # The page's state after a run, as its run buttons leave it.

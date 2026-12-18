@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -59,7 +58,7 @@ from mufinder.app.workflow_table_utils import (
     bind_delete_shortcuts,
     bind_row_context_menu,
     create_workflow_table,
-    distribute_spare_column_width,
+    balance_table_columns,
     name_row_control,
     reapply_status_column_colors,
     selected_table_rows,
@@ -164,21 +163,6 @@ class MagneticFieldWidget(QWidget):
     _PARAMETERS_COLUMN = 6
     _REMOVE_COLUMN = 7
 
-    _FLEX_COLUMN_WEIGHTS = {
-        _LABEL_COLUMN: 2,
-        _SITE_COLUMN: 3,
-        _STRUCTURE_COLUMN: 2,
-        _SAMPLE_COLUMN: 2,
-        _FIELD_COLUMN: 3,
-    }
-    _STARTING_COLUMN_WIDTHS = {
-        _LABEL_COLUMN: 95,
-        _SITE_COLUMN: 140,
-        _STRUCTURE_COLUMN: 145,
-        _SAMPLE_COLUMN: 100,
-        _FIELD_COLUMN: 125,
-    }
-
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Magnetic Fields workflow")
@@ -229,24 +213,17 @@ class MagneticFieldWidget(QWidget):
         self._table = create_workflow_table(
             tuple(header for header, _tip in FIELD_CALCULATION_COLUMNS),
             editable=True,
-            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
-            stretch_last_section=False,
             accessible_name="Field Calculations",
             parent=self,
         )
         apply_padded_table_rows(self._table)
-        header = self._table.horizontalHeader()
-        header.setMinimumSectionSize(34)
-        for col, width in self._STARTING_COLUMN_WIDTHS.items():
-            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
-            self._table.setColumnWidth(col, width)
-        header.setSectionResizeMode(self._REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(self._REMOVE_COLUMN, 34)
         set_header_tooltips(
             self._table,
             {header_text: tip for header_text, tip in FIELD_CALCULATION_COLUMNS if tip},
         )
-        distribute_spare_column_width(self._table, self._FLEX_COLUMN_WEIGHTS)
+        balance_table_columns(
+            self._table, main_column=self._LABEL_COLUMN, number_columns=(self._FIELD_COLUMN,)
+        )
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.setToolTip(
             "Right-click selected rows to calculate, open results, configure, duplicate, "

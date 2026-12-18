@@ -199,6 +199,8 @@ class RelaxationView(LabelledRowView, Protocol):
 
     def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None: ...
 
+    def shown_config_row(self, key: object) -> object | None: ...
+
 
 class RelaxationController(LabelledRowController):
     """Shared controller machinery for pristine and muon structural relaxations.
@@ -771,11 +773,15 @@ class RelaxationController(LabelledRowController):
         key: object,
         parameter_values: Mapping[str, object],
         added_advanced: Sequence[str] | None = None,
+        *,
+        as_shown: bool = False,
     ) -> bool:
         """Rewrite one row's CASTEP parameters inside the ACTIVE definition.
 
         Returns ``False`` when there is no active definition or it holds no row
-        matching ``key``.
+        matching ``key``. With ``as_shown``, the row's other fields are stored
+        as the page shows them (:meth:`shown_row`), an edit not run since
+        included.
 
         The edit mutates the active definition in place rather than registering
         a new definition, leaving job bindings and every other row untouched,
@@ -802,13 +808,14 @@ class RelaxationController(LabelledRowController):
         advanced = (
             tuple(str(name) for name in added_advanced) if added_advanced is not None else None
         )
+        shown = self.shown_row(row_key) if as_shown else None
         mirrored = self._mirror_row_parameters_into_form(row_key, values, advanced)
         if mirrored is not None:
             values, advanced = mirrored
 
         rows = tuple(
             replace(
-                row,
+                row if shown is None else shown,
                 parameter_values=dict(values),
                 added_advanced=(advanced if advanced is not None else row.added_advanced),
             )
@@ -816,11 +823,36 @@ class RelaxationController(LabelledRowController):
             else row
             for row in config.rows
         )
-        definition.parameters["configuration"] = self.serialize_config(replace(config, rows=rows))
+        updated = replace(config, rows=rows)
+        if shown is not None:
+            # The page's row, resolved as Run's configure resolves it (a muon
+            # constraint's anchor fingerprint, which the page does not hold).
+            updated = self._resolved_config(definition, updated)
+            if updated is None:
+                return False
+        definition.parameters["configuration"] = self.serialize_config(updated)
 
         self._context.persist_ui_state(failure_message=self.parameters_autosave_failure)
         self.refresh_view()
         return True
+
+    def _resolved_config(self, definition: CalculationDefinition, config: Any) -> Any | None:
+        """Return ``config`` with what expanding it resolves attached, as :meth:`configure` does.
+
+        ``None`` when there is no project or host, or expansion fails.
+        """
+
+        document = self._context.document()
+        if document is None or not definition.input_structure_ids:
+            return None
+        host = document.structures.get(definition.input_structure_ids[0])
+        if host is None:
+            return None
+        try:
+            expansion = self._expand_for_host(document, host, config)
+        except (ValueError, StructureBridgeError):
+            return None
+        return self._finalize_configured_config(document, host, config, expansion)
 
     def _mirror_row_parameters_into_form(
         self,
@@ -855,9 +887,16 @@ class RelaxationController(LabelledRowController):
         document = self._context.document()
         if document is not None and isinstance(normalized, dict):
             document.ui_state[self.form_state_key] = normalized
-        rows = normalized.get("rows", []) if isinstance(normalized, dict) else []
+        return self._form_row_settings(normalized, row_key)
+
+    def _form_row_settings(
+        self, state: object, row_key: str
+    ) -> tuple[dict[str, object], tuple[str, ...]] | None:
+        """Return row ``row_key``'s ``(parameter_values, added_advanced)`` in form ``state``."""
+
+        rows = state.get("rows", []) if isinstance(state, dict) else []
         for row in rows:
-            if not isinstance(row, dict) or not matches(row):
+            if not isinstance(row, dict) or not self._form_row_matches_key(row, row_key):
                 continue
             raw_params = row.get(self.form_parameter_key, {})
             raw_advanced = row.get("added_advanced", [])
@@ -866,6 +905,26 @@ class RelaxationController(LabelledRowController):
                 tuple(str(name) for name in raw_advanced) if isinstance(raw_advanced, list) else (),
             )
         return None
+
+    def shown_row_settings(self, key: object) -> tuple[dict[str, object], tuple[str, ...]] | None:
+        """Return :meth:`row_settings` as the page shows row ``key``, an edit not yet run included.
+
+        A ``Configure…`` edit is stored in the definition only when the row
+        runs; until then the page holds it. ``None`` when the page does not
+        list the row.
+        """
+
+        return self._form_row_settings(self._view.collect_state(), str(key))
+
+    def shown_row(self, key: object) -> Any | None:
+        """Return row ``key`` as the page would run it, an edit not yet run included.
+
+        The configuration row ``Run`` would store, whatever the field: a
+        changed supercell, ``Fix cell`` or muon constraint as well as the
+        row's parameters. ``None`` when the page does not list the row.
+        """
+
+        return self._view.shown_config_row(key)
 
     # --- continuation ("Continue relaxation…") ---
 
@@ -934,6 +993,7 @@ class RelaxationController(LabelledRowController):
         added_advanced: Sequence[str],
         *,
         already_stored: bool = False,
+        as_shown: bool = False,
     ) -> JobInputTexts | None:
         """Render the ``.cell`` and ``.param`` one row would write with ``parameter_values``.
 
@@ -941,8 +1001,10 @@ class RelaxationController(LabelledRowController):
         normalisation the row applies when it stores an edit, then the row's
         ``JobSpec`` is expanded with them and rendered, without persisting
         anything or touching the filesystem. Powers the Continue-relaxation
-        dialog's ``Parameter changes`` table. ``None`` when there is no active
-        definition, no host structure, no matching row, or expansion fails.
+        dialog's ``Parameter changes`` table. With ``as_shown``, the row's
+        other fields are the page's (:meth:`shown_row`), not the stored row's.
+        ``None`` when there is no active definition, no host structure, no
+        matching row, or expansion fails.
         """
 
         document = self._context.document()
@@ -960,6 +1022,7 @@ class RelaxationController(LabelledRowController):
         row_key = str(key)
         if not any(self.config_row_key(row) == row_key for row in config.rows):
             return None
+        shown = self.shown_row(row_key) if as_shown else None
 
         if already_stored:
             values = dict(parameter_values)
@@ -968,7 +1031,7 @@ class RelaxationController(LabelledRowController):
             values = dict(parameter_values) if stored is None else stored
         rows = tuple(
             replace(
-                row,
+                row if shown is None else shown,
                 parameter_values=values,
                 added_advanced=tuple(str(name) for name in added_advanced),
             )
@@ -993,8 +1056,12 @@ class RelaxationController(LabelledRowController):
         added_advanced: Sequence[str] | None = None,
         *,
         write_continuation_inputs: Callable[[Job], None] | None = None,
+        as_shown: bool = False,
     ) -> Job | None:
         """Mutate the row in place, prepare its job for continuation, and re-render.
+
+        With ``as_shown`` the row is stored as the page shows it
+        (:meth:`update_row_parameters`), an edit not run since included.
 
         Checks :meth:`row_is_continuable` and resolves the open document before
         calling :meth:`update_row_parameters` so a non-continuable row or
@@ -1018,7 +1085,7 @@ class RelaxationController(LabelledRowController):
         document = self._context.document()
         if document is None:
             return None
-        if not self.update_row_parameters(key, parameter_values, added_advanced):
+        if not self.update_row_parameters(key, parameter_values, added_advanced, as_shown=as_shown):
             return None
         project_service = self._context.project_service
         prior_job_state = project_service.snapshot_job_state(job)
