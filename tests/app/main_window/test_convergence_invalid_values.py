@@ -9,8 +9,8 @@ from PySide6.QtWidgets import QDialog, QLineEdit
 
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
 from mufinder.app.convergence_types import CUTOFF_RANGE_EV, KPOINT_GRID_AXIS_RANGE
-from mufinder.app.convergence_widget import CutoffRangeDialog
-from mufinder.app.kpoint_convergence_widget import KPointGridDialog
+from mufinder.app.convergence_widget import CutoffConvergenceWidget, CutoffRangeDialog
+from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget, KPointGridDialog
 from mufinder.app.main_window import MainWindow
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
@@ -19,6 +19,7 @@ from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
 _CUTOFF_PAGE = "_convergence_view"
 _KPOINT_PAGE = "_kpoint_convergence_view"
+_WIDGETS = {_CUTOFF_PAGE: CutoffConvergenceWidget, _KPOINT_PAGE: KPointConvergenceWidget}
 _VALID = {_CUTOFF_PAGE: ("300", "360"), _KPOINT_PAGE: ("2 x 2 x 2", "3 x 3 x 3")}
 _CORRECTED = {_CUTOFF_PAGE: "500", _KPOINT_PAGE: "4 x 4 x 4"}
 _INVALID_CUTOFFS = ("-50", "0", "0.5", "10001", "20000", "abc", "nan")
@@ -37,11 +38,9 @@ def _statuses(view: SweepConvergenceWidget) -> list[str]:
     return [view._table.item(row, column).text() for row in range(view._table.rowCount())]
 
 
-def _page_with_rows(window: MainWindow, tmp_path: Path, page: str, invalid: str):
+def _page_with_rows(view: SweepConvergenceWidget, page: str, invalid: str):
     """The page with two valid rows and a third typed as ``invalid``."""
 
-    open_project_with_host(window, tmp_path)
-    view: SweepConvergenceWidget = getattr(window, page)
     for text in _VALID[page]:
         view._add_row(view._CODEC.parse(text))
     view._add_row()
@@ -95,7 +94,8 @@ def test_an_invalid_value_is_not_generated_sorts_last_and_is_not_run(
     main_window, tmp_path: Path, told, page: str, invalid: str
 ) -> None:
     window = main_window
-    view = _page_with_rows(window, tmp_path, page, invalid)
+    open_project_with_host(window, tmp_path)
+    view = _page_with_rows(getattr(window, page), page, invalid)
 
     assert _statuses(view) == ["ready", "ready", "not generated"]
     view._add_row(view._CODEC.parse(_CORRECTED[page]))
@@ -109,9 +109,9 @@ def test_an_invalid_value_is_not_generated_sorts_last_and_is_not_run(
 
 @pytest.mark.parametrize(("page", "invalid"), _INVALID)
 def test_configure_on_an_invalid_value_says_why_from_every_entry_point(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, told, opened, page, invalid
+    qapp, monkeypatch: pytest.MonkeyPatch, told, opened, page, invalid
 ) -> None:
-    view = _page_with_rows(main_window, tmp_path, page, invalid)
+    view = _page_with_rows(_WIDGETS[page](), page, invalid)
     install_fake_menu(monkeypatch)
     view.show()
 
@@ -129,10 +129,10 @@ def test_configure_on_an_invalid_value_says_why_from_every_entry_point(
 
 @pytest.mark.parametrize("page", [_CUTOFF_PAGE, _KPOINT_PAGE])
 def test_configure_selected_on_valid_and_invalid_rows_opens_the_valid_ones(
-    main_window, tmp_path: Path, told, opened, page: str
+    qapp, told, opened, page: str
 ) -> None:
     invalid = _INVALID_CUTOFFS[0] if page == _CUTOFF_PAGE else _INVALID_GRIDS[0]
-    view = _page_with_rows(main_window, tmp_path, page, invalid)
+    view = _page_with_rows(_WIDGETS[page](), page, invalid)
 
     view._table.selectAll()
     view._batch_configure_button.click()
@@ -145,7 +145,9 @@ def test_configure_selected_on_valid_and_invalid_rows_opens_the_valid_ones(
 def test_a_corrected_value_becomes_an_ordinary_ready_row(
     main_window, tmp_path: Path, told, opened, page: str, invalid: str
 ) -> None:
-    view = _page_with_rows(main_window, tmp_path, page, invalid)
+    # Only a page wired to the controller gains ready rows after a correction.
+    open_project_with_host(main_window, tmp_path)
+    view = _page_with_rows(getattr(main_window, page), page, invalid)
 
     view._table.item(2, view._KEY_COLUMN).setText(_CORRECTED[page])
     view._table.cellWidget(2, view._CONFIGURE_COLUMN).click()
@@ -248,11 +250,8 @@ def test_an_out_of_range_row_whose_job_did_not_complete_is_invalid_and_not_run(
     assert list(document.jobs) == [job.id] and job.status == status
 
 
-def test_add_cutoff_says_so_rather_than_add_a_cutoff_above_the_range(
-    main_window, tmp_path: Path, told
-) -> None:
-    open_project_with_host(main_window, tmp_path)
-    view = main_window._convergence_view
+def test_add_cutoff_says_so_rather_than_add_a_cutoff_above_the_range(qapp, told) -> None:
+    view = CutoffConvergenceWidget()
     view._add_row(9990.0)
 
     view._add_button.click()
@@ -262,10 +261,9 @@ def test_add_cutoff_says_so_rather_than_add_a_cutoff_above_the_range(
 
 
 def test_add_grid_suggests_no_axis_above_the_range(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, told
+    qapp, monkeypatch: pytest.MonkeyPatch, told
 ) -> None:
-    open_project_with_host(main_window, tmp_path)
-    view = main_window._kpoint_convergence_view
+    view = KPointConvergenceWidget()
     view._add_row((9999, 1, 1))
     monkeypatch.setattr(KPointGridDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
 

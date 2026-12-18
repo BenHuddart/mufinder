@@ -8,6 +8,7 @@ import gc
 import os
 from pathlib import Path
 import sys
+from tempfile import mkdtemp
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread
@@ -70,9 +71,14 @@ def _isolate_castep_keyword_catalog() -> Iterator[None]:
                 os.environ[name] = value
 
 
+@pytest.fixture(scope="session")
+def _catalog_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("mufinder-app-data")
+
+
 @pytest.fixture(autouse=True)
 def _isolate_keyword_catalog_side_effects(
-    tmp_path_factory: pytest.TempPathFactory,
+    _catalog_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Keep catalog installs and catalog prompts away from the real machine.
@@ -87,7 +93,9 @@ def _isolate_keyword_catalog_side_effects(
     import mufinder.castep_setup as castep_setup_module
     from mufinder.app.keyword_catalog_guard import CHOICE_CONTINUE, KeywordCatalogGuard
 
-    data_dir = tmp_path_factory.mktemp("mufinder-app-data")
+    # A second numbered mktemp scans every earlier test directory again.
+    # Keep a fresh catalog per test outside tmp_path, which file tests inspect.
+    data_dir = Path(mkdtemp(dir=_catalog_root))
     monkeypatch.setattr(castep_setup_module, "_app_data_directory", lambda: data_dir)
     monkeypatch.setattr(
         KeywordCatalogGuard,

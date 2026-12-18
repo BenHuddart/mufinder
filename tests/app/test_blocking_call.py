@@ -78,10 +78,14 @@ def test_run_blocking_call_shows_busy_dialog_for_slow_calls(qapp) -> None:
     parent.deleteLater()
 
 
-def test_run_blocking_call_cancel_returns_without_waiting_for_the_call(qapp) -> None:
+@pytest.mark.parametrize("external", [False, True], ids=["dialog", "already-cancelled"])
+def test_run_blocking_call_cancel_returns_without_waiting_for_the_call(qapp, external) -> None:
     release = threading.Event()
-
-    QTimer.singleShot(0, _cancel_busy_dialog)
+    stop = threading.Event() if external else None
+    if stop is not None:
+        stop.set()
+    else:
+        QTimer.singleShot(0, _cancel_busy_dialog)
     started = time.monotonic()
     try:
         with pytest.raises(BlockingCallCancelled):
@@ -91,6 +95,7 @@ def test_run_blocking_call_cancel_returns_without_waiting_for_the_call(qapp) -> 
                 title="System keyring passwords",
                 description="Reading passwords",
                 cancellable=True,
+                cancel_event=stop,
                 busy_delay_seconds=0.05,
             )
         assert time.monotonic() - started < 2

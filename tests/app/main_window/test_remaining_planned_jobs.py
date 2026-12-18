@@ -39,7 +39,8 @@ from tests.support.submission_snapshot import (
     accepted_summary,
     expected_accepted,
     ProjectSnapshot,
-    accept_cluster_dialog,
+    refuse_cluster_submission,
+    submission_rows,
     assert_unchanged,
     cancel_submission,
     quiet_messages,
@@ -155,30 +156,28 @@ def _project(window: MainWindow, tmp_path: Path, workflow: str, *, ended_target:
     return ready, ended
 
 
-_ROWS = {"ready": [0], "ended": [1], "mixed": [0, 1]}
-
-
 # ---------------------------------------------------------------------------
 # Cancelled at the dialog: nothing changes
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows", list(_ROWS))
 @pytest.mark.parametrize("target", ["local", "alpha"])
 @pytest.mark.parametrize("workflow", _WORKFLOWS)
 def test_a_run_cancelled_at_its_dialog_changes_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow, target, rows
+    main_window, tmp_path: Path, subtests, workflow, target
 ) -> None:
     window = main_window
     keys = _project(window, tmp_path, workflow)
     before = ProjectSnapshot.take(window)
-    opened = cancel_submission(window, monkeypatch, target)
+    for rows, selected in submission_rows(keys).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            opened = cancel_submission(window, patch, target)
 
-    _run(window, workflow, [keys[index] for index in _ROWS[rows]], target)
+            _run(window, workflow, selected, target)
 
-    assert opened == ["local" if target == "local" else "cluster"]
-    assert_unchanged(before, window)
-    assert _controller(window, workflow).planned_jobs() == ()
+            assert opened == ["local" if target == "local" else "cluster"]
+            assert_unchanged(before, window)
+            assert _controller(window, workflow).planned_jobs() == ()
 
 
 @pytest.mark.parametrize("target", ["local", "alpha"])
@@ -203,30 +202,26 @@ def test_a_resubmit_cancelled_at_its_dialog_changes_nothing(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows", list(_ROWS))
 @pytest.mark.parametrize("refusal", ["no credentials", "connection failed"])
 @pytest.mark.parametrize("workflow", _WORKFLOWS)
 def test_a_cluster_run_refused_before_its_batch_changes_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow, refusal, rows
+    main_window, tmp_path: Path, subtests, workflow, refusal
 ) -> None:
     window = main_window
     keys = _project(window, tmp_path, workflow, ended_target="alpha")
     before = ProjectSnapshot.take(window)
-    shown = quiet_messages(monkeypatch)
-    accept_cluster_dialog(window, monkeypatch, credentials=refusal != "no credentials")
-    if refusal == "connection failed":
+    for rows, selected in submission_rows(keys).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            shown = refuse_cluster_submission(window, patch, refusal)
 
-        def refuse(*_args, **_kwargs):
-            raise ConnectionError("host unreachable")
+            _run(window, workflow, selected, "alpha")
 
-        monkeypatch.setattr(window._jobs, "_connect_to_cluster_with_trust", refuse)
-
-    _run(window, workflow, [keys[index] for index in _ROWS[rows]], "alpha")
-
-    assert (
-        "Missing credentials" if refusal == "no credentials" else "Cluster connection failed"
-    ) in shown
-    assert_unchanged(before, window)
+            assert (
+                "Missing credentials"
+                if refusal == "no credentials"
+                else "Cluster connection failed"
+            ) in shown
+            assert_unchanged(before, window)
 
 
 @pytest.mark.parametrize("answer", ["no", "no_to_all"])

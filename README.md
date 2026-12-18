@@ -99,6 +99,7 @@ for every target.
 
 ```bash
 make test                                              # full suite with coverage; foreground, 4 workers
+make test-fast                                         # local execution and submission checks
 make test-fast FILES="tests/science/test_supercell.py"  # focused tests without coverage
 make docs                                              # Sphinx build, warnings as errors
 ```

@@ -31,10 +31,12 @@ from tests.support.main_window import (
 from tests.support.submission_snapshot import (
     accepted_summary,
     expected_accepted,
-    accept_cluster_dialog,
+    refuse_cluster_submission,
+    submission_rows,
     quiet_messages,
     reach_the_remote_check,
     ProjectSnapshot,
+    assert_unchanged,
     cancel_submission,
     reopen_saved,
 )
@@ -76,35 +78,28 @@ def _select(view, keys: list[str]) -> None:
         view._table.selectRow([_READY, _ENDED].index(keys[0]))
 
 
-def _assert_unchanged(before: ProjectSnapshot, window: MainWindow) -> None:
-    after = ProjectSnapshot.take(window)
-    assert after.files == before.files
-    assert after.model == before.model
-    assert after.journal == before.journal
-    assert after.unsaved is before.unsaved is UnsavedChanges.NONE
-
-
 # ---------------------------------------------------------------------------
 # Cancelled at the dialog: nothing changes
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows", [[_READY], [_ENDED], [_READY, _ENDED]], ids=str)
 @pytest.mark.parametrize("target", ["local", "alpha"])
 def test_a_run_cancelled_at_its_dialog_changes_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[str], target: str
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subtests, target: str
 ) -> None:
     window = main_window
     view = _project(window, tmp_path, monkeypatch)
-    _select(view, rows)
     before = ProjectSnapshot.take(window)
-    opened = cancel_submission(window, monkeypatch, target)
+    for rows, selected in submission_rows((_READY, _ENDED)).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            _select(view, selected)
+            opened = cancel_submission(window, patch, target)
 
-    (view._run_local_button if target == "local" else view._run_cluster_button).click()
+            (view._run_local_button if target == "local" else view._run_cluster_button).click()
 
-    assert opened == ["local" if target == "local" else "cluster"]
-    _assert_unchanged(before, window)
-    assert window._pristine_relaxation_controller.planned_jobs() == ()
+            assert opened == ["local" if target == "local" else "cluster"]
+            assert_unchanged(before, window)
+            assert window._pristine_relaxation_controller.planned_jobs() == ()
 
 
 @pytest.mark.parametrize("target", ["local", "alpha"])
@@ -120,7 +115,7 @@ def test_a_resubmit_cancelled_at_its_dialog_changes_nothing(
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     assert opened == ["local" if target == "local" else "cluster"]
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 def test_the_dialog_lists_the_planned_job_under_its_folder_name(
@@ -149,56 +144,53 @@ def test_the_dialog_lists_the_planned_job_under_its_folder_name(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows", [[_READY], [_ENDED], [_READY, _ENDED]], ids=str)
 @pytest.mark.parametrize("refusal", ["no credentials", "connection failed"])
 def test_a_cluster_run_refused_before_its_batch_changes_nothing(
     main_window,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    rows: list[str],
+    subtests,
     refusal: str,
 ) -> None:
     window = main_window
     view = _project(window, tmp_path, monkeypatch, ended_target="alpha")
-    _select(view, rows)
     before = ProjectSnapshot.take(window)
-    shown = quiet_messages(monkeypatch)
-    accept_cluster_dialog(window, monkeypatch, credentials=refusal != "no credentials")
-    if refusal == "connection failed":
+    for rows, selected in submission_rows((_READY, _ENDED)).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            _select(view, selected)
+            shown = refuse_cluster_submission(window, patch, refusal)
 
-        def refuse(*_args, **_kwargs):
-            raise ConnectionError("host unreachable")
+            view._run_cluster_button.click()
 
-        monkeypatch.setattr(window._jobs, "_connect_to_cluster_with_trust", refuse)
-
-    view._run_cluster_button.click()
-
-    assert shown == [
-        "Missing credentials" if refusal == "no credentials" else "Cluster connection failed"
-    ]
-    _assert_unchanged(before, window)
+            assert shown == [
+                "Missing credentials"
+                if refusal == "no credentials"
+                else "Cluster connection failed"
+            ]
+            assert_unchanged(before, window)
 
 
-@pytest.mark.parametrize("rows", [[_READY], [_ENDED], [_READY, _ENDED]], ids=str)
 @pytest.mark.parametrize("answer", ["no", "no_to_all"])
 def test_a_cluster_run_whose_overwrite_prompts_are_declined_changes_nothing(
     main_window,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    rows: list[str],
+    subtests,
     answer: str,
 ) -> None:
     window = main_window
     view = _project(window, tmp_path, monkeypatch, ended_target="beta")
-    _select(view, rows)
     before = ProjectSnapshot.take(window)
-    quiet_messages(monkeypatch)
-    batches = reach_the_remote_check(window, monkeypatch, answer=answer)
+    for rows, selected in submission_rows((_READY, _ENDED)).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            _select(view, selected)
+            quiet_messages(patch)
+            batches = reach_the_remote_check(window, patch, answer=answer)
 
-    view._run_cluster_button.click()
+            view._run_cluster_button.click()
 
-    assert batches == []
-    _assert_unchanged(before, window)
+            assert batches == []
+            assert_unchanged(before, window)
 
 
 @pytest.mark.parametrize("rows", [[_READY], [_READY, _ENDED]], ids=str)
@@ -222,7 +214,7 @@ def test_a_cluster_run_with_no_output_directory_changes_nothing(
 
     assert "Missing job directories" in shown
     assert batches == []
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 def test_a_local_resubmit_whose_previous_output_cannot_be_cleared_changes_nothing(
@@ -243,7 +235,7 @@ def test_a_local_resubmit_whose_previous_output_cannot_be_cleared_changes_nothin
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     assert "Previous output not cleared" in shown
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 # ---------------------------------------------------------------------------
@@ -395,7 +387,7 @@ def test_a_write_that_fails_once_accepted_creates_nothing(
 
     assert submitted == []
     assert "Jobs not started" in shown
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
     assert {job.status for job in _pristine_jobs(window)} == {JobStatus.ENDED}
 
 

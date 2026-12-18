@@ -55,11 +55,11 @@ README, the pull-request template and CI refer to its targets. Pass
   ``.coverage.shard-n`` with no report and no gate. ``make coverage`` combines
   every ``.coverage.shard-*`` file and enforces the gate. CI runs the suite this
   way, as eight shards. The shards deselect the tests marked ``screenshots``,
-  which render the documentation screenshots, since CI renders those in its
-  own jobs.
+  which check the rendered documentation screenshots. CI renders those in
+  separate jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
-  runs the targeted execution checks listed below; ``make test-fast
-  FILES="tests/science/test_supercell.py"`` runs the files you name.
+  runs the targeted execution checks listed below. Use ``make test-fast
+  FILES="tests/science/test_supercell.py"`` to select specific files.
 - ``make harness`` runs the agent-harness structural tests.
 - ``make screenshots`` renders the documentation screenshots into
   ``docs/_generated/screenshots`` (see `Documentation screenshots`_), and
@@ -195,6 +195,12 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   creeps up; locally, ``make test PYTEST_ARGS="--no-cov --durations=25"``
   gives the same report.
 
+- **Fixture and harness costs.** Each test gets an independent catalog
+  directory under a worker-local temporary root. Creating it with
+  ``mkdtemp`` avoids a second scan of all earlier tests' directories.
+  The harness shares read-only syntax trees keyed by source text between
+  checks and releases them at module teardown.
+
 Test cost
 ~~~~~~~~~
 
@@ -204,7 +210,10 @@ Test cost
   or main-window test is for a bug in the wiring itself: a signal not
   connected, a control not updated, a confirmation not shown.
 - A new case for behaviour that already has a test is a new parameter, not a
-  new test.
+  new test. When several cases must leave the same project unchanged,
+  use labelled subtests with fresh patches and compare the original snapshot
+  after each attempt. The planned-job tests do this for ready, ended and
+  mixed row selections. Cases that change the project get a fresh window.
 - A test that needs more than about a second locally says why in a comment,
   and uses the smallest structure and grid that still shows the behaviour.
 - ``--timeout=60`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
@@ -412,6 +421,8 @@ The package
 - ``shards.py`` shares the screenshots out between render workers and CI
   shards (see `Sharing the render`_). It imports no Qt, so tests import it
   directly. ``durations.json`` beside it records each screenshot's seconds.
+- ``stamp.py`` checks the filenames of a full render and identifies images
+  that tests can reuse (see `When the renderer runs`_).
 - ``watchdog.py`` gives each scene a time limit (``scene_deadline``). A scene
   that runs past it ends the renderer with exit status 3: stderr names the
   scene and holds the stack of every thread, and the renderer's scratch
@@ -718,14 +729,23 @@ every entry, and naming screenshots records only those and keeps the rest.
 When the renderer runs
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``make screenshots`` always renders every screenshot. A full render ends by
-touching ``docs/_generated/screenshots/.stamp``; a render of named screenshots
-or of one example does not, and neither does a render that fails. ``make
-docs`` depends on the stamp, and the stamp on every file of
-``scripts/docs_screenshots``, ``scripts/render_docs_screenshots.py`` and
-``src/mufinder``, so ``make docs`` renders only when one of them is newer
-than the stamp, and a fresh checkout renders once. Delete the stamp to force a
-render from ``make docs``.
+``make screenshots`` always renders every screenshot. A full render writes
+to a clean staging directory, checks the exact set of filenames and moves
+the images into ``docs/_generated/screenshots``. It writes ``.stamp`` there
+last. A partial render or a failed render never writes the stamp.
+
+``make docs`` renders when the stamp is missing or older than a file in
+``scripts/docs_screenshots``, ``src/mufinder`` or ``tests/fixtures``, the
+renderer entry point or ``uv.lock``. Delete the stamp to force a render.
+``make quality`` builds the docs before testing so both checks can use
+the same images.
+
+The local stamp records a digest of the Python version, the names and
+contents of those inputs and the registered images. The screenshot tests
+reuse the images only when that digest matches. A missing or changed
+image, a changed or removed input, or an empty stamp makes the tests
+render into temporary directories. Each path checks the saved images
+independently of Sphinx.
 
 In ``.github/workflows/ci.yml`` the screenshots render in four
 ``docs-screenshots`` jobs on separate runners, one per share, since a single
@@ -769,12 +789,14 @@ Adding a screenshot
 
 ``tests/docs/test_docs_screenshots.py`` runs the renderer in subprocesses,
 since importing ``render.py`` configures Qt and VTK for the whole process. It
-reads the registry's names with ``--list`` and fails if a page references an
-image the registry does not render, the registry renders one no page uses, or
+batches the registry's ``--list`` queries in one subprocess per worker and
+fails if a page references an image the registry does not render, the
+registry renders one no page uses, or
 an example module under ``examples/`` is missing from the registry. It also
 fails if ``durations.json`` does not list exactly the registry's screenshots,
-in registry order, or if a CI share is empty. It then renders each example
-with ``--example`` in its own process, with a timeout proportional to its
+in registry order, or if a CI share is empty. Without matching
+local images it renders each example with ``--example`` in its own process,
+with a timeout proportional to its
 scene count; that process shares the example's scenes between its ``--jobs``
 workers, and ``pytest-xdist`` spreads the examples across test workers. These
 render tests carry the ``screenshots`` marker, which ``make test`` runs and
@@ -982,7 +1004,10 @@ The local CASTEP execution feature is validated by targeted tests that cover:
 - CASTEP output parsing for success/failure cases, including zero-K energy and force extraction
 
 ``make test-fast`` runs these targeted checks (the ``FILES`` default in the
-``Makefile``) during focused iteration. See :ref:`agent-verification` for
+``Makefile``) during focused iteration. The default includes selected dashboard and accepted
+submission cases. Run ``make test-fast FILES="tests/app/main_window"`` for the
+whole main-window integration directory. Every case also runs in the full
+suite. See :ref:`agent-verification` for
 when to run the full suite locally.
 
 Agent harness checks

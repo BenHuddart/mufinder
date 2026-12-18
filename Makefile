@@ -26,7 +26,7 @@ SHARDS ?= 4
 SHARD ?= 1
 
 # Default focused set for test-fast: CASTEP output parsing, submission
-# planning, job lifecycle, the local runner and the main submission dialogs.
+# planning, job lifecycle, the local runner and selected dashboard and submission checks.
 # Override with FILES="tests/path/test_x.py ...".
 FILES ?= \
 	tests/castep_io/test_output_parser.py \
@@ -36,7 +36,10 @@ FILES ?= \
 	tests/app/test_submission_dialog.py \
 	tests/app/test_castep_setup_dialog.py \
 	tests/app/test_convergence_widget.py \
-	tests/app/main_window
+	tests/app/test_job_dashboard.py::test_dashboard_row_buttons_run_their_action_for_their_job \
+	tests/app/test_job_dashboard.py::test_dashboard_dismiss_button_confirms_before_dismissing \
+	tests/app/main_window/test_pristine_planned_jobs.py::test_an_accepted_run_writes_its_jobs_files_and_journal \
+	tests/app/main_window/test_remaining_planned_jobs.py::test_an_accepted_run_writes_its_jobs_files_journal_and_cluster_targets
 
 .PHONY: logos install test test-shard coverage test-fast harness screenshots screenshots-shard docs lint format quality
 
@@ -50,7 +53,7 @@ logos:
 test:
 	$(PYTHON) -m pytest $(PYTEST_XDIST) $(PYTEST_ARGS)
 
-# The shards skip the tests that render the documentation screenshots: CI's
+# The shards skip the tests that check the documentation screenshots: CI's
 # docs-screenshots jobs render every one of them (see screenshots-shard).
 test-shard:
 	COVERAGE_FILE=.coverage.shard-$(SHARD) $(PYTHON) -m pytest $(PYTEST_XDIST) \
@@ -71,10 +74,10 @@ harness:
 # scripts/render_docs_screenshots.py (the scripts/docs_screenshots package)
 # writes them to docs/_generated/screenshots and touches its .stamp once every
 # screenshot is written. `make screenshots` always renders; `make docs` renders
-# only when the renderer or the application is newer than the stamp.
+# only when a render input is newer than the stamp or the stamp is missing.
 SCREENSHOT_STAMP = docs/_generated/screenshots/.stamp
 SCREENSHOT_SOURCES = $(shell find scripts/docs_screenshots scripts/render_docs_screenshots.py \
-	src/mufinder -type f -not -path '*/__pycache__/*' -not -name '*.pyc')
+	src/mufinder tests/fixtures uv.lock -type f -not -path '*/__pycache__/*' -not -name '*.pyc')
 
 screenshots:
 	$(PYTHON) scripts/render_docs_screenshots.py
@@ -102,4 +105,4 @@ lint:
 format:
 	$(PYTHON) -m ruff format $(RUFF_PATHS)
 
-quality: lint test docs
+quality: lint docs test

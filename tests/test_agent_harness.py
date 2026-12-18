@@ -7,6 +7,7 @@ import math
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
+from functools import cache
 from pathlib import Path
 
 from tests.support.ui_text import title_case_words
@@ -163,6 +164,25 @@ RETIRED_CONSTANT_NAMES = frozenset(
 )
 
 
+@cache
+def _parse(source: str) -> ast.Module:
+    """Share read-only trees between checks, keyed by the exact source text."""
+    return ast.parse(source)
+
+
+def _parse_file(path: Path) -> ast.Module:
+    try:
+        return _parse(path.read_text(encoding="utf-8"))
+    except SyntaxError as error:
+        error.filename = str(path)
+        raise
+
+
+def teardown_module() -> None:
+    """Release the trees before this worker moves on to other tests."""
+    _parse.cache_clear()
+
+
 def _python_files(package: str) -> list[Path]:
     return sorted((SOURCE_ROOT / package).rglob("*.py"))
 
@@ -177,7 +197,7 @@ def _class_method_names(source: str, class_name: str) -> list[str]:
     twice (a property getter and setter, say) counts twice.
     """
 
-    tree = ast.parse(source)
+    tree = _parse(source)
     cls = next(
         node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name
     )
@@ -200,7 +220,7 @@ def _main_window_submit_handler_methods() -> set[str]:
 
 
 def _imports_figure_canvas(path: Path) -> bool:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     return any(
         isinstance(node, ast.ImportFrom)
         and (node.module or "").startswith("matplotlib.backends.backend_qt")
@@ -210,7 +230,7 @@ def _imports_figure_canvas(path: Path) -> bool:
 
 
 def _mufinder_import_layers(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     layers: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -344,7 +364,7 @@ def test_main_window_submit_handlers_do_not_grow() -> None:
 def _function_node(path: Path, qualified_name: str) -> ast.FunctionDef:
     """Return the function ``qualified_name`` (``Class.method`` or ``function``) in ``path``."""
 
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = _parse_file(path)
     *owners, name = qualified_name.split(".")
     scope: list[ast.stmt] = tree.body
     for owner in owners:
@@ -559,7 +579,7 @@ def _literal_style_calls() -> dict[str, int]:
     for path in sorted(SOURCE_ROOT.rglob("*.py")):
         if path.relative_to(SOURCE_ROOT).as_posix() == "app/theme.py":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_file(path)
         for node in ast.walk(tree):
             if not (
                 isinstance(node, ast.Call)
@@ -725,7 +745,7 @@ def test_repository_does_not_track_python_bytecode_artifacts() -> None:
 def _private_method_names(path: Path) -> set[str]:
     """Return the single-underscore method names defined on classes in ``path``."""
 
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     names: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -785,7 +805,7 @@ def test_workflow_widgets_do_not_grow_duplicated_private_methods() -> None:
 
 
 def _qt_modules_imported(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     modules: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -872,7 +892,7 @@ def _is_power_of_ten(value: float) -> bool:
 
 
 def _typed_out_constants(path: Path, references: list[tuple[float, str]]) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     found: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or type(node.value) not in (int, float):
@@ -914,7 +934,7 @@ def test_physical_constants_are_not_typed_out_outside_their_home() -> None:
 
 
 def _constant_source_imports(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     found: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -945,7 +965,7 @@ def test_constant_libraries_are_only_imported_by_the_constants_home() -> None:
 
 
 def _module_level_names(path: Path) -> list[tuple[str, int]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parse_file(path)
     names: list[tuple[str, int]] = []
     for node in tree.body:
         targets = node.targets if isinstance(node, ast.Assign) else []
@@ -1017,7 +1037,7 @@ def _ui_text_violations(source: str) -> list[tuple[int, str]]:
     replacement field standing in as a word, so ``f"{noun}(s)"`` is caught.
     """
 
-    tree = ast.parse(source)
+    tree = _parse(source)
     skipped: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1133,7 +1153,7 @@ def _raw_keyword_units(source: str) -> list[int]:
     """
 
     lines: list[int] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(_parse(source)):
         candidates: list[ast.expr] = []
         if isinstance(node, ast.FormattedValue):
             candidates = [node.value]
@@ -1374,7 +1394,7 @@ def _dialog_title_sinks(trees: Sequence[ast.Module]) -> dict[str, int]:
 def _dialog_titles(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     """``(where, title)`` for every literal dialog title in ``(name, source)`` modules."""
 
-    trees = [(where, ast.parse(source)) for where, source in sources]
+    trees = [(where, _parse(source)) for where, source in sources]
     sinks = _dialog_title_sinks([tree for _where, tree in trees])
     titles: list[tuple[str, str]] = []
     for where, tree in trees:
@@ -1900,7 +1920,7 @@ def _positional_arg(call: ast.Call, index: int) -> ast.AST | None:
 def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str, str]]:
     """``(where, kind, label)`` for every menu entry, button and tab label in ``sources``."""
 
-    trees = [(where, ast.parse(source)) for where, source in sources]
+    trees = [(where, _parse(source)) for where, source in sources]
     definitions = [entry for _where, tree in trees for entry in _class_definitions(tree)]
     bases_by_name = _ordered_class_bases(trees)
     button_classes = frozenset(_subclasses(definitions, {"QPushButton", "QToolButton"}))
@@ -2544,7 +2564,7 @@ def _job_table_wiring_findings(
 
 def _app_module_trees() -> dict[str, ast.AST]:
     return {
-        path.relative_to(SOURCE_ROOT).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        path.relative_to(SOURCE_ROOT).as_posix(): _parse_file(path)
         for path in sorted((SOURCE_ROOT / "app").rglob("*.py"))
     }
 
@@ -2630,7 +2650,7 @@ _WIRING_RULE_FIXTURES = {
 
 
 def test_job_table_wiring_rule_fails_on_a_page_that_wires_itself() -> None:
-    trees = {module: ast.parse(source) for module, source in _WIRING_RULE_FIXTURES.items()}
+    trees = {module: _parse(source) for module, source in _WIRING_RULE_FIXTURES.items()}
     exceptions = {
         "app/row_menu.py": (frozenset({"RowMenu: QMenu("}), "the fixture's own menu"),
         "app/tab_menu_page.py": (frozenset({"TabMenuPage.tab_menu: QMenu("}), "a tab menu"),
@@ -2908,7 +2928,7 @@ def test_rows_are_removed_only_through_the_shared_procedure() -> None:
 
     assert not ROW_REMOVAL_HOMES.keys() & ROW_REMOVAL_EXCEPTIONS.keys()
     trees = {
-        path.relative_to(SOURCE_ROOT).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        path.relative_to(SOURCE_ROOT).as_posix(): _parse_file(path)
         for path in sorted(SOURCE_ROOT.rglob("*.py"))
     }
     offenders, stale = _row_removal_findings(trees, {**ROW_REMOVAL_HOMES, **ROW_REMOVAL_EXCEPTIONS})
@@ -2994,7 +3014,7 @@ _ROW_REMOVAL_RULE_FIXTURES = {
 
 
 def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
-    trees = {module: ast.parse(source) for module, source in _ROW_REMOVAL_RULE_FIXTURES.items()}
+    trees = {module: _parse(source) for module, source in _ROW_REMOVAL_RULE_FIXTURES.items()}
     allowed = {
         "app/allowed_page.py": (
             frozenset({"AllowedPage._confirm_removal: confirm_row_removal"}),
@@ -3169,7 +3189,7 @@ def _jobs_controller_calc_type_violations(source: str) -> list[str]:
 
     from mufinder.domain.workflows import CALC_TYPE_SPECS
 
-    tree = ast.parse(source)
+    tree = _parse(source)
     docstrings: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -3378,7 +3398,7 @@ def _written_ui_state_keys() -> dict[str, list[str]]:
     all_constants: dict[str, dict[str, str]] = {}
     imported_by_path: dict[Path, dict[str, str]] = {}
     for path in sorted(SOURCE_ROOT.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_file(path)
         parsed[path] = tree
         rel = path.relative_to(SOURCE_ROOT).with_suffix("")
         dotted = "mufinder." + ".".join(rel.parts)
@@ -3455,7 +3475,7 @@ def f(document):
     document.ui_state.pop("retired_pop_key", None)
     del document.ui_state["retired_del_key"]
 """
-    found = _extract_ui_state_writes_from_tree(ast.parse(sample), "sample.py", {}, {}, {})
+    found = _extract_ui_state_writes_from_tree(_parse(sample), "sample.py", {}, {}, {})
     assert set(found) == {"direct_key", "default_key", "dict_update_key", "kw_update_key"}
 
 
