@@ -257,9 +257,9 @@ such spacing and is shown without one, as is a grid whose spacing equals that of
 next coarser grid in the sweep. The convention, and its round-trip guarantee, are
 described in :doc:`/castep/kpoint_spacing_convention`.
 
-The pristine-relaxation, muon-relaxation, and UEP parameter dialogs show ``K-Point
-MP Grid`` and ``K-Point MP Spacing`` as a pair of mutually exclusive rows with a
-radio button each; only the selected one is written. When you select ``K-Point MP
+The pristine-relaxation, muon-relaxation, and UEP parameter dialogs offer ``K-Point
+MP Grid`` and ``K-Point MP Spacing`` as a choice of one (see
+:doc:`/user_guide/parameter_dialog`). When you choose ``K-Point MP
 Spacing``, MuFinder pre-fills it with the spacing computed from the project default
 grid, by the same rule as the examiner's recommendation line, so a default that
 spacing cannot reproduce gives a different grid. A grid

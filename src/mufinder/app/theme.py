@@ -358,21 +358,6 @@ def _arrow_asset_path(direction: str, colour: str) -> str:
     return filename.as_posix()
 
 
-def arrow_icon(direction: str) -> QIcon:
-    """Return a themed arrow ``QIcon`` for ``direction`` in the current palette.
-
-    ``direction`` is one of ``"up"``, ``"down"``, ``"left"``, or ``"right"``.
-    Use this instead of unicode glyphs such as ``◀``/``▶`` for stepper
-    buttons: those glyphs fall outside the bundled Inter font's coverage and
-    render from a mismatched platform fallback font (Segoe UI Symbol on
-    Windows, Apple Symbols on macOS), producing inconsistent size/alignment
-    across platforms.
-    """
-
-    colour = current_palette().text_primary
-    return QIcon(_arrow_asset_path(direction, colour))
-
-
 def _indicator_glyph_path(kind: str, colour: str) -> str:
     """Return a temporary SVG asset path for a checkbox/radio indicator glyph.
 

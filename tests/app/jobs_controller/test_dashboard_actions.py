@@ -1416,6 +1416,49 @@ def test_main_window_dashboard_handlers_forward_selected_jobs(
     window.close()
 
 
+def test_resubmit_runs_no_further_workflow_once_the_window_is_closing(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "resubmit_closing.mufinder", "ResubmitClosing")
+    jobs = [
+        service.add_job(doc, label=label, workflow_stage=stage, calc_type=calc_type)
+        for label, stage, calc_type in (
+            ("ecut", WorkflowStage.CONVERGENCE_CUTOFF, "castep_convergence_cutoff"),
+            ("kpt", WorkflowStage.CONVERGENCE_KPOINT, "castep_convergence_kpoint"),
+        )
+    ]
+    for job in jobs:
+        job.status = JobStatus.ENDED
+        job.end_reason = EndReason.CANCELLED
+    window._document = doc
+    cutoff, kpoint = window._convergence_controller, window._kpoint_convergence_controller
+    rows = {jobs[0].id: (cutoff, 300.0), jobs[1].id: (kpoint, "4x4x4")}
+    monkeypatch.setattr(window._jobs, "_row_for_job", lambda job: rows.get(job.id))
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_castep_setup",
+        lambda _settings: CastepSetup(executable_path="/opt/castep", mpirun_path=""),
+    )
+    closing = False
+    monkeypatch.setattr(type(window._cluster_runner), "closing", property(lambda _self: closing))
+    ran: list[object] = []
+
+    def run_cutoff(keys, **_kwargs) -> bool:
+        nonlocal closing
+        ran.append(cutoff)
+        closing = True  # The window starts closing during the first group.
+        return True
+
+    monkeypatch.setattr(cutoff, "run_rows", run_cutoff)
+    monkeypatch.setattr(kpoint, "run_rows", lambda keys, **_kwargs: ran.append(kpoint))
+
+    window._jobs._on_resubmit_from_dashboard([job.id for job in jobs])
+
+    assert ran == [cutoff]
+
+
 def test_dashboard_double_click_shows_the_stage_with_the_row_selected(
     main_window, qapp, tmp_path: Path
 ) -> None:

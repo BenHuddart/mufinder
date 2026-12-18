@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import guard_action, run_guarded_action
+from mufinder.app.icons import icon
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotPushButton,
     SelectionSnapshotToolButton,
@@ -489,7 +490,7 @@ class PolarisationTabWidget(QWidget):
         delete_button = SelectionSnapshotToolButton(self._table)
         delete_button.selection_snapshot_key = row.simulation_id
         delete_button.setObjectName("tableRowRemoveButton")
-        delete_button.setText("✕")
+        delete_button.setIcon(icon("remove"))
         delete_button.setAutoRaise(True)
         delete_button.setToolTip("Delete this polarisation simulation.")
         name_row_control(delete_button, "Delete", row.title, row=row_index)

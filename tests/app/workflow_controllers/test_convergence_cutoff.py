@@ -289,7 +289,14 @@ def test_convergence_controller_materialize_keeps_non_defined_job_inputs(
     assert param_path.read_text() == "STALE"
 
 
-def test_convergence_controller_submit_local_reaches_local_backend(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "refused_on",
+    [None, "page", "resubmit"],
+    ids=["configured", "refused_on_page", "refused_on_resubmit"],
+)
+def test_convergence_controller_submit_local_reaches_local_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused_on: str | None
+) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "conv.mufinder", "Conv")
     _seed_convergence_document(service, document)
@@ -300,12 +307,34 @@ def test_convergence_controller_submit_local_reaches_local_backend(tmp_path: Pat
     context, deps = _cutoff_context_and_deps(
         service, document, local_backend=local, cluster_backend=cluster
     )
+    monkeypatch.setattr(view, "build_config", lambda *, ran_with=True: _cutoff_config(300.0))
     controller = ConvergenceCutoffController(context, deps, view)
+    if refused_on is not None:
+        # The page's Run (configure, then submit) or the Job Dashboard's
+        # Resubmit… (run_rows): the configuration is refused with its warning,
+        # and nothing is submitted (#413).
+        def fail(**_kwargs: object) -> None:
+            raise ValueError("invalid")
 
+        with monkeypatch.context() as patched:
+            patched.setattr(sweep_convergence_module, "expand_convergence_jobs", fail)
+            if refused_on == "page":
+                controller.configure(_cutoff_config(300.0))
+            else:
+                assert controller.run_rows([300.0], target="local") is False
+        if refused_on == "page":
+            controller.submit([300.0], target="local")
+        assert local.calls == []
+        assert not (document.project_root / "files" / "convergence_cutoff").exists()
+
+    # The refusal holds for that run only: the next Run of the page goes ahead,
+    # and so does a later Resubmit….
     controller.submit([300.0], target="local")
+    if refused_on == "resubmit":
+        controller.run_rows([300.0], target="local")
+        assert len(local.calls) == 2
 
     assert cluster.calls == []
-    assert len(local.calls) == 1
     submitted, extras = local.calls[0]
     # The new rows' jobs are created once the backend accepts the submission.
     assert list(extras) == ["on_accepted"]

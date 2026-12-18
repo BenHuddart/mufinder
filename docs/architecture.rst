@@ -561,6 +561,17 @@ defined by two of these modules, and a pinned count may only fall.
        description is its caption and value. A message alone
        (``set_message``) is shown without the card's frame. The Host
        Structure page shows the host's facts in two groups.
+   * - ``mufinder.app.icons``
+     - Every icon in the app. A page asks for a role (``icon("remove")``,
+       ``disclosure_icon(expanded)``, ``job_state_icon(word)``), never a file;
+       the module maps each role to a Lucide outline SVG bundled in
+       ``mufinder/assets/icons`` and tints it from the theme palette when it
+       paints: the text colour, the muted text colour for quiet help, a job
+       state's colour for the dashboard summary, and ``text_disabled`` for a
+       disabled control. Row removal and the Job Dashboard's dismiss share the
+       × icon. The stage seals (``workflow_stage_icon``) are the only glyphs
+       drawn in code. No page takes an icon from the desktop theme or
+       ``QStyle``.
    * - ``mufinder.app.help_bubble``
      - The help icon that explains a control in place (``help_button``): a
        small muted glyph at body-text height, flat until hover
@@ -4565,19 +4576,16 @@ each platform's native look:
   ``mufinder.app.theme.ensure_fonts_loaded``, so the same fonts appear whatever
   is installed on the machine. System fonts (Helvetica Neue/Arial, Georgia)
   remain only as a fallback.
-- Action and toolbar icons are MuFinder's own vector glyphs
-  (``mufinder.app.icons``) rather than the platform's ``QStyle.standardIcon``
-  artwork, which is used only for names without a branded glyph. Each glyph is
-  drawn on a grid the size it is shown at (16 units for menu, button and
-  workflow-stage icons, 22 for the project-home icon and the help button), with straight
-  strokes centred on pixel centres. A ``QIconEngine`` paints the glyph when Qt
-  asks for a pixmap, at the requested size and the device pixel ratio of the
-  screen it is shown on, so a glyph is never a resampled bitmap. The engine
-  reads the palette at paint time: after ``apply_theme`` an existing glyph icon
-  paints in the new theme's colours the next time it is drawn, so widgets do not
-  re-create their glyph icons on a theme change. One icon per glyph is shared by
-  every widget that shows it. Disabled and selected looks are derived from the
-  current rendering by the style, as for a plain pixmap icon.
+- Icons come from one outline family, Lucide, bundled as SVG files with its
+  licence (``mufinder.app.icons``), never from the desktop theme or the
+  platform's ``QStyle.standardIcon`` artwork. A ``QIconEngine`` renders the SVG
+  when Qt asks for a pixmap, at the requested size and the device pixel ratio
+  of the screen it is shown on, so an icon is never a resampled bitmap. The
+  engine reads the palette at paint time: after ``apply_theme`` an existing
+  icon paints in the new theme's colours the next time it is drawn, so widgets
+  do not re-create their icons on a theme change. A disabled icon is drawn in
+  ``text_disabled``. One icon per role is shared by every widget that shows it,
+  and each SVG file is read once, on first use.
 - Standard dialog buttons (``OK``, ``Cancel``, ``Yes``, ``No`` and the rest, in
   every ``QDialogButtonBox`` and ``QMessageBox``) carry no icon, whatever the
   platform theme asks for. The app stylesheet sets

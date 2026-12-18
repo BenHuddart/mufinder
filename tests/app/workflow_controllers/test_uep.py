@@ -68,6 +68,11 @@ class _FakeUepView(FakeRelaxationView):
         super().__init__(form_state)
         self.source_options: list[tuple[list[dict], str | None, str]] = []
         self.species_options: list[tuple[str, ...]] = []
+        #: What the page's checks return for its ``Run``: the rows as shown.
+        self.config: UepConfig | None = None
+
+    def submission_config(self, keys) -> UepConfig | None:
+        return self.config
 
     def set_source_structure_options(self, options, *, selected_id, summary) -> None:
         self.source_options.append((list(options), selected_id, summary))
@@ -240,7 +245,14 @@ def test_uep_controller_materialize_writes_job_ids_by_label(tmp_path: Path) -> N
     assert again[0].id == job.id
 
 
-def test_uep_controller_submit_local_reaches_local_backend(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "refused_on",
+    [None, "page", "resubmit"],
+    ids=["configured", "refused_on_page", "refused_on_resubmit"],
+)
+def test_uep_controller_submit_local_reaches_local_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused_on: str | None
+) -> None:
     from mufinder.domain.models import Structure
 
     service = ProjectService()
@@ -273,12 +285,39 @@ def test_uep_controller_submit_local_reaches_local_backend(tmp_path: Path) -> No
         cluster_backend=cluster,
         definition_output_directory=lambda _defn: output_root,
     )
-    controller = UepController(context, deps, _FakeUepView())
+    view = _FakeUepView()
+    view.config = UepConfig(rows=(UepSourceRow(label="row1"),))
+    controller = UepController(context, deps, view)
+    if refused_on is not None:
+        # The page's Run (configure, then submit) or the Job Dashboard's
+        # Resubmit… (run_rows): the configuration is refused with its warning,
+        # and nothing is submitted (#413).
+        shown = _messages(monkeypatch)
 
+        def _refuse(**_kwargs):
+            raise ValueError("bad row")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(uep_module, "expand_uep_jobs", _refuse)
+            if refused_on == "page":
+                controller.configure(view.config)
+            else:
+                assert controller.run_rows(["row1"], target="local") is False
+        assert shown == [("warning", "UEP setup invalid", "bad row")]
+        if refused_on == "page":
+            controller.submit(["row1"], target="local")
+        assert local.calls == []
+        assert not output_root.exists()
+
+    # The refusal holds for that run only: the next Run of the page goes ahead,
+    # and so does a later Resubmit….
     controller.submit(["row1"], target="local")
+    if refused_on == "resubmit":
+        controller.run_rows(["row1"], target="local")
+        assert len(local.calls) == 2
 
     assert cluster.calls == []
-    assert len(local.calls) == 1
+    assert local.calls
     submitted, extras = local.calls[0]
     # The new rows' jobs are created once the backend accepts the submission.
     assert list(extras) == ["on_accepted"]

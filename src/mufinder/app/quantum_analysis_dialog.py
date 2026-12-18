@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.icons import icon
 from mufinder.app.math_label import MathLabel
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
@@ -1112,7 +1113,7 @@ def _section_header(title: str, guidance: str, callback) -> QHBoxLayout:
 
     help_button = QToolButton()
     help_button.setObjectName("quantumAnalysisHelpButton")
-    help_button.setText("?")
+    help_button.setIcon(icon("help"))
     help_button.setToolTip("Show calculation notes and equations.")
     help_button.setAccessibleName(f"Info on {title}")
     help_button.clicked.connect(callback)

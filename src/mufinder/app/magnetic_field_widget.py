@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import guard_action, run_guarded_action
+from mufinder.app.icons import icon
 from mufinder.app.polarisation_tab_widget import PolarisationTabWidget
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotComboBox,
@@ -601,7 +602,7 @@ class MagneticFieldWidget(QWidget):
         remove_button = SelectionSnapshotToolButton(self._table)
         remove_button.selection_snapshot_key = row.row_id
         remove_button.setObjectName("tableRowRemoveButton")
-        remove_button.setText("✕")
+        remove_button.setIcon(icon("remove"))
         remove_button.setAutoRaise(True)
         remove_button.setToolTip("Remove this calculation row.")
         name_row_control(remove_button, "Remove", row.label, row=row_index)
