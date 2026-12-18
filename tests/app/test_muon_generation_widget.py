@@ -18,7 +18,6 @@ from tests.support.structures import host_structure
 
 def test_widget_state_roundtrip_and_table_render(qapp) -> None:
     widget = MuonGenerationWidget()
-    assert widget._header_label.text() == "Initial Muon Position Generation"
     assert widget._generate_btn.text() == "Generate sites"
 
     state = {

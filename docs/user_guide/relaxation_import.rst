@@ -70,8 +70,8 @@ Using the importer
    the background; when that takes more than a moment, a busy dialog
    ``Copying 2 relaxations into the project…`` appears, and its ``Cancel``
    stops the copy before the next file. The imported runs then appear as
-   read-only ``Imported <seed>`` rows in the ``Structural Relaxations`` table
-   (``Muon Sites > Relaxations``).
+   read-only ``Imported <seed>`` rows in the ``Relaxation Jobs`` table on the
+   ``Muon Sites > Relaxations`` page.
 5. **Use them downstream.** The imported rows can be used as sources in Quantum
    Corrections and as endpoints in Energy Barriers.
 

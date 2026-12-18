@@ -10,6 +10,8 @@ from PySide6.QtWidgets import QPushButton, QWidget
 
 from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, marked_result_value
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.services.quantum_results import WARNING_MARK
 
 USE_IN_MAGNETIC_FIELDS_TEXT = "Use in Magnetic Fields"
@@ -106,7 +108,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         self._source_rows: list[HyperfineSourceRow]
 
         self._build_unified_jobs_layout(
-            title="Hyperfine Coupling",
+            title=stage_spec(WorkflowStage.HYPERFINE_COUPLING).title,
             subtitle=(
                 "Compute the Fermi-contact field and hyperfine tensor of relaxed muon sites "
                 "with CASTEP magres."

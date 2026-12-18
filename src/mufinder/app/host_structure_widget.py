@@ -23,6 +23,7 @@ from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.fact_card import FactCard
 from mufinder.app.help_bubble import help_button
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.app.structure_render_guard import (
     NO_STRUCTURE,
@@ -30,12 +31,11 @@ from mufinder.app.structure_render_guard import (
     viewer_structure_fingerprint,
 )
 from mufinder.app.theme import (
+    page_margins,
     SPACING,
     form_spacing,
     scaled_to_text,
     style_hint_text,
-    style_section_subtitle,
-    style_section_title,
     style_subsection_title,
 )
 from mufinder.app.workflow_table_utils import (
@@ -48,6 +48,7 @@ from mufinder.domain.magnetic_properties import propagation_vector_from_structur
 from mufinder.domain.models import Structure
 from mufinder.services.host_structure_facts import StructureFacts, structure_facts
 from mufinder.services.project_service import PromotableHost
+from mufinder.services.project_summary import stage_info
 from mufinder.services.supercell_assets import structure_atomic_spins
 
 
@@ -73,9 +74,6 @@ class HostStructureWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-
-        self._title = QLabel("Host Structure")
-        style_section_title(self._title)
 
         # The facts card: contents, space group and source, then the cell.
         self._facts_card = FactCard(accessible_name="Host structure facts")
@@ -162,14 +160,14 @@ class HostStructureWidget(QWidget):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.addWidget(self._title)
-        subtitle = QLabel(
-            "Load the crystal structure every later stage works on, check its cell and"
-            " atoms, and give the atoms spins for magnetic work."
+        layout.setContentsMargins(page_margins())
+        layout.addWidget(
+            PageHeader(
+                stage_info("host_structure").title,
+                "Load the crystal structure every later stage works on, check its cell and"
+                " atoms, and give the atoms spins for magnetic work.",
+            )
         )
-        style_section_subtitle(subtitle)
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
 
         action_row = QHBoxLayout()
         action_row.addWidget(self._load_button)

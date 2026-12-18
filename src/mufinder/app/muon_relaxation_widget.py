@@ -79,6 +79,8 @@ from mufinder.app.workflow_table_utils import (
     set_workflow_table_item,
     with_number_gap,
 )
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
@@ -484,7 +486,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
 
         self._create_analysis_button = QPushButton("Create analysis workspace from selection")
         self._build_layout(
-            title="Structural Relaxations",
+            title=stage_spec(WorkflowStage.MUON_RELAXATION).title,
             subtitle="Configure and run geometry optimization calculations from staged initial muon positions.",
             table_group_title="Relaxation Jobs",
             table_view=self._charge_tabs,

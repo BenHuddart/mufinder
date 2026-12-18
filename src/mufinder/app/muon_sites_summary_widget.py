@@ -19,7 +19,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from html import escape
 
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -35,12 +34,13 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.export_dialogs import export_muon_sites_cif
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.theme import (
+    SPACING,
     controls_scroll_area,
     make_empty_state_label,
+    page_margins,
     style_hint_text,
-    style_section_subtitle,
-    style_section_title,
 )
 from mufinder.app.workflow_table_utils import (
     balance_table_columns,
@@ -56,6 +56,7 @@ from mufinder.services.muon_sites_summary import (
     grouping_symmetry_text,
     summary_export_header_lines,
 )
+from mufinder.services.project_summary import stage_group
 
 _MUON_SPECIES_LABEL = "H:mu"
 _CLUSTER_ROLE = Qt.ItemDataRole.UserRole
@@ -522,12 +523,9 @@ class MuonSitesSummaryWidget(QWidget):
         self._content.setObjectName("muonSitesSummaryContent")
         self._scroll.setWidget(self._content)
 
-        self._title = QLabel("Muon Sites", self._content)
-        style_section_title(self._title)
-
-        self._subtitle = QLabel(self._UNPINNED_SUBTITLE, self._content)
-        self._subtitle.setWordWrap(True)
-        style_section_subtitle(self._subtitle)
+        self._header = PageHeader(
+            stage_group("muon_sites").title, self._UNPINNED_SUBTITLE, parent=self._content
+        )
 
         self._hint = QLabel(
             "Each panel is populated by pinning an analysis workspace of the matching "
@@ -551,10 +549,9 @@ class MuonSitesSummaryWidget(QWidget):
             cards_row.addWidget(panel, stretch=1)
 
         content_layout = QVBoxLayout(self._content)
-        content_layout.setContentsMargins(24, 24, 24, 24)
-        content_layout.setSpacing(12)
-        content_layout.addWidget(self._title)
-        content_layout.addWidget(self._subtitle)
+        content_layout.setContentsMargins(page_margins())
+        content_layout.setSpacing(SPACING.md)
+        content_layout.addWidget(self._header)
         content_layout.addWidget(self._hint)
         content_layout.addLayout(cards_row)
         content_layout.addStretch(1)
@@ -566,7 +563,7 @@ class MuonSitesSummaryWidget(QWidget):
 
     def _sync_header_visibility(self) -> None:
         any_pinned = any(panel.is_pinned for panel in self._panels.values())
-        self._subtitle.setText(self._PINNED_SUBTITLE if any_pinned else self._UNPINNED_SUBTITLE)
+        self._header.set_subtitle(self._PINNED_SUBTITLE if any_pinned else self._UNPINNED_SUBTITLE)
         self._hint.setVisible(not any_pinned)
 
     def set_panel(

@@ -2991,6 +2991,15 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         background: {p.bg_surface};
         color: {p.text_primary};
     }}
+    /* A disabled tab takes the disabled text of every control, in the regular
+       weight, so it does not read as a tab that is only not selected. */
+    QTabWidget#mufinderTabs QTabBar::tab:disabled,
+    QTabWidget#jobTableTabs QTabBar::tab:disabled,
+    QTabWidget#analysisWorkspaceTabs QTabBar::tab:disabled,
+    QTabWidget#quantumAnalysisTabs QTabBar::tab:disabled {{
+        color: {p.text_disabled};
+        font-weight: 400;
+    }}
     QDialog#quantumPhononAnalysisDialog,
     QDialog#quantumAnalysisHelpDialog,
     QTabWidget#quantumAnalysisTabs,

@@ -453,7 +453,7 @@ def _assert_fits_without_scrolling(widget: ConvergenceOverviewWidget) -> None:
 def test_convergence_overview_keeps_one_line_subtitle_and_no_page_hint(qapp) -> None:
     widget = _pinned_page(qapp)
 
-    subtitle = widget._subtitle
+    subtitle = widget._header.subtitle_label
     assert subtitle.height() <= subtitle.fontMetrics().lineSpacing() + 2
     page_text = " ".join(label.text() for label in widget._content.findChildren(QLabel))
     assert "Each pinned plot" not in page_text
