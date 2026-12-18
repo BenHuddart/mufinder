@@ -307,6 +307,8 @@ class MuonGenerationWidget(QWidget):
         self._restoring_form_state = False
 
         self._build_layout()
+        self._site_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._site_table.customContextMenuRequested.connect(self._open_site_table_menu)
         self._connect_signals()
         self._style_random_mode_rows()
         self._apply_generation_progress_style(completed=False)
@@ -575,8 +577,6 @@ class MuonGenerationWidget(QWidget):
             QKeySequence(Qt.Key.Key_Escape), self._site_table
         )
         self._clear_selection_shortcut.activated.connect(self._clear_site_selection)
-        self._site_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._site_table.customContextMenuRequested.connect(self._open_site_table_menu)
 
     @staticmethod
     def _compact_form_layout(layout: QFormLayout) -> None:
