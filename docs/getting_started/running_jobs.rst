@@ -605,8 +605,9 @@ job.
 - The counts always cover every job the dashboard lists, ticked or not, so the
   strip still reads the whole dashboard while the table shows part of it.
 - A ticked state whose last job leaves the dashboard stays in the strip as a
-  ticked ``0 failed`` over an empty table, until you untick it or click ``Show
-  all``. An unticked state with no jobs is left out.
+  ticked ``0 failed``, until you untick it or click ``Show all``: over an empty
+  table while other jobs are listed, or as the strip alone when none are. An
+  unticked state with no jobs is left out.
 - ``Show dismissed`` decides which jobs are listed, and the ticked counts narrow
   that list by state. Ticking or unticking ``Show dismissed`` keeps the ticked
   counts: with ``failed`` ticked, it adds or removes the dismissed failed jobs.

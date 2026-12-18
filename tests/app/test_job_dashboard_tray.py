@@ -42,7 +42,7 @@ def service() -> ProjectService:
 
 @pytest.fixture
 def window(
-    main_window: MainWindow, tmp_path: Path, service: ProjectService
+    restore_app_theme, main_window: MainWindow, tmp_path: Path, service: ProjectService
 ) -> Iterator[MainWindow]:
     project = service.create_project(tmp_path / "Tray.mufinder", "Tray").project_root
     main_window.resize(*WINDOW_SIZE)
