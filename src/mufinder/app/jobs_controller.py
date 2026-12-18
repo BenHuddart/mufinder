@@ -717,8 +717,10 @@ class JobsController(QObject):
 
         Each controller's
         :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.answering_rows_once`
-        is open for the block, so a Job Dashboard redraw asking :meth:`can_resubmit`
-        about every job reads each page's rows once rather than once per job.
+        is open for the block, so a Job Dashboard redraw, its context menu or a
+        row button's multi-row prompt asking :meth:`can_resubmit` about every
+        job, or ``Resubmit…`` finding every selected job's row, reads each page's
+        rows once rather than once per job.
         """
 
         with contextlib.ExitStack() as stack:
