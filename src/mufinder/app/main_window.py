@@ -583,7 +583,7 @@ class MainWindow(QMainWindow):
         )
         self._uep_view.set_row_remover(self._uep_controller)
         self._connect_workflow_row_actions(self._uep_view, self._uep_controller)
-        self._muon_generation_view = MuonGenerationWidget()
+        self._muon_generation_view = MuonGenerationWidget(self._main_stack)
         self._site_generation_controller = SiteGenerationController(
             self._build_workflow_controller_context(),
             self._build_site_generation_deps(),

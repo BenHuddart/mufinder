@@ -4622,6 +4622,11 @@ each platform's native look:
   (``mufinder.app.theme.apply_base_style``), giving the stylesheet one
   predictable, fully styleable baseline instead of leaking native controls
   through on unstyled widgets.
+- With the application stylesheet active, moving a container to a new parent
+  makes Qt restyle its children. The site generation page
+  (``MuonGenerationWidget``) builds from the page stack down. The form, its
+  method pages, both tables and the viewer each have their layout's parent
+  widget from construction, so adding them to the layout keeps the same parent.
 - Typography ships with the application. The bundled families, **Fraunces**
   for the "field-journal" headings and **Inter** for body text, live in
   ``mufinder/assets/fonts`` and are registered at startup by

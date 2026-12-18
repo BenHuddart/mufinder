@@ -318,6 +318,7 @@ class MuonGenerationWidget(QWidget):
         header = PageHeader(
             stage_spec(WorkflowStage.MUON_GENERATION).title,
             "Generate initial muon site positions using a suite of generation methods.",
+            parent=self,
         )
         layout.addWidget(header)
 
@@ -328,36 +329,36 @@ class MuonGenerationWidget(QWidget):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(6)
 
-        self._build_form()
+        self._build_form(left_panel)
         left_layout.addWidget(self._form_box)
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
         action_row.setSpacing(6)
-        self._generate_btn = QPushButton("Generate sites")
+        self._generate_btn = QPushButton("Generate sites", left_panel)
         self._generate_btn.clicked.connect(self._emit_generate)
         action_row.addWidget(self._generate_btn)
         # Shown only while a random or element-attached run is in progress.
-        self._cancel_generation_btn = QPushButton("Cancel generation")
+        self._cancel_generation_btn = QPushButton("Cancel generation", left_panel)
         self._cancel_generation_btn.setObjectName("muonGenerationCancelButton")
         self._cancel_generation_btn.setToolTip("Stop the running generation and discard its sites.")
         self._cancel_generation_btn.setVisible(False)
         self._cancel_generation_btn.clicked.connect(self.cancel_generation_requested)
         action_row.addWidget(self._cancel_generation_btn)
-        self._cluster_btn = QPushButton("Cluster positions…")
+        self._cluster_btn = QPushButton("Cluster positions…", left_panel)
         self._cluster_btn.setEnabled(False)
         self._cluster_btn.clicked.connect(self._open_cluster_positions_dialog)
         action_row.addWidget(self._cluster_btn)
-        self._delete_btn = QPushButton("Remove selected")
+        self._delete_btn = QPushButton("Remove selected", left_panel)
         self._delete_btn.setEnabled(False)
         self._delete_btn.clicked.connect(self._emit_delete_selected)
         action_row.addWidget(self._delete_btn)
-        self._create_jobs_btn = QPushButton(CREATE_JOBS_ALL_TEXT)
+        self._create_jobs_btn = QPushButton(CREATE_JOBS_ALL_TEXT, left_panel)
         mark_main_action(self._create_jobs_btn)
         self._create_jobs_btn.setEnabled(False)
         action_row.addWidget(self._create_jobs_btn)
         action_row.addStretch(1)
 
-        self._generation_progress = QProgressBar()
+        self._generation_progress = QProgressBar(left_panel)
         self._generation_progress.setObjectName("muonGenerationProgress")
         self._generation_progress.setRange(0, 1)
         self._generation_progress.setValue(0)
@@ -367,24 +368,23 @@ class MuonGenerationWidget(QWidget):
 
         left_layout.addLayout(action_row)
         left_layout.addWidget(self._generation_progress)
-        self._coordinate_warning = QLabel()
+        self._coordinate_warning = QLabel(left_panel)
         self._coordinate_warning.setWordWrap(True)
         style_warning_text(self._coordinate_warning)
         self._coordinate_warning.hide()
         left_layout.addWidget(self._coordinate_warning)
 
-        self._build_site_table()
+        self._build_site_table(left_panel)
         left_layout.addWidget(self._site_table, 1)
-        self._uep_cluster_table.viewport().installEventFilter(self)
 
         # The viewer follows the form and the site table in the Tab order.
         viewer_panel = QWidget(splitter)
         viewer_layout = QVBoxLayout(viewer_panel)
         viewer_layout.setContentsMargins(0, 0, 0, 0)
-        viewer_label = QLabel("Preview Muon Sites")
+        viewer_label = QLabel("Preview Muon Sites", viewer_panel)
         style_section_subtitle(viewer_label)
         viewer_layout.addWidget(viewer_label)
-        self._viewer = AtomicStructureViewer()
+        self._viewer = AtomicStructureViewer(viewer_panel)
         viewer_layout.addWidget(self._viewer, 1)
         splitter.addWidget(left_panel)
         splitter.addWidget(viewer_panel)
@@ -392,8 +392,8 @@ class MuonGenerationWidget(QWidget):
         splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter, 1)
 
-    def _build_form(self) -> None:
-        form_box = QGroupBox("Generation Setup")
+    def _build_form(self, left_panel: QWidget) -> None:
+        form_box = QGroupBox("Generation Setup", left_panel)
         form_box.setObjectName("muonGenerationSetupCard")
         form_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._form_box = form_box
@@ -401,10 +401,10 @@ class MuonGenerationWidget(QWidget):
         form_layout.setContentsMargins(10, 10, 10, 8)
         form_layout.setHorizontalSpacing(10)
         form_layout.setVerticalSpacing(4)
-        self._method_combo = QComboBox()
+        self._method_combo = QComboBox(form_box)
         for method, method_label in GENERATION_METHOD_LABELS.items():
             self._method_combo.addItem(method_label, method)
-        self._param_stack = QStackedWidget()
+        self._param_stack = QStackedWidget(form_box)
         self._param_stack.setObjectName("muonGenerationParamStack")
         form_layout.addRow("Method", self._method_combo)
         form_layout.addRow(self._param_stack)
@@ -416,13 +416,17 @@ class MuonGenerationWidget(QWidget):
         self._on_random_advanced_toggled(False)
 
     def _build_random_page(self) -> None:
-        random_page = QWidget()
+        random_page = QWidget(self._param_stack)
         random_page.setObjectName("muonGenerationRandomPage")
         random_layout = QFormLayout(random_page)
         self._random_layout = random_layout
         self._compact_form_layout(random_layout)
-        self._random_by_separation = QRadioButton("Muon-muon separation (Å)")
-        self._random_by_count = QRadioButton("Number of initial positions")
+        self._random_separation_row = QWidget(random_page)
+        self._random_count_row = QWidget(random_page)
+        self._random_by_separation = QRadioButton(
+            "Muon-muon separation (Å)", self._random_separation_row
+        )
+        self._random_by_count = QRadioButton("Number of initial positions", self._random_count_row)
         self._random_mode_group = QButtonGroup(self)
         self._random_mode_group.setExclusive(True)
         self._random_mode_group.addButton(self._random_by_separation)
@@ -430,22 +434,22 @@ class MuonGenerationWidget(QWidget):
         self._random_by_separation.setChecked(True)
         keep_tab_on_chosen_option(self._random_mode_group)
 
-        self._random_count = QSpinBox()
+        self._random_count = QSpinBox(self._random_count_row)
         self._random_count.setRange(1, 2000)
         self._random_count.setValue(24)
         self._random_count.setEnabled(False)
 
-        self._random_min_muon_muon = DecimalLineEdit()
+        self._random_min_muon_muon = DecimalLineEdit(self._random_separation_row)
         self._random_min_muon_muon.setRange(0.1, 10.0)
         self._random_min_muon_muon.setSingleStep(0.1)
         self._random_min_muon_muon.setValue(0.8)
 
-        self._random_min_muon_atom = DecimalLineEdit()
+        self._random_min_muon_atom = DecimalLineEdit(random_page)
         self._random_min_muon_atom.setRange(0.1, 10.0)
         self._random_min_muon_atom.setSingleStep(0.1)
         self._random_min_muon_atom.setValue(DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG)
 
-        self._random_advanced_toggle = QToolButton()
+        self._random_advanced_toggle = QToolButton(random_page)
         self._random_advanced_toggle.setObjectName("sectionToggleButton")
         self._random_advanced_toggle.setText("Advanced")
         self._random_advanced_toggle.setAccessibleName("Advanced random generation settings")
@@ -453,17 +457,19 @@ class MuonGenerationWidget(QWidget):
         self._random_advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._random_advanced_toggle.setIcon(disclosure_icon(False))
 
-        self._random_max_attempts = QSpinBox()
+        self._random_max_attempts = QSpinBox(random_page)
         self._random_max_attempts.setRange(100, 1_000_000)
         self._random_max_attempts.setSingleStep(100)
         self._random_max_attempts.setValue(DEFAULT_RANDOM_MAX_ATTEMPTS)
 
-        self._random_separation_row = self._build_random_choice_row(
+        self._build_random_choice_row(
+            self._random_separation_row,
             "randomSeparationChoice",
             self._random_by_separation,
             self._random_min_muon_muon,
         )
-        self._random_count_row = self._build_random_choice_row(
+        self._build_random_choice_row(
+            self._random_count_row,
             "randomCountChoice",
             self._random_by_count,
             self._random_count,
@@ -476,22 +482,22 @@ class MuonGenerationWidget(QWidget):
         self._param_stack.addWidget(random_page)
 
     def _build_near_page(self) -> None:
-        near_page = QWidget()
+        near_page = QWidget(self._param_stack)
         near_page.setObjectName("muonGenerationNearPage")
         near_layout = QFormLayout(near_page)
         self._compact_form_layout(near_layout)
-        self._near_element = QComboBox()
+        self._near_element = QComboBox(near_page)
         self._near_element.setEditable(False)
-        self._near_muons_per_atom = QSpinBox()
+        self._near_muons_per_atom = QSpinBox(near_page)
         self._near_muons_per_atom.setRange(1, 24)
         self._near_muons_per_atom.setValue(DEFAULT_MUONS_PER_ATOM)
 
-        self._near_bond_distance = DecimalLineEdit()
+        self._near_bond_distance = DecimalLineEdit(near_page)
         self._near_bond_distance.setRange(0.1, 5.0)
         self._near_bond_distance.setSingleStep(0.1)
         self._near_bond_distance.setValue(1.0)
 
-        self._near_min_muon_atom = DecimalLineEdit()
+        self._near_min_muon_atom = DecimalLineEdit(near_page)
         self._near_min_muon_atom.setRange(0.1, 10.0)
         self._near_min_muon_atom.setSingleStep(0.1)
         self._near_min_muon_atom.setValue(DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG)
@@ -503,21 +509,21 @@ class MuonGenerationWidget(QWidget):
         self._param_stack.addWidget(near_page)
 
     def _build_manual_page(self) -> None:
-        manual_page = QWidget()
+        manual_page = QWidget(self._param_stack)
         manual_page.setObjectName("muonGenerationManualPage")
         manual_layout = QFormLayout(manual_page)
         self._compact_form_layout(manual_layout)
-        self._manual_coord_system = QComboBox()
+        self._manual_coord_system = QComboBox(manual_page)
         self._manual_coord_system.addItems(["fractional", "cartesian"])
-        self._manual_x = DecimalLineEdit()
-        self._manual_y = DecimalLineEdit()
-        self._manual_z = DecimalLineEdit()
+        self._manual_x = DecimalLineEdit(manual_page)
+        self._manual_y = DecimalLineEdit(manual_page)
+        self._manual_z = DecimalLineEdit(manual_page)
         for control in (self._manual_x, self._manual_y, self._manual_z):
             control.setRange(-10000.0, 10000.0)
             control.setDecimals(6)
-        self._manual_x_label = QLabel("fX")
-        self._manual_y_label = QLabel("fY")
-        self._manual_z_label = QLabel("fZ")
+        self._manual_x_label = QLabel("fX", manual_page)
+        self._manual_y_label = QLabel("fY", manual_page)
+        self._manual_z_label = QLabel("fZ", manual_page)
 
         manual_layout.addRow("Coordinate system", self._manual_coord_system)
         manual_layout.addRow(self._manual_x_label, self._manual_x)
@@ -526,12 +532,12 @@ class MuonGenerationWidget(QWidget):
         self._param_stack.addWidget(manual_page)
 
     def _build_uep_page(self) -> None:
-        uep_page = QWidget()
+        uep_page = QWidget(self._param_stack)
         uep_page.setObjectName("muonGenerationUepPage")
         uep_layout = QVBoxLayout(uep_page)
         uep_layout.setContentsMargins(0, 0, 0, 0)
         uep_layout.setSpacing(4)
-        uep_hint = QLabel("Select UEP sites to add as generated sites.")
+        uep_hint = QLabel("Select UEP sites to add as generated sites.", uep_page)
         uep_hint.setWordWrap(True)
         style_section_subtitle(uep_hint)
         uep_layout.addWidget(uep_hint)
@@ -540,6 +546,7 @@ class MuonGenerationWidget(QWidget):
             default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
             accessible_name="UEP sites",
+            parent=uep_page,
         )
         self._configure_uep_table_columns()
         self._uep_cluster_table.setFixedHeight(128)
@@ -549,12 +556,13 @@ class MuonGenerationWidget(QWidget):
         uep_layout.addWidget(self._uep_cluster_table, 1)
         self._param_stack.addWidget(uep_page)
 
-    def _build_site_table(self) -> None:
+    def _build_site_table(self, left_panel: QWidget) -> None:
         self._site_table = create_workflow_table(
             ("Site", "Method", "State", "fX", "fY", "fZ"),
             default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
             accessible_name="Candidate Sites",
+            parent=left_panel,
         )
         self._site_table.horizontalHeaderItem(0).setToolTip("Site label")
         self._site_table.horizontalHeaderItem(1).setToolTip("Generation method")
@@ -567,7 +575,6 @@ class MuonGenerationWidget(QWidget):
             QKeySequence(Qt.Key.Key_Escape), self._site_table
         )
         self._clear_selection_shortcut.activated.connect(self._clear_site_selection)
-        self._site_table.viewport().installEventFilter(self)
         self._site_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._site_table.customContextMenuRequested.connect(self._open_site_table_menu)
 
@@ -615,8 +622,9 @@ class MuonGenerationWidget(QWidget):
         self._update_param_stack_height()
 
     @staticmethod
-    def _build_random_choice_row(row_name: str, radio: QRadioButton, editor: QWidget) -> QWidget:
-        row = QWidget()
+    def _build_random_choice_row(
+        row: QWidget, row_name: str, radio: QRadioButton, editor: QWidget
+    ) -> None:
         row.setObjectName(row_name)
         row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         radio.setMinimumWidth(170)
@@ -631,7 +639,6 @@ class MuonGenerationWidget(QWidget):
         row_layout.setSpacing(8)
         row_layout.addWidget(radio, 1)
         row_layout.addWidget(editor)
-        return row
 
     def _connect_signals(self) -> None:
         self._method_combo.currentIndexChanged.connect(self._on_method_changed)
@@ -662,6 +669,8 @@ class MuonGenerationWidget(QWidget):
         for manual_edit in (self._manual_x, self._manual_y, self._manual_z):
             manual_edit.valueChanged.connect(self._redraw_manual_marker)
             manual_edit.editingFinished.connect(self._sync_viewer_overlays)
+        self._site_table.viewport().installEventFilter(self)
+        self._uep_cluster_table.viewport().installEventFilter(self)
         self._site_table.itemSelectionChanged.connect(self._sync_viewer_overlays)
         self._site_table.itemSelectionChanged.connect(self._update_cluster_button_state)
         self._site_table.itemSelectionChanged.connect(self._update_delete_button_state)
