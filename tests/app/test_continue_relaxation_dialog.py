@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QToolButton
 
 from mufinder.app import screen_utils as screen_utils_module
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog, RenderJobInputs
@@ -567,12 +567,14 @@ def test_the_changes_table_takes_its_place_in_the_tab_order_when_an_edit_shows_i
     dialog.close()
 
 
-def test_dialog_opens_on_its_locked_task_with_nothing_selected(qapp) -> None:
+def test_dialog_opens_on_the_search_box_beside_its_task_in_words(qapp) -> None:
     dialog = _make_dialog()
 
     focused = open_and_take_focus(dialog)
 
-    assert focused is dialog._task_display
+    # The task cannot change, so it reads as words and takes no focus.
+    assert dialog._task_display.text() == "Geometry optimisation"
+    assert focused is dialog._search_input
     assert selected_text(focused) == ""
     dialog.close()
 
@@ -584,14 +586,13 @@ def test_removing_a_parameter_with_the_keyboard_does_not_leave_focus_on_continue
     buttons = dialog.findChild(QDialogButtonBox)
     open_and_take_focus(dialog)
     assert not dialog._add_advanced_button.isEnabled()
-    dialog._rows["mix_history_length"].cells[4].setFocus()
+    member = dialog._rows["mix_history_length"].member
+    next(button for button in member.findChildren(QToolButton) if button.text() == "x").setFocus()
 
     focused = press_key(Qt.Key.Key_Space)
 
     assert "mix_history_length" not in dialog._rows
-    assert focused is dialog._task_display
-    # Focus passes on as Tab passes it, so the task's text is selected.
-    assert selected_text(focused) == dialog._task_display.text()
+    assert focused is dialog._search_input
     assert not buttons.isAncestorOf(focused)
     press_key(Qt.Key.Key_Space)
     assert dialog.isVisible()

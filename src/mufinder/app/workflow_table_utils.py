@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 from typing import Callable
 
@@ -39,6 +40,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStatusBar,
+    QStyle,
+    QStyleOptionHeader,
     QStyleOptionViewItem,
     QStyledItemDelegate,
     QTabBar,
@@ -46,6 +49,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
+    QToolTip,
     QWidget,
 )
 
@@ -60,6 +64,7 @@ from mufinder.app.relaxation_adapter import suggested_grid_for_row
 from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.selection_snapshot import SelectionSnapshotComboBox, resolve_target_keys
 from mufinder.app.theme import (
+    scaled_to_text,
     status_brush,
     use_square_top_table_corners,
     use_tabbed_table_corners,
@@ -489,6 +494,110 @@ class PaddedCellDelegate(QStyledItemDelegate):
         return super().sizeHint(option, index) + QSize(PADDED_CELL_HORIZONTAL_PADDING, 0)
 
 
+#: Shown after a right-aligned number, cell and header, so it keeps clear of the
+#: left-aligned text of the next column. Only the display carries it: the item's
+#: text, copying and tooltips do not. Two no-break spaces are about 6 px at the
+#: designed text size, and Qt measures, draws and elides them with the text.
+NUMBER_TRAILING_GAP = "\u00a0\u00a0"
+_NUMBER_ALIGNMENT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
+
+def with_number_gap(text: str) -> str:
+    """Return ``text`` as a right-aligned number shows it: each line ends in the gap."""
+
+    return "\n".join(line + NUMBER_TRAILING_GAP for line in text.split("\n"))
+
+
+class _NumberCellDelegate(QStyledItemDelegate):
+    """Right-aligns a column of numbers, keeping the table's own cell padding.
+
+    The text ends ``NUMBER_TRAILING_GAP`` in from the right edge, room the
+    column's measured width includes, unless a narrow table has given the gap
+    up (``gap_given_up``); an editor opens right-aligned too.
+    """
+
+    gap_given_up = False
+
+    def initStyleOption(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> None:
+        super().initStyleOption(option, index)
+        option.displayAlignment = _NUMBER_ALIGNMENT
+        if option.text and not self.gap_given_up:
+            option.text = with_number_gap(option.text)
+
+    def _padding(self) -> int:
+        view = self.parent()
+        if isinstance(view, QAbstractItemView) and isinstance(
+            view.itemDelegate(), PaddedCellDelegate
+        ):
+            return PADDED_CELL_HORIZONTAL_PADDING
+        return 0
+
+    def sizeHint(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        size = super().sizeHint(option, index) + QSize(self._padding(), 0)
+        if self.gap_given_up:
+            # The column is measured with its gap, whether shown or not.
+            size.setWidth(size.width() + option.fontMetrics.horizontalAdvance(NUMBER_TRAILING_GAP))
+        return size
+
+    def createEditor(  # noqa: N802 - Qt API naming.
+        self,
+        parent: QWidget,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> QWidget:
+        editor = super().createEditor(parent, option, index)
+        if isinstance(editor, QLineEdit):
+            editor.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return editor
+
+
+class WorkflowTableHeader(QHeaderView):
+    """The horizontal header of a workflow table.
+
+    A right-aligned label ends ``NUMBER_TRAILING_GAP`` in from the right, as its
+    cells do, unless its column has given the gap up (``gapless``); Qt draws
+    every label itself.
+    """
+
+    gapless: frozenset[int] = frozenset()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        # As the header a QTableView makes for itself.
+        self.setSectionsClickable(True)
+        self.setHighlightSections(True)
+
+    def right_aligned(self, logical_index: int) -> bool:
+        model = self.model()
+        if model is None:
+            return False
+        alignment = model.headerData(
+            logical_index, self.orientation(), Qt.ItemDataRole.TextAlignmentRole
+        )
+        return alignment is not None and bool(
+            Qt.AlignmentFlag(int(alignment)) & Qt.AlignmentFlag.AlignRight
+        )
+
+    def initStyleOptionForIndex(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionHeader, logical_index: int
+    ) -> None:
+        super().initStyleOptionForIndex(option, logical_index)
+        if option.text and logical_index not in self.gapless and self.right_aligned(logical_index):
+            option.text = with_number_gap(option.text)
+
+    def sectionSizeFromContents(self, logical_index: int) -> QSize:  # noqa: N802 - Qt API.
+        # Qt measures a section without initStyleOptionForIndex, so the gap a
+        # right-aligned label is painted with is added here.
+        size = super().sectionSizeFromContents(logical_index)
+        if self.right_aligned(logical_index):
+            size.setWidth(size.width() + self.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP))
+        return size
+
+
 def apply_padded_table_rows(
     table: QTableWidget, *, row_height: int = PADDED_TABLE_ROW_HEIGHT
 ) -> None:
@@ -549,6 +658,7 @@ def create_workflow_table(
     table = (_MaximumHeightTable if prefer_maximum_height else TabStopTable)(
         0, len(headers), parent
     )
+    table.setHorizontalHeader(WorkflowTableHeader(table))
     if accessible_name:
         table.setAccessibleName(accessible_name)
     table.setHorizontalHeaderLabels(list(headers))
@@ -600,25 +710,20 @@ def table_natural_width(table: QTableWidget, *, shortened: Mapping[int, int] | N
     It measures the contents, so it holds for a table that has not been shown yet and
     for a stretched column; a ``Fixed`` column counts at the width it was given. It
     reserves the vertical scrollbar whether or not the rows overflow today, because a
-    shorter window must not then clip the last column. A last column that
-    ``fill_with_last_column`` widened counts at its content width, and flex columns
-    managed by :func:`distribute_spare_column_width` count at their base/content
-    floor rather than their spare-expanded width. A column in ``shortened`` (column
+    shorter window must not then clip the last column. Columns managed by
+    :func:`distribute_spare_column_width` or :func:`balance_table_columns` count at
+    their base/content floor rather than their spare-expanded width. A column in ``shortened`` (column
     to width) counts at that width: a stretched column whose text elides below it.
     """
 
     header = table.horizontalHeader()
     shortened = shortened or {}
-    filled = table.property(_FILLED_LAST_COLUMN_WIDTH)
     distributor = _spare_width_distributor(table)
-    last = table.columnCount() - 1
     width = sum(
         shortened[column]
         if column in shortened
         else distributor.column_floor(column)
         if distributor is not None and distributor.manages(column)
-        else int(filled)
-        if column == last and filled
         else table.columnWidth(column)
         if header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
         else max(header.sectionSizeHint(column), table.sizeHintForColumn(column))
@@ -630,53 +735,54 @@ def table_natural_width(table: QTableWidget, *, shortened: Mapping[int, int] | N
     return width + 2 * table.frameWidth() + table.verticalScrollBar().sizeHint().width()
 
 
-#: The table property holding the content width of a last column that fills the viewport.
-_FILLED_LAST_COLUMN_WIDTH = "mufinderFilledLastColumnWidth"
+#: The most width a column of text claims for its contents in a balanced table
+#: (:func:`balance_table_columns`), at the designed text size: a longer cell is
+#: shortened with ``…`` unless spare width reaches it, and its tooltip has it in full.
+TEXT_COLUMN_MAXIMUM_FLOOR = 240
 
 
-def fill_with_last_column(table: QTableWidget, content_width: int) -> None:
-    """Widen the last column over the viewport's spare width, never below ``content_width``.
+def _take_evenly(targets: dict[int, int], rooms: dict[int, int], amount: int) -> None:
+    """Narrow the columns of ``rooms`` by ``amount`` in all, as evenly as their rooms allow."""
 
-    The columns then reach the table's right edge when there is no vertical
-    scrollbar, without a stretched last column that shrinks and elides before
-    the horizontal scrollbar appears. When the rows overflow, the scrollbar
-    takes the room that ``table_natural_width`` reserves for it and the column
-    returns to ``content_width``. Call it again whenever the viewport resizes
-    or the content width changes; give the last column the ``Fixed`` resize
-    mode so the header leaves the width alone.
-    """
-
-    last = table.columnCount() - 1
-    if last < 0 or content_width <= 0 or table.isColumnHidden(last):
-        return
-    table.setProperty(_FILLED_LAST_COLUMN_WIDTH, int(content_width))
-    others = sum(
-        table.columnWidth(column) for column in range(last) if not table.isColumnHidden(column)
-    )
-    spare = table.viewport().width() - others
-    table.setColumnWidth(last, max(int(content_width), spare))
+    # The columns with least to give go first, so the rest share what they
+    # cannot cover.
+    order = sorted(rooms, key=lambda column: (rooms[column], column))
+    for position, column in enumerate(order):
+        taken = min(rooms[column], -(-amount // (len(order) - position)))
+        targets[column] -= taken
+        amount -= taken
 
 
 class _SpareColumnWidthDistributor(QObject):
-    """Expands designated flex columns across spare viewport width without clipping."""
+    """Expands flex columns across spare viewport width without clipping.
+
+    With ``flex_weights`` the named columns share the spare width by those
+    weights. Without (a balanced table, :func:`balance_table_columns`) every
+    column is managed: each is as wide as its contents, and the spare width is
+    shared in proportion to them, the main column taking half.
+    """
 
     def __init__(
         self,
         table: QTableWidget,
-        flex_weights: dict[int, int],
+        flex_weights: dict[int, int] | None,
         *,
+        main_column: int | None = None,
         extra_padding: int = 0,
         maximum_floors: Mapping[int, int] | None = None,
         cache_floors: bool = False,
     ) -> None:
         super().__init__(table)
-        self._flex_weights = dict(flex_weights)
+        self._balanced = flex_weights is None
+        self._flex_weights = dict(flex_weights or {})
+        self._main_column = main_column
         self._extra_padding = max(0, int(extra_padding))
         self._maximum_floors = dict(maximum_floors or {})
-        # With cache_floors, each measured column's content width until its
-        # data changes, rows come or go, or the font or style changes.
+        # With cache_floors, each measured column's content width (and whether
+        # it holds cell widgets) until its data changes, rows come or go, or the
+        # font or style changes.
         self._cache_floors = cache_floors
-        self._measured: dict[int, int] = {}
+        self._measured: dict[int, tuple[int, bool]] = {}
         self._interactive_columns: set[int] = set()
         self._pending_initial_base: set[int] = set()
         self._original_modes: dict[int, QHeaderView.ResizeMode] = {}
@@ -684,6 +790,7 @@ class _SpareColumnWidthDistributor(QObject):
         self._user_resized: set[int] = set()
         self._applying = False
         self._pending = False
+        self._pass = 0
         self._pending_after_drag = False
         self._connections: list[QMetaObject.Connection] = []
 
@@ -692,6 +799,14 @@ class _SpareColumnWidthDistributor(QObject):
         self._original_stretch_last = header.stretchLastSection()
         header.setStretchLastSection(False)
         min_section = header.minimumSectionSize()
+        if self._balanced:
+            # Every column can be dragged; a dragged width is kept (_user_resized).
+            for column in range(table.columnCount()):
+                self._original_modes[column] = header.sectionResizeMode(column)
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+            table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+            # Measure every row, not a sample: a column is measured once per change.
+            header.setResizeContentsPrecision(-1)
         for column in self._flex_weights:
             mode = header.sectionResizeMode(column)
             self._original_modes[column] = mode
@@ -768,45 +883,54 @@ class _SpareColumnWidthDistributor(QObject):
             self.deleteLater()
 
     def manages(self, column: int) -> bool:
+        if self._balanced:
+            table = self._table()
+            return table is not None and 0 <= column < table.columnCount()
         return column in self._flex_weights
-
-    def manages_interactive(self, column: int) -> bool:
-        return column in self._interactive_columns
 
     def column_floor(self, column: int) -> int:
         table = self._table()
         if table is None or not (0 <= column < table.columnCount()):
             return 0
         header = table.horizontalHeader()
-        if column in self._interactive_columns:
+        if column in self._interactive_columns or (self._balanced and column in self._user_resized):
             return max(self._base_widths.get(column, 0), header.minimumSectionSize())
-        content = self._content_width(table, column)
-        if column in self._maximum_floors:
-            content = max(
-                header.sectionSizeHint(column), min(content, self._maximum_floors[column])
-            )
+        content, holds_widgets = self._measure(table, column)
+        cap = self._maximum_floors.get(column)
+        if cap is None and self._balanced and not holds_widgets:
+            cap = scaled_to_text(TEXT_COLUMN_MAXIMUM_FLOOR)
+        if cap is not None:
+            content = max(header.sectionSizeHint(column), min(content, cap))
         return max(content, header.minimumSectionSize()) + self._extra_padding
 
     def _content_width(self, table: QTableWidget, column: int) -> int:
-        """Return the width of the column's header and cells, measured once while cached."""
+        return self._measure(table, column)[0]
+
+    def _measure(self, table: QTableWidget, column: int) -> tuple[int, bool]:
+        """Return the width of the column's header and cells, and whether it holds widgets.
+
+        Cell widgets count as contents. Measured once while cached.
+        """
 
         if self._cache_floors and column in self._measured:
             return self._measured[column]
         header = table.horizontalHeader()
+        widgets = (
+            [table.cellWidget(row, column) for row in range(table.rowCount())]
+            if self._balanced
+            else []
+        )
+        holds_widgets = False
+        for widget in widgets:
+            if widget is not None:
+                # Measure a new cell widget as it will be drawn, styled, so the
+                # column is not sized again once it is shown.
+                widget.ensurePolished()
+                holds_widgets = True
         width = max(header.sectionSizeHint(column), table.sizeHintForColumn(column))
         if self._cache_floors:
-            self._measured[column] = width
-        return width
-
-    def set_base_width(self, column: int, width: int) -> None:
-        table = self._table()
-        if table is None or column not in self._interactive_columns:
-            return
-        header = table.horizontalHeader()
-        self._base_widths[column] = max(int(width), header.minimumSectionSize())
-        self._pending_initial_base.discard(column)
-        self._user_resized.discard(column)
-        self._redistribute()
+            self._measured[column] = (width, holds_widgets)
+        return width, holds_widgets
 
     def _on_data_changed(self, top_left: QModelIndex, bottom_right: QModelIndex, *_roles) -> None:
         for column in range(top_left.column(), bottom_right.column() + 1):
@@ -831,7 +955,7 @@ class _SpareColumnWidthDistributor(QObject):
             elif old_size > 0 and new_size == 0:
                 self._base_widths[logical_index] = max(old_size, header.minimumSectionSize())
         elif (
-            logical_index in self._interactive_columns
+            (self._balanced or logical_index in self._interactive_columns)
             and old_size > 0
             and new_size > 0
             and not table.isColumnHidden(logical_index)
@@ -843,15 +967,81 @@ class _SpareColumnWidthDistributor(QObject):
                 return
         self._schedule_redistribute()
 
-    def _schedule_redistribute(self) -> None:
-        if self._pending or self._pending_after_drag or not shiboken6.isValid(self):
+    def _schedule_redistribute(self, *, again: bool = False) -> None:
+        """Size the columns once control returns to the event loop.
+
+        ``again`` replaces a pass already scheduled with one that runs after the
+        events posted since, such as the layout of a table just shown.
+        """
+
+        if self._pending_after_drag or not shiboken6.isValid(self):
+            return
+        if self._pending and not again:
             return
         self._pending = True
-        QTimer.singleShot(0, self, self._run_scheduled)
+        self._pass += 1
+        QTimer.singleShot(0, self, partial(self._run_scheduled, self._pass))
 
-    def _run_scheduled(self) -> None:
+    def _run_scheduled(self, scheduled_pass: int) -> None:
+        if scheduled_pass != self._pass:
+            return
         self._pending = False
         self._redistribute()
+
+    def _shares(self, table: QTableWidget, floors: Mapping[int, int], spare: int) -> dict[int, int]:
+        """Return how much of the ``spare`` width each managed column ``floors`` names takes."""
+
+        if self._balanced:
+            # Columns of text share it; cell widgets and dragged columns keep their width.
+            weights = {
+                column: floor
+                for column, floor in floors.items()
+                if column not in self._user_resized and not self._measure(table, column)[1]
+            }
+        else:
+            weights = {
+                column: self._flex_weights[column]
+                for column in self._flex_weights
+                if column in floors and column not in self._user_resized
+            }
+        main = self._main_column if self._main_column in weights else None
+        if spare <= 0 or not weights:
+            return {}
+        if main is None:
+            # By weight; the integer remainder goes to the last column that grows.
+            total = sum(weights.values())
+            shares = {column: spare * weight // total for column, weight in weights.items()}
+            shares[list(weights)[-1]] += spare - sum(shares.values())
+            return shares
+        # The main column takes half; the others share the other half by their
+        # contents, each growing by at most half its contents; the rest is the main's.
+        others = {column: weight for column, weight in weights.items() if column != main}
+        total = sum(others.values())
+        shares = {
+            column: min(weight // 2, (spare // 2) * weight // total)
+            for column, weight in others.items()
+        }
+        shares[main] = spare - sum(shares.values())
+        return shares
+
+    @staticmethod
+    def _viewport_width(table: QTableWidget) -> int:
+        """Return the viewport's width once the rows' vertical scroll bar has come or gone.
+
+        Qt shows or hides that scroll bar after the rows change, so measuring the
+        viewport then would size the columns twice, a scroll bar's width apart.
+        """
+
+        if not table.isVisible():
+            return 0
+        scroll_bar = table.verticalScrollBar()
+        if table.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAsNeeded:
+            return table.viewport().width()
+        available = table.maximumViewportSize()
+        if table.style().styleHint(QStyle.StyleHint.SH_ScrollBar_Transient, None, scroll_bar):
+            return available.width()
+        rows_overflow = table.verticalHeader().length() > available.height()
+        return available.width() - (scroll_bar.sizeHint().width() if rows_overflow else 0)
 
     def _redistribute(self) -> None:
         if self._applying or self._pending_after_drag:
@@ -869,39 +1059,30 @@ class _SpareColumnWidthDistributor(QObject):
                     self._base_widths[column] = max(current_width, min_section)
                     self._pending_initial_base.discard(column)
         floors: dict[int, int] = {}
+        managed: dict[int, int] = {}
         for column in range(column_count):
             if table.isColumnHidden(column):
                 continue
-            if column in self._flex_weights:
-                floors[column] = self.column_floor(column)
+            if self.manages(column):
+                floors[column] = managed[column] = self.column_floor(column)
             elif header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed:
                 floors[column] = table.columnWidth(column)
             else:
                 floors[column] = self._content_width(table, column)
-
-        visible_flex = [
-            column
-            for column in self._flex_weights
-            if 0 <= column < column_count and not table.isColumnHidden(column)
-        ]
-        if not visible_flex:
+        if not managed:
             return
 
         total_floor = sum(floors.values())
-        viewport_width = table.viewport().width() if table.isVisible() else 0
-        spare = max(0, viewport_width - total_floor)
+        spare = max(0, self._viewport_width(table) - total_floor)
 
-        targets = {column: floors[column] for column in visible_flex}
-        growable = [column for column in visible_flex if column not in self._user_resized]
-        if spare > 0 and growable:
-            total_weight = sum(self._flex_weights[column] for column in growable)
-            distributed = 0
-            for column in growable[:-1]:
-                share = (spare * self._flex_weights[column]) // total_weight
-                targets[column] = floors[column] + share
-                distributed += share
-            last_column = growable[-1]
-            targets[last_column] = floors[last_column] + (spare - distributed)
+        targets = dict(managed)
+        for column, share in self._shares(table, managed, spare).items():
+            targets[column] += share
+        if self._balanced:
+            gapless = self._give_up_padding(
+                table, targets, total_floor - self._viewport_width(table)
+            )
+            self._show_number_gaps(table, gapless)
 
         self._applying = True
         try:
@@ -910,6 +1091,89 @@ class _SpareColumnWidthDistributor(QObject):
                     table.setColumnWidth(column, target)
         finally:
             self._applying = False
+
+    def _give_up_padding(
+        self, table: QTableWidget, targets: dict[int, int], excess: int
+    ) -> frozenset[int]:
+        """Narrow columns of text into their padding when that saves a scroll bar.
+
+        A column of text measures ``PADDED_CELL_HORIZONTAL_PADDING`` wider than its
+        widest cell, so when the columns overflow the viewport by no more than that
+        padding adds up to, the columns give it up evenly, and every text stays
+        whole. When the padding is not enough, columns of numbers give up their
+        trailing gap as well, cells and header. A larger overflow scrolls with
+        every column whole. Returns the columns that gave up their gap.
+        """
+
+        if excess <= 0 or not isinstance(table.itemDelegate(), PaddedCellDelegate):
+            return frozenset()
+        header = table.horizontalHeader()
+        slack: dict[int, int] = {}
+        gaps: dict[int, int] = {}
+        for column, target in targets.items():
+            if column in self._user_resized or self._measure(table, column)[1]:
+                continue
+            room = min(PADDED_CELL_HORIZONTAL_PADDING, target - header.sectionSizeHint(column))
+            if room > 0:
+                slack[column] = room
+            if isinstance(table.itemDelegateForColumn(column), _NumberCellDelegate):
+                # Without its gap the label needs its width less the label's gap.
+                label = header.sectionSizeHint(column)
+                if isinstance(header, WorkflowTableHeader) and header.right_aligned(column):
+                    label -= header.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP)
+                gap = min(
+                    table.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP),
+                    target - max(room, 0) - label,
+                )
+                if gap > 0:
+                    gaps[column] = gap
+        if sum(slack.values()) >= excess:
+            _take_evenly(targets, slack, excess)
+            return frozenset()
+        if sum(slack.values()) + sum(gaps.values()) < excess:
+            return frozenset()
+        for column, room in slack.items():
+            targets[column] -= room
+        _take_evenly(targets, gaps, excess - sum(slack.values()))
+        return frozenset(gaps)
+
+    @staticmethod
+    def _show_number_gaps(table: QTableWidget, gapless: frozenset[int]) -> None:
+        """Show a number's trailing gap in every column but those that gave it up."""
+
+        changed = False
+        for column in range(table.columnCount()):
+            delegate = table.itemDelegateForColumn(column)
+            if isinstance(delegate, _NumberCellDelegate):
+                given_up = column in gapless
+                changed |= delegate.gap_given_up != given_up
+                delegate.gap_given_up = given_up
+        header = table.horizontalHeader()
+        if isinstance(header, WorkflowTableHeader) and header.gapless != gapless:
+            header.gapless = gapless
+            changed = True
+        if changed:
+            table.viewport().update()
+            header.viewport().update()
+
+    def _show_elided_text(self, table: QTableWidget, event: QEvent) -> bool:
+        """Show a cell's full text as its tooltip when it is shortened and has none of its own."""
+
+        index = table.indexAt(event.pos())
+        if not index.isValid() or index.data(Qt.ItemDataRole.ToolTipRole):
+            return False
+        text = index.data(Qt.ItemDataRole.DisplayRole)
+        rect = table.visualRect(index)
+        needed = table.sizeHintForIndex(index).width()
+        if isinstance(table.itemDelegate(), PaddedCellDelegate):
+            needed -= PADDED_CELL_HORIZONTAL_PADDING
+        delegate = table.itemDelegateForIndex(index)
+        if isinstance(delegate, _NumberCellDelegate) and delegate.gap_given_up:
+            needed -= table.fontMetrics().horizontalAdvance(NUMBER_TRAILING_GAP)
+        if not text or needed <= rect.width():
+            return False
+        QToolTip.showText(event.globalPos(), str(text), table.viewport(), rect)
+        return True
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
         table = self._table()
@@ -923,8 +1187,20 @@ class _SpareColumnWidthDistributor(QObject):
                 if not (self._cache_floors and self._pending):
                     self._redistribute()
             elif kind == QEvent.Type.Show:
-                self._redistribute()
+                # A balanced table waits for one pass after the layout has
+                # given the newly shown table its size.
+                if not self._balanced:
+                    self._redistribute()
+                self._schedule_redistribute(again=self._balanced)
+            elif kind == QEvent.Type.LayoutRequest and self._balanced:
+                # A cell widget's size changed: measure the widget columns again.
+                for column in [
+                    column for column, (_w, widgets) in self._measured.items() if widgets
+                ]:
+                    del self._measured[column]
                 self._schedule_redistribute()
+            elif kind == QEvent.Type.ToolTip and self._balanced:
+                return self._show_elided_text(table, event)
         elif watched is table:
             if kind in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
                 self._measured.clear()
@@ -1016,18 +1292,63 @@ def distribute_spare_column_width(
     )
 
 
-def set_flex_column_base_width(table: QTableWidget, column: int, width: int) -> None:
-    """Update an interactive flex column's programmatic floor without pinning it as user-dragged.
+def align_number_columns(table: QTableWidget, columns: Sequence[int]) -> None:
+    """Right-align the cells and headers of ``columns``, which hold numbers.
 
-    Falls back to ``table.setColumnWidth(column, width)`` when ``table`` has no
-    spare-width distributor managing ``column`` interactively.
+    A column of single numbers (an energy, a count, a runtime) is right-aligned so
+    its digits line up, as is a number typed beside such columns and its editor;
+    labels, IDs, grids such as ``4×4×4`` and vectors stay left-aligned. Only how the
+    cells are drawn changes: their text, and so sorting, copying and exporting, stay
+    as they are.
     """
 
-    distributor = _spare_width_distributor(table)
-    if distributor is None or not distributor.manages_interactive(column):
-        table.setColumnWidth(column, width)
-        return
-    distributor.set_base_width(column, width)
+    column_count = table.columnCount()
+    for column in columns:
+        if not (0 <= column < column_count):
+            raise ValueError(
+                f"column index {column} is out of range for table with {column_count} columns"
+            )
+        table.setItemDelegateForColumn(column, _NumberCellDelegate(table))
+        header_item = table.horizontalHeaderItem(column)
+        if header_item is not None:
+            header_item.setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+
+
+def balance_table_columns(
+    table: QTableWidget,
+    *,
+    main_column: int | None = None,
+    number_columns: Sequence[int] = (),
+) -> None:
+    """Size ``table``'s columns by the app's one rule for tables (``docs/architecture.rst``).
+
+    Every column is at least as wide as its contents, cell widgets included,
+    while the viewport has room; a column of text claims at most
+    ``TEXT_COLUMN_MAXIMUM_FLOOR`` (at the designed text size) and a longer cell
+    is shortened with ``…``, its full text in the tooltip. The spare width is
+    shared by the columns of text in proportion to their contents, so short
+    values stay near their contents; ``main_column`` takes as much as the rest
+    together. Columns of cell widgets stay at their contents. A table narrower
+    than its contents scrolls sideways by pixels. The user can drag any column,
+    and a dragged width is kept. Columns are measured once and again only when
+    their cells change.
+
+    ``number_columns`` hold numbers, right-aligned by :func:`align_number_columns`.
+    Call it once the table has its columns and header.
+    """
+
+    if main_column is not None and not (0 <= main_column < table.columnCount()):
+        raise ValueError(
+            f"column index {main_column} is out of range for table with "
+            f"{table.columnCount()} columns"
+        )
+    align_number_columns(table, number_columns)
+    existing = _spare_width_distributor(table)
+    if existing is not None:
+        existing.detach()
+    _SpareColumnWidthDistributor(table, None, main_column=main_column, cache_floors=True)
 
 
 def blank_row_name(row: int) -> str:

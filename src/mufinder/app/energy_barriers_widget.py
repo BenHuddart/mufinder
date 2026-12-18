@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSplitter,
@@ -104,6 +103,7 @@ from mufinder.app.workflow_table_utils import (
     RowMenuAction,
     SelectionFeedback,
     apply_padded_table_rows,
+    balance_table_columns,
     bind_delete_shortcuts,
     cancelled_jobs_text,
     create_workflow_table,
@@ -175,7 +175,6 @@ _EXPORT_PROFILE_TOOLTIP = (
     "Save the reaction profile of the band shown, one row per image, as a .dat or .csv file."
 )
 _AUTO_IDPP_TEXT = "Auto (IDPP)"
-_SADDLE_REMOVE_COLUMN_WIDTH = 34
 #: What the Method column says for barriers from a linked transition state and from a band.
 METHOD_DIRECT = "direct"
 METHOD_NEB = "NEB"
@@ -962,16 +961,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         sources_layout.setSpacing(SPACING.xs)
         self._sources_table = create_workflow_table(
             tuple(header for header, _tip in _HOP_COLUMNS),
-            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
-            stretch_last_section=False,
             accessible_name="Hops",
             prefer_maximum_height=True,
             parent=self._sources_group,
         )
         apply_padded_table_rows(self._sources_table)
-        header = self._sources_table.horizontalHeader()
-        header.setSectionResizeMode(self._SOURCE_REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
-        self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, _SADDLE_REMOVE_COLUMN_WIDTH)
         set_header_tooltips(
             self._sources_table,
             {header_text: tip for header_text, tip in _HOP_COLUMNS if header_text and tip},
@@ -979,8 +973,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         remove_header = self._sources_table.horizontalHeaderItem(self._SOURCE_REMOVE_COLUMN)
         if remove_header is not None:
             remove_header.setToolTip(_HOP_COLUMNS[self._SOURCE_REMOVE_COLUMN][1])
-        # The Hop column elides, so the numbers never do; the full name is in the tooltip.
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # The barriers are numbers; the Hop column is the main one.
+        balance_table_columns(self._sources_table, main_column=0, number_columns=(2, 3, 4))
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sources_table.itemSelectionChanged.connect(self._on_path_selection_changed)
         self._sources_table.selectionModel().currentRowChanged.connect(
@@ -1260,12 +1254,6 @@ class EnergyBarriersWidget(SourceTableWidget):
             item = table.item(row_index, column)
             if item is not None:
                 item.setToolTip(tooltip)
-                # The barriers, and an empty Method's dash, sit right as the other
-                # empty cells' dashes do.
-                if 2 <= column <= 4 or (column == 5 and not row.method):
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-                    )
 
         configure_button = table.cellWidget(row_index, self._SOURCE_CONFIGURE_COLUMN)
         if isinstance(configure_button, QPushButton):

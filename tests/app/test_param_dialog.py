@@ -17,14 +17,16 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QLabel,
     QPushButton,
+    QRadioButton,
     QStyle,
+    QToolButton,
     QWidget,
 )
 
 import mufinder.app.param_dialog as param_dialog_module
 from mufinder.app.param_widgets import HubbardUParamEditor
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
-from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.param_dialog import INFO_GLYPH, ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
@@ -120,7 +122,7 @@ def test_parameter_dialog_infers_task_and_hides_locked_value(qapp) -> None:
     if dialog._task_editor is not None:
         assert dialog._task_editor.value() == "SINGLEPOINT"
     else:
-        assert dialog._task_display.text() == "SINGLEPOINT"
+        assert dialog._task_display.text() == "Single-point energy"
     assert values["task"] == "SINGLEPOINT"
     assert "cut_off_energy" not in values
 
@@ -135,7 +137,7 @@ def test_parameter_dialog_uses_locked_task_value_when_overridden(qapp) -> None:
     if dialog._task_editor is not None:
         assert dialog._task_editor.value() == "PHONON"
     else:
-        assert dialog._task_display.text() == "PHONON"
+        assert dialog._task_display.text() == "Phonons"
     assert dialog.collect_values()["task"] == "PHONON"
 
 
@@ -297,6 +299,7 @@ def test_parameter_dialog_spin_polarized_reset_uses_workflow_default_when_true(q
         specs=[*_dialog_specs(), spec],
         workflow_stage="muon_relaxation",
         values={"spin_polarized": False},
+        defaults={},
     )
 
     editor = dialog._rows["spin_polarized"].editor
@@ -503,8 +506,6 @@ def test_parameter_dialog_rebuild_does_not_duplicate_headers(qapp) -> None:
 
     assert len(dialog._table_widget.findChildren(QLabel, "parameterHeader")) == 1
     assert len(dialog._table_widget.findChildren(QLabel, "valueHeader")) == 1
-    assert len(dialog._table_widget.findChildren(QLabel, "resetHeader")) == 1
-    assert len(dialog._table_widget.findChildren(QLabel, "infoHeader")) == 1
 
 
 def test_parameter_dialog_includes_reset_button_per_visible_parameter(qapp) -> None:
@@ -522,6 +523,77 @@ def test_parameter_dialog_includes_reset_button_per_visible_parameter(qapp) -> N
     assert len(reset_buttons) == len(dialog._rows)
 
 
+def test_the_info_button_opens_the_keyword_help_from_the_keyboard(qapp, monkeypatch) -> None:
+    from mufinder.app import help_dialog
+
+    shown: list[str] = []
+    monkeypatch.setattr(
+        help_dialog.ParameterHelpDialog, "exec", lambda self: shown.append(self.windowTitle())
+    )
+    dialog = ParameterDialog(specs=_dialog_specs(), workflow_stage="convergence_kpoint")
+    open_and_take_focus(dialog)
+    first = dialog._displayed_names()[0]
+    dialog._search_input.setFocus()
+
+    # Tab reaches the ⓘ beside the first name; Space opens what it explains.
+    info = press_key(Qt.Key.Key_Tab)
+    assert info is _info_button(dialog, first)
+    assert info.accessibleName() == f"Info on {dialog._rows[first].spec.label or first.upper()}"
+    press_key(Qt.Key.Key_Space)
+
+    assert len(shown) == 1
+    dialog.close()
+
+
+def test_reset_shows_only_on_a_changed_row_and_keeps_its_column(qapp) -> None:
+    dialog = ParameterDialog(
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", defaults={}
+    )
+    dialog.show()
+    QApplication.processEvents()
+    reset = dialog._reset_buttons["xc_functional"]
+    editor = dialog._rows["xc_functional"].editor
+    value_width = editor.width()
+    assert reset.isHidden()
+
+    editor.set_value("LDA")
+    QApplication.processEvents()
+    assert not reset.isHidden()
+    # Showing Reset does not move or squeeze the values beside it.
+    assert editor.width() == value_width
+
+    reset.click()
+    QApplication.processEvents()
+    assert reset.isHidden() and editor.value() == "PBE"
+    assert editor.width() == value_width
+    dialog.close()
+
+
+def test_reset_of_rows_with_different_defaults_returns_each_to_its_own(qapp) -> None:
+    # Rows edited together whose defaults differ go back to their own, shown as mixed.
+    dialog = ParameterDialog(
+        specs=_dialog_specs(),
+        workflow_stage="convergence_kpoint",
+        values={"xc_functional": "LDA"},
+        defaults={},
+        mixed_defaults=("xc_functional",),
+    )
+    assert not dialog._reset_buttons["xc_functional"].isHidden()
+
+    dialog._reset_parameter("xc_functional")
+
+    assert "xc_functional" in dialog.reset_names()
+    assert "xc_functional" in dialog._mixed_names
+    assert not dialog._mixed_markers["xc_functional"].isHidden()
+    assert "xc_functional" not in dialog.collect_values()
+    # The editor shows what an untouched mixed parameter shows.
+    assert dialog._rows["xc_functional"].editor.value() == "PBE"
+    # One value set for every row changes the rows whose default differs from it.
+    dialog._rows["xc_functional"].editor.set_value("LDA")
+    assert not dialog._reset_buttons["xc_functional"].isHidden()
+    dialog.close()
+
+
 def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> None:
     specs = [
         replace(spec, label="Exchange-Correlation Functional")
@@ -529,46 +601,34 @@ def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> N
         else spec
         for spec in _dialog_specs()
     ]
-    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint")
+    dialog = ParameterDialog(specs=specs, workflow_stage="convergence_kpoint", defaults={})
     # Adding a parameter rebuilds every row; the names are given again.
     dialog.set_advanced_names({"basis_precision", "cut_off_energy"})
 
     dialog.show()
     QApplication.processEvents()
     try:
-        labels = [label for label in dialog.findChildren(QLabel) if label.isVisible()]
-
-        def row_label(button: QAbstractButton) -> str:
-            """The text leftmost in the button's row: the parameter name the row shows."""
-
-            middle = button.mapTo(dialog, button.rect().center()).y()
-            in_row = [
-                label
-                for label in labels
-                if abs(label.mapTo(dialog, label.rect().center()).y() - middle)
-                < button.height() / 2
-            ]
-            return min(
-                in_row, key=lambda label: label.mapTo(dialog, label.rect().topLeft()).x()
-            ).text()
-
-        named = [
-            (button.accessibleName(), button.text(), row_label(button))
-            for button in dialog.findChildren(QAbstractButton)
-            if button.isVisible() and button.text() in {"Reset", "Info", "x"}
+        names = [
+            button.accessibleName()
+            for button in dialog._table_widget.findChildren(QAbstractButton)
+            if button.text() in {"Reset", INFO_GLYPH, "x"}
         ]
-        verb = {"Reset": "Reset", "Info": "Info on", "x": "Remove"}
-        # Each button is named after the keyword its own row shows.
-        assert [name for name, text, label in named if name != f"{verb[text]} {label}"] == []
-        names = [name for name, _text, _label in named]
+        # The ⓘ sits beside the name it is named after, in the same row.
+        for name, row in dialog._rows.items():
+            label = row.spec.label or name.upper()
+            (info,) = [
+                button
+                for button in row.cells[0].findChildren(QToolButton)
+                if button.accessibleName() == f"Info on {label}"
+            ]
+            assert info.text() == INFO_GLYPH and info.toolTip() == f"Info on {label}"
         assert {
             "Reset Exchange-Correlation Functional",
             "Info on Exchange-Correlation Functional",
-        } <= set(names)
-        # A keyword with no label of its own is named as its row shows it; an added one can go.
-        assert {
-            "Reset BASIS_PRECISION",
+            # One Reset puts an either-or pair back; an added keyword can go.
+            "Reset BASIS_PRECISION or CUT_OFF_ENERGY",
             "Info on BASIS_PRECISION",
+            "Info on CUT_OFF_ENERGY",
             "Remove BASIS_PRECISION",
         } <= set(names)
         assert len(set(names)) == len(names), names
@@ -576,27 +636,32 @@ def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> N
         dialog.close()
 
 
-def test_parameter_dialog_reset_restores_parameter_default(qapp) -> None:
+@pytest.mark.parametrize(
+    ("defaults", "after_reset"),
+    [({}, "PBE"), ({"xc_functional": "LDA"}, "LDA"), (None, "LDA")],
+    ids=["keyword_default", "row_default", "as_opened"],
+)
+def test_parameter_dialog_reset_restores_parameter_default(qapp, defaults, after_reset) -> None:
+    # Reset gives the row's default, else the keyword's; with no defaults, what it opened with.
     dialog = ParameterDialog(
-        specs=_dialog_specs(),
-        workflow_stage="convergence_kpoint",
+        specs=_dialog_specs(), workflow_stage="convergence_kpoint", defaults=defaults
     )
 
     dialog.set_values({"xc_functional": "LDA"})
-    assert dialog.collect_values()["xc_functional"] == "LDA"
+    dialog._rows["xc_functional"].editor.set_value("PBE" if after_reset == "LDA" else "LDA")
 
     dialog._reset_parameter("xc_functional")
 
-    assert dialog.collect_values()["xc_functional"] == "PBE"
+    assert dialog.collect_values()["xc_functional"] == after_reset
+    assert dialog._reset_buttons["xc_functional"].isHidden()
 
 
 def test_read_only_missing_functional_is_unknown(qapp) -> None:
     dialog = ParameterDialog(
         specs=_dialog_specs(), workflow_stage="convergence_kpoint", read_only=True, values={}
     )
-    row = dialog._rows["xc_functional"]
-    assert isinstance(row.cells[1], QLabel)
-    assert row.cells[1].text() == "Unknown"
+    shown = dialog._rows["xc_functional"].member.findChild(QLabel)
+    assert shown.text() == "Unknown"
     assert "xc_functional" not in dialog.collect_values()
 
 
@@ -615,13 +680,12 @@ def test_parameter_dialog_read_only_disables_editing_controls(qapp) -> None:
     assert dialog._rows["cut_off_energy"].radio is not None
     assert not dialog._rows["cut_off_energy"].radio.isEnabled()
     assert not dialog._add_advanced_button.isEnabled()
-    reset_buttons = [
+    # Nothing can be reset, so no row offers it.
+    assert not [
         button
         for button in dialog._table_widget.findChildren(QPushButton)
         if button.text() == "Reset"
     ]
-    assert reset_buttons
-    assert all(not button.isEnabled() for button in reset_buttons)
     assert dialog.collect_values()["xc_functional"] == "LDA"
 
 
@@ -639,13 +703,13 @@ def test_parameter_dialog_search_filters_by_description_and_aliases(qapp) -> Non
     assert dialog._displayed_names() == ["geom_method"]
     # Filtered rows are hidden, not dropped from the dialog.
     assert {"geom_method", "xc_functional", "basis_precision"} <= set(dialog._rows)
-    assert dialog._rows["xc_functional"].editor.isHidden()  # type: ignore[union-attr]
-    assert not dialog._rows["geom_method"].editor.isHidden()  # type: ignore[union-attr]
+    assert not dialog._rows["xc_functional"].editor.isVisibleTo(dialog)  # type: ignore[union-attr]
+    assert dialog._rows["geom_method"].editor.isVisibleTo(dialog)  # type: ignore[union-attr]
 
     dialog._search_input.setText("")
 
     assert dialog._displayed_names() == list(dialog._rows)
-    assert not dialog._rows["xc_functional"].editor.isHidden()  # type: ignore[union-attr]
+    assert dialog._rows["xc_functional"].editor.isVisibleTo(dialog)  # type: ignore[union-attr]
 
 
 def test_parameter_dialog_search_keeps_hidden_values_and_validation(qapp, monkeypatch) -> None:
@@ -684,7 +748,8 @@ def test_parameter_dialog_search_matching_one_exclusive_member_keeps_the_group(q
 
     dialog._search_input.setText("cut_off")
 
-    assert dialog._displayed_names() == ["cut_off_energy"]
+    # The pair shares one row, which shows while either keyword matches.
+    assert dialog._displayed_names() == ["basis_precision", "cut_off_energy"]
     assert dialog._exclusive_groups == groups
     assert dialog._in_inactive_exclusive_choice("cut_off_energy")
     assert not dialog._rows["cut_off_energy"].radio.isChecked()  # type: ignore[union-attr]
@@ -1190,24 +1255,6 @@ def test_parameter_dialog_validation_ignores_untouched_mixed_parameters(qapp, mo
     assert "xc_functional" not in seen[0]
 
 
-def test_parameter_dialog_resetting_the_inactive_member_of_a_mixed_pair_keeps_it_mixed(
-    qapp,
-) -> None:
-    dialog = _mixed_dialog("basis_precision")
-    inactive = next(
-        name
-        for name in ("basis_precision", "cut_off_energy")
-        if dialog._in_inactive_exclusive_choice(name)
-    )
-
-    dialog._reset_parameter(inactive)
-
-    assert dialog.untouched_mixed_names() == {"basis_precision", "cut_off_energy"}
-    collected = dialog.collect_values()
-    assert "basis_precision" not in collected
-    assert "cut_off_energy" not in collected
-
-
 def test_parameter_dialog_resetting_the_active_member_of_a_mixed_pair_applies_it(qapp) -> None:
     dialog = _mixed_dialog("basis_precision")
     active = next(
@@ -1702,6 +1749,23 @@ NEB_EXPERT_KEYWORDS = (
 )
 
 
+def _info_button(dialog: ParameterDialog, name: str) -> QToolButton:
+    """The ⓘ beside row ``name``'s name."""
+
+    return next(
+        button
+        for button in dialog._rows[name].cells[0].findChildren(QToolButton)
+        if button.text() == INFO_GLYPH
+    )
+
+
+def _remove_button(dialog: ParameterDialog, name: str) -> QToolButton:
+    """The button that removes the added row ``name``."""
+
+    member = dialog._rows[name].member
+    return next(button for button in member.findChildren(QToolButton) if button.text() == "x")
+
+
 def _neb_dialog(**kwargs):
     from mufinder.app.workflow_controllers.energy_barriers import EnergyBarriersController
     from mufinder.app.workflow_dialogs import NudgedElasticBandConfigDialog
@@ -1719,8 +1783,16 @@ def _table_rows(dialog) -> list[str]:
         widget = layout.itemAt(index).widget()
         if column != 0 or row == 0:
             continue
-        label = widget if isinstance(widget, QLabel) else widget.findChild(QLabel)
-        rows[row] = label.text()
+        names = (
+            [widget]
+            if isinstance(widget, QLabel)
+            else [
+                child
+                for child in widget.findChildren(QWidget)
+                if isinstance(child, (QLabel, QRadioButton))
+            ]
+        )
+        rows[row] = " | ".join(name.text() for name in names)
     return [rows[row] for row in sorted(rows)]
 
 
@@ -1728,11 +1800,9 @@ def test_neb_dialog_default_rows_in_order(qapp) -> None:
     dialog = _neb_dialog(num_farms=2)
 
     assert _table_rows(dialog) == [
-        "Basis Precision",
-        "Cutoff Energy",
+        "Basis Precision | Cutoff Energy",
         "SCF Energy Tolerance",
-        "K-Point MP Grid",
-        "K-Point MP Spacing",
+        "K-Point MP Grid | K-Point MP Spacing",
         "Images",
         "",  # The note on what the image count means.
         "Force tolerance (eV/Å)",
@@ -1846,8 +1916,8 @@ def test_neb_dialog_locks_the_workflow_rows(qapp) -> None:
     for name in NEB_LOCKED_VALUES:
         assert dialog._rows[name].locked is True
         assert dialog._rows[name].editor is None
-    assert dialog._rows["tssearch_method"].cells[1].text() == "NEB"
-    assert dialog._rows["tssearch_neb_climbing"].cells[1].text() == "TRUE"
+    assert dialog._rows["tssearch_method"].member.findChild(QLabel).text() == "NEB"
+    assert dialog._rows["tssearch_neb_climbing"].member.findChild(QLabel).text() == "TRUE"
     assert dialog._task == "TRANSITIONSTATESEARCH"
     dialog.close()
 
@@ -1936,8 +2006,17 @@ def test_neb_dialog_farm_hint_stays_within_the_table(qapp, farms, images) -> Non
     assert dialog._scroll_area.horizontalScrollBar().maximum() == 0
     longest_word = max(hint.text().split(), key=hint.fontMetrics().horizontalAdvance)
     assert hint.fontMetrics().horizontalAdvance(longest_word) <= hint.contentsRect().width()
-    reset, info = dialog._rows["tssearch_force_tol"].cells[2:4]
-    assert (reset.text(), info.text()) == ("Reset", "Info")
+    # A changed row shows its Reset beside the value.
+    editor = dialog._rows["tssearch_force_tol"].editor
+    value = editor.value()
+    editor.set_value(
+        ValueWithUnit(value.value * 2, value.unit)
+        if isinstance(value, ValueWithUnit)
+        else value * 2
+    )
+    qapp.processEvents()
+    reset = dialog._reset_buttons["tssearch_force_tol"]
+    info = _info_button(dialog, "tssearch_force_tol")
     for button in (reset, info):
         assert button.isVisible()
         assert button.mapTo(viewport, button.rect().topRight()).x() < viewport.width()
@@ -1959,10 +2038,11 @@ def test_neb_dialog_tab_order_reaches_task_farms_after_the_force_tolerance(qapp)
             tab_stops.append(widget)
         widget = widget.nextInFocusChain()
 
-    info_button = dialog._rows["tssearch_force_tol"].cells[3]
+    editor = dialog._rows["tssearch_force_tol"].editor
+    last = [stop for stop in tab_stops if stop is editor or editor.isAncestorOf(stop)][-1]
     spin = dialog._num_farms_spin
-    assert tab_stops.index(info_button) < tab_stops.index(spin)
-    following = tab_stops[tab_stops.index(info_button) + 1 :]
+    assert tab_stops.index(last) < tab_stops.index(spin)
+    following = tab_stops[tab_stops.index(last) + 1 :]
     assert following[0] is spin
     dialog.close()
 
@@ -2115,6 +2195,8 @@ def test_tab_goes_from_the_search_box_to_the_first_row(qapp) -> None:
     first_row = dialog._rows[dialog._displayed_names()[0]]
     dialog._search_input.setFocus()
 
+    # The row's ⓘ first, beside its name, then its value.
+    assert press_key(Qt.Key.Key_Tab) is _info_button(dialog, dialog._displayed_names()[0])
     focused = press_key(Qt.Key.Key_Tab)
 
     assert first_row.editor is not None
@@ -2128,7 +2210,7 @@ def test_tab_follows_the_rows_then_add_parameter_ok_and_cancel(qapp) -> None:
 
     expected = _reading_order(dialog)
 
-    assert expected[-4] is last_row.cells[3]
+    assert last_row.editor is not None and last_row.editor.isAncestorOf(expected[-4])
     _assert_tab_follows_the_screen(dialog)
     dialog.close()
 
@@ -2215,7 +2297,7 @@ def test_tab_from_a_newly_chosen_exclusive_option_reaches_its_value_after_a_rest
     chosen.setFocus()
 
     assert press_key(Qt.Key.Key_Down) is other
-    focused = press_key(Qt.Key.Key_Tab)
+    focused = _tab_past_info()
 
     assert dialog._rows["cut_off_energy"].editor.isAncestorOf(focused)
     dialog.close()
@@ -2283,6 +2365,19 @@ def _tab_round(backward: bool = False) -> list[QWidget]:
     raise AssertionError("Tab never came back to where it started")
 
 
+def _is_info(widget: QWidget) -> bool:
+    return isinstance(widget, QToolButton) and widget.text() == INFO_GLYPH
+
+
+def _tab_past_info() -> QWidget:
+    """Press Tab until it leaves the ⓘ buttons; return what it stops on."""
+
+    focused = press_key(Qt.Key.Key_Tab)
+    while _is_info(focused):
+        focused = press_key(Qt.Key.Key_Tab)
+    return focused
+
+
 def _assert_tab_stops_on_the_chosen_options(
     dialog: ParameterDialog, *, backward: bool = False
 ) -> None:
@@ -2299,7 +2394,9 @@ def _assert_tab_stops_on_the_chosen_options(
             continue
         assert radio in stops, f"Tab never stopped on {name}, which is chosen"
         if not backward:
-            after = stops[(stops.index(radio) + 1) % len(stops)]
+            # The ⓘ buttons of the pair come between its choice and its value.
+            following = stops[stops.index(radio) + 1 :] + stops[: stops.index(radio)]
+            after = next(stop for stop in following if not _is_info(stop))
             assert dialog._rows[name].editor.isAncestorOf(after), name
 
 
@@ -2357,25 +2454,17 @@ def test_tab_stops_on_an_option_chosen_without_the_keyboard(qapp, kind: str) -> 
     dialog.close()
 
 
-def test_tab_reaches_the_shown_option_while_the_search_hides_the_chosen_one(qapp) -> None:
+def test_a_search_matching_one_option_shows_the_whole_pair_and_tab_keeps_the_choice(qapp) -> None:
     dialog = _either_or_dialog("parameter", "basis_precision")
     open_and_take_focus(dialog)
-    shown = dialog._rows["cut_off_energy"].radio
     dialog._search_input.setFocus()
 
     QTest.keyClicks(dialog._search_input, "cut_off")
     QApplication.processEvents()
 
-    assert not dialog._rows["basis_precision"].radio.isVisible()
-    assert shown.isVisible()
-    stops = _tab_round()
-    assert shown in stops
-    for _ in range(stops.index(shown) + 1):
-        press_key(Qt.Key.Key_Tab)
-    assert press_key(Qt.Key.Key_Space) is shown
-    assert shown.isChecked()
-
-    dialog._search_input.clear()
+    # The pair is one row, shown while either option matches.
+    assert dialog._rows["basis_precision"].radio.isVisible()
+    assert dialog._rows["cut_off_energy"].radio.isVisible()
     _assert_tab_stops_on_the_chosen_options(dialog)
     dialog.close()
 
@@ -2425,7 +2514,7 @@ def test_arrow_keys_still_move_the_choice_and_tab_follows_it(qapp, kind: str) ->
 
     assert press_key(Qt.Key.Key_Up) is other
     assert other.isChecked()
-    assert dialog._rows["basis_precision"].editor.isAncestorOf(press_key(Qt.Key.Key_Tab))
+    assert dialog._rows["basis_precision"].editor.isAncestorOf(_tab_past_info())
     _assert_tab_stops_on_the_chosen_options(dialog)
     dialog.close()
 
@@ -2451,12 +2540,14 @@ def test_parameter_dialog_opens_on_the_task_or_the_search_box_with_nothing_selec
     dialog.close()
 
 
-def test_neb_dialog_opens_on_its_locked_task_with_nothing_selected(qapp) -> None:
+def test_neb_dialog_opens_on_the_search_box_beside_its_locked_task_in_words(qapp) -> None:
     dialog = _neb_dialog()
 
     focused = open_and_take_focus(dialog)
 
-    assert focused is dialog._task_display
+    # The task cannot change, so it reads as words and takes no focus.
+    assert dialog._task_display.text() == "Transition-state search"
+    assert focused is dialog._search_input
     assert selected_text(focused) == ""
     dialog.close()
 
@@ -2472,7 +2563,7 @@ def test_removing_a_parameter_with_the_keyboard_returns_focus_to_the_task(
     buttons = dialog.findChild(QDialogButtonBox)
     open_and_take_focus(dialog)
     assert dialog._add_advanced_button.isEnabled() is (len(added) == 1)
-    dialog._rows[added[-1]].cells[4].setFocus()
+    _remove_button(dialog, added[-1]).setFocus()
 
     focused = press_key(Qt.Key.Key_Space)
 
@@ -2493,7 +2584,7 @@ def test_a_rebuild_while_the_dialog_is_inactive_returns_its_focus_to_the_task(qa
     )
     task_choice = dialog._task_editor.findChild(QComboBox)
     open_and_take_focus(dialog)
-    dialog._rows["cut_off_energy"].cells[4].setFocus()
+    _remove_button(dialog, "cut_off_energy").setFocus()
     other = QWidget()
     open_and_take_focus(other)
 
@@ -2946,9 +3037,14 @@ def _kpoint_exclusive_specs() -> list[KeywordSpec]:
 
 
 def _click_reset_button(dialog: ParameterDialog, label: str) -> None:
-    from tests.support.qt import find_control
 
-    button = find_control(dialog, f"Reset {label}", QPushButton)
+    # An either-or pair has one Reset, named after both its options.
+    (button,) = [
+        button
+        for button in dialog.findChildren(QPushButton)
+        if button.text() == "Reset"
+        and label in button.accessibleName().removeprefix("Reset ").split(" or ")
+    ]
     button.click()
 
 
@@ -3044,13 +3140,6 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
     grid_row.radio.setChecked(True)
     grid_row.editor.set_value((2, 2, 2))
     assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
-
-    # Resetting the inactive partner does not prompt or uncheck the active choice.
-    _click_reset_button(dialog, "K-Point MP Spacing")
-    assert grid_row.radio.isChecked()
-    assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
-    assert dialog.reset_names() == frozenset()
-    assert prompts == []
 
     # Cancelling the confirmation keeps the active choice and its edited value.
     _click_reset_button(dialog, "K-Point MP Grid")

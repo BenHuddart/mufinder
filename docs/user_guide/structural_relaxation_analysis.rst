@@ -750,14 +750,19 @@ changes`` reads ``No parameter changes.``:
   changed since. Their editors open on the run's values. A keyword the run
   left to CASTEP stays out of the files, although its editor shows a starting
   value.
-- A setting the row stores itself is written as the row holds it, as it was
-  when the job last ran or continued. An edit made in the row's table or its
-  ``Configure…`` dialog since then is not part of a continuation: the row reads
-  ``ready``, and its ``Run`` gives it a new job in the same folder and asks
-  whether to continue from the checkpoint there when the edit is one of the
-  settings below, or offers only ``Start again`` otherwise (see
-  :doc:`/getting_started/running_jobs`). Returning a setting to the project
-  default, or setting one the row inherited, is such an edit.
+- A setting the row stores itself is written as the row shows it. An edit made
+  in the row's table or its ``Configure…`` dialog and not run since (a
+  parameter, ``Fix cell``, the supercell or the muon constraint) is part of the
+  continuation, as an edit in the dialog is, and is stored on the row when the
+  job continues. When it is not one of the settings below, ``Continue`` is
+  disabled and the warning names it and says to run the row and choose
+  ``Start again``; a changed supercell is named as the lattice and atomic
+  positions. The row's
+  ``Run``, or ``Resubmit…`` on the Job Dashboard, gives an edited row a new job
+  in the same folder and asks whether to continue from the checkpoint there
+  when the edit is one of the settings below, or offers only ``Start again``
+  otherwise (see :doc:`/getting_started/running_jobs`). Returning a setting to
+  the project default, or setting one the row inherited, is such an edit.
 - Only what you change in the dialog changes on top of that: an edited value
   or an added advanced parameter, among the settings below. Resetting an
   edited parameter returns it to the run's value. Your edits are stored on the

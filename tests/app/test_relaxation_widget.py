@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QGroupBox,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -281,31 +280,6 @@ def test_relaxation_widget_supercell_selection_can_stay_on_current_row(
     assert widget.row_supercell_matrix(second_id) is None
 
 
-def test_relaxation_widget_label_and_supercell_can_be_dragged_and_the_rest_fit_their_contents(
-    qapp,
-) -> None:
-    widget = PristineRelaxationWidget()
-    table = widget._table
-    header = table.horizontalHeader()
-
-    for column in (widget._LABEL_COLUMN, widget._SUPERCELL_COLUMN):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Interactive
-        assert 100 <= table.columnWidth(column) <= 200
-    for column in (
-        widget._FIX_CELL_COLUMN,
-        widget._STATUS_COLUMN,
-        widget._CONFIGURE_COLUMN,
-    ):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.ResizeToContents
-    for column in (
-        widget._LATTICE_A_COLUMN,
-        widget._LATTICE_B_COLUMN,
-        widget._LATTICE_C_COLUMN,
-        widget._REMOVE_COLUMN,
-    ):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
-
-
 def test_relaxation_widget_lattice_columns_fit_a_value_and_its_change(qapp) -> None:
     widget = PristineRelaxationWidget()
     widget._add_row()
@@ -322,6 +296,7 @@ def test_relaxation_widget_lattice_columns_fit_a_value_and_its_change(qapp) -> N
         }
     )
     widget.show()
+    QApplication.processEvents()
     table = widget._table
     metrics = table.fontMetrics()
 
@@ -415,49 +390,6 @@ def test_pristine_table_fits_the_default_window_in_its_worst_realistic_row(qapp)
     assert table.horizontalHeader().length() <= _DEFAULT_WINDOW_TABLE_WIDTH
     assert table.verticalScrollBar().maximum() > 0
     assert table.horizontalScrollBar().maximum() == 0
-    view.close()
-
-
-def test_pristine_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
-    designed_text_scale,
-) -> None:
-    view = PristineRelaxationWidget()
-    view._add_row()
-    view.resize(1280, 600)
-    view.show()
-    QApplication.processEvents()
-    table = view._table
-
-    # Uncompleted row fills wide viewport with no right-hand gutter.
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-
-    # Populating long lattice changes widens the floors cleanly and keeps the table flush.
-    view.set_runtime_states(
-        {
-            view._label_at_row(0): RelaxationRunState(
-                status="completed",
-                lattice_a=4.7091,
-                lattice_b=12.3456,
-                lattice_c=23.4567,
-                host_lattice_lengths=(4.695, 11.0, 20.9),
-            )
-        }
-    )
-    QApplication.processEvents()
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-    for column in (view._LATTICE_A_COLUMN, view._LATTICE_B_COLUMN, view._LATTICE_C_COLUMN):
-        assert table.columnWidth(column) >= table.sizeHintForColumn(column)
-
-    # Narrow viewport keeps every flex column at or above its floor and scrolls horizontally.
-    view.resize(700, 600)
-    QApplication.processEvents()
-    assert table.columnWidth(view._LABEL_COLUMN) >= view._LABEL_COLUMN_WIDTH
-    assert table.columnWidth(view._SUPERCELL_COLUMN) >= view._SUPERCELL_COLUMN_WIDTH
-    for column in (view._LATTICE_A_COLUMN, view._LATTICE_B_COLUMN, view._LATTICE_C_COLUMN):
-        assert table.columnWidth(column) >= table.sizeHintForColumn(column)
-    assert table.horizontalScrollBar().maximum() > 0
     view.close()
 
 
@@ -1618,6 +1550,105 @@ def test_relaxation_widget_keeps_explicit_cutoff_override_when_project_defaults_
     effective = widget._effective_params_for_row(row_id)
     assert effective["cut_off_energy"] == ValueWithUnit(350.0, "eV")
     assert effective["kpoint_mp_grid"] == (4, 4, 4)
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown_after_reset"),
+    [
+        ({"cut_off_energy": ValueWithUnit(350.0, "eV")}, ("cut_off_energy", 800.0)),
+        ({"kpoint_mp_grid": (3, 3, 3)}, ("kpoint_mp_grid", (4, 4, 4))),
+        ({"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")}, ("kpoint_mp_grid", (4, 4, 4))),
+    ],
+    ids=["cutoff", "grid", "spacing"],
+)
+@pytest.mark.parametrize("project_defaults", [False, True], ids=["no_defaults", "defaults"])
+def test_relaxation_reset_puts_back_the_row_default_and_stores_nothing(
+    qapp, monkeypatch, stored, shown_after_reset, project_defaults: bool
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget.set_host_lattice(lattice)
+    if project_defaults:
+        widget.set_project_defaults(
+            cutoff_energy=800.0, kpoint_grid=(4, 4, 4), kpoint_reference_lattice=lattice
+        )
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+    widget._row_parameter_values[row_id] = dict(stored)
+    expected = widget._draft_params_for_row(row_id, {})
+    name = next(iter(stored))
+    shown: dict[str, object] = {}
+
+    def _reset(dialog: ParameterDialog) -> int:
+        group = dialog._group_key_for_name(name) or (name,)
+        (button,) = [
+            dialog._reset_buttons[member] for member in group if member in dialog._reset_buttons
+        ]
+        assert not button.isHidden()
+        button.click()
+        assert button.isHidden()
+        shown.update(dialog.collect_values())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset)
+    widget._open_parameter_dialog((row_id,))
+
+    # The project's value where there is one, else the keyword's; nothing of the row's own.
+    key, value = shown_after_reset
+    if project_defaults:
+        assert shown[key] in (value, ValueWithUnit(value, "eV"))
+        assert shown[key] == expected[key]
+    assert widget._row_parameter_values.get(row_id, {}) == {}
+
+
+@pytest.mark.parametrize("shared", [None, (5, 5, 5)], ids=["mixed", "shared_override"])
+def test_reset_over_rows_whose_grid_defaults_differ_shows_the_mixed_value_again(
+    qapp, monkeypatch, shared
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    widget.set_host_lattice(lattice)
+    widget.set_project_defaults(
+        cutoff_energy=500.0, kpoint_grid=(4, 4, 4), kpoint_reference_lattice=lattice
+    )
+    widget.set_supercell_options([{"label": "2x2x1", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 1]]}])
+    widget._add_row()
+    widget._add_row()
+    combo = widget._table.cellWidget(1, widget._SUPERCELL_COLUMN)
+    combo.setCurrentIndex(combo.findText("2x2x1"))
+    row_ids = (widget._row_id_at(0), widget._row_id_at(1))
+    seen: dict[str, object] = {}
+    if shared is not None:
+        # Both rows set one grid of their own over their different defaults.
+        for row in row_ids:
+            widget._row_parameter_values[row] = {"kpoint_mp_grid": shared}
+
+    def _edit_then_reset(dialog: ParameterDialog) -> int:
+        grid = dialog._rows["kpoint_mp_grid"]
+        seen["opened"] = grid.editor.value()
+        seen["untouched"] = dialog._default_editor_value(grid.spec)
+        grid.radio.click()
+        grid.editor.set_value((6, 6, 6))
+        dialog._reset_buttons["kpoint_mp_grid"].click()
+        # No row gets the abandoned 6 x 6 x 6: the editor shows the mixed value again.
+        seen["reset"] = grid.editor.value()
+        seen["marked"] = not dialog._mixed_markers["kpoint_mp_grid"].isHidden()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _edit_then_reset)
+    widget._open_parameter_dialog(row_ids)
+
+    # What an untouched mixed grid shows, as when the rows already differed at opening.
+    assert seen["reset"] == seen["untouched"] not in ((6, 6, 6), shared)
+    if shared is None:
+        assert seen["reset"] == seen["opened"]
+    assert seen["marked"]
+    # Each row is back on its own grid and stores none of its own.
+    assert [widget._effective_params_for_row(row)["kpoint_mp_grid"] for row in row_ids] == [
+        widget._draft_params_for_row(row, {})["kpoint_mp_grid"] for row in row_ids
+    ]
+    assert all("kpoint_mp_grid" not in widget._row_parameter_values.get(row, {}) for row in row_ids)
 
 
 # ---------------------------------------------------------------------------

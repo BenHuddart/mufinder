@@ -349,9 +349,8 @@ defined by two of these modules, and a pinned count may only fall.
        display text, ``reapply_status_column_colors`` for refreshing status-cell
        foregrounds on theme changes, ``set_header_tooltips``, ``table_natural_width`` for the
        width that shows every column (``shortened`` counts a stretched, eliding column at a
-       given width), ``fill_with_last_column`` for a last
-       column that takes the viewport's spare width without dropping below its
-       contents (``table_natural_width`` still counts it at its contents),
+       given width), ``balance_table_columns`` for the one rule of table columns (see Table
+       columns), ``align_number_columns`` for right-aligned columns of numbers,
        ``distribute_spare_column_width`` for expanding designated flex columns
        proportionally across spare viewport width while keeping non-flex columns
        content-sized, enforcing each flex column's base or content floor so
@@ -359,9 +358,8 @@ defined by two of these modules, and a pinned count may only fall.
        caps a column's floor, so a longer cell elides; ``cache_floors`` measures a
        column again only when its data changes, rows come or go, or the font or
        style changes), and preserving
-       user-dragged interactive column widths (with
-       ``set_flex_column_base_width`` for programmatic floor updates, and
-       ``table_natural_width`` counting managed flex columns at their floor),
+       user-dragged interactive column widths (``table_natural_width`` counting
+       managed columns at their floor),
        ``fit_table_height_to_rows`` for a table
        made with ``prefer_maximum_height`` that is as tall as its rows;
        ``accessible_name`` names a
@@ -1030,7 +1028,10 @@ defined by two of these modules, and a pinned count may only fall.
        (``update_row_parameters``), checkpoint continuation preview and
        execution (``row_is_continuable`` with opt-in imported-job refusal via
        ``refuse_imported_continuation``, ``continue_relaxation_dialog_seed``,
-       ``row_settings``, ``render_row_inputs``, ``continue_job``), post-change
+       ``row_settings``, ``render_row_inputs``, ``continue_job``; with
+       ``as_shown`` the last two take the row as the page would run it,
+       ``shown_row``, so an edit not run since is compared and stored, resolved
+       as ``configure`` resolves it), post-change
        hooks (``_after_rows_changed``, used by Muon Relaxations to invalidate
        Relaxation Analysis), and converged ``-out.cell`` artifact validation
        (``validate_artifacts``). ``PristineRelaxationController`` and
@@ -2357,6 +2358,57 @@ defined by two of these modules, and a pinned count may only fall.
        re-exports its public ``calc_type`` constants from here. Enforced
        complete by ``tests/test_agent_harness.py``.
 
+Table columns
+~~~~~~~~~~~~~
+
+One rule sizes the columns of every workflow job table, the Host Structure atom
+table, the Muon Sites table and the project home's site table, applied by
+``balance_table_columns`` (``mufinder.app.workflow_table_utils``). A table
+declares at most its main column, and which columns hold numbers; it sets no
+widths of its own. A main column is a label that can grow long (a job label, a
+hop's name); a table whose labels stay short, such as a convergence sweep's
+values, has none.
+
+- No column is narrower than its contents (header and cells, cell widgets
+  included) while the viewport has room. A column of text claims at most
+  ``TEXT_COLUMN_MAXIMUM_FLOOR`` (240 px at the designed text size); a longer
+  cell is shortened with ``…`` and, unless it has a tooltip of its own, its
+  tooltip gives it whole.
+- The spare width goes to the columns of text. The main column takes half, and
+  the others share the other half in proportion to their contents, each growing
+  by at most half its contents; what that leaves goes to the main column too.
+  So short values (a status, a count, a flag) stay near their contents. A table
+  with no main column shares the spare width in proportion to the contents.
+  Columns of cell widgets (buttons, boxes) keep their contents' width.
+- A viewport narrower than the contents scrolls sideways by pixels, unless the
+  columns of text can give up enough of their cell padding
+  (``PADDED_CELL_HORIZONTAL_PADDING`` each, taken from them evenly) and, when
+  that is not enough, columns of numbers their trailing gap, to fit with every
+  text whole. The width is
+  taken as it will be once the rows' vertical scroll bar has come or gone, and
+  a table being shown is sized after the layout has given it its size, so
+  adding rows sizes the columns once.
+- Every column can be dragged; a dragged width is kept and takes no spare width.
+- Each column is measured once and again only when its cells change, rows come
+  or go, its cell widgets change size, or the table's font or style changes;
+  a resize measures nothing. Every row is measured, not a sample.
+- A column of single numbers is right-aligned, cells, header and cell editor
+  (``align_number_columns``): energies, lengths, counts, runtimes, coordinates,
+  and a spin typed beside the coordinates. Its text is shown with
+  ``NUMBER_TRAILING_GAP`` after it, two no-break spaces (about 6 px at the
+  designed text size), so it keeps clear of the next column; Qt measures, draws
+  and elides them with the text. ``WorkflowTableHeader``, the header
+  ``create_workflow_table`` gives every table, shows a right-aligned label the
+  same way, on every line of the label. Labels, job IDs, grids such as ``4×4×4``, triples of numbers and a
+  sweep's typed values stay left-aligned.
+  Only how the cells are drawn changes, so sorting, copying and exporting do not.
+
+``test_columns_fit_their_contents_and_share_the_spare_width`` in
+``tests/app/test_job_table_baseline.py`` measures the rule on every table in
+``JOB_TABLES``. The Job Dashboard is its one exception: it shares its spare
+width by the weights of the layout approved from a mock-up, through
+``distribute_spare_column_width``, and right-aligns ``Runtime`` and ``Cores``.
+
 Widget contract
 ~~~~~~~~~~~~~~~
 
@@ -2790,6 +2842,14 @@ overriding these hooks.
    * - ``pre_submit_check(keys)``
      - Refuse the submission before any plan is built (host-mismatch guards).
      - muon relaxation, quantum corrections, energy barriers
+   * - ``store_shown_configuration(keys)``
+     - Store the configuration the page shows, as its ``Run`` does before it
+       submits, and say whether to go on. ``run_rows(keys, target=…)`` calls
+       it, then ``submit``. The default stores nothing, for a page whose
+       ``Configure…`` stores each edit when it is made.
+     - pristine and muon relaxation, UEP (``LabelledRowController``: the
+       page's ``submission_config``, then ``configure``); cutoff and k-point
+       convergence (the sweep on show)
    * - ``sync_mappings(definition)``
      - Copy job bindings into a definition from its equivalent definitions
        (see Definition mappings and row removal). The default does nothing.
@@ -2881,9 +2941,14 @@ submission silently. ``submit`` passes the plan to the backend as
 ``run_again`` and the accept step as ``on_accepted``; once the submission is
 accepted the accept step rebuilds the jobs' inputs from their rows, clears the
 start-again jobs' output and returns the jobs to ``defined``, so a cancelled
-dialog changes no job or file. The Job Dashboard's ``Resubmit…`` reaches the
-same ``submit`` through ``key_for_job``, with ``default_cluster_name`` set to
-the job's own cluster. Every step acts on the plan's own job objects, so a row
+dialog changes no job or file. The Job Dashboard's ``Resubmit…`` runs the
+job's row through ``run_rows`` (``key_for_job`` finds the row; after a
+cancelled ``Run`` of an edited row, ``earlier_row_for_job`` finds the row an
+earlier configuration bound the job to, while the job ran last in its folder
+and the row holds no job in the active one), with
+``default_cluster_name`` set to the job's own cluster, so it stores the page's
+configuration first as the row's ``Run`` does and a ``Configure…`` edit not
+run since is never left out. Every step acts on the plan's own job objects, so a row
 never gains a duplicate job (see :doc:`/job_lifecycle`, Ended rows are
 submittable and editable; Dismiss only hides).
 
@@ -3375,7 +3440,8 @@ Controller summary
        without showing the page), ``configure_row`` (the row's own
        ``Configure…`` dialog, parented to the window), ``run_row`` (the page's
        checks through ``RowTableWidget.submission_config``, which its own run
-       buttons use, then ``configure`` and ``submit`` for that row alone),
+       buttons use, then ``configure`` (``store_shown_configuration``) and
+       ``submit`` for that row alone),
        ``remove_row`` (the row's removal and its question, over the window and
        ending with the caller's note, refused while a definition binds the
        key to another site's job), ``row_run_settings`` (the cut-off, basis
@@ -4125,19 +4191,33 @@ opened through ``mufinder.app.workflow_dialogs``):
   showing a ``Mixed`` placeholder when rows edited together differ), numeric
   controls, triplets and unit-aware float inputs.
 - Always-visible advanced rows such as ``Spin Polarized`` are never added to
-  ``added_advanced`` and carry no remove button; ``Reset`` restores each row to
-  the workflow's effective default for the targeted rows (the inherited source
-  relaxation setting on Quantum Corrections and Energy Barriers, falling back to
-  ``True`` for muonium or spin-bearing rows, and ``Unspecified`` otherwise).
+  ``added_advanced`` and carry no remove button.
+- ``Reset`` shows only on a row whose value differs from its default, and the
+  column keeps its width while it is hidden. It puts back the value the dialog
+  would show for the targeted rows with no setting of their own: the project's
+  default where there is one (the inherited source relaxation setting on
+  Quantum Corrections, Hyperfine Coupling and Energy Barriers, falling back to
+  ``True`` for muonium or spin-bearing rows for ``Spin Polarized``), else the
+  keyword's. A pristine, muon or UEP row reset that way stores nothing of its
+  own and follows the project's defaults again. Where the targeted rows'
+  defaults differ, each row goes back to its own and the parameter shows
+  ``mixed``. The ``Continue relaxation`` dialog resets to the run's inputs.
+- Each either/or pair (``basis_precision`` or ``cut_off_energy``,
+  ``kpoint_mp_grid`` or ``kpoint_mp_spacing``) is one row: a choice of the
+  keyword to set, with one value and one ``Reset`` for the pair. Which keyword is
+  stored and written is unchanged by the layout.
+- A task the dialog cannot change reads as words (``Geometry optimisation``),
+  with the keyword's value in its tooltip.
   Choosing ``Unspecified`` on a row with an underlying inherited or workflow
   default stores ``None`` for that row and clears the keyword via
   ``ParamTemplate.cleared_keywords`` so the rendered ``.param`` omits it.
-- Each parameter has a help dialog sourced from the keyword metadata.
-- Each parameter row's ``Reset`` and ``Info`` buttons, and the remove button
-  of a parameter added with ``+ Add parameter``, are named for screen readers
-  after the row's keyword as the row shows it: ``Reset Cutoff Energy``,
-  ``Info on Cutoff Energy``, and ``Remove`` with the keyword for an added
-  parameter.
+- Each parameter has a help dialog sourced from the keyword metadata, opened
+  by the ``ⓘ`` beside its name, a Tab stop of its own.
+- Each parameter's ``ⓘ`` and ``Reset`` buttons, and the remove button of a
+  parameter added with ``+ Add parameter``, are named for screen readers after
+  the keyword as the row shows it: ``Info on Cutoff Energy``, ``Reset Cutoff
+  Energy`` (``Reset Basis Precision or Cutoff Energy`` for a pair), and
+  ``Remove`` with the keyword for an added parameter.
 - The dialog returns structured values that map onto ``InputTemplate`` /
   ``JobPatch`` data, never raw text.
 - The search box only filters which rows are shown. Pressing ``OK`` with a
@@ -4168,7 +4248,7 @@ reader sees, through ``breakable``) only when that name is wider than a whole
 line; the tooltip breaks such a name the same way. The dialog's opening size is clamped to the screen (``clamped_size``), and its
 minimum width follows its parameter table (reserving room for the vertical
 scroll bar and frame/viewport margins, capped to the available screen width) so
-every visible row's ``Reset``, ``Info`` and remove controls stay on show without
+every visible row's ``ⓘ``, ``Reset`` and remove controls stay on show without
 a sideways scroll whenever the table fits the screen. Its minimum
 height is its layout's least height at the dialog's width, so a narrower dialog
 grows taller rather than draw this line, or any other wrapped line, over the
