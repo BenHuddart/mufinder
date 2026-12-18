@@ -16,6 +16,7 @@ window to carry out (see :doc:`/job_lifecycle`, Dashboard).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html import escape
@@ -153,6 +154,8 @@ class JobDashboardDeps:
     can_resubmit: Callable[[Job], bool]
     #: The widget confirmations and prompts are parented to (the main window).
     dialog_parent: Callable[[], QWidget]
+    #: A block in which ``can_resubmit`` reads each workflow page's rows once, for a redraw.
+    answering_rows_once: Callable[[], AbstractContextManager[object]] = nullcontext
 
 
 def _as_uuid(value: object) -> UUID | None:
@@ -439,7 +442,11 @@ class JobDashboard(QWidget):
         self._charges = job_charge_states(document, listed_jobs)
         # A job the state filter leaves out has no row, so nothing that acts on
         # rows (the selection, the row buttons, the menu, the Delete keys) reaches it.
-        rows_changed = self._sync_rows(jobs_in_states(listed_jobs, self._state_filter), now=now)
+        # The redraw asks every ended job for its row and changes none.
+        with self._deps.answering_rows_once():
+            rows_changed = self._sync_rows(
+                jobs_in_states(listed_jobs, self._state_filter), now=now
+            )
         self.sync_runtime_timer()
         self.summary_changed.emit(job_status_counts(listed_jobs, always=self._state_filter))
         if rows_changed:

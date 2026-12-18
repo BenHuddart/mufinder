@@ -778,11 +778,14 @@ class SweepConvergenceController(WorkflowJobController):
         :meth:`jobs_for_keys` reads the same states, so the base class's second
         pass, which rebuilds them for every key, could find nothing more. The Job
         Dashboard asks this of every ended job each time it is redrawn; during a
-        redraw :meth:`refresh_view` starts, the states it built answer.
+        redraw :meth:`refresh_view` starts, the states it built answer, and during
+        any other, those of :meth:`answering_rows_once`.
         """
 
         if self._row_keys_in_redraw is not None:
             return self._row_keys_in_redraw.get(job_id)
+        if (index := self._open_row_index()) is not None:
+            return index.bound.get(job_id)
         states = self.build_states()
         return next((key for key, state in states.items() if state.job_id == job_id), None)
 
