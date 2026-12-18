@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QIcon,
+    QKeyEvent,
     QPainter,
     QPalette,
     QPen,
@@ -3833,6 +3834,49 @@ _ANSWER_BUTTON_ROLES = (
 )
 
 
+_ENTER_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+
+
+class _DialogEnterKeys(QObject):
+    """Make Enter on a focused push button in a dialog press the dialog's default.
+
+    The GNOME platform theme (and so Qt on a GNOME desktop) lists Return and Enter
+    among the keys that press a focused button, whatever its auto-default, so there
+    Enter on ``Browse…`` or a destructive answer would press it while the filled
+    default says otherwise. Installed on each push button in a dialog, this presses
+    the dialog's enabled default instead and consumes the key, as Qt does on other
+    platforms. A dialog with no default, the default itself, Space and Enter with a
+    modifier are left alone; a disabled default or a repeated key presses nothing.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Type.KeyPress or not isinstance(event, QKeyEvent):
+            return False
+        key = event.key()
+        modifiers = event.modifiers()
+        if key not in _ENTER_KEYS or not (
+            modifiers == Qt.KeyboardModifier.NoModifier
+            or (modifiers == Qt.KeyboardModifier.KeypadModifier and key == Qt.Key.Key_Enter)
+        ):
+            return False
+        if not isinstance(watched, QPushButton) or watched.isDefault():
+            return False
+        window = watched.window()
+        default = next(
+            (
+                button
+                for button in window.findChildren(QPushButton)
+                if button.isDefault() and button.isVisible() and button.window() is window
+            ),
+            None,
+        )
+        if default is None:
+            return False
+        if default.isEnabled() and not event.isAutoRepeat():
+            default.click()
+        return True
+
+
 class _MuFinderStyle(QProxyStyle):
     """The Fusion style, with only a dialog's answers auto-default.
 
@@ -3845,14 +3889,23 @@ class _MuFinderStyle(QProxyStyle):
     a destructive question stays the one filled. A dialog whose box holds only
     ``Close`` or ``Cancel``, or that has no box, keeps Qt's behaviour: an action
     button outside the box, such as ``Calculate``, is what Enter presses there.
+    Every push button in a dialog also gets ``_DialogEnterKeys``, so that holds on
+    every platform.
     """
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self._enter_keys = _DialogEnterKeys(self)
 
     def polish(self, target: Any) -> Any:  # One override for QStyle's three overloads.
         result = super().polish(target)
-        if not isinstance(target, QPushButton) or not target.autoDefault():
+        if not isinstance(target, QPushButton):
             return result
         window = target.window()
         if not isinstance(window, QDialog):
+            return result
+        target.installEventFilter(self._enter_keys)
+        if not target.autoDefault():
             return result
         parent = target.parentWidget()
         if isinstance(parent, QDialogButtonBox):

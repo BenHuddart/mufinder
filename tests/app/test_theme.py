@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -13,7 +15,7 @@ from matplotlib.figure import Figure
 import pytest
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -2753,3 +2755,219 @@ def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
                 assert ratio >= 4.5, (
                     f"{palette.mode} {role} ({colour}) on {background}: {ratio:.2f}"
                 )
+
+
+# Runs in its own interpreter under the GTK platform theme. Like Qt on a GNOME desktop,
+# that theme lists Return and Enter among the keys that press a focused button, whatever
+# its auto-default; Qt's default theme, as offscreen, does not.
+_GNOME_ENTER_SCRIPT = """
+import json
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QDialogButtonBox, QPushButton, QVBoxLayout, QWidget,
+)
+
+from mufinder.settings import use_temporary_settings
+
+use_temporary_settings(Path(sys.argv[1]))
+app = QApplication([])
+from mufinder.app import theme
+from mufinder.app import workflow_table_utils as wtu
+
+results = {}
+
+# The platform condition: Enter presses a focused, non-auto-default button on a page.
+page = QWidget()
+page_button = QPushButton("Run", page)
+page_button.setAutoDefault(False)
+pressed = []
+page_button.clicked.connect(lambda: pressed.append(True))
+page.show()
+page_button.setFocus()
+QTest.keyClick(page_button, Qt.Key.Key_Return)
+results["platform_presses_focused"] = bool(pressed)
+theme.apply_theme(app, theme.THEME_LIGHT)
+
+
+def on_modal(focus_text):
+    def step():
+        box = app.activeModalWidget()
+        if box is None:
+            QTimer.singleShot(10, step)
+            return
+        button = next(b for b in box.findChildren(QPushButton) if b.text().startswith(focus_text))
+        button.setFocus()
+        app.processEvents()
+        QTest.keyClick(button, Qt.Key.Key_Return)
+        if box.isVisible():
+            results.setdefault("left_open", []).append(focus_text)
+            box.reject()
+
+    QTimer.singleShot(0, step)
+
+
+on_modal("Remove row")
+results["remove_row_removed"] = wtu.confirm_destructive(
+    None, "Remove row", "Remove 1 row?", accept_label="Remove row"
+)
+on_modal("Show Details")
+results["details_removed"] = wtu.confirm_destructive(
+    None, "Remove", "Remove 2 rows?", accept_label="Remove 2 rows", detailed_text="a\\nb"
+)
+
+
+def dialog_with(*names, default=True):
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    clicked = []
+    buttons = {}
+    for name in names:
+        button = QPushButton(name, dialog)
+        button.setAutoDefault(False)
+        button.clicked.connect(lambda _c=False, n=name: clicked.append(n))
+        layout.addWidget(button)
+        buttons[name] = button
+    if default:
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
+        ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok.clicked.connect(lambda: clicked.append("OK"))
+        buttons["OK"] = ok
+        layout.addWidget(box)
+    dialog.show()
+    app.processEvents()
+    return dialog, buttons, clicked
+
+
+dialog, buttons, clicked = dialog_with("Browse…")
+buttons["Browse…"].setFocus()
+QTest.keyClick(buttons["Browse…"], Qt.Key.Key_Return)
+results["browse"] = clicked
+dialog.close()
+
+# No button box and no auto-default button: no default, so Enter is left alone.
+dialog, buttons, clicked = dialog_with("First", "Second", default=False)
+results["no_default_has_default"] = any(b.isDefault() for b in dialog.findChildren(QPushButton))
+buttons["First"].setFocus()
+QTest.keyClick(buttons["First"], Qt.Key.Key_Return)
+results["no_default"] = clicked
+dialog.close()
+print(json.dumps(results))
+"""
+
+
+def test_enter_on_a_focused_button_presses_the_default_under_the_gtk_theme(tmp_path) -> None:
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "gtk3"}
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    finished = subprocess.run(
+        [sys.executable, "-c", _GNOME_ENTER_SCRIPT, str(tmp_path / "settings")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    assert finished.returncode == 0, finished.stderr[-2000:]
+    results = json.loads(finished.stdout.strip().splitlines()[-1])
+    if not results["platform_presses_focused"]:
+        pytest.skip("the GTK platform theme is not available here")
+
+    # Tab to the destructive answer, then Enter: the filled Cancel is pressed.
+    assert results["remove_row_removed"] is False
+    # Enter on Show Details presses the default too, and closes the box.
+    assert results["details_removed"] is False
+    assert "left_open" not in results
+    # Enter on a helper beside OK presses OK.
+    assert results["browse"] == ["OK"]
+    # A dialog with no default keeps the platform's behaviour.
+    assert results["no_default_has_default"] is False
+    assert results["no_default"] == ["First"]
+
+
+class _GnomeButton(QPushButton):
+    """A push button that, as on a GNOME desktop, presses itself on Return and Enter."""
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
+def _enter_dialog() -> tuple[QDialog, dict[str, QPushButton], list[str]]:
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    clicked: list[str] = []
+    helper = _GnomeButton("Browse…", dialog)
+    layout.addWidget(helper)
+    box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
+    ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
+    layout.addWidget(box)
+    buttons = {"Browse…": helper, "OK": ok}
+    for name, button in buttons.items():
+        button.clicked.connect(lambda _c=False, n=name: clicked.append(n))
+    ok.setDefault(True)
+    dialog.show()
+    QApplication.processEvents()
+    helper.setFocus()
+    return dialog, buttons, clicked
+
+
+def _key(widget: QWidget, key: Qt.Key, *, modifiers=Qt.KeyboardModifier.NoModifier, repeat=False):
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(widget, QKeyEvent(kind, key, modifiers, "", repeat))
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("return", ["OK"]),
+        ("keypad enter", ["OK"]),
+        ("space", ["Browse…"]),
+        ("disabled default", []),
+        ("repeat", []),
+        ("with shift", ["Browse…"]),
+    ],
+)
+def test_enter_on_a_focused_dialog_button_presses_the_default(
+    restore_app_theme, case: str, expected: list[str]
+) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    dialog, buttons, clicked = _enter_dialog()
+    helper = buttons["Browse…"]
+    try:
+        if case == "return":
+            _key(helper, Qt.Key.Key_Return)
+        elif case == "keypad enter":
+            _key(helper, Qt.Key.Key_Enter, modifiers=Qt.KeyboardModifier.KeypadModifier)
+        elif case == "space":
+            QTest.keyClick(helper, Qt.Key.Key_Space)
+        elif case == "disabled default":
+            buttons["OK"].setEnabled(False)
+            _key(helper, Qt.Key.Key_Return)
+        elif case == "repeat":
+            _key(helper, Qt.Key.Key_Return, repeat=True)
+        elif case == "with shift":
+            _key(helper, Qt.Key.Key_Return, modifiers=Qt.KeyboardModifier.ShiftModifier)
+        assert clicked == expected
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_enter_on_a_page_button_is_left_to_the_button(restore_app_theme) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    page = QWidget()
+    button = _GnomeButton("Run", page)
+    other = QPushButton("Other", page)
+    other.setDefault(True)
+    clicked: list[str] = []
+    button.clicked.connect(lambda: clicked.append("Run"))
+    page.show()
+    QApplication.processEvents()
+    _key(button, Qt.Key.Key_Return)
+    assert clicked == ["Run"]
+    page.close()
+    page.deleteLater()
