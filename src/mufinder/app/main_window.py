@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
-    QStackedWidget,
     QStatusBar,
     QStyle,
     QWidget,
@@ -112,6 +111,7 @@ from mufinder.app.project_defaults_widget import ProjectDefaultsStrip, ProjectDe
 from mufinder.app.file_dialogs import RememberedFileDialogs
 from mufinder.app.home_page import HomePage
 from mufinder.app.navigator_panel import NavigatorPanel
+from mufinder.app.page_layout import PageStack
 from mufinder.app.page_registry import PageRegistry
 from mufinder.app.project_navigator import PROJECT_HOME_ROUTE, ProjectNavigator
 from mufinder.app.hyperfine_coupling_widget import HyperfineCouplingWidget
@@ -400,13 +400,12 @@ class MainWindow(QMainWindow):
         self._project_navigator.route_selected.connect(self._show_route)
         self._project_navigator.home_requested.connect(self._show_project_home)
 
-        self._main_stack = QStackedWidget()
-        self._home_page = HomePage(self._recent_projects, self)
+        self._build_page_area()
+
         self._home_page.new_requested.connect(self._new_project)
         self._home_page.open_requested.connect(self._open_project)
         self._home_page.recent_requested.connect(self._open_recent_project)
         self._home_page.route_requested.connect(self._set_active_route)
-        self._host_structure_view = HostStructureWidget()
         self._host_structure_view.load_requested.connect(self._on_load_structure_requested)
         self._host_structure_view.magnetic_configuration_changed.connect(
             self._on_host_magnetic_configuration_changed
@@ -417,14 +416,12 @@ class MainWindow(QMainWindow):
         self._host_structure_view.active_host_change_requested.connect(
             self._on_active_host_change_requested
         )
-        self._convergence_overview_view = ConvergenceOverviewWidget()
         self._convergence_overview_view.open_cutoff_requested.connect(
             lambda: self._set_active_route("convergence_cutoff")
         )
         self._convergence_overview_view.open_kpoint_requested.connect(
             lambda: self._set_active_route("convergence_kpoint")
         )
-        self._convergence_view = CutoffConvergenceWidget()
         self._convergence_view.configure_requested.connect(
             lambda config: self._convergence_controller.configure(config)
         )
@@ -464,7 +461,6 @@ class MainWindow(QMainWindow):
         self._convergence_view.remove_cutoff_requested.connect(
             self._convergence_controller.remove_keys
         )
-        self._kpoint_convergence_view = KPointConvergenceWidget()
         self._kpoint_convergence_view.configure_requested.connect(
             lambda config: self._kpoint_convergence_controller.configure(config)
         )
@@ -504,7 +500,6 @@ class MainWindow(QMainWindow):
         )
         self._convergence_controller.connect_sweep_tabs()
         self._kpoint_convergence_controller.connect_sweep_tabs()
-        self._pristine_relaxation_view = PristineRelaxationWidget()
         self._pristine_relaxation_view.row_supercell_edit_requested.connect(
             self._on_pristine_relaxation_supercell_edit_requested
         )
@@ -534,7 +529,6 @@ class MainWindow(QMainWindow):
         self._pristine_relaxation_view.submit_cluster_requested.connect(
             lambda values: self._pristine_relaxation_controller.submit(values, target="cluster")
         )
-        self._comparison_tables_view = ComparisonTablesPage()
         self._comparison_tables_controller = ComparisonTablesController(
             self._build_workflow_controller_context(),
             self._build_comparison_tables_deps(),
@@ -560,7 +554,6 @@ class MainWindow(QMainWindow):
                 WorkflowStage.PRISTINE_RELAXATION, key
             )
         )
-        self._uep_view = UEPWidget()
         self._uep_view.row_supercell_edit_requested.connect(self._on_uep_supercell_edit_requested)
         # UEP controller: owns castep_uep_source validation, results, and source-structure sync.
         self._uep_controller = UepController(
@@ -583,7 +576,6 @@ class MainWindow(QMainWindow):
         )
         self._uep_view.set_row_remover(self._uep_controller)
         self._connect_workflow_row_actions(self._uep_view, self._uep_controller)
-        self._muon_generation_view = MuonGenerationWidget()
         self._site_generation_controller = SiteGenerationController(
             self._build_workflow_controller_context(),
             self._build_site_generation_deps(),
@@ -597,7 +589,6 @@ class MainWindow(QMainWindow):
         self._muon_generation_view.form_state_changed.connect(generation.store_form_state)
         self._import_relaxations_action = None
         self._remove_imported_action = None
-        self._muon_relaxation_view = MuonRelaxationWidget()
         for strip in self._project_defaults_strips():
             strip.xc_functional_change_requested.connect(
                 self._on_project_xc_functional_change_requested
@@ -651,7 +642,6 @@ class MainWindow(QMainWindow):
             self._build_imported_relaxations_deps(),
             self._muon_relaxation_view,
         )
-        self._relaxation_analysis_view = RelaxationAnalysisWidget()
         # The page is rebuilt only while it is showing; see
         # _refresh_relaxation_analysis_context.
         self._relaxation_analysis_context_stale = False
@@ -676,14 +666,12 @@ class MainWindow(QMainWindow):
         self._relaxation_analysis_view.current_workspace_changed.connect(
             self._on_relaxation_analysis_current_workspace_changed
         )
-        self._muon_sites_summary_view = MuonSitesSummaryWidget()
         self._muon_sites_summary_view.open_analysis_requested.connect(
             workspaces.open_pinned_analysis
         )
         self._muon_sites_summary_view.open_route_requested.connect(self._set_active_route)
         self._muon_sites_summary_view.focus_site_requested.connect(workspaces.focus_pinned_site)
         self._muon_sites_summary_view.unpin_requested.connect(workspaces.unpin)
-        self._magnetic_field_view = MagneticFieldWidget()
         shared_mf_deps = dict(
             document=lambda: self._document,
             dialog_parent=lambda: self,
@@ -712,7 +700,6 @@ class MainWindow(QMainWindow):
             self._magnetic_field_view,
             parent=self,
         )
-        self._hyperfine_coupling_view = HyperfineCouplingWidget()
         # Hyperfine-coupling controller: one magres job per relaxed site, in the
         # result-dispatch registry so completed castep_hyperfine jobs route
         # through its validate_artifacts and build_result.
@@ -741,7 +728,6 @@ class MainWindow(QMainWindow):
         self._hyperfine_coupling_view.use_in_magnetic_fields_requested.connect(
             self._hyperfine_coupling_controller.use_in_magnetic_fields
         )
-        self._quantum_corrections_view = QuantumCorrectionsWidget()
         # Quantum-corrections controller: one phonon job per relaxed site. Built
         # here (after its view exists) and appended to the registry so completed
         # castep_quantum_phonon jobs (and an older project's
@@ -787,29 +773,12 @@ class MainWindow(QMainWindow):
             lambda: self._energy_barriers_view,
         )
         self._workflow_controllers.append(self._energy_barriers_controller)
-        self._journal_view = JournalWidget()
         self._journal_view.set_route_checker(
             lambda route: self._project_navigator.has_route(
                 self._page_registry.navigator_route_for(route) or route
             )
         )
         self._journal_view.open_route_requested.connect(self.show_page)
-        self._main_stack.addWidget(self._home_page)
-        self._main_stack.addWidget(self._host_structure_view)
-        self._main_stack.addWidget(self._convergence_overview_view)
-        self._main_stack.addWidget(self._convergence_view)
-        self._main_stack.addWidget(self._kpoint_convergence_view)
-        self._main_stack.addWidget(self._pristine_relaxation_view)
-        self._main_stack.addWidget(self._uep_view)
-        self._main_stack.addWidget(self._muon_generation_view)
-        self._main_stack.addWidget(self._muon_relaxation_view)
-        self._main_stack.addWidget(self._relaxation_analysis_view)
-        self._main_stack.addWidget(self._comparison_tables_view)
-        self._main_stack.addWidget(self._muon_sites_summary_view)
-        self._main_stack.addWidget(self._hyperfine_coupling_view)
-        self._main_stack.addWidget(self._magnetic_field_view)
-        self._main_stack.addWidget(self._quantum_corrections_view)
-        self._main_stack.addWidget(self._journal_view)
         self._page_registry = self._build_page_registry()
         self._site_catalogue = SiteCatalogueController(
             self,
@@ -841,7 +810,10 @@ class MainWindow(QMainWindow):
 
         self._jobs.connect_runners()
 
-        self._build_layout()
+        self._job_tray = JobDashboardTray(
+            self, self._job_dashboard, self._page_area, self._settings
+        )
+        self._jobs_dock = self._job_tray.dock
         self._build_menu()
         # After the File menu's own connection, so Open Recent is rebuilt first.
         self._recent_projects.changed.connect(self._home_page.refresh_recent_projects)
@@ -867,8 +839,11 @@ class MainWindow(QMainWindow):
         # is no such pause.
         self._jobs_dock.visibilityChanged.connect(self._job_tray.set_dock_seen)
 
-    def _build_layout(self) -> None:
-        central = QWidget()
+    def _build_page_area(self) -> None:
+        # Moving the stack through the holder, splitter and central widget restyles
+        # every descendant at each step. Finish that work while the stack is empty.
+        self._main_stack = PageStack()
+        central = QWidget(self)
         central_layout = QHBoxLayout(central)
 
         # The Job Dashboard tray may cut the page's lower part off; see job_dashboard_tray.
@@ -889,10 +864,23 @@ class MainWindow(QMainWindow):
             0,
         )
 
-        self._job_tray = JobDashboardTray(
-            self, self._job_dashboard, self._page_area, self._settings
-        )
-        self._jobs_dock = self._job_tray.dock
+        stack = self._main_stack
+        self._home_page = stack.add_page(partial(HomePage, self._recent_projects))
+        self._host_structure_view = stack.add_page(HostStructureWidget)
+        self._convergence_overview_view = stack.add_page(ConvergenceOverviewWidget)
+        self._convergence_view = stack.add_page(CutoffConvergenceWidget)
+        self._kpoint_convergence_view = stack.add_page(KPointConvergenceWidget)
+        self._pristine_relaxation_view = stack.add_page(PristineRelaxationWidget)
+        self._uep_view = stack.add_page(UEPWidget)
+        self._muon_generation_view = stack.add_page(MuonGenerationWidget)
+        self._muon_relaxation_view = stack.add_page(MuonRelaxationWidget)
+        self._relaxation_analysis_view = stack.add_page(RelaxationAnalysisWidget)
+        self._comparison_tables_view = stack.add_page(ComparisonTablesPage)
+        self._muon_sites_summary_view = stack.add_page(MuonSitesSummaryWidget)
+        self._hyperfine_coupling_view = stack.add_page(HyperfineCouplingWidget)
+        self._magnetic_field_view = stack.add_page(MagneticFieldWidget)
+        self._quantum_corrections_view = stack.add_page(QuantumCorrectionsWidget)
+        self._journal_view = stack.add_page(JournalWidget)
 
     def _on_jobs_dock_toggled(self, shown: bool) -> None:
         # Only the user changes it with a project open, through the View action.
@@ -1918,14 +1906,13 @@ class MainWindow(QMainWindow):
         if energy_barriers_view is not None:
             return energy_barriers_view
 
-        energy_barriers_view = EnergyBarriersWidget()
+        energy_barriers_view = self._main_stack.add_page(
+            EnergyBarriersWidget, before=self._journal_view
+        )
         controller = self._energy_barriers_controller
         controller.bind_view(energy_barriers_view)
         self._connect_workflow_row_actions(energy_barriers_view, controller)
         self._energy_barriers_view = energy_barriers_view
-        self._main_stack.insertWidget(
-            self._main_stack.indexOf(self._journal_view), energy_barriers_view
-        )
         return energy_barriers_view
 
     def _run_blocking_file_op(self, op: Callable[[], object], *, description: str) -> object:

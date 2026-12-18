@@ -38,6 +38,7 @@ import mufinder.app.workflow_controllers.energy_barriers as energy_barriers_cont
 import mufinder.services.job_artifacts as job_artifacts_module
 import mufinder.castep_io.schema as schema_module
 from mufinder.app.main_window import MainWindow
+from mufinder.app.page_layout import PageStack
 from mufinder.app.project_navigator import PROJECT_HOME_ROUTE
 from tests.support.main_window import answer_new_project, select_route
 from tests.support.muon_sites import add_relaxed_muon_site, choose_page_sites
@@ -159,6 +160,23 @@ def _magnetic_model(label: str) -> MagneticStructureModel:
             ),
         )
     )
+
+
+def test_pages_are_built_in_the_attached_stack(qapp, monkeypatch) -> None:
+    """Attaching a filled stack or a finished page restyles all its children."""
+    initial_parents = {}
+    add_widget = PageStack.addWidget
+
+    def record_parents(stack, page):
+        initial_parents[page] = (page.parentWidget(), stack.window())
+        return add_widget(stack, page)
+
+    monkeypatch.setattr(PageStack, "addWidget", record_parents)
+    window = MainWindow()
+    stack = window._main_stack
+    for index in range(stack.count()):
+        page = stack.widget(index)
+        assert initial_parents[page] == (stack, window), type(page).__name__
 
 
 def test_main_window_constructs_and_routes_to_muon_panel(qapp, tmp_path: Path) -> None:

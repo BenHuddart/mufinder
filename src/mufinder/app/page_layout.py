@@ -1,4 +1,4 @@
-"""The parts every navigator page shares: its header, and a job page's ``Run Jobs`` box.
+"""The navigator's page stack, page headers and a job page's ``Run Jobs`` box.
 
 A page lays its content out with ``page_margins()`` and puts :class:`PageHeader`
 first, so every page's title and subtitle sit at the same place. The title is
@@ -9,7 +9,8 @@ puts its run buttons in :func:`run_jobs_box`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import TypeVar
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +34,22 @@ from mufinder.app.theme import (
 
 RUN_JOBS_TITLE = "Run Jobs"
 JOB_NAME_PREFIX_TEXT = "Job name prefix"
+
+_Page = TypeVar("_Page", bound=QWidget)
+
+
+class PageStack(QStackedWidget):
+    """Build each page under its final parent so insertion avoids a subtree restyle."""
+
+    def add_page(
+        self, factory: Callable[[QWidget], _Page], *, before: QWidget | None = None
+    ) -> _Page:
+        page = factory(self)
+        if before is None:
+            self.addWidget(page)
+        else:
+            self.insertWidget(self.indexOf(before), page)
+        return page
 
 
 class PageHeader(QWidget):

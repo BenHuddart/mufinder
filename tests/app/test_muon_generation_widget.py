@@ -16,6 +16,22 @@ from tests.support.row_menu import install_fake_menu
 from tests.support.structures import host_structure
 
 
+def test_generation_tables_start_in_the_page_tree(qapp, monkeypatch) -> None:
+    """Moving a populated table or any ancestor restyles the entire table."""
+    create_table = widget_module.create_workflow_table
+    initial_windows = {}
+
+    def record_window(*args, **kwargs):
+        table = create_table(*args, **kwargs)
+        initial_windows[table] = table.window()
+        return table
+
+    monkeypatch.setattr(widget_module, "create_workflow_table", record_window)
+    page = MuonGenerationWidget()
+    assert initial_windows[page._site_table] is page
+    assert initial_windows[page._uep_cluster_table] is page
+
+
 def test_widget_state_roundtrip_and_table_render(qapp) -> None:
     widget = MuonGenerationWidget()
     assert widget._generate_btn.text() == "Generate sites"
