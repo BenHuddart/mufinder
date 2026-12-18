@@ -40,9 +40,12 @@ From the top:
 
 Every workflow starts the table with the same parameters in the same order:
 ``Basis Precision`` and ``Cutoff Energy``, ``SCF Energy Tolerance`` and
-``K-Point MP Grid``. The convergence sweeps leave out the ones they sweep or do
-not write (see :doc:`/user_guide/convergence_testing`). The workflow's own
-parameters follow. Where the workflow leaves the spin treatment to you, ``Spin
+``K-Point MP Grid``. The convergence sweeps differ: the swept setting is
+locked (see `Read-only and locked rows`_), the cutoff sweep shows no ``K-Point
+MP Grid`` until you add one, and the k-point sweep shows ``Cutoff Energy`` once
+the project has a cutoff and ``Basis Precision`` until then (see
+:doc:`/user_guide/convergence_testing`). The workflow's own parameters
+follow. Where the workflow leaves the spin treatment to you, ``Spin
 Polarized`` is always shown; at ``Unspecified`` nothing is written for it, so
 CASTEP's default applies.
 
@@ -76,8 +79,7 @@ Energy``, and ``K-Point MP Grid`` and ``K-Point MP Spacing``. When both of a
 pair are in the dialog they share one row, with the two names one above the
 other and a round choice button beside each. The value column shows the chosen
 parameter, and only the chosen one is written. ``K-Points List``, added with
-``+ Add parameter``, joins the k-point row as a third choice, and the row keeps
-its choice until you change it.
+``+ Add parameter``, joins the k-point row as a third choice.
 
 A row opens on the choice its values hold: on a new relaxation row in a project
 with an adopted cutoff and grid (see :ref:`adopting-project-defaults`), that is
@@ -111,7 +113,7 @@ The table opens with the parameters the workflow shows by default and any you
 have added to the row. ``+ Add parameter`` opens ``Add advanced parameters``,
 which lists the other parameters the workflow allows, grouped by kind, with a
 description beside each and a search box above. Tick one or more and click
-``OK``; each is added at its default. The button is disabled when
+``OK``; a parameter you have not set before starts at its default. The button is disabled when
 there is nothing left to add.
 
 A parameter you added has a remove button beside its value. Removing it takes
@@ -142,6 +144,10 @@ line at the top of the dialog says what the mark means.
   differ, the mark stays, and its tooltip says that each row goes back to its
   own default.
 - Removing an added parameter removes it from every row.
+
+Only the CASTEP parameters are marked. A setting a workflow adds of its own may
+not be: a NEB band's task-farm count opens at 1 when the paths differ, and
+accepting applies the count shown to every path.
 
 Read-only and locked rows
 -------------------------
