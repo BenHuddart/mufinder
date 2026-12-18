@@ -689,6 +689,7 @@ def test_dashboard_slots_line_up_down_the_table_whatever_each_row_shows(
     give_jobs_rows(window, monkeypatch)
     window._sync_project_panels()
     window._refresh_jobs_table()
+    window._job_tray.set_collapsed(False)
     window.resize(1400, 1000)
     window.show()
     QApplication.processEvents()
@@ -1044,6 +1045,7 @@ def _shown_dashboard(window, tmp_path, statuses):
     window._document = doc
     window._sync_project_panels()
     window._refresh_jobs_table()
+    window._job_tray.set_collapsed(False)
     window.resize(1400, 1000)
     window.show()
     window.activateWindow()
@@ -1496,6 +1498,7 @@ def test_dashboard_down_goes_past_a_row_with_no_control_to_take_focus(main_windo
 def _host_structure_field(window):
     window._project_service.add_structure(window._document, host_structure())
     window._refresh_ui_after_project_change()
+    window._job_tray.set_collapsed(False)
     window.show_page("host_structure")
     QApplication.processEvents()
     return window._host_structure_view._propagation_x
@@ -2912,6 +2915,7 @@ def test_dashboard_runtime_tick_writes_only_visible_active_rows_that_changed(
     try:
         qapp.processEvents()
         window._refresh_jobs_table()
+        window._job_tray.set_collapsed(False)
         qapp.processEvents()
 
         writes = _record_dashboard_cell_writes(monkeypatch)

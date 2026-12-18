@@ -17,6 +17,12 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - ``ui/project_navigator_shown``, ``ui/job_dashboard_collapsed`` and
+       ``ui/main_window_state``
+     - Application settings (``QSettings``)
+     - Ignored. Every project starts with the navigator and dashboard strip
+       visible. Navigator width and window geometry have independent keys.
+     - Retired. Leave stored values untouched.
    * - ``site_kinds_by_charge`` and ``transition_state`` on
        ``MuonSite.properties``, ``StoppingSite.origin_kind == "transition_state"``,
        and ``ui_state["muon_sites_dialog"]["kind"]``

@@ -1476,6 +1476,7 @@ def test_dashboard_double_click_shows_the_stage_with_the_row_selected(
     definition = window._convergence_controller.active_definition()
     definition.parameters["job_ids_by_cutoff"]["400"] = str(job.id)
     window._refresh_ui_after_project_change()
+    window._job_tray.set_collapsed(False)
     window._set_active_route("host_structure")
     window.resize(1400, 900)
     window.show()
