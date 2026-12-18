@@ -5932,3 +5932,39 @@ def test_the_hessian_scope_is_the_mode_the_row_or_job_runs_with(tmp_path: Path) 
     (job,) = controller.jobs_for_keys([relaxed_ts_key])
     assert controller.hessian_scope(relaxed_ts_key, job.id) == "Muon only"
     assert controller.hessian_scope(relaxed_ts_key, uuid4()) == ""
+
+
+def test_quantum_controller_repairs_stale_phonon_job_label_and_output_folder(
+    tmp_path: Path,
+) -> None:
+    """Materializing reuses a stale UUID-suffixed phonon job, repairs its label and resolves its folder."""
+
+    service = ProjectService()
+    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    site_key = next(iter(candidates))
+    resolve_dir = _resolve_quantum_directory(document)
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=resolve_dir,
+    )
+
+    definition = controller.ensure_definition([site_key])
+    assert definition is not None
+    stale_job = service.add_job(
+        document,
+        label=f"quantum_phonon_siteA_{site_key[:8]}",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    definition.parameters["phonon_job_ids_by_label"] = {site_key: str(stale_job.id)}
+
+    jobs = controller.materialize([site_key])
+
+    assert [job.id for job in jobs] == [stale_job.id]
+    assert stale_job.label == "quantum_phonon_siteA"
+    assert definition.parameters["phonon_job_ids_by_label"][site_key] == str(stale_job.id)
+    output_dir = resolve_dir(stale_job)
+    assert output_dir is not None
+    assert output_dir.name == "quantum_siteA"

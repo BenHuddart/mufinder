@@ -368,27 +368,76 @@ def test_a_cancelled_resubmit_leaves_what_was_unsaved_before_it_unsaved(
     assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.ROUTINE
 
 
+def _without_id(name: str) -> str:
+    stem = Path(name).stem
+    return name.replace(stem, "<id>") if len(stem) == 36 and stem.count("-") == 4 else name
+
+
+def _changed_files(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    """Return the files present before that differ or are gone after, ids shown as ``<id>``."""
+
+    return {_without_id(name) for name, data in before.items() if after.get(name) != data}
+
+
+#: What a new row's accepted Run rewrites before its dialog, besides the job and inputs it adds.
+_NEW_JOB_CHANGES = {"entities/calculations/<id>.json", "project.json"}
+#: What an accepted run-again of an ended job rewrites.
+_RUN_AGAIN_CHANGES = {"entities/jobs/<id>.json", "project.json", "provenance.jsonl"}
+
+
+def _assert_saved_as_defined(
+    window: MainWindow,
+    job_id,
+    mapping_key: str,
+    before: dict[str, bytes],
+    *,
+    changed: set[str],
+    added: int,
+) -> None:
+    """The job is saved ``defined`` on its row, and the folder changed only as pinned."""
+
+    after = project_files(window._document.project_root)
+    assert _changed_files(before, after) == changed
+    assert len(set(after) - set(before)) == added
+    saved = ProjectService().load_project(window._document.project_root)
+    assert saved.jobs[job_id].status == JobStatus.DEFINED
+    definitions = [
+        definition
+        for definition in saved.calculations.values()
+        if definition.parameters.get("job_ids_by_label", {}).get(mapping_key) == str(job_id)
+    ]
+    assert len(definitions) == 1
+    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+
+
+@pytest.mark.parametrize("workflow", ["muon", "quantum"])
 def test_an_accepted_submission_saves_its_changes_and_survives_closing_without_saving(
-    main_window, qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    main_window, qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str
 ) -> None:
     """Accepted new-row runs and resubmits autosave so closing with Don't save keeps them."""
 
     window = main_window
-    ready, _ended = _project(window, tmp_path, "muon", ended_target="local")
-    (ended_job,) = _jobs(window, "muon")
+    ready, ended = _project(window, tmp_path, workflow, ended_target="local")
+    (ended_job,) = _jobs(window, workflow)
     submitted = fake_local_submission(window, monkeypatch)
 
-    # 1. Accepted run of a ready row saves its new job on disk.
-    _run(window, "muon", [ready], "local")
-    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+    # 1. Accepted run of a ready row autosaves its new job and rewrites only expected files.
+    before_new = project_files(window._document.project_root)
+    _run(window, workflow, [ready], "local")
     (new_job,) = submitted[-1]
-    saved_after_new = ProjectService().load_project(window._document.project_root)
-    assert saved_after_new.jobs[new_job.id].status == JobStatus.DEFINED
+    _assert_saved_as_defined(
+        window, new_job.id, ready, before_new, changed=_NEW_JOB_CHANGES, added=3
+    )
 
-    # 2. Accepted resubmit of the failed row saves its return to defined, surviving Don't save.
+    # 2. Accepted resubmit of the failed row autosaves its return to defined on disk.
+    before_resubmit = project_files(window._document.project_root)
     window._jobs._on_resubmit_from_dashboard([ended_job.id])
-    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+    assert submitted[-1] == [ended_job]
+    _assert_saved_as_defined(
+        window, ended_job.id, ended, before_resubmit, changed=_RUN_AGAIN_CHANGES, added=0
+    )
 
+    # 3. Closing with Don't save leaves both autosaved jobs and row mappings intact on disk.
     monkeypatch.setattr(
         main_window_module.MainWindow,
         "_answer_for_saving_on_close",
@@ -401,12 +450,25 @@ def test_an_accepted_submission_saves_its_changes_and_survives_closing_without_s
     reopened = MainWindow()
     assert reopened.open_project(project_root)
     try:
-        saved_job = reopened._document.jobs[ended_job.id]
-        assert saved_job.status == JobStatus.DEFINED
-        controller = reopened._muon_relaxation_controller
-        definition = controller.active_definition()
-        assert controller.job_for_label(definition, "Site 2", "positive_muon") is saved_job
-        assert controller.build_states()["positivemuon:Site 2"].status == "ready"
+        saved_new_job = reopened._document.jobs[new_job.id]
+        saved_ended_job = reopened._document.jobs[ended_job.id]
+        assert saved_new_job.status == JobStatus.DEFINED
+        assert saved_ended_job.status == JobStatus.DEFINED
+        if workflow == "muon":
+            controller = reopened._muon_relaxation_controller
+            definition = controller.active_definition()
+            assert controller.job_for_label(definition, "Site 1", "positive_muon") is saved_new_job
+            assert (
+                controller.job_for_label(definition, "Site 2", "positive_muon") is saved_ended_job
+            )
+        else:
+            controller = reopened._quantum_corrections_controller
+            definition = controller.active_definition()
+            assert controller.phonon_job_for_key(definition, ready) is saved_new_job
+            assert controller.phonon_job_for_key(definition, ended) is saved_ended_job
+        states = controller.build_states()
+        assert states[ready].status == "ready"
+        assert states[ended].status == "ready"
     finally:
         reopened.close()
 
