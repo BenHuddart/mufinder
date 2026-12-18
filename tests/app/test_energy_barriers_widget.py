@@ -358,6 +358,29 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+def test_energy_barriers_delete_keys_on_a_run_button_remove_the_selected_hop(
+    qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    removed = _remove_through_controller(widget)
+    open_and_take_focus(widget)
+    widget._sources_table.selectRow(0)
+    button = widget._submit_neb_cluster_button
+    assert widget._run_box.isAncestorOf(button)
+    button.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(button, key)
+
+    assert removed == [["path-a"]]
+    widget.close()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
 def test_energy_barriers_delete_keys_on_the_step_card_remove_nothing(
     qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
 ) -> None:
@@ -2946,7 +2969,7 @@ def test_energy_barriers_main_window_1160x776_keeps_the_viewer_large(
 
 
 def test_energy_barriers_at_the_smallest_window_shows_the_viewer_and_card_without_overlap(
-    qapp, tmp_path: Path
+    restore_app_theme, qapp, tmp_path: Path
 ) -> None:
     """At the window's minimum size, with a band, the Run Jobs box under the hops leaves
     the viewer and the step card their content: nothing in them overlaps or is cut off."""

@@ -575,7 +575,8 @@ keep up. MuFinder remembers whether you collapsed the tray, across projects and
 restarts.
 
 While the dashboard lists no jobs, the tray is the strip alone, reading ``No
-jobs``, and the ``Job Dashboard`` button and Ctrl+J do nothing. When a job is
+jobs`` (or, while a count is ticked, that count at ``0`` with ``Show all``), and
+the ``Job Dashboard`` button and Ctrl+J do nothing. When a job is
 listed (a new submission, or ``Show dismissed`` listing dismissed jobs) the
 tray opens on it by itself, unless you collapsed it; when the last listed job
 leaves (it completes, or you dismiss it) the tray goes back to the strip. This

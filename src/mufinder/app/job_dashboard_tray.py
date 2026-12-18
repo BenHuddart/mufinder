@@ -664,11 +664,10 @@ class JobDashboardTray(QObject):
         self._sync_toggle()
 
     def _focus_strip(self) -> None:
-        """Move focus to the toggle, or to ``Show dismissed`` while the toggle is disabled."""
+        """Move focus to the toggle, or to ``Show dismissed`` while no jobs are listed."""
 
-        button = self.header.toggle_button
-        if not button.isEnabled():
-            button = self._dashboard.show_dismissed_box
+        # With no jobs the toggle is disabled, or about to be.
+        button = self._dashboard.show_dismissed_box if self._empty else self.header.toggle_button
         button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _sync_toggle(self) -> None:

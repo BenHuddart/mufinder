@@ -385,6 +385,25 @@ def test_a_filter_that_hides_every_job_leaves_the_tray_open(window, service) -> 
     assert _toggle(window).isEnabled()
 
 
+def test_focus_moves_to_show_dismissed_when_the_last_filtered_job_leaves(window, service) -> None:
+    (job,) = _add_jobs(window, service, ["running"])
+    _tick(window, "running")
+    window.activateWindow()
+    QTest.qWaitForWindowActive(window)
+    table = _table(window)
+    table.setCurrentCell(0, 0)
+    table.setFocus(Qt.FocusReason.OtherFocusReason)
+    _settle()
+
+    set_job_state(job, "completed")
+    window._refresh_jobs_table()
+    _settle()
+
+    # Not the ticked count, which stays at 0 in the strip.
+    assert _tray(window).is_collapsed()
+    assert QApplication.focusWidget() is window._job_dashboard.show_dismissed_box
+
+
 def test_opening_a_project_with_no_jobs_takes_the_tray_to_its_strip_and_keeps_the_fold(
     window, service, tmp_path
 ) -> None:
@@ -401,7 +420,9 @@ def test_opening_a_project_with_no_jobs_takes_the_tray_to_its_strip_and_keeps_th
 
 
 @pytest.mark.parametrize("stored", [True, False])
-def test_the_stored_fold_is_read_and_left_as_it_is(qapp, tmp_path, stored) -> None:
+def test_the_stored_fold_is_read_and_left_as_it_is(
+    restore_app_theme, qapp, tmp_path, stored
+) -> None:
     # The key and its values are those every earlier version reads and writes.
     application_settings().setValue(COLLAPSED_SETTINGS_KEY, stored)
     service = ProjectService()

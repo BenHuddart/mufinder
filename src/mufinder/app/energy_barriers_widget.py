@@ -813,13 +813,12 @@ class EnergyBarriersWidget(SourceTableWidget):
         layout.addWidget(self._build_hops_group())
         # Right under the hops it runs, not at the foot of a page the viewer fills;
         # as tight as the Hops box, so the viewer keeps its height.
-        layout.addWidget(
-            run_jobs_box(
-                (self._submit_neb_local_button, self._submit_neb_cluster_button),
-                tight=True,
-                parent=self,
-            )
+        self._run_box = run_jobs_box(
+            (self._submit_neb_local_button, self._submit_neb_cluster_button),
+            tight=True,
+            parent=self,
         )
+        layout.addWidget(self._run_box)
 
         self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._lower_splitter.setChildrenCollapsible(False)
@@ -848,6 +847,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         self.clear_neb_preview()
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
             self._sources_group, self._delete_selected_sources, action="removing hops"
+        )
+        # The run buttons act on the selected hops too, so the keys work from them;
+        # the viewer and the step card stay out of it.
+        self._run_box_delete_shortcuts = bind_delete_shortcuts(
+            self._run_box, self._delete_selected_sources, action="removing hops"
         )
         self._update_actions()
         self._refresh_card_empty_state()
