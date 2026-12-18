@@ -720,7 +720,7 @@ class JobsController(QObject):
         is open for the block, so a Job Dashboard redraw, its context menu or a
         row button's multi-row prompt asking :meth:`can_resubmit` about every
         job, or ``Resubmit…`` finding every selected job's row, reads each page's
-        rows once rather than once per job.
+        rows once rather than once per job (on pages using the shared lookup).
         """
 
         with contextlib.ExitStack() as stack:

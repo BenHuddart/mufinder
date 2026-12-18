@@ -2960,7 +2960,9 @@ selected job, and ``Resubmit…`` finds each selected job's row. Each asks insid
 In the block ``key_for_job`` and ``earlier_row_for_job`` answer from one read
 of the page's rows: its row states, built on the first lookup, and each row's
 jobs, read at most once. The read is dropped when the block ends, so no lookup
-outside a block sees it.
+outside a block sees it. Hyperfine Coupling and Quantum Corrections, whose
+tables also list orphaned results, keep their own ``key_for_job``, which reads
+their listed rows on each call, in a block or not.
 The binding copies a read makes (``sync_mappings``) come out the same however
 often it runs; beyond those, code in a block adds, removes or rebinds no row
 or job.
