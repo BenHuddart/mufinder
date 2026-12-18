@@ -79,8 +79,9 @@ optimisation (``This is a <TASK> run, not a geometry optimisation.``).
 
 The muon is the last ``H:mu`` in the cell or, failing that, a bare ``H`` when the
 cell holds exactly one. A cell that is exactly the host tiled, with nothing added,
-holds no muon even when the host's own ``H`` would otherwise qualify. A bare
-``H`` muon is relabelled ``H:mu`` on import, with a warning.
+holds no muon even when the host's own ``H`` would otherwise qualify. A muon
+that is a bare ``H`` in both cells is relabelled ``H:mu`` on import, with a
+warning.
 
 Supercell and host match
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -103,10 +104,9 @@ Charge state
 
 Charge alone sets the charge state; spin polarisation is not consulted. The total
 charge comes from the ``.castep`` echo, or from the ``.param`` when the echo gives
-none: ``+1`` is a positive muon and ``0`` is muonium. A ``.param`` with no
-``charge`` line is neutral, so a cell with a muon at charge 0 is muonium. When no
-charge state can be found, a warning says so and the run is imported as a
-positive muon.
+none: ``+1`` is a positive muon and ``0`` is muonium. When neither gives one of
+those values (including a ``.param`` with no ``charge`` line and no charge in the
+echo), a warning says so and the run is imported as a positive muon.
 
 Parameter recovery
 ------------------
@@ -154,12 +154,14 @@ behind ``run_blocking_call``. ``build_relaxation_import`` then builds every
 entity of the batch on the GUI thread before adding any to the document.
 ``commit_relaxation_import`` runs both in one call.
 
-The file step is all or nothing. A file that cannot be read or written, or a
-cancellation (checked before each file is copied), removes every file and folder
-the step created, children first, and raises ``RelaxationImportFailed`` or
+A copy or write that fails, or a cancellation (checked before each file is
+copied), removes every file and folder the step created, children first, and raises ``RelaxationImportFailed`` or
 ``RelaxationImportCancelled``; both name anything the system refused to remove
 (``left_behind``). Nothing that existed before the step is touched.
-``discard_staged_import`` removes a staged import that goes no further.
+``discard_staged_import`` removes a staged import that goes no further. A
+selected run whose relaxed cell can no longer be read at this step is skipped,
+with the reason in provenance, and the rest are imported; a run file that is no
+longer there is not copied.
 
 Job folder
 ~~~~~~~~~~
@@ -209,7 +211,8 @@ is eligible downstream with no change to those workflows:
    ``completed``, ``total_energy``, ``geom_converged`` and ``imported``; the
    relaxed lattice lengths; the muon's final fractional position in the supercell
    and host frames; the unconstrained muon force when the output gives it; and
-   the copied and rendered files as ``output_files``.
+   the copied ``.castep`` and ``-out.cell`` and the rendered seed files as
+   ``output_files`` (the archived inputs are only in the manifest).
 
 ``Structure``
    The relaxed cell with the muon as ``H:mu``. ``origin`` and
@@ -354,6 +357,10 @@ Limits
 - Values listed in ``ambiguous_with`` are not recorded in provenance.
 - A variable-cell relaxation is not detected: the matrix comes from the input
   cell and the structure takes the relaxed cell's lattice, with no warning.
+- A run whose input cell labels the muon ``H:mu`` and whose relaxed cell labels
+  it a bare ``H`` is accepted, but the structure keeps the bare ``H`` although
+  the scan warns that it will be relabelled, so the site is not eligible
+  downstream.
 - Importing the same folder again creates new entries; earlier imports are not
   detected.
 - Spin-polarised, muonium and ``HUBBARD_U`` file shapes are tested only against
