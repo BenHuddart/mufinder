@@ -33,10 +33,18 @@ from tests.support.main_window import (
 from tests.support.qt import pump_until, shown_text
 
 
+from tests.support.jobs_controller import standalone_jobs_controller
+
+
+@pytest.fixture
+def jobs_harness(qapp, tmp_path: Path):
+    return standalone_jobs_controller(tmp_path, create_document=False)
+
+
 def test_main_window_submit_jobs_on_cluster_creates_run_and_calls_runner(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_submit_ui.mufinder", "ClusterSubmit")
 
@@ -187,9 +195,9 @@ def test_main_window_submit_jobs_on_cluster_creates_run_and_calls_runner(
 
 
 def test_main_window_submit_jobs_on_cluster_passes_jump_host_credentials(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_jump_submit_ui.mufinder", "ClusterJumpSubmit")
 
@@ -605,9 +613,9 @@ def test_main_window_resubmit_passes_updated_resources_to_runner(
 
 
 def test_main_window_submit_jobs_on_cluster_prefills_from_last_submission_defaults(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_prefill_last.mufinder", "ClusterPrefill")
     job = service.add_job(
@@ -690,9 +698,9 @@ def test_main_window_submit_jobs_on_cluster_prefills_from_last_submission_defaul
 
 
 def test_main_window_submit_jobs_on_cluster_prefills_same_workflow_without_reset(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_prefill_same_workflow.mufinder", "ClusterPrefillSame"
@@ -775,7 +783,7 @@ def test_main_window_submit_jobs_on_cluster_prefills_same_workflow_without_reset
     ],
 )
 def test_main_window_submit_jobs_on_cluster_resets_workdir_on_workflow_switch(
-    main_window,
+    jobs_harness,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     label: str,
@@ -783,7 +791,7 @@ def test_main_window_submit_jobs_on_cluster_resets_workdir_on_workflow_switch(
     calc_type: str,
     workflow_type: str,
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_prefill_workflow_switch.mufinder", "ClusterPrefillSwitch"
@@ -851,9 +859,9 @@ def test_main_window_submit_jobs_on_cluster_resets_workdir_on_workflow_switch(
 
 
 def test_main_window_submit_jobs_on_cluster_persists_last_submission_defaults(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_persist_last.mufinder", "ClusterPersist")
     job = service.add_job(
@@ -948,9 +956,9 @@ def test_main_window_submit_jobs_on_cluster_persists_last_submission_defaults(
 
 
 def test_main_window_submit_jobs_on_cluster_connection_failure_warns(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_connect_fail.mufinder", "ClusterConnectFail")
     job = service.add_job(
@@ -1024,9 +1032,9 @@ def test_main_window_submit_jobs_on_cluster_connection_failure_warns(
 
 
 def test_main_window_submit_jobs_on_cluster_blocks_unsafe_remote_labels(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_unsafe_label.mufinder", "ClusterUnsafeLabel")
     job = service.add_job(
@@ -1097,9 +1105,9 @@ def test_main_window_submit_jobs_on_cluster_blocks_unsafe_remote_labels(
 
 
 def test_main_window_submit_jobs_on_cluster_existing_remote_dir_yes_deletes(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_existing_dir_yes.mufinder", "ClusterExistingDirYes"
@@ -1376,9 +1384,9 @@ def _continue_cluster_job(service: ProjectService, job: Job, remote_directory: s
 
 
 def test_main_window_submit_jobs_on_cluster_reuses_continued_job_remote_directory(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_continuation.mufinder", "ClusterContinuation")
     window._document = doc
@@ -1414,9 +1422,9 @@ def test_main_window_submit_jobs_on_cluster_reuses_continued_job_remote_director
 
 
 def test_main_window_submit_jobs_on_cluster_continuation_keeps_original_seed_name(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_continuation_seed.mufinder", "ClusterContinuationSeed"
@@ -1456,9 +1464,9 @@ def test_main_window_submit_jobs_on_cluster_continuation_keeps_original_seed_nam
 
 
 def test_main_window_submit_jobs_on_cluster_mixed_batch_checks_only_the_new_job(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_mixed_batch.mufinder", "ClusterMixedBatch")
     window._document = doc
@@ -1492,9 +1500,9 @@ def test_main_window_submit_jobs_on_cluster_mixed_batch_checks_only_the_new_job(
 
 
 def test_main_window_submit_jobs_on_cluster_does_not_submit_a_job_whose_directory_check_raised(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_check_error.mufinder", "ClusterCheckError")
     window._document = doc
@@ -1551,7 +1559,7 @@ def test_main_window_submit_jobs_on_cluster_does_not_submit_a_job_whose_director
 
 
 def test_main_window_submit_jobs_on_cluster_continuation_survives_target_collision(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A colliding batch job must not drag a preserved directory into the prompt.
 
@@ -1560,7 +1568,7 @@ def test_main_window_submit_jobs_on_cluster_continuation_survives_target_collisi
     let one prompt answer skip or delete the continuation.
     """
 
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_collision.mufinder", "ClusterCollision")
     window._document = doc
@@ -1595,7 +1603,7 @@ def test_main_window_submit_jobs_on_cluster_continuation_survives_target_collisi
 
 
 def test_main_window_submit_jobs_on_cluster_collision_overwrite_spares_continued_directory(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Answering "yes" for a colliding job must not delete a preserved directory.
 
@@ -1603,7 +1611,7 @@ def test_main_window_submit_jobs_on_cluster_collision_overwrite_spares_continued
     authorises would land on the directory holding the continuation's .check file.
     """
 
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_collision_yes.mufinder", "ClusterCollisionYes")
     window._document = doc
@@ -1627,9 +1635,9 @@ def test_main_window_submit_jobs_on_cluster_collision_overwrite_spares_continued
 
 
 def test_main_window_submit_jobs_on_cluster_yes_to_all_requires_confirmation(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_yes_all_confirm.mufinder", "ClusterYesAllConfirm"
@@ -1756,10 +1764,10 @@ def test_main_window_submit_jobs_on_cluster_yes_to_all_requires_confirmation(
 
 
 def test_main_window_connect_with_trust_handles_jump_and_target_host_keys(
-    main_window,
+    jobs_harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    window = main_window
+    window = jobs_harness
     config = ClusterConfig(
         name="Redwood",
         hostname="glamdring.physics.ox.ac.uk",
@@ -1827,9 +1835,9 @@ def test_main_window_connect_with_trust_handles_jump_and_target_host_keys(
 
 
 def test_main_window_remote_directory_prompt_mappings(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
 
     sequence = iter(["yes", "yes_to_all", "no_to_all", "no"])
     prompts: list[tuple[list[tuple[str, str]], str, str]] = []
@@ -1856,9 +1864,9 @@ def test_main_window_remote_directory_prompt_mappings(
 
 
 def test_main_window_confirm_bulk_remote_delete_branches(
-    main_window, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+    jobs_harness, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
 ) -> None:
-    window = main_window
+    window = jobs_harness
 
     assert window._jobs._confirm_bulk_remote_delete([]) is True
     assert confirmed_destructive_actions == []
@@ -1874,9 +1882,9 @@ def test_main_window_confirm_bulk_remote_delete_branches(
 
 
 def test_main_window_submit_jobs_on_cluster_no_to_all_skips_deletion(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_no_all_skip.mufinder", "ClusterNoAll")
     host = Structure(
@@ -1988,9 +1996,9 @@ def test_main_window_submit_jobs_on_cluster_no_to_all_skips_deletion(
 
 
 def test_main_window_submit_jobs_on_cluster_no_skips_submission(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_no_skip.mufinder", "ClusterNo")
     host = Structure(
@@ -2100,9 +2108,9 @@ def test_main_window_submit_jobs_on_cluster_no_skips_submission(
 
 
 def test_main_window_submit_jobs_on_cluster_reuses_connection_without_success_dialog(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_reuse_conn.mufinder", "ClusterReuse")
     host = Structure(
@@ -2389,9 +2397,9 @@ def _queued_cluster_job(window: MainWindow, tmp_path: Path) -> Job:
 
 
 def test_main_window_batch_timeout_stops_the_worker_submitting(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     requests: list[str] = []
     # The worker never reports progress, so the inactivity watchdog fires.
     monkeypatch.setattr(window._cluster_runner, "submit_batch", lambda _items: 7)
@@ -2416,11 +2424,11 @@ def test_main_window_batch_timeout_stops_the_worker_submitting(
 
 
 def test_main_window_batch_dialog_ignores_the_signals_of_another_batch(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A batch given up on earlier still drains on the worker; its result
     # and its finish must not reach the dialog of the batch submitted after it.
-    window = main_window
+    window = jobs_harness
     runner = window._cluster_runner
     job_id = uuid4()
     prepared = SimpleNamespace(job=SimpleNamespace(id=job_id))
@@ -2477,9 +2485,9 @@ def _use_a_fast_submission_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_main_window_cancels_a_job_submitted_after_the_batch_timed_out(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     runner = window._cluster_runner._runner
     scheduler_cancels: list[str] = []
     runner._ssh = SimpleNamespace(is_connected=True)
@@ -2508,9 +2516,9 @@ def test_main_window_cancels_a_job_submitted_after_the_batch_timed_out(
 
 
 def test_main_window_warns_when_a_late_submitted_job_cannot_be_cancelled(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     warnings: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
         main_window_module,

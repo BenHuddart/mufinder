@@ -2701,13 +2701,14 @@ def test_the_confirmation_names_no_grouping_for_an_imported_row_the_removal_leav
     widget.close()
 
 
-def _cubic_si_host():
+def _orthorhombic_si_host():
     from mufinder.domain.models import Structure
+    from tests.support.controllers import ORTHORHOMBIC_LATTICE
 
     return Structure(
-        label="sc_si",
+        label="ortho_si",
         origin="test",
-        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        lattice_vectors=ORTHORHOMBIC_LATTICE,
         species=["Si"],
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
@@ -2723,7 +2724,7 @@ def test_muon_constraint_dialog_single_row_updates_live_summary_and_persists(
 
     block_modal_dialogs(monkeypatch)
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {"id": str(uuid4()), "label": "Mirror Site", "fractional_position": [0.5, 0.23, 0.17]},
@@ -2807,7 +2808,7 @@ def test_muon_constraint_dialog_single_row_updates_live_summary_and_persists(
 
         restored = MuonRelaxationWidget()
         try:
-            restored.set_host_structure(_cubic_si_host())
+            restored.set_host_structure(_orthorhombic_si_host())
             restored.set_form_state(state)
             config = restored.build_config_for_rows(
                 list(restored._row_entries()), use_recorded=False
@@ -2838,7 +2839,7 @@ def test_muon_constraint_dialog_batch_mixed_and_read_only_inspect(qapp, monkeypa
 
     block_modal_dialogs(monkeypatch)
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {"id": str(uuid4()), "label": "Site Free", "fractional_position": [0.13, 0.29, 0.41]},
@@ -2980,7 +2981,7 @@ def test_set_row_supercell_refreshes_symmetry_locus_from_new_matrix(qapp) -> Non
     from mufinder.app.muon_relaxation_widget import CONSTRAINT_INDICATOR_ROLE
 
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {
@@ -3026,7 +3027,7 @@ def test_add_staged_sites_respects_explicit_unit_cell_over_last_supercell(qapp) 
     from mufinder.app.adapter_common import IDENTITY_SUPERCELL
 
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     two_by_two = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
     try:
         # First row sets last_supercell_matrix to 2x2x2.
@@ -3101,7 +3102,7 @@ def test_muon_constraint_dialog_uses_shared_runner_and_fast_preview_on_batch_acc
     monkeypatch.setattr(row_widget_mod, "run_row_parameter_dialog", _spy_runner)
 
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {"id": str(uuid4()), "label": f"Octa {i}", "fractional_position": [0.5, 0.5, 0.5]}
@@ -3147,7 +3148,7 @@ def test_muon_constraint_dialog_disables_ok_on_invalid_symmetry_and_blocks_run(
     )
 
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {"id": str(uuid4()), "label": "General", "fractional_position": [0.13, 0.29, 0.41]},
@@ -3342,7 +3343,7 @@ def test_constraint_label_delegate_renders_native_width_pills_without_widening_f
 
     previous_mode = current_palette().mode
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {"id": str(uuid4()), "label": "Site A", "fractional_position": [0.13, 0.29, 0.41]},
@@ -3445,7 +3446,7 @@ def test_constraint_dialog_repolishes_warning_label_color_on_live_switch(qapp, m
     previous_mode = current_palette().mode
     apply_theme(qapp, "light")
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [{"id": str(uuid4()), "label": "General 3D", "fractional_position": [0.13, 0.29, 0.41]}]
     )
@@ -3507,7 +3508,7 @@ def test_constraint_row_tooltips_never_duplicate_and_clear_on_revert_to_free(
 
     block_modal_dialogs(monkeypatch)
     widget = MuonRelaxationWidget()
-    widget.set_host_structure(_cubic_si_host())
+    widget.set_host_structure(_orthorhombic_si_host())
     widget.add_staged_sites(
         [
             {

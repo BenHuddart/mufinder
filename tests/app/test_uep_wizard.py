@@ -81,8 +81,126 @@ from mufinder.science.uep import (
 )
 
 
+_UEP_FIXTURES_ROOT = Path("tests/fixtures/uep").resolve()
+_REAL_LOAD_UEP_SOURCE = load_uep_source
+_REAL_POTENTIAL_GRID = potential_grid
+
+
 def _fixture_path(name: str) -> Path:
     return Path("tests/fixtures/uep") / name
+
+
+def _is_static_uep_fixture(path: str | Path | None) -> bool:
+    if path is None:
+        return True
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        return False
+    return resolved.is_relative_to(_UEP_FIXTURES_ROOT)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cache_static_uep_fixtures():
+    """Cache read-only fixture ``load_uep_source`` and ``potential_grid`` across this module.
+
+    Only static files under ``tests/fixtures/uep`` are cached; calls pointing at
+    temporary test files bypass the cache, and cached density/potential arrays
+    are frozen in the cache and cloned on return so per-test mutations cannot
+    leak across tests.
+    """
+
+    source_cache: dict[tuple[Path, Path, Path | None, float], object] = {}
+    grid_cache: dict[tuple[Path, Path, Path | None, float], UepPotentialGrid] = {}
+
+    def _cached_load_uep_source(
+        *,
+        den_fmt_path: str | Path,
+        castep_path: str | Path,
+        cell_path: str | Path | None = None,
+        gw_factor: float = 5.0,
+    ):
+        if (
+            _is_static_uep_fixture(den_fmt_path)
+            and _is_static_uep_fixture(castep_path)
+            and _is_static_uep_fixture(cell_path)
+        ):
+            key = (
+                Path(den_fmt_path).resolve(),
+                Path(castep_path).resolve(),
+                Path(cell_path).resolve() if cell_path is not None else None,
+                float(gw_factor),
+            )
+            cached = source_cache.get(key)
+            if cached is None:
+                cached = _REAL_LOAD_UEP_SOURCE(
+                    den_fmt_path=den_fmt_path,
+                    castep_path=castep_path,
+                    cell_path=cell_path,
+                    gw_factor=gw_factor,
+                )
+                cached.density.values.setflags(write=False)
+                source_cache[key] = cached
+            return replace(
+                cached,
+                density=replace(cached.density, values=cached.density.values.copy()),
+            )
+        return _REAL_LOAD_UEP_SOURCE(
+            den_fmt_path=den_fmt_path,
+            castep_path=castep_path,
+            cell_path=cell_path,
+            gw_factor=gw_factor,
+        )
+
+    def _cached_potential_grid(field):
+        source = getattr(field, "_source", None)
+        if (
+            source is not None
+            and _is_static_uep_fixture(source.den_fmt_path)
+            and _is_static_uep_fixture(source.castep_path)
+            and _is_static_uep_fixture(source.cell_path)
+        ):
+            key = (
+                Path(source.den_fmt_path).resolve(),
+                Path(source.castep_path).resolve(),
+                Path(source.cell_path).resolve() if source.cell_path is not None else None,
+                float(source.gw_factor),
+            )
+            cached_source = source_cache.get(key)
+            if cached_source is not None and np.array_equal(
+                source.density.values, cached_source.density.values
+            ):
+                cached = grid_cache.get(key)
+                if cached is None:
+                    cached = _REAL_POTENTIAL_GRID(field)
+                    cached.potential_total_ev.setflags(write=False)
+                    grid_cache[key] = cached
+                return replace(cached, potential_total_ev=cached.potential_total_ev.copy())
+        return _REAL_POTENTIAL_GRID(field)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(uep_wizard_module, "load_uep_source", _cached_load_uep_source)
+        mp.setattr(uep_wizard_module, "potential_grid", _cached_potential_grid)
+        mp.setitem(globals(), "load_uep_source", _cached_load_uep_source)
+        mp.setitem(globals(), "potential_grid", _cached_potential_grid)
+        yield
+
+
+def test_cached_uep_source_density_is_isolated_between_loads() -> None:
+    kwargs = dict(
+        den_fmt_path=_fixture_path("Si2.den_fmt"),
+        castep_path=_fixture_path("Si2.castep"),
+        cell_path=_fixture_path("Si2.cell"),
+    )
+    first = load_uep_source(**kwargs)
+    original = first.density.values.copy()
+    assert np.any(original != 0.0)
+
+    first.density.values[...] = 0.0
+
+    second = load_uep_source(**kwargs)
+    assert second.density.values is not first.density.values
+    assert np.array_equal(second.density.values, original)
 
 
 def _source_structure_with_spins() -> Structure:
@@ -5375,8 +5493,10 @@ def test_uep_wizard_hiding_only_isosurface_clears_viewer_keeps_mesh_and_dims_tab
 
 
 def test_uep_wizard_toggle_multiple_isosurfaces_and_slice_planes_by_click_and_space(
-    qapp,
+    restore_app_theme,
 ) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
     dialog = _si2_dialog()
     grid = potential_grid(dialog._field)
     dialog._apply_potential_grid_cache(grid)

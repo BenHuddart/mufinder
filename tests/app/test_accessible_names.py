@@ -61,6 +61,7 @@ from tests.support.dashboard import add_dashboard_job
 from tests.support.energy_barriers import full_hop_card
 from tests.support.field_results import field_result
 from tests.support.main_window import flush_dashboard
+from tests.support.parameter_dialogs import workflow_parameter_specs
 
 PAGE_ROUTES = (
     "host_structure",
@@ -558,20 +559,14 @@ def test_census_counts_the_row_controls_of_every_page_that_lists_rows(
     )
 
 
-def _row_dialog(window, view_name: str, **options) -> ParameterDialog:
+def _row_dialog(stage: str, **options) -> ParameterDialog:
     """The dialog a row workflow's Configure opens: its own specs and locked values."""
 
-    view = getattr(window, view_name)
-    locked = (
-        view._shared_locked_values()
-        if hasattr(view, "_shared_locked_values")
-        else view._dialog_locked_values(())
-    )
+    specs, locked = workflow_parameter_specs(stage)
     return ParameterDialog(
-        specs=list(view._specs),
-        workflow_stage=view._WORKFLOW_STAGE,
+        specs=specs,
+        workflow_stage=stage,
         locked_values=locked,
-        species_options=view._parameter_species_options,
         **options,
     )
 
@@ -583,7 +578,7 @@ def _with_an_added_parameter(dialog: ParameterDialog) -> ParameterDialog:
     return dialog
 
 
-def _continue_relaxation_dialog(window) -> ContinueRelaxationDialog:
+def _continue_relaxation_dialog() -> ContinueRelaxationDialog:
     from tests.app.test_continue_relaxation_dialog import _make_dialog
 
     dialog = _make_dialog(parameter_values={"basis_precision": "FINE"})
@@ -596,24 +591,22 @@ def _continue_relaxation_dialog(window) -> ContinueRelaxationDialog:
 # parameter surface: the shared dialog each row workflow opens through
 # ``run_row_parameter_dialog``, and the workflow-specific subclasses.
 PARAMETER_DIALOGS = {
-    "Cut-off convergence": lambda w: _row_dialog(w, "_convergence_view"),
-    "Cut-off convergence (added parameter)": lambda w: _with_an_added_parameter(
-        _row_dialog(w, "_convergence_view")
+    "Cut-off convergence": lambda: _row_dialog("convergence_cutoff"),
+    "Cut-off convergence (added parameter)": lambda: _with_an_added_parameter(
+        _row_dialog("convergence_cutoff")
     ),
-    "Cut-off convergence (read-only)": lambda w: _row_dialog(
-        w, "_convergence_view", read_only=True
-    ),
-    "k-point convergence": lambda w: _row_dialog(w, "_kpoint_convergence_view"),
-    "Pristine relaxation": lambda w: _row_dialog(w, "_pristine_relaxation_view"),
-    "UEP": lambda w: _row_dialog(w, "_uep_view"),
-    "Muon relaxation": lambda w: _row_dialog(w, "_muon_relaxation_view"),
-    "Hyperfine coupling": lambda w: HyperfineCouplingConfigDialog(
+    "Cut-off convergence (read-only)": lambda: _row_dialog("convergence_cutoff", read_only=True),
+    "k-point convergence": lambda: _row_dialog("convergence_kpoint"),
+    "Pristine relaxation": lambda: _row_dialog("pristine_relaxation"),
+    "UEP": lambda: _row_dialog("uep"),
+    "Muon relaxation": lambda: _row_dialog("muon_relaxation"),
+    "Hyperfine coupling": lambda: HyperfineCouplingConfigDialog(
         specs=HyperfineCouplingController.parameter_specs()
     ),
-    "Quantum corrections": lambda w: QuantumCorrectionsConfigDialog(
+    "Quantum corrections": lambda: QuantumCorrectionsConfigDialog(
         specs=QuantumCorrectionsController.parameter_specs(), num_farms=6
     ),
-    "Energy barriers": lambda w: NudgedElasticBandConfigDialog(
+    "Energy barriers": lambda: NudgedElasticBandConfigDialog(
         specs=EnergyBarriersController.parameter_specs(), num_farms=3
     ),
     "Continue relaxation": _continue_relaxation_dialog,
@@ -621,8 +614,8 @@ PARAMETER_DIALOGS = {
 
 
 @pytest.mark.parametrize("name", sorted(PARAMETER_DIALOGS))
-def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> None:
-    dialog = PARAMETER_DIALOGS[name](main_window)
+def test_every_parameter_dialog_names_every_control(qapp, name) -> None:
+    dialog = PARAMETER_DIALOGS[name]()
     dialog.show()
     qapp.processEvents()
     try:
@@ -653,10 +646,10 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
 
 
 def test_the_parameter_dialog_census_counts_an_added_parameter_and_the_changes_table(
-    main_window, qapp
+    qapp,
 ) -> None:
-    added = PARAMETER_DIALOGS["Cut-off convergence (added parameter)"](main_window)
-    changed = PARAMETER_DIALOGS["Continue relaxation"](main_window)
+    added = PARAMETER_DIALOGS["Cut-off convergence (added parameter)"]()
+    changed = PARAMETER_DIALOGS["Continue relaxation"]()
     added.show()
     changed.show()
     qapp.processEvents()

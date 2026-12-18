@@ -238,10 +238,19 @@ Test cost
   connected, a control not updated, a confirmation not shown.
 - For a test of one convergence page, ``standalone_sweep`` in
   ``tests/support/convergence_sweeps.py`` connects the real widget and
-  controller to a fresh project. It records requests to the surrounding
-  window. Use ``sweep_page`` with a full window for interactions with other
-  pages, submission, disk persistence and dashboard updates. Both use
-  ``finish_sweep(page)`` for completed rows.
+  controller to a fresh project, recording requests to the surrounding window
+  (with ``reopen()`` for save-and-reload checks and ``save_supercell`` /
+  ``change_host`` accepting a ``SweepPage`` directly). ``standalone_sweep_harness``
+  mounts the sweep page inside a ``StandaloneJobsHarness`` when real
+  ``JobsController`` file-disposition prompts, ``JobFileCleanup``, autosave
+  status reporting or keyboard focus are under test. Use ``sweep_page`` with a
+  full window for interactions with other pages, dashboard routing or
+  ``MainWindow.open_project``. All three use ``finish_sweep(page)`` for
+  completed rows.
+- For tests of ``JobsController`` or ``JobDashboard`` that do not exercise
+  ``MainWindow`` layout, docks, system tray or multi-page routing, use
+  ``standalone_jobs_controller`` (``tests/support/jobs_controller.py``) or
+  ``standalone_job_dashboard`` (``tests/support/dashboard.py``).
 - A new case for behaviour that already has a test is a new parameter, not a
   new test. When several cases must leave the same project unchanged,
   use labelled subtests with fresh patches and compare the original snapshot
@@ -280,10 +289,13 @@ modules can take the names of the controller modules they test
 ``tests/app/main_window`` holds the integration tests that drive
 ``MainWindow`` itself, one module per subject: the jobs dashboard's flushes and
 status bar, each workflow's actions, and the project, structure and
-site-generation actions. ``tests/app/jobs_controller`` holds those that drive
-the jobs controller inside a window: cluster and local submission and job
-recovery. The Job Dashboard widget's own tests are in
-``tests/app/test_job_dashboard.py``. A workflow controller's own
+site-generation actions. ``tests/app/jobs_controller`` holds tests of cluster
+and local submission, dashboard actions and job recovery; non-window cases run
+on ``standalone_jobs_controller`` while focused tests keep ``MainWindow`` for
+window-level signals, close handling and navigation wiring. The Job Dashboard
+widget's own tests are in ``tests/app/test_job_dashboard.py``, running on a
+standalone jobs harness for widget behaviour and ``MainWindow`` for tray and
+dock integration. A workflow controller's own
 behaviour is tested through the controller in ``tests/app/workflow_controllers``,
 which has one module per module of ``mufinder.app.workflow_controllers``; the
 shared sweep behaviour of ``sweep_convergence`` is tested through the cutoff
@@ -362,7 +374,7 @@ reopening a project. On the offscreen Qt platform, closing the progress
 dialog for a slow load can leave the cell editor without keyboard focus.
 
 ``tests/app/test_job_table_baseline.py`` runs one contract against every
-registered table, one test per clause and table: every removal entry point (the row's
+registered table: every removal entry point (the row's
 control, Remove selected, Delete, Backspace, the row menu) asks before anything
 changes and declining changes nothing; Cancel, Escape or Enter at the file
 question changes nothing; removing a running job cancels it first and the
@@ -379,20 +391,21 @@ Configure selected the selection, and a completed row's dialog is read-only.
 The page is compared before and after: rows and their values, the selection,
 the count label, the jobs, cancellation requests, the files under ``files/``,
 the stored form and definitions, and whether the project has unsaved changes.
-A clause's variants (its entry points, keys or answers) run as subtests in one
-scene: each sets the selection it starts from and otherwise leaves the page
-as it found it. The dashboard read-count checks reset the counters and
+Non-mutating clauses sharing the same initial job-state setup run as labelled
+subtests on one scene per table, checking the unchanged snapshot after each
+clause and variant so state leakage fails immediately; mutating clauses each
+open a fresh scene. The dashboard read-count checks reset the counters and
 menu patches for redraw, context menu, row button and resubmission, and
 compare the project with the same snapshot after each action.
 
-``tests/app/test_parameter_dialog_baseline.py`` opens each workflow's
-parameter dialog (``PARAMETER_DIALOGS``) from its job table and checks that
+``tests/app/test_parameter_dialog_baseline.py`` checks each workflow's
+parameter dialog (``PARAMETER_DIALOGS``): that
 the shared rows come first in their order and are all shown, apart from the
 rows ``SHARED_ROW_EXCEPTIONS`` in ``mufinder.app.workflow_parameters`` records
 for that workflow stage with the reason, that ``+ Add parameter`` offers no
 parameter already shown as a row, that Configure and Inspect titles
-follow one pattern, that the dialog names the rows it applies to, that the
-dialog, made as short as it goes at each of several widths from the
+follow one pattern, that the dialog names the rows it applies to, that
+the dialog, made as short as it goes at each of several widths from the
 narrowest, shows every wrapped line above and below its rows in full (the
 catalog notice, that line with the workflow's note, the ``mixed`` note), that
 at its least width every row's info button, and the ``Reset`` of every changed row,
@@ -400,7 +413,16 @@ stay on show with no sideways scroll, that the row writes the same ``.cell`` and
 ``.param`` for the same settings however the dialog shows them, and after
 ``Reset`` the same as a row never changed, that
 OK is the default and Escape cancels, and that an accepted read-only dialog
-changes nothing.
+changes nothing. The seven read-only and structural clauses share one staged
+scene per workflow via labelled subtests (checking that the scene stays
+unchanged after each clause), the input-rendering clauses share one scene per
+``(workflow, project_defaults)``, and the narrow-width wrapping and control
+visibility checks instantiate the four distinct parameter-dialog classes
+directly from ``workflow_parameter_specs`` without ``MainWindow``.
+``tests/app/test_accessible_names.py`` likewise builds parameter dialogs
+directly from ``workflow_parameter_specs``, and
+``tests/app/test_keyboard_baseline.py`` shares one staged window across its
+non-mutating page checks while resetting focus between routes.
 
 In both modules ``KNOWN_DIVERGENCES`` holds each clause a table or workflow
 does not meet yet, as a strict expected failure for that table alone, naming
@@ -901,6 +923,25 @@ the call site or binds them once with ``functools.partial``.
   build the row states, parsed outputs, host project and jobs the controller
   tests share; ``FakeRelaxationView`` and ``pristine_sync_definition`` stand in
   for the Pristine Relaxation widget and definition.
+- ``tests/support/jobs_controller.py``: ``standalone_jobs_controller`` builds a
+  ``StandaloneJobsHarness`` wrapping a real ``JobsController``,
+  ``JobDashboard``, ``JobExecutionController``, ``JobFileCleanup``,
+  ``LocalJobRunner``, ``ClusterController`` and ``workflow_context()`` without
+  ``MainWindow``, shutting down its runners cleanly on close.
+- ``tests/support/dashboard.py``: ``standalone_job_dashboard`` builds a
+  standalone ``JobDashboard`` with stub row actions, and the shared dashboard
+  helpers (``job_row``, ``row_actions``, ``run_button``, ``look_button``,
+  ``dismiss_button``, ``open_context_menu``, ``give_jobs_rows``) accept a
+  ``JobDashboard``, ``StandaloneDashboard``, ``StandaloneJobsHarness`` or
+  ``MainWindow``.
+- ``tests/support/convergence_sweeps.py``: ``standalone_sweep`` and
+  ``standalone_sweep_harness`` build standalone convergence sweep pages, and
+  ``finish_sweep``, ``click_remove``, ``save_supercell`` and ``change_host``
+  operate on ``SweepPage`` as well as ``MainWindow``.
+- ``tests/support/parameter_dialogs.py``: ``workflow_parameter_specs`` returns
+  the parameter specifications and locked values for each workflow stage so
+  baseline geometry and accessible-name tests can construct parameter dialogs
+  directly without ``MainWindow``.
 - ``tests/conftest.py`` fixtures: ``main_window`` gives a fresh ``MainWindow``
   that the per-test Qt cleanup closes, and ``project_with_host`` gives
   ``(window, service, document)`` with the default host structure loaded.

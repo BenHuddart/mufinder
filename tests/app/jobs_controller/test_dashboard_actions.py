@@ -60,6 +60,14 @@ from tests.support.main_window import (
 from tests.support.dashboard import add_dashboard_job, orphaned_cluster_job
 
 
+from tests.support.jobs_controller import standalone_jobs_controller
+
+
+@pytest.fixture
+def jobs_harness(qapp, tmp_path: Path):
+    return standalone_jobs_controller(tmp_path, create_document=False)
+
+
 def test_dashboard_flush_is_coalesced_across_a_completion_burst(
     main_window, tmp_path: Path
 ) -> None:
@@ -212,12 +220,12 @@ def test_close_persists_pending_dashboard_flush(main_window, tmp_path: Path) -> 
     assert save_calls == ["save"]
 
 
-def test_cluster_queue_checked_schedules_deferred_flush(main_window, tmp_path: Path) -> None:
+def test_cluster_queue_checked_schedules_deferred_flush(jobs_harness, tmp_path: Path) -> None:
     # _on_cluster_queue_checked used to call _flush_dashboard() directly,
     # bypassing the debounce/rate-limit entirely. It must now route through
     # _request_dashboard_flush like every other lifecycle handler: the queue
     # check drains any already-pending flush, but does not write synchronously.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "queue_flush.mufinder", "QueueFlush")
     window._document = doc
@@ -401,44 +409,44 @@ def _connect_status_bar(window, monkeypatch: pytest.MonkeyPatch, name: str | Non
     window._jobs._on_cluster_connection_status_changed(name is not None)
 
 
-def test_status_bar_hides_cluster_widgets_with_no_project(main_window) -> None:
-    assert main_window._document is None
-    assert _shown(main_window) == [False, False, False]
-    assert main_window._jobs._cluster_refresh_button.isEnabled() is False
-    assert "nothing to check" in main_window._jobs._cluster_refresh_button.toolTip()
+def test_status_bar_hides_cluster_widgets_with_no_project(jobs_harness) -> None:
+    assert jobs_harness._document is None
+    assert _shown(jobs_harness) == [False, False, False]
+    assert jobs_harness._jobs._cluster_refresh_button.isEnabled() is False
+    assert "nothing to check" in jobs_harness._jobs._cluster_refresh_button.toolTip()
 
 
 def test_status_bar_hides_cluster_widgets_for_a_local_only_project(
-    main_window, tmp_path: Path
+    jobs_harness, tmp_path: Path
 ) -> None:
-    _project_with_job(main_window, tmp_path, target="local")
-    assert _shown(main_window) == [False, False, False]
+    _project_with_job(jobs_harness, tmp_path, target="local")
+    assert _shown(jobs_harness) == [False, False, False]
 
 
 def test_status_bar_shows_cluster_widgets_for_an_active_cluster_job(
-    main_window, tmp_path: Path
+    jobs_harness, tmp_path: Path
 ) -> None:
-    _project_with_job(main_window, tmp_path)
+    _project_with_job(jobs_harness, tmp_path)
 
-    assert _shown(main_window) == [True, True, True]
-    assert main_window._jobs._cluster_connection_label.text() == "Not connected to SCARF"
-    assert main_window._jobs._cluster_queue_checked_label.text() == "Queue last checked: never"
-    assert main_window._jobs._cluster_refresh_button.isEnabled() is True
+    assert _shown(jobs_harness) == [True, True, True]
+    assert jobs_harness._jobs._cluster_connection_label.text() == "Not connected to SCARF"
+    assert jobs_harness._jobs._cluster_queue_checked_label.text() == "Queue last checked: never"
+    assert jobs_harness._jobs._cluster_refresh_button.isEnabled() is True
 
 
 def test_status_bar_hides_cluster_widgets_when_the_last_cluster_job_ends(
-    main_window, tmp_path: Path
+    jobs_harness, tmp_path: Path
 ) -> None:
-    job = _project_with_job(main_window, tmp_path)
+    job = _project_with_job(jobs_harness, tmp_path)
     job.status = JobStatus.COMPLETED
-    main_window._refresh_jobs_table()
-    assert _shown(main_window) == [False, False, False]
+    jobs_harness._refresh_jobs_table()
+    assert _shown(jobs_harness) == [False, False, False]
 
 
 def test_status_bar_connection_colour_follows_the_state(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     palette = jobs_controller_module.current_palette()
     label = window._jobs._cluster_connection_label
     monkeypatch.setattr(main_window_module, "show_detailed_warning", lambda *_a, **_k: None)
@@ -473,9 +481,9 @@ def test_status_bar_connection_colour_follows_the_state(
 
 
 def test_status_bar_opening_a_project_forgets_the_previous_drop_and_check(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     monkeypatch.setattr(main_window_module, "show_detailed_warning", lambda *_a, **_k: None)
     monkeypatch.setattr(jobs_controller_module, "show_detailed_warning", lambda *_a, **_k: None)
     _project_with_job(window, tmp_path)
@@ -492,8 +500,8 @@ def test_status_bar_opening_a_project_forgets_the_previous_drop_and_check(
     assert window._jobs._cluster_queue_checked_label.text() == "Queue last checked: never"
 
 
-def test_status_bar_ignores_a_poll_from_the_previous_project(main_window, tmp_path: Path) -> None:
-    window = main_window
+def test_status_bar_ignores_a_poll_from_the_previous_project(jobs_harness, tmp_path: Path) -> None:
+    window = jobs_harness
     job = _project_with_job(window, tmp_path)
     previous_project_poll = SimpleNamespace(
         checked_at="12:34:56",
@@ -515,30 +523,30 @@ def test_status_bar_ignores_a_poll_from_the_previous_project(main_window, tmp_pa
 
 
 def test_status_bar_refresh_disabled_with_a_tooltip_when_no_job_can_be_polled(
-    main_window, tmp_path: Path
+    jobs_harness, tmp_path: Path
 ) -> None:
     job = _project_with_job(
-        main_window,
+        jobs_harness,
         tmp_path,
         status="submitting",
         remote_job_id=None,
     )
-    button = main_window._jobs._cluster_refresh_button
+    button = jobs_harness._jobs._cluster_refresh_button
 
-    assert _shown(main_window) == [True, True, True]
+    assert _shown(jobs_harness) == [True, True, True]
     assert button.isEnabled() is False
     assert "no active cluster job has a scheduler job ID" in button.toolTip()
 
     job.remote_job_id = "12345"
-    main_window._refresh_jobs_table()
+    jobs_harness._refresh_jobs_table()
     assert button.isEnabled() is True
     assert "Check the cluster queue now" in button.toolTip()
 
 
 def test_status_bar_reports_the_result_of_a_queue_refresh(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     job = _project_with_job(window, tmp_path)
     _connect_status_bar(window, monkeypatch, "SCARF")
     calls: list[str] = []
@@ -571,9 +579,9 @@ def test_status_bar_reports_the_result_of_a_queue_refresh(
 
 
 def test_status_bar_refresh_reconnects_when_connected_to_another_cluster(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     _project_with_job(window, tmp_path)
     _connect_status_bar(window, monkeypatch, "PSI")
     assert window._jobs._cluster_connection_label.text() == "Not connected to SCARF"
@@ -621,36 +629,36 @@ def _ended_with_output_left(window, tmp_path: Path, *, reason: EndReason, dismis
 
 @pytest.mark.parametrize("dismissed", [False, True])
 def test_status_bar_shows_cluster_widgets_for_an_ended_job_with_output_left(
-    main_window, tmp_path: Path, dismissed: bool
+    jobs_harness, tmp_path: Path, dismissed: bool
 ) -> None:
     _ended_with_output_left(
-        main_window, tmp_path, reason=EndReason.OUTPUT_UNAVAILABLE, dismissed=dismissed
+        jobs_harness, tmp_path, reason=EndReason.OUTPUT_UNAVAILABLE, dismissed=dismissed
     )
 
-    assert _shown(main_window) == [True, True, True]
-    assert main_window._jobs._cluster_connection_label.text() == "Not connected to SCARF"
-    assert main_window._jobs._cluster_refresh_button.isEnabled() is True
+    assert _shown(jobs_harness) == [True, True, True]
+    assert jobs_harness._jobs._cluster_connection_label.text() == "Not connected to SCARF"
+    assert jobs_harness._jobs._cluster_refresh_button.isEnabled() is True
 
 
 @pytest.mark.parametrize("status", ["completed", "judged"])
 def test_status_bar_hides_cluster_widgets_with_no_output_left_to_fetch(
-    main_window, tmp_path: Path, status: str
+    jobs_harness, tmp_path: Path, status: str
 ) -> None:
     if status == "completed":
-        job = _project_with_job(main_window, tmp_path, status="completed")
+        job = _project_with_job(jobs_harness, tmp_path, status="completed")
         job.remote_directory = "/remote/job"
     else:
-        job = _ended_with_output_left(main_window, tmp_path, reason=EndReason.CASTEP_ERROR)
+        job = _ended_with_output_left(jobs_harness, tmp_path, reason=EndReason.CASTEP_ERROR)
         job.last_status_source = "retrieval"
-    main_window._refresh_jobs_table()
+    jobs_harness._refresh_jobs_table()
 
-    assert _shown(main_window) == [False, False, False]
+    assert _shown(jobs_harness) == [False, False, False]
 
 
 def test_status_bar_never_warns_of_a_lost_connection_for_ended_jobs_only(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     _ended_with_output_left(window, tmp_path, reason=EndReason.OUTPUT_UNAVAILABLE)
     window._jobs._cluster_last_connected_name = "SCARF"
     monkeypatch.setattr(jobs_controller_module, "show_detailed_warning", lambda *a, **k: None)
@@ -662,9 +670,9 @@ def test_status_bar_never_warns_of_a_lost_connection_for_ended_jobs_only(
 
 
 def test_status_bar_refresh_reconnects_to_an_ended_jobs_cluster_and_completes_it(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     job = _ended_with_output_left(window, tmp_path, reason=EndReason.OUTPUT_UNAVAILABLE)
     job.submitted_at = datetime.now(UTC)
     (tmp_path / job.label).mkdir()
@@ -707,9 +715,9 @@ def test_status_bar_refresh_reconnects_to_an_ended_jobs_cluster_and_completes_it
 
 
 def test_status_bar_names_clusters_a_refresh_could_not_reach_before_the_warning(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     _project_with_job(window, tmp_path)
     second = ProjectService().add_job(
         window._document,
@@ -762,9 +770,9 @@ def test_status_bar_names_clusters_a_refresh_could_not_reach_before_the_warning(
 
 
 def test_status_bar_reports_a_failed_queue_refresh(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     monkeypatch.setattr(main_window_module, "show_detailed_warning", lambda *_a, **_k: None)
     monkeypatch.setattr(jobs_controller_module, "show_detailed_warning", lambda *_a, **_k: None)
     _project_with_job(window, tmp_path)
@@ -779,9 +787,9 @@ def test_status_bar_reports_a_failed_queue_refresh(
 
 
 def test_main_window_cluster_queue_checked_formats_timezone_aware_times_locally(
-    main_window,
+    jobs_harness,
 ) -> None:
-    window = main_window
+    window = jobs_harness
 
     class _LocalTime:
         def strftime(self, _format: str) -> str:
@@ -802,8 +810,8 @@ def test_main_window_cluster_queue_checked_formats_timezone_aware_times_locally(
     window.close()
 
 
-def test_main_window_cluster_queue_checked_uses_snapshot_timestamp(main_window) -> None:
-    window = main_window
+def test_main_window_cluster_queue_checked_uses_snapshot_timestamp(jobs_harness) -> None:
+    window = jobs_harness
 
     snapshot = SimpleNamespace(
         checked_at=datetime(2026, 4, 16, 12, 34, 56, tzinfo=UTC),
@@ -817,8 +825,8 @@ def test_main_window_cluster_queue_checked_uses_snapshot_timestamp(main_window) 
     window.close()
 
 
-def test_main_window_cluster_queue_checked_unknown_object_stays_compact(main_window) -> None:
-    window = main_window
+def test_main_window_cluster_queue_checked_unknown_object_stays_compact(jobs_harness) -> None:
+    window = jobs_harness
 
     window._jobs._on_cluster_queue_checked(
         SimpleNamespace(checked_at=object(), elapsed_by_job_id={})
@@ -858,11 +866,11 @@ def test_main_window_page_navigation_does_not_recompute_stage_seals(
 
 
 def test_main_window_disconnected_refresh_attempts_active_cluster_targets(
-    main_window,
+    jobs_harness,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cluster_refresh_reconnect.mufinder", "ClusterRefresh")
 
@@ -952,11 +960,11 @@ def test_main_window_disconnected_refresh_attempts_active_cluster_targets(
 
 
 def test_main_window_disconnected_refresh_prompts_password_for_password_cluster(
-    main_window,
+    jobs_harness,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_refresh_password_prompt.mufinder", "ClusterRefreshPwd"
@@ -1051,13 +1059,13 @@ def test_main_window_disconnected_refresh_prompts_password_for_password_cluster(
     ids=["encrypted", "encrypted-pem", "missing-key-file"],
 )
 def test_main_window_disconnected_refresh_prompts_passphrase_for_key_cluster(
-    main_window,
+    jobs_harness,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     first_error: SSHAuthenticationError,
     prompts: bool,
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(
         tmp_path / "cluster_refresh_key_prompt.mufinder", "ClusterRefreshKey"
@@ -1138,9 +1146,9 @@ def test_main_window_disconnected_refresh_prompts_passphrase_for_key_cluster(
 
 
 def test_main_window_cluster_poll_failed_shows_detailed_warning(
-    main_window, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
 
     warnings: list[str] = []
     monkeypatch.setattr(
@@ -1161,9 +1169,9 @@ def test_main_window_cluster_poll_failed_shows_detailed_warning(
 
 
 def test_main_window_cancel_jobs_only_active_states(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cancel_local.mufinder", "CancelLocal")
     active_job = service.add_job(
@@ -1192,8 +1200,8 @@ def test_main_window_cancel_jobs_only_active_states(
     window.close()
 
 
-def test_main_window_run_lookup_prefers_active_mapping(main_window, tmp_path: Path) -> None:
-    window = main_window
+def test_main_window_run_lookup_prefers_active_mapping(jobs_harness, tmp_path: Path) -> None:
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "run_lookup.mufinder", "RunLookup")
     job = service.add_job(
@@ -1217,12 +1225,12 @@ def test_main_window_run_lookup_prefers_active_mapping(main_window, tmp_path: Pa
 
 
 def test_main_window_dashboard_cancel_applies_to_snapshot_rows(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the clicked row is in a multi-row snapshot, prompt and apply to all selected rows."""
     from mufinder.app.selection_snapshot import SelectionSnapshotPushButton
 
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "snap_cancel.mufinder", "SnapCancel")
     job0 = service.add_job(
@@ -1264,11 +1272,11 @@ def test_main_window_dashboard_cancel_applies_to_snapshot_rows(
 
 
 def test_main_window_dashboard_cancel_single_row_no_prompt(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mufinder.app.selection_snapshot import SelectionSnapshotPushButton
 
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "snap_cancel_single.mufinder", "SnapCancelSingle")
     job0 = service.add_job(
@@ -1303,11 +1311,11 @@ def test_main_window_dashboard_cancel_single_row_no_prompt(
 
 
 def test_main_window_dashboard_cancel_unselected_row_no_prompt(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mufinder.app.selection_snapshot import SelectionSnapshotPushButton
 
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "snap_cancel_unsel.mufinder", "SnapCancelUnsel")
     job0 = service.add_job(
@@ -1350,8 +1358,8 @@ def test_main_window_dashboard_cancel_unselected_row_no_prompt(
     window.close()
 
 
-def test_main_window_dashboard_handlers_no_document_are_noops(main_window) -> None:
-    window = main_window
+def test_main_window_dashboard_handlers_no_document_are_noops(jobs_harness) -> None:
+    window = jobs_harness
 
     window._jobs._on_submit_local_from_dashboard([uuid4()])
     window._jobs._on_resubmit_from_dashboard([uuid4()])
@@ -1737,8 +1745,10 @@ def _connect_to_scarf(window) -> None:
     window._cluster_runner._connected_cluster_name = "SCARF"
 
 
-def test_dashboard_offers_retrieval_for_a_cluster_job_mufinder_lost_track_of(main_window, tmp_path):
-    window = main_window
+def test_dashboard_offers_retrieval_for_a_cluster_job_mufinder_lost_track_of(
+    jobs_harness, tmp_path
+):
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "orphaned.mufinder", "Orphaned")
     orphaned_cluster_job(service, doc)
@@ -1751,8 +1761,8 @@ def test_dashboard_offers_retrieval_for_a_cluster_job_mufinder_lost_track_of(mai
     window.close()
 
 
-def test_dismissing_a_job_with_unretrieved_output_says_so(main_window, tmp_path, monkeypatch):
-    window = main_window
+def test_dismissing_a_job_with_unretrieved_output_says_so(jobs_harness, tmp_path, monkeypatch):
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "dismiss_orphan.mufinder", "DismissOrphan")
     job = orphaned_cluster_job(service, doc)
@@ -1782,11 +1792,11 @@ def test_dismissing_a_job_with_unretrieved_output_says_so(main_window, tmp_path,
 
 
 def test_cancelling_a_cluster_job_with_no_scheduler_id_cancels_it_in_the_project(
-    main_window, tmp_path
+    jobs_harness, tmp_path
 ):
     # The scheduler cannot be asked to cancel a job it gave no ID for, so the
     # row would otherwise stay active with no way out.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cancel_untracked.mufinder", "CancelUntracked")
     job = add_dashboard_job(service, doc, "u0", JobStatus.DEFINED)
@@ -1807,9 +1817,9 @@ def test_cancelling_a_cluster_job_with_no_scheduler_id_cancels_it_in_the_project
 
 
 def test_cancel_reports_jobs_the_cluster_was_and_was_not_asked_about_separately(
-    main_window, tmp_path, monkeypatch
+    jobs_harness, tmp_path, monkeypatch
 ):
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cancel_mixed.mufinder", "CancelMixed")
     old = datetime.now(UTC) - timedelta(minutes=10)
@@ -1877,10 +1887,10 @@ def _cluster_jobs_on_scarf(window, service, doc, count: int) -> list:
     ],
 )
 def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
-    main_window, tmp_path, monkeypatch, count, refused, connected, failed
+    jobs_harness, tmp_path, monkeypatch, count, refused, connected, failed
 ):
     # Issue 377: the cancel is made on the cluster worker, whose failure went unreported.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cancel_refused.mufinder", "CancelRefused")
     jobs = _cluster_jobs_on_scarf(window, service, doc, count)
@@ -1936,11 +1946,11 @@ def test_a_cancel_the_scheduler_refuses_warns_once_and_leaves_the_job_active(
 
 
 def test_a_cancel_meant_for_another_cluster_is_named_by_that_cluster(
-    main_window, tmp_path, monkeypatch
+    jobs_harness, tmp_path, monkeypatch
 ):
     # The failure names the cluster the cancel was meant for, also once its job has
     # left the project (another project opened meanwhile), never the connected one.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "other_project.mufinder", "OtherProject")
     window._document = doc
@@ -1966,11 +1976,11 @@ def test_a_cancel_meant_for_another_cluster_is_named_by_that_cluster(
     window.close()
 
 
-def test_cancel_cancels_local_jobs_before_the_cluster_ones(main_window, tmp_path, monkeypatch):
+def test_cancel_cancels_local_jobs_before_the_cluster_ones(jobs_harness, tmp_path, monkeypatch):
     # Issue 111: a killed local job's freed slot must not start a queued local job
     # still to be cancelled, so every local job is cancelled before a cluster
     # cancel can report back.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "cancel_order.mufinder", "CancelOrder")
     (cluster_job,) = _cluster_jobs_on_scarf(window, service, doc, 1)
@@ -2004,18 +2014,9 @@ def _cluster(name: str) -> ClusterConfig:
     return ClusterConfig(name=name, hostname=f"{name.lower()}.invalid", auth_method="key")
 
 
-@pytest.fixture
-def cluster_worker(main_window, monkeypatch):
-    """The cluster worker's connects, cancels and checks, in the order the worker made them.
+def _setup_cluster_worker(window, monkeypatch):
+    """Install fake cluster-worker hooks on ``window`` (standalone harness or ``MainWindow``)."""
 
-    Every cluster in ``failing`` refuses to connect; ``connect_hook`` runs on
-    each connect. A cancel of a scheduler job ID in ``dropping`` loses the
-    connection. ``answers`` are the replies to ``Cancel``'s question, and
-    ``questions`` records each asked: its title, text, keys, default and
-    escape, detail and the status bar message when it opened.
-    """
-
-    window = main_window
     runner = window._cluster_runner._runner
     state = SimpleNamespace(
         events=[],
@@ -2081,6 +2082,13 @@ def cluster_worker(main_window, monkeypatch):
     return state
 
 
+@pytest.fixture
+def cluster_worker(jobs_harness, monkeypatch):
+    """The cluster worker's connects, cancels and checks, in the order the worker made them."""
+
+    return _setup_cluster_worker(jobs_harness, monkeypatch)
+
+
 def _connected_to(window, name: str) -> None:
     window._cluster_runner._connected = True
     window._cluster_runner._connected_cluster_name = name
@@ -2090,9 +2098,9 @@ def _connected_to(window, name: str) -> None:
     "answer, charged", [("keep", False), ("project", False), ("reconnect", False), ("keep", True)]
 )
 def test_cancel_offers_to_reconnect_to_a_jobs_cluster_that_is_not_connected(
-    main_window, tmp_path, cluster_worker, answer, charged
+    jobs_harness, tmp_path, cluster_worker, answer, charged
 ):
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "offer.mufinder", "Offer")
     job = _cluster_job(service, doc, "c0", "SCARF", "412770")
@@ -2138,9 +2146,9 @@ def test_cancel_offers_to_reconnect_to_a_jobs_cluster_that_is_not_connected(
 
 @pytest.mark.parametrize("then", ["project", "reconnect", "keep"])
 def test_a_reconnect_that_fails_asks_again_with_why(
-    main_window, tmp_path, cluster_worker, monkeypatch, then
+    jobs_harness, tmp_path, cluster_worker, monkeypatch, then
 ):
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "offer_failed.mufinder", "OfferFailed")
     jobs = [_cluster_job(service, doc, f"c{i}", "SCARF", f"41277{i}") for i in range(2)]
@@ -2187,11 +2195,11 @@ def test_a_reconnect_that_fails_asks_again_with_why(
 
 
 def test_cancel_reconnects_cluster_by_cluster_after_the_connected_one(
-    main_window, tmp_path, cluster_worker, monkeypatch
+    jobs_harness, tmp_path, cluster_worker, monkeypatch
 ):
     # One question for every cluster that is not connected; each cluster's cancels
     # reach it on the worker before the next connect closes its connection.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "offer_several.mufinder", "OfferSeveral")
     local = add_dashboard_job(service, doc, "a", "running")
@@ -2247,14 +2255,14 @@ def test_cancel_reconnects_cluster_by_cluster_after_the_connected_one(
 
 
 def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
-    main_window, tmp_path, cluster_worker, monkeypatch
+    jobs_harness, tmp_path, cluster_worker, monkeypatch
 ):
     # Review of #382: Reconnect and cancel for a Redwood job waits behind long work
     # on the worker and times out, and the user answers Don't cancel. While SCARF
     # still shows connected, a SCARF job is cancelled; Redwood's connect then runs
     # before that cancel, and the SCARF job's scheduler job ID may name another job
     # on Redwood. Real controller and runner, on the worker thread.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "late_connect.mufinder", "LateConnect")
     on_redwood = _cluster_job(service, doc, "r0", "Redwood", "500")
@@ -2334,12 +2342,12 @@ def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
 
 @pytest.mark.parametrize("asks", ["nothing", "password", "host_key"])
 def test_closing_the_window_while_cancel_connects_asks_and_cancels_nothing_more(
-    main_window, tmp_path, cluster_worker, monkeypatch, asks
+    jobs_harness, tmp_path, cluster_worker, monkeypatch, asks
 ):
     # The window closes while Cancel's reconnect is connecting: the connection is
     # closed under it and fails, and nothing more is asked (no question, password or
     # host key), connected to or cancelled.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "close_connecting.mufinder", "CloseConnecting")
     on_redwood = _cluster_job(service, doc, "r0", "Redwood", "500")
@@ -2407,10 +2415,10 @@ def test_closing_the_window_while_cancel_connects_asks_and_cancels_nothing_more(
 
 
 def test_closing_the_window_at_cancels_credentials_prompt_connects_nothing_more(
-    main_window, tmp_path, cluster_worker, monkeypatch
+    jobs_harness, tmp_path, cluster_worker, monkeypatch
 ):
     # The window closes while the password is asked for: the reconnect does not try again.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "close_at_prompt.mufinder", "CloseAtPrompt")
     job = _cluster_job(service, doc, "r0", "Redwood", "500")
@@ -2437,11 +2445,11 @@ def test_closing_the_window_at_cancels_credentials_prompt_connects_nothing_more(
 
 
 def test_no_cluster_check_is_queued_while_cancel_asks_again(
-    main_window, tmp_path, cluster_worker, monkeypatch
+    jobs_harness, tmp_path, cluster_worker, monkeypatch
 ):
     # A connection that completes after its wait timed out, while the question is
     # asked again, starts no check, and the minute's check leaves cluster jobs alone.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "late_check.mufinder", "LateCheck")
     job = _cluster_job(service, doc, "r0", "Redwood", "500")
@@ -2492,9 +2500,9 @@ def test_no_cluster_check_is_queued_while_cancel_asks_again(
     ],
 )
 def test_cancel_looks_at_each_job_again_after_its_question(
-    main_window, tmp_path, cluster_worker, change, answer
+    jobs_harness, tmp_path, cluster_worker, change, answer
 ):
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "offer_changed.mufinder", "OfferChanged")
     job = _cluster_job(service, doc, "c0", "SCARF", "412770")
@@ -2532,9 +2540,9 @@ def test_cancel_looks_at_each_job_again_after_its_question(
 
 
 def test_a_cancel_that_fails_while_cancel_asks_is_reported_with_its_answer(
-    main_window, tmp_path, cluster_worker, monkeypatch
+    jobs_harness, tmp_path, cluster_worker, monkeypatch
 ):
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "offer_held.mufinder", "OfferHeld")
     on_scarf = _cluster_job(service, doc, "s0", "SCARF", "100")
@@ -2567,11 +2575,11 @@ def test_a_cancel_that_fails_while_cancel_asks_is_reported_with_its_answer(
 
 
 def test_a_finished_cluster_job_whose_result_cannot_be_recorded_fails_with_the_reason(
-    main_window, tmp_path, monkeypatch
+    jobs_harness, tmp_path, monkeypatch
 ):
     # If recording the result raises, the job fails with the reason instead of
     # staying active.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "record_fails.mufinder", "RecordFails")
     job = add_dashboard_job(service, doc, "f0", JobStatus.DEFINED)
@@ -2615,10 +2623,10 @@ def test_a_finished_cluster_job_whose_result_cannot_be_recorded_fails_with_the_r
     window.close()
 
 
-def test_an_error_after_a_job_completed_keeps_its_result(main_window, tmp_path, monkeypatch):
+def test_an_error_after_a_job_completed_keeps_its_result(jobs_harness, tmp_path, monkeypatch):
     # Whatever raises once the result is stored must not strip it from a
     # completed job.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "late_error.mufinder", "LateError")
     job = add_dashboard_job(service, doc, "c0", JobStatus.DEFINED)
@@ -2641,10 +2649,10 @@ def test_an_error_after_a_job_completed_keeps_its_result(main_window, tmp_path, 
 
 
 def test_dashboard_check_now_stays_on_the_row_whether_or_not_the_cluster_is_connected(
-    main_window, tmp_path
+    jobs_harness, tmp_path
 ):
     # Pressing it on a closed connection connects first, so it never goes away.
-    window = main_window
+    window = jobs_harness
     service = ProjectService()
     doc = service.create_project(tmp_path / "connects.mufinder", "Connects")
     orphaned_cluster_job(service, doc)
@@ -2663,9 +2671,9 @@ def test_dashboard_check_now_stays_on_the_row_whether_or_not_the_cluster_is_conn
 
 
 def test_dashboard_check_now_connects_to_the_jobs_cluster_first_and_completes_it(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     job = _ended_with_output_left(window, tmp_path, reason=EndReason.OUTPUT_UNAVAILABLE)
     job.submitted_at = datetime.now(UTC)
     (tmp_path / job.label).mkdir()
@@ -2706,9 +2714,9 @@ def test_dashboard_check_now_connects_to_the_jobs_cluster_first_and_completes_it
 
 
 def test_dashboard_check_now_that_cannot_connect_says_why_and_checks_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = main_window
+    window = jobs_harness
     job = _ended_with_output_left(window, tmp_path, reason=EndReason.INTERRUPTED)
     # SCARF is not configured, so there is nothing to connect to.
     monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _settings: [])
@@ -2745,11 +2753,11 @@ def test_dashboard_check_now_that_cannot_connect_says_why_and_checks_nothing(
 
 
 @pytest.mark.parametrize("backend", ["submit_jobs_locally", "submit_jobs_on_cluster"])
-def test_a_run_again_plan_needs_the_accept_step_that_applies_it(main_window, backend: str) -> None:
+def test_a_run_again_plan_needs_the_accept_step_that_applies_it(jobs_harness, backend: str) -> None:
     from mufinder.app.workflow_submission import RunAgainPlan
 
     with pytest.raises(ValueError, match="on_accepted"):
-        getattr(main_window._jobs, backend)([make_job()], run_again=RunAgainPlan())
+        getattr(jobs_harness._jobs, backend)([make_job()], run_again=RunAgainPlan())
 
 
 def test_dashboard_only_sync_does_not_rebuild_downstream_workflow_pages(
@@ -2812,24 +2820,9 @@ def test_dashboard_only_sync_does_not_rebuild_downstream_workflow_pages(
 # --- A cancel asked for while a job is being submitted (issue 388) ----------------------
 
 
-@pytest.fixture
-def slow_submission(main_window, tmp_path, cluster_worker, monkeypatch):
-    """Submit cluster jobs on alpha through ``submit_jobs_on_cluster``, holding one of them.
+def _setup_slow_submission(window, tmp_path, cluster_worker, monkeypatch):
+    """Install slow-submission cluster fakes on ``window`` (standalone harness or ``MainWindow``)."""
 
-    ``submit(labels, held=..., during=...)`` creates a job per label and submits
-    them all; job ``label`` gets scheduler job ID ``ids[label]``. The worker holds
-    ``held``'s submit until ``during`` has run on the GUI thread, when the
-    submission window shows that job, and then fails it when ``fails`` is set.
-    A label given again submits the job it named before.
-    ``release`` set to False keeps it held after ``during`` too, until the test
-    sets ``gate``. The submit of each label in ``rejected`` fails at once, and
-    ``on_warning(title)`` runs while a warning is shown. Every cancel the worker makes, the usual one and one for a
-    batch given up on, goes into ``cluster_worker.events``, so they can be
-    counted; ``messages`` holds every status bar message, ``warnings`` the
-    titles of the warnings shown.
-    """
-
-    window = main_window
     runner = window._cluster_runner._runner
     service = ProjectService()
     doc = service.create_project(tmp_path / "slow_submission.mufinder", "SlowSubmission")
@@ -2906,6 +2899,12 @@ def slow_submission(main_window, tmp_path, cluster_worker, monkeypatch):
         return jobs
 
     state.run = run
+    return state
+
+
+@pytest.fixture
+def slow_submission(jobs_harness, tmp_path, cluster_worker, monkeypatch):
+    state = _setup_slow_submission(jobs_harness, tmp_path, cluster_worker, monkeypatch)
     yield state
     # The held submit never outlives its test.
     state.gate.set()
@@ -2933,11 +2932,11 @@ def _cancels(cluster_worker) -> list[tuple]:
 
 @pytest.mark.parametrize("labels", [("a",), ("a", "b", "c")])
 def test_a_submission_nobody_cancels_sends_no_cancel(
-    main_window, slow_submission, cluster_worker, labels
+    jobs_harness, slow_submission, cluster_worker, labels
 ):
     # The submission window closes when the batch ends; that is no Cancel.
     jobs = slow_submission.run(labels)
-    _drain_worker(main_window)
+    _drain_worker(jobs_harness)
 
     assert _cancels(cluster_worker) == []
     assert slow_submission.submitted == list(labels)
@@ -2950,12 +2949,12 @@ def test_a_submission_nobody_cancels_sends_no_cancel(
     [("window",), ("dashboard",), ("window", "dashboard"), ("dashboard", "dashboard")],
 )
 def test_a_cancel_asked_for_while_a_job_is_submitted_is_sent_once_it_has_a_job_id(
-    main_window, slow_submission, cluster_worker, cancels
+    jobs_harness, slow_submission, cluster_worker, cancels
 ):
     # Job b is being submitted when Cancel is pressed: in the submission window,
     # on the Job Dashboard, or both. Its submission is recorded, then cancelled
     # on the scheduler with the job ID it got, once however often it was asked.
-    window = main_window
+    window = jobs_harness
 
     def cancel(jobs):
         for route in cancels:
@@ -2991,13 +2990,13 @@ def test_a_cancel_asked_for_while_a_job_is_submitted_is_sent_once_it_has_a_job_i
 
 @pytest.mark.parametrize("cancel", ["confirmed", "connection lost"])
 def test_a_cancel_reaches_the_cluster_while_the_submission_failure_is_shown(
-    main_window, slow_submission, cluster_worker, cancel
+    jobs_harness, slow_submission, cluster_worker, cancel
 ):
     # Job a is rejected and b's cancel was asked for while it was submitted. The
     # cancel does not wait for the failure warning to be dismissed. Its answer,
     # arriving while the warning is open, is recorded and shown after the
     # submission's summary, once.
-    window = main_window
+    window = jobs_harness
     seen: list[tuple] = []
 
     def while_warning_open(title):
@@ -3049,11 +3048,11 @@ def test_a_cancel_reaches_the_cluster_while_the_submission_failure_is_shown(
 
 
 def test_a_cancel_asked_for_while_a_submission_fails_is_dropped(
-    main_window, slow_submission, cluster_worker
+    jobs_harness, slow_submission, cluster_worker
 ):
     # Nothing reached the scheduler, so nothing is cancelled; the failure is reported
     # as usual, and the same job submitted again is not cancelled by the old request.
-    window = main_window
+    window = jobs_harness
     jobs = slow_submission.run(
         ("b",), held="b", fails=True, during=lambda jobs: window._jobs.cancel_jobs([jobs["b"]])
     )
@@ -3073,12 +3072,12 @@ def test_a_cancel_asked_for_while_a_submission_fails_is_dropped(
 
 
 def test_a_cancel_asked_for_before_the_submission_window_gives_up_is_sent_once(
-    main_window, slow_submission, cluster_worker, monkeypatch
+    jobs_harness, slow_submission, cluster_worker, monkeypatch
 ):
     # The window gives the batch up while b is held, after b's cancel was asked
     # for: b is cancelled in the project as for any batch given up on, and the
     # scheduler job it gets after all is cancelled once.
-    window = main_window
+    window = jobs_harness
 
     class _QuickWatchdog(jobs_controller_module.QTimer):
         def setInterval(self, msec: int) -> None:
@@ -3111,11 +3110,11 @@ class _QuickSubmissionWatchdog(jobs_controller_module.QTimer):
 
 @pytest.mark.parametrize("ending", ["refused", "timed out", "cancelled"])
 def test_a_submission_that_sends_no_job_is_saved_as_it_ended(
-    main_window, slow_submission, monkeypatch, ending
+    jobs_harness, slow_submission, monkeypatch, ending
 ):
     # No job reached the scheduler, but each one ended: the project on disk says
     # so at once, as the dashboard and the Journal do.
-    window = main_window
+    window = jobs_harness
     options: dict = {}
     if ending == "refused":
         slow_submission.rejected = {"a", "b"}
@@ -3144,9 +3143,11 @@ def test_a_submission_that_sends_no_job_is_saved_as_it_ended(
     _drain_worker(window)
 
 
-def test_a_submission_that_changes_no_job_writes_nothing(main_window, slow_submission, monkeypatch):
+def test_a_submission_that_changes_no_job_writes_nothing(
+    jobs_harness, slow_submission, monkeypatch
+):
     # Every job is skipped because its remote directory exists: nothing is saved.
-    window = main_window
+    window = jobs_harness
     runner = window._cluster_runner._runner
     monkeypatch.setattr(runner, "remote_directory_exists", lambda _path: True)
     monkeypatch.setattr(
@@ -3173,10 +3174,10 @@ def test_a_submission_that_changes_no_job_writes_nothing(main_window, slow_submi
 
 @pytest.mark.parametrize("project", ["closed", "replaced"])
 def test_a_cancel_asked_for_while_submitting_is_sent_after_the_project_went(
-    main_window, slow_submission, cluster_worker, tmp_path, project
+    jobs_harness, slow_submission, cluster_worker, tmp_path, project
 ):
     # The user asked for the cancel, so it is still sent once the job has its ID.
-    window = main_window
+    window = jobs_harness
     other = (
         ProjectService().create_project(tmp_path / "other.mufinder", "Other")
         if project == "replaced"
@@ -3195,11 +3196,11 @@ def test_a_cancel_asked_for_while_submitting_is_sent_after_the_project_went(
 
 
 def test_closing_the_window_while_a_cancel_waits_for_the_job_id_opens_nothing(
-    main_window, slow_submission, cluster_worker, monkeypatch
+    jobs_harness, slow_submission, cluster_worker, monkeypatch
 ):
     # Closing skips the worker's queued work, so the cancel is not sent. The job is
     # saved active with its scheduler job ID, so the reopened project offers Cancel.
-    window = main_window
+    window = jobs_harness
     opened: list[str] = []
     requested: list = []
     send = window._cluster_runner.cancel
@@ -3272,12 +3273,14 @@ class _WindowsShownWhileClosing(QObject):
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize("trouble", ["never started", "rejected", "connecting"])
 def test_closing_during_a_submission_opens_nothing_more_and_the_application_quits(
-    main_window, slow_submission, cluster_worker, qapp, monkeypatch, trouble
+    main_window, tmp_path, qapp, monkeypatch, trouble
 ):
     # A window shown after the close would cancel the application's quit on its
     # last window, and the process would run on with no window (#411). What each
     # job became is on its record instead: a failure is its ended state.
     window = main_window
+    cluster_worker = _setup_cluster_worker(window, monkeypatch)
+    slow_submission = _setup_slow_submission(window, tmp_path, cluster_worker, monkeypatch)
     # The save question is answered Save; nothing else may open.
     monkeypatch.setattr(window, "_answer_for_saving_on_close", lambda: "save")
     opened: list[str] = []
@@ -3369,7 +3372,7 @@ def test_closing_during_a_submission_opens_nothing_more_and_the_application_quit
 
 @pytest.mark.timeout(60)
 def test_closing_during_the_first_charge_state_of_a_muon_submission_sends_no_second(
-    main_window, slow_submission, cluster_worker, monkeypatch, tmp_path
+    main_window, monkeypatch, tmp_path
 ):
     # A muon submission over both charge states sends each as its own group.
     # Closed during the first, the second is neither asked about nor sent (#411).
@@ -3378,6 +3381,8 @@ def test_closing_during_the_first_charge_state_of_a_muon_submission_sends_no_sec
     )
 
     window = main_window
+    cluster_worker = _setup_cluster_worker(window, monkeypatch)
+    slow_submission = _setup_slow_submission(window, tmp_path, cluster_worker, monkeypatch)
     service = slow_submission.service
     document, _definition, _deps, _root = _muon_two_row_submission_fixture(
         service, tmp_path / "muon"

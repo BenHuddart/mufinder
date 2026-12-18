@@ -44,6 +44,12 @@ import mufinder.app
 import mufinder.app.param_dialog as param_dialog_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.workflow_dialogs import (
+    HyperfineCouplingConfigDialog,
+    NudgedElasticBandConfigDialog,
+    QuantumCorrectionsConfigDialog,
+    included_rows_text,
+)
 from mufinder.app.workflow_parameters import SHARED_ROW_EXCEPTIONS
 from mufinder.castep_io.catalog_overrides import KNOWN_WORKFLOWS
 from mufinder.castep_io.types import ValueWithUnit
@@ -70,6 +76,7 @@ from tests.support.parameter_dialogs import (
     cut_lines_at_the_shortest,
     exclusive_names,
     hidden_row_controls_at_least_width,
+    workflow_parameter_specs,
     wrapped_lines,
 )
 from tests.support.qt import open_and_take_focus
@@ -163,28 +170,172 @@ def _open_dialog(
     return opened[0]
 
 
-@pytest.mark.parametrize("workflow", cases("shared_rows_first"))
-def test_the_shared_rows_come_first_in_the_shared_order(
-    window, tmp_path, monkeypatch, workflow
+#: One representative workflow stage per distinct parameter dialog class,
+#: used for direct geometry checks without constructing a ``MainWindow``.
+DISTINCT_DIALOG_WORKFLOWS: tuple[str, ...] = (
+    "uep",
+    "hyperfine_coupling",
+    "quantum_corrections",
+    "energy_barriers",
+)
+
+#: Read-only / structural clauses checked together in one shared scene per workflow.
+READ_ONLY_CLAUSES: tuple[str, ...] = (
+    "shared_rows_first",
+    "every_shared_row_shown",
+    "add_parameter_offers_no_shown_row",
+    "title_pattern",
+    "names_its_rows",
+    "ok_default_escape_cancels",
+    "read_only_changes_nothing",
+)
+
+
+def _run_clause(subtests, clause: str, workflow: str, check) -> None:
+    """Run ``clause`` for ``workflow`` as a subtest, enforcing ``KNOWN_DIVERGENCES``."""
+
+    with subtests.test(clause):
+        if (clause, workflow) not in KNOWN_DIVERGENCES:
+            check()
+            return
+        with pytest.raises(AssertionError):
+            check()
+
+
+def _direct_dialog(workflow: str) -> ParameterDialog:
+    """Construct ``workflow``'s parameter dialog class directly without a ``MainWindow``."""
+
+    specs, locked = workflow_parameter_specs(workflow)
+    intro = included_rows_text("rows", ("Row 1", "Row 2")) + (
+        "\nWorkflow note: parameters apply to every selected calculation row."
+    )
+    cls_name = PARAMETER_DIALOGS[workflow][1]
+    if cls_name == "HyperfineCouplingConfigDialog":
+        return HyperfineCouplingConfigDialog(specs=specs, intro_text=intro)
+    if cls_name == "QuantumCorrectionsConfigDialog":
+        return QuantumCorrectionsConfigDialog(specs=specs, num_farms=1, intro_text=intro)
+    if cls_name == "NudgedElasticBandConfigDialog":
+        return NudgedElasticBandConfigDialog(specs=specs, num_farms=1, intro_text=intro)
+    return ParameterDialog(
+        specs=specs,
+        workflow_stage=workflow,
+        locked_values=locked,
+        intro_text=intro,
+    )
+
+
+def _assert_scene_unchanged(before, scene: Scene, *, when: str) -> None:
+    select_rows(scene, [])
+    changed = changes(before, snapshot(scene))
+    assert not changed, f"{when}: {changed}"
+
+
+@pytest.mark.parametrize("workflow", list(PARAMETER_DIALOGS))
+def test_read_only_and_structural_parameter_dialog_clauses(
+    window, tmp_path, monkeypatch, subtests, workflow
 ) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    shown = parameter_rows(_open_dialog(scene, monkeypatch))
+    """All seven read-only/structural clauses share one scene per workflow."""
 
-    shared = [name for name in shown if name in SHARED_ROWS]
-    assert shared == [name for name in SHARED_ROWS if name in shared]
-    assert shown[: len(shared)] == shared, shown
+    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, READY, "running")
+    select_rows(scene, [])
+    initial = snapshot(scene)
+    labels = [scene.table.item(row, 0).text() for row in (0, 1)]
 
+    def check_shared_rows_first() -> None:
+        with monkeypatch.context() as patch:
+            shown = parameter_rows(_open_dialog(scene, patch, rows=(0,), accept=False))
+        shared = [name for name in shown if name in SHARED_ROWS]
+        assert shared == [name for name in SHARED_ROWS if name in shared]
+        assert shown[: len(shared)] == shared, shown
+        _assert_scene_unchanged(initial, scene, when="shared_rows_first")
 
-@pytest.mark.parametrize("workflow", cases("every_shared_row_shown"))
-def test_every_shared_row_is_shown(window, tmp_path, monkeypatch, workflow) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    shown = parameter_rows(_open_dialog(scene, monkeypatch))
-    excepted = SHARED_ROW_EXCEPTIONS.get(workflow, {})
+    def check_every_shared_row_shown() -> None:
+        with monkeypatch.context() as patch:
+            shown = parameter_rows(_open_dialog(scene, patch, rows=(0,), accept=False))
+        excepted = SHARED_ROW_EXCEPTIONS.get(workflow, {})
+        # A recorded exception is left out, so a record that no longer holds fails too.
+        assert [name for name in SHARED_ROWS if name not in shown] == [
+            name for name in SHARED_ROWS if name in excepted
+        ]
+        _assert_scene_unchanged(initial, scene, when="every_shared_row_shown")
 
-    # A recorded exception is left out, so a record that no longer holds fails too.
-    assert [name for name in SHARED_ROWS if name not in shown] == [
-        name for name in SHARED_ROWS if name in excepted
-    ]
+    def check_add_parameter_offers_no_shown_row() -> None:
+        checked: dict[str, list[str]] = {}
+        with monkeypatch.context() as patch:
+
+            def _inspect(dialog: ParameterDialog) -> None:
+                checked["shown"] = parameter_rows(dialog)
+                checked["offered"] = add_parameter_offers(dialog, patch)
+
+            _open_dialog(scene, patch, rows=(0,), on_open=_inspect, accept=False)
+        require("offered" in checked and bool(checked["offered"]), checked)
+        duplicates = sorted(set(checked["offered"]) & set(checked["shown"]))
+        assert duplicates == [], duplicates
+        _assert_scene_unchanged(initial, scene, when="add_parameter_offers_no_shown_row")
+
+    def check_title_pattern() -> None:
+        # Row 2 is running (locked on every table), so its dialog is the Inspect one.
+        with monkeypatch.context() as patch:
+            configure = _open_dialog(scene, patch, rows=(0,), accept=False).windowTitle()
+            inspect = _open_dialog(scene, patch, rows=(2,), accept=False).windowTitle()
+        assert configure.startswith("Configure ") and configure.endswith(" parameters"), configure
+        assert not title_case_words(configure, pages=False), configure
+        assert inspect == "Inspect " + configure.removeprefix("Configure "), (configure, inspect)
+        _assert_scene_unchanged(initial, scene, when="title_pattern")
+
+    def check_names_its_rows() -> None:
+        with monkeypatch.context() as patch:
+            one = dialog_text(_open_dialog(scene, patch, rows=(0,), accept=False))
+            both = dialog_text(_open_dialog(scene, patch, rows=(0, 1), accept=False))
+        assert labels[0] in one, (labels[0], one)
+        assert all(label in both for label in labels), (labels, both)
+        _assert_scene_unchanged(initial, scene, when="names_its_rows")
+
+    def check_ok_default_escape_cancels() -> None:
+        pressed: dict[str, object] = {}
+
+        def _press_keys(dialog: ParameterDialog) -> None:
+            keys = DialogKeys(dialog)
+            open_and_take_focus(dialog)
+            try:
+                pressed["default"] = keys.default_buttons()
+                pressed["escape"] = keys.press(Qt.Key.Key_Escape, dialog).closed
+            finally:
+                dialog.hide()
+                QApplication.processEvents()
+
+        select_rows(scene, [0])
+        before = snapshot(scene)
+        with monkeypatch.context() as patch:
+            # Escape rejects, so the dialog answers Cancel even after a value changed in it.
+            _open_dialog(scene, patch, rows=(0,), on_open=_press_keys, accept=False)
+        assert pressed == {"default": ["QPushButton('OK')"], "escape": "reject"}
+        changed = changes(before, snapshot(scene))
+        assert not changed, changed
+        _assert_scene_unchanged(initial, scene, when="ok_default_escape_cancels")
+
+    def check_read_only_changes_nothing() -> None:
+        # Opening a row's dialog makes it the selection, as any click into the row does.
+        select_rows(scene, [2])
+        before = snapshot(scene)
+        with monkeypatch.context() as patch:
+            dialog = _open_dialog(scene, patch, rows=(2,), accept=True)
+        assert dialog.windowTitle().startswith("Inspect"), dialog.windowTitle()
+        changed = changes(before, snapshot(scene))
+        assert not changed, changed
+        _assert_scene_unchanged(initial, scene, when="read_only_changes_nothing")
+
+    checks = {
+        "shared_rows_first": check_shared_rows_first,
+        "every_shared_row_shown": check_every_shared_row_shown,
+        "add_parameter_offers_no_shown_row": check_add_parameter_offers_no_shown_row,
+        "title_pattern": check_title_pattern,
+        "names_its_rows": check_names_its_rows,
+        "ok_default_escape_cancels": check_ok_default_escape_cancels,
+        "read_only_changes_nothing": check_read_only_changes_nothing,
+    }
+    for clause in READ_ONLY_CLAUSES:
+        _run_clause(subtests, clause, workflow, checks[clause])
 
 
 def test_the_kpoint_dialog_shows_every_shared_row_first_once_the_project_has_a_cutoff(
@@ -203,147 +354,87 @@ def test_the_kpoint_dialog_shows_every_shared_row_first_once_the_project_has_a_c
     assert shown[: len(SHARED_ROWS)] == list(SHARED_ROWS), shown
 
 
-@pytest.mark.parametrize("workflow", cases("add_parameter_offers_no_shown_row"))
-def test_add_parameter_offers_no_row_already_shown(window, tmp_path, monkeypatch, workflow) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    checked: dict[str, list[str]] = {}
-
-    def _inspect(dialog: ParameterDialog) -> None:
-        checked["shown"] = parameter_rows(dialog)
-        checked["offered"] = add_parameter_offers(dialog, monkeypatch)
-
-    _open_dialog(scene, monkeypatch, on_open=_inspect, accept=False)
-
-    require("offered" in checked and bool(checked["offered"]), checked)
-    duplicates = sorted(set(checked["offered"]) & set(checked["shown"]))
-    assert duplicates == [], duplicates
-
-
-@pytest.mark.parametrize("workflow", cases("title_pattern"))
-def test_configure_and_inspect_titles_follow_one_pattern(
-    window, tmp_path, monkeypatch, workflow
-) -> None:
-    # A running row is locked on every table, so its dialog is the Inspect one.
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, "running")
-    # Cancelled, so the second dialog opens on rows as they were.
-    configure = _open_dialog(scene, monkeypatch, rows=(0,), accept=False).windowTitle()
-    inspect = _open_dialog(scene, monkeypatch, rows=(1,)).windowTitle()
-
-    assert configure.startswith("Configure ") and configure.endswith(" parameters"), configure
-    assert not title_case_words(configure, pages=False), configure
-    assert inspect == "Inspect " + configure.removeprefix("Configure "), (configure, inspect)
-
-
-@pytest.mark.parametrize("workflow", cases("names_its_rows"))
-def test_the_dialog_names_the_rows_it_applies_to(window, tmp_path, monkeypatch, workflow) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, READY)
-    labels = [scene.table.item(row, 0).text() for row in (0, 1)]
-
-    # Cancelled, so the two rows still share their parameters for the second dialog.
-    one = dialog_text(_open_dialog(scene, monkeypatch, rows=(0,), accept=False))
-    both = dialog_text(_open_dialog(scene, monkeypatch, rows=(0, 1)))
-
-    assert labels[0] in one, (labels[0], one)
-    assert all(label in both for label in labels), (labels, both)
-
-
-@pytest.mark.parametrize("workflow", cases("wrapped_lines_in_full"))
-def test_every_wrapped_line_is_shown_in_full_at_the_least_size(
-    window, tmp_path, monkeypatch, workflow
-) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY, READY)
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        pytest.param(
+            workflow,
+            marks=(
+                [
+                    pytest.mark.xfail(
+                        strict=True,
+                        raises=AssertionError,
+                        reason=KNOWN_DIVERGENCES["wrapped_lines_in_full", workflow],
+                    )
+                ]
+                if ("wrapped_lines_in_full", workflow) in KNOWN_DIVERGENCES
+                else []
+            ),
+            id=workflow,
+        )
+        for workflow in DISTINCT_DIALOG_WORKFLOWS
+    ],
+)
+def test_every_wrapped_line_is_shown_in_full_at_the_least_size(qapp, monkeypatch, workflow) -> None:
     # The starter catalog's notice shows whichever catalog this machine has set up.
     monkeypatch.setattr(
         param_dialog_module, "keyword_catalog_status", lambda: SimpleNamespace(is_starter=True)
     )
-    found: dict[str, object] = {}
-
-    def _shrink(dialog: ParameterDialog) -> None:
+    dialog = _direct_dialog(workflow)
+    try:
         # Every line shows: the catalog notice, the intro with any note, the mixed-values note.
         dialog.set_mixed_names(parameter_rows(dialog)[:1])
         dialog.show()
         QApplication.processEvents()
-        found["lines"] = [label.objectName() for label in wrapped_lines(dialog)]
-        try:
-            found["cut"] = cut_lines_at_the_shortest(dialog)
-        finally:
-            dialog.hide()
-            QApplication.processEvents()
+        lines = [label.objectName() for label in wrapped_lines(dialog)]
+        cut = cut_lines_at_the_shortest(dialog)
+    finally:
+        dialog.hide()
+        dialog.deleteLater()
+        QApplication.processEvents()
 
-    _open_dialog(scene, monkeypatch, rows=(0, 1), on_open=_shrink, accept=False)
-
-    require("cut" in found, "the dialog was not measured")
     require(
-        {"catalogFallbackNotice", "parameterDialogIntro", "hintText"} <= set(found["lines"]),
-        found["lines"],
+        {"catalogFallbackNotice", "parameterDialogIntro", "hintText"} <= set(lines),
+        lines,
     )
-    assert found["cut"] == []
+    assert cut == []
 
 
-@pytest.mark.parametrize("workflow", cases("row_controls_at_least_width"))
-def test_every_row_control_stays_on_show_at_the_least_width(
-    window, tmp_path, monkeypatch, workflow
-) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    found: dict[str, object] = {}
-
-    def _shrink(dialog: ParameterDialog) -> None:
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        pytest.param(
+            workflow,
+            marks=(
+                [
+                    pytest.mark.xfail(
+                        strict=True,
+                        raises=AssertionError,
+                        reason=KNOWN_DIVERGENCES["row_controls_at_least_width", workflow],
+                    )
+                ]
+                if ("row_controls_at_least_width", workflow) in KNOWN_DIVERGENCES
+                else []
+            ),
+            id=workflow,
+        )
+        for workflow in DISTINCT_DIALOG_WORKFLOWS
+    ],
+)
+def test_every_row_control_stays_on_show_at_the_least_width(qapp, workflow) -> None:
+    dialog = _direct_dialog(workflow)
+    try:
         # Changed rows show their Reset, which must stay on show too.
         _other_choices(dialog)
-        found["resets"] = [
-            name for name, button in dialog._reset_buttons.items() if not button.isHidden()
-        ]
-        try:
-            found["hidden"] = hidden_row_controls_at_least_width(dialog)
-        finally:
-            dialog.hide()
-            QApplication.processEvents()
+        resets = [name for name, button in dialog._reset_buttons.items() if not button.isHidden()]
+        hidden = hidden_row_controls_at_least_width(dialog)
+    finally:
+        dialog.hide()
+        dialog.deleteLater()
+        QApplication.processEvents()
 
-    _open_dialog(scene, monkeypatch, rows=(0,), on_open=_shrink, accept=False)
-
-    require("hidden" in found and found["resets"], found)
-    assert found["hidden"] == []
-
-
-@pytest.mark.parametrize("workflow", cases("ok_default_escape_cancels"))
-def test_ok_is_the_default_and_escape_cancels(window, tmp_path, monkeypatch, workflow) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
-    pressed: dict[str, object] = {}
-
-    def _press_keys(dialog: ParameterDialog) -> None:
-        keys = DialogKeys(dialog)
-        open_and_take_focus(dialog)
-        try:
-            pressed["default"] = keys.default_buttons()
-            pressed["escape"] = keys.press(Qt.Key.Key_Escape, dialog).closed
-        finally:
-            dialog.hide()
-            QApplication.processEvents()
-
-    select_rows(scene, [0])
-    before = snapshot(scene)
-    # Escape rejects, so the dialog answers Cancel even after a value changed in it.
-    _open_dialog(scene, monkeypatch, on_open=_press_keys, accept=False)
-
-    assert pressed == {"default": ["QPushButton('OK')"], "escape": "reject"}
-    changed = changes(before, snapshot(scene))
-    assert not changed, changed
-
-
-@pytest.mark.parametrize("workflow", cases("read_only_changes_nothing"))
-def test_a_read_only_dialog_changes_nothing_when_accepted(
-    window, tmp_path, monkeypatch, workflow
-) -> None:
-    scene = _scene(window, tmp_path, monkeypatch, workflow, "running", READY)
-    # Opening a row's dialog makes it the selection, as any click into the row does.
-    select_rows(scene, [0])
-    before = snapshot(scene)
-
-    dialog = _open_dialog(scene, monkeypatch, rows=(0,))
-
-    assert dialog.windowTitle().startswith("Inspect"), dialog.windowTitle()
-    changed = changes(before, snapshot(scene))
-    assert not changed, changed
+    require(bool(resets), resets)
+    assert hidden == []
 
 
 # ------------------------------------------------------------------- the registry
@@ -449,9 +540,10 @@ def _written_inputs(scene: Scene, monkeypatch) -> str:
         for button in scene.view.findChildren(QPushButton)
         if button.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT and button.isVisible()
     ]
+    before_submitted = len(scene.submitted)
     run.click()
     QApplication.processEvents()
-    if not scene.submitted:
+    if len(scene.submitted) == before_submitted:
         # The page refused to run the row; what it said is the outcome to keep.
         return "".join(f"=== {title}\n{text}\n" for title, text in shown)
     parts = []
@@ -463,13 +555,14 @@ def _written_inputs(scene: Scene, monkeypatch) -> str:
     return "".join(parts)
 
 
-@pytest.mark.parametrize("answer", [*ANSWERS, "reset"])
 @pytest.mark.parametrize("project_defaults", [False, True], ids=["no_defaults", "defaults"])
 @pytest.mark.parametrize("workflow", cases("written_inputs_unchanged"))
 def test_the_written_inputs_follow_the_settings_not_the_dialog(
-    window, tmp_path, monkeypatch, workflow, project_defaults, answer
+    window, tmp_path, monkeypatch, subtests, workflow, project_defaults
 ) -> None:
     # The same settings write the same .cell and .param, however the dialog shows them.
+    # One scene per (workflow, project_defaults) runs as_opened -> other_choices -> reset
+    # sequentially on row 0 (each subtest re-runs row 0's defined job in place).
     scene = _scene(window, tmp_path, monkeypatch, workflow, READY)
     if project_defaults:
         # As when a cutoff and a grid are typed into the page's Project Defaults.
@@ -477,29 +570,39 @@ def test_the_written_inputs_follow_the_settings_not_the_dialog(
         strip.cutoff_energy_change_requested.emit(500.0)
         strip.kpoint_grid_change_requested.emit((4, 4, 4))
         require(scene.document.project.recommended_kpoint_grid == (4, 4, 4), "no grid")
-    opened: list[ParameterDialog] = []
-
-    answers = [_other_choices, _reset_every_changed_row] if answer == "reset" else [ANSWERS[answer]]
-
-    def _exec(dialog: ParameterDialog) -> int:
-        answers[len(opened)](dialog)
-        opened.append(dialog)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(ParameterDialog, "exec", _exec)
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
-    for _answer in answers:
-        configure_rows(scene, [0])
-    require(len(opened) == len(answers), f"{len(opened)} dialogs opened")
-
-    written = _written_inputs(scene, monkeypatch)
     defaults = "defaults" if project_defaults else "no_defaults"
-    expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-{answer}.txt"
-    if answer == "reset":
-        # Reset after other choices writes what the unchanged row writes.
-        expected = WRITTEN_INPUTS / f"{workflow}-{defaults}-as_opened.txt"
-    if not expected.exists() and answer != "reset":
-        expected.parent.mkdir(parents=True, exist_ok=True)
-        expected.write_text(written, encoding="utf-8")
-        pytest.fail(f"wrote {expected.name}; check it and run again")
-    assert written == expected.read_text(encoding="utf-8")
+
+    steps = (
+        ("as_opened", _as_opened, WRITTEN_INPUTS / f"{workflow}-{defaults}-as_opened.txt"),
+        (
+            "other_choices",
+            _other_choices,
+            WRITTEN_INPUTS / f"{workflow}-{defaults}-other_choices.txt",
+        ),
+        # Reset after other_choices writes what the unchanged row writes.
+        (
+            "reset",
+            _reset_every_changed_row,
+            WRITTEN_INPUTS / f"{workflow}-{defaults}-as_opened.txt",
+        ),
+    )
+    for answer, handler, expected in steps:
+        with subtests.test(answer):
+            opened: list[ParameterDialog] = []
+
+            def _exec(dialog: ParameterDialog, _handler=handler) -> int:
+                _handler(dialog)
+                opened.append(dialog)
+                return QDialog.DialogCode.Accepted
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ParameterDialog, "exec", _exec)
+                configure_rows(scene, [0])
+                require(len(opened) == 1, f"{len(opened)} dialogs opened")
+                written = _written_inputs(scene, patch)
+            if not expected.exists() and answer != "reset":
+                expected.parent.mkdir(parents=True, exist_ok=True)
+                expected.write_text(written, encoding="utf-8")
+                pytest.fail(f"wrote {expected.name}; check it and run again")
+            assert written == expected.read_text(encoding="utf-8")

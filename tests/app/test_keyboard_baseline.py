@@ -1231,15 +1231,6 @@ def _show_page(window, case: str) -> QWidget:
     return page
 
 
-@pytest.mark.parametrize("case", _page_cases())
-def test_page_meets_the_keyboard_baseline(case, staged_window) -> None:
-    window = staged_window
-    page = _show_page(window, case)
-    _focus_first_stop(page)
-    faults, _stops = _walk_faults(page, window)
-    _check(f"page:{case}", faults, page)
-
-
 def _window_tab_path(window, page: QWidget, *, backward: bool = False) -> list[str]:
     """The window's parts Tab, or Shift+Tab, passes through from ``page`` until it is back."""
 
@@ -1292,24 +1283,50 @@ def _exit_faults(target: str, window, page: QWidget) -> dict[str, list[Fault]]:
     return {"exit": faults}
 
 
-@pytest.mark.parametrize("case", _page_cases())
-def test_tab_leaves_every_page_for_the_dashboard_then_the_navigator(case, staged_window) -> None:
-    window = staged_window
-    page = _show_page(window, case)
-    if case == "muon_analysis":
-        # With no analysis, nothing on the page takes Tab.
-        assert not _focus_first_stop(page)
-        return
+def _reset_page_focus(window) -> None:
+    """Clear focus and restore the dashboard dock between shared-window page checks."""
 
-    _check(f"page:{case}", _exit_faults(f"page:{case}", window, page))
-
-
-def test_the_job_dashboard_meets_the_keyboard_baseline(staged_window) -> None:
-    window = staged_window
-    window._set_active_route("host_structure")
+    window._job_tray.dock.show()
+    window.setFocus(Qt.FocusReason.OtherFocusReason)
     QApplication.processEvents()
-    dock = window._job_tray.dock
-    _focus_first_stop(dock)
-    faults, stops = _walk_faults(dock, window)
-    _check("job dashboard", faults)
-    assert address(stops[0]) == address(window._job_tray.header.toggle_button)
+
+
+def _check_page_walk_and_exit(subtests, window, case: str) -> None:
+    """Check both the page's Tab walk and its window exit path as labelled subtests."""
+
+    page = _show_page(window, case)
+    with subtests.test(f"{case}:walk"):
+        _reset_page_focus(window)
+        _focus_first_stop(page)
+        faults, _stops = _walk_faults(page, window)
+        _check(f"page:{case}", faults, page)
+    with subtests.test(f"{case}:exit"):
+        _reset_page_focus(window)
+        if case == "muon_analysis":
+            # With no analysis, nothing on the page takes Tab.
+            assert not _focus_first_stop(page)
+        else:
+            _check(f"page:{case}", _exit_faults(f"page:{case}", window, page))
+
+
+def test_pages_and_job_dashboard_meet_the_keyboard_baseline(staged_window, subtests) -> None:
+    """Share one staged window across the job dashboard and all non-mutating page checks."""
+
+    window = staged_window
+    with subtests.test("job_dashboard:walk"):
+        window._set_active_route("host_structure")
+        _reset_page_focus(window)
+        dock = window._job_tray.dock
+        _focus_first_stop(dock)
+        faults, stops = _walk_faults(dock, window)
+        _check("job dashboard", faults)
+        assert address(stops[0]) == address(window._job_tray.header.toggle_button)
+
+    for case in (*_page_routes(), NO_HOP_SELECTED, VIEWER_RESTORED):
+        _check_page_walk_and_exit(subtests, window, case)
+
+
+def test_muon_analysis_with_workspace_meets_the_keyboard_baseline(staged_window, subtests) -> None:
+    """Mutating page case (adds an analysis workspace) runs in its own staged window."""
+
+    _check_page_walk_and_exit(subtests, staged_window, WITH_AN_ANALYSIS)

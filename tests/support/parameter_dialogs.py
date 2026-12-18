@@ -28,9 +28,124 @@ from PySide6.QtWidgets import (
 from mufinder.app import param_dialog as param_dialog_module
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
 from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.workflow_parameters import (
+    STRUCTURE_CONTROLLED_CELL_KEYWORDS,
+    clone_spec_for_workflow,
+    geometry_relaxation_parameter_specs,
+    reorder_workflow_parameter_specs,
+)
+from mufinder.castep_io.gui_metadata import (
+    get_gui_keyword_specs_for_files,
+    keyword_locked_in_workflow,
+)
 from mufinder.castep_io.schema import KeywordSpec
 from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.qt import click_button, pump_until, select_table_rows
+
+
+def _settle_geometry(dialog: QDialog) -> None:
+    """Process pending layout and resize events for ``dialog`` without sleeping."""
+
+    layout = dialog.layout()
+    if layout is not None:
+        layout.activate()
+    QApplication.processEvents()
+    QApplication.processEvents()
+
+
+def workflow_parameter_specs(stage: str) -> tuple[list[KeywordSpec], dict[str, str]]:
+    """Return ``(specs, locked_values)`` for ``stage``'s parameter dialog without a ``MainWindow``."""
+
+    if stage in {"convergence_cutoff", "convergence_kpoint"}:
+        from mufinder.app.convergence_widget import CutoffConvergenceWidget
+        from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
+
+        sweep_param = (
+            CutoffConvergenceWidget._SWEEP_PARAMETER
+            if stage == "convergence_cutoff"
+            else KPointConvergenceWidget._SWEEP_PARAMETER
+        )
+        specs = reorder_workflow_parameter_specs(
+            [
+                spec
+                for spec in get_gui_keyword_specs_for_files(
+                    files=("param", "cell"),
+                    workflow_stage=stage,
+                    include_advanced=True,
+                )
+                if spec.name not in {"task", "spin_polarised"}
+            ]
+        )
+        locked = {
+            spec.name: "Variable (set by workflow)"
+            for spec in specs
+            if keyword_locked_in_workflow(spec, workflow_stage=stage)
+        }
+        if sweep_param in {spec.name for spec in specs}:
+            locked[sweep_param] = "Variable (set by sweep)"
+        return specs, locked
+
+    if stage == "pristine_relaxation":
+        from mufinder.app.relaxation_widget import PristineRelaxationWidget
+
+        specs = geometry_relaxation_parameter_specs(
+            workflow_stage=stage,
+            excluded_names=PristineRelaxationWidget._EXCLUDED_PARAMETER_NAMES,
+            default_overrides=PristineRelaxationWidget._PARAMETER_DEFAULT_OVERRIDES,
+        )
+        return specs, dict(PristineRelaxationWidget._LOCKED_DIALOG_VALUES)
+
+    if stage == "uep":
+        from mufinder.app.uep_widget import UEPWidget
+
+        adjusted: list[KeywordSpec] = []
+        for spec in get_gui_keyword_specs_for_files(
+            files=("param", "cell"),
+            workflow_stage="uep",
+            include_advanced=True,
+        ):
+            if spec.file == "cell" and spec.name in STRUCTURE_CONTROLLED_CELL_KEYWORDS:
+                continue
+            if spec.name in ("write_formatted_density", "kpoint_mp_grid", "kpoint_mp_spacing"):
+                adjusted.append(
+                    clone_spec_for_workflow(spec, workflow_stage="uep", basic=True, advanced=True)
+                )
+                continue
+            adjusted.append(spec)
+        return reorder_workflow_parameter_specs(adjusted), dict(UEPWidget._LOCKED_DIALOG_VALUES)
+
+    if stage == "muon_relaxation":
+        from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+
+        specs = geometry_relaxation_parameter_specs(
+            workflow_stage=stage,
+            excluded_names=MuonRelaxationWidget._EXCLUDED_PARAMETER_NAMES,
+            default_overrides=MuonRelaxationWidget._PARAMETER_DEFAULT_OVERRIDES,
+        )
+        locked = {
+            **MuonRelaxationWidget._LOCKED_DIALOG_VALUES,
+            "charge": "Variable (selected charge-state tabs)",
+        }
+        return specs, locked
+
+    if stage == "hyperfine_coupling":
+        from mufinder.app.workflow_controllers.hyperfine_coupling import HyperfineCouplingController
+
+        return HyperfineCouplingController.parameter_specs(), {}
+
+    if stage == "quantum_corrections":
+        from mufinder.app.workflow_controllers.quantum_corrections import (
+            QuantumCorrectionsController,
+        )
+
+        return QuantumCorrectionsController.parameter_specs(), {}
+
+    if stage == "energy_barriers":
+        from mufinder.app.workflow_controllers.energy_barriers import EnergyBarriersController
+
+        return EnergyBarriersController.parameter_specs(), {}
+
+    raise ValueError(f"Unknown workflow parameter stage: {stage!r}")
 
 
 @dataclass(frozen=True)
@@ -117,11 +232,12 @@ def overlaps_at_the_shortest(dialog: ParameterDialog) -> list[str]:
     """
 
     dialog.show()
+    _settle_geometry(dialog)
     found: list[str] = []
     for width in SHORTEST_WIDTHS:
         for _ in range(2):
             dialog.resize(width, 1)
-            pump_until(lambda: False, timeout=0.05)
+            _settle_geometry(dialog)
         found.extend(
             f"at {dialog.width()}x{dialog.height()}: {clash}" for clash in _intro_overlaps(dialog)
         )
@@ -157,14 +273,14 @@ def cut_lines_at_the_shortest(dialog: ParameterDialog) -> list[str]:
     """
 
     dialog.show()
-    pump_until(lambda: False, timeout=0.05)
+    _settle_geometry(dialog)
     # The lines shown on opening, so one that goes at a narrower width is caught too.
     lines = wrapped_lines(dialog)
     found: list[str] = []
     for width in SHORTEST_WIDTHS:
         for _ in range(2):
             dialog.resize(width, 1)
-            pump_until(lambda: False, timeout=0.05)
+            _settle_geometry(dialog)
         size = f"{dialog.width()}x{dialog.height()}"
         for label in lines:
             name = label.objectName() or label.text()[:30]
@@ -211,8 +327,7 @@ def hidden_row_controls_at_least_width(dialog: ParameterDialog) -> list[str]:
     """
 
     dialog.show()
-    QApplication.processEvents()
-    pump_until(lambda: False, timeout=0.05)
+    _settle_geometry(dialog)
     opening_height = dialog.height()
     scroll_area = dialog.findChild(QScrollArea)
     assert scroll_area is not None, "the parameter dialog has no scroll area"
