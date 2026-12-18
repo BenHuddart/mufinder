@@ -1,4 +1,4 @@
-"""View > Project Navigator: hiding and showing the navigator, Ctrl+B and the remembered choice."""
+"""View > Project Navigator: hiding and showing the navigator, Ctrl+B and project defaults."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 
 from mufinder.settings import application_settings
 from mufinder.app.main_window import MainWindow
-from mufinder.app.navigator_panel import SHOWN_SETTINGS_KEY, WIDTH_SETTINGS_KEY
+from mufinder.app.navigator_panel import WIDTH_SETTINGS_KEY
 from mufinder.app.project_navigator import ProjectNavigator
 from tests.support.main_window import empty_project
 from tests.support.qt import press_key, shown_text
@@ -106,7 +106,7 @@ def test_without_a_project_the_action_is_disabled_and_the_navigator_hidden(
 
     assert not _navigator(window).isVisible()
     assert _view_action(window).isChecked()
-    assert application_settings().value(SHOWN_SETTINGS_KEY) is None
+    assert application_settings().value("ui/project_navigator_shown") is None
 
 
 def test_the_action_hides_and_shows_the_navigator(open_window: MainWindow) -> None:
@@ -165,59 +165,32 @@ def test_showing_the_navigator_gives_it_focus(open_window: MainWindow) -> None:
     assert QApplication.focusWidget() is _navigator_list(open_window)
 
 
-def test_the_choice_is_saved_and_restored_after_a_restart(
-    open_window: MainWindow, tmp_path: Path
-) -> None:
-    _trigger(open_window)
-    open_window.close()
-    QApplication.processEvents()
-
-    restarted = _shown(MainWindow())
-    try:
-        assert not _view_action(restarted).isChecked()
-        assert not _view_action(restarted).isEnabled()
-
-        assert restarted.open_project(tmp_path / "Alpha.mufinder")
-        QApplication.processEvents()
-        assert not _navigator(restarted).isVisible()
-        assert _view_action(restarted).isEnabled()
-        assert not _view_action(restarted).isChecked()
-        # With the navigator hidden, a project opens with focus in the page.
-        assert _focus_is_in_page(restarted)
-
-        _trigger(restarted)
-        assert _navigator(restarted).isVisible()
-    finally:
-        restarted.hide()
-
-
-def test_a_project_opened_before_the_window_shows_starts_with_focus_in_the_page(
+def test_a_project_opened_before_the_window_shows_ignores_saved_visibility(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    application_settings().setValue(SHOWN_SETTINGS_KEY, False)
+    application_settings().setValue("ui/project_navigator_shown", False)
     window = MainWindow()
     try:
-        # As the command line opens a project, before the window is on screen.
         assert window.open_project(empty_project(tmp_path))
         _shown(window)
 
-        assert not _navigator(window).isVisible()
-        assert _focus_is_in_page(window)
+        assert _navigator(window).isVisible()
+        assert QApplication.focusWidget() is _navigator_list(window)
     finally:
         window.hide()
 
 
-def test_setting_the_action_from_code_hides_the_navigator_and_saves_the_choice(
+def test_setting_the_action_from_code_hides_the_navigator_without_saving_the_choice(
     open_window: MainWindow,
 ) -> None:
     _view_action(open_window).setChecked(False)
     QApplication.processEvents()
 
     assert not _navigator(open_window).isVisible()
-    assert application_settings().value(SHOWN_SETTINGS_KEY) in (False, "false")
+    assert application_settings().value("ui/project_navigator_shown") is None
 
 
-def test_a_hidden_navigator_stays_hidden_when_another_project_opens(
+def test_a_hidden_navigator_returns_when_another_project_opens(
     open_window: MainWindow, tmp_path: Path
 ) -> None:
     _trigger(open_window)
@@ -225,8 +198,8 @@ def test_a_hidden_navigator_stays_hidden_when_another_project_opens(
     assert open_window.open_project(empty_project(tmp_path, "Beta"))
     QApplication.processEvents()
 
-    assert not _navigator(open_window).isVisible()
-    assert not _view_action(open_window).isChecked()
+    assert _navigator(open_window).isVisible()
+    assert _view_action(open_window).isChecked()
 
 
 def test_pages_still_open_with_the_navigator_hidden(open_window: MainWindow) -> None:
@@ -256,17 +229,3 @@ def test_hiding_keeps_the_saved_width_and_showing_restores_it(
     finally:
         window.close()
     assert int(application_settings().value(WIDTH_SETTINGS_KEY)) == 260
-
-
-def test_a_window_with_the_navigator_hidden_measures_its_minimum_without_it(
-    qapp: QApplication,
-) -> None:
-    shown = MainWindow()
-    application_settings().setValue(SHOWN_SETTINGS_KEY, False)
-    hidden = MainWindow()
-    try:
-        # A narrow window saved with the navigator hidden reopens as narrow.
-        assert hidden.minimumWidth() <= shown.minimumWidth() - ProjectNavigator.MINIMUM_WIDTH
-    finally:
-        shown.close()
-        hidden.close()

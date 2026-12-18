@@ -5,16 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeySequence, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDockWidget, QPushButton, QScrollArea, QWidget
 import pytest
 
-from mufinder.settings import application_settings
 from mufinder.app import workflow_table_utils
 from mufinder.app.job_dashboard_tray import (
-    COLLAPSED_SETTINGS_KEY,
     TRAY_HEIGHT_SHARE,
     ClippablePageArea,
     job_summary_sentence,
@@ -309,13 +307,8 @@ def test_the_toggle_does_nothing_while_the_tray_is_closed(window, service) -> No
 # --- No jobs listed ---------------------------------------------------------------
 
 
-def _stored_fold():
-    return application_settings().value(COLLAPSED_SETTINGS_KEY)
-
-
 def test_with_no_jobs_the_tray_is_its_strip_and_its_toggle_does_nothing(window) -> None:
     tray = _tray(window)
-    stored = _stored_fold()
     assert tray.is_empty() and tray.is_collapsed() and not tray.is_folded()
     assert _dock(window).height() == _strip_height(window)
     assert _table(window).isHidden()
@@ -329,7 +322,6 @@ def test_with_no_jobs_the_tray_is_its_strip_and_its_toggle_does_nothing(window) 
 
     # Nothing opened, and an empty tray records no fold.
     assert tray.is_collapsed() and not tray.is_folded()
-    assert _stored_fold() == stored
 
 
 def test_the_first_job_opens_the_tray_and_the_last_leaving_takes_it_back_to_its_strip(
@@ -368,7 +360,6 @@ def test_a_folded_tray_stays_folded_when_jobs_come_and_go(window, service) -> No
 
     assert tray.is_folded() and tray.is_collapsed()
     assert _dock(window).height() == _strip_height(window)
-    assert _stored_fold() in (True, "true")
 
 
 def test_a_filter_that_hides_every_job_leaves_the_tray_open(window, service) -> None:
@@ -404,11 +395,10 @@ def test_focus_moves_to_show_dismissed_when_the_last_filtered_job_leaves(window,
     assert QApplication.focusWidget() is window._job_dashboard.show_dismissed_box
 
 
-def test_opening_a_project_with_no_jobs_takes_the_tray_to_its_strip_and_keeps_the_fold(
+def test_opening_a_project_with_no_jobs_resets_the_tray_to_its_strip(
     window, service, tmp_path
 ) -> None:
     _add_jobs(window, service, ["failed"])
-    stored = _stored_fold()
     other = service.create_project(tmp_path / "Other.mufinder", "Other").project_root
     assert window.open_project(other)
     _settle()
@@ -416,32 +406,6 @@ def test_opening_a_project_with_no_jobs_takes_the_tray_to_its_strip_and_keeps_th
     tray = _tray(window)
     assert tray.is_collapsed() and not tray.is_folded()
     assert _dock(window).height() == _strip_height(window)
-    assert _stored_fold() == stored
-
-
-@pytest.mark.parametrize("stored", [True, False])
-def test_the_stored_fold_is_read_and_left_as_it_is(
-    restore_app_theme, qapp, tmp_path, stored
-) -> None:
-    # The key and its values are those every earlier version reads and writes.
-    application_settings().setValue(COLLAPSED_SETTINGS_KEY, stored)
-    service = ProjectService()
-    project = service.create_project(tmp_path / "F.mufinder", "F").project_root
-    window = MainWindow()
-    window.resize(*WINDOW_SIZE)
-    window.show()
-    try:
-        assert window.open_project(project)
-        _settle()
-        _add_jobs(window, service, ["failed"])
-        tray = window._job_tray
-        assert tray.is_folded() is stored
-        assert tray.is_collapsed() is stored
-        assert application_settings().value(COLLAPSED_SETTINGS_KEY) in (
-            (True, "true") if stored else (False, "false")
-        )
-    finally:
-        window.hide()
 
 
 # --- Fitting ----------------------------------------------------------------------
@@ -901,6 +865,7 @@ def _open_with_jobs(tmp_path: Path, count: int) -> MainWindow:
     window.resize(1280, 945)
     window.show()
     assert window.open_project(document.project_root)
+    _tray(window).set_collapsed(False)
     _settle()
     assert pump_until(lambda: _page_area(window).is_clipped())
     _settle()
@@ -1018,100 +983,36 @@ def test_opening_a_job_collapses_the_tray_only_while_it_clips_the_page(window, s
     assert not _page_area(window).is_clipped()
 
 
-# --- Remembering ------------------------------------------------------------------
-
-
-def _restarted(window: MainWindow, project: Path) -> MainWindow:
-    window.close()
-    QApplication.processEvents()
-    restarted = MainWindow()
-    restarted.resize(*WINDOW_SIZE)
-    restarted.show()
-    assert restarted.open_project(project)
-    _settle()
-    return restarted
-
-
-def test_the_collapsed_state_survives_a_restart(window, service, tmp_path) -> None:
+@pytest.mark.parametrize("count", [0, 4, 40])
+def test_project_opens_at_strip_height_from_the_first_paint(window, service, tmp_path, count):
+    document = service.create_project(tmp_path / "Saved.mufinder", "Saved")
+    for index in range(count):
+        add_dashboard_job(service, document, f"j{index}", "failed")
+    service.save_project(document)
     _add_jobs(window, service, ["failed"])
-    _toggle(window).click()
-    _settle()
-    assert application_settings().value(COLLAPSED_SETTINGS_KEY) in (True, "true")
+    dock = _dock(window)
+    heights = []
 
-    restarted = _restarted(window, tmp_path / "Tray.mufinder")
+    class PaintWatch(QObject):
+        def eventFilter(self, obj, event):
+            if (
+                event.type() == QEvent.Type.Paint
+                and window._document is not None
+                and window._document.project_root == document.project_root
+            ):
+                heights.append(dock.height())
+            return False
+
+    watch = PaintWatch()
+    dock.installEventFilter(watch)
     try:
-        assert restarted._job_tray.is_folded()
-        assert restarted._job_tray.is_collapsed()
-        assert _dock(restarted).height() == _strip_height(restarted)
-        assert _toggle(restarted).accessibleName() == "Expand Job Dashboard"
-    finally:
-        restarted.hide()
-
-
-def test_the_tray_starts_expanded_with_a_garbled_collapsed_setting(qapp, tmp_path) -> None:
-    application_settings().setValue(COLLAPSED_SETTINGS_KEY, "not a bool")
-    project = ProjectService().create_project(tmp_path / "G.mufinder", "G").project_root
-    window = MainWindow()
-    window.resize(*WINDOW_SIZE)
-    window.show()
-    try:
-        assert window.open_project(project)
+        assert window.open_project(document.project_root)
         _settle()
-        assert not window._job_tray.is_folded()
+        assert heights and set(heights) == {_strip_height(window)}
+        assert _table(window).isHidden()
+        assert _table(window).rowCount() == count
     finally:
-        window.hide()
-
-
-@pytest.mark.parametrize("where", ["floating", "top"])
-def test_a_saved_floating_or_top_dock_comes_back_docked_at_the_bottom(
-    qapp, tmp_path, where
-) -> None:
-    project = ProjectService().create_project(tmp_path / "S.mufinder", "S").project_root
-    first = MainWindow()
-    first.resize(*WINDOW_SIZE)
-    first.show()
-    assert first.open_project(project)
-    _settle()
-    dock = _dock(first)
-    dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-    dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetFloatable)
-    if where == "floating":
-        dock.setFloating(True)
-    else:
-        first.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, dock)
-    _settle()
-    application_settings().setValue(MainWindow._MAIN_WINDOW_STATE_KEY, first.saveState())
-    first.hide()
-
-    restarted = MainWindow()
-    restarted.resize(*WINDOW_SIZE)
-    restarted.show()
-    try:
-        assert restarted.open_project(project)
-        _settle()
-        restored = _dock(restarted)
-        assert not restored.isFloating()
-        assert restarted.dockWidgetArea(restored) == Qt.DockWidgetArea.BottomDockWidgetArea
-        assert restored.isVisible()
-    finally:
-        restarted.hide()
-
-
-def test_a_saved_window_state_with_no_dock_still_shows_the_tray(qapp, tmp_path) -> None:
-    application_settings().setValue(MainWindow._MAIN_WINDOW_STATE_KEY, QByteArray(b"garbage"))
-    project = ProjectService().create_project(tmp_path / "B.mufinder", "B").project_root
-    window = MainWindow()
-    window.resize(*WINDOW_SIZE)
-    window.show()
-    try:
-        assert window.open_project(project)
-        _settle()
-        assert _dock(window).isVisible()
-        assert window.dockWidgetArea(_dock(window)) == Qt.DockWidgetArea.BottomDockWidgetArea
-        # A new project lists no jobs, so the tray is its strip.
-        assert _dock(window).height() == _strip_height(window)
-    finally:
-        window.hide()
+        dock.removeEventFilter(watch)
 
 
 # --- Filtering by state -------------------------------------------------------------
@@ -1315,8 +1216,15 @@ def test_a_restart_starts_with_no_count_ticked(window, service, tmp_path) -> Non
     service.save_project(window._document)
     _tick(window, "failed")
 
-    restarted = _restarted(window, tmp_path / "Tray.mufinder")
+    window.close()
+    QApplication.processEvents()
+    restarted = MainWindow()
     try:
+        restarted.resize(*WINDOW_SIZE)
+        restarted.show()
+        assert restarted.open_project(tmp_path / "Tray.mufinder")
+        _settle()
+        assert restarted._job_tray.is_collapsed()
         assert restarted._job_dashboard.state_filter() == ()
         assert _listed_labels(restarted) == ["j0", "j1"]
         assert not _count(restarted, "failed").isChecked()

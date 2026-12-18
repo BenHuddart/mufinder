@@ -158,10 +158,17 @@ def test_the_title_follows_the_project(window: MainWindow, tmp_path: Path) -> No
     assert window.windowTitle() == "Beta — MuFinder"
 
 
-def test_a_failed_open_leaves_the_title(window: MainWindow, tmp_path: Path) -> None:
+def test_a_failed_open_preserves_the_title_and_layout(
+    open_window: MainWindow, tmp_path: Path
+) -> None:
+    window = open_window
+    _action(window, "View", "Project navigator").trigger()
+    _action(window, "View", "Job Dashboard").trigger()
     assert not window._open_project_from_path(tmp_path / "missing.mufinder", show_errors=False)
 
-    assert window.windowTitle() == "MuFinder"
+    assert window.windowTitle() == "Alpha — MuFinder"
+    assert not window._project_navigator.isVisible()
+    assert not _dock(window).isVisible()
 
 
 # --- View > Job Dashboard -------------------------------------------------------
@@ -183,19 +190,24 @@ def test_the_view_action_brings_back_a_closed_dashboard(open_window: MainWindow)
     assert action.isChecked()
 
 
-def test_a_closed_dashboard_stays_closed_when_another_project_opens(
-    open_window: MainWindow, tmp_path: Path
-) -> None:
+@pytest.mark.parametrize("create", [True, False])
+def test_project_change_shows_both_panels(open_window, tmp_path, monkeypatch, create):
     window = open_window
-    _action(window, "View", "Job Dashboard").trigger()
-    QApplication.processEvents()
+    for name in ("Job Dashboard", "Project navigator"):
+        _action(window, "View", name).trigger()
     assert not _dock(window).isVisible()
-
-    assert window.open_project(empty_project(tmp_path, "Beta"))
+    assert not window._project_navigator.isVisible()
+    if create:
+        answer_new_project(monkeypatch, "Beta", location=tmp_path)
+        window._new_project()
+    else:
+        assert window.open_project(empty_project(tmp_path, "Beta"))
     QApplication.processEvents()
-
-    assert not _dock(window).isVisible()
-    assert not _action(window, "View", "Job Dashboard").isChecked()
+    assert window._project_navigator.isVisible()
+    assert _dock(window).isVisible()
+    assert window._job_tray.is_collapsed()
+    for name in ("Job Dashboard", "Project navigator"):
+        assert _action(window, "View", name).isChecked()
 
 
 def test_minimising_the_window_is_not_closing_the_dashboard(open_window: MainWindow) -> None:
@@ -203,7 +215,6 @@ def test_minimising_the_window_is_not_closing_the_dashboard(open_window: MainWin
 
     window.showMinimized()
     QApplication.processEvents()
-    assert window._jobs_dock_wanted
 
     window.showNormal()
     QApplication.processEvents()
@@ -246,67 +257,28 @@ def test_after_a_restart_the_dashboard_fits_its_rows_not_the_saved_height(
         QApplication.processEvents()
 
         assert _dock(restarted).isVisible()
+        assert restarted._job_tray.is_collapsed()
+        restarted._job_tray.set_collapsed(False)
+        QApplication.processEvents()
+        QApplication.processEvents()
         assert _dock(restarted).height() == restarted._job_tray.fitted_height()
     finally:
         restarted.hide()
 
 
-def test_a_closed_dashboard_stays_closed_after_a_restart(
-    open_window: MainWindow, tmp_path: Path
-) -> None:
+def test_saved_hidden_dock_is_ignored_after_restart(open_window, tmp_path):
     _action(open_window, "View", "Job Dashboard").trigger()
-    QApplication.processEvents()
-
+    settings = application_settings()
+    settings.setValue("ui/main_window_state", open_window.saveState())
+    settings.setValue("ui/job_dashboard_collapsed", False)
     restarted = _restarted(open_window)
     try:
-        # Decided before the pages fill, so it never appears on the way.
-        assert restarted.open_project(tmp_path / "Alpha.mufinder")
-        assert not _dock(restarted).isVisible()
-
-        _action(restarted, "View", "Job Dashboard").trigger()
-        QApplication.processEvents()
-        assert _dock(restarted).isVisible()
-        assert _dock(restarted).height() > 0
-    finally:
-        restarted.hide()
-
-
-def test_closing_from_the_welcome_page_keeps_the_saved_dashboard(
-    open_window: MainWindow, tmp_path: Path
-) -> None:
-    welcome = _restarted(open_window)
-    assert not _dock(welcome).isVisible()
-
-    restarted = _restarted(welcome)
-    try:
         assert restarted.open_project(tmp_path / "Alpha.mufinder")
         QApplication.processEvents()
         assert _dock(restarted).isVisible()
+        assert restarted._job_tray.is_collapsed()
     finally:
         restarted.hide()
-
-
-def test_a_first_run_saves_no_window_state_from_the_welcome_page(window: MainWindow) -> None:
-    window.close()
-
-    assert not application_settings().contains(MainWindow._MAIN_WINDOW_STATE_KEY)
-
-
-def test_a_corrupt_saved_state_falls_back_to_the_default(
-    qapp: QApplication, tmp_path: Path
-) -> None:
-    application_settings().setValue(
-        MainWindow._MAIN_WINDOW_STATE_KEY, main_window_module.QByteArray(b"not a window state")
-    )
-
-    window = MainWindow()
-    window.show()
-    try:
-        assert window.open_project(empty_project(tmp_path))
-        QApplication.processEvents()
-        assert _dock(window).isVisible()
-    finally:
-        window.hide()
 
 
 # --- Closing --------------------------------------------------------------------
