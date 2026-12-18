@@ -1926,7 +1926,45 @@ def test_keyword_whose_unit_differs_from_its_label_keeps_the_unit_beside_the_edi
 
     assert keyword_unit_in_label(spec) is False
     editor = PhysicalParamEditor(spec)
-    assert [label.text() for label in editor.findChildren(QLabel)] == ["ha/bohr"]
+    assert [label.text() for label in editor.findChildren(QLabel)] == ["Ha/bohr"]
+    editor.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("file", "name", "shown", "token"),
+    [
+        ("param", "cut_off_energy", "eV", "eV"),
+        ("param", "geom_force_tol", "eV/Å", "eV/ang"),
+        ("param", "geom_disp_tol", "Å", "ang"),
+        ("param", "geom_frequency_est", "cm⁻¹", "cm-1"),
+        ("cell", "kpoint_mp_spacing", "Å⁻¹", "1/ang"),
+    ],
+)
+def test_physical_editor_shows_the_unit_in_ui_form_and_keeps_the_castep_token(
+    qapp, file, name, shown, token
+) -> None:
+    from mufinder.app.param_widgets import PhysicalParamEditor
+    from mufinder.castep_io.schema import get_keyword_spec
+
+    spec = get_keyword_spec(file, name)
+    assert spec is not None and spec.unit == token
+    editor = PhysicalParamEditor(spec)
+    editor.set_value(ValueWithUnit(0.5, token))
+
+    assert [label.text() for label in editor.findChildren(QLabel)] == [shown]
+    assert editor.value() == ValueWithUnit(0.5, token)
+    editor.deleteLater()
+
+
+def test_physical_editor_without_a_unit_takes_a_typed_castep_unit(qapp) -> None:
+    from mufinder.app.param_widgets import PhysicalParamEditor
+
+    spec = KeywordSpec(name="custom_length", file="param", kind="scalar", value_type="physical")
+    editor = PhysicalParamEditor(spec)
+    editor.set_value(ValueWithUnit(1.5, "ang"))
+
+    assert editor._unit_edit is not None and editor._unit_edit.text() == "ang"
+    assert editor.value() == ValueWithUnit(1.5, "ang")
     editor.deleteLater()
 
 

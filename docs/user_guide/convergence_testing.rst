@@ -70,7 +70,7 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
 4. **Run the sweep.** Click ``Run all locally`` or ``Run all on cluster``. With
    rows selected the buttons read ``Run selected locally`` / ``Run selected on
    cluster`` and submit only those rows. The ``Status`` column then follows
-   each job, and ``Total Energy (eV)`` and ``Max |Force| (eV/Ang)`` fill in as
+   each job, and ``Total Energy (eV)`` and ``Max |Force| (eV/Å)`` fill in as
    jobs complete.
 5. **Examine the results.** When at least two rows have completed with both an
    energy and a force, click ``Examine cutoff convergence``. Set the
@@ -220,7 +220,7 @@ Sweep table
       The row's job status, starting at ``ready``.
    ``Total Energy (eV)``
       The final total energy of the completed job.
-   ``Max |Force| (eV/Ang)``
+   ``Max |Force| (eV/Å)``
       The largest force on any atom in the completed job.
    ``Parameters``
       ``Configure…``, or ``Configured…`` once the row has its own values

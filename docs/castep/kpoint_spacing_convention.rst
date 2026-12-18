@@ -2,13 +2,13 @@ K-point Spacing Convention
 ==========================
 
 CASTEP accepts a Monkhorst-Pack sampling either as an explicit
-``KPOINT_MP_GRID`` or as a ``KPOINT_MP_SPACING`` in 1/Ang from which it derives
+``KPOINT_MP_GRID`` or as a ``KPOINT_MP_SPACING`` in Å⁻¹ from which it derives
 the grid. MuFinder converts in both directions in
 ``mufinder.science.kpoint_grids`` and guarantees that every spacing it reports
 for a grid reproduces that grid when written to a ``.cell`` file.
 
 Throughout, ``|b_i|`` is the length of reciprocal lattice vector ``i``
-including the factor of 2π, ``s`` is a spacing in 1/Ang and ``N_i`` is the grid
+including the factor of 2π, ``s`` is a spacing in Å⁻¹ and ``N_i`` is the grid
 count along axis ``i``.
 
 Spacing to grid
@@ -91,7 +91,7 @@ Where spacings appear
 ---------------------
 
 - **Convergence examiner results.** A k-point recommendation reads
-  ``Recommended k-point grid: ... (spacing s 1/Ang)``, with ``s`` from
+  ``Recommended k-point grid: ... (spacing s Å⁻¹)``, with ``s`` from
   ``spacing_from_grid`` on the swept cell (see :doc:`/user_guide/convergence_criteria`).
 - **Per-grid annotations.** The examiner and the convergence overview label
   each grid with its spacing. ``(1, 1, 1)`` is never labelled, and a grid whose

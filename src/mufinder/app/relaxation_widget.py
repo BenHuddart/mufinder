@@ -56,9 +56,9 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
         "Supercell",
         "Fix cell",
         "Status",
-        "a (Ang)",
-        "b (Ang)",
-        "c (Ang)",
+        "a (Å)",
+        "b (Å)",
+        "c (Å)",
         "Parameters",
         "",
     )

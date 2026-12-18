@@ -330,7 +330,7 @@ def test_species_labels_are_told_apart_by_their_full_label() -> None:
         (
             cell_text("rutile", kpoints="KPOINT_MP_SPACING 0.03 1/bohr"),
             param_text(),
-            "KPOINT_MP_SPACING is not in 1/ang",
+            "KPOINT_MP_SPACING is not in Å⁻¹",
         ),
         (
             cell_text("rutile_h_hmu").replace("H:mu", "Qq"),

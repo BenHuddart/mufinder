@@ -121,7 +121,7 @@ def test_pinned_sites_fill_the_table_in_both_charge_states(qapp, tmp_path: Path)
         "Site",
         "Charge state",
         "Wyckoff",
-        "dE (eV)",
+        "ΔE (eV)",
     ]
     assert _cells(home) == [
         ["Site 1", "Positive muon", "3c", "0.000"],

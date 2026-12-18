@@ -113,6 +113,16 @@ def test_info_for_a_block_reads_plainly(qapp) -> None:
     dialog.close()
 
 
+def test_info_shows_the_unit_in_ui_form(qapp) -> None:
+    spec = get_keyword_spec("param", "geom_force_tol")
+    assert spec is not None and spec.unit == "eV/ang"
+
+    dialog = ParameterHelpDialog(spec)
+
+    assert "Unit: eV/Å" in _summary(dialog)
+    dialog.close()
+
+
 def test_info_for_an_exclusive_keyword_names_the_alternative(qapp) -> None:
     cutoff = get_keyword_spec("param", "cut_off_energy")
     precision = get_keyword_spec("param", "basis_precision")

@@ -1062,7 +1062,7 @@ def test_relaxed_with_reads_the_row_s_cell_and_the_relaxation_s_files(project, t
     folder = tmp_path / job.label
     folder.mkdir()
     (folder / f"{job.label}.param").write_text(
-        "xc_functional : PBE\ncut_off_energy : 700 eV\n", encoding="utf-8"
+        "xc_functional : PBE\ncut_off_energy : 700 ev\n", encoding="utf-8"
     )
     (folder / f"{job.label}.cell").write_text(
         "%BLOCK LATTICE_CART\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n"

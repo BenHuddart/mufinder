@@ -23,10 +23,23 @@ from mufinder.castep_io.gui_metadata import (
     make_block_section,
     make_keyword_assignment,
     normalize_gui_value,
+    unit_display_text,
     validate_gui_values,
 )
+from mufinder.castep_io.catalog_overrides import KEYWORD_OVERRIDES
+from mufinder.castep_io.cell_writer import write_cell
+from mufinder.castep_io.param_writer import write_param
 from mufinder.castep_io.schema import KeywordSpec, get_keyword_spec
-from mufinder.castep_io.types import BlockSection, KeywordAssignment, ValueWithUnit
+from mufinder.castep_io.types import (
+    AtomicPosition,
+    BlockSection,
+    CellFile,
+    LatticeABC,
+    KeywordAssignment,
+    ParamFile,
+    PositionBlock,
+    ValueWithUnit,
+)
 from tests.support.golden_inputs import pinned_starter_catalog
 
 
@@ -328,3 +341,75 @@ def test_a_keyword_left_out_runs_with_its_metadata_default() -> None:
     assert keyword_default_gui_value("spin_polarized") is None
     assert keyword_default_gui_value("SPIN_POLARIZED") is None
     assert keyword_default_gui_value("not_a_castep_keyword") is None
+
+
+@pytest.mark.parametrize(
+    ("unit", "shown"),
+    [
+        ("ang", "Å"),
+        ("1/ang", "Å⁻¹"),
+        ("eV/ang", "eV/Å"),
+        ("ev/ang**2", "eV/Å²"),
+        ("cm-1", "cm⁻¹"),
+        ("eV", "eV"),
+        ("ha", "Ha"),
+        ("ha/bohr", "Ha/bohr"),
+        (" GPa ", "GPa"),
+        # CASTEP's geometry table writes the angstrom as ``A``.
+        ("eV/A", "eV/Å"),
+        ("furlong", "furlong"),
+    ],
+)
+def test_unit_display_text_shows_castep_units_in_the_ui_form(unit, shown) -> None:
+    assert unit_display_text(unit) == shown
+
+
+def test_every_unit_mufinder_writes_has_a_ui_form() -> None:
+    units = {
+        str(entry["unit"])
+        for overrides in KEYWORD_OVERRIDES.values()
+        for entry in overrides.values()
+        if entry.get("unit")
+    }
+    assert {"1/ang", "eV/ang", "ang", "cm-1"} <= units
+    for unit in units:
+        shown = unit_display_text(unit)
+        assert "ang" not in shown and "-1" not in shown and "**" not in shown, unit
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "written"),
+    [
+        ("cut_off_energy", 500.0, "CUT_OFF_ENERGY : 500 eV"),
+        ("geom_force_tol", 0.05, "GEOM_FORCE_TOL : 0.05 eV/ang"),
+        ("geom_disp_tol", 0.001, "GEOM_DISP_TOL : 0.001 ang"),
+        ("geom_frequency_est", 50.0, "GEOM_FREQUENCY_EST : 50 cm-1"),
+        ("geom_stress_tol", 0.1, "GEOM_STRESS_TOL : 0.1 GPa"),
+        ("md_delta_t", 1.0, "MD_DELTA_T : 1 fs"),
+        ("md_temperature", 300.0, "MD_TEMPERATURE : 300 K"),
+    ],
+)
+def test_written_param_keeps_the_castep_unit_token(name, value, written) -> None:
+    """The display form is the screen's only: ``.param`` files keep CASTEP's token."""
+
+    spec = get_keyword_spec("param", name)
+    assert spec is not None
+    assignment = make_keyword_assignment(spec, value)
+    assert assignment is not None
+
+    assert written in write_param(ParamFile(keywords=(assignment,))).splitlines()
+
+
+def test_written_cell_keeps_the_castep_spacing_unit() -> None:
+    spec = get_keyword_spec("cell", "kpoint_mp_spacing")
+    assert spec is not None
+    assignment = make_keyword_assignment(spec, 0.04)
+    assert assignment is not None and isinstance(assignment.value, ValueWithUnit)
+
+    cell = CellFile(
+        lattice_abc=LatticeABC(lengths=(5.43, 5.43, 5.43), angles=(90.0, 90.0, 90.0)),
+        positions_frac=PositionBlock(positions=(AtomicPosition("Si", (0.0, 0.0, 0.0)),)),
+        kpoint_mp_spacing=assignment.value,
+    )
+
+    assert "KPOINT_MP_SPACING 0.04 1/ang" in write_cell(cell).splitlines()

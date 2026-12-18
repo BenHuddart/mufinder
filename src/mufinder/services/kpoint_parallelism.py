@@ -214,7 +214,7 @@ def _count(cell_text: str, param_text: str) -> InitialKpoints:
     elif cell.kpoint_mp_spacing is not None:
         spacing = _spacing_inverse_angstrom(cell.kpoint_mp_spacing)
         if spacing is None:
-            return _unavailable("KPOINT_MP_SPACING is not in 1/ang")
+            return _unavailable("KPOINT_MP_SPACING is not in Å⁻¹")
         try:
             grid = grid_from_spacing(parsed.lattice_vectors, spacing)
         except ValueError:

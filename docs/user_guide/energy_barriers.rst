@@ -1119,7 +1119,7 @@ path's dialog as an added row.
 .. figure:: ../_generated/screenshots/gdru2si2_neb_configuration.webp
    :alt: The Configure NEB parameters dialog for the GdRu2Si2 site 1 to site 2
          path: 1000 eV, a 3 x 3 x 3 grid, 41 images, a force tolerance of
-         0.08 eV/A, 4 task farms, PBE, spin polarised, and the locked TS search
+         0.08 eV/Å, 4 task farms, PBE, spin polarised, and the locked TS search
          method and climbing image.
 
    The NEB settings of the GdRu₂Si₂ band. The 40 images entered are rounded up

@@ -653,8 +653,8 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
 .. figure:: ../_generated/screenshots/n2_phonon_modes.webp
    :alt: The Phonon Modes tab of the phonon analysis window for the alpha-N2
          site, scrolled to the highest modes: the N2 stretches up to
-         2428.7 cm-1, and the three muon modes at 2749.6, 3246.4 and
-         3301.1 cm-1 with their participation highlighted, beside the
+         2428.7 cm⁻¹, and the three muon modes at 2749.6, 3246.4 and
+         3301.1 cm⁻¹ with their participation highlighted, beside the
          supercell with the muon's mode vector.
 
    The ``Phonon modes`` tab for the α-N₂ site of :doc:`/user_guide/examples/alpha_n2`,

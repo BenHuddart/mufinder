@@ -63,7 +63,10 @@ Each row has, from left to right:
   short description, its CASTEP keyword and, where they apply, its unit, its
   default and the parameters it cannot be set with;
 - its value, in a control that suits it: a number with its unit, a list to
-  choose from, a check box, or three numbers for a grid;
+  choose from, a check box, or three numbers for a grid. Units are shown as
+  ``Å``, ``Å⁻¹``, ``eV/Å`` and ``cm⁻¹``; the input files keep CASTEP's own
+  spelling (``ang``, ``1/ang``, ``eV/ang``, ``cm-1``), and a field where you
+  type a unit takes that spelling;
 - a remove button, on a parameter you added only;
 - ``Reset``, on a row you have changed only (see `Reset`_).
 

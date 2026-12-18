@@ -28,7 +28,7 @@ quantity:
      - 0.001
      - 1e-12
      - 1
-   * - ``Force`` (eV/Ang)
+   * - ``Force`` (eV/Å)
      - largest force on any atom
      - 0.05
      - 0.00001
@@ -154,13 +154,13 @@ The results are a list of labelled rows, grouped by blank lines:
 
 .. code-block:: text
 
-   Thresholds          energy 0.001 eV/atom, force 0.05 eV/Ang
+   Thresholds          energy 0.001 eV/atom, force 0.05 eV/Å
    Reference           800 eV, the finest cutoff in the sweep
 
    Energy              converged at 600 eV
                        within 0.00082 eV/atom of 800 eV, as is every finer cutoff
    Force               converged at 600 eV
-                       within 0.023 eV/Ang of 800 eV, as is every finer cutoff
+                       within 0.023 eV/Å of 800 eV, as is every finer cutoff
 
    Sweep length        long enough
                        800 eV is within 0.00001 eV/atom of the fitted limit
@@ -170,7 +170,7 @@ The results are a list of labelled rows, grouped by blank lines:
 The first line of each row is the result and the second explains it. A ``Stress``
 row follows ``Force`` when stress is included, and a ``Notes`` row ends the list
 when the sweep has caveats. A k-point sweep has no ``Sweep length`` row, names
-grids rather than cutoffs (``converged at 4 x 4 x 6 (spacing 0.06289 1/Ang)``), and
+grids rather than cutoffs (``converged at 4 x 4 x 6 (spacing 0.06289 Å⁻¹)``), and
 adds under ``Reference`` that a sweep should extend beyond the grid it is meant to
 certify. A ``too short`` sweep length and a recommendation of ``none`` are shown in
 the warning colour.
@@ -185,7 +185,7 @@ The plot
 The plot shows what the criterion compares. Its energy panel, above a force panel,
 plots each point's energy per atom minus that of the reference point, ``ΔE`` in
 meV/atom, so the reference sits at zero. The force panel plots the max force minus
-the reference point's, in eV/Ang, and, when stress is used, a second axis plots the
+the reference point's, in eV/Å, and, when stress is used, a second axis plots the
 max stress minus the reference point's, in GPa. Each panel shades its threshold as a
 band about zero (``Threshold ±1 meV/atom`` for the default 0.001 eV/atom): a point is
 within the threshold when it lies inside the band, and converged when it and every
@@ -232,7 +232,7 @@ for example ``Fitted limit, 0.25 meV/atom below the fitted curve at 800 eV``. Th
 longest tail of the sweep that it follows to within a quarter of the threshold, so a
 tighter threshold can fit a shorter tail and move the limit. For a k-point sweep the horizontal axis is the ``Number of k-points``, the
 product ``a x b x c`` of the grid divisions, on a logarithmic scale; a second axis
-along the top marks round ``K-point spacing (1/Ang)`` values at the matching
+along the top marks round ``K-point spacing (Å⁻¹)`` values at the matching
 positions.
 
 Hover a point for its details: its value on a cutoff plot, its grid on a k-point
@@ -248,7 +248,7 @@ Using a grid as a k-point spacing
 ---------------------------------
 
 For a k-point recommendation the result line also gives the grid's spacing,
-``(spacing s 1/Ang)``. For a grid that CASTEP's spacing rule can produce on the swept
+``(spacing s Å⁻¹)``. For a grid that CASTEP's spacing rule can produce on the swept
 cell, which includes every grid from ``Generate from spacing…``, this is the largest
 ``KPOINT_MP_SPACING`` that reproduces the grid, so it can be copied into a ``.cell``
 file. A grid entered by hand may not be one the rule can produce; it still shows a

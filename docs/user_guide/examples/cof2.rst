@@ -240,8 +240,8 @@ the whole complex, which adds the 0.036 eV of the fluorines' symmetric stretch
 :doc:`/user_guide/quantum_corrections_theory`).
 
 .. figure:: ../../_generated/screenshots/phonon_analysis_window.webp
-   :alt: The phonon analysis window listing the host modes below 600 cm-1 and
-         the three muon modes at 3076, 3473 and 4570 cm-1.
+   :alt: The phonon analysis window listing the host modes below 600 cm⁻¹ and
+         the three muon modes at 3076, 3473 and 4570 cm⁻¹.
 
    The phonon modes of the 4c site, with the lower bend selected.
 

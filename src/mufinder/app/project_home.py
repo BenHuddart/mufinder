@@ -59,7 +59,7 @@ RECENT_ACTIVITY_ENTRIES = 5
 
 JOURNAL_ROUTE = "provenance_log"
 
-SITE_HEADERS = ("Site", "Charge state", "Wyckoff", "dE (eV)")
+SITE_HEADERS = ("Site", "Charge state", "Wyckoff", "ΔE (eV)")
 #: The site table always shows this many rows, and scrolls past the larger number.
 MIN_SITE_ROWS = 3
 MAX_SITE_ROWS = 10

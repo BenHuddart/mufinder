@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QTextEdit, QVBoxLayout, QWidget
 
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.app.theme import style_section_title
 from mufinder.castep_io.gui_metadata import exclusive_partner_labels
 from mufinder.castep_io.schema import KeywordSpec
@@ -66,7 +67,7 @@ def parameter_help_summary(spec: KeywordSpec) -> list[str]:
         lines.append(description)
     lines.append(f"CASTEP keyword: {spec.name.upper()}")
     if spec.unit:
-        lines.append(f"Unit: {spec.unit}")
+        lines.append(f"Unit: {unit_display_text(spec.unit)}")
     if spec.default_value is not None:
         lines.append(f"Default: {_default_text(spec.default_value, widget_hint=spec.widget_hint)}")
     exclusive = exclusive_sentence(exclusive_partner_labels(spec))

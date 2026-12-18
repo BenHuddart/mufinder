@@ -1169,7 +1169,7 @@ def wavevector_rlu_from_inverse_angstrom(
 
     value = float(magnitude)
     if not np.isfinite(value) or abs(value) <= _Q_COEFF_TOLERANCE:
-        raise MagneticStructureError("the wavevector must be a non-zero number of inverse Angstrom")
+        raise MagneticStructureError("the wavevector must be a non-zero number of Å⁻¹")
     k_cartesian = value * q_cartesian_direction(lattice_vectors, direction_rlu)
     q = cartesian_to_reciprocal(
         k_cartesian / (2.0 * np.pi), lattice_vectors, error=MagneticStructureError

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.theme import style_section_title, track_item_view_corners
 from mufinder.castep_io.schema import BlockColumnSpec, BlockSchema, KeywordSpec
@@ -38,14 +39,14 @@ def summarize_block_value(spec: KeywordSpec, value: BlockSection | None) -> str:
 
     schema = spec.block_schema
     if schema is not None and schema.summary_mode == "matrix3":
-        prefix = f"{value.unit} " if value.unit else ""
+        prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
         return f"{prefix}3x3 matrix"
     if schema is not None and schema.summary_mode == "matrix2":
-        prefix = f"{value.unit} " if value.unit else ""
+        prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
         return f"{prefix}2-row matrix"
 
     row_count = len(value.rows)
-    prefix = f"{value.unit} " if value.unit else ""
+    prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
     noun = "row" if row_count == 1 else "rows"
     return f"{prefix}{row_count} {noun}"
 

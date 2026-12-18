@@ -14,7 +14,7 @@ def format_convergence_criteria(
     """Return formatted convergence criteria text.
 
     The ``stress_threshold`` argument is optional. When supplied it is appended
-    as a ``dS <= X GPa`` clause, matching the convention used by CASTEP's
+    as a ``ΔS ≤ X GPa`` clause, matching the convention used by CASTEP's
     ``GEOM_STRESS_TOL`` keyword.
     """
 
@@ -22,16 +22,16 @@ def format_convergence_criteria(
         return "Not set"
 
     energy_text = (
-        f"dE <= {float(energy_threshold):.6g} eV/atom"
+        f"ΔE ≤ {float(energy_threshold):.6g} eV/atom"
         if energy_threshold is not None
-        else "dE <= n/a"
+        else "ΔE ≤ n/a"
     )
     force_text = (
-        f"dF <= {float(force_threshold):.6g} eV/Ang" if force_threshold is not None else "dF <= n/a"
+        f"ΔF ≤ {float(force_threshold):.6g} eV/Å" if force_threshold is not None else "ΔF ≤ n/a"
     )
     parts = [energy_text, force_text]
     if stress_threshold is not None:
-        parts.append(f"dS <= {float(stress_threshold):.6g} GPa")
+        parts.append(f"ΔS ≤ {float(stress_threshold):.6g} GPa")
     return ", ".join(parts)
 
 

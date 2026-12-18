@@ -182,7 +182,7 @@ class _ChargeStatePanel(QFrame):
         empty_layout.addStretch(1)
 
         self._table = create_workflow_table(
-            ("Site", "dE (eV)", "Fractional position", "Wyckoff"),
+            ("Site", "ΔE (eV)", "Fractional position", "Wyckoff"),
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
             corner_style="tabbed",
             accessible_name="Muon Sites",

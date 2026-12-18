@@ -206,7 +206,7 @@ def test_relaxation_analysis_add_dialog_shows_relative_energies(qapp) -> None:
 
     assert (
         dialog._table.horizontalHeaderItem(dialog._ENERGY_COLUMN).text()
-        == "dE vs workspace min (eV)"
+        == "ΔE vs workspace min (eV)"
     )
     assert dialog._table.item(0, dialog._ENERGY_COLUMN).text() == "0.00000"
     assert dialog._table.item(1, dialog._ENERGY_COLUMN).text() == "-0.25000"

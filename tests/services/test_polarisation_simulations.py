@@ -521,7 +521,7 @@ def test_nuclear_widths_are_summed_at_each_field_position(tmp_path: Path) -> Non
         ([], "at least one"),
         ([SimulationSource("ws-missing", "", "Gone")], "Gone has no field results"),
         ([SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "", weight=0.0)], "positive weight"),
-        ([SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "", weight=-1.0)], ">= 0"),
+        ([SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "", weight=-1.0)], "≥ 0"),
     ],
 )
 def test_a_simulation_refuses_unusable_sources(document, sources, message: str) -> None:
@@ -816,7 +816,7 @@ def test_a_prepared_simulation_keeps_the_fields_it_was_made_with(document) -> No
 def test_preparing_a_simulation_refuses_what_it_cannot_run(document) -> None:
     with pytest.raises(PolarisationError, match="select at least one field result"):
         prepare_polarisation_simulation(document, title="", settings=SETTINGS, sources=[])
-    with pytest.raises(PolarisationError, match="weights must be >= 0"):
+    with pytest.raises(PolarisationError, match="weights must be ≥ 0"):
         prepare_polarisation_simulation(
             document,
             title="",
@@ -2593,7 +2593,7 @@ def test_flatten_weighted_field_results_and_sources_grain_isotropy_warning() -> 
     assert flat_results == [single, triple]
     assert flat_weights == pytest.approx([0.5, 1.5])
 
-    with pytest.raises(PolarisationError, match=">= 0"):
+    with pytest.raises(PolarisationError, match="≥ 0"):
         flatten_weighted_field_results([(-1.0, [single])])
     with pytest.raises(PolarisationError, match="positive weight"):
         flatten_weighted_field_results([(0.0, [single])])

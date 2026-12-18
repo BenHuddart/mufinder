@@ -4478,7 +4478,7 @@ def snap_locus_to_max_clearance(
             low_f, high_f = float(low_val), float(high_val)
             if not (np.isfinite(low_f) and np.isfinite(high_f)) or low_f > high_f:
                 raise EnergyBarrierError(
-                    "Each locus bound pair must contain finite (low, high) values with low <= high."
+                    "Each locus bound pair must contain finite (low, high) values with low ≤ high."
                 )
     opt_result = _optimize_locus_clearance(
         anchor,
@@ -4555,7 +4555,7 @@ def snap_locus_to_uep_optimum(
             low_f, high_f = float(low_val), float(high_val)
             if not (np.isfinite(low_f) and np.isfinite(high_f)) or low_f > high_f:
                 raise EnergyBarrierError(
-                    "Each locus bound pair must contain finite (low, high) values with low <= high."
+                    "Each locus bound pair must contain finite (low, high) values with low ≤ high."
                 )
 
     if mode not in ("auto", "minimum", "maximum", "saddle"):
@@ -5758,7 +5758,7 @@ def nudge_along_transverse_imaginary_mode(
 
     step = float(step_ang)
     if not np.isfinite(step) or step <= 0.0:
-        raise EnergyBarrierError("step_ang must be a positive finite distance in Angstrom.")
+        raise EnergyBarrierError("step_ang must be a positive finite distance in Å.")
     if int(direction_sign) not in (-1, 1):
         raise EnergyBarrierError("direction_sign must be +1 or -1.")
 

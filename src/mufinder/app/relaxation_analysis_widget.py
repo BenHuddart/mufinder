@@ -174,7 +174,7 @@ class RelaxationAnalysisJobDialog(QDialog):
         # Columns are sized by resizeColumnsToContents() in _populate, so this
         # opts out of the shared stretch-to-fill default.
         self._table = create_workflow_table(
-            ("Add", "Relaxation", "dE vs workspace min (eV)", "fX", "fY", "fZ"),
+            ("Add", "Relaxation", "ΔE vs workspace min (eV)", "fX", "fY", "fZ"),
             default_resize_mode=QHeaderView.ResizeMode.Interactive,
             stretch_last_section=False,
             accessible_name=title,
@@ -994,7 +994,7 @@ class RelaxationAnalysisWidget(QWidget):
         splitter.setChildrenCollapsible(False)
         table = QTreeWidget(splitter)
         table.setAccessibleName("Workspace Structures")
-        table.setHeaderLabels(["Site", "Cluster", "Relaxation", "dE (eV)", "fX", "fY", "fZ"])
+        table.setHeaderLabels(["Site", "Cluster", "Relaxation", "ΔE (eV)", "fX", "fY", "fZ"])
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

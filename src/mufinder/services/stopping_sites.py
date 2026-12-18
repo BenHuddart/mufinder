@@ -50,6 +50,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_state_file
 from mufinder.domain.charge_states import (
     MUONIUM_CHARGE_STATE,
@@ -3821,7 +3822,7 @@ def _settings_value_text(value: object, unit: str = "") -> str | None:
     magnitude, value_unit = getattr(value, "value", None), getattr(value, "unit", None)
     if isinstance(magnitude, (int, float)) and value_unit:
         # A parsed ``.param`` value with its unit, such as ``700 eV``.
-        return f"{magnitude:g} {value_unit}"
+        return f"{magnitude:g} {unit_display_text(value_unit)}"
     if isinstance(value, (int, float)):
         return f"{value:g} {unit}".strip()
     if isinstance(value, (list, tuple)):

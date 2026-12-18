@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mufinder.castep_io.cell_parser import GEOMETRY_BLOCKS
-from mufinder.castep_io.gui_metadata import keyword_unit_in_label
+from mufinder.castep_io.gui_metadata import keyword_unit_in_label, unit_display_text
 from mufinder.castep_io.input_diff import (
     InputFileKind,
     comparable_block_lines,
@@ -47,16 +47,6 @@ UNSET_PARAMETER_TEXT = "–"
 #: and its stored row carries no value for the parameter.
 UNAVAILABLE_PARAMETER_TEXT = "Unavailable"
 
-#: Display forms for CASTEP unit tokens, matching ``docs/ui_text.rst``.
-_DISPLAY_UNITS: dict[str, str] = {
-    "ang": "Å",
-    "1/ang": "Å⁻¹",
-    "ev": "eV",
-    "ev/ang": "eV/Å",
-    "ev/ang**2": "eV/Å²",
-    "cm-1": "cm⁻¹",
-}
-
 #: Maximum number of block lines shown inline before condensing to differing rows.
 _MAX_INLINE_BLOCK_LINES = 4
 
@@ -77,11 +67,6 @@ class _JobParameters:
     disk_files: frozenset[InputFileKind]
 
 
-def _display_unit(unit: str) -> str:
-    cleaned = unit.strip()
-    return _DISPLAY_UNITS.get(cleaned.lower(), cleaned)
-
-
 def _parameter_label(canonical_name: str, spec: KeywordSpec | None) -> tuple[str, bool]:
     """Return ``(display_label, label_includes_default_unit)`` for one keyword."""
 
@@ -90,7 +75,7 @@ def _parameter_label(canonical_name: str, spec: KeywordSpec | None) -> tuple[str
     base = (spec.label or "").strip() or canonical_name.upper()
     if not spec.unit:
         return base, False
-    unit_text = _display_unit(spec.unit)
+    unit_text = unit_display_text(spec.unit)
     if keyword_unit_in_label(spec) or f"({unit_text})" in base or f"({spec.unit.strip()})" in base:
         return base, True
     return f"{base} ({unit_text})", True
@@ -120,7 +105,7 @@ def _format_scalar_value(
             and unit.casefold() == spec.unit.strip().casefold()
         ):
             return number
-        return f"{number} {_display_unit(unit)}"
+        return f"{number} {unit_display_text(unit)}"
     if isinstance(value, bool):
         return "True" if value else "False"
     if isinstance(value, int):

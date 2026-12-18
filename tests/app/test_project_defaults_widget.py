@@ -89,7 +89,7 @@ def test_strip_shows_values_and_flags_stale_defaults(qapp) -> None:
     assert strip._xc_value.text() == "PBE"
     assert strip._cutoff_value.text() == "700 eV"
     assert strip._cutoff_value.property("valueState") == "set"
-    assert "dS <= 0.1 GPa" in strip._cutoff_value.toolTip()
+    assert "ΔS ≤ 0.1 GPa" in strip._cutoff_value.toolTip()
     assert strip._kpoint_value.text() == "4 x 4 x 4 (LDA)"
     assert strip._kpoint_value.property("valueState") == "stale"
     assert "Re-run the convergence test" in strip._kpoint_value.toolTip()
@@ -196,7 +196,7 @@ def test_dialog_prefills_values_and_marks_edits_as_manual(qapp) -> None:
     assert dialog.edited_summary() == _summary()
     # A converged default names its criteria and functional, never a method.
     assert dialog._cutoff_detail.text() == (
-        "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang \N{MIDDLE DOT} converged with PBE"
+        "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å \N{MIDDLE DOT} converged with PBE"
     )
 
     dialog._cutoff_value.setText("850")
