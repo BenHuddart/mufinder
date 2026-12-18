@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTabWidget,
     QToolButton,
+    QToolTip,
     QTreeWidget,
     QWidget,
 )
@@ -402,7 +403,14 @@ def _indicator_glyph_path(kind: str, colour: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class MuFinderPalette:
-    """Named UI colors for a single MuFinder appearance mode."""
+    """Named UI colors for a single MuFinder appearance mode.
+
+    Every text colour reads at 4.5:1 or more, and ``border`` and ``seal_gold``
+    at 3:1 or more, on ``bg_primary``, ``bg_surface`` and ``bg_surface_alt``;
+    ``text_disabled``, the text of a disabled control, is exempt from 4.5:1
+    and kept at 3:1, lighter than ``text_muted`` in light mode and darker in
+    dark mode. ``tests/app/test_theme.py`` (``CONTRAST_PAIRS``) checks them.
+    """
 
     mode: str
     bg_primary: str
@@ -411,6 +419,7 @@ class MuFinderPalette:
     border: str
     text_primary: str
     text_muted: str
+    text_disabled: str
     accent: str
     accent_hover: str
     accent_pressed: str
@@ -438,26 +447,27 @@ def light_palette() -> MuFinderPalette:
         bg_primary="#F5EDE0",
         bg_surface="#FDF6EC",
         bg_surface_alt="#EDE0CE",
-        border="#C4AD8F",
+        border="#927C60",
         text_primary="#2C2418",
-        text_muted="#7A6B59",
-        accent="#E02020",
-        accent_hover="#C61D1D",
-        accent_pressed="#A71919",
-        seal_gold="#B8860B",
+        text_muted="#6F614F",
+        text_disabled="#8C7D6B",
+        accent="#C21B1B",
+        accent_hover="#A71919",
+        accent_pressed="#8A1414",
+        seal_gold="#A37604",
         success="#146C43",
-        warning="#A16207",
-        danger="#B91C1C",
-        status_ready="#0369A1",
-        status_defined="#4B5563",
-        status_submitting="#2563EB",
-        status_queued="#A16207",
-        status_running="#2563EB",
-        status_retrieving="#7C3AED",
-        status_stopped="#B45309",
-        status_completed="#15803D",
-        status_failed="#B91C1C",
-        status_cancelled="#6B7280",
+        warning="#8F5604",
+        danger="#A8030E",
+        status_ready="#0268A0",
+        status_defined="#454F5D",
+        status_submitting="#1B58DF",
+        status_queued="#8F5604",
+        status_running="#1B58DF",
+        status_retrieving="#7631E6",
+        status_stopped="#9F4804",
+        status_completed="#027132",
+        status_failed="#A8030E",
+        status_cancelled="#5C6371",
     )
 
 
@@ -469,16 +479,17 @@ def dark_palette() -> MuFinderPalette:
         bg_primary="#0D1B2A",
         bg_surface="#1B2838",
         bg_surface_alt="#243447",
-        border="#3D5068",
+        border="#6A7F99",
         text_primary="#F0E6D3",
-        text_muted="#A09484",
+        text_muted="#A79B8B",
+        text_disabled="#867B6B",
         accent="#E8A838",
         accent_hover="#D49530",
         accent_pressed="#C08528",
         seal_gold="#D4A853",
         success="#34D399",
         warning="#F59E0B",
-        danger="#F87171",
+        danger="#F97272",
         status_ready="#7DD3FC",
         status_defined="#A5B4FC",
         status_submitting="#60A5FA",
@@ -487,7 +498,7 @@ def dark_palette() -> MuFinderPalette:
         status_retrieving="#C4B5FD",
         status_stopped="#FBBF24",
         status_completed="#4ADE80",
-        status_failed="#F87171",
+        status_failed="#F97272",
         status_cancelled="#9CA3AF",
     )
 
@@ -506,6 +517,17 @@ def _contrast_ratio(first: str, second: str) -> float:
         (_relative_luminance(first), _relative_luminance(second)), reverse=True
     )
     return (lighter + 0.05) / (darker + 0.05)
+
+
+def text_on_accent(p: MuFinderPalette) -> str:
+    """Return the colour of text and glyphs drawn on an ``accent`` fill.
+
+    It is the palette's lightest or darkest surface, whichever reads better on
+    the accent: a selected row's text, a highlighted menu item and a ticked
+    box's check use it.
+    """
+
+    return max((p.bg_surface, p.bg_primary), key=lambda ink: _contrast_ratio(ink, p.accent))
 
 
 def _mixed_colour(colour: str, other: str, share: float) -> str:
@@ -1522,7 +1544,9 @@ class PlotSeriesColours:
     Every role but ``label_on_tint``, and every categorical colour, keeps at
     least 3:1 contrast against the plot backgrounds (``bg_primary``,
     ``bg_surface`` and ``bg_surface_alt``), and roles drawn on the same plot stay
-    far enough apart to read as different lines.
+    far enough apart to read as different lines. ``energy``, ``force`` and
+    ``stress`` also colour their axis's label and tick labels, so as text they
+    keep 4.5:1.
     """
 
     energy: str
@@ -1574,7 +1598,7 @@ def plot_series_colours() -> PlotSeriesColours:
     return PlotSeriesColours(
         energy="#1D4ED8",
         force="#B91C1C",
-        stress="#B85C00",
+        stress="#9B4E06",
         displacement="#7C3AED",
         threshold="#A21CAF",
         reference=palette.text_muted,
@@ -1927,7 +1951,14 @@ def _build_palette(palette: MuFinderPalette) -> QPalette:
     qpalette.setColor(QPalette.ColorRole.ButtonText, QColor(palette.text_primary))
     qpalette.setColor(QPalette.ColorRole.BrightText, QColor("#FFFFFF"))
     qpalette.setColor(QPalette.ColorRole.Highlight, QColor(palette.accent))
-    qpalette.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+    qpalette.setColor(QPalette.ColorRole.HighlightedText, QColor(text_on_accent(palette)))
+    disabled = QColor(palette.text_disabled)
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+    ):
+        qpalette.setColor(QPalette.ColorGroup.Disabled, role, disabled)
     return qpalette
 
 
@@ -1938,7 +1969,12 @@ def _base_widget_styles(p: MuFinderPalette) -> str:
         color: {p.text_primary};
     }}
     QWidget:disabled {{
-        color: {p.text_muted};
+        color: {p.text_disabled};
+    }}
+    QToolTip {{
+        background: {p.bg_surface};
+        color: {p.text_primary};
+        border: 1px solid {p.border};
     }}
     QLabel, QCheckBox, QRadioButton {{
         background: transparent;
@@ -2093,7 +2129,7 @@ def clustering_toolbar_stylesheet() -> str:
         QPushButton#clusteringToolbarButton[active="true"] {{
             border-color: {palette.accent_pressed};
             background: {palette.accent};
-            color: #FFFFFF;
+            color: {text_on_accent(palette)};
         }}
         QPushButton#clusteringToolbarButton:checked:hover,
         QPushButton#clusteringToolbarButton[active="true"]:hover {{
@@ -2209,7 +2245,7 @@ def uep_isosurface_layer_button_stylesheet() -> str:
         f"background: {palette.bg_surface};"
         "}"
         "QPushButton#uepIsosurfaceLayerButton:disabled {"
-        f"color: {palette.text_muted};"
+        f"color: {palette.text_disabled};"
         f"background: {palette.bg_surface};"
         "}"
     )
@@ -2394,11 +2430,11 @@ def _input_control_styles(p: MuFinderPalette, arrow_up: str, arrow_down: str) ->
         padding: {SPACING.xs}px {SPACING.sm}px;
         background: {p.bg_surface};
     }}
-    /* A disabled input is drawn muted, so a field that is ignored reads as such. */
+    /* A disabled input takes the disabled colour, so an ignored field reads as such. */
     QLineEdit:disabled, QPlainTextEdit:disabled, QTextEdit:disabled, QSpinBox:disabled,
     QDoubleSpinBox:disabled, QComboBox:disabled {{
         background: {p.bg_surface_alt};
-        color: {p.text_muted};
+        color: {p.text_disabled};
     }}
     QComboBox {{
         padding-right: {_COMBO_ARROW_GUTTER}px;
@@ -2516,11 +2552,14 @@ def _input_control_styles(p: MuFinderPalette, arrow_up: str, arrow_down: str) ->
 
 
 def _item_view_styles(p: MuFinderPalette) -> str:
+    # Grid lines divide cells rather than edge a control, so they are drawn at
+    # half the border's strength; the table's frame keeps the full border.
+    gridline = _mixed_colour(p.border, p.bg_surface, 0.5)
     return f"""
     QTreeWidget, QTableWidget, QListWidget {{
         border: 1px solid {p.border};
         border-radius: {RADIUS.control}px;
-        gridline-color: {p.border};
+        gridline-color: {gridline};
         background: {p.bg_surface};
         alternate-background-color: {p.bg_surface_alt};
     }}
@@ -2849,7 +2888,7 @@ def _magnetic_field_styles(p: MuFinderPalette) -> str:
     }}
     QLineEdit#nuclearDirectionInput:disabled {{
         background: {p.bg_surface};
-        color: {p.text_muted};
+        color: {p.text_disabled};
     }}
     """
 
@@ -3111,7 +3150,7 @@ def _button_styles(p: MuFinderPalette) -> str:
         background: {p.bg_surface_alt};
     }}
     QPushButton:disabled {{
-        color: {p.text_muted};
+        color: {p.text_disabled};
     }}
     /* A row control that will act on the whole multi-row selection. The
        selected row behind it is filled with the accent colour, so the marker
@@ -3156,7 +3195,7 @@ def _button_styles(p: MuFinderPalette) -> str:
        sites) takes the plain disabled button look, so it does not read as clickable. */
     QPushButton#overviewActionButton:disabled {{
         border-color: {p.border};
-        color: {p.text_muted};
+        color: {p.text_disabled};
         font-weight: normal;
     }}
     QPushButton#phononAnimationButton[animationRunning="true"] {{
@@ -3551,13 +3590,13 @@ def _card_and_menu_styles(p: MuFinderPalette) -> str:
     }}
     QMenu::item:selected {{
         background: {p.accent};
-        color: #FFFFFF;
+        color: {text_on_accent(p)};
     }}
-    /* A disabled action is drawn muted and takes no hover highlight, so it
+    /* A disabled action takes the disabled colour and no hover highlight, so it
        never looks clickable; its tooltip says why it is unavailable. */
     QMenu::item:disabled, QMenu::item:disabled:selected {{
         background: transparent;
-        color: {p.text_muted};
+        color: {p.text_disabled};
     }}
     """
 
@@ -3566,8 +3605,9 @@ def _indicator_styles(
     p: MuFinderPalette,
     check_glyph: str,
     check_accent_glyph: str,
-    check_muted_glyph: str,
+    check_disabled_glyph: str,
     dash_glyph: str,
+    dash_disabled_glyph: str,
     dash_accent_glyph: str,
     dot_glyph: str,
 ) -> str:
@@ -3639,10 +3679,16 @@ def _indicator_styles(
     QTreeView::indicator:checked:disabled,
     QTableView::indicator:checked:disabled,
     QListView::indicator:checked:disabled {{
-        image: url("{check_muted_glyph}");
+        image: url("{check_disabled_glyph}");
+    }}
+    QCheckBox::indicator:indeterminate:disabled,
+    QTreeView::indicator:indeterminate:disabled,
+    QTableView::indicator:indeterminate:disabled,
+    QListView::indicator:indeterminate:disabled {{
+        image: url("{dash_disabled_glyph}");
     }}
     QCheckBox:disabled, QRadioButton:disabled {{
-        color: {p.text_muted};
+        color: {p.text_disabled};
     }}
     """
 
@@ -3651,10 +3697,11 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     heading_font = heading_font_family()
     arrow_down = _arrow_asset_path("down", p.text_primary)
     arrow_up = _arrow_asset_path("up", p.text_primary)
-    check_glyph = _indicator_glyph_path("check", "#FFFFFF")
+    check_glyph = _indicator_glyph_path("check", text_on_accent(p))
     check_accent_glyph = _indicator_glyph_path("check", p.accent)
-    check_muted_glyph = _indicator_glyph_path("check", p.text_muted)
-    dash_glyph = _indicator_glyph_path("dash", "#FFFFFF")
+    check_disabled_glyph = _indicator_glyph_path("check", p.text_disabled)
+    dash_glyph = _indicator_glyph_path("dash", text_on_accent(p))
+    dash_disabled_glyph = _indicator_glyph_path("dash", p.text_disabled)
     dash_accent_glyph = _indicator_glyph_path("dash", p.accent)
     dot_glyph = _indicator_glyph_path("dot", p.accent)
     sections = (
@@ -3664,8 +3711,9 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
             p,
             check_glyph,
             check_accent_glyph,
-            check_muted_glyph,
+            check_disabled_glyph,
             dash_glyph,
+            dash_disabled_glyph,
             dash_accent_glyph,
             dot_glyph,
         ),
@@ -3715,7 +3763,10 @@ def apply_theme(app: QApplication, mode: str) -> str:
     _CURRENT_PALETTE = dark_palette() if resolved == THEME_DARK else light_palette()
     _CURRENT_TYPE_SCALE = _scaled_type_scale(text_scale())
 
-    app.setPalette(_build_palette(_CURRENT_PALETTE))
+    qpalette = _build_palette(_CURRENT_PALETTE)
+    app.setPalette(qpalette)
+    # Tooltips keep a palette of their own, taken from the desktop theme.
+    QToolTip.setPalette(qpalette)
     app.setStyleSheet(_build_stylesheet(_CURRENT_PALETTE))
     _ensure_table_corner_styler(app)
     _ensure_focus_ring_tracker(app)

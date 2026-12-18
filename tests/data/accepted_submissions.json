@@ -345,6 +345,7 @@
    "entities/results/<id>.json",
    "entities/runs/<id>.json",
    "entities/runs/<id>.json",
+   "entities/runs/<id>.json",
    "entities/sites/<id>.json",
    "entities/sites/<id>.json",
    "entities/stopping_sites/<id>.json",

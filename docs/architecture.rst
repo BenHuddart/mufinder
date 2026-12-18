@@ -1136,7 +1136,8 @@ defined by two of these modules, and a pinned count may only fall.
        series colours from ``plot_series_colours``: named roles
        for quantities and marker lines (energy, force, stress, threshold,
        reference, ...) and an ordered categorical list for sites and clusters,
-       each at least 3:1 against the plot backgrounds of its theme. Colours
+       each at least 3:1 against the plot backgrounds of its theme (4.5:1 for
+       energy, force and stress, which also colour their axis's labels). Colours
        drawn over a 3D structure are ``STRUCTURE_OVERLAY_COLOURS``. Labels,
        checkboxes and radio buttons are transparent through one rule of the
        application stylesheet and need no stylesheet of their own; a container
