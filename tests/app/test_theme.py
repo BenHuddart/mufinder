@@ -70,8 +70,8 @@ def test_apply_theme_sets_active_palette(qapp) -> None:
     assert resolved == theme_module.THEME_LIGHT
     palette = theme_module.current_palette()
     assert palette.mode == theme_module.THEME_LIGHT
-    assert palette.accent == "#E02020"
-    assert palette.seal_gold == "#B8860B"
+    assert palette.accent == "#C21B1B"
+    assert palette.seal_gold == "#A37604"
 
     stylesheet = qapp.styleSheet()
     assert theme_module.heading_font_family() in stylesheet
@@ -268,6 +268,19 @@ def test_apply_theme_styles_checkbox_and_radio_indicators(qapp) -> None:
     assert "QCheckBox::indicator:checked:disabled" in stylesheet
 
 
+@pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
+@pytest.mark.parametrize("state, kind", [("checked", "check"), ("indeterminate", "dash")])
+def test_a_disabled_ticked_box_draws_its_mark_in_the_disabled_colour(
+    qapp, palette_factory: str, state: str, kind: str
+) -> None:
+    palette = getattr(theme_module, palette_factory)()
+    stylesheet = theme_module._build_stylesheet(palette)
+
+    rule = stylesheet[stylesheet.index(f"QCheckBox::indicator:{state}:disabled") :]
+    glyph = theme_module._indicator_glyph_path(kind, palette.text_disabled)
+    assert f'image: url("{glyph}");' in rule[: rule.index("}")]
+
+
 def test_indicator_glyph_assets_are_generated(qapp) -> None:
     from pathlib import Path
 
@@ -331,12 +344,12 @@ def test_lifecycle_status_colours_distinguish_ready_queued_and_running(qapp) -> 
     theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
 
     light_palette = theme_module.current_palette()
-    assert light_palette.status_ready == "#0369A1"
-    assert light_palette.status_queued == "#A16207"
-    assert light_palette.status_running == "#2563EB"
-    assert theme_module.status_brush("ready").color().name().lower() == "#0369a1"
-    assert theme_module.status_brush("queued").color().name().lower() == "#a16207"
-    assert theme_module.status_brush("running").color().name().lower() == "#2563eb"
+    assert light_palette.status_ready == "#0268A0"
+    assert light_palette.status_queued == "#8F5604"
+    assert light_palette.status_running == "#1B58DF"
+    assert theme_module.status_brush("ready").color().name().lower() == "#0268a0"
+    assert theme_module.status_brush("queued").color().name().lower() == "#8f5604"
+    assert theme_module.status_brush("running").color().name().lower() == "#1b58df"
 
     theme_module.apply_theme(qapp, theme_module.THEME_DARK)
 
@@ -578,13 +591,15 @@ def test_checkboxes_and_radio_buttons_take_their_parent_background(qapp) -> None
 
 
 @pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
-def test_disabled_menu_items_are_muted_and_never_highlighted(qapp, palette_factory: str) -> None:
+def test_disabled_menu_items_take_the_disabled_colour_and_are_never_highlighted(
+    qapp, palette_factory: str
+) -> None:
     palette = getattr(theme_module, palette_factory)()
     stylesheet = theme_module._build_stylesheet(palette)
 
     rule = stylesheet[stylesheet.index("QMenu::item:disabled, QMenu::item:disabled:selected") :]
     block = rule[: rule.index("}")]
-    assert f"color: {palette.text_muted};" in block
+    assert f"color: {palette.text_disabled};" in block
     assert "background: transparent;" in block
     # Declared after the hover highlight, so it wins for a hovered disabled item.
     assert stylesheet.index("QMenu::item:selected {") < stylesheet.index("QMenu::item:disabled")
@@ -598,7 +613,7 @@ def test_a_disabled_overview_link_loses_its_accent_border(qapp, palette_factory:
     rule = stylesheet[stylesheet.index("QPushButton#overviewActionButton:disabled {") :]
     block = rule[: rule.index("}")]
     assert f"border-color: {palette.border};" in block
-    assert f"color: {palette.text_muted};" in block
+    assert f"color: {palette.text_disabled};" in block
     # Declared after the enabled rule, so it wins for a disabled link.
     assert stylesheet.index("QPushButton#overviewActionButton {") < stylesheet.index(
         "QPushButton#overviewActionButton:disabled {"
@@ -606,13 +621,13 @@ def test_a_disabled_overview_link_loses_its_accent_border(qapp, palette_factory:
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
-def test_disabled_inputs_and_labels_are_drawn_muted(qapp, mode: str) -> None:
+def test_disabled_inputs_and_labels_take_the_disabled_text_colour(qapp, mode: str) -> None:
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
     theme_module.apply_theme(qapp, mode)
     try:
-        muted = QColor(theme_module.current_palette().text_muted)
+        disabled_text = QColor(theme_module.current_palette().text_disabled)
         surface_alt = QColor(theme_module.current_palette().bg_surface_alt)
         container = QWidget()
         label = QLabel("Normal (h k l)", container)
@@ -622,12 +637,32 @@ def test_disabled_inputs_and_labels_are_drawn_muted(qapp, mode: str) -> None:
             widget.ensurePolished()
 
         disabled = QPalette.ColorGroup.Disabled
-        assert label.palette().color(disabled, QPalette.ColorRole.WindowText) == muted
-        assert edit.palette().color(disabled, QPalette.ColorRole.Text) == muted
+        assert label.palette().color(disabled, QPalette.ColorRole.WindowText) == disabled_text
+        assert edit.palette().color(disabled, QPalette.ColorRole.Text) == disabled_text
         assert edit.palette().color(disabled, QPalette.ColorRole.Base) == surface_alt
         container.deleteLater()
     finally:
         theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_selected_rows_and_tooltips_follow_the_theme(restore_app_theme, mode: str) -> None:
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QToolTip
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    palette = theme_module.current_palette()
+    on_accent = QColor(theme_module.text_on_accent(palette))
+    assert qapp.palette().color(QPalette.ColorRole.Highlight) == QColor(palette.accent)
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+        assert qapp.palette().color(group, QPalette.ColorRole.HighlightedText) == on_accent
+    # A tooltip's own palette comes from the desktop, so the theme sets it too.
+    tooltip = QToolTip.palette()
+    assert tooltip.color(QPalette.ColorRole.ToolTipBase) == QColor(palette.bg_surface)
+    assert tooltip.color(QPalette.ColorRole.ToolTipText) == QColor(palette.text_primary)
+    rule = qapp.styleSheet()[qapp.styleSheet().index("QToolTip {") :]
+    assert f"background: {palette.bg_surface};" in rule[: rule.index("}")]
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
@@ -844,6 +879,77 @@ def _contrast_ratio(foreground: str, background: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
+# Every colour of the palette, the backgrounds it is drawn on and the contrast it
+# must reach on each. A colour added to ``MuFinderPalette`` has to be added here.
+# Text needs 4.5:1; borders, the stage seal and a pressed control's edge are
+# graphics and need 3:1; disabled text is exempt from 4.5:1 and kept at 3:1.
+# ``text_on_accent`` is the text of a selected row or a highlighted menu item.
+_PAGE_BACKGROUNDS = ("bg_primary", "bg_surface", "bg_surface_alt")
+_TEXT, _GRAPHIC = 4.5, 3.0
+CONTRAST_PAIRS: dict[str, tuple[tuple[str, ...], float]] = {
+    "text_primary": (_PAGE_BACKGROUNDS, _TEXT),
+    "text_muted": (_PAGE_BACKGROUNDS, _TEXT),
+    "text_disabled": (_PAGE_BACKGROUNDS, _GRAPHIC),
+    "accent": (_PAGE_BACKGROUNDS, _TEXT),
+    "accent_hover": (_PAGE_BACKGROUNDS, _TEXT),
+    "accent_pressed": (_PAGE_BACKGROUNDS, _GRAPHIC),
+    "border": (_PAGE_BACKGROUNDS, _GRAPHIC),
+    "seal_gold": ((*_PAGE_BACKGROUNDS, "navigator_selected_fill"), _GRAPHIC),
+    "success": (_PAGE_BACKGROUNDS, _TEXT),
+    "warning": (_PAGE_BACKGROUNDS, _TEXT),
+    "danger": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_ready": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_defined": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_submitting": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_queued": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_running": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_retrieving": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_stopped": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_completed": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_failed": (_PAGE_BACKGROUNDS, _TEXT),
+    "status_cancelled": (_PAGE_BACKGROUNDS, _TEXT),
+    "text_on_accent": (("accent", "accent_hover"), _TEXT),
+}
+
+
+def _palette_colour(palette: theme_module.MuFinderPalette, name: str) -> str:
+    if name == "text_on_accent":
+        return theme_module.text_on_accent(palette)
+    if name == "navigator_selected_fill":
+        return theme_module.navigator_colours(palette).selected_fill
+    return getattr(palette, name)
+
+
+def test_every_palette_colour_has_a_contrast_floor() -> None:
+    names = {field.name for field in dataclasses.fields(theme_module.MuFinderPalette)}
+    assert names - {"mode", *_PAGE_BACKGROUNDS} == CONTRAST_PAIRS.keys() - {"text_on_accent"}
+
+
+@pytest.mark.parametrize("role", CONTRAST_PAIRS)
+@pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
+def test_palette_colour_reads_on_every_background_it_is_drawn_on(
+    palette_factory: str, role: str
+) -> None:
+    palette = getattr(theme_module, palette_factory)()
+    backgrounds, floor = CONTRAST_PAIRS[role]
+    colour = _palette_colour(palette, role)
+    for background in backgrounds:
+        ratio = _contrast_ratio(colour, _palette_colour(palette, background))
+        assert ratio >= floor, f"{palette.mode} {role} on {background}: {ratio:.2f} < {floor}"
+
+
+@pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
+def test_disabled_text_reads_apart_from_muted_text(palette_factory: str) -> None:
+    palette = getattr(theme_module, palette_factory)()
+    # Fainter than muted text on every background, and a step apart from it.
+    for name in _PAGE_BACKGROUNDS:
+        background = getattr(palette, name)
+        assert _contrast_ratio(palette.text_disabled, background) < _contrast_ratio(
+            palette.text_muted, background
+        )
+    assert _contrast_ratio(palette.text_disabled, palette.text_muted) >= 1.4
+
+
 def _plot_series_roles(colours) -> dict[str, str]:
     return {
         role: getattr(colours, role)
@@ -869,9 +975,11 @@ def test_plot_series_colours_contrast_with_the_plot_backgrounds(qapp, mode) -> N
         palette = theme_module.current_palette()
         roles = _plot_series_roles(theme_module.plot_series_colours())
         for role, colour in roles.items():
+            # A y axis's label and ticks take its series colour, so those roles are text.
+            floor = 4.5 if role in ("energy", "force", "stress") else 3.0
             for background in (palette.bg_primary, palette.bg_surface, palette.bg_surface_alt):
                 ratio = _contrast_ratio(colour, background)
-                assert ratio >= 3.0, f"{mode} {role} on {background}: {ratio:.2f}"
+                assert ratio >= floor, f"{mode} {role} on {background}: {ratio:.2f}"
     finally:
         theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
 
