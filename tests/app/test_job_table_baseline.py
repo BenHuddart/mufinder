@@ -29,7 +29,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.blocking_call import BlockingCallCancelled
+from mufinder.domain.enums import JobStatus
 from mufinder.app.theme import (
     THEME_DARK,
     THEME_LIGHT,
@@ -87,6 +88,7 @@ from tests.support.job_tables import (
 from tests.support.main_window import fake_local_submission
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
 from tests.support.keyboard import address
+from tests.support.qt import select_table_rows
 from tests.support.qt import shown_alignment
 from tests.support.row_menu import FakeMenu, trigger
 
@@ -591,13 +593,16 @@ def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
 
 
 @pytest.mark.parametrize("name", cases("dashboard_redraw_reads_rows_once"))
+@pytest.mark.parametrize("via", ["redraw", "menu", "row_button", "resubmit"])
 def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_lists(
-    window, tmp_path, monkeypatch, name
+    window, tmp_path, monkeypatch, name, via
 ) -> None:
     """Finding every ended job's row costs one read of the page, not one per job.
 
     The failed rows' jobs are on the page; the copies of them are on no row, so
-    finding that out reads every row's jobs: once for the redraw, not per job.
+    finding that out reads every row's jobs: once for the redraw, the context
+    menu of the whole selection, a row button's multi-row prompt or
+    ``Resubmit…`` of the selection, not once per job.
     """
 
     scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed", "failed")
@@ -606,6 +611,17 @@ def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_list
     for job in failed:
         copy = replace(job, id=uuid4(), label=f"{job.label} copy")
         scene.document.jobs[copy.id] = copy
+    dashboard = window._job_dashboard
+    dashboard.refresh()
+    asked = {job.id for job in scene.document.jobs.values() if job.status == JobStatus.ENDED}
+    shown = [
+        row for row in range(dashboard.table.rowCount()) if dashboard.job_id_at_row(row) in asked
+    ]
+    require(len(shown) == 6, "the failed jobs and their copies are on the dashboard")
+    select_table_rows(dashboard.table, shown)
+    install_fake_menus(monkeypatch)
+    for controller in window._workflow_controllers:
+        monkeypatch.setattr(controller, "run_rows", lambda *_a, **_k: None)
     reads: Counter[tuple[int, str]] = Counter()
     for controller in window._workflow_controllers:
         for method in ("build_states", "jobs_for_keys"):
@@ -617,7 +633,16 @@ def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_list
             monkeypatch.setattr(controller, method, counted)
     rows = scene.table.rowCount()
 
-    window._job_dashboard.refresh()
+    if via == "redraw":
+        dashboard.refresh()
+    elif via == "menu":
+        require(dashboard._open_context_menu_on_row(shown[0], QPoint()) is not None, "a menu")
+    elif via == "row_button":
+        button = dashboard.table.cellWidget(shown[0], dashboard.ACTION_COLUMN).row_controls[0]
+        button.selection_snapshot_rows = tuple(shown)
+        dashboard.dispatch_action(button, dashboard.job_id_at_row(shown[0]), "resubmit")
+    else:
+        window._jobs._on_resubmit_from_dashboard(sorted(asked))
 
     for controller in window._workflow_controllers:
         assert reads[(id(controller), "build_states")] <= 2, type(controller).__name__

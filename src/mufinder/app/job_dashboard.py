@@ -1259,9 +1259,16 @@ class JobDashboard(QWidget):
 
         snapshot_keys = self._job_ids_at_rows(button.selection_snapshot_rows)
 
+        # Asked of every selected job before any prompt, in one read of each page's rows.
+        with self._deps.job_rows().answering_rows_once():
+            eligible = {
+                uid
+                for uid in (snapshot_keys if job_id in snapshot_keys else ())
+                if (job := document.jobs.get(uid)) is not None and self.action_applies(kind, job)
+            }
+
         def eligibility(uid: UUID) -> bool:
-            job = document.jobs.get(uid)
-            return job is not None and self.action_applies(kind, job)
+            return uid in eligible
 
         actions = {
             "resubmit": "Resubmit",
@@ -1387,8 +1394,13 @@ class JobDashboard(QWidget):
 
         menu = QMenu(self.table)
         menu.setToolTipsVisible(True)
+        with self._deps.job_rows().answering_rows_once():
+            eligible = {
+                kind: [job.id for job in jobs if self.action_applies(kind, job)]
+                for _text, kind in self.MENU_ACTIONS
+            }
         for text, kind in self.MENU_ACTIONS:
-            eligible_ids = [job.id for job in jobs if self.action_applies(kind, job)]
+            eligible_ids = eligible[kind]
             action = menu.addAction(text + partial_count_suffix(len(eligible_ids), len(jobs)))
             action.setEnabled(bool(eligible_ids))
             if kind == "resubmit" and not eligible_ids:
