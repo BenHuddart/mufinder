@@ -22,6 +22,8 @@ from mufinder.app.convergence_types import KPOINT_GRID_AXIS_RANGE, KPOINT_GRID_C
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.app.workflow_parameters import seed_cutoff_energy_default
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.science.kpoint_grids import (
     format_kpoint_grid,
     generate_kpoint_grids,
@@ -210,7 +212,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _DEFAULT_RANGE_STATE = {"spacing": _DEFAULT_KPOINT_SPACING}
     _REMOVE_SIGNAL = "remove_grid_requested"
 
-    _TITLE = "K-Point Convergence"
+    _TITLE = stage_spec(WorkflowStage.CONVERGENCE_KPOINT).title
     _SUBTITLE = "Refine k-point sampling so energies and forces are stable."
     _SWEEP_GROUP_TITLE = "K-Point Grid Sweeps"
     _TABLE_NOUN = "K-Point Grids"

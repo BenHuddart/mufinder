@@ -14,6 +14,7 @@ from mufinder.app.magnetic_field_widget import (
     MagneticFieldRowDisplay,
     MagneticFieldWidget,
 )
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme
 from tests.support.qt import find_control, press_key
 
@@ -99,7 +100,11 @@ def test_empty_state_and_header_buttons(qapp) -> None:
         assert not find_control(widget, "Simulate polarisation…", QPushButton).isEnabled()
         assert not find_control(widget, "Open results", QPushButton).isEnabled()
         assert widget.active_tab_key() == "local_fields"
-        assert "simulate μSR polarisation spectra" in widget._subtitle.text()
+        assert (
+            widget.findChild(PageHeader)
+            .subtitle_label.text()
+            .endswith("simulate μSR polarisation spectra.")
+        )
 
         # Tab switching API and Go to Local fields button on Polarisation empty state.
         widget.show_polarisation_tab()
@@ -453,6 +458,7 @@ def test_closed_combo_direct_keyboard_activation_snapshots_selection_and_restore
     """Pressing End/Down directly on a closed asset combo snapshots multi-row selection."""
 
     from PySide6.QtTest import QTest
+
     import mufinder.app.magnetic_field_widget as widget_module
 
     struct_a = (uuid4(), "Fe FM")

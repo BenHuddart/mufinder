@@ -40,7 +40,8 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.castep_io.gui_metadata import get_gui_keyword_specs_for_files
 from mufinder.castep_io.schema import KeywordSpec
-
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 
 #: The shared rows whose schema default a row without its own value writes:
 #: ``basis_precision`` (until the project has a default cutoff) and
@@ -139,7 +140,7 @@ class UEPWidget(RowTableWidget):
         self._source_structure_container.setVisible(self._source_structure_combo.count() > 1)
 
         self._build_layout(
-            title="UEP",
+            title=stage_spec(WorkflowStage.UEP).title,
             subtitle=(
                 "Find candidate muon sites cheaply from the host's electrostatic potential: "
                 "one CASTEP calculation, then a search of the potential's minima."

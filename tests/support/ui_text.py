@@ -25,8 +25,8 @@ TITLE_PAGE_NAMES = (
 #: Phrases in buttons and menus that name a workflow page rather than a thing,
 #: checked when ``controls=True``.
 UI_CONTROL_PHRASES = (
-    "Open Cutoff Convergence",
-    "Open K-Point Convergence",
+    "Open Cutoff Energy",
+    "Open K-Point Grid",
     "Go to Muon Sites",
     "Change on Muon Sites",
     "Open in Analysis",

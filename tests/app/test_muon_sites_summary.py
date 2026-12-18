@@ -788,7 +788,7 @@ def test_summary_header_hides_pin_hint_when_any_card_is_pinned(qapp) -> None:
     widget = MuonSitesSummaryWidget()
     try:
         assert not widget._hint.isHidden()
-        assert widget._subtitle.text() == widget._UNPINNED_SUBTITLE
+        assert widget._header.subtitle_label.text() == widget._UNPINNED_SUBTITLE
 
         widget.set_panel(
             POSITIVE_MUON_CHARGE_STATE,
@@ -796,7 +796,7 @@ def test_summary_header_hides_pin_hint_when_any_card_is_pinned(qapp) -> None:
             host_structure=host,
         )
         assert widget._hint.isHidden()
-        assert widget._subtitle.text() == widget._PINNED_SUBTITLE
+        assert widget._header.subtitle_label.text() == widget._PINNED_SUBTITLE
 
         widget.set_panel(
             POSITIVE_MUON_CHARGE_STATE,
@@ -805,7 +805,7 @@ def test_summary_header_hides_pin_hint_when_any_card_is_pinned(qapp) -> None:
             placeholder_message="empty",
         )
         assert not widget._hint.isHidden()
-        assert widget._subtitle.text() == widget._UNPINNED_SUBTITLE
+        assert widget._header.subtitle_label.text() == widget._UNPINNED_SUBTITLE
     finally:
         widget.deleteLater()
 

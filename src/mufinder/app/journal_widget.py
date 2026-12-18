@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSignalBlocker, QTimer, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -27,10 +27,11 @@ from mufinder.app.export_dialogs import (
     MARKDOWN_FORMAT,
     TEXT_FORMAT,
     ask_save_path,
-    write_export,
     report_export_saved,
+    write_export,
 )
 from mufinder.app.icons import IconLabel, disclosure_icon
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     INLINE_HELP_ICON_SIZE,
@@ -41,9 +42,9 @@ from mufinder.app.theme import (
     page_margins,
     reading_scroll_area,
     scaled_to_text,
-    style_section_title,
 )
 from mufinder.app.workflow_table_utils import create_workflow_table, fill_workflow_table
+from mufinder.domain.models import ProvenanceRecord
 from mufinder.services.journal import (
     JournalDetails,
     JournalDocument,
@@ -55,7 +56,6 @@ from mufinder.services.journal import (
     findings_only,
     stamp_label,
 )
-from mufinder.domain.models import ProvenanceRecord
 
 #: Left of the title and the lines under it: the stamp dot and the gap after it.
 _TEXT_INDENT = 2 * ROUND_RADIUS.journal_stamp + SPACING.sm
@@ -308,14 +308,10 @@ class JournalWidget(QWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.md)
 
-        controls = QHBoxLayout()
+        controls_row = QWidget(self)
+        controls = QHBoxLayout(controls_row)
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(SPACING.sm)
-
-        title = QLabel("Journal", self)
-        style_section_title(title)
-        controls.addWidget(title)
-        controls.addStretch(1)
 
         self._findings_only = QCheckBox("Findings only", self)
         self._findings_only.setAccessibleName("Findings only")
@@ -330,7 +326,7 @@ class JournalWidget(QWidget):
         self._export_button.setEnabled(False)
         self._export_button.clicked.connect(self._export_journal)
         controls.addWidget(self._export_button)
-        layout.addLayout(controls)
+        layout.addWidget(PageHeader("Journal", trailing=controls_row, parent=self))
 
         self._scroll = reading_scroll_area(self, always_tab_stop=True)
         self._scroll.setObjectName("journalScrollArea")

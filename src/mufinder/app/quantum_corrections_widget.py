@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QPushButton, QWidget
 from mufinder.app.theme import current_palette
 from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, marked_result_value
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.services.quantum_results import WARNING_MARK
 
 #: What a read-only orphan row's tooltip adds below its warnings and notes.
@@ -142,7 +144,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         self._source_rows: list[QuantumSourceRow]
 
         self._build_unified_jobs_layout(
-            title="Quantum Corrections",
+            title=stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).title,
             subtitle=(
                 "Compute Gamma-point muon zero-point energies, widths, and host-mode coupling "
                 "with CASTEP phonons."
