@@ -801,3 +801,158 @@ def test_switching_project_refreshes_downstream_views_and_closes_analysis_dialog
     assert window._uep_controller._analysis_dialogs == {}
     assert "uep_analysis_states" not in window._document.ui_state
     window.close()
+
+
+def test_background_job_completion_dispatches_before_lazy_workflow_page_is_visited(
+    main_window, tmp_path: Path
+) -> None:
+    from mufinder.castep_io.output_parser import CastepResult
+    from mufinder.domain.enums import JobStatus, WorkflowStage
+    from tests.support.jobs import set_job_state
+    from tests.support.main_window import flush_dashboard, project_with_host
+
+    window = main_window
+    service, doc, host = project_with_host(tmp_path, "LazyCompletion")
+    job = service.add_job(
+        doc,
+        label="conv_350",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_singlepoint",
+    )
+    service.register_convergence_cutoff_definition(
+        doc,
+        host_structure_id=host.id,
+        parameters={
+            "name_prefix": "conv",
+            "sweep_values": [350.0],
+            "shared_params": {"task": "SINGLEPOINT"},
+            "overrides": [],
+        },
+        output_directory=doc.project_root / "files" / "convergence_cutoff",
+        job_ids_by_cutoff={"350": str(job.id)},
+    )
+    doc.ui_state["convergence_form"] = {"name_prefix": "conv", "cutoff_energies": [350.0]}
+    service.save_project(doc)
+
+    assert window.open_project(doc.project_root) is True
+    assert window._pages.cutoff is None
+    assert window._pages.convergence_overview is None
+
+    # Job starts and completes in the background before Cutoff Convergence is ever visited.
+    assert window._document is not None
+    live_job = window._document.jobs[job.id]
+    set_job_state(live_job, JobStatus.ACTIVE)
+    window._jobs._on_local_job_finished(
+        job.id, CastepResult(completed=True, total_energy=-123.45, max_force=0.01)
+    )
+    flush_dashboard(window)
+
+    assert window._pages.cutoff is None
+    assert window._document is not None
+    assert window._document.jobs[job.id].status == JobStatus.COMPLETED
+    run = window._run_for_job(job.id)
+    assert run is not None and run.result_id in window._document.results
+
+    # Visiting the page afterwards builds it once, shows the completed row, and stays clean.
+    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+    assert window.show_page("convergence_cutoff") is True
+    assert window._pages.cutoff is not None
+    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+    table = window._convergence_view._table
+    assert table.rowCount() == 1
+    assert table.item(0, window._convergence_view._KEY_COLUMN).text() == "350"
+    assert table.item(0, window._convergence_view._STATUS_COLUMN).text().lower() == "completed"
+    window.close()
+
+
+def test_project_switch_and_reload_before_and_after_visiting_lazy_workflow_routes(
+    main_window, tmp_path: Path
+) -> None:
+    from tests.support.main_window import project_with_host
+
+    def _make_project(folder: str, name: str, cutoffs: list[float], pristine_label: str) -> Path:
+        service, doc, _host = project_with_host(tmp_path / folder, name)
+        doc.ui_state["convergence_form"] = {
+            "name_prefix": f"{name.lower()}_conv",
+            "cutoff_energies": cutoffs,
+        }
+        doc.ui_state["pristine_relaxation_form"] = {
+            "name_prefix": "pristine",
+            "rows": [
+                {
+                    "label": pristine_label,
+                    "fix_all_cell": False,
+                    "supercell_matrix": None,
+                    "params": {},
+                    "added_advanced": [],
+                }
+            ],
+        }
+        service.save_project(doc)
+        return doc.project_root
+
+    lazy_slots = (
+        "convergence_overview",
+        "cutoff",
+        "kpoint",
+        "pristine_relaxation",
+        "uep",
+        "muon_relaxation",
+        "hyperfine_coupling",
+        "quantum_corrections",
+    )
+
+    root_a = _make_project("a", "ProjectA", [300.0, 400.0], "pristine_a")
+    root_b = _make_project("b", "ProjectB", [500.0, 600.0], "pristine_b")
+
+    window = main_window
+    assert window.open_project(root_a) is True
+    assert all(getattr(window._pages, slot) is None for slot in lazy_slots)
+
+    # Switch to Project B before visiting any lazy workflow route: all stay unbuilt.
+    assert window.open_project(root_b) is True
+    assert all(getattr(window._pages, slot) is None for slot in lazy_slots)
+    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+
+    # Visit Cutoff Convergence and Pristine Relaxation: build in canonical order, clean state.
+    assert window.show_page("pristine_relaxation") is True
+    assert window.show_page("convergence_cutoff") is True
+    assert window._pages.cutoff is not None
+    assert window._pages.pristine_relaxation is not None
+    assert window._main_stack.indexOf(window._pages.cutoff) < window._main_stack.indexOf(
+        window._pages.pristine_relaxation
+    )
+    assert all(
+        getattr(window._pages, slot) is None
+        for slot in lazy_slots
+        if slot not in {"cutoff", "pristine_relaxation"}
+    )
+    assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+    cutoff_table = window._convergence_view._table
+    assert [
+        cutoff_table.item(row, window._convergence_view._KEY_COLUMN).text()
+        for row in range(cutoff_table.rowCount())
+    ] == ["500", "600"]
+    pristine_table = window._pristine_relaxation_view._table
+    assert pristine_table.item(0, window._pristine_relaxation_view._LABEL_COLUMN).text() == (
+        "pristine_b"
+    )
+
+    # Switch back to Project A and reload: visited pages update; unvisited pages stay unbuilt.
+    for target_root in (root_a, root_a):
+        assert window.open_project(target_root) is True
+        assert window._project_service.unsaved_changes(window._document) is UnsavedChanges.NONE
+        active_cutoff_table = window._convergence_view._table
+        assert [
+            active_cutoff_table.item(row, window._convergence_view._KEY_COLUMN).text()
+            for row in range(active_cutoff_table.rowCount())
+        ] == ["300", "400"]
+        assert pristine_table.item(0, window._pristine_relaxation_view._LABEL_COLUMN).text() == (
+            "pristine_a"
+        )
+        assert all(
+            getattr(window._pages, slot) is None
+            for slot in lazy_slots
+            if slot not in {"cutoff", "pristine_relaxation"}
+        )
+    window.close()

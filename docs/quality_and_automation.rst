@@ -19,7 +19,14 @@ Agent verification
 ~~~~~~~~~~~~~~~~~~
 
 Before review, run focused tests for the affected files with ``make test-fast FILES="…"``,
-then ``make lint``, ``make harness``, ``make docs`` and ``make test`` locally.
+then ``make lint``, ``make harness``, ``make docs`` and the local test gate:
+
+- Changes that do not touch ``src/mufinder/app/``, ``tests/conftest.py`` or
+  ``tests/support/`` may verify locally with ``make test-unit`` alongside
+  focused ``make test-fast`` runs, ``make lint``, ``make harness`` and
+  ``make docs``.
+- Changes that touch ``src/mufinder/app/``, ``tests/conftest.py`` or
+  ``tests/support/`` require full ``make test`` locally.
 
 When the maintainer approves a batch of changes for autonomous execution, agents
 may omit local ``make test`` for each pull request in the batch. All other local
@@ -27,9 +34,12 @@ checks still apply. This exception applies whether the agent stops at draft pull
 requests or has separate permission to merge.
 
 Record the focused tests and any omitted local run in the pull request. Report
-CI results and combined coverage separately. CI excludes tests marked
-``screenshots`` and renders or restores the images in separate jobs. The local
-suite also checks that the saved images decode and meet the size limits.
+CI results and combined coverage separately. Both ``make test`` and CI shards
+exclude tests marked ``screenshots`` (while keeping the unmarked registry and
+caption checks in ``tests/docs/test_docs_screenshots.py``); CI renders or
+restores the images in separate jobs, and ``make test-fast
+FILES="tests/docs/test_docs_screenshots.py"`` runs the local image decode and
+size checks.
 
 Every merge requires full CI on the current pull request head, including all test
 and screenshot shards and the combined coverage gate. After a push, check the new
@@ -45,11 +55,16 @@ README, the pull-request template and CI refer to its targets. Pass
 - ``make install`` installs MuFinder editable with the ``dev`` and
   ``scientific-backends`` extras, both of which the test suite needs.
   ``uv sync --extra dev --extra scientific-backends`` is equivalent.
-- ``make test`` runs the full suite with the 85 percent coverage gate on four
+- ``make test`` runs the full suite (excluding tests marked ``screenshots``,
+  matching ``make test-shard``) with the 85 percent coverage gate on four
   ``pytest-xdist`` workers. Run it in the foreground and keep it at four
   workers or fewer: each worker loads Qt, and more can exhaust the machine.
   The gate is ``fail_under`` in ``[tool.coverage.report]``, the one place the
   threshold is set.
+- ``make test-unit`` runs the non-``app`` tests marked ``unit`` on
+  ``pytest-xdist`` workers without coverage (``--ignore=tests/app -m unit``).
+  Because ``tests/conftest.py`` imports Qt and widget helpers lazily, pure
+  unit workers run without importing ``PySide6.QtWidgets``.
 - ``make test-shard SHARD=n SHARDS=m`` runs group ``n`` of ``m`` groups of the
   suite (``pytest-split``) and writes that group's coverage data to
   ``.coverage.shard-n`` with no report and no gate. ``make coverage`` combines
@@ -180,15 +195,15 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   run ``uv lock`` and commit the result to fix it.
 
 - **Incremental garbage collection between tests.** The autouse per-test Qt
-  cleanup in ``tests/conftest.py`` runs ``gc.collect()`` after each test so
+  cleanup in ``tests/conftest.py`` runs ``gc.collect()`` after each GUI test so
   leaked widgets are destroyed before the next one starts. A full collection
   walks every tracked object (around 200k once Qt, VTK, SciPy and matplotlib
   are imported), and paying that after every test would cost close to half of
   the suite's run time. The cleanup therefore freezes each collection's
   survivors with ``gc.freeze()``, so the next collection only scans what the
-  next test allocated. The first teardown in each new test module unfreezes
-  everything and does a full collection, so a reference cycle that outlives one
-  test is still reclaimed.
+  next test allocated. Every 250 GUI-test teardowns per worker — and at
+  session finish — the cleanup unfreezes everything and runs a full collection,
+  so a reference cycle that outlives one test is still reclaimed.
 - **``sys.monitoring`` coverage.** ``[tool.coverage.run]`` sets
   ``core = "sysmon"``, which measures line coverage with much less overhead
   than the default C tracer on Python 3.12+. Enabling branch coverage would
@@ -198,11 +213,15 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   creeps up; locally, ``make test PYTEST_ARGS="--no-cov --durations=25"``
   gives the same report.
 
-- **Fixture and harness costs.** Each test gets an independent catalog
-  directory under a worker-local temporary root. Creating it with
-  ``mkdtemp`` avoids a second scan of all earlier tests' directories.
-  The harness shares read-only syntax trees keyed by source text between
-  checks and releases them at module teardown.
+- **Fixture and harness costs.** ``tests/conftest.py`` redirects ``QSettings``
+  to a worker-scoped temporary root for the whole session, and switches GUI
+  tests per test to their ``tmp_path``; pure ``unit`` tests without ``qapp``
+  skip per-test ``QSettings`` switching, Qt widget teardown, and widget-module
+  imports. Each test's isolated catalog directory under a worker-local
+  temporary root is allocated lazily with ``mkdtemp`` only when
+  ``_app_data_directory()`` is called. The harness shares read-only syntax
+  trees keyed by source text between checks and releases them at module
+  teardown.
 - **Theme restoration.** Tests that use ``restore_app_theme`` save the
   application's style before changing it. The per-test Qt cleanup deletes
   the test's windows before restoring that style, so Qt does not restyle
@@ -766,11 +785,12 @@ renderer entry point or ``uv.lock``. Delete the stamp to force a render.
 the same images.
 
 The local stamp records a digest of the Python version, the names and
-contents of those inputs and the registered images. The screenshot tests
-reuse the images only when that digest matches. A missing or changed
-image, a changed or removed input, or an empty stamp makes the tests
-render into temporary directories. Each path checks the saved images
-independently of Sphinx.
+contents of those inputs and the registered images. The ``screenshots``-marked
+tests in ``tests/docs/test_docs_screenshots.py`` reuse the images only when
+that digest matches. A missing or changed image, a changed or removed input, or
+an empty stamp makes those tests render into temporary directories (passing
+``--jobs 1`` inside a ``pytest-xdist`` worker so nested render processes do not
+oversubscribe CPUs). Each path checks the saved images independently of Sphinx.
 
 In ``.github/workflows/ci.yml`` the screenshots render in four
 ``docs-screenshots`` jobs on separate runners, one per share, since a single

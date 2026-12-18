@@ -1,38 +1,48 @@
 """Guard that Qt state left by one test does not reach the next.
 
-``tests/conftest.py`` cleans the shared ``QApplication`` after every test. A
+``tests/conftest.py`` cleans the shared ``QApplication`` after every GUI test. A
 mouse button a test pressed and never released stays recorded as held in
 ``QGuiApplication.mouseButtons()``; later code then sees a drag that is not
 there (the focus-ring tracker, for one, shows no ring). The clean-up must
 also leave alone the widgets Qt itself owns for the application's lifetime,
-and put the pointer back where it was when the session began.
+put the pointer back where it was when the session began, and bound incremental
+GC freezing so long-lived cycles are periodically reclaimed.
 """
 
 from __future__ import annotations
 
-import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QCursor, QGuiApplication
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
-import shiboken6
+import gc
+from typing import TYPE_CHECKING
 
-from tests.conftest import _POINTER_START_PROPERTY, _cleanup_qt_application
+import pytest
+
+from tests import conftest as tests_conftest
+
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QWidget
 
 
 def test_the_per_test_clean_up_releases_a_mouse_button_left_held(qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QWidget
+
     widget = QWidget()
     widget.resize(40, 40)
     widget.show()
     QTest.mousePress(widget, Qt.MouseButton.LeftButton)
     assert QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton
 
-    _cleanup_qt_application(qapp)
+    tests_conftest._cleanup_qt_application(qapp)
 
     assert QGuiApplication.mouseButtons() == Qt.MouseButton.NoButton
 
 
 def _desktop_widgets() -> list[QWidget]:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
     return [
         widget
         for widget in QApplication.allWidgets()
@@ -50,16 +60,19 @@ def test_the_per_test_clean_up_puts_the_pointer_back(qapp) -> None:
     mouse.
     """
 
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QCursor
+
     if qapp.platformName() != "offscreen":
         pytest.skip("the clean-up moves only the offscreen platform's pointer")
-    start = qapp.property(_POINTER_START_PROPERTY)
+    start = qapp.property(tests_conftest._POINTER_START_PROPERTY)
     assert isinstance(start, QPoint)
     QCursor.setPos(start + QPoint(500, 500))
     qapp.processEvents()
     assert QCursor.pos() != start
 
     try:
-        _cleanup_qt_application(qapp)
+        tests_conftest._cleanup_qt_application(qapp)
 
         assert QCursor.pos() == start
     finally:
@@ -77,6 +90,11 @@ def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
     such leave reads freed memory and the process crashes, in whichever later
     test it happens.
     """
+
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QWidget
+    import shiboken6
 
     def leave_a_child_with_a_cursor() -> None:
         window = QWidget()
@@ -96,7 +114,7 @@ def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
     desktop = _desktop_widgets()
     assert len(desktop) == 1
 
-    _cleanup_qt_application(qapp)
+    tests_conftest._cleanup_qt_application(qapp)
 
     assert shiboken6.isValid(desktop[0])
     # Qt goes on using the same widget, rather than reading a deleted one.
@@ -108,7 +126,8 @@ def test_theme_restoration_waits_for_the_last_window_to_be_deleted(
     qapp, request, _after_qt_cleanup
 ) -> None:
     from PySide6.QtGui import QFont, QPalette
-    from PySide6.QtWidgets import QToolTip
+    from PySide6.QtWidgets import QToolTip, QWidget
+    import shiboken6
 
     from mufinder.app import theme
 
@@ -138,3 +157,34 @@ def test_theme_restoration_waits_for_the_last_window_to_be_deleted(
     window = QWidget()
     window.destroyed.connect(lambda: at_deletion.append(theme.current_palette().mode))
     window.show()
+
+
+def test_collect_garbage_unfreezes_on_count_bounded_interval(monkeypatch) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(tests_conftest, "_GC_FULL_COLLECT_INTERVAL", 3)
+    monkeypatch.setattr(tests_conftest, "_gc_incremental_count", 0)
+    monkeypatch.setattr(gc, "unfreeze", lambda: events.append("unfreeze"))
+    monkeypatch.setattr(gc, "collect", lambda: events.append("collect") or 0)
+    monkeypatch.setattr(gc, "freeze", lambda: events.append("freeze"))
+
+    tests_conftest._collect_garbage(incremental=True)
+    tests_conftest._collect_garbage(incremental=True)
+    assert events == ["collect", "freeze", "collect", "freeze"]
+
+    # The 3rd incremental teardown unfreezes and runs a full collection.
+    tests_conftest._collect_garbage(incremental=True)
+    assert events == [
+        "collect",
+        "freeze",
+        "collect",
+        "freeze",
+        "unfreeze",
+        "collect",
+        "freeze",
+    ]
+
+    # A non-incremental call (such as session finish) always unfreezes without refreezing.
+    events.clear()
+    tests_conftest._collect_garbage(incremental=False)
+    assert events == ["unfreeze", "collect"]
+    assert tests_conftest._gc_incremental_count == 0

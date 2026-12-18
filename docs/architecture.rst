@@ -346,10 +346,12 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.page_layout``
      - The navigator's ``PageStack`` and the layout shared by its pages.
        The main window attaches the empty stack to the window before
-       ``PageStack.add_page`` builds each page with the stack as its parent.
-       A page built on first use is inserted before its next eager neighbour
-       so the order is independent of the order of visits. Energy Barriers
-       goes before the Journal.
+       ``PageStack.add_page`` builds each page with the stack as its parent;
+       ``PageStack`` also accepts a ``minimum_page_size`` floor (scaled to text
+       size) so the window keeps a stable minimum size before lazy workflow
+       pages are constructed. A page built on first use is inserted before the
+       next existing page in canonical stack order so stack order is independent
+       of visit order. Energy Barriers goes before the Journal.
 
        The header every stage page and the Journal open with (``PageHeader``): the
        page's title over the line saying what it is for, with an optional
@@ -558,15 +560,20 @@ defined by two of these modules, and a pinned count may only fall.
        focus moves focus to the page; showing it focuses its list. The main
        window builds it and wires it; it holds no other logic for the panel.
    * - ``mufinder.app.project_pages``
-     - ``ProjectPages`` keeps the Host Structure, Muon Generation, Muon Sites
-       and Magnetic Fields pages that the window has built. Each starts from
-       the current document on first use. Muon Generation applies the saved
-       form to the host at project open, then applies any host switches in
-       order so the selected element and spacing follow the host. Both Magnetic Fields tabs share a
-       page. Each of these pages and its tabs precede the Job Dashboard in
-       the window's Tab order. A dashboard refresh, project change or shutdown updates or closes
-       only pages that exist. Job controllers stay registered even when their
-       pages have never been shown, so completion and recovery still work.
+     - ``ProjectPages`` and ``PageSlot`` own the workflow and project pages built
+       on first use (Host Structure, Convergence Testing overview and sweeps,
+       Pristine Relaxation, UEP, Muon Generation, Muon Relaxations, Muon Sites,
+       Hyperfine Coupling, Magnetic Fields and Quantum Corrections). Each page
+       inserts into ``PageStack`` in canonical order ahead of the Job Dashboard
+       in Tab order and restores the current document's state before connecting
+       form-edit signals, so visiting a clean project never marks it dirty.
+       Muon Generation applies the saved form to the host at project open, then
+       applies any host switches in order so the selected element and spacing
+       follow the host. Both Magnetic Fields tabs share a page. Workflow job
+       controllers stay registered from startup with ``LazyView`` handles, so
+       background job completion, recovery, project switches, dashboard
+       refreshes and shutdown update or close only built pages without
+       constructing unvisited ones.
    * - ``mufinder.app.page_registry``
      - The declarative navigator route-to-page registry (``PageRegistry``,
        ``PageEntry``): maps static routes (route strings or ``WorkflowStage``

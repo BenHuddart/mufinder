@@ -135,9 +135,10 @@ class ConvergenceKpointController(SweepConvergenceController):
     def show_simulation_cell_structure(self, structure: Structure | None) -> None:
         """Give the widget the lattice of the sweep's cell, which its grids are generated for."""
 
-        self._view.set_generation_context(
-            lattice_vectors=structure.lattice_vectors if structure is not None else None,
-        )
+        if (view := self._current_view()) is not None:
+            view.set_generation_context(
+                lattice_vectors=structure.lattice_vectors if structure is not None else None,
+            )
 
     def mapping_key(self, key: KPointGrid) -> str:
         return self._deps.grid_key(key)

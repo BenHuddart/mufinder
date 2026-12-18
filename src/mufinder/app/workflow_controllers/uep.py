@@ -84,6 +84,7 @@ from mufinder.app.workflow_config_codecs import (
 )
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
+    LazyView,
     WorkflowControllerContext,
     close_tracked_dialogs,
 )
@@ -164,11 +165,11 @@ class UepController(LabelledRowController):
         self,
         context: WorkflowControllerContext,
         deps: UepDeps,
-        view: UEPWidget,
+        view: UEPWidget | LazyView[UEPWidget],
     ) -> None:
         super().__init__(context)
         self._deps = deps
-        self._view = view
+        self._view_handle = view
         self._analysis_dialogs: dict[UUID, UepAnalysisDialog] = {}
         self._handling_form_state = False
         self._last_source_signature: object = _UNSYNCED
@@ -431,7 +432,12 @@ class UepController(LabelledRowController):
     # --- view contract ---
 
     def refresh_view(self) -> None:
-        self._view.set_runtime_states(self.build_states())
+        view = self._current_view()
+        if view is None:
+            if (active := self.active_definition()) is not None:
+                self.sync_mappings(active)
+            return
+        view.set_runtime_states(self.build_states())
 
     # --- the UEP page ---
 
@@ -447,24 +453,27 @@ class UepController(LabelledRowController):
         """Offer the page the structures a UEP job can run on, with the one selected."""
 
         self._last_source_signature = _UNSYNCED
+        view = self._current_view()
+        if view is None:
+            return
         document = self._context.document()
         if document is None:
-            self._view.set_source_structure_options(
+            view.set_source_structure_options(
                 [], selected_id=None, summary="Create or open a project first."
             )
-            self._view.set_parameter_species_options(())
+            view.set_parameter_species_options(())
             return
 
         structures = uep_source_structures(document)
         selected = selected_uep_source_structure(document)
         selected_id = str(selected.id) if selected is not None else None
         if not structures:
-            self._view.set_source_structure_options(
+            view.set_source_structure_options(
                 [],
                 selected_id=None,
                 summary="Load a host structure before configuring the UEP workflow.",
             )
-            self._view.set_parameter_species_options(())
+            view.set_parameter_species_options(())
             return
 
         summary = (
@@ -472,12 +481,12 @@ class UepController(LabelledRowController):
             if selected is not None
             else "Choose the host structure or a completed pristine-relaxed structure as the UEP source."
         )
-        self._view.set_source_structure_options(
+        view.set_source_structure_options(
             [{"id": str(structure.id), "label": structure.label} for structure in structures],
             selected_id=selected_id,
             summary=summary,
         )
-        self._view.set_parameter_species_options(structure_species_options(selected))
+        view.set_parameter_species_options(structure_species_options(selected))
 
     def sync_to_source_structures(
         self, *, refresh_rows: bool = True, only_if_changed: bool = False
@@ -491,7 +500,11 @@ class UepController(LabelledRowController):
         """
 
         document = self._context.document()
+        view = self._current_view()
         if document is None:
+            if view is None:
+                self._last_source_signature = _UNSYNCED
+                return
             signature: object = None
             if not only_if_changed or signature != self._last_source_signature:
                 self.refresh_source_structures()
@@ -506,6 +519,9 @@ class UepController(LabelledRowController):
             document.ui_state[self.active_key] = str(active.id)
         else:
             document.ui_state.pop(self.active_key, None)
+        if view is None:
+            self._last_source_signature = _UNSYNCED
+            return
         structures = uep_source_structures(document)
         signature = _source_signature(document, structures, selected, active)
         if not only_if_changed or signature != self._last_source_signature:

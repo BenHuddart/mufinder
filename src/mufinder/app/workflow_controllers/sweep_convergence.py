@@ -118,10 +118,13 @@ from mufinder.app.adapter_common import IDENTITY_SUPERCELL
 from mufinder.app.workflow_config_codecs import serialize_convergence_config
 from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.app.workflow_controllers.base import (
+    LazyView,
     RowWrites,
     WorkflowControllerContext,
     WorkflowJobController,
+    current_view,
     dedupe_jobs,
+    require_view,
 )
 from mufinder.app.workflow_submission import effective_row_status
 
@@ -303,11 +306,11 @@ class SweepConvergenceController(WorkflowJobController):
         self,
         context: WorkflowControllerContext,
         deps: SweepConvergenceDeps,
-        view: SweepConvergenceView,
+        view: SweepConvergenceView | LazyView[Any],
     ) -> None:
         super().__init__(context)
         self._deps = deps
-        self._view = view
+        self._view_handle = view
         # The document and message of a saved cell that stopped resolving. Resolving
         # rewrites the selection to the unit cell, so only the first resolution can
         # see the fallback; this keeps it until the user chooses a cell.
@@ -322,6 +325,17 @@ class SweepConvergenceController(WorkflowJobController):
         self._row_keys_in_redraw: dict[UUID, Any] | None = None
 
     # --- hooks ---
+
+    def _current_view(self) -> Any:
+        return current_view(self._view_handle)
+
+    @property
+    def _view(self) -> Any:
+        return require_view(self._view_handle)
+
+    @_view.setter
+    def _view(self, value: Any) -> None:
+        self._view_handle = value
 
     def mapping_key(self, key: Any) -> str:
         """Return ``key``'s spelling in the definition's job mapping."""
@@ -601,7 +615,8 @@ class SweepConvergenceController(WorkflowJobController):
             ):
                 drop_convergence_sweep(document, self.stage, definition.id)
             keys.append(key)
-        self._view.remove_keys(keys)
+        if (view := self._current_view()) is not None:
+            view.remove_keys(keys)
         if document is not None:
             self.autosave_after_removal()
 
@@ -730,23 +745,27 @@ class SweepConvergenceController(WorkflowJobController):
     # --- view contract ---
 
     def clear_runtime_state(self) -> None:
-        self._view.set_runtime_states({})
+        if (view := self._current_view()) is not None:
+            view.set_runtime_states({})
         self._dashboard_job_ids = None
 
     def refresh_view(self) -> None:
         document = self._context.document()
+        view = self._current_view()
         if document is None:
-            self._view.set_runtime_states({})
+            if view is not None:
+                view.set_runtime_states({})
             self._dashboard_job_ids = None
             return
-        if self._restored_document is document:
+        if view is not None and self._restored_document is document:
             # Until the page has been given this project's sweeps, its tabs are
             # the last project's, which must not be saved into this one.
             self.refresh_sweeps()
             # The selector shows the cell of the sweep on show, and locks with it.
             self.refresh_simulation_cell()
         states = self.build_states()
-        self._view.set_runtime_states(states)
+        if view is not None:
+            view.set_runtime_states(states)
         self._redraw_dashboard_for_rows_on_show(states)
 
     def _redraw_dashboard_for_rows_on_show(self, states: dict[Any, SweepPointRunState]) -> None:
@@ -1035,8 +1054,10 @@ class SweepConvergenceController(WorkflowJobController):
         ``reset`` drops every tab first.
         """
 
+        if (view := self._current_view()) is None:
+            return
         tabs, shown = self.sweep_tabs()
-        self._view.set_sweeps(tabs, shown, states=states, reset=reset)
+        view.set_sweeps(tabs, shown, states=states, reset=reset)
 
     def restore_view(self) -> None:
         """Show the sweeps of the project just opened, each with its saved rows.
@@ -1062,7 +1083,14 @@ class SweepConvergenceController(WorkflowJobController):
         ):
             self._move_shown_sweep_to_selection(document)
         tabs, shown = self.sweep_tabs()
-        self._restored_document = document
+        examiner_state = document.ui_state.get(self.examiner_state_key)
+        if (
+            shown is not None
+            and isinstance(examiner_state, dict)
+            and EXAMINER_SWEEP_FIELD not in examiner_state
+        ):
+            # A state saved before sweeps had tabs was made on the sweep on show.
+            examiner_state[EXAMINER_SWEEP_FIELD] = str(shown)
         restored: dict[str, Any] = {}
         for tab in tabs:
             if tab.sweep_id is None:
@@ -1077,16 +1105,23 @@ class SweepConvergenceController(WorkflowJobController):
                 restored[str(tab.sweep_id)] = self._rows_from_definition(
                     definition, form if tab.sweep_id == shown else {}
                 )
-        examiner_state = document.ui_state.get(self.examiner_state_key)
-        if (
-            shown is not None
-            and isinstance(examiner_state, dict)
-            and EXAMINER_SWEEP_FIELD not in examiner_state
-        ):
-            # A state saved before sweeps had tabs was made on the sweep on show.
-            examiner_state[EXAMINER_SWEEP_FIELD] = str(shown)
-        self._view.set_sweeps(tabs, shown, reset=True)
-        self._view.set_form_state({**form, SWEEP_FORMS_FIELD: restored})
+        view = self._current_view()
+        if view is None:
+            if (
+                shown is not None
+                and not self._form_lists_rows(form)
+                and isinstance((shown_rows := restored.get(str(shown))), dict)
+                and self._form_lists_rows(shown_rows)
+            ):
+                document.ui_state[self.form_state_key] = {
+                    **form,
+                    **shown_rows,
+                    SWEEP_FORMS_FIELD: restored,
+                }
+            return
+        self._restored_document = document
+        view.set_sweeps(tabs, shown, reset=True)
+        view.set_form_state({**form, SWEEP_FORMS_FIELD: restored})
 
     def _form_lists_rows(self, state: Mapping[str, Any]) -> bool:
         """Return whether a saved form state lists a value or a configured row."""
@@ -1352,7 +1387,8 @@ class SweepConvergenceController(WorkflowJobController):
                     document.ui_state.pop(self.active_key, None)
             status = f"Removed sweep '{name}'"
         else:
-            self._view.remove_keys(removed, sweep_id=definition.id)
+            if (view := self._current_view()) is not None:
+                view.remove_keys(removed, sweep_id=definition.id)
             status = f"Removed {plural(len(removed), *self.removed_entry_noun)}"
         self._context.refresh_jobs_table()
         self.refresh_view()
@@ -1375,9 +1411,10 @@ class SweepConvergenceController(WorkflowJobController):
             return self.default_name_prefix, ()
 
         sources: list[dict[str, Any]] = []
-        widget_state = self._view.collect_state()
-        if isinstance(widget_state, dict):
-            sources.append(widget_state)
+        if (view := self._current_view()) is not None:
+            widget_state = view.collect_state()
+            if isinstance(widget_state, dict):
+                sources.append(widget_state)
         persisted = document.ui_state.get(self.form_state_key, {})
         if isinstance(persisted, dict):
             sources.append(persisted)
@@ -2013,20 +2050,25 @@ class SweepConvergenceController(WorkflowJobController):
         """
 
         document = self._context.document()
+        view = self._current_view()
         if document is None:
             self._simulation_cell_fallback = None
-            self._view.set_simulation_cell_options(
-                summary="Load a host structure to choose a simulation cell.",
-                assets=[],
-                selected_structure_id=None,
-                enabled=False,
-                fallback_warning="",
-            )
-            self._view.set_parameter_species_options(())
-            self.show_simulation_cell_structure(None)
+            if view is not None:
+                view.set_simulation_cell_options(
+                    summary="Load a host structure to choose a simulation cell.",
+                    assets=[],
+                    selected_structure_id=None,
+                    enabled=False,
+                    fallback_warning="",
+                )
+                view.set_parameter_species_options(())
+                self.show_simulation_cell_structure(None)
             return
 
         resolution = self._resolve_simulation_cell(document)
+        warning = self._simulation_cell_fallback_warning(document, resolution)
+        if view is None:
+            return
         assets = [
             {
                 "structure_id": str(asset.structure_id),
@@ -2040,12 +2082,11 @@ class SweepConvergenceController(WorkflowJobController):
             else None
         )
         summary = resolution.status_message
-        warning = self._simulation_cell_fallback_warning(document, resolution)
         if self._cell_gone(document, resolution):
             # The tooltip adds the lock's own lines, which name 'New Sweep…'.
             summary = f"This sweep's {CELL_UNAVAILABLE_REASON}"
             warning = f"This sweep's {CELL_UNAVAILABLE_TEXT}"
-        self._view.set_simulation_cell_options(
+        view.set_simulation_cell_options(
             summary=summary,
             assets=assets,
             selected_structure_id=selected_structure_id,
@@ -2053,7 +2094,7 @@ class SweepConvergenceController(WorkflowJobController):
             fallback_warning=warning,
             locked=self.cell_locked(),
         )
-        self._view.set_parameter_species_options(structure_species_options(resolution.structure))
+        view.set_parameter_species_options(structure_species_options(resolution.structure))
         self.show_simulation_cell_structure(resolution.structure)
 
     def supercell_initial_matrix(self) -> list[list[int]]:

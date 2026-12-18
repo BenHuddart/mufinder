@@ -69,7 +69,7 @@ from mufinder.services.polarisation_simulations import (
     store_polarisation_simulation,
 )
 from mufinder.services.project_service import ProjectService
-from tests.support.controllers import muon_host_document
+from tests.support.structures import muon_host_document
 from tests.support.field_results import field_result
 from tests.support.magnetic_fields import (
     collinear_waves_model,

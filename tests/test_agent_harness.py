@@ -10,6 +10,8 @@ from collections.abc import Mapping, Sequence
 from functools import cache
 from pathlib import Path
 
+import pytest
+
 from tests.support.ui_text import title_case_words
 
 
@@ -77,8 +79,8 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 2830
-PINNED_MAIN_WINDOW_METHODS = 117
+PINNED_MAIN_WINDOW_LINES = 2745
+PINNED_MAIN_WINDOW_METHODS = 111
 
 
 # App modules that still build their matplotlib canvas directly instead of
@@ -3090,6 +3092,7 @@ def test_workflow_stage_registry_covers_every_stage() -> None:
         )
 
 
+@pytest.mark.gui
 def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> None:
     """Every ``calc_type`` declared on a ``WorkflowJobController`` subclass is registered."""
 

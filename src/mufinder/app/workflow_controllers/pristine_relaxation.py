@@ -60,6 +60,7 @@ from mufinder.app.workflow_config_codecs import (
 )
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
+    LazyView,
     WorkflowControllerContext,
     upsert_job_derived_structure,
 )
@@ -142,7 +143,7 @@ class PristineRelaxationController(RelaxationController):
         self,
         context: WorkflowControllerContext,
         deps: RelaxationDeps,
-        view: PristineRelaxationWidget,
+        view: PristineRelaxationWidget | LazyView[PristineRelaxationWidget],
     ) -> None:
         super().__init__(context, deps, view)
         self._drafts_document_id: int | None = None
@@ -190,18 +191,27 @@ class PristineRelaxationController(RelaxationController):
         source = self.source_structure()
         new_host_id = source.id if source is not None else None
         if self._displayed_host_id is not None and new_host_id != self._displayed_host_id:
-            self._host_drafts[self._displayed_host_id] = copy.deepcopy(self._view.collect_state())
+            view = self._current_view()
+            if view is not None:
+                self._host_drafts[self._displayed_host_id] = copy.deepcopy(view.collect_state())
+            elif document is not None:
+                saved = document.ui_state.get(self.form_state_key, {})
+                if isinstance(saved, dict):
+                    self._host_drafts[self._displayed_host_id] = copy.deepcopy(saved)
             self._displayed_host_id = new_host_id
             dest_state = self._destination_form_state(new_host_id)
-            previous_handling = self._handling_form_state
-            self._handling_form_state = True
-            try:
-                self._view.set_runtime_states({})
-                self._view.set_form_state(dest_state)
-            finally:
-                self._handling_form_state = previous_handling
-            if document is not None:
-                document.ui_state[self.form_state_key] = self._view.collect_state()
+            if view is not None:
+                previous_handling = self._handling_form_state
+                self._handling_form_state = True
+                try:
+                    view.set_runtime_states({})
+                    view.set_form_state(dest_state)
+                finally:
+                    self._handling_form_state = previous_handling
+                if document is not None:
+                    document.ui_state[self.form_state_key] = view.collect_state()
+            elif document is not None:
+                document.ui_state[self.form_state_key] = copy.deepcopy(dest_state)
         else:
             self._displayed_host_id = new_host_id
         self.refresh_view()

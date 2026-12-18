@@ -13,13 +13,13 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import os
 import re
 import subprocess
 import sys
 
 import pytest
 import yaml
-from PySide6.QtGui import QImage
 
 from scripts.docs_screenshots.stamp import can_reuse_render
 
@@ -157,6 +157,8 @@ def local_render(listings) -> Path | None:
 def test_the_renderer_renders_every_scene_of_an_example(
     example: str, tmp_path: Path, listings, local_render
 ) -> None:
+    from PySide6.QtGui import QImage
+
     names = listings[example]
     if local_render is None:
         _render_example(example, names, tmp_path)
@@ -168,9 +170,12 @@ def test_the_renderer_renders_every_scene_of_an_example(
 
 def _render_example(example: str, names: list[str], tmp_path: Path) -> None:
     timeout = PROJECT_BUILD_TIMEOUT_S + SCENE_TIMEOUT_S * len(names)
+    cmd = [sys.executable, str(SCRIPT), "--output", str(tmp_path), "--example", example]
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        cmd.extend(["--jobs", "1"])
 
     completed = subprocess.run(
-        [sys.executable, str(SCRIPT), "--output", str(tmp_path), "--example", example],
+        cmd,
         capture_output=True,
         text=True,
         timeout=timeout,

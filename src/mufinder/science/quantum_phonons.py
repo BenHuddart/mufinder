@@ -20,6 +20,8 @@ from mufinder.domain.constants import (
     PLANCK_CONSTANT_J_S,
 )
 from mufinder.domain.models import Structure
+from mufinder.domain.text import format_whole_mev
+from mufinder.science.energy_barriers import hop_direction_label
 from mufinder.science.lattice import nearest_image_distance_matrix
 
 
@@ -556,6 +558,48 @@ def muon_principal_zpes(
             )
         )
     return principal[0], principal[1], principal[2]
+
+
+def principal_zpe_parts(
+    axes: Sequence[PrincipalZPE],
+    reference_lattice: Sequence[Sequence[float]],
+    *,
+    missing: str = "–",
+) -> list[str]:
+    """Describe each principal axis: its ZPE in meV and its direction in crystal axes.
+
+    A degenerate pair is one entry, the plane normal to the third axis; three
+    degenerate axes are one entry with no direction. An axis without a real
+    frequency gives ``missing`` and why.
+    """
+
+    def direction(entry: PrincipalZPE) -> str:
+        if entry.axis is None:
+            return "in every direction"
+        return hop_direction_label(entry.axis, reference_lattice, either_sense=True)
+
+    def value(entry: PrincipalZPE) -> str:
+        return format_whole_mev(entry.zpe_eV, missing=missing)
+
+    parts: list[str] = []
+    for index, entry in enumerate(axes):
+        if entry.degenerate_with and min(entry.degenerate_with) < index:
+            continue
+        if len(entry.degenerate_with) == 2:
+            parts.append(f"{value(entry)} in every direction")
+        elif entry.degenerate_with:
+            (other,) = (
+                axes[position]
+                for position in range(3)
+                if position != index and position not in entry.degenerate_with
+            )
+            normal = direction(other).removeprefix("along ")
+            parts.append(f"{value(entry)} twice, in the plane normal to {normal}")
+        else:
+            parts.append(f"{value(entry)} {direction(entry)}")
+        if entry.zpe_eV is None:
+            parts[-1] += " (curvature not positive)"
+    return parts
 
 
 def zpe_from_frequency_cm(frequency_cm: float) -> float:

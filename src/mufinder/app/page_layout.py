@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TypeVar
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -28,6 +28,7 @@ from mufinder.app.theme import (
     SPACING,
     card_margins,
     form_spacing,
+    scaled_to_text,
     style_section_subtitle,
     style_section_title,
 )
@@ -39,7 +40,28 @@ _Page = TypeVar("_Page", bound=QWidget)
 
 
 class PageStack(QStackedWidget):
-    """Build each page under its final parent so insertion avoids a subtree restyle."""
+    """Build each page under its final parent so insertion avoids a subtree restyle.
+
+    ``minimum_page_size`` sets a scaled minimum-size floor (in design pixels) so
+    the main window keeps a stable minimum size before lazy workflow pages are
+    constructed.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        minimum_page_size: tuple[int, int] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._minimum_page_size = minimum_page_size
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        hint = super().minimumSizeHint()
+        if self._minimum_page_size is None:
+            return hint
+        width, height = self._minimum_page_size
+        return hint.expandedTo(QSize(scaled_to_text(width), scaled_to_text(height)))
 
     def add_page(
         self, factory: Callable[[QWidget], _Page], *, before: QWidget | None = None

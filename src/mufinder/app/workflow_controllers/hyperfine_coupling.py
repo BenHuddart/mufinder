@@ -159,6 +159,7 @@ class HyperfineCouplingDeps:
     shutting_down: Callable[[], bool]
     select_magnetic_field_rows: Callable[[Sequence[object]], object] | None = None
     refresh_navigator: Callable[[], None] | None = None
+    dialog_parent: Callable[[], object] | None = None
 
 
 class HyperfineCouplingController(RelaxedSiteSourceController):
@@ -677,9 +678,12 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
     def refresh_view(self) -> None:
         """Rebuild the unified hyperfine table: listed sites with inline results and read-only orphans."""
 
+        view = self._current_view()
+        if view is None:
+            return
         document = self._context.document()
         if document is None:
-            self._view.set_sources([])
+            view.set_sources([])
             return
 
         states = self.build_states()
@@ -731,7 +735,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             names,
             records,
         )
-        self._view.set_sources(source_rows + orphan_rows)
+        view.set_sources(source_rows + orphan_rows)
 
     def _rows_without_a_site(
         self,

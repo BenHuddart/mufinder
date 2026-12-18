@@ -43,7 +43,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from mufinder.castep_io.input_diff import JobInputTexts
@@ -91,9 +91,12 @@ from mufinder.app import muon_sites_dialog, workflow_table_utils
 from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_config_codecs import store_workflow_row_configuration
 from mufinder.app.workflow_controllers.base import (
+    LazyView,
     WorkflowControllerContext,
     confirm_active_host,
+    current_view,
     dedupe_jobs,
+    require_view,
 )
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.labelled_rows import removed_row_keys
@@ -188,13 +191,24 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self,
         context: WorkflowControllerContext,
         deps: RelaxedSiteSourceDeps,
-        view: RelaxedSiteSourceView,
+        view: RelaxedSiteSourceView | LazyView[Any],
     ) -> None:
         super().__init__(context)
         self._deps = deps
-        self._view = view
+        self._view_handle = view
         self._orphan_removal_bindings: dict[str, tuple[UUID, str]] = {}
         self._scoped_candidates_by_key: dict[str, PhononSourceCandidate] | None = None
+
+    def _current_view(self) -> Any:
+        return current_view(self._view_handle)
+
+    @property
+    def _view(self) -> Any:
+        return require_view(self._view_handle)
+
+    @_view.setter
+    def _view(self, value: Any) -> None:
+        self._view_handle = value
 
     @contextmanager
     def _using_candidates(
@@ -695,6 +709,12 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     def dialog_parent(self) -> object:
         """Return the window the Configure dialog and its question open over."""
 
+        view = self._current_view()
+        if view is not None:
+            return view.window()
+        provider = getattr(self._deps, "dialog_parent", None)
+        if callable(provider):
+            return provider()
         return self._view.window()
 
     # --- rows and their jobs ---

@@ -435,11 +435,14 @@ class MuonRelaxationController(RelaxationController):
         self._deps.refresh_relaxation_analysis()
 
     def _sync_active_host_to_view(self) -> None:
+        view = self._current_view()
+        if view is None:
+            return
         document = self._context.document()
-        host_setter = getattr(self._view, "set_host_structure", None)
+        host_setter = getattr(view, "set_host_structure", None)
         if callable(host_setter):
             host_setter(self.source_structure())
-        setter = getattr(self._view, "set_active_host_id", None)
+        setter = getattr(view, "set_active_host_id", None)
         if not callable(setter):
             return
         host_id = document.project.host_structure_id if document is not None else None
@@ -497,9 +500,13 @@ class MuonRelaxationController(RelaxationController):
         )
 
     def refresh_view(self) -> None:
+        view = self._current_view()
+        if view is None:
+            super().refresh_view()
+            return
         self._sync_active_host_to_view()
         super().refresh_view()
-        setter = getattr(self._view, "set_completed_analysis_row_keys", None)
+        setter = getattr(view, "set_completed_analysis_row_keys", None)
         if callable(setter):
             setter(self._completed_analysis_row_keys())
 
@@ -1522,7 +1529,12 @@ class MuonRelaxationController(RelaxationController):
 
         document = self._context.document()
         keys: list[str] = []
-        view_state = self._view.collect_state()
+        if (view := self._current_view()) is not None:
+            view_state: object = view.collect_state()
+        else:
+            view_state = (
+                document.ui_state.get(self.form_state_key, {}) if document is not None else {}
+            )
         raw_rows = view_state.get("rows", []) if isinstance(view_state, Mapping) else []
         for row in raw_rows if isinstance(raw_rows, list) else []:
             if not isinstance(row, Mapping) or uuid_or_none(row.get("site_id")) != site_id:
@@ -1676,7 +1688,11 @@ class MuonRelaxationController(RelaxationController):
     def row_site(self, key: str) -> UUID | None:
         """The site the page's row ``key`` relaxes, or ``None`` when the page lists no such row."""
 
-        state = self._view.collect_state()
+        if (view := self._current_view()) is not None:
+            state: object = view.collect_state()
+        else:
+            document = self._context.document()
+            state = document.ui_state.get(self.form_state_key, {}) if document is not None else {}
         for row in state.get("rows", []) if isinstance(state, Mapping) else []:
             if not isinstance(row, Mapping) or not str(row.get("label") or "").strip():
                 continue
@@ -1740,10 +1756,13 @@ class MuonRelaxationController(RelaxationController):
     def _sync_project_defaults_to_view(
         self, document: ProjectDocument, host: Structure | None
     ) -> None:
-        set_host_lattice = getattr(self._view, "set_host_lattice", None)
+        view = self._current_view()
+        if view is None:
+            return
+        set_host_lattice = getattr(view, "set_host_lattice", None)
         if host is not None and host.lattice_vectors and callable(set_host_lattice):
             set_host_lattice([list(vec) for vec in host.lattice_vectors])
-        set_defaults = getattr(self._view, "set_project_defaults", None)
+        set_defaults = getattr(view, "set_project_defaults", None)
         if callable(set_defaults):
             raw_grid = document.project.recommended_kpoint_grid
             kpoint_grid = (

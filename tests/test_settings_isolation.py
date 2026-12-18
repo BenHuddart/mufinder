@@ -1,8 +1,9 @@
 """Guard that tests never resolve the developer's real MuFinder settings file.
 
-``tests/conftest.py`` redirects every file-backed ``QSettings`` store to the
-test's ``tmp_path``. These tests only read ``QSettings.fileName()``; they never
-write a value, so a regression cannot itself touch the real file.
+``tests/conftest.py`` redirects every file-backed ``QSettings`` store to a
+session-temporary root for all tests, and switches GUI tests per test to their
+``tmp_path``. These tests only read ``QSettings.fileName()``; they never write
+a value, so a regression cannot itself touch the real file.
 """
 
 from __future__ import annotations
@@ -50,12 +51,22 @@ _SETTINGS_FACTORIES = [
 
 
 @pytest.mark.parametrize("factory", _SETTINGS_FACTORIES)
-def test_settings_resolve_under_the_test_temp_dir(
-    factory: Callable[[], QSettings], tmp_path: Path
+def test_gui_settings_resolve_under_the_test_temp_dir(
+    qapp, factory: Callable[[], QSettings], tmp_path: Path
 ) -> None:
+    del qapp
     resolved = Path(factory().fileName()).resolve()
 
     assert resolved.is_relative_to(tmp_path.resolve()), resolved
+
+
+@pytest.mark.parametrize("factory", _SETTINGS_FACTORIES)
+def test_unit_settings_resolve_under_the_session_temp_dir(
+    factory: Callable[[], QSettings], _isolate_qsettings_session: Path
+) -> None:
+    resolved = Path(factory().fileName()).resolve()
+
+    assert resolved.is_relative_to(_isolate_qsettings_session.resolve()), resolved
 
 
 def test_catalog_has_its_own_empty_directory_per_test(tmp_path, tmp_path_factory):
@@ -65,3 +76,39 @@ def test_catalog_has_its_own_empty_directory_per_test(tmp_path, tmp_path_factory
     assert directory.is_relative_to(tmp_path_factory.getbasetemp().resolve())
     assert not directory.is_relative_to(tmp_path.resolve())
     assert not list(directory.iterdir())
+
+
+def test_catalog_directory_is_allocated_lazily(_catalog_root: Path) -> None:
+    before = set(_catalog_root.iterdir())
+    # Pure tests that never ask for the app-data directory do not allocate one.
+    assert set(_catalog_root.iterdir()) == before
+
+    from mufinder.castep_setup import managed_keywords_json_path
+
+    created = managed_keywords_json_path().parent.resolve()
+    assert created.is_relative_to(_catalog_root.resolve())
+    assert len(set(_catalog_root.iterdir()) - before) == 1
+
+
+def test_unit_worker_does_not_import_qtwidgets() -> None:
+    """Running pure unit tests through ``tests/conftest.py`` does not load ``PySide6.QtWidgets``."""
+
+    import subprocess
+
+    script = (
+        "import sys, pytest; "
+        "code = pytest.main(['-q', '--no-cov', '-o', 'addopts=', '-m', 'unit', "
+        "'tests/test_settings_isolation.py::test_unit_settings_resolve_under_the_session_temp_dir', "
+        "'tests/services/test_local_runner.py::test_local_runner_rejects_missing_executable', "
+        "'tests/docs/test_docs_gdru2si2.py::test_the_principal_zpes_the_example_reports']); "
+        "assert code == 0, f'pytest exited {code}'; "
+        "assert 'PySide6.QtWidgets' not in sys.modules, 'PySide6.QtWidgets was imported in unit run'"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + "\n" + completed.stderr

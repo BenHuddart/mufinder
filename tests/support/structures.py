@@ -387,3 +387,19 @@ def _fractional_in(lattice: Sequence[Vector], cartesian: Vector) -> list[float]:
         float(value) % 1.0
         for value in np.linalg.solve(np.asarray(lattice, dtype=float).T, cartesian)
     ]
+
+
+def muon_host_document(service: Any, tmp_path: Any, *, lattice_vectors=None):
+    """Create a project with a one-atom Si host structure and set it active."""
+
+    document = service.create_project(tmp_path / "p.mufinder", "P")
+    cubic = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    host = Structure(
+        label="Host",
+        lattice_vectors=[list(row) for row in lattice_vectors] if lattice_vectors else cubic,
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    return document, host

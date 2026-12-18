@@ -84,7 +84,7 @@ class _FakeQProcess:
         return self.stderr
 
 
-def test_local_runner_rejects_missing_executable(qapp, tmp_path: Path) -> None:
+def test_local_runner_rejects_missing_executable(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     failures: list[tuple[object, str]] = []
     statuses: list[tuple[object, str]] = []
@@ -108,7 +108,7 @@ def test_local_runner_rejects_missing_executable(qapp, tmp_path: Path) -> None:
     assert statuses == [(job_id, "failed")]
 
 
-def test_local_runner_queues_and_cancels_pending_jobs(qapp, monkeypatch, tmp_path: Path) -> None:
+def test_local_runner_queues_and_cancels_pending_jobs(monkeypatch, tmp_path: Path) -> None:
     runner = LocalJobRunner()
     runner.max_concurrent = 1
 
@@ -160,7 +160,7 @@ def test_local_runner_queues_and_cancels_pending_jobs(qapp, monkeypatch, tmp_pat
     assert (second_job, "cancelled") in status_events
 
 
-def test_local_runner_launch_uses_mpirun_for_multicore(qapp, monkeypatch, tmp_path: Path) -> None:
+def test_local_runner_launch_uses_mpirun_for_multicore(monkeypatch, tmp_path: Path) -> None:
     runner = LocalJobRunner()
     fake_process = _FakeQProcess()
     monkeypatch.setattr(local_runner_module, "QProcess", lambda _parent: fake_process)
@@ -187,9 +187,7 @@ def test_local_runner_launch_uses_mpirun_for_multicore(qapp, monkeypatch, tmp_pa
     assert statuses[-1] == (job_id, "running")
 
 
-def test_local_runner_launch_uses_executable_for_single_core(
-    qapp, monkeypatch, tmp_path: Path
-) -> None:
+def test_local_runner_launch_uses_executable_for_single_core(monkeypatch, tmp_path: Path) -> None:
     runner = LocalJobRunner()
     fake_process = _FakeQProcess()
     monkeypatch.setattr(local_runner_module, "QProcess", lambda _parent: fake_process)
@@ -221,9 +219,7 @@ def _single_core_request(tmp_path: Path) -> local_runner_module._PendingJob:
     )
 
 
-def test_local_runner_gives_castep_the_users_thread_settings(
-    qapp, monkeypatch, tmp_path: Path
-) -> None:
+def test_local_runner_gives_castep_the_users_thread_settings(monkeypatch, tmp_path: Path) -> None:
     # MuFinder capped OpenBLAS and MKL for itself; the user chose OMP_NUM_THREADS.
     for name in native_threads_module.THREAD_POOL_VARIABLES:
         # setenv first, so monkeypatch also removes the caps set below.
@@ -251,7 +247,7 @@ def test_local_runner_gives_castep_the_users_thread_settings(
 
 
 def test_local_runner_leaves_the_environment_alone_without_a_cap(
-    qapp, monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(native_threads_module, "_capped_variables", ())
     runner = LocalJobRunner()
@@ -263,7 +259,7 @@ def test_local_runner_leaves_the_environment_alone_without_a_cap(
     assert fake_process.environment is None
 
 
-def test_local_runner_cancel_running_process(qapp, tmp_path: Path) -> None:
+def test_local_runner_cancel_running_process(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     request = local_runner_module._PendingJob(
@@ -290,7 +286,7 @@ def test_local_runner_cancel_running_process(qapp, tmp_path: Path) -> None:
     assert statuses[-1] == (job_id, "cancelled")
 
 
-def test_local_runner_process_finished_nonzero_exit_reports_stderr(qapp, tmp_path: Path) -> None:
+def test_local_runner_process_finished_nonzero_exit_reports_stderr(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     request = local_runner_module._PendingJob(
@@ -316,7 +312,7 @@ def test_local_runner_process_finished_nonzero_exit_reports_stderr(qapp, tmp_pat
     assert statuses[-1] == (job_id, "failed")
 
 
-def test_local_runner_process_finished_handles_missing_output(qapp, tmp_path: Path) -> None:
+def test_local_runner_process_finished_handles_missing_output(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     request = local_runner_module._PendingJob(
@@ -338,9 +334,7 @@ def test_local_runner_process_finished_handles_missing_output(qapp, tmp_path: Pa
     assert "Expected CASTEP output was not found" in failures[0]
 
 
-def test_local_runner_process_finished_handles_parse_error(
-    qapp, monkeypatch, tmp_path: Path
-) -> None:
+def test_local_runner_process_finished_handles_parse_error(monkeypatch, tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     seed = "parse_error"
@@ -373,7 +367,7 @@ def test_local_runner_process_finished_handles_parse_error(
 
 
 def test_local_runner_process_finished_handles_incomplete_result(
-    qapp, monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path
 ) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
@@ -410,7 +404,7 @@ def test_local_runner_process_finished_handles_incomplete_result(
     assert statuses[-1] == (job_id, "failed")
 
 
-def test_local_runner_process_finished_emits_success(qapp, monkeypatch, tmp_path: Path) -> None:
+def test_local_runner_process_finished_emits_success(monkeypatch, tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     seed = "success"
@@ -444,7 +438,7 @@ def test_local_runner_process_finished_emits_success(qapp, monkeypatch, tmp_path
 
 
 def test_local_runner_process_finished_uses_task_farm_primary_output(
-    qapp, monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path
 ) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
@@ -477,7 +471,7 @@ def test_local_runner_process_finished_uses_task_farm_primary_output(
     assert seen_paths == [tmp_path / f"{seed}_farm001.castep"]
 
 
-def test_local_runner_cancel_all_cancels_pending_and_running(qapp, tmp_path: Path) -> None:
+def test_local_runner_cancel_all_cancels_pending_and_running(tmp_path: Path) -> None:
     runner = LocalJobRunner()
 
     pending_id = uuid4()
@@ -515,7 +509,7 @@ def test_local_runner_cancel_all_cancels_pending_and_running(qapp, tmp_path: Pat
     assert process.killed is True
 
 
-def test_local_runner_misc_small_branches(qapp, monkeypatch, tmp_path: Path) -> None:
+def test_local_runner_misc_small_branches(monkeypatch, tmp_path: Path) -> None:
     runner = LocalJobRunner()
 
     # Property and helper accessors.
@@ -580,7 +574,7 @@ def test_local_runner_misc_small_branches(qapp, monkeypatch, tmp_path: Path) -> 
     assert len(launched) == 1
 
 
-def test_local_runner_process_error_updates_active_entry(qapp, tmp_path: Path) -> None:
+def test_local_runner_process_error_updates_active_entry(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     request = local_runner_module._PendingJob(
@@ -599,7 +593,7 @@ def test_local_runner_process_error_updates_active_entry(qapp, tmp_path: Path) -
     assert active.process_error == "FailedToStart"
 
 
-def test_local_runner_shutdown_clears_state(qapp, tmp_path: Path) -> None:
+def test_local_runner_shutdown_clears_state(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     request = local_runner_module._PendingJob(
@@ -636,7 +630,7 @@ def _active_failed_to_start_job(runner: LocalJobRunner, tmp_path: Path, *, error
     return job_id, process
 
 
-def test_local_runner_failed_to_start_fails_fast(qapp, monkeypatch, tmp_path: Path) -> None:
+def test_local_runner_failed_to_start_fails_fast(monkeypatch, tmp_path: Path) -> None:
     # REC #6: FailedToStart reports failure immediately (no finished event),
     # cleans up the active entry, and starts the next pending job.
     runner = LocalJobRunner()
@@ -678,7 +672,7 @@ def test_local_runner_failed_to_start_fails_fast(qapp, monkeypatch, tmp_path: Pa
     assert launched == [pending_id]
 
 
-def test_local_runner_failed_to_start_uses_enum_name_when_no_detail(qapp, tmp_path: Path) -> None:
+def test_local_runner_failed_to_start_uses_enum_name_when_no_detail(tmp_path: Path) -> None:
     # REC #6: when errorString() is empty the message falls back to the enum name.
     runner = LocalJobRunner()
     job_id, _process = _active_failed_to_start_job(runner, tmp_path, error_string="")
@@ -694,7 +688,7 @@ def test_local_runner_failed_to_start_uses_enum_name_when_no_detail(qapp, tmp_pa
     )
 
 
-def test_local_runner_failed_to_start_then_finished_is_noop(qapp, tmp_path: Path) -> None:
+def test_local_runner_failed_to_start_then_finished_is_noop(tmp_path: Path) -> None:
     # REC #6: a finished event arriving after the fail-fast report must not
     # re-emit failure — the active entry is already gone.
     runner = LocalJobRunner()
@@ -712,7 +706,7 @@ def test_local_runner_failed_to_start_then_finished_is_noop(qapp, tmp_path: Path
     assert statuses == [(job_id, "failed")]
 
 
-def test_local_runner_non_fatal_process_error_stores_and_waits(qapp, tmp_path: Path) -> None:
+def test_local_runner_non_fatal_process_error_stores_and_waits(tmp_path: Path) -> None:
     # REC #6: only FailedToStart is fail-fast; other errors keep the
     # store-and-wait behaviour so the finish handler reports the outcome.
     runner = LocalJobRunner()
@@ -739,7 +733,7 @@ def test_local_runner_non_fatal_process_error_stores_and_waits(qapp, tmp_path: P
     assert active.process_error == str(QProcess.ProcessError.Crashed)
 
 
-def test_local_runner_active_and_pending_id_accessors(qapp, tmp_path: Path) -> None:
+def test_local_runner_active_and_pending_id_accessors(tmp_path: Path) -> None:
     # REC #7: watchdog introspection accessors reflect live runner state.
     runner = LocalJobRunner()
     assert runner.active_job_ids() == frozenset()
@@ -773,7 +767,7 @@ def test_local_runner_active_and_pending_id_accessors(qapp, tmp_path: Path) -> N
     assert runner.pending_job_ids() == frozenset({pending_id})
 
 
-def test_local_runner_output_candidates_name_a_running_jobs_castep(qapp, tmp_path: Path) -> None:
+def test_local_runner_output_candidates_name_a_running_jobs_castep(tmp_path: Path) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
     request = local_runner_module._PendingJob(

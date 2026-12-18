@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from uuid import UUID
 
 from mufinder.castep_io.output_parser import CastepResult
@@ -52,6 +51,7 @@ from mufinder.app.workflow_config_codecs import serialize_pristine_relaxation_co
 from mufinder.app.workflow_dialogs import SourceConfigureResult
 from mufinder.app.workflow_submission import RunAgainPlan, WorkflowSubmissionCoordinator
 from tests.support.jobs import set_job_state
+from tests.support.structures import muon_host_document as muon_host_document
 
 
 def no_artifacts() -> ParsedJobArtifacts:
@@ -496,22 +496,6 @@ def stub_muon_deps(**overrides) -> MuonRelaxationDeps:
 #: row but does not depend on the host's symmetry. On the cubic host, staging
 #: closes a group of 48 operations per supercell translation, which takes seconds.
 ORTHORHOMBIC_LATTICE = ((4.0, 0.0, 0.0), (0.0, 4.4, 0.0), (0.0, 0.0, 4.8))
-
-
-def muon_host_document(service: ProjectService, tmp_path: Path, *, lattice_vectors=None):
-    from mufinder.domain.models import Structure
-
-    document = service.create_project(tmp_path / "p.mufinder", "P")
-    cubic = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
-    host = Structure(
-        label="Host",
-        lattice_vectors=[list(row) for row in lattice_vectors] if lattice_vectors else cubic,
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-    service.add_structure(document, host)
-    document.project.host_structure_id = host.id
-    return document, host
 
 
 def job_with_status(
