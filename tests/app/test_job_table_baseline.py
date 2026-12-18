@@ -898,8 +898,9 @@ def test_resubmit_after_an_edit_not_yet_run_writes_what_run_writes(
 
 
 @pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+@pytest.mark.parametrize("cancelled", ["resubmit", "run"])
 def test_resubmit_is_still_offered_after_a_cancelled_run_of_an_edited_row(
-    window, tmp_path, monkeypatch, subtests, name
+    window, tmp_path, monkeypatch, name, cancelled
 ) -> None:
     """A cancelled ``Resubmit…`` or ``Run`` leaves the edit stored, and the ended job resubmittable.
 
@@ -913,17 +914,15 @@ def test_resubmit_is_still_offered_after_a_cancelled_run_of_an_edited_row(
     configure_rows(scene, [0])
     before = snapshot(scene)["files"]
 
-    for cancelled in ("resubmit", "run"):
-        with subtests.test(cancelled):
-            with monkeypatch.context() as patch:
-                fake_local_submission(scene.window, patch, accept=False)
-                if cancelled == "resubmit":
-                    scene.window._jobs._on_resubmit_from_dashboard([edited.id])
-                else:
-                    select_rows(scene, [0])
-                    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
-            require(snapshot(scene)["files"] == before, "the cancelled submission wrote nothing")
-            assert scene.window._jobs.can_resubmit(edited)
+    with monkeypatch.context() as patch:
+        fake_local_submission(scene.window, patch, accept=False)
+        if cancelled == "resubmit":
+            scene.window._jobs._on_resubmit_from_dashboard([edited.id])
+        else:
+            select_rows(scene, [0])
+            click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    require(snapshot(scene)["files"] == before, "the cancelled submission wrote nothing")
+    assert scene.window._jobs.can_resubmit(edited)
 
     submitted = fake_local_submission(scene.window, monkeypatch)
     scene.window._jobs._on_resubmit_from_dashboard([edited.id])

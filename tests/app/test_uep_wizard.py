@@ -105,8 +105,9 @@ def _cache_static_uep_fixtures():
     """Cache read-only fixture ``load_uep_source`` and ``potential_grid`` across this module.
 
     Only static files under ``tests/fixtures/uep`` are cached; calls pointing at
-    temporary test files bypass the cache, and cached potential-grid arrays are
-    cloned on return so per-test mutations cannot leak across tests.
+    temporary test files bypass the cache, and cached density/potential arrays
+    are frozen in the cache and cloned on return so per-test mutations cannot
+    leak across tests.
     """
 
     source_cache: dict[tuple[Path, Path, Path | None, float], object] = {}
@@ -138,8 +139,12 @@ def _cache_static_uep_fixtures():
                     cell_path=cell_path,
                     gw_factor=gw_factor,
                 )
+                cached.density.values.setflags(write=False)
                 source_cache[key] = cached
-            return cached
+            return replace(
+                cached,
+                density=replace(cached.density, values=cached.density.values.copy()),
+            )
         return _REAL_LOAD_UEP_SOURCE(
             den_fmt_path=den_fmt_path,
             castep_path=castep_path,
@@ -161,11 +166,16 @@ def _cache_static_uep_fixtures():
                 Path(source.cell_path).resolve() if source.cell_path is not None else None,
                 float(source.gw_factor),
             )
-            cached = grid_cache.get(key)
-            if cached is None:
-                cached = _REAL_POTENTIAL_GRID(field)
-                grid_cache[key] = cached
-            return replace(cached, potential_total_ev=cached.potential_total_ev.copy())
+            cached_source = source_cache.get(key)
+            if cached_source is not None and np.array_equal(
+                source.density.values, cached_source.density.values
+            ):
+                cached = grid_cache.get(key)
+                if cached is None:
+                    cached = _REAL_POTENTIAL_GRID(field)
+                    cached.potential_total_ev.setflags(write=False)
+                    grid_cache[key] = cached
+                return replace(cached, potential_total_ev=cached.potential_total_ev.copy())
         return _REAL_POTENTIAL_GRID(field)
 
     with pytest.MonkeyPatch.context() as mp:
@@ -174,6 +184,23 @@ def _cache_static_uep_fixtures():
         mp.setitem(globals(), "load_uep_source", _cached_load_uep_source)
         mp.setitem(globals(), "potential_grid", _cached_potential_grid)
         yield
+
+
+def test_cached_uep_source_density_is_isolated_between_loads() -> None:
+    kwargs = dict(
+        den_fmt_path=_fixture_path("Si2.den_fmt"),
+        castep_path=_fixture_path("Si2.castep"),
+        cell_path=_fixture_path("Si2.cell"),
+    )
+    first = load_uep_source(**kwargs)
+    original = first.density.values.copy()
+    assert np.any(original != 0.0)
+
+    first.density.values[...] = 0.0
+
+    second = load_uep_source(**kwargs)
+    assert second.density.values is not first.density.values
+    assert np.array_equal(second.density.values, original)
 
 
 def _source_structure_with_spins() -> Structure:
