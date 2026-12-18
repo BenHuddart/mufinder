@@ -221,6 +221,12 @@ Test cost
 - A regression test goes at the lowest layer that reproduces the bug. A widget
   or main-window test is for a bug in the wiring itself: a signal not
   connected, a control not updated, a confirmation not shown.
+- For a test of one convergence page, ``standalone_sweep`` in
+  ``tests/support/convergence_sweeps.py`` connects the real widget and
+  controller to a fresh project. It records requests to the surrounding
+  window. Use ``sweep_page`` with a full window for interactions with other
+  pages, submission, disk persistence and dashboard updates. Both use
+  ``finish_sweep(page)`` for completed rows.
 - A new case for behaviour that already has a test is a new parameter, not a
   new test. When several cases must leave the same project unchanged,
   use labelled subtests with fresh patches and compare the original snapshot

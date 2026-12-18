@@ -1,4 +1,4 @@
-"""A convergence sweep that has run, on either sweep page of a ``MainWindow``.
+"""A convergence sweep that has run, on a standalone page or in a ``MainWindow``.
 
 :func:`finish_sweep` configures a sweep through its page, as the Run buttons do,
 and binds a completed job with a total energy, a maximum force and a maximum
@@ -12,19 +12,30 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
 from PySide6.QtWidgets import QPushButton
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.convergence_widget import CutoffConvergenceWidget
+from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.app.main_window import MainWindow
+from mufinder.app.convergence_pages import bind_sweep_page
+from mufinder.services.job_results import (
+    max_force_for_job,
+    total_energy_for_job,
+)
+from mufinder.services.project_service import ProjectDocument
+from tests.support.controllers import RecordingSweepWindow, make_context
 from mufinder.app.sweep_convergence_widget import SweepConvergenceWidget
 from mufinder.app.workflow_controllers.sweep_convergence import SweepConvergenceController
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationRun, Job, Result, Structure
 
-from tests.support.main_window import fake_local_submission
+from tests.support.main_window import fake_local_submission, project_with_host
 from tests.support.structures import host_structure
 
 
@@ -48,15 +59,48 @@ class SweepPage:
     below: Any
     between: Any
 
+    @property
+    def document(self) -> ProjectDocument:
+        document = self.controller._context.document()
+        assert document is not None, "a sweep needs an open project"
+        return document
+
 
 def sweep_page(window: MainWindow, kind: str) -> SweepPage:
     """Return the ``"cutoff"`` or ``"kpoint"`` sweep page of ``window``."""
 
     if kind == "cutoff":
+        return _page(kind, window._convergence_view, window._convergence_controller)
+    return _page(kind, window._kpoint_convergence_view, window._kpoint_convergence_controller)
+
+
+def standalone_sweep(tmp_path: Path, kind: str) -> SweepPage:
+    """Build one real controller and page, recording requests to the surrounding window."""
+    service, document, _host = project_with_host(tmp_path, "Sweep", host=host_structure())
+    client = RecordingSweepWindow()
+    context = make_context(
+        window=client,
+        document=document,
+        project_service=service,
+        total_energy_for_job=partial(total_energy_for_job, document),
+        max_force_for_job=partial(max_force_for_job, document),
+    )
+    view = CutoffConvergenceWidget() if kind == "cutoff" else KPointConvergenceWidget()
+    controller = bind_sweep_page(view, context, shutting_down=lambda: False, **client.deps())
+    controller.restore_view()
+    controller.refresh_simulation_cell()
+    controller.refresh_view()
+    return _page(kind, view, controller)
+
+
+def _page(
+    kind: str, view: SweepConvergenceWidget, controller: SweepConvergenceController
+) -> SweepPage:
+    if kind == "cutoff":
         return SweepPage(
             kind=kind,
-            view=window._convergence_view,
-            controller=window._convergence_controller,
+            view=view,
+            controller=controller,
             remove_signal="remove_cutoff_requested",
             finished=(300.0, 400.0, 500.0),
             extra=600.0,
@@ -67,8 +111,8 @@ def sweep_page(window: MainWindow, kind: str) -> SweepPage:
     if kind == "kpoint":
         return SweepPage(
             kind=kind,
-            view=window._kpoint_convergence_view,
-            controller=window._kpoint_convergence_controller,
+            view=view,
+            controller=controller,
             remove_signal="remove_grid_requested",
             finished=((2, 2, 2), (3, 3, 3), (4, 4, 4)),
             extra=(5, 5, 5),
@@ -81,7 +125,6 @@ def sweep_page(window: MainWindow, kind: str) -> SweepPage:
 
 
 def finish_sweep(
-    window: MainWindow,
     page: SweepPage,
     *,
     keys: Sequence[Any] | None = None,
@@ -97,8 +140,7 @@ def finish_sweep(
     them. The project must be open with a host.
     """
 
-    document = window._document
-    assert document is not None, "finish_sweep needs an open project"
+    document = page.document
     keys = tuple(page.finished if keys is None else keys)
     view, controller = page.view, page.controller
     view.set_form_state(
@@ -124,7 +166,7 @@ def finish_sweep(
     mapping = definition.parameters.setdefault(controller.mapping_name, {})
     jobs: dict[Any, Job] = {}
     for index, key in enumerate(keys):
-        job = window._project_service.add_job(
+        job = controller._context.project_service.add_job(
             document,
             label=controller.job_name(name_prefix, key),
             workflow_stage=controller.stage,

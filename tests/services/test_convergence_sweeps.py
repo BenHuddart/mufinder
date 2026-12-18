@@ -928,6 +928,12 @@ def test_unique_sweep_names_match_on_the_text_and_the_job_name_ignoring_case(
     [
         ("Sweep 2", ["Sweep 1"], None),
         ("  ", [], "Type a name for the sweep."),
+        ("  ", ["sweep"], "Type a name for the sweep."),
+        (
+            "!!",
+            ["sweep"],
+            "A sweep's name needs a letter from A to Z or a digit from 0 to 9, since its jobs are named after it.",
+        ),
         (
             "--",
             [],

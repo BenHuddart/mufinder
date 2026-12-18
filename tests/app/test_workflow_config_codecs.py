@@ -48,7 +48,7 @@ from mufinder.app.workflow_config_codecs import (
     workflow_row_configuration,
     workflow_row_configuration_exists,
 )
-from mufinder.castep_io.types import ValueWithUnit
+from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition
 from mufinder.persistence.codec import to_jsonable
@@ -631,3 +631,32 @@ def test_muon_row_signature_tells_rows_apart_by_their_stored_settings() -> None:
         replace(row, import_batch_id=uuid4()),
     ):
         assert muon_relaxation_row_signature(changed) != muon_relaxation_row_signature(row)
+
+
+def test_deserialize_convergence_config_with_structured_values() -> None:
+    config = deserialize_convergence_config(
+        {
+            "name_prefix": " conv ",
+            "sweep_values": [300.0, 360.0],
+            "shared_params": {
+                "task": "SINGLEPOINT",
+                "elec_energy_tol": {"value": 1e-6, "unit": "eV"},
+                "kpoint_mp_grid": [2, 2, 2],
+                "species_pot": {"name": "species_pot", "rows": [["Si", "Si_00PBE.usp"]]},
+            },
+            "overrides": [
+                {
+                    "cutoffs": [360.0],
+                    "params": {"elec_energy_tol": {"value": 2e-6, "unit": "eV"}},
+                },
+                {"cutoffs": ["bad"], "params": {"task": "SINGLEPOINT"}},
+            ],
+        }
+    )
+
+    assert config is not None
+    assert config.name_prefix == "conv"
+    assert isinstance(config.shared_params["elec_energy_tol"], ValueWithUnit)
+    assert config.shared_params["kpoint_mp_grid"] == (2, 2, 2)
+    assert isinstance(config.shared_params["species_pot"], BlockSection)
+    assert config.overrides[frozenset({360.0})]["elec_energy_tol"].unit == "eV"

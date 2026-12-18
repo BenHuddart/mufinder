@@ -430,27 +430,6 @@ def test_main_window_local_finish_creates_result_and_completes_job(
     window.close()
 
 
-def test_main_window_job_output_directory_fallback_by_stage(main_window, tmp_path: Path) -> None:
-    window = main_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "output_fallback.mufinder", "OutputFallback")
-    job = service.add_job(
-        doc,
-        label="job_path",
-        workflow_stage=main_window_module.WorkflowStage.MUON_RELAXATION,
-        calc_type="castep_geom_opt",
-    )
-    window._document = doc
-
-    fallback = doc.project_root / "files" / "muon_relaxation" / job.label
-    fallback.mkdir(parents=True, exist_ok=True)
-
-    resolved = window._job_output_directory(job)
-
-    assert resolved == fallback
-    window.close()
-
-
 def test_main_window_close_invokes_runner_shutdown(
     main_window, monkeypatch: pytest.MonkeyPatch
 ) -> None:

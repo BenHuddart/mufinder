@@ -1,6 +1,6 @@
 """Sweeps as tabs the user adds, on both convergence pages.
 
-Each test opens a project in a ``MainWindow`` and works the page as the user
+Each test works a standalone page or a page in a ``MainWindow`` as the user
 would: ``New Sweep…`` at the right of the tab bar, a tab's right-click menu
 (``Rename…``, ``Remove Sweep``), the tab bar itself, and the page's controls,
 which act on the sweep on show. Dialogs are answered by replacing
@@ -42,6 +42,7 @@ from tests.support.convergence_sweeps import (
     change_host,
     finish_sweep,
     save_supercell,
+    standalone_sweep,
     sweep_page,
 )
 from tests.support.dashboard import job_row, open_context_menu, run_button
@@ -127,7 +128,7 @@ def _two_sweeps(
 
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     _new_sweep(page, monkeypatch, "Sweep 2")
     return page, jobs
 
@@ -136,9 +137,8 @@ def _two_sweeps(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_new_project_shows_one_tab_sweep_1(main_window, tmp_path, kind: str) -> None:
-    open_project_with_host(main_window, tmp_path)
-    page = sweep_page(main_window, kind)
+def test_a_new_project_shows_one_tab_sweep_1(qapp, tmp_path, kind: str) -> None:
+    page = standalone_sweep(tmp_path, kind)
 
     assert _tab_names(page) == ["Sweep 1"]
     assert not _menu_action(page, 0, "Remove sweep").isEnabled()
@@ -147,13 +147,12 @@ def test_a_new_project_shows_one_tab_sweep_1(main_window, tmp_path, kind: str) -
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_a_sweep_that_ran_shows_one_tab_named_after_it(main_window, tmp_path, kind: str) -> None:
-    open_project_with_host(main_window, tmp_path)
-    page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page)
+def test_a_sweep_that_ran_shows_one_tab_named_after_it(qapp, tmp_path, kind: str) -> None:
+    page = standalone_sweep(tmp_path, kind)
+    finish_sweep(page)
 
     assert _tab_names(page) == ["sweep"]
-    assert convergence_sweep_ids(main_window._document, page.controller.stage) == [
+    assert convergence_sweep_ids(page.document, page.controller.stage) == [
         page.controller.active_definition().id
     ]
 
@@ -163,11 +162,10 @@ def test_a_sweep_that_ran_shows_one_tab_named_after_it(main_window, tmp_path, ki
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_new_sweep_copies_the_shown_sweeps_values_and_row_parameters_but_no_results(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
-    open_project_with_host(main_window, tmp_path)
-    page = sweep_page(main_window, kind)
-    jobs = finish_sweep(main_window, page)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     configured = page.finished[1]
     view._set_parameter_values(
@@ -201,10 +199,9 @@ def test_new_sweep_copies_the_shown_sweeps_values_and_row_parameters_but_no_resu
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_new_sweep_can_start_empty(main_window, tmp_path, monkeypatch, kind: str) -> None:
-    open_project_with_host(main_window, tmp_path)
-    page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page)
+def test_new_sweep_can_start_empty(qapp, tmp_path, monkeypatch, kind: str) -> None:
+    page = standalone_sweep(tmp_path, kind)
+    finish_sweep(page)
 
     _new_sweep(page, monkeypatch, "Empty", copies=False)
 
@@ -215,33 +212,31 @@ def test_new_sweep_can_start_empty(main_window, tmp_path, monkeypatch, kind: str
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_new_sweep_on_a_page_with_no_stored_sweep_stores_both(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
-    open_project_with_host(main_window, tmp_path)
-    page = sweep_page(main_window, kind)
+    page = standalone_sweep(tmp_path, kind)
     page.view._add_row(page.finished[0])
 
     _new_sweep(page, monkeypatch, "Second")
 
     assert _tab_names(page) == ["Sweep 1", "Second"]
-    assert len(convergence_sweep_ids(main_window._document, page.controller.stage)) == 2
+    assert len(convergence_sweep_ids(page.document, page.controller.stage)) == 2
     _show_tab(page, 0)
     assert _keys(page) == [page.finished[0]]
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_new_sweep_refuses_a_taken_name_and_stays_open(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
-    open_project_with_host(main_window, tmp_path)
-    page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page)
+    page = standalone_sweep(tmp_path, kind)
+    finish_sweep(page)
     seen: list[SweepNameDialog] = []
     problems: list[str] = []
 
     def _exec(dialog: SweepNameDialog) -> int:
         seen.append(dialog)
-        for name in ("SWEEP", "  ", "!!", "Other"):
+        for name in ("SWEEP", "Other"):
             dialog._name.setText(name)
             dialog._accept_button.click()
             problems.append(dialog.problem_text())
@@ -253,8 +248,6 @@ def test_new_sweep_refuses_a_taken_name_and_stays_open(
 
     assert problems == [
         "Another sweep on this page is called 'sweep'.",
-        "Type a name for the sweep.",
-        "A sweep's name needs a letter from A to Z or a digit from 0 to 9, since its jobs are named after it.",
         "",
     ]
     assert _tab_names(page) == ["sweep", "Other"]
@@ -262,9 +255,11 @@ def test_new_sweep_refuses_a_taken_name_and_stays_open(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_name_giving_the_same_job_names_is_refused(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
-    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page = standalone_sweep(tmp_path, kind)
+    _jobs = finish_sweep(page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
     seen: list[SweepNameDialog] = []
     _answer_dialog(monkeypatch, "sweep_2", seen=seen)
 
@@ -367,9 +362,11 @@ def test_renaming_the_unstored_sweep_names_its_first_run(
     ],
 )
 def test_remove_sweep_declined_keeps_everything(
-    main_window, tmp_path, monkeypatch, kind: str, stranded: int, detail: str
+    qapp, tmp_path, monkeypatch, kind: str, stranded: int, detail: str
 ) -> None:
-    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
     # A check changes the jobs just before the question; the page has not redrawn yet.
     for job in list(jobs.values())[:stranded]:
         leave_output_on_cluster(job)
@@ -385,16 +382,18 @@ def test_remove_sweep_declined_keeps_everything(
 
     assert prompts == [("Remove sweep", "Remove sweep 'sweep'?", detail, "Remove sweep")]
     assert _tab_names(page) == ["sweep", "Sweep 2"]
-    assert all(job.id in main_window._document.jobs for job in jobs.values())
+    assert all(job.id in page.document.jobs for job in jobs.values())
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_remove_sweep_asks_with_cancel_as_the_default(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
     """The real confirmation, from the tab menu: its default and Escape button is Cancel."""
 
-    page, jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _REAL_CONFIRM)
     boxes: list[tuple[str, str]] = []
 
@@ -409,7 +408,7 @@ def test_remove_sweep_asks_with_cancel_as_the_default(
 
     assert boxes == [("Cancel", "Cancel")]
     assert _tab_names(page) == ["sweep", "Sweep 2"]
-    assert all(job.id in main_window._document.jobs for job in jobs.values())
+    assert all(job.id in page.document.jobs for job in jobs.values())
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
@@ -794,9 +793,11 @@ def test_a_project_saved_with_one_sweeps_form_state_opens_each_sweep_with_its_ro
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_the_tab_bar_the_new_sweep_button_and_each_table_are_named(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
-    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page = standalone_sweep(tmp_path, kind)
+    _jobs = finish_sweep(page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
     view = page.view
     noun = view._TABLE_NOUN
 
@@ -890,12 +891,12 @@ def test_the_dashboards_resubmit_button_follows_a_project_opened_over_another(
     window = main_window
     open_project_with_host(window, tmp_path / "second")
     page = sweep_page(window, kind)
-    failed = finish_sweep(window, page, keys=(page.extra,))[page.extra]
+    failed = finish_sweep(page, keys=(page.extra,))[page.extra]
     set_job_state(failed, "failed")
     second = window._document
     window._project_service.save_project(second)
     open_project_with_host(window, tmp_path / "first")
-    finish_sweep(window, page)
+    finish_sweep(page)
     window._project_service.save_project(window._document)
 
     assert window.open_project(second.project_root)
@@ -936,7 +937,7 @@ def _sweep_whose_host_changed(
 
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     set_job_state(jobs[page.finished[0]], "failed")
     page.controller.refresh_view()
     saved = to_jsonable(page.controller.active_definition())
@@ -1029,7 +1030,7 @@ def test_run_refuses_a_sweep_whose_saved_supercell_no_longer_resolves(
     asset = save_supercell(window, page)
     window._refresh_all_supercell_options()
     page.controller.select_simulation_cell(str(asset.id))
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     set_job_state(jobs[page.finished[0]], "failed")
     saved = to_jsonable(page.controller.active_definition())
     # The supercell belongs to the old host from now on.
@@ -1057,7 +1058,7 @@ def test_a_saved_supercell_whose_recorded_source_differs_still_runs(
     asset = save_supercell(window, page)
     window._refresh_all_supercell_options()
     page.controller.select_simulation_cell(str(asset.id))
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     set_job_state(jobs[page.finished[0]], "failed")
     # As when the supercell's source was deleted, or a project saved without the field.
     page.controller.active_definition().parameters["supercell_source_workflow"] = None
@@ -1081,7 +1082,7 @@ def _legacy_sweep_after_a_host_change(window: MainWindow, tmp_path, kind: str):
 
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     legacy = page.controller.active_definition()
     del legacy.parameters[page.controller.mapping_name]
     legacy.parameters["job_labels"] = [jobs[key].label for key in page.finished]
@@ -1246,7 +1247,7 @@ def test_a_locked_sweep_whose_supercell_is_gone_says_its_cell_is_gone(
     asset = save_supercell(window, page)
     window._refresh_all_supercell_options()
     page.controller.select_simulation_cell(str(asset.id))
-    finish_sweep(window, page)
+    finish_sweep(page)
     change_host(window)
     page.controller.refresh_view()
 
@@ -1364,7 +1365,7 @@ def test_choosing_a_cell_for_a_sweep_with_a_job_changes_nothing(
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
-    jobs = finish_sweep(main_window, page)
+    jobs = finish_sweep(page)
     asset = save_supercell(main_window, page)
     sweep = page.controller.active_definition()
     host_id = main_window._document.project.host_structure_id
@@ -1394,7 +1395,7 @@ def test_a_sweep_with_a_job_opens_the_supercell_editor_to_manage_only(
     )
 
     page.view._simulation_cell_create_button.click()
-    finish_sweep(main_window, page)
+    finish_sweep(page)
     page.view._simulation_cell_create_button.click()
 
     assert asked == [True, False]
@@ -1479,7 +1480,7 @@ def test_a_new_sweep_on_another_cell_copies_the_rows_and_keeps_the_first_sweeps_
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
-    jobs = finish_sweep(main_window, page)
+    jobs = finish_sweep(page)
     view = page.view
     configured = page.finished[1]
     view._set_parameter_values(
@@ -1531,7 +1532,7 @@ def test_a_new_sweep_on_a_cell_that_is_gone_is_refused(
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page)
+    finish_sweep(page)
     asset = save_supercell(main_window, page)
     main_window._refresh_all_supercell_options()
     # The cell goes while the dialog is open, as when another window removed it.
@@ -1578,7 +1579,7 @@ def test_the_lock_tooltip_names_new_sweep_in_quotes_one_sentence_a_line(
     asset = save_supercell(main_window, page)
     main_window._refresh_all_supercell_options()
     _new_sweep(page, monkeypatch, "On supercell", cell=str(asset.id))
-    finish_sweep(main_window, page, keys=page.finished[:1], name_prefix="On supercell")
+    finish_sweep(page, keys=page.finished[:1], name_prefix="On supercell")
 
     lines = page.view._simulation_cell_combo.toolTip().split("\n")
 
@@ -1698,7 +1699,7 @@ def test_a_sweep_on_show_with_jobs_keeps_its_cell_on_open_whatever_the_page_save
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page)
+    finish_sweep(page)
     asset = save_supercell(main_window, page)
     document = main_window._document
     document.ui_state["workflow_supercells"][page.controller.stage.value] = {
@@ -1734,7 +1735,7 @@ def test_a_job_on_a_value_edited_away_still_refuses_run_after_a_host_change(
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page, keys=page.finished[:1])
+    finish_sweep(page, keys=page.finished[:1])
     first = page.controller.active_definition()
     # An earlier build let the value be edited away after its job ran; the job stays bound.
     first.parameters["configuration"]["sweep_values"] = []
@@ -1961,7 +1962,7 @@ def test_a_project_saved_with_the_retired_kpoint_generation_record_opens(
 
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, "kpoint")
-    finish_sweep(main_window, page)
+    finish_sweep(page)
     _new_sweep(page, monkeypatch, "Sweep 2")
     document = main_window._document
     first, second = convergence_sweep_ids(document, page.controller.stage)
@@ -2056,7 +2057,7 @@ def test_the_removal_question_counts_only_running_jobs_it_cancels(
 def test_a_sweep_name_with_an_ampersand_shows_as_typed(main_window, tmp_path, monkeypatch) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, "cutoff")
-    finish_sweep(main_window, page)
+    finish_sweep(page)
 
     _new_sweep(page, monkeypatch, "A&B")
 
@@ -2088,9 +2089,11 @@ def test_a_cutoff_sweep_saved_without_rows_keeps_its_rows_added_parameters_shown
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_new_sweep_and_rename_refuse_a_name_over_64_characters(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
-    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page = standalone_sweep(tmp_path, kind)
+    _jobs = finish_sweep(page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
     seen: list[SweepNameDialog] = []
     _answer_dialog(monkeypatch, "y" * 300, seen=seen)
 
@@ -2105,11 +2108,13 @@ def test_new_sweep_and_rename_refuse_a_name_over_64_characters(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_long_sweep_name_is_cut_short_on_its_tab_and_whole_in_its_tooltip(
-    main_window, tmp_path, monkeypatch, kind: str
+    qapp, tmp_path, monkeypatch, kind: str
 ) -> None:
     from PySide6.QtCore import Qt
 
-    page, _jobs = _two_sweeps(main_window, tmp_path, kind, monkeypatch)
+    page = standalone_sweep(tmp_path, kind)
+    _jobs = finish_sweep(page)
+    _new_sweep(page, monkeypatch, "Sweep 2")
     name = "Long " + "n" * 59
     _new_sweep(page, monkeypatch, name)
     bar = page.view._sweep_tabs.tabBar()
@@ -2176,7 +2181,6 @@ def test_the_examiner_lists_the_parameters_the_finished_rows_ran_with_differentl
     page = sweep_page(main_window, kind)
     first, second, _third = page.finished
     finish_sweep(
-        main_window,
         page,
         row_parameters={first: {"max_scf_cycles": 66}, second: {"nextra_bands": 12}},
     )
@@ -2199,7 +2203,7 @@ def test_a_row_that_sets_a_keyword_to_its_default_does_not_differ_from_rows_that
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
     first, second, _third = page.finished
-    finish_sweep(main_window, page, row_parameters={first: {"calculate_stress": False}})
+    finish_sweep(page, row_parameters={first: {"calculate_stress": False}})
 
     dialog = _examine(page, monkeypatch)
 
@@ -2210,7 +2214,6 @@ def test_a_row_that_sets_a_keyword_to_its_default_does_not_differ_from_rows_that
     open_project_with_host(main_window, tmp_path / "again")
     page = sweep_page(main_window, kind)
     finish_sweep(
-        main_window,
         page,
         row_parameters={first: {"spin_polarized": True}, second: {"nextra_bands": 12}},
     )
@@ -2229,7 +2232,6 @@ def test_the_examiner_shows_nothing_when_the_finished_rows_agree(
     page = sweep_page(main_window, kind)
     # A row that has not run is not compared, whatever its own values.
     finish_sweep(
-        main_window,
         page,
         keys=page.finished[:2],
         row_parameters={page.extra: {"max_scf_cycles": 66}},
@@ -2249,7 +2251,7 @@ def test_an_adopted_default_names_its_sweep_on_the_overview_card(
 ) -> None:
     open_project_with_host(main_window, tmp_path)
     page = sweep_page(main_window, kind)
-    finish_sweep(main_window, page, name_prefix="Fine sweep")
+    finish_sweep(page, name_prefix="Fine sweep")
 
     _examine(page, monkeypatch, _adopt).close()
 
@@ -2279,7 +2281,7 @@ def test_adopting_from_another_sweep_replaces_the_pinned_plot_and_its_name(
     assert first["sweep_name"] == "sweep"
 
     _show_tab(page, 1)
-    finish_sweep(main_window, page, name_prefix="Sweep 2", keys=page.finished[1:])
+    finish_sweep(page, name_prefix="Sweep 2", keys=page.finished[1:])
     _examine(page, monkeypatch, _adopt).close()
 
     second = convergence_overview_snapshots(main_window._document)[kind]
@@ -2313,7 +2315,7 @@ def test_a_failed_rows_value_is_locked_and_its_parameters_are_not(
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
     failed_key = page.finished[0]
-    jobs = finish_sweep(window, page, row_parameters={failed_key: {"max_scf_cycles": 77}})
+    jobs = finish_sweep(page, row_parameters={failed_key: {"max_scf_cycles": 77}})
     view, controller = page.view, page.controller
     set_job_state(jobs[failed_key], status)
     controller.refresh_view()
@@ -2396,7 +2398,7 @@ def test_a_value_typed_into_a_row_above_the_row_with_its_job_is_a_repeat(
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
     held = page.finished[-1]
-    jobs = finish_sweep(window, page, row_parameters={held: {"max_scf_cycles": 77}})
+    jobs = finish_sweep(page, row_parameters={held: {"max_scf_cycles": 77}})
     set_job_state(jobs[held], status)
     page.controller.refresh_view()
     view = page.view
@@ -2460,7 +2462,7 @@ def test_a_failed_row_saved_out_of_range_is_locked_too(main_window, tmp_path, ki
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
     out_of_range = 20000.0 if kind == "cutoff" else (10000, 1, 1)
-    finish_sweep(window, page, keys=page.finished[:1])
+    finish_sweep(page, keys=page.finished[:1])
     controller = page.controller
     definition = controller.active_definition()
     # As a project saved with a value outside the range, whose job then failed.
@@ -2507,7 +2509,7 @@ def test_a_project_holding_a_failed_job_bound_off_the_page_still_opens(
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
     failed_key = page.finished[0]
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     set_job_state(jobs[failed_key], "failed")
     definition = page.controller.active_definition()
     # As the earlier build saved it: the value replaced, its job still bound under it.

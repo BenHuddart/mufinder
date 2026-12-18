@@ -791,6 +791,30 @@ class SweepConvergenceController(WorkflowJobController):
 
     # --- sweep tabs ---
 
+    def connect_page(self, *, shutting_down: Callable[[], bool]) -> None:
+        """Bind one sweep widget. The window handles the shared job menu actions."""
+
+        def store_form(state: dict) -> None:
+            document = self._context.document()
+            if document is None or shutting_down():
+                return
+            document.ui_state[self.form_state_key] = state
+            self.refresh_view()
+
+        view: Any = self._view
+        view.configure_requested.connect(lambda config: self.configure(config))
+        view.examine_requested.connect(lambda: self.examine())
+        view.form_state_changed.connect(store_form)
+        view.simulation_cell_create_requested.connect(lambda: self.create_simulation_cell())
+        view.simulation_cell_selection_requested.connect(
+            lambda payload: self.select_simulation_cell(payload)
+        )
+        view.simulation_cell_use_unit_cell_requested.connect(lambda: self.use_unit_cell())
+        view.submit_local_requested.connect(lambda values: self.submit(values, target="local"))
+        view.submit_cluster_requested.connect(lambda values: self.submit(values, target="cluster"))
+        getattr(view, view._REMOVE_SIGNAL).connect(self.remove_keys)
+        self.connect_sweep_tabs()
+
     def connect_sweep_tabs(self) -> None:
         """Answer the page's tab requests: show, add, rename and remove a sweep.
 
