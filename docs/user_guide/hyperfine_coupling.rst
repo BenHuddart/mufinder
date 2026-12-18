@@ -56,7 +56,8 @@ Running the workflow
    ``Status`` = ``ready`` and dashes (``–``) in the result columns.
 2. **Configure before submitting.** Click a row's ``Configure…`` button, or
    select several rows and click ``Configure selected parameters…``. The
-   settings start from the source relaxation (see `Configuration dialog`_) and
+   settings start from the source relaxation (see `Configuration dialog`_ and
+   :doc:`/user_guide/parameter_dialog`) and
    are locked only while the row's job is queued or running.
 3. **Submit.** Select the rows and click ``Run selected locally`` or
    ``Run selected on cluster`` in ``Run Jobs``; with nothing selected the

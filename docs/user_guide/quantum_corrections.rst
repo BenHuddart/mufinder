@@ -425,9 +425,9 @@ rows ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance``, and
 The ``Task`` row is shown locked at ``PHONON``. There is no phonon-method
 choice: every row runs finite displacement (see `CASTEP phonon methods`_).
 Further CASTEP parameters supported for this workflow (for example
-``NONSCF_EIGENVALUE_TOL``) can be added with ``Add parameter``, which lists
-them by group and searches their names, CASTEP keywords, descriptions and
-groups; ``PHONON_METHOD`` and ``NUM_FARMS`` are not among them.
+``NONSCF_EIGENVALUE_TOL``) can be added with ``+ Add parameter`` (see
+:doc:`/user_guide/parameter_dialog`); ``PHONON_METHOD`` and ``NUM_FARMS`` are
+not among them.
 
 **Rows configured by an older version.** A row an older version configured
 for ``DFPT`` or ``LINEARRESPONSE`` still loads. Submitting it writes
@@ -455,9 +455,6 @@ project's convergence defaults (``CUT_OFF_ENERGY``, ``XC_FUNCTIONAL``, and
 ``KPOINT_MP_GRID`` rescaled to the supercell) plus spin polarisation for
 muonium or magnetic hosts. Values you set in the dialog override the inherited
 defaults for that row only.
-
-**Several rows at once.** With more than one row selected, values that differ
-between rows are marked as mixed and are left untouched unless you edit them.
 
 **When the dialog is editable.**
 

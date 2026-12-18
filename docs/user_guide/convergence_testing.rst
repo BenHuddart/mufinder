@@ -61,8 +61,9 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
    default), or click ``Add cutoff`` to add rows one at a time. The rows are
    kept in order of cutoff. Double-click a value to edit it.
 3. **Check the parameters.** Select the rows and click ``Configure selected
-   parameters…``, or click one row's ``Configure…`` button. The defaults
-   are listed in `Parameter dialogs`_. Tick ``Calculate Stress`` if you want
+   parameters…``, or click one row's ``Configure…`` button (see
+   :doc:`/user_guide/parameter_dialog`). The defaults are listed in
+   `Parameter dialogs`_. Tick ``Calculate Stress`` if you want
    stress to count towards convergence. The cutoff sweep writes no k-point
    setting by default (see `What MuFinder writes`_); add ``K-Point MP Grid``
    with ``+ Add parameter`` if you want to control the sampling.
@@ -487,10 +488,8 @@ The row dialog follows the shared workflow layout, with the swept keyword
 shown as ``Variable (set by sweep)``. Its first line names the rows it is for
 (``Included cutoffs: 500 eV``, ``Included grids: 4 x 4 x 4``); for more than
 three it names the first three and counts the rest, and its tooltip names them
-all. ``+ Add parameter`` adds any other
-catalogued keyword. When several rows are configured together, a parameter
-whose value differs between them is marked ``mixed`` and, if left alone, keeps
-each row's own value.
+all. The rest of the dialog is described in
+:doc:`/user_guide/parameter_dialog`.
 
 Rows that have not been configured use these defaults:
 
@@ -625,6 +624,8 @@ criterion is not shown: the examiner keeps its
 thresholds and plotted points and opens at the summary with an ``Earlier
 analysis`` row saying it was set aside, so click ``Analyse convergence`` to
 judge the sweep again.
+
+.. _adopting-project-defaults:
 
 Adopting a result as a project default
 --------------------------------------

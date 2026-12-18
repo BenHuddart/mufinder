@@ -165,7 +165,7 @@ Running the workflow
    place of the first hop removed.
 7. **Configure the NEB jobs.** Click a row's ``Configure…`` button or the
    card's, or select several hops and click ``Configure…`` below the table
-   (see `Configuration UI`_).
+   (see `Configuration UI`_ and :doc:`/user_guide/parameter_dialog`).
 8. **Run them.** Click ``Run all locally`` or ``Run all on cluster``; the
    buttons read ``Run selected …`` when rows are selected. The card's ``Band``
    line runs the current hop alone. MuFinder builds and submits the NEB jobs
@@ -1109,7 +1109,8 @@ The exchange-correlation functional and the spin treatment follow, and then the
 rows the workflow locks: ``TS Search Method`` (``NEB``) and ``Climbing image``
 (``TRUE``), with ``TASK`` above the table.
 
-The other NEB controls are behind the searchable ``Add parameter`` flow, as is
+The other NEB controls are behind ``+ Add parameter`` (see
+:doc:`/user_guide/parameter_dialog`), as is
 the rest of the CASTEP surface: ``Spring constant (eV/Å²)``, ``Tangent``,
 ``NEB method``, ``Max iterations`` and ``Normed``. CASTEP uses its own default
 for any of them that is not added, and a value set on a path stays in that

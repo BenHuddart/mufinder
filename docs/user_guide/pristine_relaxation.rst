@@ -38,7 +38,7 @@ Running the workflow
    the comparison host in :ref:`displacement-analysis`.
 5. **Check the parameters.** Click the row's ``Configure…`` button, or select
    rows and click ``Configure selected parameters…``. The shared parameter
-   dialog lists ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy
+   dialog (see :doc:`/user_guide/parameter_dialog`) lists ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy
    Tolerance`` and ``K-Point MP Grid`` first.
 6. **Run the jobs.** Set the ``Job name prefix`` (``pristine_relax`` by
    default) and click ``Run all locally`` or ``Run all on cluster``. With rows
