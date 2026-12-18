@@ -78,9 +78,9 @@ Actions and confirmations
 - **Delete** destroys saved data or files (``Delete jobs``, ``Delete
   supercell``, ``Delete workspace``). The button and its confirmation use the
   same word.
-- **Parameter-row and quantum analysis help buttons** keep their short
-  visible text (``ⓘ`` beside a parameter's name, ``?`` on the quantum analysis
-  dialog) and carry an accessible name of the form ``Info on <thing>``
+- **Parameter-row and quantum analysis help buttons** show an icon and no
+  text (the info icon beside a parameter's name, the help icon on the quantum
+  analysis dialog) and carry an accessible name of the form ``Info on <thing>``
   (``Info on Cutoff Energy``, ``Info on Muon's nearest atoms``) so a screen
   reader says what each button explains.
 

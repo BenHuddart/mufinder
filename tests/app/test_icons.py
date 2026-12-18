@@ -114,16 +114,17 @@ def test_row_removal_uses_the_dashboard_dismiss_cross(qapp) -> None:
 
 def test_no_page_takes_an_icon_from_the_desktop_or_a_text_glyph() -> None:
     # Pages ask mufinder.app.icons for a role: no desktop-theme or QStyle icons,
-    # no Qt arrow glyphs, and no letter or symbol standing in for an icon.
-    # The parameter dialog's remove button waits for its own change.
+    # no Qt arrow glyphs, and no letter or symbol standing in for an icon. Only
+    # theme.py's style answers QStyle's icon requests, with the family's icons.
     forbidden = re.compile(
         r"QIcon\.fromTheme|standardIcon\(|standardPixmap\(|setArrowType\("
         r"|setText\(\"(x|✕|\?|−|\+)\"\)|QPushButton\(\"(−|\+)\""
+        r"|[▸▾ⓘ]|\\u24d8|\"⚠ |f\"⚠ "
     )
     offenders = [
         f"{path.name}:{number}"
         for path in sorted(SRC_APP.rglob("*.py"))
-        if path.name != "param_dialog.py"
+        if path.name != "theme.py"
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if forbidden.search(line)
     ]
@@ -214,10 +215,13 @@ def test_copied_icon_can_be_changed_without_touching_the_original(qapp) -> None:
     [
         (lambda: icon("remove"), lambda palette: palette.text_primary),
         (lambda: icon("help_quiet"), lambda palette: palette.text_muted),
+        (lambda: disclosure_icon(False, quiet=True), lambda palette: palette.text_muted),
+        (lambda: icon("warning"), lambda palette: palette.warning),
+        (lambda: icon("error"), lambda palette: palette.danger),
         (lambda: job_state_icon("failed"), lambda palette: palette.status_failed),
         (lambda: workflow_stage_icon("completed"), lambda palette: palette.seal_gold),
     ],
-    ids=["ink", "muted", "job-state", "stage-seal"],
+    ids=["ink", "muted", "muted-chevron", "warning", "error", "job-state", "stage-seal"],
 )
 def test_existing_icon_retints_on_a_theme_change(light_theme, make, colour_of) -> None:
     light = colour_of(theme_module.light_palette())

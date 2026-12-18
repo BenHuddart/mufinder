@@ -8,8 +8,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSize, Qt
+from PySide6.QtGui import QIcon, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.icons import IconLabel, disclosure_icon
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
@@ -978,19 +979,30 @@ def test_a_collapsed_card_is_compact_even_with_a_long_summary(qapp) -> None:
     widget.close()
 
 
+def _same_icon(first: QIcon, second: QIcon) -> bool:
+    size = QSize(16, 16)
+    return first.pixmap(size, 2.0).toImage() == second.pixmap(size, 2.0).toImage()
+
+
 def test_details_are_built_on_first_expansion_only(qapp) -> None:
     widget = JournalWidget()
     widget.show()
     widget.set_records("Lazy", [_record(9)])
     card = _cards(widget)[0]
     assert _details(card) is None
+    # The chevron is the family's, muted, and says the card's state.
+    chevron = card.findChild(IconLabel, "journalChevron")
+    assert chevron.accessibleName() == "Collapsed"
 
     card.set_expanded(True)
     details = _details(card)
     assert details is not None and not details.isHidden()
+    assert chevron.accessibleName() == "Expanded"
+    assert _same_icon(chevron.shown_icon(), disclosure_icon(True, quiet=True))
 
     card.set_expanded(False)
     assert details.isHidden()
+    assert _same_icon(chevron.shown_icon(), disclosure_icon(False, quiet=True))
     card.set_expanded(True)
     assert _details(card) is details
     widget.close()

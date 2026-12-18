@@ -45,7 +45,7 @@ from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog
 from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
 from mufinder.app.hyperfine_coupling_widget import HyperfineSourceRow
 from mufinder.app.magnetic_analysis_dialogs import NuclearRelaxationDialog
-from mufinder.app.param_dialog import INFO_GLYPH, ParameterDialog
+from mufinder.app.param_dialog import INFO_BUTTON_NAME, ParameterDialog
 from mufinder.app.quantum_corrections_widget import QuantumSourceRow
 from mufinder.app.workflow_controllers.energy_barriers import EnergyBarriersController
 from mufinder.app.workflow_controllers.hyperfine_coupling import HyperfineCouplingController
@@ -632,7 +632,7 @@ def test_every_parameter_dialog_names_every_control(main_window, qapp, name) -> 
         row_buttons = [
             widget.accessibleName()
             for widget in counted_controls(dialog)
-            if isinstance(widget, QToolButton) and widget.text() == INFO_GLYPH
+            if isinstance(widget, QToolButton) and widget.objectName() == INFO_BUTTON_NAME
         ]
         infos = sorted(name.removeprefix("Info on ") for name in row_buttons)
         resets = sorted(

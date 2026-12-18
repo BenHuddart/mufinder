@@ -79,7 +79,9 @@ def test_status_button_flags_the_limited_set_and_opens_setup(
     harness = _Harness(monkeypatch, [])
     button = harness.guard.status_button
 
-    assert button.text() == "⚠ CASTEP keywords: limited built-in set"
+    assert button.text() == "CASTEP keywords: limited built-in set"
+    assert button.accessibleName() == "Warning: CASTEP keywords: limited built-in set"
+    assert not button.icon().isNull()
     assert button.toolTip() == (
         "No keyword catalog is loaded; MuFinder is using its limited built-in keyword set.\n\n"
         "Some parameters are hidden, and some results may not load.\n\n"
@@ -92,6 +94,8 @@ def test_status_button_flags_the_limited_set_and_opens_setup(
     _use_catalog(monkeypatch, write_complete_catalog(tmp_path / "castep_keywords.json", "26.11"))
     harness.guard.refresh()
     assert button.text() == "CASTEP keywords: 26.11"
+    assert button.accessibleName() == "CASTEP keywords: 26.11"
+    assert button.icon().isNull()
     assert button.property("catalogLimited") is False
     assert "installed through CASTEP setup" in button.toolTip()
 
@@ -116,7 +120,8 @@ def test_status_button_flags_a_skipped_catalog_even_when_another_loaded(
 
     harness = _Harness(monkeypatch, [])
 
-    assert harness.guard.status_button.text() == "⚠ CASTEP keywords: 26.11"
+    assert harness.guard.status_button.text() == "CASTEP keywords: 26.11"
+    assert not harness.guard.status_button.icon().isNull()
     assert "gone.json' no longer exists" in harness.guard.status_button.toolTip()
 
 

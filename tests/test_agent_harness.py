@@ -637,6 +637,28 @@ def test_app_confirmations_name_their_actions() -> None:
     )
 
 
+def test_message_box_details_go_through_the_shared_home() -> None:
+    """Only ``workflow_table_utils.set_message_box_details`` gives a message box details.
+
+    It names the toggle ``Show details…`` / ``Hide details``, keeps Enter on the
+    box's default and keeps the open box on screen; a direct ``setDetailedText``
+    would show Qt's ``Show Details...`` and none of that.
+    """
+
+    home = SOURCE_ROOT / "app" / "workflow_table_utils.py"
+    offenders = sorted(
+        f"{path.relative_to(PROJECT_ROOT)}:{number}"
+        for path in _python_files("app")
+        if path != home
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if ".setDetailedText(" in line
+    )
+    assert not offenders, (
+        f"Message box details set directly at {offenders}. Use "
+        "workflow_table_utils.set_message_box_details."
+    )
+
+
 def test_direct_figure_canvas_modules_do_not_grow() -> None:
     """Ratchet the app modules that build a matplotlib canvas without the helper."""
 

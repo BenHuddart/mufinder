@@ -3516,10 +3516,6 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
         font-weight: 600;
         color: {p.text_muted};
     }}
-    QLabel#journalChevron {{
-        font-size: {t.caption}px;
-        color: {p.text_muted};
-    }}
     QLabel#journalEntryBody {{
         font-size: {t.body}px;
         color: {p.text_primary};
@@ -3876,8 +3872,18 @@ class _DialogEnterKeys(QObject):
         return True
 
 
+#: QStyle's message-box and line-edit icons -> the role in ``mufinder.app.icons`` drawn instead.
+_STANDARD_ICON_ROLES = {
+    QStyle.StandardPixmap.SP_MessageBoxInformation: "info",
+    QStyle.StandardPixmap.SP_MessageBoxWarning: "warning",
+    QStyle.StandardPixmap.SP_MessageBoxCritical: "error",
+    QStyle.StandardPixmap.SP_MessageBoxQuestion: "question",
+    QStyle.StandardPixmap.SP_LineEditClearButton: "remove",
+}
+
+
 class _MuFinderStyle(QProxyStyle):
-    """The Fusion style, with only a dialog's answers auto-default.
+    """The Fusion style, with only a dialog's answers auto-default and MuFinder's icons.
 
     Qt makes every push button in a dialog auto-default: while one has focus it is
     the default button, so Enter presses it and it takes the default button's fill.
@@ -3890,6 +3896,12 @@ class _MuFinderStyle(QProxyStyle):
     button outside the box, such as ``Calculate``, is what Enter presses there.
     Every push button in a dialog also gets ``_DialogEnterKeys``, so that holds on
     every platform.
+
+    Every message box, ``QMessageBox.warning`` and its siblings included, asks the
+    style for its icon, and so does a line edit's clear button: they get the
+    family's icon instead of the desktop theme's, the ink for information and
+    questions, the theme's warning and danger colours for warnings and errors. A
+    message box asks again when the theme changes, so an open box follows it.
     """
 
     def __init__(self, key: str) -> None:
@@ -3917,6 +3929,14 @@ class _MuFinderStyle(QProxyStyle):
         if helper:
             target.setAutoDefault(False)
         return result
+
+    def standardIcon(self, standard_icon, option=None, widget=None):  # noqa: N802 - Qt API.
+        role = _STANDARD_ICON_ROLES.get(standard_icon)
+        if role is not None:
+            from mufinder.app.icons import icon
+
+            return icon(role)
+        return super().standardIcon(standard_icon, option, widget)
 
 
 def apply_base_style(app: QApplication) -> None:
