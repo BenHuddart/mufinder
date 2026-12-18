@@ -65,7 +65,7 @@ from mufinder.app.export_dialogs import (
     write_export,
 )
 from mufinder.app.icons import icon
-from mufinder.app.page_layout import PageHeader
+from mufinder.app.page_layout import PageHeader, run_jobs_box
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, PlotFrame, create_plot_canvas
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotToolButton,
@@ -811,6 +811,15 @@ class EnergyBarriersWidget(SourceTableWidget):
             )
         )
         layout.addWidget(self._build_hops_group())
+        # Right under the hops it runs, not at the foot of a page the viewer fills;
+        # as tight as the Hops box, so the viewer keeps its height.
+        layout.addWidget(
+            run_jobs_box(
+                (self._submit_neb_local_button, self._submit_neb_cluster_button),
+                tight=True,
+                parent=self,
+            )
+        )
 
         self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._lower_splitter.setChildrenCollapsible(False)
@@ -1019,15 +1028,13 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._remove_sources_button.clicked.connect(self._delete_selected_sources)
         self._batch_configure_button = QPushButton("Configure…", self._sources_group)
         self._batch_configure_button.clicked.connect(self._emit_batch_configure)
-        self._submit_neb_local_button = QPushButton(self._sources_group)
-        self._submit_neb_cluster_button = QPushButton(self._sources_group)
+        self._submit_neb_local_button = QPushButton()
+        self._submit_neb_cluster_button = QPushButton()
         self._submit_neb_local_button.clicked.connect(self._emit_submit_local)
         self._submit_neb_cluster_button.clicked.connect(self._emit_submit_cluster)
 
         actions.addWidget(self._add_hops_button)
         actions.addWidget(self._batch_configure_button)
-        actions.addWidget(self._submit_neb_local_button)
-        actions.addWidget(self._submit_neb_cluster_button)
         actions.addWidget(self._remove_sources_button)
         actions.addStretch(1)
         actions.addWidget(self._selection_count_label)
@@ -1900,6 +1907,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = AtomicStructureViewer()
         viewer.setAccessibleName("Hop viewer")
         viewer.set_compact_chrome(True)
+        # The room the Run Jobs box takes comes out of the viewer's minimum, so the
+        # page is no taller at the smallest window.
+        viewer.let_axes_shrink()
         viewer.set_interaction_hint_as_tooltip(True)
         viewer.add_control_widget(self._clip_to_hop_check)
         viewer.add_control_widget(self._popout_viewer_button)

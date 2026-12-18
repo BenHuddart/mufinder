@@ -13,6 +13,11 @@ of two states:
   the table scrolling beyond that. A height the user drags the tray's edge to
   is kept until the tray is collapsed or expanded again.
 
+The tray is collapsed while the user has folded it, and also while the
+dashboard lists no jobs: it opens by itself when the first job is listed, unless
+the user folded it. The fold is the user's choice alone and is the one thing
+remembered; an empty tray never records one.
+
 When the rows need more height than the page's minimum leaves, the page is
 clipped rather than covered: the page stack sits in :class:`ClippablePageArea`,
 which gives up its minimum height while the tray needs the room. The window's
@@ -506,7 +511,12 @@ class JobDashboardTray(QObject):
         self._dashboard = dashboard
         self._page_area = page_area
         self._settings = settings
+        # Shown as the strip alone: folded by the user, or with no jobs listed.
         self._collapsed = False
+        # The user's choice, the one remembered in the settings.
+        self._folded = False
+        # The dashboard lists no jobs; it starts with none until a project is read.
+        self._empty = True
         # The user dragged the tray's edge since it was last collapsed or expanded.
         self._manual_height = False
         # The dock's height when a press on the window's own area (a dock edge) began.
@@ -546,6 +556,7 @@ class JobDashboardTray(QObject):
         summary.set_filter(dashboard.state_filter())
         dashboard.state_filter_changed.connect(summary.set_filter)
         dashboard.summary_changed.connect(summary.set_counts)
+        dashboard.summary_changed.connect(self._on_summary_changed)
         summary.filter_requested.connect(self._on_filter_requested)
         dashboard.rows_height_changed.connect(self._on_rows_height_changed)
         # A new page minimum changes the window minimum held while the page is clipped.
@@ -570,10 +581,20 @@ class JobDashboardTray(QObject):
 
         return self._collapsed
 
-    def toggle(self, *, from_keyboard: bool = False) -> None:
-        """Collapse an expanded tray or expand a collapsed one; nothing while it is closed."""
+    def is_folded(self) -> bool:
+        """Return whether the user folded the tray to its strip, the state remembered."""
 
-        if self.dock.isHidden():
+        return self._folded
+
+    def is_empty(self) -> bool:
+        """Return whether the dashboard lists no jobs, which keeps the tray to its strip."""
+
+        return self._empty
+
+    def toggle(self, *, from_keyboard: bool = False) -> None:
+        """Fold an expanded tray or open a folded one; nothing while it is closed or empty."""
+
+        if self.dock.isHidden() or self._empty:
             return
         self.set_collapsed(not self._collapsed, from_keyboard=from_keyboard)
 
@@ -582,10 +603,13 @@ class JobDashboardTray(QObject):
 
         ``from_keyboard`` moves focus into the table on expanding. Collapsing
         clears the selection, and moves focus out of the table to the toggle.
+        While the dashboard lists no jobs the tray stays a strip and nothing is
+        remembered.
         """
 
-        if collapsed == self._collapsed:
+        if self._empty or collapsed == self._collapsed:
             return
+        self._folded = collapsed
         self._settings.setValue(COLLAPSED_SETTINGS_KEY, collapsed)
         self._apply_collapsed(collapsed)
         if not collapsed and from_keyboard:
@@ -602,7 +626,8 @@ class JobDashboardTray(QObject):
             self.dock.setFloating(False)
         if self._window.dockWidgetArea(self.dock) != Qt.DockWidgetArea.BottomDockWidgetArea:
             self._window.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock)
-        self._apply_collapsed(read_bool_setting(self._settings, COLLAPSED_SETTINGS_KEY))
+        self._folded = read_bool_setting(self._settings, COLLAPSED_SETTINGS_KEY)
+        self._apply_collapsed(self._folded or self._empty)
         # The dock has its real geometry once this show has been laid out.
         self._refit_timer.start()
 
@@ -626,7 +651,7 @@ class JobDashboardTray(QObject):
             table.selectionModel().clear()
             table.hide()
             if focus_inside:
-                self.header.toggle_button.setFocus(Qt.FocusReason.OtherFocusReason)
+                self._focus_strip()
             strip = self.dock.minimumSizeHint().height()
             self.dock.setMaximumHeight(strip)
             self._release_page_height(False)
@@ -638,10 +663,24 @@ class JobDashboardTray(QObject):
         self._dashboard.set_visible_to_user(self._dock_seen, rows_shown=not collapsed)
         self._sync_toggle()
 
+    def _focus_strip(self) -> None:
+        """Move focus to the toggle, or to ``Show dismissed`` while the toggle is disabled."""
+
+        button = self.header.toggle_button
+        if not button.isEnabled():
+            button = self._dashboard.show_dismissed_box
+        button.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _sync_toggle(self) -> None:
         button = self.header.toggle_button
         shortcut = TOGGLE_SHORTCUT.toString(QKeySequence.SequenceFormat.NativeText)
-        if self._collapsed:
+        # With no jobs listed there is nothing to open the tray on.
+        button.setEnabled(not self._empty)
+        if self._empty:
+            button.setIcon(icon("chevron_up"))
+            button.setAccessibleName("Expand Job Dashboard")
+            button.setToolTip("No jobs to show: the Job Dashboard opens when a job is listed.")
+        elif self._collapsed:
             button.setIcon(icon("chevron_up"))
             button.setAccessibleName("Expand Job Dashboard")
             button.setToolTip(f"Expand the Job Dashboard to show its jobs ({shortcut}).")
@@ -698,7 +737,7 @@ class JobDashboardTray(QObject):
 
         focus = QApplication.focusWidget()
         if focus is not None and self._page_area.hides(focus):
-            self.header.toggle_button.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._focus_strip()
 
     def _shared_height(self) -> int:
         central = self._window.centralWidget()
@@ -796,6 +835,18 @@ class JobDashboardTray(QObject):
         self._dashboard.set_state_filter(words)
         if ticked and self._collapsed:
             self.set_collapsed(False)
+
+    def _on_summary_changed(self, counts: Sequence[tuple[str, int]]) -> None:
+        # The counts are those of the listed jobs, whatever the state filter shows:
+        # a filter that hides every job leaves the tray as it is.
+        empty = sum(count for _word, count in counts) == 0
+        if empty == self._empty:
+            return
+        self._empty = empty
+        if (self._folded or empty) != self._collapsed:
+            self._apply_collapsed(self._folded or empty)
+        else:
+            self._sync_toggle()
 
     def _on_dashboard_action(self, kind: str, _job_ids: object) -> None:
         # Opening a job's page shows the page: all of it, if the tray was cutting it off.

@@ -7,6 +7,10 @@ page area's top-left corner), with its subtitle the same distance under it.
 Project Home (the project's name over its summary) and a comparison table's
 page (its editable name) are left out on purpose; a saved analysis workspace's
 row opens a tab of the Analysis page, whose title stays ``Analysis``.
+
+Every page that runs jobs holds its run buttons, right-aligned, in one
+``Run Jobs`` box: at the foot of the page, or on Energy Barriers right under the
+``Hops`` table.
 """
 
 from __future__ import annotations
@@ -108,3 +112,65 @@ def test_a_header_grows_to_show_a_subtitle_that_wraps(qapp) -> None:
     # The spare height goes to the page's content, not between the title and subtitle.
     assert subtitle.y() == header.title_label.geometry().bottom() + 1
     page.close()
+
+
+#: Every page that runs jobs, and what its Run Jobs box sits under.
+JOB_PAGES = {
+    "convergence_cutoff": "foot",
+    "convergence_kpoint": "foot",
+    "pristine_relaxation": "foot",
+    "uep": "foot",
+    "muon_relaxations": "foot",
+    "hyperfine_coupling": "foot",
+    "quantum_corrections": "foot",
+    "energy_barriers": "Hops",
+}
+
+
+def test_every_job_page_has_one_run_jobs_box_holding_its_run_buttons(
+    restore_app_theme, project_with_host, qapp
+) -> None:
+    from PySide6.QtWidgets import QGroupBox, QPushButton
+
+    from mufinder.app.page_layout import RUN_JOBS_TITLE
+    from mufinder.app.workflow_table_utils import RUN_ALL_CLUSTER_TEXT, RUN_ALL_LOCAL_TEXT
+
+    window, _service, _document = project_with_host
+    window.resize(1280, 900)
+    window.show()
+    qapp.processEvents()
+    for route, place in JOB_PAGES.items():
+        assert window.show_page(route), route
+        qapp.processEvents()
+        page = window._main_stack.currentWidget()
+        boxes = [
+            box
+            for box in page.findChildren(QGroupBox)
+            if box.title() == RUN_JOBS_TITLE and box.isVisibleTo(page)
+        ]
+        assert len(boxes) == 1, route
+        (box,) = boxes
+        texts = [button.text() for button in box.findChildren(QPushButton)]
+        assert texts == [RUN_ALL_LOCAL_TEXT, RUN_ALL_CLUSTER_TEXT], route
+        # No run button anywhere else on the page.
+        others = [
+            button
+            for button in page.findChildren(QPushButton)
+            if button.text() in (RUN_ALL_LOCAL_TEXT, RUN_ALL_CLUSTER_TEXT)
+            and not box.isAncestorOf(button)
+        ]
+        assert others == [], route
+        # Right-aligned: the cluster button ends at the box's right padding.
+        cluster = box.findChildren(QPushButton)[-1]
+        right = cluster.mapTo(box, QPoint(cluster.width(), 0)).x()
+        assert (
+            box.width() - right
+            <= box.contentsMargins().right() + box.layout().contentsMargins().right()
+        ), route
+        top = box.mapTo(page, QPoint(0, 0)).y()
+        if place == "foot":
+            assert top + box.height() == page.height() - page_margins().bottom(), route
+        else:
+            above = next(g for g in page.findChildren(QGroupBox) if g.title().startswith(place))
+            gap = top - (above.mapTo(page, QPoint(0, 0)).y() + above.height())
+            assert 0 <= gap <= page.layout().spacing(), route

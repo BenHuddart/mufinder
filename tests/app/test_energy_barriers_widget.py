@@ -2945,6 +2945,98 @@ def test_energy_barriers_main_window_1160x776_keeps_the_viewer_large(
         qapp.processEvents()
 
 
+def test_energy_barriers_at_the_smallest_window_shows_the_viewer_and_card_without_overlap(
+    qapp, tmp_path: Path
+) -> None:
+    """At the window's minimum size, with a band, the Run Jobs box under the hops leaves
+    the viewer and the step card their content: nothing in them overlaps or is cut off."""
+
+    from PySide6.QtCore import QRect
+
+    from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+    from mufinder.app.main_window import MainWindow
+    from mufinder.services.project_service import ProjectService
+
+    project_dir = tmp_path / "eb_small"
+    ProjectService().create_project(project_dir, "Energy Barriers small")
+    host = host_structure()
+    window = MainWindow()
+    try:
+        assert window.open_project(project_dir) is True
+        window.resize(1160, 776)
+        window.show()
+        for _ in range(4):
+            qapp.processEvents()
+        minimum_height_without_the_page = window.minimumSizeHint().height()
+        assert window.show_page("energy_barriers") is True
+        eb = window._energy_barriers_view
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key=f"p{index}",
+                    hop=f"Site 1 → Site {index + 2}",
+                    path_length="1.719 Å",
+                    status="completed",
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="+1263 meV",
+                    barrier_forward_zpe="−1048 meV",
+                    barrier_reverse="+1000 meV",
+                    method="NEB",
+                    band_key=f"band-{index}",
+                    configured=True,
+                )
+                for index in range(6)
+            ]
+        )
+        eb._sources_table.selectRow(0)
+        eb.set_hop_card(_card_model("p0", configure=True, save_peak=True))
+        eb.set_neb_preview(
+            image_rows=[
+                EnergyBarrierPreviewImageRow(
+                    label=f"Image {index + 1}",
+                    distance=f"{index * 0.05:.3f} Å",
+                    energy=f"{index * 5} meV",
+                    distance_value=index * 0.05,
+                    energy_value=index * 0.005,
+                )
+                for index in range(12)
+            ],
+            structures=[host] * 12,
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        assert window.minimumSizeHint().height() <= minimum_height_without_the_page
+
+        window.resize(window.minimumSizeHint())
+        for _ in range(6):
+            qapp.processEvents()
+        assert not window._page_area.is_clipped()
+
+        def parts(widget) -> list[QRect]:
+            return [
+                child.geometry()
+                for child in widget.findChildren(
+                    QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
+                )
+                if child.isVisible() and not child.isWindow()
+            ]
+
+        viewer = eb._preview_viewer
+        assert isinstance(viewer, AtomicStructureViewer)
+        for widget in (viewer, eb._hop_card):
+            rects = parts(widget)
+            assert rects
+            for index, rect in enumerate(rects):
+                assert widget.rect().contains(rect), (type(widget).__name__, rect)
+                for other in rects[index + 1 :]:
+                    assert not rect.intersects(other), (type(widget).__name__, rect, other)
+        # The scene keeps room to show the hop beside its axes.
+        assert viewer._canvas.height() >= viewer._triad_canvas.height() > 0
+    finally:
+        window.hide()
+        window.close()
+
+
 def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -204,7 +204,8 @@ def test_the_toggle_collapses_to_the_strip_and_expands_again(window, service) ->
     assert toggle.accessibleName() == "Collapse Job Dashboard"
 
 
-def test_a_collapsed_tray_cannot_be_dragged_taller(window) -> None:
+def test_a_collapsed_tray_cannot_be_dragged_taller(window, service) -> None:
+    _add_jobs(window, service, ["failed"])
     _toggle(window).click()
     _settle()
 
@@ -279,7 +280,7 @@ def test_a_collapsed_tray_stops_the_runtime_timer_and_keeps_its_summary(window, 
 
 
 def test_show_dismissed_works_while_collapsed(window, service) -> None:
-    (failed,) = _add_jobs(window, service, ["failed"])
+    failed, _running = _add_jobs(window, service, ["failed", "running"])
     failed.dismissed_at = utc_now()
     window._refresh_jobs_table()
     _toggle(window).click()
@@ -290,11 +291,13 @@ def test_show_dismissed_works_while_collapsed(window, service) -> None:
     box.click()
     _settle()
 
-    assert _table(window).rowCount() == 1
-    assert _tray(window).header.summary.entry_texts() == ["1 failed"]
+    assert _table(window).rowCount() == 2
+    assert _tray(window).header.summary.entry_texts() == ["1 running", "1 failed"]
+    assert _tray(window).is_collapsed()
 
 
-def test_the_toggle_does_nothing_while_the_tray_is_closed(window) -> None:
+def test_the_toggle_does_nothing_while_the_tray_is_closed(window, service) -> None:
+    _add_jobs(window, service, ["failed"])
     _dock(window).close()
     _settle()
 
@@ -303,10 +306,145 @@ def test_the_toggle_does_nothing_while_the_tray_is_closed(window) -> None:
     assert not _tray(window).is_collapsed()
 
 
+# --- No jobs listed ---------------------------------------------------------------
+
+
+def _stored_fold():
+    return application_settings().value(COLLAPSED_SETTINGS_KEY)
+
+
+def test_with_no_jobs_the_tray_is_its_strip_and_its_toggle_does_nothing(window) -> None:
+    tray = _tray(window)
+    stored = _stored_fold()
+    assert tray.is_empty() and tray.is_collapsed() and not tray.is_folded()
+    assert _dock(window).height() == _strip_height(window)
+    assert _table(window).isHidden()
+    assert not _toggle(window).isEnabled()
+    assert _toggle(window).accessibleName() == "Expand Job Dashboard"
+    assert tray.header.summary.entry_texts() == ["No jobs"]
+
+    tray.toggle(from_keyboard=True)
+    tray.set_collapsed(False)
+    _settle()
+
+    # Nothing opened, and an empty tray records no fold.
+    assert tray.is_collapsed() and not tray.is_folded()
+    assert _stored_fold() == stored
+
+
+def test_the_first_job_opens_the_tray_and_the_last_leaving_takes_it_back_to_its_strip(
+    window, service
+) -> None:
+    (job,) = _add_jobs(window, service, ["failed"])
+    tray = _tray(window)
+    assert not tray.is_collapsed()
+    assert _toggle(window).isEnabled()
+    assert pump_until(lambda: _dock(window).height() == tray.fitted_height())
+
+    job.dismissed_at = utc_now()
+    window._refresh_jobs_table()
+    _settle()
+    assert tray.is_empty() and tray.is_collapsed()
+    assert _dock(window).height() == _strip_height(window)
+
+    # Show dismissed lists the job again, and the tray opens on it.
+    window._job_dashboard.show_dismissed_box.click()
+    _settle()
+    assert not tray.is_empty() and not tray.is_collapsed()
+    assert _table(window).rowCount() == 1
+
+
+def test_a_folded_tray_stays_folded_when_jobs_come_and_go(window, service) -> None:
+    (job,) = _add_jobs(window, service, ["failed"])
+    _toggle(window).click()
+    _settle()
+    tray = _tray(window)
+    assert tray.is_folded()
+
+    job.dismissed_at = utc_now()
+    window._refresh_jobs_table()
+    _settle()
+    _add_jobs(window, service, ["running"], start=1)
+
+    assert tray.is_folded() and tray.is_collapsed()
+    assert _dock(window).height() == _strip_height(window)
+    assert _stored_fold() in (True, "true")
+
+
+def test_a_filter_that_hides_every_job_leaves_the_tray_open(window, service) -> None:
+    (job,) = _add_jobs(window, service, ["failed"])
+    tray = _tray(window)
+    _tick(window, "failed")
+    set_job_state(job, "running")
+    window._refresh_jobs_table()
+    _settle()
+
+    # The filter lists nothing, but there are jobs: Show all is one click away.
+    assert _table(window).rowCount() == 0
+    assert not tray.is_empty() and not tray.is_collapsed()
+    assert _toggle(window).isEnabled()
+
+
+def test_focus_in_the_table_moves_to_show_dismissed_when_the_last_job_leaves(
+    window, service
+) -> None:
+    (job,) = _add_jobs(window, service, ["failed"])
+    window.activateWindow()
+    QTest.qWaitForWindowActive(window)
+    table = _table(window)
+    table.setCurrentCell(0, 0)
+    table.setFocus(Qt.FocusReason.OtherFocusReason)
+    _settle()
+
+    job.dismissed_at = utc_now()
+    window._refresh_jobs_table()
+    _settle()
+
+    assert QApplication.focusWidget() is window._job_dashboard.show_dismissed_box
+
+
+def test_opening_a_project_with_no_jobs_takes_the_tray_to_its_strip_and_keeps_the_fold(
+    window, service, tmp_path
+) -> None:
+    _add_jobs(window, service, ["failed"])
+    stored = _stored_fold()
+    other = service.create_project(tmp_path / "Other.mufinder", "Other").project_root
+    assert window.open_project(other)
+    _settle()
+
+    tray = _tray(window)
+    assert tray.is_collapsed() and not tray.is_folded()
+    assert _dock(window).height() == _strip_height(window)
+    assert _stored_fold() == stored
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_stored_fold_is_read_and_left_as_it_is(qapp, tmp_path, stored) -> None:
+    # The key and its values are those every earlier version reads and writes.
+    application_settings().setValue(COLLAPSED_SETTINGS_KEY, stored)
+    service = ProjectService()
+    project = service.create_project(tmp_path / "F.mufinder", "F").project_root
+    window = MainWindow()
+    window.resize(*WINDOW_SIZE)
+    window.show()
+    try:
+        assert window.open_project(project)
+        _settle()
+        _add_jobs(window, service, ["failed"])
+        tray = window._job_tray
+        assert tray.is_folded() is stored
+        assert tray.is_collapsed() is stored
+        assert application_settings().value(COLLAPSED_SETTINGS_KEY) in (
+            (True, "true") if stored else (False, "false")
+        )
+    finally:
+        window.hide()
+
+
 # --- Fitting ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("count", [0, 1, 3])
+@pytest.mark.parametrize("count", [1, 3])
 def test_an_expanded_tray_shows_every_row_without_a_scroll_bar(window, service, count) -> None:
     _add_jobs(window, service, ["failed"] * count)
     table = _table(window)
@@ -891,13 +1029,15 @@ def _restarted(window: MainWindow, project: Path) -> MainWindow:
     return restarted
 
 
-def test_the_collapsed_state_survives_a_restart(window, tmp_path) -> None:
+def test_the_collapsed_state_survives_a_restart(window, service, tmp_path) -> None:
+    _add_jobs(window, service, ["failed"])
     _toggle(window).click()
     _settle()
     assert application_settings().value(COLLAPSED_SETTINGS_KEY) in (True, "true")
 
     restarted = _restarted(window, tmp_path / "Tray.mufinder")
     try:
+        assert restarted._job_tray.is_folded()
         assert restarted._job_tray.is_collapsed()
         assert _dock(restarted).height() == _strip_height(restarted)
         assert _toggle(restarted).accessibleName() == "Expand Job Dashboard"
@@ -914,7 +1054,7 @@ def test_the_tray_starts_expanded_with_a_garbled_collapsed_setting(qapp, tmp_pat
     try:
         assert window.open_project(project)
         _settle()
-        assert not window._job_tray.is_collapsed()
+        assert not window._job_tray.is_folded()
     finally:
         window.hide()
 
@@ -965,7 +1105,8 @@ def test_a_saved_window_state_with_no_dock_still_shows_the_tray(qapp, tmp_path) 
         _settle()
         assert _dock(window).isVisible()
         assert window.dockWidgetArea(_dock(window)) == Qt.DockWidgetArea.BottomDockWidgetArea
-        assert _dock(window).height() == window._job_tray.fitted_height()
+        # A new project lists no jobs, so the tray is its strip.
+        assert _dock(window).height() == _strip_height(window)
     finally:
         window.hide()
 
