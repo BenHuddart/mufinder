@@ -13,10 +13,8 @@ of two states:
   the table scrolling beyond that. A height the user drags the tray's edge to
   is kept until the tray is collapsed or expanded again.
 
-The tray is collapsed while the user has folded it, and also while the
-dashboard lists no jobs: it opens by itself when the first job is listed, unless
-the user folded it. The fold is the user's choice alone and is the one thing
-remembered; an empty tray never records one.
+Every project starts with the strip alone. If the project starts empty,
+the first job opens the tray. A fold lasts only within the open project.
 
 When the rows need more height than the page's minimum leaves, the page is
 clipped rather than covered: the page stack sits in :class:`ClippablePageArea`,
@@ -35,7 +33,6 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QRect,
-    QSettings,
     QSignalBlocker,
     QSize,
     Qt,
@@ -59,13 +56,10 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.icons import icon, job_state_icon
 from mufinder.app.job_dashboard import JobDashboard
-from mufinder.app.settings_values import read_bool_setting
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import SPACING, refresh_widget_style
 from mufinder.domain.text import plural
 
-#: Where the tray's collapsed state is remembered between runs.
-COLLAPSED_SETTINGS_KEY = "ui/job_dashboard_collapsed"
 #: The key that collapses and expands the tray (Cmd+J on macOS).
 TOGGLE_SHORTCUT = QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_J)
 #: The most of the height shared with the page area an expanded tray takes.
@@ -496,7 +490,7 @@ class JobDashboardTray(QObject):
     """Build the Job Dashboard dock and keep it collapsed or fitted to its rows.
 
     ``window`` is the main window the dock goes in, ``page_area`` the frame of
-    its page stack and ``settings`` where the collapsed state is kept.
+    its page stack.
     """
 
     def __init__(
@@ -504,16 +498,14 @@ class JobDashboardTray(QObject):
         window: QMainWindow,
         dashboard: JobDashboard,
         page_area: ClippablePageArea,
-        settings: QSettings,
     ) -> None:
         super().__init__(window)
         self._window = window
         self._dashboard = dashboard
         self._page_area = page_area
-        self._settings = settings
-        # Shown as the strip alone: folded by the user, or with no jobs listed.
+        # Shown as the strip alone: folded or with no jobs listed.
         self._collapsed = False
-        # The user's choice, the one remembered in the settings.
+        self._opening_project = False
         self._folded = False
         # The dashboard lists no jobs; it starts with none until a project is read.
         self._empty = True
@@ -582,7 +574,7 @@ class JobDashboardTray(QObject):
         return self._collapsed
 
     def is_folded(self) -> bool:
-        """Return whether the user folded the tray to its strip, the state remembered."""
+        """Return whether the tray stays collapsed even with jobs listed."""
 
         return self._folded
 
@@ -599,7 +591,7 @@ class JobDashboardTray(QObject):
         self.set_collapsed(not self._collapsed, from_keyboard=from_keyboard)
 
     def set_collapsed(self, collapsed: bool, *, from_keyboard: bool = False) -> None:
-        """Collapse the tray to its strip, or expand it to fit its rows, and remember which.
+        """Collapse the tray to its strip, or expand it to fit its rows, within this project.
 
         ``from_keyboard`` moves focus into the table on expanding. Collapsing
         clears the selection, and moves focus out of the table to the toggle.
@@ -610,26 +602,14 @@ class JobDashboardTray(QObject):
         if self._empty or collapsed == self._collapsed:
             return
         self._folded = collapsed
-        self._settings.setValue(COLLAPSED_SETTINGS_KEY, collapsed)
         self._apply_collapsed(collapsed)
         if not collapsed and from_keyboard:
             self._dashboard.table.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
-    def place(self) -> None:
-        """Dock the tray at the bottom and give it the remembered state.
-
-        The window calls this once, after restoring its saved state, which may
-        hold a dock left floating or at the top.
-        """
-
-        if self.dock.isFloating():
-            self.dock.setFloating(False)
-        if self._window.dockWidgetArea(self.dock) != Qt.DockWidgetArea.BottomDockWidgetArea:
-            self._window.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock)
-        self._folded = read_bool_setting(self._settings, COLLAPSED_SETTINGS_KEY)
-        self._apply_collapsed(self._folded or self._empty)
-        # The dock has its real geometry once this show has been laid out.
-        self._refit_timer.start()
+    def reset_for_project(self) -> None:
+        """Collapse before showing the dock or filling its rows."""
+        self._opening_project = True
+        self._apply_collapsed(True)
 
     def set_dock_seen(self, seen: bool) -> None:
         """Follow the dock's visibility; the table is seen while the dock is and is expanded."""
@@ -839,6 +819,10 @@ class JobDashboardTray(QObject):
         # The counts are those of the listed jobs, whatever the state filter shows:
         # a filter that hides every job leaves the tray as it is.
         empty = sum(count for _word, count in counts) == 0
+        if self._opening_project:
+            # Jobs already in the project must not trigger first-job expansion.
+            self._opening_project = False
+            self._folded = not empty
         if empty == self._empty:
             return
         self._empty = empty

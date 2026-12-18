@@ -552,8 +552,8 @@ defined by two of these modules, and a pinned count may only fall.
        saved width squeezes the navigator without changing what is saved. It
        is the one place that decides whether the navigator shows: with a project
        open (``set_project_open``) and ``View > Project navigator``
-       (``toggle_action``, Ctrl+B) checked, the choice saved under its own
-       ``QSettings`` key as the user makes it. Hiding the navigator while it has
+       (``toggle_action``, Ctrl+B) checked. Each project starts with the
+       action checked. Hiding the navigator while it has
        focus moves focus to the page; showing it focuses its list. The main
        window builds it and wires it; it holds no other logic for the panel.
    * - ``mufinder.app.page_registry``
@@ -947,7 +947,7 @@ defined by two of these modules, and a pinned count may only fall.
        summary, the selection hint and ``Show dismissed``), the summary's count
        toggles and ``Show all`` (``JobSummary``), which ask the dashboard for a
        state filter and expand a collapsed tray on a tick, the collapsed and
-       expanded states with Ctrl+J and their ``QSettings`` key, fitting the
+       expanded states with Ctrl+J, starting each project at strip height, fitting the
        expanded tray to its rows under a share of the window's height, and
        ``ClippablePageArea``, the page stack's frame that lets the page be
        clipped while the tray needs its room without changing the window's

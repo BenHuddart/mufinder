@@ -1166,13 +1166,10 @@ def ask_for_finer_grids(dialog: QWidget) -> None:
     dialog._spacing.setText("0.03")
 
 
-def collapse_job_dashboard(window: MainWindow) -> None:
-    """Collapse the Job Dashboard to its header strip, without remembering it for later scenes."""
+def expand_job_dashboard(window: MainWindow) -> None:
+    """Show the job rows for the expanded dashboard example."""
 
-    from mufinder.app.job_dashboard_tray import COLLAPSED_SETTINGS_KEY
-
-    window._job_tray.set_collapsed(True)
-    window._settings.remove(COLLAPSED_SETTINGS_KEY)
+    window._job_tray.set_collapsed(False)
 
 
 def open_local_submission(window: MainWindow) -> None:
@@ -1560,12 +1557,14 @@ SCENES: dict[str, Scene] = {
         "convergence_cutoff",
         Dialog(open_local_submission, prepare=focus_default_button),
     ),
-    "job_dashboard": Scene(dashboard_project, "convergence_cutoff", Window(dashboard=True)),
-    "job_dashboard_collapsed": Scene(
+    "job_dashboard": Scene(
         dashboard_project,
         "convergence_cutoff",
         Window(dashboard=True),
-        setup=collapse_job_dashboard,
+        setup=expand_job_dashboard,
+    ),
+    "job_dashboard_collapsed": Scene(
+        dashboard_project, "convergence_cutoff", Window(dashboard=True)
     ),
     # Pristine relaxation and the comparison table.
     "pristine_relaxation_page": Scene(

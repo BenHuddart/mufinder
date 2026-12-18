@@ -274,7 +274,6 @@ class MainWindow(QMainWindow):
     """Main shell containing project navigation and job dashboard."""
 
     _MAIN_WINDOW_GEOMETRY_KEY = "ui/main_window_geometry"
-    _MAIN_WINDOW_STATE_KEY = "ui/main_window_state"
     # Quiet-period debounce for dashboard flushes: an isolated lifecycle event
     # (a single job completing with nothing else nearby) flushes this long
     # after the last request, so it still feels prompt.
@@ -299,10 +298,6 @@ class MainWindow(QMainWindow):
         self._document: ProjectDocument | None = None
         self._kpoint_adjustments: tuple[KpointAdjustment, ...] = ()
         self._kpoint_status_note = ""
-        self._jobs_dock_placed = False
-        # View > Job Dashboard's setting: the dock shows while a project is open and
-        # this is on. The saved window state brings it back after a restart.
-        self._jobs_dock_wanted = True
         # A save while closing failed, so the next close asks rather than retries.
         self._close_save_failed = False
         self._settings = application_settings()
@@ -810,9 +805,7 @@ class MainWindow(QMainWindow):
 
         self._jobs.connect_runners()
 
-        self._job_tray = JobDashboardTray(
-            self, self._job_dashboard, self._page_area, self._settings
-        )
+        self._job_tray = JobDashboardTray(self, self._job_dashboard, self._page_area)
         self._jobs_dock = self._job_tray.dock
         self._build_menu()
         # After the File menu's own connection, so Open Recent is rebuilt first.
@@ -882,25 +875,18 @@ class MainWindow(QMainWindow):
         self._quantum_corrections_view = stack.add_page(QuantumCorrectionsWidget)
         self._journal_view = stack.add_page(JournalWidget)
 
-    def _on_jobs_dock_toggled(self, shown: bool) -> None:
-        # Only the user changes it with a project open, through the View action.
-        # Hiding it for having no project is not the user's setting, and
-        # minimising the window also unchecks the action.
-        if self._document is not None and not self.isMinimized():
-            self._jobs_dock_wanted = shown
-
     def _sync_project_panels(self) -> None:
         """Fit the window to whether a project is open.
 
-        The navigator and the Job Dashboard show only with a project and their
-        ``View`` action on. The project actions and the title follow.
+        Each project starts with the navigator and dashboard strip visible.
         """
 
         has_project = self._document is not None
         self._navigator_panel.set_project_open(has_project)
         self._site_catalogue.set_project_open(has_project)
-        self._place_jobs_dock_once()
-        self._jobs_dock.setVisible(has_project and self._jobs_dock_wanted)
+        if has_project:
+            self._job_tray.reset_for_project()
+        self._jobs_dock.setVisible(has_project)
         self._jobs_dock.toggleViewAction().setEnabled(has_project)
         self._save_project_action.setEnabled(has_project)
         self._import_relaxations_action.setEnabled(
@@ -914,38 +900,11 @@ class MainWindow(QMainWindow):
             # The panels are back in the layout, which sets the minimum from here on.
             self.setMinimumSize(0, 0)
 
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        super().showEvent(event)
-        self._place_jobs_dock_once()
-
-    def _place_jobs_dock_once(self) -> None:
-        """Show or hide the dock as it was last time, then let the tray place and fit it.
-
-        This waits for the first time a project is on screen: a saved state would
-        otherwise show a dock that stays hidden until a project opens.
-        """
-
-        if self._jobs_dock_placed or not self.isVisible() or self._document is None:
-            return
-        self._jobs_dock_placed = True
-        saved_state = self._settings.value(self._MAIN_WINDOW_STATE_KEY, QByteArray())
-        if (
-            isinstance(saved_state, QByteArray)
-            and not saved_state.isEmpty()
-            and self.restoreState(saved_state)
-        ):
-            self._jobs_dock_wanted = not self._jobs_dock.isHidden()
-        self._job_tray.place()
-
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         if getattr(self, "_shutting_down", False):
             super().closeEvent(event)
             return
         self._settings.setValue(self._MAIN_WINDOW_GEOMETRY_KEY, self.saveGeometry())
-        if self._document is not None and self.isVisible():
-            # Without a project the dock is hidden whatever the user chose, which
-            # is not worth remembering.
-            self._settings.setValue(self._MAIN_WINDOW_STATE_KEY, self.saveState())
         self._navigator_panel.save_width()
         job_dashboard = getattr(self, "_job_dashboard", None)
         if job_dashboard is not None:
@@ -1156,7 +1115,6 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self._navigator_panel.toggle_action)
         view_menu.addAction(self._jobs_dock.toggleViewAction())
         view_menu.addAction(self._site_catalogue.open_action)
-        self._jobs_dock.toggleViewAction().toggled.connect(self._on_jobs_dock_toggled)
         appearance_menu = view_menu.addMenu("&Appearance")
         appearance_group = QActionGroup(self)
         appearance_group.setExclusive(True)

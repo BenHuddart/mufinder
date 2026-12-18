@@ -572,16 +572,15 @@ or ``Open in`` its stage, collapses the tray only while it hides part of the pag
 Collapsed, the tray is the strip alone and cannot be dragged taller. Its rows
 are out of sight, so the selection is cleared and Delete and Backspace do
 nothing; the runtimes stop ticking until the tray is expanded, while the counts
-keep up. MuFinder remembers whether you collapsed the tray, across projects and
-restarts.
+keep up. Creating or opening a project shows the strip with the table collapsed,
+even when the project contains jobs.
 
 While the dashboard lists no jobs, the tray is the strip alone, reading ``No
 jobs`` (or, while a count is ticked, that count at ``0`` with ``Show all``), and
-the ``Job Dashboard`` button and Ctrl+J do nothing. When a job is
-listed (a new submission, or ``Show dismissed`` listing dismissed jobs) the
-tray opens on it by itself, unless you collapsed it; when the last listed job
-leaves (it completes, or you dismiss it) the tray goes back to the strip. This
-never changes what MuFinder remembers. A state filter that lists none of the
+the ``Job Dashboard`` button and Ctrl+J do nothing. If you start with no listed jobs,
+the tray opens automatically when you submit a job or use ``Show dismissed``
+to list one. When the last listed job leaves, the tray returns to the strip.
+If you collapse the tray, it stays collapsed as jobs come and go. A state filter that lists none of the
 jobs leaves the tray as it was: the jobs are still there, and ``Show all`` in
 the strip lists them again.
 

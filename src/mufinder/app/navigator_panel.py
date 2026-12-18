@@ -9,8 +9,7 @@ squeezes the navigator without changing what is saved.
 
 It also decides whether the navigator shows: only while a project is open, and
 only while ``View > Project Navigator`` (:attr:`NavigatorPanel.toggle_action`,
-Ctrl+B) is checked. The user's choice is saved as they make it and restored by
-the next window; hiding the navigator keeps its width for when it shows again.
+Ctrl+B) is checked. Each project starts with the navigator visible. Hiding it keeps its width.
 """
 
 from __future__ import annotations
@@ -20,14 +19,11 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QApplication, QSplitter, QWidget
 
 from mufinder.app.project_navigator import ProjectNavigator
-from mufinder.app.settings_values import read_bool_setting
 
 #: Where the width the user dragged the navigator to is remembered between runs.
 WIDTH_SETTINGS_KEY = "ui/project_navigator_width"
 #: The widest saved width read back; a larger one falls back to the default.
 MAX_SAVED_WIDTH = 4096
-#: Where ``View > Project Navigator``'s choice is remembered between runs.
-SHOWN_SETTINGS_KEY = "ui/project_navigator_shown"
 #: The key that hides and shows the navigator (Cmd+B on macOS).
 TOGGLE_SHORTCUT = QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_B)
 
@@ -66,23 +62,19 @@ class NavigatorPanel(QObject):
 
         self.toggle_action = QAction("&Project navigator", parent)
         self.toggle_action.setCheckable(True)
-        self.toggle_action.setChecked(
-            read_bool_setting(self._settings, SHOWN_SETTINGS_KEY, default=True)
-        )
+        self.toggle_action.setChecked(True)
         self.toggle_action.setShortcut(TOGGLE_SHORTCUT)
         # A held key toggles once, not on every repeat.
         self.toggle_action.setAutoRepeat(False)
         self.toggle_action.setEnabled(False)
         self.toggle_action.toggled.connect(self._on_toggled)
-        # Until the window first calls set_project_open, the navigator is as it
-        # will be with a project open, so the window measures its minimum size,
-        # which opening a project keeps, with the navigator only if it will show.
-        navigator.setVisible(self.toggle_action.isChecked())
 
     def set_project_open(self, project_open: bool) -> None:
-        """Show the navigator if a project is open and the user has not hidden it."""
+        """Start every project with the navigator shown and hide it on the welcome page."""
 
         self._project_open = project_open
+        if project_open:
+            self.toggle_action.setChecked(True)
         self.toggle_action.setEnabled(project_open)
         self._sync_visibility()
 
@@ -99,7 +91,6 @@ class NavigatorPanel(QObject):
             self._navigator.focus_list()
 
     def _on_toggled(self, shown: bool) -> None:
-        self._settings.setValue(SHOWN_SETTINGS_KEY, shown)
         if not shown and self._navigator_has_focus():
             # Before hiding, which would otherwise pass focus to whatever is next.
             self._focus_page()

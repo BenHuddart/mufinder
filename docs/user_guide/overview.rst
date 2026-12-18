@@ -56,8 +56,8 @@ Application shell
   :doc:`/getting_started/running_jobs`).
 - ``View > Project navigator`` (Ctrl+B, Cmd+B on macOS) hides the project
   navigator to give the page the window's full width, and shows it again with
-  keyboard focus in it. It is available with a project open, and MuFinder
-  remembers the choice across projects and restarts, and the navigator's width.
+  keyboard focus in it. The navigator appears whenever you create or open a project.
+  MuFinder remembers its width.
 - ``View > Job Dashboard`` shows or hides the ``Job Dashboard``. It is
   available with a project open.
 - ``View > Site catalogue…`` (Ctrl+L, Cmd+L on macOS) opens the ``Site
@@ -99,9 +99,8 @@ Application shell
 - The ``Job Dashboard`` tray at the bottom of the window lists the jobs that
   need attention (see `Jobs and execution`_). Its header strip collapses and
   expands it (Ctrl+J, Cmd+J on macOS) and counts the listed jobs by state;
-  clicking a count lists only the jobs in that state. It
-  stays closed if you closed it, and collapsed if you collapsed it, including
-  across projects and restarts.
+  clicking a count lists only the jobs in that state. Each project starts
+  with the strip visible and the table collapsed, even with active jobs.
 - A page's main action has a coloured outline and bold text: on a job page
   ``Run all on cluster``, on Magnetic Fields ``Calculate all`` and on Site
   Generation ``Create relaxation jobs…``. In a dialog the default button, the
