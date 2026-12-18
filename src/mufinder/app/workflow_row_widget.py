@@ -70,7 +70,7 @@ from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.export_dialogs import STRUCTURE_FORMATS, JobFilesMenu, export_relaxed_structure
 from mufinder.app.adapter_common import coerce_supercell_matrix
 from mufinder.app.icons import icon
-from mufinder.app.page_layout import PageHeader
+from mufinder.app.page_layout import PageHeader, run_jobs_box
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
@@ -666,15 +666,13 @@ class RowTableWidget(QWidget):
         table_view: QWidget | None = None,
         control_leading: QWidget | None = None,
         control_extras: Sequence[QWidget] = (),
-        separate_run_group: bool = True,
     ) -> None:
         """Lay out the page: header, ``preamble``, job table with controls, run row.
 
         The controls row holds ``control_leading`` (default: the Add button),
         ``control_extras``, the selection count, Remove Selected and Configure
-        Selected Parameters. The run row holds the job-name prefix (when the
-        widget has one) and the run buttons, in its own "Run Jobs" group unless
-        ``separate_run_group`` is false.
+        Selected Parameters. The ``Run Jobs`` box under the table holds the
+        job-name prefix (when the widget has one) and the run buttons.
         """
 
         layout = QVBoxLayout(self)
@@ -711,34 +709,14 @@ class RowTableWidget(QWidget):
         control_row.addWidget(self._batch_configure_button)
         table_layout.addLayout(control_row)
 
-        run_row = QHBoxLayout()
-        if self._name_prefix is not None:
-            name_prefix_label = QLabel("Job name prefix")
-            name_prefix_label.setBuddy(self._name_prefix)
-            run_row.addWidget(name_prefix_label)
-            run_row.addWidget(self._name_prefix, 1)
-        else:
-            run_row.addStretch(1)
-        run_row.addWidget(self._run_local_button)
-        run_row.addWidget(self._run_cluster_button)
-
-        if separate_run_group:
-            layout.addWidget(table_group, 1)
-            run_group = QGroupBox("Run Jobs")
-            run_layout = QVBoxLayout(run_group)
-            run_layout.setContentsMargins(10, 8, 10, 8)
-            run_layout.addLayout(run_row)
-            if self._name_prefix_warning is not None:
-                run_layout.addWidget(self._name_prefix_warning)
-            layout.addWidget(run_group)
-        else:
-            # One row cannot hold the selection controls, the job-name prefix
-            # and both run buttons at laptop width, so the run row sits under
-            # the controls row inside the table group.
-            table_layout.addLayout(run_row)
-            if self._name_prefix_warning is not None:
-                table_layout.addWidget(self._name_prefix_warning)
-            layout.addWidget(table_group, 1)
+        layout.addWidget(table_group, 1)
+        layout.addWidget(
+            run_jobs_box(
+                (self._run_local_button, self._run_cluster_button),
+                name_prefix=self._name_prefix,
+                below=() if self._name_prefix_warning is None else (self._name_prefix_warning,),
+            )
+        )
 
     def _connect_signals(self) -> None:
         for table in self._all_tables():
@@ -3114,20 +3092,13 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         sources_layout.addLayout(actions)
         layout.addWidget(sources_group, 1)
 
-        run_group = QGroupBox("Run Jobs")
-        run_layout = QVBoxLayout(run_group)
-        run_layout.setContentsMargins(card_margins())
-        run_row = QHBoxLayout()
-        run_row.setSpacing(form_spacing())
-        run_row.addStretch(1)
-        self._submit_local_button = QPushButton(run_group)
-        self._submit_cluster_button = QPushButton(run_group)
+        self._submit_local_button = QPushButton()
+        self._submit_cluster_button = QPushButton()
         self._submit_local_button.clicked.connect(self._emit_submit_local)
         self._submit_cluster_button.clicked.connect(self._emit_submit_cluster)
-        run_row.addWidget(self._submit_local_button)
-        run_row.addWidget(self._submit_cluster_button)
-        run_layout.addLayout(run_row)
-        layout.addWidget(run_group)
+        layout.addWidget(
+            run_jobs_box((self._submit_local_button, self._submit_cluster_button), parent=self)
+        )
 
         self._bind_source_row_menu(extra_actions=(self._remove_action(),))
         self._bind_remove_keys()

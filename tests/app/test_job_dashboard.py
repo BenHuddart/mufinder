@@ -1162,8 +1162,12 @@ def test_dashboard_shift_tab_from_after_the_table_lands_on_the_table(main_window
 
 def test_dashboard_tab_leaves_an_empty_table(main_window, tmp_path):
     window = main_window
-    _shown_dashboard(window, tmp_path, [])
+    _shown_dashboard(window, tmp_path, ["failed"])
     table = window._job_dashboard.table
+    # A filter that lists none of the jobs empties the table and leaves the tray open.
+    window._job_dashboard.set_state_filter(["running"])
+    QApplication.processEvents()
+    assert table.rowCount() == 0 and table.isVisible()
     try:
         table.setFocus(Qt.FocusReason.OtherFocusReason)
         assert _focus(window) is table
@@ -1631,7 +1635,7 @@ def test_dashboard_focus_skips_a_neighbour_with_no_control_to_take_it(main_windo
         window.hide()
 
 
-def test_dashboard_focus_stays_in_the_table_when_the_last_job_leaves(main_window, tmp_path):
+def test_dashboard_focus_moves_to_show_dismissed_when_the_last_job_leaves(main_window, tmp_path):
     window = main_window
     jobs = _shown_dashboard(window, tmp_path, ["running"])
     try:
@@ -1640,8 +1644,9 @@ def test_dashboard_focus_stays_in_the_table_when_the_last_job_leaves(main_window
 
         _leave(window, jobs[0])
 
+        # The tray goes back to its strip, whose toggle is disabled with no jobs.
         assert window._job_dashboard.table.rowCount() == 0
-        assert _focus(window) is window._job_dashboard.table
+        assert _focus(window) is window._job_dashboard.show_dismissed_box
     finally:
         window.hide()
 

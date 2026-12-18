@@ -89,8 +89,9 @@ Open ``UEP`` in the project navigator, then:
    project default cutoff changes; a row left at ``FINE`` takes a project
    cutoff adopted later. ``Generate Symmetry`` is on by default;
    unchecking it leaves ``SYMMETRY_GENERATE`` out of that row's ``.cell`` file.
-4. **Run the job.** Click ``Run all locally`` or ``Run all on cluster`` (the
-   ``Run selected ...`` variants appear when rows are selected) and track the
+4. **Run the job.** In the ``Run Jobs`` box at the bottom of the page, set the
+   ``Job name prefix`` if you like and click ``Run all locally`` or ``Run all on
+   cluster`` (the ``Run selected …`` variants appear when rows are selected) and track the
    job through the ``Job Dashboard``.
 5. **Open the analysis window.** When the row is ``completed``, click ``Open
    analysis`` in its ``Analysis`` column. The window ``UEP analysis - <job
@@ -114,7 +115,9 @@ The UEP page
    A completed UEP source job on CoF₂, from a model density rather than a
    CASTEP one (see :doc:`/user_guide/examples/cof2`).
 
-The page has a ``UEP Source Jobs`` group. Before any job is added, an empty-state
+The page has a ``UEP Source Jobs`` group, with the ``Run Jobs`` box (the
+``Job name prefix`` and the run buttons) under it at the bottom of the page, as
+on the relaxation pages. Before any job is added, an empty-state
 hint prompts you to add a job; once rows exist, the table shows these columns:
 ``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``, ``Parameters``,
 ``Analysis`` (with ``Open analysis``) and an unlabelled column with an ``x``
