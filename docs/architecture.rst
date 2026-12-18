@@ -561,7 +561,8 @@ defined by two of these modules, and a pinned count may only fall.
      - ``ProjectPages`` keeps the Host Structure, Muon Generation, Muon Sites
        and Magnetic Fields pages that the window has built. Each starts from
        the current document on first use. Both Magnetic Fields tabs share a
-       page. A dashboard refresh, project change or shutdown updates or closes
+       page. Each of these pages and its tabs precede the Job Dashboard in
+       the window's Tab order. A dashboard refresh, project change or shutdown updates or closes
        only pages that exist. Job controllers stay registered even when their
        pages have never been shown, so completion and recovery still work.
    * - ``mufinder.app.page_registry``

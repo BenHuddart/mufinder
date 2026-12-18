@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TypeVar
 from uuid import UUID
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QTabWidget, QWidget
 
 from mufinder.app.host_structure_widget import HostStructureWidget
 from mufinder.app.magnetic_field_widget import MagneticFieldWidget
@@ -19,6 +20,7 @@ from mufinder.app.magnetic_fields_controller import MagneticFieldsController, Ma
 from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.muon_sites_summary_widget import MuonSitesSummaryWidget
 from mufinder.app.page_layout import PageStack
+from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.polarisation_controller import (
     MagneticFieldsPage,
     PolarisationController,
@@ -34,6 +36,9 @@ from mufinder.services.generation_runs import generation_run_groups, generation_
 from mufinder.services.uep_results import uep_cluster_source_rows
 
 
+_Page = TypeVar("_Page", bound=QWidget)
+
+
 @dataclass
 class ProjectPages:
     stack: PageStack
@@ -44,6 +49,7 @@ class ProjectPages:
     shutting_down: Callable[[], bool]
     uep_job_ids: Callable[[], set[UUID]]
     before_magnetic: QWidget
+    dashboard_start: Callable[[], QWidget]
     refresh_navigator: Callable[[], None]
     show_page: Callable[[str], bool]
 
@@ -52,6 +58,18 @@ class ProjectPages:
     generation_controller: SiteGenerationController | None = field(init=False, default=None)
     summary: MuonSitesSummaryWidget | None = field(init=False, default=None)
     magnetic: MagneticFieldsPage | None = field(init=False, default=None)
+
+    def add_page(self, factory: Callable[[QWidget], _Page], *, before: QWidget) -> _Page:
+        """Keep late-built pages ahead of the dashboard in both directions of Tab."""
+        page = self.stack.add_page(factory, before=before)
+        dashboard = self.dashboard_start()
+        set_screen_tab_order(page, followed_by=dashboard)
+        # Qt treats the tab bar as one stop. Controls created before they
+        # were put into a tab must move with it too.
+        for tabs in page.findChildren(QTabWidget):
+            for index in range(tabs.count()):
+                set_screen_tab_order(tabs.widget(index), followed_by=dashboard)
+        return page
 
     def bind_generation(self, view: MuonGenerationWidget) -> None:
         # Restore before connecting form edits. Visiting a page must never mark
@@ -142,7 +160,7 @@ class ProjectPages:
     def magnetic_page(self) -> MagneticFieldsPage:
         if self.magnetic is not None:
             return self.magnetic
-        view = self.stack.add_page(MagneticFieldWidget, before=self.before_magnetic)
+        view = self.add_page(MagneticFieldWidget, before=self.before_magnetic)
         shared_mf_deps = dict(
             document=self.context.document,
             dialog_parent=lambda: self.parent,

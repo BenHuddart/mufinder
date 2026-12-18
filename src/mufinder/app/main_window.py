@@ -661,6 +661,7 @@ class MainWindow(QMainWindow):
             shutting_down=lambda: self._shutting_down,
             uep_job_ids=lambda: self._uep_controller.active_job_ids(),
             before_magnetic=self._quantum_corrections_view,
+            dashboard_start=lambda: self._job_tray.header.toggle_button,
             refresh_navigator=self._refresh_navigator,
             show_page=self.show_page,
         )
@@ -1739,9 +1740,7 @@ class MainWindow(QMainWindow):
     def _host_structure_view(self) -> HostStructureWidget:
         if self._pages.host is not None:
             return self._pages.host
-        view = self._main_stack.add_page(
-            HostStructureWidget, before=self._convergence_overview_view
-        )
+        view = self._pages.add_page(HostStructureWidget, before=self._convergence_overview_view)
         view.load_requested.connect(self._on_load_structure_requested)
         view.magnetic_configuration_changed.connect(self._on_host_magnetic_configuration_changed)
         view.supercell_editor_requested.connect(self._on_host_supercell_editor_requested)
@@ -1754,7 +1753,7 @@ class MainWindow(QMainWindow):
     def _muon_generation_view(self) -> MuonGenerationWidget:
         if self._pages.generation is not None:
             return self._pages.generation
-        view = self._main_stack.add_page(MuonGenerationWidget, before=self._muon_relaxation_view)
+        view = self._pages.add_page(MuonGenerationWidget, before=self._muon_relaxation_view)
         self._pages.bind_generation(view)
         view.create_jobs_requested.connect(self._muon_relaxation_controller.stage_sites)
         return view
@@ -1770,9 +1769,7 @@ class MainWindow(QMainWindow):
     def _muon_sites_summary_view(self) -> MuonSitesSummaryWidget:
         if self._pages.summary is not None:
             return self._pages.summary
-        view = self._main_stack.add_page(
-            MuonSitesSummaryWidget, before=self._hyperfine_coupling_view
-        )
+        view = self._pages.add_page(MuonSitesSummaryWidget, before=self._hyperfine_coupling_view)
         workspaces = self._analysis_workspaces_controller
         view.open_analysis_requested.connect(workspaces.open_pinned_analysis)
         view.open_route_requested.connect(self._set_active_route)

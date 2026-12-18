@@ -406,6 +406,17 @@ def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state
     mu_result.derived_structure_ids = [mu_relaxed.id]
     assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_analysis"
 
+    # A mapped row with no finished job stays on Relaxations even with a result.
+    mu_job.status = JobStatus.DEFINED
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_relaxations"
+    mu_job.status = JobStatus.COMPLETED
+
+    # A stored host position is sufficient when the structure lacks a muon marker.
+    mu_result.derived_structure_ids = [host.id]
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_relaxations"
+    mu_result.data["muon_final_fractional_position_host"] = [0.5, 0.25, 0.25]
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_analysis"
+
     # An unconverged relaxation does not advance to Analysis.
     doc.runs[relaxed.relaxation_run_id].convergence_achieved = False
     assert muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE).route == (
