@@ -42,8 +42,8 @@ Every workflow starts the table with the same parameters in the same order:
 ``Basis Precision`` and ``Cutoff Energy``, ``SCF Energy Tolerance`` and
 ``K-Point MP Grid``. The convergence sweeps differ: the swept setting is
 locked (see `Read-only and locked rows`_), the cutoff sweep shows no ``K-Point
-MP Grid`` until you add one, and the k-point sweep shows ``Cutoff Energy`` once
-the project has a cutoff and ``Basis Precision`` until then (see
+MP Grid`` until you add one, and the k-point sweep chooses ``Cutoff Energy``
+once the project has a cutoff and until then offers ``Basis Precision`` alone (see
 :doc:`/user_guide/convergence_testing`). The workflow's own parameters
 follow. Where the workflow leaves the spin treatment to you, ``Spin
 Polarized`` is always shown; at ``Unspecified`` nothing is written for it, so
