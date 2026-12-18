@@ -401,7 +401,6 @@ class MainWindow(QMainWindow):
         self._project_navigator.home_requested.connect(self._show_project_home)
 
         self._build_page_area()
-        self._build_pages()
 
         self._home_page.new_requested.connect(self._new_project)
         self._home_page.open_requested.connect(self._open_project)
@@ -865,7 +864,6 @@ class MainWindow(QMainWindow):
             0,
         )
 
-    def _build_pages(self) -> None:
         stack = self._main_stack
         self._home_page = stack.add_page(partial(HomePage, self._recent_projects))
         self._host_structure_view = stack.add_page(HostStructureWidget)
