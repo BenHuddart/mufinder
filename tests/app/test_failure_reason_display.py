@@ -7,12 +7,14 @@ from pathlib import Path
 import pytest
 
 from mufinder.app.main_window import MainWindow
+from mufinder.cluster_setup import save_cluster_configs
 from mufinder.domain.models import Job
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.cluster import SLURM_MEMORY_FIELD
 from mufinder.services.failure_diagnosis import out_of_memory_steps
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
+from tests.support.cluster_profiles import builtin_preset
 from tests.support.jobs import set_job_state
 from tests.support.main_window import capture_failed_job_dialogs
 
@@ -88,12 +90,20 @@ def test_dashboard_tooltip_names_resubmit_only_where_the_row_offers_it(
 
 @pytest.mark.parametrize(
     ("cluster", "memory"),
-    [("SCARF", "more 'Memory per CPU (GB)'"), ("Redwood", "more 'Memory per core (GB)'")],
+    [
+        ("SCARF", "more 'Memory per CPU (GB)'"),
+        ("Redwood", "more 'Memory per core (GB)'"),
+        # A profile removed in cluster setup names no field, built-in name or not.
+        ("SCARF-removed", "more memory for each process"),
+    ],
 )
 def test_dashboard_memory_advice_names_the_field_of_the_jobs_profile(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cluster: str, memory: str
 ) -> None:
     window, _doc, job = _window_with_job(tmp_path, label="oom", status="failed")
+    if cluster.endswith("-removed"):
+        cluster = cluster.removesuffix("-removed")
+        save_cluster_configs(window._settings, [builtin_preset("Redwood")])
     job.end_reason = EndReason.OUT_OF_MEMORY
     job.execution_target = cluster
     job.remote_directory = "/work/oom"

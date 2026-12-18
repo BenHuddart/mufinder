@@ -261,17 +261,16 @@ class ControllerResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def _success_message(target: str, skipped: int) -> Callable[..., str]:
+def _success_message(skipped: int) -> Callable[..., str]:
     """Build the backend status message, which also counts the ``skipped`` rows not ready.
 
     Counts, not names, so that it fits the status bar; the Journal and the Job
-    Dashboard say where the jobs went.
+    Dashboard say where the jobs went. The cluster backend also passes its
+    cluster's name, which it leaves out.
     """
 
     note = f"; skipped {plural(skipped, 'row')}"
-    if target == "local":
-        return lambda count: f"Submitted {plural(count, 'job')}{note}"
-    return lambda count, _cluster: f"Submitted {plural(count, 'job')}{note}"
+    return lambda count, _cluster=None: f"Submitted {plural(count, 'job')}{note}"
 
 
 @dataclass
@@ -2149,7 +2148,7 @@ class WorkflowJobController:
                 # group's message says how many were left out, so a "Run All" or a
                 # mixed selection never looks as if it covered every row.
                 if skipped and index == len(groups) - 1 and "success_message" not in extras:
-                    extras = {**extras, "success_message": _success_message(target, skipped)}
+                    extras = {**extras, "success_message": _success_message(skipped)}
                 self._last_accept_kept_jobs = False
                 result = backend(group, **extras)
                 if isinstance(result, bool):

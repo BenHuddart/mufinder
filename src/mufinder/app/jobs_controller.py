@@ -2508,10 +2508,17 @@ class JobsController(QObject):
             continue_relaxation()
 
     def memory_field(self, job: Job) -> str:
-        """Return the submission dialog's memory field on ``job``'s cluster profile, or ``""``."""
+        """Return the submission dialog's memory field on ``job``'s cluster profile, or ``""``.
 
-        config = load_cluster_config(self._settings, job.execution_target.strip())
-        return config.memory_field if config is not None else ""
+        Only a profile the submission dialog offers counts: one the user removed
+        has no field to name, even when a built-in preset has its name.
+        """
+
+        target = job.execution_target.strip().casefold()
+        for config in load_cluster_configs(self._settings):
+            if config.name.strip().casefold() == target:
+                return config.memory_field
+        return ""
 
     def continue_relaxation_for_job(self, job: Job) -> Callable[[], None] | None:
         """Return the row menu's ``Continue relaxation…`` for ``job``'s row.

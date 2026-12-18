@@ -489,14 +489,15 @@ def removal_unretrieved_note(jobs: Sequence[Job]) -> str:
     )
 
 
-#: How each monitor source learnt what a job's status tooltip reports, read
-#: after its ``Last checked`` time. A stamp the tooltip explains in its own
-#: words, and one this build does not know, have none.
+#: Which check wrote a job's monitor stamp, read after its ``Last checked``
+#: time. It names what was looked at, not what was found there: a check of the
+#: output folder may have found nothing. A stamp the tooltip explains in its
+#: own words, and one this build does not know, have none.
 _LAST_CHECK_SOURCE_TEXT = {
     "scheduler_poll": "from the cluster's queue",
-    "retrieval": "from the job's output",
-    "reconciliation": "from the job's output",
-    "local_runner": "from the job's process",
+    "retrieval": "by looking in the job's output folder",
+    "reconciliation": "by looking in the job's output folder",
+    "local_runner": "by MuFinder's local runner",
 }
 
 #: A scheduler's answer as a monitor message records it (``scheduler reports QUEUED``).
@@ -504,7 +505,7 @@ _SCHEDULER_REPORT = re.compile(r"\bscheduler( accounting)? reports (.+)$")
 
 
 def last_check_source_text(job: Job) -> str:
-    """Return where ``job``'s last check learnt its state, in words, or ``""``."""
+    """Return which check wrote ``job``'s monitor stamp, in words, or ``""``."""
 
     return _LAST_CHECK_SOURCE_TEXT.get(job.last_status_source or "", "")
 

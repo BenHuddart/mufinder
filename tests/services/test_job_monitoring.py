@@ -562,9 +562,11 @@ def test_jobs_in_a_state_no_job_is_in_are_none() -> None:
     ("source", "words"),
     [
         ("scheduler_poll", "from the cluster's queue"),
-        ("retrieval", "from the job's output"),
-        ("reconciliation", "from the job's output"),
-        ("local_runner", "from the job's process"),
+        # What was looked at, which holds whether or not it held anything.
+        ("retrieval", "by looking in the job's output folder"),
+        ("reconciliation", "by looking in the job's output folder"),
+        # A queued local job has no process yet.
+        ("local_runner", "by MuFinder's local runner"),
         # A stamp explained in its own words, or one this build does not know.
         ("cancelled_in_project", ""),
         ("poll", ""),
