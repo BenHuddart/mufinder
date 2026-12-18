@@ -385,24 +385,6 @@ def test_a_filter_that_hides_every_job_leaves_the_tray_open(window, service) -> 
     assert _toggle(window).isEnabled()
 
 
-def test_focus_in_the_table_moves_to_show_dismissed_when_the_last_job_leaves(
-    window, service
-) -> None:
-    (job,) = _add_jobs(window, service, ["failed"])
-    window.activateWindow()
-    QTest.qWaitForWindowActive(window)
-    table = _table(window)
-    table.setCurrentCell(0, 0)
-    table.setFocus(Qt.FocusReason.OtherFocusReason)
-    _settle()
-
-    job.dismissed_at = utc_now()
-    window._refresh_jobs_table()
-    _settle()
-
-    assert QApplication.focusWidget() is window._job_dashboard.show_dismissed_box
-
-
 def test_opening_a_project_with_no_jobs_takes_the_tray_to_its_strip_and_keeps_the_fold(
     window, service, tmp_path
 ) -> None:

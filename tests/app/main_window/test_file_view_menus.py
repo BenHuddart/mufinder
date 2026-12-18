@@ -17,6 +17,7 @@ from mufinder.app import main_window as main_window_module
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import WorkflowStage
 from mufinder.services.project_service import ProjectService
+from tests.support.dashboard import add_dashboard_job
 from tests.support.main_window import answer_new_project, empty_project
 from tests.support.qt import shown_text
 
@@ -222,7 +223,11 @@ def test_after_a_restart_the_dashboard_fits_its_rows_not_the_saved_height(
     open_window: MainWindow, tmp_path: Path
 ) -> None:
     window = open_window
+    # A job to list, so the tray opens and can be dragged taller.
+    add_dashboard_job(ProjectService(), window._document, "j0", "failed")
+    window._refresh_jobs_table()
     window.resize(1280, 1000)
+    QApplication.processEvents()
     QApplication.processEvents()
     fitted = _dock(window).height()
     window.resizeDocks([_dock(window)], [fitted + 40], Qt.Orientation.Vertical)
