@@ -466,10 +466,12 @@ def test_uep_widget_configure_row_uses_current_parameter_dialog_api(qapp, monkey
             preferred_exclusive: str | None = None,
             advanced_names: set[str],
             mixed_names: set[str],
+            defaults: Mapping[str, object] | None = None,
+            mixed_defaults: tuple[str, ...] = (),
             parent: object | None = None,
         ) -> None:
             del specs, workflow_stage, locked_values, intro_text, read_only, species_options
-            del preferred_exclusive, mixed_names, parent
+            del preferred_exclusive, mixed_names, defaults, mixed_defaults, parent
             calls.append(("values", dict(values)))
             calls.append(("advanced_names", tuple(sorted(advanced_names))))
 
@@ -534,10 +536,12 @@ def test_uep_widget_reopens_dialog_with_saved_row_values(qapp, monkeypatch) -> N
             preferred_exclusive: str | None = None,
             advanced_names: set[str],
             mixed_names: set[str],
+            defaults: Mapping[str, object] | None = None,
+            mixed_defaults: tuple[str, ...] = (),
             parent: object | None = None,
         ) -> None:
             del specs, workflow_stage, locked_values, intro_text, read_only, species_options
-            del preferred_exclusive, advanced_names, mixed_names, parent
+            del preferred_exclusive, advanced_names, mixed_names, defaults, mixed_defaults, parent
             seen_values.append(dict(values))
             self._payload = next(dialog_payloads)
 
@@ -1730,3 +1734,27 @@ def test_uep_widget_wording_empty_state_and_no_markdown_backticks(qapp, monkeypa
         assert all("`" not in text for text in dialog_labels[0])
     finally:
         widget.close()
+
+
+def test_a_reset_uep_cutoff_follows_a_project_cutoff_changed_later(qapp, monkeypatch) -> None:
+    widget = UEPWidget()
+    widget._add_row()
+    widget.set_project_defaults(cutoff_energy=500.0, kpoint_grid=None)
+
+    def _own_cutoff(dialog: ParameterDialog) -> int:
+        dialog._rows["cut_off_energy"].editor.set_value(ValueWithUnit(700.0, "eV"))
+        return QDialog.DialogCode.Accepted
+
+    def _reset_cutoff(dialog: ParameterDialog) -> int:
+        dialog._reset_buttons["basis_precision"].click()
+        return QDialog.DialogCode.Accepted
+
+    for answer in (_own_cutoff, _reset_cutoff):
+        monkeypatch.setattr(ParameterDialog, "exec", answer)
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+    widget.set_project_defaults(cutoff_energy=800.0, kpoint_grid=None)
+
+    # Reset leaves the row nothing of its own, so it takes the project's new cutoff.
+    assert _run_and_render_params(widget, monkeypatch, project_cutoff=800.0) == {
+        "source_01": ["CUT_OFF_ENERGY : 800 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
+    }

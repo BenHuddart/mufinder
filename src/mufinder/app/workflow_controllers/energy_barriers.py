@@ -3728,6 +3728,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         source_candidates = {candidate.key: candidate for candidate in self.candidates()}
         source_defaults_cache: dict[UUID, dict[str, object]] = {}
         values_by_key: list[dict[str, object]] = []
+        defaults_by_key: list[dict[str, object]] = []
         row_default_overrides: list[dict[str, object]] = []
         advanced_names: set[str] = set()
         reactant_structures: list[Structure | None] = []
@@ -3738,18 +3739,23 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             reactant_structures.append(reactant_structure)
             source_candidate = source_candidates.get(candidate.key)
-            values, row_advanced_names, extras = self.row_configuration(
-                definition,
-                candidate.key,
-                target_lattice=reactant_structure.lattice_vectors
+            path = {
+                "target_lattice": reactant_structure.lattice_vectors
                 if reactant_structure is not None
                 else None,
-                source_candidate=source_candidate,
-                source_defaults_cache=source_defaults_cache,
-                reactant_structure=reactant_structure,
-                source=candidate.source,
+                "source_candidate": source_candidate,
+                "source_defaults_cache": source_defaults_cache,
+                "reactant_structure": reactant_structure,
+                "source": candidate.source,
+            }
+            values, row_advanced_names, extras = self.row_configuration(
+                definition, candidate.key, **path
             )
             values_by_key.append(without_unset_optional_bools(values))
+            # The path with no settings of its own, which Reset goes back to.
+            defaults_by_key.append(
+                without_unset_optional_bools(self.row_configuration(None, candidate.key, **path)[0])
+            )
             reactant_defaults = self._reactant_defaults_for_candidate(
                 source_candidate, source_defaults_cache, source=candidate.source
             )
@@ -3794,6 +3800,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             ),
             species_options=merge_species_options(reactant_structures),
             default_overrides=default_overrides,
+            row_defaults=tuple(defaults_by_key),
         )
 
     def apply_configuration(
@@ -3830,7 +3837,12 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         source_defaults_cache: dict[UUID, dict[str, object]] = {}
         for key in keys:
-            row_values = dict(result.values)
+            # A parameter reset to each path's own default is no longer the path's own.
+            row_values = {
+                name: value
+                for name, value in result.values.items()
+                if name not in result.reset_names & result.untouched_mixed
+            }
             if need_candidates and document is not None:
                 neb_candidate = neb_candidates.get(key)
                 reactant_structure = (
@@ -3874,7 +3886,11 @@ class EnergyBarriersController(CompletedRowEditsController):
             merged_extras.update(extras)
             payload = row_settings_payload(row_values, result.advanced_names, merged_extras)
             store_workflow_row_configuration(
-                definition, key, batch_row_payload(definition, key, payload, result.untouched_mixed)
+                definition,
+                key,
+                batch_row_payload(
+                    definition, key, payload, result.untouched_mixed - result.reset_names
+                ),
             )
         self.refresh_view()
         self._context.persist_ui_state(

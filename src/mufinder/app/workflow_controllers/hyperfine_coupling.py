@@ -342,6 +342,10 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             read_only=read_only,
             num_farms=1,
             species_options=merge_species_options(candidate.structure for candidate in candidates),
+            # The rows with no settings of their own, which Reset goes back to.
+            row_defaults=tuple(
+                self.runtime_configuration(None, candidate.key) for candidate in candidates
+            ),
         )
 
     def run_configure_dialog(self, request: SourceConfigureRequest) -> SourceConfigureResult | None:

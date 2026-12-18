@@ -1552,6 +1552,105 @@ def test_relaxation_widget_keeps_explicit_cutoff_override_when_project_defaults_
     assert effective["kpoint_mp_grid"] == (4, 4, 4)
 
 
+@pytest.mark.parametrize(
+    ("stored", "shown_after_reset"),
+    [
+        ({"cut_off_energy": ValueWithUnit(350.0, "eV")}, ("cut_off_energy", 800.0)),
+        ({"kpoint_mp_grid": (3, 3, 3)}, ("kpoint_mp_grid", (4, 4, 4))),
+        ({"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")}, ("kpoint_mp_grid", (4, 4, 4))),
+    ],
+    ids=["cutoff", "grid", "spacing"],
+)
+@pytest.mark.parametrize("project_defaults", [False, True], ids=["no_defaults", "defaults"])
+def test_relaxation_reset_puts_back_the_row_default_and_stores_nothing(
+    qapp, monkeypatch, stored, shown_after_reset, project_defaults: bool
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    widget._add_row()
+    widget.set_host_lattice(lattice)
+    if project_defaults:
+        widget.set_project_defaults(
+            cutoff_energy=800.0, kpoint_grid=(4, 4, 4), kpoint_reference_lattice=lattice
+        )
+    row_id = widget._row_id_at(0)
+    assert row_id is not None
+    widget._row_parameter_values[row_id] = dict(stored)
+    expected = widget._draft_params_for_row(row_id, {})
+    name = next(iter(stored))
+    shown: dict[str, object] = {}
+
+    def _reset(dialog: ParameterDialog) -> int:
+        group = dialog._group_key_for_name(name) or (name,)
+        (button,) = [
+            dialog._reset_buttons[member] for member in group if member in dialog._reset_buttons
+        ]
+        assert not button.isHidden()
+        button.click()
+        assert button.isHidden()
+        shown.update(dialog.collect_values())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _reset)
+    widget._open_parameter_dialog((row_id,))
+
+    # The project's value where there is one, else the keyword's; nothing of the row's own.
+    key, value = shown_after_reset
+    if project_defaults:
+        assert shown[key] in (value, ValueWithUnit(value, "eV"))
+        assert shown[key] == expected[key]
+    assert widget._row_parameter_values.get(row_id, {}) == {}
+
+
+@pytest.mark.parametrize("shared", [None, (5, 5, 5)], ids=["mixed", "shared_override"])
+def test_reset_over_rows_whose_grid_defaults_differ_shows_the_mixed_value_again(
+    qapp, monkeypatch, shared
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    widget.set_host_lattice(lattice)
+    widget.set_project_defaults(
+        cutoff_energy=500.0, kpoint_grid=(4, 4, 4), kpoint_reference_lattice=lattice
+    )
+    widget.set_supercell_options([{"label": "2x2x1", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 1]]}])
+    widget._add_row()
+    widget._add_row()
+    combo = widget._table.cellWidget(1, widget._SUPERCELL_COLUMN)
+    combo.setCurrentIndex(combo.findText("2x2x1"))
+    row_ids = (widget._row_id_at(0), widget._row_id_at(1))
+    seen: dict[str, object] = {}
+    if shared is not None:
+        # Both rows set one grid of their own over their different defaults.
+        for row in row_ids:
+            widget._row_parameter_values[row] = {"kpoint_mp_grid": shared}
+
+    def _edit_then_reset(dialog: ParameterDialog) -> int:
+        grid = dialog._rows["kpoint_mp_grid"]
+        seen["opened"] = grid.editor.value()
+        seen["untouched"] = dialog._default_editor_value(grid.spec)
+        grid.radio.click()
+        grid.editor.set_value((6, 6, 6))
+        dialog._reset_buttons["kpoint_mp_grid"].click()
+        # No row gets the abandoned 6 x 6 x 6: the editor shows the mixed value again.
+        seen["reset"] = grid.editor.value()
+        seen["marked"] = not dialog._mixed_markers["kpoint_mp_grid"].isHidden()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _edit_then_reset)
+    widget._open_parameter_dialog(row_ids)
+
+    # What an untouched mixed grid shows, as when the rows already differed at opening.
+    assert seen["reset"] == seen["untouched"] not in ((6, 6, 6), shared)
+    if shared is None:
+        assert seen["reset"] == seen["opened"]
+    assert seen["marked"]
+    # Each row is back on its own grid and stores none of its own.
+    assert [widget._effective_params_for_row(row)["kpoint_mp_grid"] for row in row_ids] == [
+        widget._draft_params_for_row(row, {})["kpoint_mp_grid"] for row in row_ids
+    ]
+    assert all("kpoint_mp_grid" not in widget._row_parameter_values.get(row, {}) for row in row_ids)
+
+
 # ---------------------------------------------------------------------------
 # Multi-row snapshot tests (Windows selection-collapse simulation)
 # ---------------------------------------------------------------------------
