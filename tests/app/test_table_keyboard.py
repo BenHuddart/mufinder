@@ -1904,3 +1904,58 @@ def test_screen_order_faults_merges_cyclic_seam_without_hiding_mid_walk_jumps(qa
         assert faults != []
     finally:
         dialog.close()
+
+
+def test_set_screen_tab_order_does_not_reparent_siblings_under_transient_buttons(qapp) -> None:
+    """Deleting a button walked during Tab ordering must leave sibling widgets and layouts valid."""
+
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QToolButton
+
+    from mufinder.app.table_keyboard import set_screen_tab_order
+    from mufinder.app.wrapping_layout import WrappingRowLayout
+
+    window = QWidget()
+    outer = QVBoxLayout(window)
+
+    # A sibling container with a WrappingRowLayout (non-QObject QWidgetItems).
+    viewer = QWidget(window)
+    viewer_layout = QVBoxLayout(viewer)
+    controls = WrappingRowLayout(spacing=4)
+    control_box = QCheckBox("Option", viewer)
+    controls.addWidget(control_box)
+    viewer_layout.addLayout(controls)
+    outer.addWidget(viewer)
+
+    # A header strip whose transient button precedes ``after`` in the focus chain.
+    strip = QWidget(window)
+    strip_layout = QHBoxLayout(strip)
+    summary = QWidget(strip)
+    summary_layout = QHBoxLayout(summary)
+    transient = QToolButton(summary)
+    transient.setText("1 running")
+    summary_layout.addWidget(transient)
+    strip_layout.addWidget(summary)
+    outer.addWidget(strip)
+
+    after = QLineEdit(window)
+    outer.addWidget(after)
+
+    set_screen_tab_order(strip, followed_by=after)
+
+    # Deleting the transient button must not invalidate ``summary``, ``viewer``,
+    # or the WrappingRowLayout's QWidgetItem.
+    transient.hide()
+    transient.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+
+    assert not shiboken6.isValid(transient)
+    assert shiboken6.isValid(window)
+    assert shiboken6.isValid(summary)
+    assert shiboken6.isValid(viewer)
+    assert shiboken6.isValid(control_box)
+    assert all(shiboken6.isValid(item) for item in controls._items)
+    assert controls.heightForWidth(200) >= 0
+    window.close()

@@ -69,7 +69,12 @@ from mufinder.app.relaxation_import_dialog import (
     stop_relaxation_scans,
 )
 from mufinder.app.workflow_config_codecs import deserialize_muon_relaxation_config
-from mufinder.app.workflow_controllers.base import WorkflowControllerContext
+from mufinder.app.workflow_controllers.base import (
+    LazyView,
+    WorkflowControllerContext,
+    current_view,
+    require_view,
+)
 
 #: Why a batch's folder stays, for one folder and for several.
 _KEPT_FOR_ANOTHER_IMPORT = ("another import uses it", "other imports use them")
@@ -196,11 +201,11 @@ class ImportedRelaxationsController:
         self,
         context: WorkflowControllerContext,
         deps: ImportedRelaxationsDeps,
-        view: MuonRelaxationWidget,
+        view: MuonRelaxationWidget | LazyView[MuonRelaxationWidget],
     ) -> None:
         self._context = context
         self._deps = deps
-        self._view = view
+        self._view_handle = view
         self._scan_root: Path | None = None
         self._scan_origin: _ScanOrigin | None = None
         # While the window is closing, a scan's ending waits here: shown if the
@@ -210,6 +215,17 @@ class ImportedRelaxationsController:
         # Set once the close went ahead and stopped the scan: nothing ends after that.
         self._stopped = False
         self._receiver = _ScanReceiver(self, deps.dialog_parent())
+
+    def _current_view(self) -> MuonRelaxationWidget | None:
+        return current_view(self._view_handle)
+
+    @property
+    def _view(self) -> MuonRelaxationWidget:
+        return require_view(self._view_handle)
+
+    @_view.setter
+    def _view(self, value: MuonRelaxationWidget | LazyView[MuonRelaxationWidget]) -> None:
+        self._view_handle = value
 
     @property
     def scan_in_progress(self) -> bool:
@@ -703,8 +719,12 @@ class ImportedRelaxationsController:
         definition = self._deps.active_muon_relaxation_definition()
         if definition is not None:
             detach_rows_from_definition(definition, gone)
-            self._view.set_form_state(self._form_state_without(gone))
-            document.ui_state["muon_relaxation_form"] = self._view.collect_state()
+            updated = self._form_state_without(gone)
+            if (view := self._current_view()) is not None:
+                view.set_form_state(updated)
+                document.ui_state["muon_relaxation_form"] = view.collect_state()
+            else:
+                document.ui_state["muon_relaxation_form"] = updated
 
         # Appended once the document edits are done, because append_provenance
         # writes straight to provenance.jsonl: recording the removal before the
@@ -879,7 +899,13 @@ class ImportedRelaxationsController:
     def _form_state_without(self, targets) -> dict[str, object]:
         """Return the widget's form state with ``targets``' rows dropped."""
 
-        state = self._view.collect_state()
+        if (view := self._current_view()) is not None:
+            state: object = view.collect_state()
+        else:
+            document = self._context.document()
+            state = (
+                document.ui_state.get("muon_relaxation_form", {}) if document is not None else {}
+            )
         base = dict(state) if isinstance(state, dict) else {}
         rows = base.get("rows", [])
         removed = {str(ref.site_id) for ref in targets}

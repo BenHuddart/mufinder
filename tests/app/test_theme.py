@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import warnings
 
 from matplotlib.figure import Figure
 import pytest
@@ -3102,3 +3103,129 @@ def test_enter_outside_a_button_box_dialog_is_left_to_the_button(
     assert clicked == ["Save as"]
     window.close()
     window.deleteLater()
+
+
+def test_apply_theme_skips_reapplying_when_mode_scale_and_stylesheet_match(
+    restore_app_theme, monkeypatch
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+    builds = 0
+    real_build = theme_module._build_stylesheet
+
+    def _counting_build(palette):
+        nonlocal builds
+        builds += 1
+        return real_build(palette)
+
+    monkeypatch.setattr(theme_module, "_build_stylesheet", _counting_build)
+
+    # Identical mode, text scale, and installed stylesheet short-circuit.
+    assert theme_module.apply_theme(qapp, theme_module.THEME_LIGHT) == theme_module.THEME_LIGHT
+    assert builds == 0
+
+    # Changing mode re-applies.
+    assert theme_module.apply_theme(qapp, theme_module.THEME_DARK) == theme_module.THEME_DARK
+    assert builds == 1
+    assert theme_module.apply_theme(qapp, theme_module.THEME_DARK) == theme_module.THEME_DARK
+    assert builds == 1
+
+    # Changing desktop text scale re-applies.
+    monkeypatch.setattr(theme_module, "text_scale", lambda: 1.5)
+    assert theme_module.apply_theme(qapp, theme_module.THEME_DARK) == theme_module.THEME_DARK
+    assert builds == 2
+    assert theme_module.apply_theme(qapp, theme_module.THEME_DARK) == theme_module.THEME_DARK
+    assert builds == 2
+
+    # Replacing the application stylesheet outside apply_theme forces re-application.
+    qapp.setStyleSheet("")
+    assert theme_module.apply_theme(qapp, theme_module.THEME_DARK) == theme_module.THEME_DARK
+    assert builds == 3
+
+
+def test_apply_theme_restores_drifted_font_and_palettes_without_rebuilding_stylesheet(
+    restore_app_theme, monkeypatch
+) -> None:
+    from PySide6.QtGui import QFont, QPalette
+    from PySide6.QtWidgets import QToolTip
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+    expected_palette = QPalette(qapp.palette())
+    expected_tooltip_palette = QPalette(QToolTip.palette())
+    expected_font = QFont(qapp.font())
+
+    builds = 0
+    stylesheet_sets = 0
+    real_build = theme_module._build_stylesheet
+    real_set_stylesheet = QApplication.setStyleSheet
+
+    def _counting_build(palette):
+        nonlocal builds
+        builds += 1
+        return real_build(palette)
+
+    def _counting_set_stylesheet(app_instance, sheet):
+        nonlocal stylesheet_sets
+        stylesheet_sets += 1
+        return real_set_stylesheet(app_instance, sheet)
+
+    monkeypatch.setattr(theme_module, "_build_stylesheet", _counting_build)
+    monkeypatch.setattr(QApplication, "setStyleSheet", _counting_set_stylesheet)
+
+    # No-op reapply skips both stylesheet building and setStyleSheet.
+    assert theme_module.apply_theme(qapp, theme_module.THEME_LIGHT) == theme_module.THEME_LIGHT
+    assert builds == 0
+    assert stylesheet_sets == 0
+
+    # Mutate application font, application palette, and tooltip palette directly.
+    drifted_font = QFont(expected_font)
+    drifted_font.setPixelSize(expected_font.pixelSize() + 8)
+    qapp.setFont(drifted_font)
+
+    drifted_palette = QPalette(expected_palette)
+    drifted_palette.setColor(QPalette.ColorRole.Window, QColor("#123456"))
+    qapp.setPalette(drifted_palette)
+
+    drifted_tooltip = QPalette(expected_tooltip_palette)
+    drifted_tooltip.setColor(QPalette.ColorRole.ToolTipBase, QColor("#654321"))
+    QToolTip.setPalette(drifted_tooltip)
+
+    assert qapp.font() != expected_font
+    assert qapp.palette() != expected_palette
+    assert QToolTip.palette() != expected_tooltip_palette
+
+    # Re-applying the same theme restores all three while avoiding stylesheet churn.
+    assert theme_module.apply_theme(qapp, theme_module.THEME_LIGHT) == theme_module.THEME_LIGHT
+    assert qapp.font() == expected_font
+    assert qapp.palette() == expected_palette
+    assert QToolTip.palette() == expected_tooltip_palette
+    assert builds == 0
+    assert stylesheet_sets == 0
+
+
+def test_cleanup_theme_runtime_emits_no_disconnect_warnings(restore_app_theme) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+
+    tracked = QTableWidget(10, 2)
+    theme_module.track_item_view_corners(tracked)
+    untracked = QTableWidget(5, 2)
+    scroll = QScrollArea()
+    scroll.setWidget(QWidget())
+    for widget in (tracked, untracked, scroll):
+        widget.show()
+    qapp.processEvents()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        theme_module.cleanup_theme_runtime(qapp)
+
+    runtime_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert runtime_warnings == []
+
+    for widget in (tracked, untracked, scroll):
+        widget.close()
+        widget.deleteLater()

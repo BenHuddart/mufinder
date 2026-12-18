@@ -92,8 +92,8 @@ from mufinder.app.muon_sites_dialog import SiteCatalogueController
 from mufinder.app.muon_sites_summary_widget import MuonSitesSummaryWidget
 from mufinder.app.uep_widget import UEPWidget
 from mufinder.app.host_structure_widget import HostStructureWidget
-from mufinder.app.project_pages import ProjectPages
-from mufinder.app.convergence_pages import bind_sweep_page, cutoff_key, grid_key
+from mufinder.app.project_pages import PageSlot, ProjectPages
+from mufinder.app.convergence_pages import create_sweep_controller, cutoff_key, grid_key
 from mufinder.app.host_switch import confirm_host_switch
 from mufinder.app.icons import icon
 from mufinder.app.job_dashboard import ClusterQueueStatus, JobDashboard, JobDashboardDeps
@@ -160,6 +160,7 @@ from mufinder.app.workflow_controllers import (
     HyperfineCouplingDeps,
     ImportedRelaxationsController,
     ImportedRelaxationsDeps,
+    LazyView,
     QuantumCorrectionsController,
     QuantumCorrectionsDeps,
     RelaxationDeps,
@@ -284,6 +285,34 @@ class MainWindow(QMainWindow):
     _ACTIVE_UEP_DEFINITION_KEY = UepController.active_key
     _UEP_ANALYSIS_STATES_KEY = UEP_ANALYSIS_STATES_KEY
 
+    _host_structure_view: PageSlot[HostStructureWidget] = PageSlot("host_view")
+    _convergence_overview_view: PageSlot[ConvergenceOverviewWidget] = PageSlot(
+        "convergence_overview_view"
+    )
+    _convergence_view: PageSlot[CutoffConvergenceWidget] = PageSlot("cutoff_view")
+    _kpoint_convergence_view: PageSlot[KPointConvergenceWidget] = PageSlot("kpoint_view")
+    _pristine_relaxation_view: PageSlot[PristineRelaxationWidget] = PageSlot(
+        "pristine_relaxation_view"
+    )
+    _uep_view: PageSlot[UEPWidget] = PageSlot("uep_view")
+    _muon_generation_view: PageSlot[MuonGenerationWidget] = PageSlot("generation_view")
+    _site_generation_controller: PageSlot[SiteGenerationController] = PageSlot(
+        "site_generation_controller"
+    )
+    _muon_relaxation_view: PageSlot[MuonRelaxationWidget] = PageSlot("muon_relaxation_view")
+    _muon_sites_summary_view: PageSlot[MuonSitesSummaryWidget] = PageSlot("summary_view")
+    _hyperfine_coupling_view: PageSlot[HyperfineCouplingWidget] = PageSlot(
+        "hyperfine_coupling_view"
+    )
+    _magnetic_field_view: PageSlot[MagneticFieldWidget] = PageSlot("magnetic_view")
+    _magnetic_fields_controller: PageSlot[MagneticFieldsController] = PageSlot(
+        "magnetic_fields_controller"
+    )
+    _polarisation_controller: PageSlot[PolarisationController] = PageSlot("polarisation_controller")
+    _quantum_corrections_view: PageSlot[QuantumCorrectionsWidget] = PageSlot(
+        "quantum_corrections_view"
+    )
+
     def __init__(self) -> None:
         super().__init__()
         self._project_service = ProjectService()
@@ -393,36 +422,77 @@ class MainWindow(QMainWindow):
         self._home_page.open_requested.connect(self._open_project)
         self._home_page.recent_requested.connect(self._open_recent_project)
         self._home_page.route_requested.connect(self._set_active_route)
-        self._convergence_overview_view.open_cutoff_requested.connect(
-            lambda: self._set_active_route("convergence_cutoff")
+        self._energy_barriers_view: EnergyBarriersWidget | None = None
+        self._pages = ProjectPages(
+            stack=self._main_stack,
+            context=self._build_workflow_controller_context(),
+            parent=self,
+            relaxation_analysis=self._relaxation_analysis_view,
+            comparison_tables=self._comparison_tables_view,
+            journal=self._journal_view,
+            energy_barriers_getter=lambda: self._energy_barriers_view,
+            refresh_generation_table=lambda: self._refresh_muon_generation_table(),
+            refresh_journal=lambda: self._refresh_journal_view(),
+            shutting_down=lambda: self._shutting_down,
+            uep_job_ids=lambda: self._uep_controller.active_job_ids(),
+            dashboard_start=lambda: self._job_tray.header.toggle_button,
+            refresh_navigator=self._refresh_navigator,
+            show_page=self.show_page,
+            open_route=self._set_active_route,
+            connect_workflow_row_actions=self._connect_workflow_row_actions,
+            bind_defaults_strip=self._bind_project_defaults_strip,
+            refresh_workflow_defaults=self._refresh_workflow_defaults,
+            refresh_convergence_overview=self._refresh_convergence_overview,
+            refresh_muon_sites_summary=self._refresh_muon_sites_summary,
+            cutoff_controller=lambda: self._convergence_controller,
+            kpoint_controller=lambda: self._kpoint_convergence_controller,
+            pristine_relaxation_controller=lambda: self._pristine_relaxation_controller,
+            uep_controller=lambda: self._uep_controller,
+            muon_relaxation_controller=lambda: self._muon_relaxation_controller,
+            hyperfine_coupling_controller=lambda: self._hyperfine_coupling_controller,
+            quantum_corrections_controller=lambda: self._quantum_corrections_controller,
+            on_load_structure_requested=self._on_load_structure_requested,
+            on_host_magnetic_configuration_changed=self._on_host_magnetic_configuration_changed,
+            on_host_supercell_editor_requested=self._on_host_supercell_editor_requested,
+            on_active_host_change_requested=self._on_active_host_change_requested,
+            on_pristine_supercell_edit_requested=self._on_pristine_relaxation_supercell_edit_requested,
+            on_uep_supercell_edit_requested=self._on_uep_supercell_edit_requested,
+            on_muon_supercell_edit_requested=self._on_muon_relaxation_supercell_edit_requested,
+            on_generate_comparison_table=lambda: (
+                self._comparison_tables_controller.generate_table()
+            ),
+            on_continue_pristine_relaxation=lambda key: self._jobs.on_continue_relaxation_requested(
+                WorkflowStage.PRISTINE_RELAXATION, key
+            ),
+            on_continue_muon_relaxation=lambda key: self._jobs.on_continue_relaxation_requested(
+                WorkflowStage.MUON_RELAXATION, key
+            ),
+            on_create_analysis_workspace=lambda payload: (
+                self._analysis_workspaces_controller.create_workspace(payload)
+            ),
+            on_open_pinned_analysis=lambda payload: (
+                self._analysis_workspaces_controller.open_pinned_analysis(payload)
+            ),
+            on_focus_pinned_site=lambda workspace_id, cluster_index: (
+                self._analysis_workspaces_controller.focus_pinned_site(workspace_id, cluster_index)
+            ),
+            on_unpin_analysis=lambda payload: self._analysis_workspaces_controller.unpin(payload),
         )
-        self._convergence_overview_view.open_kpoint_requested.connect(
-            lambda: self._set_active_route("convergence_kpoint")
-        )
-        # Job controllers must be registered even for pages the user never visits.
+        # Job controllers must be registered even for pages the user never visits;
+        # each takes a LazyView so background dispatch and refreshes never construct
+        # unvisited widgets.
         sweep_deps = self._sweep_convergence_window_deps()
-        self._convergence_controller = bind_sweep_page(
-            self._convergence_view,
+        self._convergence_controller = create_sweep_controller(
+            "cutoff",
+            LazyView(lambda: self._pages.cutoff, self._pages.cutoff_view),
             self._build_workflow_controller_context(),
-            shutting_down=lambda: self._shutting_down,
             **sweep_deps,
         )
-        self._kpoint_convergence_controller = bind_sweep_page(
-            self._kpoint_convergence_view,
+        self._kpoint_convergence_controller = create_sweep_controller(
+            "kpoint",
+            LazyView(lambda: self._pages.kpoint, self._pages.kpoint_view),
             self._build_workflow_controller_context(),
-            shutting_down=lambda: self._shutting_down,
             **sweep_deps,
-        )
-        self._workflow_controllers: list[WorkflowJobController] = [
-            self._convergence_controller,
-            self._kpoint_convergence_controller,
-        ]
-        self._connect_workflow_row_actions(self._convergence_view, self._convergence_controller)
-        self._connect_workflow_row_actions(
-            self._kpoint_convergence_view, self._kpoint_convergence_controller
-        )
-        self._pristine_relaxation_view.row_supercell_edit_requested.connect(
-            self._on_pristine_relaxation_supercell_edit_requested
         )
         self._pristine_relaxation_controller = PristineRelaxationController(
             self._build_workflow_controller_context(),
@@ -435,20 +505,7 @@ class MainWindow(QMainWindow):
                     self._uep_controller.sync_to_source_structures(),
                 ),
             ),
-            self._pristine_relaxation_view,
-        )
-        self._workflow_controllers.append(self._pristine_relaxation_controller)
-        self._pristine_relaxation_view.configure_requested.connect(
-            self._pristine_relaxation_controller.configure
-        )
-        self._pristine_relaxation_view.form_state_changed.connect(
-            self._pristine_relaxation_controller.store_form_state
-        )
-        self._pristine_relaxation_view.submit_local_requested.connect(
-            lambda values: self._pristine_relaxation_controller.submit(values, target="local")
-        )
-        self._pristine_relaxation_view.submit_cluster_requested.connect(
-            lambda values: self._pristine_relaxation_controller.submit(values, target="cluster")
+            LazyView(lambda: self._pages.pristine_relaxation, self._pages.pristine_relaxation_view),
         )
         self._comparison_tables_controller = ComparisonTablesController(
             self._build_workflow_controller_context(),
@@ -459,95 +516,26 @@ class MainWindow(QMainWindow):
         self._comparison_tables_view.delete_requested.connect(tables.delete_table)
         self._comparison_tables_view.title_changed.connect(tables.rename_table)
         self._project_navigator.delete_comparison_table_requested.connect(tables.delete_table)
-        self._pristine_relaxation_view.generate_comparison_requested.connect(tables.generate_table)
-        self._pristine_relaxation_view.set_row_remover(self._pristine_relaxation_controller)
-        self._connect_workflow_row_actions(
-            self._pristine_relaxation_view, self._pristine_relaxation_controller
-        )
-        self._pristine_relaxation_view.set_continuable_predicate(
-            self._pristine_relaxation_controller.row_is_continuable
-        )
-        self._pristine_relaxation_view.set_relaxed_structure_export_provider(
-            self._pristine_relaxation_controller.relaxed_structure_export
-        )
-        self._pristine_relaxation_view.continue_relaxation_requested.connect(
-            lambda key: self._jobs.on_continue_relaxation_requested(
-                WorkflowStage.PRISTINE_RELAXATION, key
-            )
-        )
-        self._uep_view.row_supercell_edit_requested.connect(self._on_uep_supercell_edit_requested)
         # UEP controller: owns castep_uep_source validation, results, and source-structure sync.
         self._uep_controller = UepController(
             self._build_workflow_controller_context(),
             self._build_uep_deps(),
-            self._uep_view,
+            LazyView(lambda: self._pages.uep, self._pages.uep_view),
         )
-        self._workflow_controllers.append(self._uep_controller)
-        self._uep_view.configure_requested.connect(self._uep_controller.configure)
-        self._uep_view.form_state_changed.connect(self._uep_controller.store_form_state)
-        self._uep_view.source_structure_selection_requested.connect(
-            self._uep_controller.select_source_structure
-        )
-        self._uep_view.wizard_requested.connect(self._uep_controller.open_analysis)
-        self._uep_view.submit_local_requested.connect(
-            lambda values: self._uep_controller.submit(values, target="local")
-        )
-        self._uep_view.submit_cluster_requested.connect(
-            lambda values: self._uep_controller.submit(values, target="cluster")
-        )
-        self._uep_view.set_row_remover(self._uep_controller)
-        self._connect_workflow_row_actions(self._uep_view, self._uep_controller)
         self._import_relaxations_action = None
         self._remove_imported_action = None
-        for strip in self._project_defaults_strips():
-            strip.xc_functional_change_requested.connect(
-                self._on_project_xc_functional_change_requested
-            )
-            strip.cutoff_energy_change_requested.connect(self._on_project_cutoff_change_requested)
-            strip.kpoint_grid_change_requested.connect(
-                self._on_project_kpoint_grid_change_requested
-            )
-        self._refresh_convergence_project_defaults()
-        self._muon_relaxation_view.row_supercell_edit_requested.connect(
-            self._on_muon_relaxation_supercell_edit_requested
+        muon_lazy_view = LazyView(
+            lambda: self._pages.muon_relaxation, self._pages.muon_relaxation_view
         )
         self._muon_relaxation_controller = MuonRelaxationController(
             self._build_workflow_controller_context(),
             self._build_muon_relaxation_deps(),
-            self._muon_relaxation_view,
-        )
-        self._workflow_controllers.append(self._muon_relaxation_controller)
-        self._muon_relaxation_view.configure_requested.connect(
-            self._muon_relaxation_controller.configure
-        )
-        self._muon_relaxation_view.form_state_changed.connect(
-            self._muon_relaxation_controller.store_form_state
-        )
-        self._muon_relaxation_view.submit_local_requested.connect(
-            lambda values: self._muon_relaxation_controller.submit(values, target="local")
-        )
-        self._muon_relaxation_view.submit_cluster_requested.connect(
-            lambda values: self._muon_relaxation_controller.submit(values, target="cluster")
-        )
-        self._muon_relaxation_view.set_row_remover(self._muon_relaxation_controller)
-        self._connect_workflow_row_actions(
-            self._muon_relaxation_view, self._muon_relaxation_controller
-        )
-        self._muon_relaxation_view.set_continuable_predicate(
-            self._muon_relaxation_controller.row_is_continuable
-        )
-        self._muon_relaxation_view.set_relaxed_structure_export_provider(
-            self._muon_relaxation_controller.relaxed_structure_export
-        )
-        self._muon_relaxation_view.continue_relaxation_requested.connect(
-            lambda key: self._jobs.on_continue_relaxation_requested(
-                WorkflowStage.MUON_RELAXATION, key
-            )
+            muon_lazy_view,
         )
         self._imported_relaxations_controller = ImportedRelaxationsController(
             self._build_workflow_controller_context(),
             self._build_imported_relaxations_deps(),
-            self._muon_relaxation_view,
+            muon_lazy_view,
         )
         # The page is rebuilt only while it is showing; see
         # _refresh_relaxation_analysis_context.
@@ -562,7 +550,6 @@ class MainWindow(QMainWindow):
             self._relaxation_analysis_view,
         )
         workspaces = self._analysis_workspaces_controller
-        self._muon_relaxation_view.analysis_workspace_requested.connect(workspaces.create_workspace)
         self._project_navigator.delete_analysis_requested.connect(workspaces.delete_workspace)
         self._relaxation_analysis_view.state_changed.connect(workspaces.store_workspaces)
         self._relaxation_analysis_view.add_sites_requested.connect(workspaces.add_relaxations)
@@ -579,59 +566,17 @@ class MainWindow(QMainWindow):
         self._hyperfine_coupling_controller = HyperfineCouplingController(
             self._build_workflow_controller_context(),
             self._build_hyperfine_coupling_deps(),
-            self._hyperfine_coupling_view,
+            LazyView(lambda: self._pages.hyperfine_coupling, self._pages.hyperfine_coupling_view),
         )
-        self._workflow_controllers.append(self._hyperfine_coupling_controller)
-        self._hyperfine_coupling_view.add_sites_requested.connect(
-            self._hyperfine_coupling_controller.add_sites
-        )
-        self._hyperfine_coupling_view.set_row_remover(self._hyperfine_coupling_controller)
-        self._hyperfine_coupling_view.configure_requested.connect(
-            self._hyperfine_coupling_controller.configure_sources
-        )
-        self._hyperfine_coupling_view.submit_local_requested.connect(
-            lambda values: self._hyperfine_coupling_controller.submit(values, target="local")
-        )
-        self._hyperfine_coupling_view.submit_cluster_requested.connect(
-            lambda values: self._hyperfine_coupling_controller.submit(values, target="cluster")
-        )
-        self._connect_workflow_row_actions(
-            self._hyperfine_coupling_view, self._hyperfine_coupling_controller
-        )
-        self._hyperfine_coupling_view.use_in_magnetic_fields_requested.connect(
-            self._hyperfine_coupling_controller.use_in_magnetic_fields
-        )
-        # Quantum-corrections controller: one phonon job per relaxed site. Built
-        # here (after its view exists) and appended to the registry so completed
-        # castep_quantum_phonon jobs (and an older project's
-        # castep_quantum_singlepoint jobs) route through its validate_artifacts
-        # and build_result; task farming stays in the shared submit backend.
+        # Quantum-corrections controller: one phonon job per relaxed site.
+        # Registered from startup so completed castep_quantum_phonon jobs (and an
+        # older project's castep_quantum_singlepoint jobs) route through its
+        # validate_artifacts and build_result even before the view is opened.
         self._quantum_corrections_controller = QuantumCorrectionsController(
             self._build_workflow_controller_context(),
             self._build_quantum_corrections_deps(),
-            self._quantum_corrections_view,
+            LazyView(lambda: self._pages.quantum_corrections, self._pages.quantum_corrections_view),
         )
-        self._workflow_controllers.append(self._quantum_corrections_controller)
-        self._quantum_corrections_view.submit_local_requested.connect(
-            lambda values: self._quantum_corrections_controller.submit(values, target="local")
-        )
-        self._quantum_corrections_view.submit_cluster_requested.connect(
-            lambda values: self._quantum_corrections_controller.submit(values, target="cluster")
-        )
-        self._quantum_corrections_view.add_sites_requested.connect(
-            self._quantum_corrections_controller.add_sites
-        )
-        self._quantum_corrections_view.set_row_remover(self._quantum_corrections_controller)
-        self._connect_workflow_row_actions(
-            self._quantum_corrections_view, self._quantum_corrections_controller
-        )
-        self._quantum_corrections_view.configure_requested.connect(
-            self._quantum_corrections_controller.configure_sources
-        )
-        self._quantum_corrections_view.analysis_requested.connect(
-            self._quantum_corrections_controller.open_analysis
-        )
-        self._energy_barriers_view: EnergyBarriersWidget | None = None
         # Energy-barriers (NEB) controller. Its view is created lazily (only when
         # the workflow route is first opened), so the controller takes a
         # ``view_getter`` rather than a view instance. It is still constructed and
@@ -645,26 +590,22 @@ class MainWindow(QMainWindow):
             self._build_energy_barriers_deps(),
             lambda: self._energy_barriers_view,
         )
-        self._workflow_controllers.append(self._energy_barriers_controller)
+        self._workflow_controllers: list[WorkflowJobController] = [
+            self._convergence_controller,
+            self._kpoint_convergence_controller,
+            self._pristine_relaxation_controller,
+            self._uep_controller,
+            self._muon_relaxation_controller,
+            self._hyperfine_coupling_controller,
+            self._quantum_corrections_controller,
+            self._energy_barriers_controller,
+        ]
         self._journal_view.set_route_checker(
             lambda route: self._project_navigator.has_route(
                 self._page_registry.navigator_route_for(route) or route
             )
         )
         self._journal_view.open_route_requested.connect(self.show_page)
-        self._pages = ProjectPages(
-            stack=self._main_stack,
-            context=self._build_workflow_controller_context(),
-            parent=self,
-            refresh_generation_table=lambda: self._refresh_muon_generation_table(),
-            refresh_journal=lambda: self._refresh_journal_view(),
-            shutting_down=lambda: self._shutting_down,
-            uep_job_ids=lambda: self._uep_controller.active_job_ids(),
-            before_magnetic=self._quantum_corrections_view,
-            dashboard_start=lambda: self._job_tray.header.toggle_button,
-            refresh_navigator=self._refresh_navigator,
-            show_page=self.show_page,
-        )
         self._page_registry = self._build_page_registry()
         self._site_catalogue = SiteCatalogueController(
             self,
@@ -726,7 +667,7 @@ class MainWindow(QMainWindow):
     def _build_page_area(self) -> None:
         # Moving the stack through the holder, splitter and central widget restyles
         # every descendant at each step. Finish that work while the stack is empty.
-        self._main_stack = PageStack()
+        self._main_stack = PageStack(minimum_page_size=(780, 380))
         central = QWidget(self)
         central_layout = QHBoxLayout(central)
 
@@ -750,16 +691,8 @@ class MainWindow(QMainWindow):
 
         stack = self._main_stack
         self._home_page = stack.add_page(partial(HomePage, self._recent_projects))
-        self._convergence_overview_view = stack.add_page(ConvergenceOverviewWidget)
-        self._convergence_view = stack.add_page(CutoffConvergenceWidget)
-        self._kpoint_convergence_view = stack.add_page(KPointConvergenceWidget)
-        self._pristine_relaxation_view = stack.add_page(PristineRelaxationWidget)
-        self._uep_view = stack.add_page(UEPWidget)
-        self._muon_relaxation_view = stack.add_page(MuonRelaxationWidget)
         self._relaxation_analysis_view = stack.add_page(RelaxationAnalysisWidget)
         self._comparison_tables_view = stack.add_page(ComparisonTablesPage)
-        self._hyperfine_coupling_view = stack.add_page(HyperfineCouplingWidget)
-        self._quantum_corrections_view = stack.add_page(QuantumCorrectionsWidget)
         self._journal_view = stack.add_page(JournalWidget)
 
     def _sync_project_panels(self) -> None:
@@ -1314,26 +1247,31 @@ class MainWindow(QMainWindow):
                 self._refresh_muon_generation_table()
             with trace.stage("convergence views"):
                 self._refresh_convergence_project_defaults()  # before the rows
-                for controller in (
-                    self._convergence_controller,
-                    self._kpoint_convergence_controller,
+                for controller, view in (
+                    (self._convergence_controller, self._pages.cutoff),
+                    (self._kpoint_convergence_controller, self._pages.kpoint),
                 ):
                     controller.restore_view()
                     controller.refresh_simulation_cell()
                     controller.refresh_view()
+                    if view is not None:
+                        self._pages.order_before_dashboard(view)
             with trace.stage("workflow forms"):
-                self._pristine_relaxation_view.set_form_state(
-                    self._document.ui_state.get("pristine_relaxation_form", {})
-                )
-                self._uep_view.set_form_state(self._document.ui_state.get("uep_form", {}))
+                if self._pages.pristine_relaxation is not None:
+                    self._pages.pristine_relaxation.set_form_state(
+                        self._document.ui_state.get("pristine_relaxation_form", {})
+                    )
+                if self._pages.uep is not None:
+                    self._pages.uep.set_form_state(self._document.ui_state.get("uep_form", {}))
                 self._pages.restore_generation_form(self._document)
-                self._muon_relaxation_view.set_form_state(
-                    self._document.ui_state.get("muon_relaxation_form", {})
-                )
+                if self._pages.muon_relaxation is not None:
+                    self._pages.muon_relaxation.set_form_state(
+                        self._document.ui_state.get("muon_relaxation_form", {})
+                    )
             with trace.stage("relaxation rows"):
                 self._pristine_relaxation_controller.refresh_view()
-                self._refresh_workflow_defaults(self._pristine_relaxation_view)
-                self._refresh_workflow_defaults(self._muon_relaxation_view)
+                self._refresh_workflow_defaults(self._pages.pristine_relaxation)
+                self._refresh_workflow_defaults(self._pages.muon_relaxation)
                 self._refresh_muon_relaxation_rows()
             with trace.stage("uep rows"):
                 self._uep_controller.sync_to_source_structures()
@@ -1429,14 +1367,17 @@ class MainWindow(QMainWindow):
         ]
 
     def _refresh_convergence_overview(self) -> None:
+        overview = self._pages.convergence_overview
+        if overview is None:
+            return
         cutoff_snapshot = validated_cutoff_overview_snapshot(self._document)
         kpoint_snapshot = validated_kpoint_overview_snapshot(self._document)
-        self._convergence_overview_view.set_cutoff_panel(
+        overview.set_cutoff_panel(
             summary_rows=self._cutoff_overview_summary_rows(),
             snapshot=cutoff_snapshot,
             placeholder_message=self._overview_placeholder_message("cutoff"),
         )
-        self._convergence_overview_view.set_kpoint_panel(
+        overview.set_kpoint_panel(
             summary_rows=self._kpoint_overview_summary_rows(),
             snapshot=kpoint_snapshot,
             placeholder_message=self._overview_placeholder_message("k-point"),
@@ -1592,15 +1533,23 @@ class MainWindow(QMainWindow):
 
         registry = PageRegistry(fallback=self._home_page)
         registry.register("host_structure", lambda: self._host_structure_view, lazy=True)
-        registry.register("convergence", self._convergence_overview_view)
-        registry.register(WorkflowStage.CONVERGENCE_CUTOFF, self._convergence_view)
-        registry.register(WorkflowStage.CONVERGENCE_KPOINT, self._kpoint_convergence_view)
-        registry.register(WorkflowStage.PRISTINE_RELAXATION, self._pristine_relaxation_view)
-        registry.register(WorkflowStage.UEP, self._uep_view)
+        registry.register("convergence", lambda: self._convergence_overview_view, lazy=True)
+        registry.register(
+            WorkflowStage.CONVERGENCE_CUTOFF, lambda: self._convergence_view, lazy=True
+        )
+        registry.register(
+            WorkflowStage.CONVERGENCE_KPOINT, lambda: self._kpoint_convergence_view, lazy=True
+        )
+        registry.register(
+            WorkflowStage.PRISTINE_RELAXATION, lambda: self._pristine_relaxation_view, lazy=True
+        )
+        registry.register(WorkflowStage.UEP, lambda: self._uep_view, lazy=True)
         registry.register(
             WorkflowStage.MUON_GENERATION, lambda: self._muon_generation_view, lazy=True
         )
-        registry.register(WorkflowStage.MUON_RELAXATION, self._muon_relaxation_view)
+        registry.register(
+            WorkflowStage.MUON_RELAXATION, lambda: self._muon_relaxation_view, lazy=True
+        )
         registry.register(
             WorkflowStage.SITE_ANALYSIS,
             self._relaxation_analysis_view,
@@ -1615,12 +1564,14 @@ class MainWindow(QMainWindow):
         register_lazy_magnetic_fields_routes(registry, self._pages.magnetic_page)
         registry.register(
             WorkflowStage.HYPERFINE_COUPLING,
-            self._hyperfine_coupling_view,
+            lambda: self._hyperfine_coupling_view,
+            lazy=True,
             on_show=self._hyperfine_coupling_controller.refresh_view,
         )
         registry.register(
             WorkflowStage.QUANTUM_CORRECTIONS,
-            self._quantum_corrections_view,
+            lambda: self._quantum_corrections_view,
+            lazy=True,
             on_show=self._quantum_corrections_controller.refresh_view,
         )
         registry.register(
@@ -1732,61 +1683,6 @@ class MainWindow(QMainWindow):
 
     _cutoff_key = staticmethod(cutoff_key)
     _grid_key = staticmethod(grid_key)
-
-    @property
-    def _host_structure_view(self) -> HostStructureWidget:
-        if self._pages.host is not None:
-            return self._pages.host
-        view = self._pages.add_page(HostStructureWidget, before=self._convergence_overview_view)
-        view.load_requested.connect(self._on_load_structure_requested)
-        view.magnetic_configuration_changed.connect(self._on_host_magnetic_configuration_changed)
-        view.supercell_editor_requested.connect(self._on_host_supercell_editor_requested)
-        view.active_host_change_requested.connect(self._on_active_host_change_requested)
-        self._pages.host = view
-        self._pages.populate_host(view, force=True)
-        return view
-
-    @property
-    def _muon_generation_view(self) -> MuonGenerationWidget:
-        if self._pages.generation is not None:
-            return self._pages.generation
-        view = self._pages.add_page(MuonGenerationWidget, before=self._muon_relaxation_view)
-        self._pages.bind_generation(view)
-        view.create_jobs_requested.connect(self._muon_relaxation_controller.stage_sites)
-        return view
-
-    @property
-    def _site_generation_controller(self) -> SiteGenerationController:
-        if self._pages.generation_controller is None:
-            _ = self._muon_generation_view
-        assert self._pages.generation_controller is not None
-        return self._pages.generation_controller
-
-    @property
-    def _muon_sites_summary_view(self) -> MuonSitesSummaryWidget:
-        if self._pages.summary is not None:
-            return self._pages.summary
-        view = self._pages.add_page(MuonSitesSummaryWidget, before=self._hyperfine_coupling_view)
-        workspaces = self._analysis_workspaces_controller
-        view.open_analysis_requested.connect(workspaces.open_pinned_analysis)
-        view.open_route_requested.connect(self._set_active_route)
-        view.focus_site_requested.connect(workspaces.focus_pinned_site)
-        view.unpin_requested.connect(workspaces.unpin)
-        self._pages.summary = view
-        self._refresh_muon_sites_summary()
-        return view
-
-    @property
-    def _magnetic_field_view(self) -> MagneticFieldWidget:
-        return self._pages.magnetic_page().view
-
-    @property
-    def _magnetic_fields_controller(self) -> MagneticFieldsController:
-        return self._pages.magnetic_page().fields
-
-    @property
-    def _polarisation_controller(self) -> PolarisationController:
-        return self._pages.magnetic_page().polarisation
 
     def _ensure_energy_barriers_view(self) -> EnergyBarriersWidget:
         energy_barriers_view = self._energy_barriers_view
@@ -2013,7 +1909,7 @@ class MainWindow(QMainWindow):
 
         return UepDeps(
             dialog_parent=lambda: self,
-            refresh_workflow_defaults=lambda: self._refresh_workflow_defaults(self._uep_view),
+            refresh_workflow_defaults=lambda: self._refresh_workflow_defaults(self._pages.uep),
             note_kpoint_adjustments=lambda expansion: self._note_kpoint_adjustments(expansion),
             refresh_journal_view=lambda: self._refresh_journal_view(),
             refresh_generation_table=lambda: self._refresh_muon_generation_table(),
@@ -2032,6 +1928,7 @@ class MainWindow(QMainWindow):
                 keys
             ),
             refresh_navigator=lambda: self._refresh_navigator(),
+            dialog_parent=lambda: self,
             shutting_down=lambda: self._shutting_down,
         )
 
@@ -2043,6 +1940,7 @@ class MainWindow(QMainWindow):
             handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
             show_page=lambda route: self.show_page(route),
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
+            dialog_parent=lambda: self,
         )
 
     def _build_energy_barriers_deps(self) -> EnergyBarriersDeps:
@@ -2109,7 +2007,7 @@ class MainWindow(QMainWindow):
         self._refresh_host_structure_view()
         self._refresh_sweep_simulation_cells()
         self._pristine_relaxation_controller.sync_to_source_structure()
-        self._refresh_workflow_defaults(self._pristine_relaxation_view)
+        self._refresh_workflow_defaults(self._pages.pristine_relaxation)
         self._uep_controller.sync_to_source_structures()
         self._refresh_jobs_table()
         self._refresh_convergence_overview()
@@ -2172,8 +2070,13 @@ class MainWindow(QMainWindow):
 
     def _refresh_all_supercell_options(self) -> None:
         self._refresh_sweep_simulation_cells()
-        for view in (self._pristine_relaxation_view, self._muon_relaxation_view, self._uep_view):
-            self._refresh_workflow_supercell_options(view, sync_rows=True)
+        for view in (
+            self._pages.pristine_relaxation,
+            self._pages.muon_relaxation,
+            self._pages.uep,
+        ):
+            if view is not None:
+                self._refresh_workflow_supercell_options(view, sync_rows=True)
 
     def _open_supercell_editor(
         self,
@@ -2315,33 +2218,43 @@ class MainWindow(QMainWindow):
         )
 
     def _project_defaults_strips(self) -> tuple[ProjectDefaultsStrip, ...]:
-        return (
-            self._convergence_view.project_defaults_strip,
-            self._kpoint_convergence_view.project_defaults_strip,
-            self._pristine_relaxation_view.project_defaults_strip,
-            self._uep_view.project_defaults_strip,
-            self._muon_relaxation_view.project_defaults_strip,
+        return self._pages.built_defaults_strips()
+
+    def _bind_project_defaults_strip(self, strip: ProjectDefaultsStrip) -> ProjectDefaultsSummary:
+        """Connect a newly built strip and populate it from the current project."""
+
+        project = self._document.project if self._document is not None else None
+        summary = ProjectDefaultsSummary.from_project(project)
+        strip.set_defaults(summary)
+        strip.setEnabled(project is not None)
+        strip.xc_functional_change_requested.connect(
+            self._on_project_xc_functional_change_requested
         )
+        strip.cutoff_energy_change_requested.connect(self._on_project_cutoff_change_requested)
+        strip.kpoint_grid_change_requested.connect(self._on_project_kpoint_grid_change_requested)
+        return summary
 
     def _refresh_convergence_project_defaults(self) -> None:
-        """Push the project defaults to every strip and to the convergence sweeps."""
+        """Push the project defaults to every built strip and to the convergence sweeps."""
 
         project = self._document.project if self._document is not None else None
         summary = ProjectDefaultsSummary.from_project(project)
         for strip in self._project_defaults_strips():
             strip.set_defaults(summary)
             strip.setEnabled(project is not None)
-        self._convergence_view.set_xc_functional_default(summary.xc_functional)
-        self._kpoint_convergence_view.set_xc_functional_default(summary.xc_functional)
-        self._kpoint_convergence_view.set_cutoff_default(summary.cutoff_energy)
+        if self._pages.cutoff is not None:
+            self._pages.cutoff.set_xc_functional_default(summary.xc_functional)
+        if self._pages.kpoint is not None:
+            self._pages.kpoint.set_xc_functional_default(summary.xc_functional)
+            self._pages.kpoint.set_cutoff_default(summary.cutoff_energy)
 
     def _refresh_project_defaults_views(self) -> None:
-        """Re-apply the project defaults to every workflow view."""
+        """Re-apply the project defaults to every built workflow view."""
 
         self._refresh_convergence_project_defaults()
-        self._refresh_workflow_defaults(self._pristine_relaxation_view)
-        self._refresh_workflow_defaults(self._muon_relaxation_view)
-        self._refresh_workflow_defaults(self._uep_view, supercells=False)
+        self._refresh_workflow_defaults(self._pages.pristine_relaxation)
+        self._refresh_workflow_defaults(self._pages.muon_relaxation)
+        self._refresh_workflow_defaults(self._pages.uep, supercells=False)
 
     def _on_project_xc_functional_change_requested(self, xc_functional: object) -> None:
         if self._document is None:
@@ -2427,9 +2340,9 @@ class MainWindow(QMainWindow):
 
         if self._document is None:
             return None
-        if view is self._uep_view:
+        if view is self._pages.uep:
             return self._uep_controller.selected_source_structure()
-        if view is self._pristine_relaxation_view:
+        if view is self._pages.pristine_relaxation:
             return self._pristine_relaxation_controller.source_structure()
         return self._project_service.active_host_structure(self._document)
 
@@ -2440,6 +2353,8 @@ class MainWindow(QMainWindow):
         ``supercells`` the view's supercell options are refreshed as well.
         """
 
+        if view is None:
+            return
         if self._document is None:
             view.set_host_lattice(None)
             view.set_project_defaults(
@@ -2722,7 +2637,7 @@ class MainWindow(QMainWindow):
         self._refresh_jobs_table()
         self._refresh_muon_generation_table()
         self._refresh_muon_relaxation_rows()
-        for view in (self._pristine_relaxation_view, self._muon_relaxation_view):
+        for view in (self._pages.pristine_relaxation, self._pages.muon_relaxation):
             self._refresh_workflow_defaults(view)
         self._refresh_muon_sites_summary()  # drops pins keyed to the old host
         self._persist_document_ui_state(failure_message="Active host changed, but autosave failed.")

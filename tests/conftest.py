@@ -10,19 +10,25 @@ import os
 from pathlib import Path
 import sys
 from tempfile import mkdtemp
+from typing import TYPE_CHECKING
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread
-from PySide6.QtGui import QCursor, QGuiApplication, QWindow
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
 
 import mufinder.castep_io.schema as _schema_module
-from mufinder.app.gui_garbage_collector import GuiGarbageCollector, install_gui_garbage_collector
-from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
-from mufinder.app.workflow_table_utils import KEYBOARD_MENU_ECHO
 from mufinder.settings import use_temporary_settings
-from tests.support.qt import release_keyboard_modifiers, stop_waiting_message_box_answers
+
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QApplication
+
+    from mufinder.app.gui_garbage_collector import GuiGarbageCollector
+
+
+def _is_pure_unit_item(request: pytest.FixtureRequest) -> bool:
+    """Return whether ``request`` is a pure-unit test that does not request ``qapp``."""
+
+    return (
+        request.node.get_closest_marker("unit") is not None and "qapp" not in request.fixturenames
+    )
 
 
 # Process-wide CASTEP keyword-schema state. Several tests rebuild it (refresh_keyword_catalog,
@@ -79,6 +85,7 @@ def _catalog_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(autouse=True)
 def _isolate_keyword_catalog_side_effects(
+    request: pytest.FixtureRequest,
     _catalog_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -92,12 +99,24 @@ def _isolate_keyword_catalog_side_effects(
     """
 
     import mufinder.castep_setup as castep_setup_module
+
+    # Allocate a fresh per-test directory lazily only when a test actually asks
+    # for the application-data directory, avoiding extra mkdirs on pure tests
+    # while keeping it outside tmp_path (which file tests inspect).
+    data_dir: Path | None = None
+
+    def _isolated_app_data_directory() -> Path:
+        nonlocal data_dir
+        if data_dir is None:
+            data_dir = Path(mkdtemp(dir=_catalog_root))
+        return data_dir
+
+    monkeypatch.setattr(castep_setup_module, "_app_data_directory", _isolated_app_data_directory)
+    if _is_pure_unit_item(request):
+        return
+
     from mufinder.app.keyword_catalog_guard import CHOICE_CONTINUE, KeywordCatalogGuard
 
-    # A second numbered mktemp scans every earlier test directory again.
-    # Keep a fresh catalog per test outside tmp_path, which file tests inspect.
-    data_dir = Path(mkdtemp(dir=_catalog_root))
-    monkeypatch.setattr(castep_setup_module, "_app_data_directory", lambda: data_dir)
     monkeypatch.setattr(
         KeywordCatalogGuard,
         "_show_choice",
@@ -116,6 +135,8 @@ _PYTEST_EXITSTATUS = 0
 def _drain_qt_deferred_deletes(app: QApplication) -> None:
     """Force-dispatch Qt DeferredDelete events outside a running event loop."""
 
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     QCoreApplication.sendPostedEvents(None, 0)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
@@ -131,6 +152,10 @@ def _release_mouse_buttons(app: QApplication) -> None:
     there: the focus-ring tracker takes a focus change for mouse use and shows
     no ring. A release sent to a window of its own clears the state.
     """
+
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QGuiApplication, QWindow
+    from PySide6.QtTest import QTest
 
     held = QGuiApplication.mouseButtons()
     if held == Qt.MouseButton.NoButton:
@@ -169,6 +194,9 @@ def _return_the_pointer(app: QApplication) -> bool:
     the pointer.
     """
 
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QCursor, QGuiApplication
+
     if QGuiApplication.platformName() != "offscreen":
         return False
     start = app.property(_POINTER_START_PROPERTY)
@@ -180,6 +208,8 @@ def _return_the_pointer(app: QApplication) -> bool:
 
 def _stop_qt_threads(app: QApplication) -> None:
     """Ask any QThreads parented into the widget tree to stop before teardown."""
+
+    from PySide6.QtCore import QThread
 
     seen: set[int] = set()
     threads: list[QThread] = []
@@ -204,43 +234,53 @@ def _stop_qt_threads(app: QApplication) -> None:
             continue
 
 
-# The test module whose objects are currently frozen out of garbage collection (see
-# ``_collect_garbage``); ``None`` means nothing is frozen.
-_gc_frozen_module: object = None
+#: Number of incremental GUI-test teardowns between full GC unfreeze+collect passes.
+_GC_FULL_COLLECT_INTERVAL = 250
+#: Incremental collections run since the last full unfreeze+collect pass on this worker.
+_gc_incremental_count = 0
 
 
-def _collect_garbage(module: object = None) -> None:
-    """Collect reference cycles left by a test, scanning only what is new since the last test.
+def _collect_garbage(*, incremental: bool = False) -> None:
+    """Collect reference cycles left by a test, unfreezing on a count-bounded cadence.
 
     A full ``gc.collect()`` walks every tracked object: around 200k once Qt, VTK, SciPy and
     matplotlib are imported, and more as the session grows. Paid after each of ~4000 tests,
-    that was close to half of the suite's run time. Instead, the survivors of each collection
-    are frozen into the permanent generation, so the next collection only examines objects
-    allocated since, which is what the test that just ran created.
+    that dominates suite teardown time. Instead, when ``incremental`` is true, the survivors
+    of each collection are frozen into the permanent generation, so the next collection only
+    examines objects allocated since, which is what the test that just ran created.
 
     A frozen object is never collected, so a cycle that outlives one test and becomes garbage
-    in a later one would be missed. Passing the test's module bounds that: the first teardown
-    in each new module (and any call without a module) unfreezes everything and does a full
-    collection.
+    in a later one would be missed. Every :data:`_GC_FULL_COLLECT_INTERVAL` incremental
+    teardowns per worker — and any non-incremental call (including ``pytest_sessionfinish``)
+    — unfreezes everything and runs a full collection.
     """
 
-    global _gc_frozen_module
-    if module is None or module != _gc_frozen_module:
+    global _gc_incremental_count
+    if not incremental:
         gc.unfreeze()
-        _gc_frozen_module = None
+        _gc_incremental_count = 0
+        gc.collect()
+        return
+
+    _gc_incremental_count += 1
+    if _gc_incremental_count >= _GC_FULL_COLLECT_INTERVAL:
+        gc.unfreeze()
+        _gc_incremental_count = 0
     gc.collect()
-    if module is not None:
-        gc.freeze()
-        _gc_frozen_module = module
+    gc.freeze()
 
 
 def _cleanup_qt_application(
     app: QApplication,
     *,
     quit_app: bool = False,
-    gc_module: object = None,
+    incremental_gc: bool = False,
 ) -> None:
     """Close, delete, and flush leaked widgets from the shared QApplication."""
+
+    from PySide6.QtCore import Qt
+
+    from mufinder.app.theme import cleanup_theme_runtime
 
     cleanup_theme_runtime(app)
     _release_mouse_buttons(app)
@@ -265,7 +305,7 @@ def _cleanup_qt_application(
     if _return_the_pointer(app):
         # Handle the move's events, and delete anything they leave for deletion.
         _drain_qt_deferred_deletes(app)
-    _collect_garbage(gc_module)
+    _collect_garbage(incremental=incremental_gc)
     if quit_app:
         app.quit()
         app.processEvents()
@@ -283,6 +323,12 @@ def qapp() -> Generator[QApplication, None, None]:
     starts never frees a Qt object.
     """
 
+    from PySide6.QtGui import QCursor
+    from PySide6.QtWidgets import QApplication
+
+    from mufinder.app.gui_garbage_collector import install_gui_garbage_collector
+    from mufinder.app.table_keyboard import install_screen_tab_order
+
     global _session_garbage_collector
     app = QApplication.instance()
     if app is None:
@@ -291,8 +337,6 @@ def qapp() -> Generator[QApplication, None, None]:
         app.setProperty(_POINTER_START_PROPERTY, QCursor.pos())
     app.setQuitOnLastWindowClosed(False)
     _session_garbage_collector = install_gui_garbage_collector(app)
-    from mufinder.app.table_keyboard import install_screen_tab_order
-
     install_screen_tab_order(app)
 
     yield app
@@ -309,6 +353,8 @@ def fresh_focus_tracker(qapp: QApplication) -> None:
     The tracker is what scrolls a control into view and rings it, and a new one has not
     seen an earlier test's keyboard use.
     """
+
+    from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
 
     cleanup_theme_runtime(qapp)
     apply_theme(qapp, THEME_LIGHT)
@@ -345,15 +391,16 @@ def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QAppl
     previous_style = qapp.style().objectName() if qapp.style() is not None else ""
     previous_theme_palette = theme_module._CURRENT_PALETTE
     previous_type_scale = theme_module._CURRENT_TYPE_SCALE
+    previous_applied_state = theme_module._APPLIED_THEME_STATE
 
     # Changing the application style repolishes every live widget. Wait until
     # the windows are gone, even if the test or its cleanup raised.
     @_after_qt_cleanup.callback
     def restore() -> None:
         if previous_sheet:
-            apply_theme(qapp, previous_theme_palette.mode)
+            theme_module.apply_theme(qapp, previous_theme_palette.mode)
             # apply_theme installs event filters. Teardown has already run.
-            cleanup_theme_runtime(qapp)
+            theme_module.cleanup_theme_runtime(qapp)
         elif previous_style:
             qapp.setStyle(previous_style)
         if qapp.styleSheet() != previous_sheet:
@@ -362,6 +409,7 @@ def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QAppl
         qapp.setFont(previous_font)
         theme_module._CURRENT_PALETTE = previous_theme_palette
         theme_module._CURRENT_TYPE_SCALE = previous_type_scale
+        theme_module._APPLIED_THEME_STATE = previous_applied_state
         QToolTip.setPalette(previous_tooltip_palette)
         _drain_qt_deferred_deletes(qapp)
 
@@ -424,15 +472,23 @@ def _cleanup_qt_state_per_test(
 
     yield
 
+    if _is_pure_unit_item(request) or "PySide6.QtWidgets" not in sys.modules:
+        return
+
+    from PySide6.QtWidgets import QApplication
+
     app = QApplication.instance()
     if app is None:
         return
+
+    from mufinder.app.workflow_table_utils import KEYBOARD_MENU_ECHO
+    from tests.support.qt import release_keyboard_modifiers
 
     # A modifier a test's key click left recorded as held would act on the next test.
     release_keyboard_modifiers()
     # Nor may a menu a test opened from the keyboard swallow the next test's key.
     KEYBOARD_MENU_ECHO.forget()
-    _cleanup_qt_application(app, gc_module=request.node.path)
+    _cleanup_qt_application(app, incremental_gc=True)
     # A test that makes closing give up on the cluster worker must release it
     # and let its thread end: a QThread still running at exit aborts the run.
     from mufinder.app.cluster_controller import worker_threads_abandoned
@@ -496,7 +552,9 @@ def project_with_host(main_window, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def confirmed_destructive_actions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+def confirmed_destructive_actions(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, str]]:
     """Answer every destructive-action confirmation with "go ahead", and record it.
 
     ``workflow_table_utils.confirm_destructive`` opens a modal dialog, which can
@@ -506,9 +564,11 @@ def confirmed_destructive_actions(monkeypatch: pytest.MonkeyPatch) -> list[dict[
     function itself to decline.
     """
 
-    from mufinder.app import workflow_table_utils
-
     prompts: list[dict[str, str]] = []
+    if _is_pure_unit_item(request):
+        return prompts
+
+    from mufinder.app import workflow_table_utils
 
     def _accept(
         _parent,
@@ -537,7 +597,9 @@ def confirmed_destructive_actions(monkeypatch: pytest.MonkeyPatch) -> list[dict[
 
 
 @pytest.fixture(autouse=True)
-def answered_choices(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+def answered_choices(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, object]]:
     """Answer every ``confirm_choice`` question with its default, and record it.
 
     Like :func:`confirm_destructive`, ``workflow_table_utils.confirm_choice``
@@ -546,9 +608,11 @@ def answered_choices(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]
     answer patches the function itself.
     """
 
-    from mufinder.app import workflow_table_utils
-
     prompts: list[dict[str, object]] = []
+    if _is_pure_unit_item(request):
+        return prompts
+
+    from mufinder.app import workflow_table_utils
 
     def _default(_parent, title, text, choices, *, default, escape, **kwargs) -> str:
         prompts.append(
@@ -572,14 +636,23 @@ def _stop_unused_message_box_answers() -> Iterator[None]:
     """Stop an ``answer_next_message_box`` left waiting, so it cannot answer a later test's box."""
 
     yield
-    stop_waiting_message_box_answers()
+    if "tests.support.qt" in sys.modules:
+        from tests.support.qt import stop_waiting_message_box_answers
+
+        stop_waiting_message_box_answers()
 
 
 @pytest.fixture(autouse=True)
-def _record_mac_message_title(monkeypatch: pytest.MonkeyPatch) -> None:
+def _record_mac_message_title(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """macOS discards message-box titles. Capture what the application requested."""
-    if sys.platform != "darwin":
+
+    if sys.platform != "darwin" or _is_pure_unit_item(request):
         return
+
+    from PySide6.QtWidgets import QMessageBox
+
     set_title = QMessageBox.setWindowTitle
 
     def record(box: QMessageBox, title: str) -> None:
@@ -599,9 +672,16 @@ def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path
 
 
 @pytest.fixture(autouse=True)
-def _isolate_qsettings(tmp_path: Path, _isolate_qsettings_session: Path) -> Iterator[None]:
-    """Give each test its own QSettings stores so xdist workers and tests never share state."""
+def _isolate_qsettings(
+    request: pytest.FixtureRequest, _isolate_qsettings_session: Path
+) -> Iterator[None]:
+    """Give each GUI test its own QSettings store; unit tests share the worker's session temp store."""
 
+    if _is_pure_unit_item(request):
+        yield
+        return
+
+    tmp_path = request.getfixturevalue("tmp_path")
     use_temporary_settings(tmp_path)
     yield
     use_temporary_settings(_isolate_qsettings_session)
@@ -639,9 +719,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     global _PYTEST_EXITSTATUS
     _PYTEST_EXITSTATUS = int(exitstatus)
 
-    app = QApplication.instance()
-    if app is not None:
-        _cleanup_qt_application(app)
+    if "PySide6.QtWidgets" in sys.modules:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is not None:
+            _cleanup_qt_application(app)
+    if _gc_incremental_count > 0 or gc.get_freeze_count() > 0:
+        _collect_garbage(incremental=False)
 
     # pytest-split writes the cache at session finish before this trylast hook.
     # Only the controller sees the reports of all workers.

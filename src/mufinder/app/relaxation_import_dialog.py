@@ -114,6 +114,17 @@ class RelaxationScanWorker(QObject):
             self.ended.set()
 
 
+def _release_scan(entry: tuple[QThread, RelaxationScanWorker]) -> None:
+    """Drop ``entry`` from :data:`_LIVE_SCANS` and schedule its thread for deletion once."""
+
+    if entry not in _LIVE_SCANS:
+        return
+    _LIVE_SCANS.discard(entry)
+    thread, _worker = entry
+    if shiboken6.isValid(thread):
+        thread.deleteLater()
+
+
 def start_relaxation_scan(
     parent: QObject,
     root: Path,
@@ -139,7 +150,7 @@ def start_relaxation_scan(
     thread needs the same protection.
 
     **The registry entry is dropped before the thread is scheduled for
-    deletion**, by one handler on ``finished``. The worker thread posts each
+    deletion**, by :func:`_release_scan`. The worker thread posts each
     queued ``finished`` connection to the GUI thread separately, so the GUI
     thread can run a ``deleteLater`` connected ahead of the discard before the
     discard has even been posted. Deleting the ``QThread`` tears down the
@@ -160,12 +171,7 @@ def start_relaxation_scan(
     thread.finished.connect(worker.deleteLater)
     entry = (thread, worker)
     _LIVE_SCANS.add(entry)
-
-    def _release() -> None:
-        _LIVE_SCANS.discard(entry)
-        thread.deleteLater()
-
-    thread.finished.connect(_release)
+    thread.finished.connect(lambda: _release_scan(entry))
     thread.start()
 
 
@@ -185,14 +191,15 @@ def stop_relaxation_scans(parent: QWidget | None) -> None:
     destroyed.
     """
 
-    entries = [(thread, worker.ended) for thread, worker in _LIVE_SCANS]
-    for _thread, worker in _LIVE_SCANS:
+    entries = list(_LIVE_SCANS)
+    for _thread, worker in entries:
         worker.stop()
     first = True
-    for thread, ended in entries:
+    for entry in entries:
+        thread, worker = entry
         while not wait_for_event(
             parent,
-            ended,
+            worker.ended,
             _STOP_WAIT_SECONDS,
             title="Closing",
             description="Stopping the folder scan…",
@@ -205,6 +212,9 @@ def stop_relaxation_scans(parent: QWidget | None) -> None:
         if shiboken6.isValid(thread):
             thread.quit()
             thread.wait()
+        # Release here rather than waiting for the queued ``finished`` slot,
+        # which may not run before close returns when no later event loop runs.
+        _release_scan(entry)
 
 
 def _status_text(run: DetectedRun) -> str:

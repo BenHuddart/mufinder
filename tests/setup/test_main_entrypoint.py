@@ -7,11 +7,24 @@ from types import SimpleNamespace
 import os
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
-import mufinder.main as main_module
 import mufinder.native_threads as native_threads_module
+
+pytestmark = pytest.mark.gui
+main_module: Any = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _import_main_module() -> None:
+    """Import ``mufinder.main`` only when these GUI entrypoint tests execute."""
+
+    global main_module
+    import mufinder.main as imported
+
+    main_module = imported
 
 
 @pytest.fixture(autouse=True)

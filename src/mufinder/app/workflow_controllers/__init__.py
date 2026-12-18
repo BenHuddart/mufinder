@@ -12,6 +12,7 @@ and the controller's own view widget. Controllers never import or reference
 
 from mufinder.app.workflow_controllers.base import (
     ControllerResult,
+    LazyView,
     WorkflowControllerContext,
     WorkflowJobController,
     all_planned_jobs,
@@ -95,6 +96,7 @@ __all__ = [
     "HyperfineCouplingDeps",
     "ImportedRelaxationsController",
     "ImportedRelaxationsDeps",
+    "LazyView",
     "MuonRelaxationController",
     "MuonRelaxationDeps",
     "PristineRelaxationController",

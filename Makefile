@@ -41,7 +41,7 @@ FILES ?= \
 	tests/app/main_window/test_pristine_planned_jobs.py::test_an_accepted_run_writes_its_jobs_files_and_journal \
 	tests/app/main_window/test_remaining_planned_jobs.py::test_an_accepted_run_writes_its_jobs_files_journal_and_cluster_targets
 
-.PHONY: logos install test test-shard coverage test-fast harness screenshots screenshots-shard docs lint format quality
+.PHONY: logos install test test-unit test-shard coverage test-fast harness screenshots screenshots-shard docs lint format quality
 
 # Equivalent: uv sync --extra dev --extra scientific-backends
 install:
@@ -51,7 +51,10 @@ logos:
 	$(PYTHON) scripts/build_logo_assets.py
 
 test:
-	$(PYTHON) -m pytest $(PYTEST_XDIST) $(PYTEST_ARGS)
+	$(PYTHON) -m pytest $(PYTEST_XDIST) -m "not screenshots" $(PYTEST_ARGS)
+
+test-unit:
+	$(PYTHON) -m pytest $(PYTEST_XDIST) --no-cov --ignore=tests/app -m unit $(PYTEST_ARGS)
 
 # The shards skip the tests that check the documentation screenshots: CI's
 # docs-screenshots jobs render every one of them (see screenshots-shard).

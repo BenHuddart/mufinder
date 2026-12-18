@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
@@ -1076,6 +1077,9 @@ def test_shutdown_stops_worker_thread(qapp, monkeypatch) -> None:
     monkeypatch.setattr(cluster_controller, "ClusterJobRunner", _FakeRunner)
     ctrl = ClusterController(settings=None)
     fake = ctrl._runner
+    assert ctrl._thread.isRunning() is False
+    ctrl.check_jobs([])
+    assert pump_until(lambda: ("check", ()) in fake.calls)
     assert ctrl._thread.isRunning() is True
     ctrl.shutdown()
     assert ctrl._thread.isRunning() is False
@@ -1086,6 +1090,45 @@ def test_shutdown_stops_worker_thread(qapp, monkeypatch) -> None:
     assert ("shutdown",) in fake.calls
     # Idempotent.
     ctrl.shutdown()
+
+
+def test_worker_thread_starts_lazily_and_shuts_down_cleanly_when_unused(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(cluster_controller, "ClusterJobRunner", _FakeRunner)
+    ctrl = ClusterController(settings=None)
+    fake = ctrl._runner
+
+    assert ctrl._thread.isRunning() is False
+    # Clearing progress cache on a local project must not spawn the SSH thread.
+    ctrl.forget_progress()
+    assert ctrl._thread.isRunning() is False
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ctrl.shutdown()
+        ctrl.shutdown()
+
+    assert caught == []
+    assert ctrl.closing is True
+    assert ctrl._thread.isRunning() is False
+    assert ("shutdown",) not in fake.calls
+
+
+def test_direct_async_task_signal_starts_worker_thread_lazily(controller) -> None:
+    ctrl, _fake = controller
+    assert ctrl._thread.isRunning() is False
+
+    ran_on: list[QThread] = []
+    done = threading.Event()
+
+    def _work() -> None:
+        ran_on.append(QThread.currentThread())
+        done.set()
+
+    ctrl._async_task.emit(_work)
+
+    assert done.wait(2.0)
+    assert ctrl._thread.isRunning() is True
+    assert ran_on == [ctrl._thread]
 
 
 def _quick_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -304,13 +304,16 @@ class ClusterController(QObject):
         self.job_submit_finished.connect(self._on_job_submit_finished)
         self.submit_batch_finished.connect(self._on_submit_batch_finished)
 
+        # Start the worker thread on demand before queuing any task, including
+        # direct internal signal emits used by tests.
+        self._async_task.connect(
+            self._ensure_worker_thread_for_signal, Qt.ConnectionType.DirectConnection
+        )
         self._async_task.connect(self._tasks.run_task, Qt.ConnectionType.QueuedConnection)
         self._final_task.connect(self._tasks.run_final_task, Qt.ConnectionType.QueuedConnection)
         self._async_op.connect(self._tasks.run_async_op, Qt.ConnectionType.QueuedConnection)
         # Worker-thread completion forwarded to the GUI thread (queued automatically).
         self._tasks.op_finished.connect(self.operation_finished)
-
-        self._thread.start()
 
     # ------------------------------------------------------------------
     # Connection-state mirror (GUI-thread safe; never touches the transport)
@@ -522,6 +525,8 @@ class ClusterController(QObject):
             self._check_finished.emit()
 
     def forget_progress(self) -> None:
+        if not self._thread.isRunning():
+            return
         self._async_task.emit(self._runner.forget_progress)
 
     def read_geometry_progress(self, targets: list[CheckTarget]) -> None:
@@ -823,10 +828,12 @@ class ClusterController(QObject):
         :func:`worker_threads_abandoned` reports it.
         """
 
-        if self._closing or not self._thread.isRunning():
+        if self._closing:
             return
         self._closing = True
         self._tasks.closing.set()
+        if not self._thread.isRunning():
+            return
         self._stop_batches_for_close()
         stopped = threading.Event()
         self._final_task.emit(lambda: self._run_final_disconnect(stopped))
@@ -894,6 +901,19 @@ class ClusterController(QObject):
     # ------------------------------------------------------------------
     # Internal invocation machinery
     # ------------------------------------------------------------------
+    def _ensure_worker_thread(self) -> bool:
+        """Start the SSH worker thread on first async use; return whether it is running."""
+
+        if self._closing:
+            return False
+        if not self._thread.isRunning():
+            self._thread.start()
+        return self._thread.isRunning()
+
+    @Slot(object)
+    def _ensure_worker_thread_for_signal(self, _task: object) -> None:
+        self._ensure_worker_thread()
+
     def _run_async_op(self, kind: str, fn: Callable[[], Any]) -> object:
         """Queue ``fn`` on the worker and route its outcome via a signal.
 
@@ -904,13 +924,13 @@ class ClusterController(QObject):
         ``BaseException`` — so a continuation registered for this request id always
         fires and any pending-state UI is always restored.
 
-        During the startup/teardown window (worker not running) the call is run
-        directly and the completion is emitted synchronously, preserving the
-        contract for callers that only key off :attr:`operation_finished`.
+        During the teardown window (worker closing) the call is run directly and
+        the completion is emitted synchronously, preserving the contract for
+        callers that only key off :attr:`operation_finished`.
         """
 
         request_id = next(self._request_ids)
-        if not self._thread.isRunning():
+        if not self._ensure_worker_thread():
             result: Any = None
             error: BaseException | None = None
             try:

@@ -568,6 +568,7 @@ class QuantumCorrectionsDeps:
     handle_site_host_mismatch: Callable[[object], bool]
     show_page: Callable[[str], object]
     show_warning: Callable[[str, str], object]
+    dialog_parent: Callable[[], object] | None = None
 
 
 @dataclass(frozen=True)
@@ -1478,7 +1479,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 charge_state=charge_state,
                 zpe_mark=mark,
                 zpe_note=note,
-                parent=self._view.window(),
+                parent=self.dialog_parent(),
             )
         except (ValueError, PhononParseError) as exc:
             self._deps.show_warning("Phonon analysis unavailable", str(exc))
@@ -1511,7 +1512,12 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         """Close every phonon analysis window, those tracked and those parented to the window."""
 
         try:
-            parent = self._view.window()
+            view = self._current_view()
+            if view is not None:
+                parent = view.window()
+            else:
+                provider = getattr(self._deps, "dialog_parent", None)
+                parent = provider() if callable(provider) else None
         except RuntimeError:
             parent = None
         close_tracked_dialogs(
@@ -2802,8 +2808,11 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
         document = self._context.document()
         self._close_analysis_of_removed_results()
+        view = self._current_view()
+        if view is None:
+            return
         if document is None:
-            self._view.set_sources([])
+            view.set_sources([])
             return
 
         source_rows: list[QuantumSourceRow] = []
@@ -2945,7 +2954,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             names,
             records,
         )
-        self._view.set_sources(source_rows + orphan_rows)
+        view.set_sources(source_rows + orphan_rows)
 
     def _close_analysis_of_removed_results(self) -> None:
         """Close each open analysis window whose result is no longer in the project.

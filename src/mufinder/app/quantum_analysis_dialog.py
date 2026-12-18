@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import pi
 from time import perf_counter
@@ -59,7 +59,6 @@ from mufinder.app.workflow_table_utils import (
     apply_padded_table_rows,
     create_workflow_table,
     distribute_spare_column_width,
-    format_energy_mev,
     fill_workflow_table,
     format_three_figures,
     selected_table_rows,
@@ -68,12 +67,10 @@ from mufinder.app.workflow_table_utils import (
     table_natural_width,
 )
 from mufinder.domain.models import Structure
-from mufinder.science.energy_barriers import hop_direction_label
 from mufinder.science.quantum_phonons import (
     MUON_NEIGHBOUR_SORT_KEYS,
     MuonNeighbour,
     PhononCalculation,
-    PrincipalZPE,
     correlation_matrix,
     covariance_matrix,
     muon_mass_warning,
@@ -81,6 +78,7 @@ from mufinder.science.quantum_phonons import (
     muon_nearest_atoms,
     order_muon_neighbours,
     parse_phonon_path,
+    principal_zpe_parts as _principal_zpe_parts,
     real_mode_displacements,
     scaled_mode_displacements,
     select_muon_modes,
@@ -1152,45 +1150,6 @@ def _format_direction_component(value: float) -> str:
     if abs(rounded) < 5e-3:
         rounded = 0.0
     return f"{rounded:.2f}"
-
-
-def _principal_zpe_parts(
-    axes: Sequence[PrincipalZPE], reference_lattice: Sequence[Sequence[float]]
-) -> list[str]:
-    """Describe each principal axis: its ZPE in meV and its direction in crystal axes.
-
-    A degenerate pair is one entry, the plane normal to the third axis; three
-    degenerate axes are one entry with no direction. An axis without a real
-    frequency gives a dash and why.
-    """
-
-    def direction(entry: PrincipalZPE) -> str:
-        if entry.axis is None:
-            return "in every direction"
-        return hop_direction_label(entry.axis, reference_lattice, either_sense=True)
-
-    def value(entry: PrincipalZPE) -> str:
-        return NO_VALUE_TEXT if entry.zpe_eV is None else format_energy_mev(entry.zpe_eV)
-
-    parts: list[str] = []
-    for index, entry in enumerate(axes):
-        if entry.degenerate_with and min(entry.degenerate_with) < index:
-            continue
-        if len(entry.degenerate_with) == 2:
-            parts.append(f"{value(entry)} in every direction")
-        elif entry.degenerate_with:
-            (other,) = (
-                axes[position]
-                for position in range(3)
-                if position != index and position not in entry.degenerate_with
-            )
-            normal = direction(other).removeprefix("along ")
-            parts.append(f"{value(entry)} twice, in the plane normal to {normal}")
-        else:
-            parts.append(f"{value(entry)} {direction(entry)}")
-        if entry.zpe_eV is None:
-            parts[-1] += " (curvature not positive)"
-    return parts
 
 
 def _correlation_help_definition() -> dict[str, object]:

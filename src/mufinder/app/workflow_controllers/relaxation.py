@@ -61,6 +61,7 @@ from mufinder.workflow.types import JobSpec
 from mufinder.app.adapter_common import AdapterExpansion
 from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_controllers.base import (
+    LazyView,
     WorkflowControllerContext,
     apply_row_parameters_to_form_state,
     relaxation_artifact_failure,
@@ -228,17 +229,16 @@ class RelaxationController(LabelledRowController):
     scope_folder_sharing_to_input_structures: bool = True
 
     _deps: RelaxationDeps
-    _view: RelaxationView
 
     def __init__(
         self,
         context: WorkflowControllerContext,
         deps: RelaxationDeps,
-        view: RelaxationView,
+        view: RelaxationView | LazyView[Any],
     ) -> None:
         super().__init__(context)
         self._deps = deps
-        self._view = view
+        self._view_handle = view
         self._handling_form_state = False
         self._last_configure_ok = True
         # Stat- and catalog-keyed caches for rendered .param/.cell inputs so
@@ -545,9 +545,10 @@ class RelaxationController(LabelledRowController):
 
     def _mark_configure_failed(self) -> bool:
         self._last_configure_ok = False
-        note_failed = getattr(self._view, "note_configure_failed", None)
-        if callable(note_failed):
-            note_failed()
+        if (view := self._current_view()) is not None:
+            note_failed = getattr(view, "note_configure_failed", None)
+            if callable(note_failed):
+                note_failed()
         return False
 
     def pre_submit_check(self, keys: list[object]) -> bool:
@@ -631,10 +632,10 @@ class RelaxationController(LabelledRowController):
         document = self._context.document()
         if document is None:
             return None
-        for form_state in (
-            self._view.collect_state(),
-            document.ui_state.get(self.form_state_key, {}),
-        ):
+        sources: list[object] = [document.ui_state.get(self.form_state_key, {})]
+        if (view := self._current_view()) is not None:
+            sources.insert(0, view.collect_state())
+        for form_state in sources:
             if isinstance(form_state, dict):
                 config = self.deserialize_config(form_state)
                 if config is not None and config.rows:
@@ -914,7 +915,12 @@ class RelaxationController(LabelledRowController):
         list the row.
         """
 
-        return self._form_row_settings(self._view.collect_state(), str(key))
+        if (view := self._current_view()) is not None:
+            state: object = view.collect_state()
+        else:
+            document = self._context.document()
+            state = document.ui_state.get(self.form_state_key, {}) if document is not None else {}
+        return self._form_row_settings(state, str(key))
 
     def shown_row(self, key: object) -> Any | None:
         """Return row ``key`` as the page would run it, an edit not yet run included.
@@ -1141,7 +1147,12 @@ class RelaxationController(LabelledRowController):
     # --- view contract ---
 
     def refresh_view(self) -> None:
-        self._view.set_runtime_states(self.build_states())
+        view = self._current_view()
+        if view is None:
+            if (active := self.active_definition()) is not None:
+                self.sync_mappings(active)
+            return
+        view.set_runtime_states(self.build_states())
 
 
 __all__ = [

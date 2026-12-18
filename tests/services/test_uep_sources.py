@@ -17,7 +17,7 @@ from mufinder.services.uep_sources import (
     uep_source_structures,
 )
 
-from tests.support.controllers import muon_host_document
+from tests.support.structures import muon_host_document
 from tests.support.structures import attach_pristine_relaxation_result as _record_relaxation_result
 
 

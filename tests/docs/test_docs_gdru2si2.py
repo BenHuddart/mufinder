@@ -15,7 +15,6 @@ import re
 import numpy as np
 import pytest
 
-from mufinder.app.quantum_analysis_dialog import _principal_zpe_parts
 from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.domain.models import Structure
 from mufinder.castep_io.ts_parser import parse_transition_state_file
@@ -24,6 +23,7 @@ from mufinder.science.quantum_phonons import (
     muon_mass_warning,
     muon_zpe,
     parse_phonon_path,
+    principal_zpe_parts,
     w1_entanglement_witness,
 )
 from mufinder.services.principal_zpes import site_principal_zpes
@@ -141,4 +141,4 @@ def test_the_principal_zpes_the_example_reports(number: int, expected: str) -> N
     )
 
     assert principal.at_relaxed_site
-    assert " · ".join(_principal_zpe_parts(principal.axes, host.lattice_vectors)) == expected
+    assert " · ".join(principal_zpe_parts(principal.axes, host.lattice_vectors)) == expected

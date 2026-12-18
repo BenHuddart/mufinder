@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from mufinder.app.convergence_widget import CutoffConvergenceWidget
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
@@ -13,6 +13,7 @@ from mufinder.app.workflow_controllers import (
     ConvergenceCutoffDeps,
     ConvergenceKpointController,
     ConvergenceKpointDeps,
+    LazyView,
     WorkflowControllerContext,
 )
 from mufinder.services.job_results import max_stress_for_job
@@ -26,6 +27,28 @@ def grid_key(grid: tuple[int, int, int]) -> str:
     return f"{int(grid[0])}x{int(grid[1])}x{int(grid[2])}"
 
 
+def create_sweep_controller(
+    kind: Literal["cutoff", "kpoint"],
+    view: CutoffConvergenceWidget | KPointConvergenceWidget | LazyView[Any],
+    context: WorkflowControllerContext,
+    **window: Callable[..., Any],
+) -> ConvergenceCutoffController | ConvergenceKpointController:
+    """Create a sweep controller for ``kind`` without forcing a lazy view to build."""
+
+    deps = dict(
+        deserialize_convergence_config=deserialize_convergence_config,
+        max_stress_for_job=lambda job_id: max_stress_for_job(context.document(), job_id),
+        **window,
+    )
+    if kind == "cutoff":
+        return ConvergenceCutoffController(
+            context, ConvergenceCutoffDeps(cutoff_key=cutoff_key, **deps), view
+        )
+    return ConvergenceKpointController(
+        context, ConvergenceKpointDeps(grid_key=grid_key, **deps), view
+    )
+
+
 def bind_sweep_page(
     view: CutoffConvergenceWidget | KPointConvergenceWidget,
     context: WorkflowControllerContext,
@@ -34,18 +57,10 @@ def bind_sweep_page(
     **window: Callable[..., Any],
 ) -> ConvergenceCutoffController | ConvergenceKpointController:
     """Connect the widget, with window-owned actions supplied by its caller."""
-    deps = dict(
-        deserialize_convergence_config=deserialize_convergence_config,
-        max_stress_for_job=lambda job_id: max_stress_for_job(context.document(), job_id),
-        **window,
+
+    kind: Literal["cutoff", "kpoint"] = (
+        "cutoff" if isinstance(view, CutoffConvergenceWidget) else "kpoint"
     )
-    if isinstance(view, CutoffConvergenceWidget):
-        controller = ConvergenceCutoffController(
-            context, ConvergenceCutoffDeps(cutoff_key=cutoff_key, **deps), view
-        )
-    else:
-        controller = ConvergenceKpointController(
-            context, ConvergenceKpointDeps(grid_key=grid_key, **deps), view
-        )
+    controller = create_sweep_controller(kind, view, context, **window)
     controller.connect_page(shutting_down=shutting_down)
     return controller

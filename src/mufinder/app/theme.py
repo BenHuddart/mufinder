@@ -762,11 +762,25 @@ def template_editor_colours(palette: MuFinderPalette | None = None) -> TemplateE
     )
 
 
+@dataclass(frozen=True)
+class _AppliedThemeState:
+    """Snapshot of the last theme state installed by :func:`apply_theme`."""
+
+    app: QApplication
+    mode: str
+    type_scale: TypeScale
+    stylesheet: str
+    app_palette: QPalette
+    tooltip_palette: QPalette
+    font: QFont
+
+
 _CURRENT_PALETTE: MuFinderPalette = light_palette()
 _TABLE_CORNER_STYLER: "_TableCornerStyler | None" = None
 _FOCUS_RING_TRACKER: "_FocusRingTracker | None" = None
 _BASE_STYLE_APP: "QApplication | None" = None
 _FONTS_LOADED: bool = False
+_APPLIED_THEME_STATE: _AppliedThemeState | None = None
 
 
 def _repolish_widget(widget: QWidget) -> None:
@@ -850,8 +864,10 @@ class _TableCornerStyler(QObject):
         table.installEventFilter(self)
 
         bar = table.verticalScrollBar()
-        bar.installEventFilter(self)
-        bar.rangeChanged.connect(self._on_scrollbar_range_changed)
+        if not bool(bar.property("_cornerStylerAttached")):
+            bar.setProperty("_cornerStylerAttached", True)
+            bar.installEventFilter(self)
+            bar.rangeChanged.connect(self._on_scrollbar_range_changed)
 
         self._sync_table_corner_property(table)
 
@@ -932,14 +948,17 @@ class _TableCornerStyler(QObject):
         for widget in app.allWidgets():
             try:
                 if self._is_supported_item_view(widget):
-                    widget.removeEventFilter(self)
-                    widget.setProperty("_cornerStylerAttached", False)
+                    if bool(widget.property("_cornerStylerAttached")):
+                        widget.removeEventFilter(self)
+                        widget.setProperty("_cornerStylerAttached", False)
                 elif self._is_scrollbar(widget):
-                    widget.removeEventFilter(self)
-                    try:
-                        widget.rangeChanged.disconnect(self._on_scrollbar_range_changed)
-                    except (RuntimeError, SystemError, TypeError):
-                        pass
+                    if bool(widget.property("_cornerStylerAttached")):
+                        widget.removeEventFilter(self)
+                        widget.setProperty("_cornerStylerAttached", False)
+                        try:
+                            widget.rangeChanged.disconnect(self._on_scrollbar_range_changed)
+                        except (RuntimeError, SystemError, TypeError):
+                            pass
             except (RuntimeError, SystemError):
                 pass
 
@@ -3962,20 +3981,43 @@ def apply_base_style(app: QApplication) -> None:
 def apply_theme(app: QApplication, mode: str) -> str:
     """Apply MuFinder look-and-feel and return resolved light/dark mode."""
 
-    global _CURRENT_PALETTE, _CURRENT_TYPE_SCALE
+    global _CURRENT_PALETTE, _CURRENT_TYPE_SCALE, _APPLIED_THEME_STATE
 
     ensure_fonts_loaded()
     apply_base_style(app)
 
     resolved = resolve_theme_mode(mode)
+    desired_scale = _scaled_type_scale(text_scale())
+    applied = _APPLIED_THEME_STATE
+    if (
+        applied is not None
+        and applied.app is app
+        and applied.mode == resolved
+        and applied.type_scale == desired_scale
+        and _CURRENT_PALETTE.mode == resolved
+        and _CURRENT_TYPE_SCALE == desired_scale
+        and applied.stylesheet
+        and app.styleSheet() == applied.stylesheet
+    ):
+        if app.palette() != applied.app_palette:
+            app.setPalette(applied.app_palette)
+        if QToolTip.palette() != applied.tooltip_palette:
+            QToolTip.setPalette(applied.tooltip_palette)
+        if app.font() != applied.font:
+            app.setFont(applied.font)
+        _ensure_table_corner_styler(app)
+        _ensure_focus_ring_tracker(app)
+        return resolved
+
     _CURRENT_PALETTE = dark_palette() if resolved == THEME_DARK else light_palette()
-    _CURRENT_TYPE_SCALE = _scaled_type_scale(text_scale())
+    _CURRENT_TYPE_SCALE = desired_scale
 
     qpalette = _build_palette(_CURRENT_PALETTE)
     app.setPalette(qpalette)
     # Tooltips keep a palette of their own, taken from the desktop theme.
     QToolTip.setPalette(qpalette)
-    app.setStyleSheet(_build_stylesheet(_CURRENT_PALETTE))
+    stylesheet = _build_stylesheet(_CURRENT_PALETTE)
+    app.setStyleSheet(stylesheet)
     _ensure_table_corner_styler(app)
     _ensure_focus_ring_tracker(app)
 
@@ -3987,4 +4029,13 @@ def apply_theme(app: QApplication, mode: str) -> str:
     # type_scale().
     font.setPixelSize(type_scale().caption)
     app.setFont(font)
+    _APPLIED_THEME_STATE = _AppliedThemeState(
+        app=app,
+        mode=resolved,
+        type_scale=desired_scale,
+        stylesheet=stylesheet,
+        app_palette=QPalette(app.palette()),
+        tooltip_palette=QPalette(QToolTip.palette()),
+        font=QFont(app.font()),
+    )
     return resolved

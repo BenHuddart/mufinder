@@ -24,7 +24,6 @@ from mufinder.services.scheduler import SchedulerJobInfo
 from mufinder.services.ssh_client import SSHCredentials
 from mufinder.services.job_progress import REMOTE_READ_CHUNK_BYTES
 from tests.support.cluster_ssh import FakeSSH, GrowingOutputSSH, OutputUnavailableSSH
-from tests.support.qt import pump_until
 
 
 class _FakeScheduler:
@@ -1750,6 +1749,12 @@ def test_cancel_requires_a_connection(qapp) -> None:
         ClusterJobRunner().cancel(uuid4(), "100", "alpha")
 
 
+def _pump_until(predicate, *, timeout: float = 5.0) -> bool:
+    from tests.support.qt import pump_until
+
+    return pump_until(predicate, timeout=timeout)
+
+
 def test_reads_geometry_progress_of_its_targets(qapp, tmp_path: Path) -> None:
     fixture = Path(__file__).parents[1] / "fixtures" / "geometry" / "Si2_bfgs.castep"
     ssh = GrowingOutputSSH()
@@ -1771,7 +1776,7 @@ def test_reads_geometry_progress_of_its_targets(qapp, tmp_path: Path) -> None:
     runner.read_geometry_progress([farmed, missing, elsewhere])
 
     # One job is read per turn of the event loop, and each reports when it is done.
-    assert pump_until(lambda: len(results) == 3)
+    assert _pump_until(lambda: len(results) == 3)
     assert results == [
         {farmed.job_id: parse_geometry_progress(fixture)},
         {missing.job_id: None},
@@ -1809,7 +1814,7 @@ def test_cluster_runner_reads_a_large_log_in_bounded_turns(qapp, tmp_path: Path)
     # The first call read one chunk and reported nothing: the log is not read yet.
     assert ssh.reads == [("/remote/job/seed.castep", 0)]
     assert results == []
-    assert pump_until(lambda: results)
+    assert _pump_until(lambda: results)
     assert results == [{target.job_id: expected}]
     assert ssh.reads == [
         ("/remote/job/seed.castep", offset)
@@ -1827,7 +1832,7 @@ def test_cluster_runner_stops_reading_a_large_log_when_progress_is_forgotten(
     runner.read_geometry_progress([target])
     runner.forget_progress()
 
-    assert pump_until(lambda: results)
+    assert _pump_until(lambda: results)
     assert results == [{target.job_id: None}]
     assert len(ssh.reads) == 1
 
@@ -1837,14 +1842,14 @@ def test_cluster_runner_stops_reading_a_large_log_after_a_disconnect(qapp, tmp_p
 
     runner.read_geometry_progress([target])
     ssh.is_connected = False
-    assert pump_until(lambda: results)
+    assert _pump_until(lambda: results)
     assert results == [{target.job_id: None}]
     assert len(ssh.reads) == 1
 
     # After a reconnect the next refresh carries on from where the read stopped.
     ssh.is_connected = True
     runner.read_geometry_progress([target])
-    assert pump_until(lambda: len(results) == 2)
+    assert _pump_until(lambda: len(results) == 2)
     assert results[1] == {target.job_id: expected}
     assert ssh.reads[1] == ("/remote/job/seed.castep", REMOTE_READ_CHUNK_BYTES)
 
@@ -1864,7 +1869,7 @@ def test_cluster_runner_reports_no_progress_when_a_read_fails_part_way(
 
     runner.read_geometry_progress([target])
 
-    assert pump_until(lambda: results)
+    assert _pump_until(lambda: results)
     assert results == [{target.job_id: None}]
 
 

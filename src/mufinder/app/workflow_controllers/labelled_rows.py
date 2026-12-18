@@ -49,7 +49,12 @@ from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.workflow.naming import labels_share_seed_name
 
 from mufinder.app.workflow_config_codecs import stored_row_keys
-from mufinder.app.workflow_controllers.base import WorkflowJobController
+from mufinder.app.workflow_controllers.base import (
+    LazyView,
+    WorkflowJobController,
+    current_view,
+    require_view,
+)
 
 
 class LabelledRowView(Protocol):
@@ -80,10 +85,22 @@ class LabelledRowController(WorkflowJobController):
     row_signature: ClassVar[Callable[[Any], tuple[object, ...]]]
     #: The mappings a row's key binds in: its jobs, and on Muon its seed names.
     row_mapping_names: tuple[str, ...] = (LABEL_MAPPING,)
-    _view: LabelledRowView
+    _view_handle: LabelledRowView | LazyView[Any]
+
+    def _current_view(self) -> Any:
+        return current_view(self._view_handle)
+
+    @property
+    def _view(self) -> Any:
+        return require_view(self._view_handle)
+
+    @_view.setter
+    def _view(self, value: Any) -> None:
+        self._view_handle = value
 
     def clear_runtime_state(self) -> None:
-        self._view.set_runtime_states({})
+        if (view := self._current_view()) is not None:
+            view.set_runtime_states({})
 
     def configure(self, config: Any) -> object:
         """Store ``config``, the page's rows, as the active definition (each page's own)."""
@@ -426,7 +443,8 @@ class LabelledRowController(WorkflowJobController):
 
         self.remove_rows(keys)
         self.remove_labels_from_form_state(keys)
-        self._view.remove_rows_for_keys(keys)
+        if (view := self._current_view()) is not None:
+            view.remove_rows_for_keys(keys)
         return False
 
     def remove_labels_from_form_state(self, labels: Collection[str]) -> None:

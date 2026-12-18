@@ -36,7 +36,7 @@ from functools import partial
 from datetime import UTC, datetime
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 from uuid import UUID
 
 from mufinder.castep_io.cell_parser import ParsedCell
@@ -117,6 +117,33 @@ _ENAMETOOLONG_WARNING = (
     "A job folder or CASTEP file name is too long for the file system. "
     "Shorten the row label or job name prefix and try again."
 )
+
+ViewT = TypeVar("ViewT")
+
+
+@dataclass(frozen=True, slots=True)
+class LazyView(Generic[ViewT]):
+    """Deferred view handle for a workflow controller whose widget builds on demand.
+
+    ``peek`` returns the widget if already built, or ``None`` without building
+    it (used by passive refreshes, project switches, and teardown). ``ensure``
+    builds and returns the widget on first interactive use.
+    """
+
+    peek: Callable[[], ViewT | None]
+    ensure: Callable[[], ViewT]
+
+
+def current_view(handle: ViewT | LazyView[ViewT]) -> ViewT | None:
+    """Return the widget if already built, or ``None`` when ``handle`` is unbuilt."""
+
+    return handle.peek() if isinstance(handle, LazyView) else handle
+
+
+def require_view(handle: ViewT | LazyView[ViewT]) -> ViewT:
+    """Return the widget, building it on demand when ``handle`` is a :class:`LazyView`."""
+
+    return handle.ensure() if isinstance(handle, LazyView) else handle
 
 
 def _default_report_action_error(action: str, exc: BaseException) -> None:
@@ -2830,17 +2857,20 @@ def close_tracked_dialogs(
 __all__ = [
     "STALE_OUTPUT_SLACK_SECONDS",
     "ControllerResult",
+    "LazyView",
     "WorkflowControllerContext",
     "WorkflowJobController",
     "apply_row_parameters_to_form_state",
     "close_tracked_dialogs",
     "confirm_active_host",
     "controller_for_stage",
+    "current_view",
     "dedupe_jobs",
     "merge_controller_result",
     "output_predates_run",
     "owning_controller",
     "relaxation_artifact_failure",
+    "require_view",
     "upsert_job_derived_structure",
     "validate_controller_artifacts",
 ]
