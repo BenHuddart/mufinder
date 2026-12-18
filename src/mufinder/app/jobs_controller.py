@@ -17,7 +17,7 @@ controllers take theirs through ``WorkflowControllerContext``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 import contextlib
 from dataclasses import replace
 from functools import partial
@@ -709,6 +709,21 @@ class JobsController(QObject):
             and not job_is_imported(job)
             and self._row_for_job(job) is not None
         )
+
+    @contextlib.contextmanager
+    def answering_rows_once(self) -> Iterator[None]:
+        """Find the rows of every job asked about in the block from one read of each page.
+
+        Each controller's
+        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.answering_rows_once`
+        is open for the block, so a Job Dashboard redraw asking :meth:`can_resubmit`
+        about every job reads each page's rows once rather than once per job.
+        """
+
+        with contextlib.ExitStack() as stack:
+            for controller in self._deps.workflow_controllers():
+                stack.enter_context(controller.answering_rows_once())
+            yield
 
     def _fresh_start_refusals(self, jobs: Sequence[Job]) -> dict[UUID, str]:
         """Return, per job id, why starting that job again would be unsafe.

@@ -828,7 +828,7 @@ class MainWindow(QMainWindow):
             JobDashboardDeps(
                 document=lambda: self._document,
                 staleness=lambda job, now: self._job_execution.staleness(job, now=now),
-                can_resubmit=lambda job: self._jobs.can_resubmit(job),
+                job_rows=lambda: self._jobs,
                 dialog_parent=lambda: self,
             ),
             self._job_progress,

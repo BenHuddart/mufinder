@@ -28,7 +28,8 @@ See ``docs/architecture.rst`` (Workflow controllers) for the layer contract.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import errno
 from functools import partial
@@ -270,6 +271,20 @@ def _success_message(target: str, skipped: int) -> Callable[..., str]:
     return lambda count, cluster: f"Submitted {plural(count, 'cluster job')} on {cluster}{note}"
 
 
+@dataclass
+class _RowIndex:
+    """One read of a page's rows, shared by the lookups of one :meth:`~WorkflowJobController.answering_rows_once` block."""
+
+    #: The row keys, in the order of the row states.
+    keys: tuple[object, ...]
+    #: The first row whose state holds each job.
+    bound: dict[UUID, object]
+    #: Every job any row holds (``jobs_for_keys`` of all rows); read on the first job not in ``bound``.
+    held: set[UUID] | None = None
+    #: The jobs of each row read so far, for jobs in ``held`` but not in ``bound``.
+    jobs_by_key: dict[object, set[UUID]] = field(default_factory=dict)
+
+
 class WorkflowJobController:
     """Owns one workflow's submit → materialize → result → refresh cycle."""
 
@@ -344,6 +359,9 @@ class WorkflowJobController:
         self._configure_refused = False
         #: Whether the most recent :meth:`accept_submission` call kept at least one job.
         self._last_accept_kept_jobs = False
+        #: How many :meth:`answering_rows_once` blocks are open, and the row index they share.
+        self._row_lookup_depth = 0
+        self._row_index: _RowIndex | None = None
 
     # --- lifecycle and routing hooks ---
 
@@ -1246,7 +1264,8 @@ class WorkflowJobController:
         last = self.last_run_in_folder(job)
         if last is not None and last.id != job.id:
             return None
-        for key in self.build_states():
+        index = self._open_row_index()
+        for key in index.keys if index is not None else self.build_states():
             matches = self.row_key_matcher({str(key)})
             if any(
                 matches(name) and self.binding_fits(str(key), job.id) for name in bound
@@ -1811,8 +1830,26 @@ class WorkflowJobController:
         del job_id
 
     def key_for_job(self, job_id: UUID) -> object | None:
-        """Return the key of the row bound to ``job_id``, or ``None`` when no row is."""
+        """Return the key of the row bound to ``job_id``, or ``None`` when no row is.
 
+        Inside :meth:`answering_rows_once` the answer comes from the block's row index.
+        """
+
+        if (index := self._open_row_index()) is not None:
+            if job_id in index.bound:
+                return index.bound[job_id]
+            # Rows whose states leave a job out: only a job some row holds needs a row-by-row read.
+            if index.held is None:
+                index.held = {job.id for job in self.jobs_for_keys(list(index.keys))}
+            if job_id not in index.held:
+                return None
+            # Rows in order up to the first that holds it, each row read once per block.
+            for key in index.keys:
+                if key not in index.jobs_by_key:
+                    index.jobs_by_key[key] = {job.id for job in self.jobs_for_keys([key])}
+                if job_id in index.jobs_by_key[key]:
+                    return key
+            return None
         states = self.build_states()
         for key, state in states.items():
             if getattr(state, "job_id", None) == job_id:
@@ -1822,6 +1859,42 @@ class WorkflowJobController:
             if any(job.id == job_id for job in self.jobs_for_keys([key])):
                 return key
         return None
+
+    @contextmanager
+    def answering_rows_once(self) -> Iterator[None]:
+        """Answer every row lookup in the block from one read of the rows.
+
+        :meth:`key_for_job` and :meth:`earlier_row_for_job` otherwise build the
+        row states, and read each row's jobs, on every call, so a Job Dashboard
+        redraw asking about every job would cost jobs x rows. In the block the
+        states are built on the first lookup and each row's jobs read at most
+        once; the index is dropped when the outermost block ends, so no lookup
+        outside a block reads it. The binding copies a read makes
+        (:meth:`sync_mappings`) are the same however often it runs; otherwise
+        only for code that adds, removes or rebinds no row or job in the block.
+        """
+
+        self._row_lookup_depth += 1
+        try:
+            yield
+        finally:
+            self._row_lookup_depth -= 1
+            if self._row_lookup_depth == 0:
+                self._row_index = None
+
+    def _open_row_index(self) -> _RowIndex | None:
+        """Return the open :meth:`answering_rows_once` block's row index, or ``None`` outside one."""
+
+        if self._row_lookup_depth == 0:
+            return None
+        if self._row_index is None:
+            states = self.build_states()
+            bound: dict[UUID, object] = {}
+            for key, state in states.items():
+                if (job_id := getattr(state, "job_id", None)) is not None:
+                    bound.setdefault(job_id, key)
+            self._row_index = _RowIndex(keys=tuple(states), bound=bound)
+        return self._row_index
 
     def relaxed_structure_export(self, key: object) -> RelaxedStructureExport:
         """Return ``key``'s relaxed structure for export, or why it has none.
