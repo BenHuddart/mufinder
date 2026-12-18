@@ -58,7 +58,7 @@ Running the workflow
    ``Muon Sites > Analysis`` and appears as a node under ``Analysis`` in the
    project tree. Click ``Add structure to analysis`` to add further completed
    relaxations of the same charge state, ticking ``Add`` for each. The dialog
-   reports each relaxation's energy as ``dE vs workspace min (eV)``, so a
+   reports each relaxation's energy as ``ΔE vs workspace min (eV)``, so a
    negative value means that adding it would reset the workspace zero. Adding
    relaxations never regroups the workspace (see `Clustering`_). To take one
    or more relaxations out of the workspace, select their site rows and click

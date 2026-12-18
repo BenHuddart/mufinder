@@ -2317,6 +2317,15 @@ defined by two of these modules, and a pinned count may only fall.
      - CASTEP syntax: cell and param parsing and writing, keyword metadata
        (``schema``) and validation (``validators``); see
        :doc:`/castep_keyword_catalog`.
+   * - ``mufinder.castep_io.gui_metadata``
+     - How the app shows a CASTEP unit (``unit_display_text``: ``1/ang`` as
+       ``Å⁻¹``, ``eV/ang`` as ``eV/Å``, ``cm-1`` as ``cm⁻¹``; see
+       :doc:`/ui_text`), for the parameter editors and their Info, block
+       summaries, the geometry table, comparison tables, the Journal and the
+       site browser alike; and whether a keyword's label already names its
+       unit (``keyword_unit_in_label``). Display only: files, parsed values and
+       saved calculation parameters keep CASTEP's token; a comparison table
+       saves its parameter differences as displayed.
    * - ``mufinder.castep_io.continuation``
      - What a job continued from its checkpoint applies: the settings runs
        showed to apply, by the run's task (``RELAXATION_CONTINUATION_SETTINGS``,

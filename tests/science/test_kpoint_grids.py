@@ -306,7 +306,7 @@ def test_spacing_from_grid_hexagonal_alf3_3x3x3() -> None:
 
     a, c = 4.872, 12.466
     lattice = [[a, 0.0, 0.0], [-a / 2.0, a * _math.sqrt(3) / 2.0, 0.0], [0.0, 0.0, c]]
-    expected = 1.0 / (2.0 * c)  # ≈ 0.0401 1/Ang
+    expected = 1.0 / (2.0 * c)  # ≈ 0.0401 Å⁻¹
     assert spacing_from_grid(lattice, (3, 3, 3)) == pytest.approx(expected, rel=1e-4)
 
 

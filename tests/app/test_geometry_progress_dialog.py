@@ -53,7 +53,7 @@ def test_progress_tooltip_lists_each_criterion_against_its_tolerance() -> None:
     assert "BFGS · iteration 6 of at most 30" in tooltip
     for name in ("dE/ion", "|F|max", "|dR|max", "Smax"):
         assert name in tooltip
-    assert "1.05e-03" in tooltip and "1.00e-03 A" in tooltip
+    assert "1.05e-03" in tooltip and "1.00e-03 Å" in tooltip
     assert tooltip.count("✓") == 3 and tooltip.count("✗") == 1
     assert progress_tooltip(None) == ""
 
@@ -84,8 +84,8 @@ def test_progress_dialog_tabulates_the_latest_step_and_plots_each_criterion(qapp
         axes = dialog._figure.axes
         assert [axis.get_title() for axis in axes] == [
             "dE/ion (eV)",
-            "|F|max (eV/A)",
-            "|dR|max (A)",
+            "|F|max (eV/Å)",
+            "|dR|max (Å)",
             "Smax (GPa)",
         ]
         value_line, tolerance_line = axes[1].lines

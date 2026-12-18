@@ -455,7 +455,7 @@ def prepare_polarisation_simulation(
         if record is None:
             raise PolarisationError(f"{source.title or source.owner} has no field results")
         if not source.weight >= 0.0:
-            raise PolarisationError("source weights must be >= 0")
+            raise PolarisationError("source weights must be ≥ 0")
         data = record.data if isinstance(record.data, Mapping) else {}
         used.append(
             SimulationSource(
@@ -514,7 +514,7 @@ def flatten_weighted_field_results(
     for source_weight, entries in weighted_entries:
         weight = float(source_weight)
         if not math.isfinite(weight) or weight < 0.0:
-            raise PolarisationError("source weights must be >= 0")
+            raise PolarisationError("source weights must be ≥ 0")
         total_mult = sum(_entry_multiplicity(entry) for entry in entries)
         if total_mult <= 0:
             continue

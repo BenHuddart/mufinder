@@ -218,8 +218,8 @@ experimental lattice.
    the lattice relaxes as well as the atoms. Set ``Spin Polarized`` to ``True``
    in the row's parameters.
 3. Click ``Run all locally`` or ``Run all on cluster``.
-4. When the job completes, read the relaxed ``a (Ang)``, ``b (Ang)`` and
-   ``c (Ang)``, each with its change against the host.
+4. When the job completes, read the relaxed ``a (Å)``, ``b (Å)`` and
+   ``c (Å)``, each with its change against the host.
 
    .. figure:: ../_generated/screenshots/pristine_relaxation_page.webp
       :alt: The Pristine Relaxation page with one completed variable-cell

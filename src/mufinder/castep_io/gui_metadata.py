@@ -129,18 +129,50 @@ def exclusive_partner_labels(spec: KeywordSpec) -> tuple[str, ...]:
     return tuple(labels)
 
 
-#: How a label writes a CASTEP unit, by the unit in lower case.
-_UNIT_LABEL_TEXT: dict[str, str] = {
+#: How the app shows a CASTEP unit, by the unit in lower case as an input file
+#: or CASTEP's output tables write it (``A`` and ``eV/A`` in the geometry
+#: table), following ``docs/ui_text.rst``. Display only: inputs, parsed values
+#: and saved projects keep the unit as CASTEP writes it.
+_UNIT_DISPLAY_TEXT: dict[str, str] = {
+    "ang": "Å",
+    "a": "Å",
+    "1/ang": "Å⁻¹",
+    "ang**3": "Å³",
+    "bohr": "bohr",
+    "1/bohr": "bohr⁻¹",
+    "ev": "eV",
+    "mev": "meV",
+    "ha": "Ha",
+    "hartree": "Ha",
+    "ry": "Ry",
     "ev/ang": "eV/Å",
+    "ev/a": "eV/Å",
     "ev/ang**2": "eV/Å²",
+    "ev/ang**3": "eV/Å³",
+    "ha/bohr": "Ha/bohr",
+    "hartree/bohr": "Ha/bohr",
+    "cm-1": "cm⁻¹",
+    "gpa": "GPa",
+    "k": "K",
 }
+
+
+def unit_display_text(unit: str) -> str:
+    """Return how the app shows the CASTEP unit token ``unit`` (``1/ang`` as ``Å⁻¹``).
+
+    A token the table does not list is shown as written, trimmed.
+    """
+
+    cleaned = unit.strip()
+    return _UNIT_DISPLAY_TEXT.get(cleaned.lower(), cleaned)
 
 
 def keyword_unit_in_label(spec: KeywordSpec) -> bool:
     """Return whether the keyword's label names its unit, so its editor need not."""
 
-    unit_text = _UNIT_LABEL_TEXT.get((spec.unit or "").strip().lower())
-    return unit_text is not None and (spec.label or "").endswith(f"({unit_text})")
+    if not (spec.unit or "").strip():
+        return False
+    return (spec.label or "").endswith(f"({unit_display_text(spec.unit or '')})")
 
 
 def keyword_visible_for_task(spec: KeywordSpec, *, task: str) -> bool:

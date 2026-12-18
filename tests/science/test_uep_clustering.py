@@ -405,7 +405,7 @@ def test_the_cif_header_names_the_search_its_grouping_and_the_energy_column() ->
 
     assert lines == [
         "UEP sites from the MuFinder batch search of 'CoF₂ UEP é'",
-        "Search: 6 starts; 4 minima grouped into 1 site within 0.25 Angstrom and 1 meV.",
+        "Search: 6 starts; 4 minima grouped into 1 site within 0.25 Å and 1 meV.",
         "Left out 1 failed optimisation and 1 result that is not a minimum.",
         "Each Mu is its group's lowest-energy minimum; "
         "_mufinder_relative_energy_eV is its classical UEP energy above Mu1.",

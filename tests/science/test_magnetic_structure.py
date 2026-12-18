@@ -1079,7 +1079,7 @@ def test_reciprocal_axis_length_is_the_inverse_angstrom_of_one_rlu() -> None:
 
 @pytest.mark.parametrize("magnitude", [0.0, float("inf")])
 def test_inverse_angstrom_wavevector_refuses_a_zero_or_infinite_length(magnitude: float) -> None:
-    with pytest.raises(MagneticStructureError, match="non-zero number of inverse Angstrom"):
+    with pytest.raises(MagneticStructureError, match="non-zero number of Å⁻¹"):
         wavevector_rlu_from_inverse_angstrom(
             [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]], magnitude, (0.0, 0.0, 1.0)
         )

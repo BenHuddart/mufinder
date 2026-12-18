@@ -49,7 +49,7 @@ from mufinder.science.convergence_analysis import (
 )
 from mufinder.science.kpoint_grids import kpoint_count_for_spacing
 
-#: Round spacings (1/Ang) offered to the k-point spacing axis: each mantissa
+#: Round spacings (Å⁻¹) offered to the k-point spacing axis: each mantissa
 #: in each decade. The axis keeps those that fall inside the plotted range.
 _SPACING_TICK_MANTISSAS = (0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1.0)
 _SPACING_TICK_DECADES = (-3, -2, -1, 0)
@@ -57,7 +57,7 @@ _SPACING_TICK_DECADES = (-3, -2, -1, 0)
 #: Major ticks of the logarithmic k-point count axis: 1, 2 and 5 per decade.
 _KPOINT_COUNT_TICK_SUBS = (1.0, 2.0, 5.0)
 
-SPACING_AXIS_LABEL = "K-point spacing (1/Ang)"
+SPACING_AXIS_LABEL = "K-point spacing (Å⁻¹)"
 
 # A relative panel shows at least this many thresholds either side of zero,
 # pads its range by this fraction in its symmetric-log frame, and labels a
@@ -631,7 +631,7 @@ def draw_convergence_plot(
     Every panel plots each point's distance from the finest point of the sweep,
     the distance the criterion compares with its threshold: the energy per atom
     in meV/atom (in meV for the cell when ``data`` has no atom count), the max
-    force in eV/Ang and the max stress in GPa. A panel with a threshold shades
+    force in eV/Å and the max stress in GPa. A panel with a threshold shades
     the band within it about zero and is linear inside the band and
     logarithmic beyond it; the stress axis shares the force band.
 
@@ -824,12 +824,12 @@ def draw_convergence_plot(
     force_handles: list[Any] = []
     if force_threshold is not None:
         band_label = (
-            f"Threshold \N{PLUS-MINUS SIGN}{threshold_text(force_threshold)} eV/Ang,\n"
+            f"Threshold \N{PLUS-MINUS SIGN}{threshold_text(force_threshold)} eV/Å,\n"
             "log scale beyond"
         )
         if stress_threshold is not None:
             band_label = (
-                f"Thresholds \N{PLUS-MINUS SIGN}{threshold_text(force_threshold)} eV/Ang,\n"
+                f"Thresholds \N{PLUS-MINUS SIGN}{threshold_text(force_threshold)} eV/Å,\n"
                 f"\N{PLUS-MINUS SIGN}{threshold_text(stress_threshold)} GPa, log scale beyond"
             )
         force_band = _draw_band(force_ax, force_threshold, band_label)
@@ -854,7 +854,7 @@ def draw_convergence_plot(
         labelpad=6 if compact else 8,
         fontsize=label_size,
     )
-    force_ax.set_ylabel("\N{GREEK CAPITAL LETTER DELTA} max force\n(eV/Ang)", fontsize=label_size)
+    force_ax.set_ylabel("\N{GREEK CAPITAL LETTER DELTA} max force\n(eV/Å)", fontsize=label_size)
     style_plot_axes(force_ax, facecolor=axes_face, tick_labelsize=tick_size)
     if not compact:
         force_ax.yaxis.label.set_color(colors.force)

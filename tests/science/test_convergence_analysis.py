@@ -140,7 +140,7 @@ def test_force_and_stress_are_judged_against_their_finest_values() -> None:
     )
 
     assert analysis.force.converged_value == pytest.approx(500.0)
-    assert analysis.force.explanation == "within 0.03 eV/Ang of 600 eV, as is every finer cutoff"
+    assert analysis.force.explanation == "within 0.03 eV/Å of 600 eV, as is every finer cutoff"
     assert analysis.stress.converged_value == pytest.approx(500.0)
     assert analysis.recommended == pytest.approx(500.0)
 
@@ -330,7 +330,7 @@ def test_kpoint_grids_are_judged_against_the_densest_grid() -> None:
     )
 
     assert analysis.energy.converged_value == pytest.approx(64.0)
-    assert analysis.energy.summary == "converged at 4 x 4 x 4 (spacing 0.08 1/Ang)"
+    assert analysis.energy.summary == "converged at 4 x 4 x 4 (spacing 0.08 Å⁻¹)"
     assert analysis.energy.explanation == (
         "within 0.000063 eV/atom of 5 x 5 x 5, as is every denser grid"
     )
@@ -353,7 +353,7 @@ def test_kpoint_wording_has_no_method_name_or_grid_prefix() -> None:
     for result in (analysis.energy, analysis.force):
         assert "Delta" not in result.details
         assert "Grid:" not in result.details
-    assert analysis.energy.summary == "converged at 2 x 2 x 2 (spacing 0.25 1/Ang)"
+    assert analysis.energy.summary == "converged at 2 x 2 x 2 (spacing 0.25 Å⁻¹)"
     # 1 x 1 x 1 has no spacing that reproduces it.
     assert analysis.force.summary == "converged at 1 x 1 x 1"
 

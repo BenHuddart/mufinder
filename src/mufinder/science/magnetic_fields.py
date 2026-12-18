@@ -277,7 +277,7 @@ def _parse_multiplicity(raw: object, *, default: int = 1) -> int:
         raise ValueError("multiplicity must be a positive integer")
     value = int(raw)
     if value < 1:
-        raise ValueError("multiplicity must be >= 1")
+        raise ValueError("multiplicity must be ≥ 1")
     return value
 
 
@@ -1538,7 +1538,7 @@ def _equivalent_muon_site_images(
 
     tol = float(merge_tolerance_ang)
     if not math.isfinite(tol) or tol < 0.0:
-        raise MagneticFieldError("merge_tolerance_ang must be finite and >= 0")
+        raise MagneticFieldError("merge_tolerance_ang must be finite and ≥ 0")
     mu = _mod1_position(muon_position)
     cell = spglib_cell(structure)
     if cell is None:
@@ -1616,7 +1616,7 @@ def _equivalent_muon_site_images_fractional(
 
     tol = float(tolerance)
     if not math.isfinite(tol) or tol < 0.0:
-        raise MagneticFieldError("equivalent_tolerance must be finite and >= 0")
+        raise MagneticFieldError("equivalent_tolerance must be finite and ≥ 0")
     mu = _mod1_position(muon_position)
     cell = spglib_cell(structure)
     if cell is None:
@@ -1701,10 +1701,10 @@ def find_equivalent_muon_sites(
             )
         frac_tol = float(tolerance)
         if not math.isfinite(frac_tol) or frac_tol < 0.0:
-            raise MagneticFieldError("tolerance must be finite and >= 0")
+            raise MagneticFieldError("tolerance must be finite and ≥ 0")
         warnings.warn(
             "The tolerance keyword of find_equivalent_muon_sites is deprecated; "
-            "use merge_tolerance_ang (in Angstrom) instead.",
+            "use merge_tolerance_ang (in Å) instead.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1809,7 +1809,7 @@ def group_commensurate_field_results(
 
     tol = float(tolerance_T)
     if not math.isfinite(tol) or tol < 0.0:
-        raise MagneticFieldError("tolerance_T must be finite and >= 0")
+        raise MagneticFieldError("tolerance_T must be finite and ≥ 0")
     if not results:
         return ()
 
@@ -1969,7 +1969,7 @@ def group_incommensurate_field_distributions(
 
     tol = float(tolerance_T)
     if not math.isfinite(tol) or tol < 0.0:
-        raise MagneticFieldError("tolerance_T must be finite and >= 0")
+        raise MagneticFieldError("tolerance_T must be finite and ≥ 0")
     if not results:
         return ()
 

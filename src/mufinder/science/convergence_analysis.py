@@ -241,7 +241,7 @@ def _spacing_annotation(
     converged_value: float,
     point_spacings: Mapping[float, float] | None,
 ) -> str:
-    """Build a ``"spacing X 1/Ang"`` fragment, or ``""`` if not applicable.
+    """Build a ``"spacing X Å⁻¹"`` fragment, or ``""`` if not applicable.
 
     The ``1 x 1 x 1`` grid has no well-defined k-point spacing (every spacing
     above the cell's coarsest reciprocal transition produces it), so it gets
@@ -253,7 +253,7 @@ def _spacing_annotation(
     spacing = point_spacings.get(float(converged_value))
     if spacing is None or grid == (1, 1, 1):
         return ""
-    return f"spacing {spacing:.4g} 1/Ang"
+    return f"spacing {spacing:.4g} Å⁻¹"
 
 
 def _reference_result(
@@ -471,7 +471,7 @@ def _analyze(
         points,
         max_forces,
         quantity="Force",
-        unit="eV/Ang",
+        unit="eV/Å",
         threshold=force_threshold,
         scale=1.0,
         wording=wording,
@@ -509,7 +509,7 @@ def analyze_convergence(
     """Judge a cutoff sweep against its finest cutoff and check the sweep's length.
 
     Energies are total energies in eV, compared per atom against
-    ``energy_threshold`` (eV/atom); maximum forces (eV/Ang) and, when both are
+    ``energy_threshold`` (eV/atom); maximum forces (eV/Å) and, when both are
     supplied, maximum stresses (GPa) are compared directly. Raises
     :class:`ValueError` for a non-positive atom count.
     """

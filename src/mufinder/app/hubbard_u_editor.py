@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.theme import style_section_title, track_item_view_corners
 from mufinder.castep_io.types import BlockSection
@@ -52,7 +53,7 @@ def summarize_hubbard_u(value: BlockSection | None) -> str:
     if not entries:
         return "Not set"
     entry_noun = "entry" if len(entries) == 1 else "entries"
-    return f"{len(entries)} {entry_noun} ({unit})"
+    return f"{len(entries)} {entry_noun} ({unit_display_text(unit)})"
 
 
 def hubbard_block_from_entries(

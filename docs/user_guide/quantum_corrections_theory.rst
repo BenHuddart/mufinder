@@ -443,9 +443,9 @@ The site's row
 
 .. figure:: ../_generated/screenshots/n2_phonon_modes.webp
    :alt: The Phonon Modes tab scrolled to the highest modes: N2 stretches
-         from 2358.4 to 2363.5 cm-1, mode 192 at 2428.7 cm-1, and the muon
+         from 2358.4 to 2363.5 cm⁻¹, mode 192 at 2428.7 cm⁻¹, and the muon
          modes 193 at 2749.6 (0.878), 194 at 3246.4 (0.992) and 195 at
-         3301.1 cm-1 (0.992).
+         3301.1 cm⁻¹ (0.992).
 
    The highest Γ-point modes: the three muon modes, highlighted, above the
    N₂ stretches.

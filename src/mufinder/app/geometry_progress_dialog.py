@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
@@ -107,7 +108,7 @@ def progress_tooltip(progress: GeometryProgress | None) -> str:
         "<tr>"
         f"<td>{escape(criterion.name)}</td>"
         f"<td align='right'>{_format_value(criterion.value)}</td>"
-        f"<td>/ {_format_value(criterion.tolerance)} {escape(criterion.unit)}</td>"
+        f"<td>/ {_format_value(criterion.tolerance)} {escape(unit_display_text(criterion.unit))}</td>"
         f"<td>{'✓' if criterion.converged else '✗'}</td>"
         "</tr>"
         for criterion in (progress.latest.criteria if progress.latest is not None else ())
@@ -239,8 +240,12 @@ class GeometryProgressDialog(QDialog):
             met.setForeground(QColor(palette.success if criterion.converged else palette.danger))
             cells = (
                 QTableWidgetItem(criterion.name),
-                QTableWidgetItem(f"{_format_value(criterion.value)} {criterion.unit}"),
-                QTableWidgetItem(f"{_format_value(criterion.tolerance)} {criterion.unit}"),
+                QTableWidgetItem(
+                    f"{_format_value(criterion.value)} {unit_display_text(criterion.unit)}"
+                ),
+                QTableWidgetItem(
+                    f"{_format_value(criterion.tolerance)} {unit_display_text(criterion.unit)}"
+                ),
                 met,
             )
             for column, item in enumerate(cells):
@@ -283,7 +288,7 @@ class GeometryProgressDialog(QDialog):
                 if criterion.name == name
             ]
             steps = [step for step, _criterion in points]
-            unit = points[-1][1].unit
+            unit = unit_display_text(points[-1][1].unit)
             style_plot_axes(axis, tick_labelsize=8)
             # dE/ion is 0 at iteration 0 and a log axis cannot show it, so
             # non-positive values are masked rather than drawn at the axis edge.

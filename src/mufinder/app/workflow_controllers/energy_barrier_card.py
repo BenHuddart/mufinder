@@ -38,6 +38,7 @@ from mufinder.app.workflow_table_utils import (
     row_status_can_run,
     workflow_row_is_locked,
 )
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
@@ -381,10 +382,6 @@ def relaxation_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardA
     return actions
 
 
-#: How the card writes the units a cut-off or a k-point spacing may be stored in.
-_UNIT_TEXT = {"ev": "eV", "mev": "meV", "ha": "Ha", "hartree": "Ha", "ry": "Ry", "1/ang": "Å⁻¹"}
-
-
 def _settings_text(setting: str, value: object) -> str:
     """One relaxation setting in words, for the Relaxation line's comparison."""
 
@@ -401,7 +398,7 @@ def _settings_text(setting: str, value: object) -> str:
         default = "ev" if setting == "cut_off_energy" else "1/ang"
         quantity = relaxation_quantity(value, default)
         text = (
-            f"{quantity[0]:g} {_UNIT_TEXT.get(quantity[1], quantity[1])}"
+            f"{quantity[0]:g} {unit_display_text(quantity[1])}"
             if quantity is not None
             else str(value)
         )

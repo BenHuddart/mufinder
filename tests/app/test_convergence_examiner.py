@@ -361,7 +361,7 @@ def test_convergence_examiner_tick_rule_holds_at_every_size(
 def test_convergence_examiner_tick_rule_on_the_kpoint_force_panel_at_a_tight_threshold(
     qapp,
 ) -> None:
-    # The checker's case: max force 0.043 eV/Ang against a 0.02 threshold.
+    # The checker's case: max force 0.043 eV/Å against a 0.02 threshold.
     dialog = _cof2_examiner("kpoint")
     try:
         _run_examiner(dialog, qapp, (1080, 900), 1.0, force=0.02)
@@ -503,7 +503,7 @@ def test_convergence_examiner_force_legend_sits_right_of_the_stress_axis(qapp) -
         assert legend.get_window_extent(renderer).x0 > stress_axis.x1
         labels = [text.get_text() for text in legend.get_texts()]
         assert labels == [
-            "Thresholds ±0.05 eV/Ang,\n±0.1 GPa, log scale beyond",
+            "Thresholds ±0.05 eV/Å,\n±0.1 GPa, log scale beyond",
             "Max force",
             "Force converged at 600 eV",
             "Max stress",
@@ -637,7 +637,7 @@ def test_convergence_examiner_thresholds_share_one_compact_row(qapp) -> None:
             assert field.width() <= 120
             assert field.fontMetrics().horizontalAdvance("0.001") < field.width() - 16
         assert dialog._energy_threshold.accessibleName() == "Energy threshold (eV/atom)"
-        assert dialog._force_threshold.accessibleName() == "Force threshold (eV/Ang)"
+        assert dialog._force_threshold.accessibleName() == "Force threshold (eV/Å)"
         assert dialog._stress_threshold.accessibleName() == "Stress threshold (GPa)"
         assert dialog._include_stress.accessibleName() == "Use a stress threshold"
     finally:
@@ -825,7 +825,7 @@ def test_convergence_examiner_adopts_the_recommended_cutoff(qapp) -> None:
     dialog._adopt_button.click()
 
     assert adopted
-    # 400 eV is within 0.00025 eV/atom and 0.01 eV/Ang of 500 eV.
+    # 400 eV is within 0.00025 eV/atom and 0.01 eV/Å of 500 eV.
     assert adopted[-1][0] == pytest.approx(400.0)
     assert adopted[-1][1] == "converged"
     assert adopted[-1][2] == pytest.approx(0.001)
@@ -1098,9 +1098,7 @@ def test_convergence_examiner_kpoint_mode_adds_spacing_axis_when_lattice_provide
 
     dialog._run_analysis()
 
-    spacing_axes = [
-        ax for ax in dialog._figure.axes if ax.get_xlabel() == "K-point spacing (1/Ang)"
-    ]
+    spacing_axes = [ax for ax in dialog._figure.axes if ax.get_xlabel() == "K-point spacing (Å⁻¹)"]
     assert len(spacing_axes) == 1
     spacing_ax = spacing_axes[0]
 
@@ -1142,9 +1140,7 @@ def test_convergence_examiner_kpoint_mode_omits_spacing_axis_without_lattice(qap
 
     dialog._run_analysis()
 
-    spacing_axes = [
-        ax for ax in dialog._figure.axes if ax.get_xlabel() == "K-point spacing (1/Ang)"
-    ]
+    spacing_axes = [ax for ax in dialog._figure.axes if ax.get_xlabel() == "K-point spacing (Å⁻¹)"]
     assert spacing_axes == []
     # Log scale applies even without lattice vectors — it's the n_kpoints
     # crowding fix, independent of whether spacing labels are drawn.
@@ -1166,9 +1162,7 @@ def test_convergence_examiner_cutoff_mode_has_no_spacing_axis(qapp) -> None:
 
     dialog._run_analysis()
 
-    spacing_axes = [
-        ax for ax in dialog._figure.axes if ax.get_xlabel() == "K-point spacing (1/Ang)"
-    ]
+    spacing_axes = [ax for ax in dialog._figure.axes if ax.get_xlabel() == "K-point spacing (Å⁻¹)"]
     assert spacing_axes == []
     assert dialog._point_spacings == {}
     # Cutoff sweeps keep the historical linear x-axis.
@@ -1936,11 +1930,11 @@ def test_convergence_examiner_accepts_tight_thresholds_as_typed(qapp) -> None:
     assert dialog._energy_threshold.text() == "0.00001"
     assert dialog._force_threshold.text() == "0.0001"
     text = dialog._results.toPlainText()
-    assert "Thresholds\nenergy 0.00001 eV/atom, force 0.0001 eV/Ang" in text
+    assert "Thresholds\nenergy 0.00001 eV/atom, force 0.0001 eV/Å" in text
 
 
 def test_convergence_examiner_floors_force_and_stress_at_castep_printed_precision(qapp) -> None:
-    """CASTEP prints forces to 1e-5 eV/Ang and stresses to 1e-6 GPa.
+    """CASTEP prints forces to 1e-5 eV/Å and stresses to 1e-6 GPa.
 
     A finer threshold could only be met by values that print identically, so the
     fields stop at that precision and show the value the analysis used.
@@ -1969,8 +1963,8 @@ def test_convergence_examiner_floors_force_and_stress_at_castep_printed_precisio
     assert dialog._force_threshold.text() == "0.00001"
     assert dialog._stress_threshold.text() == "0.000001"
     text = dialog._results.toPlainText()
-    assert "force 0.00001 eV/Ang, stress 0.000001 GPa" in text
-    assert "0.00001 eV/Ang" in dialog._force_threshold.toolTip()
+    assert "force 0.00001 eV/Å, stress 0.000001 GPa" in text
+    assert "0.00001 eV/Å" in dialog._force_threshold.toolTip()
 
 
 def test_convergence_examiner_raises_a_non_positive_threshold_to_the_smallest_positive_value(

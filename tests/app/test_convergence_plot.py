@@ -331,7 +331,7 @@ def test_each_panel_shades_its_threshold_about_zero(qapp) -> None:
 
     assert _bands(axes.energy) == [pytest.approx((-1.0, 1.0))]
     assert _bands(axes.force) == [pytest.approx((-0.05, 0.05))]
-    # The stress axis shares the force band: 0.1 GPa sits at the height of 0.05 eV/Ang.
+    # The stress axis shares the force band: 0.1 GPa sits at the height of 0.05 eV/Å.
     for force, stress in ((0.05, 0.1), (-0.05, -0.1), (0.0, 0.0)):
         assert axes.force.transData.transform((0.0, force))[1] == pytest.approx(
             axes.stress.transData.transform((0.0, stress))[1]
@@ -576,7 +576,7 @@ def test_threshold_legend_keeps_every_digit_of_the_threshold(qapp) -> None:
     energy_legend = [text.get_text() for text in axes.energy_legend.get_texts()]
     force_legend = [text.get_text() for text in axes.force_legend.get_texts()]
     assert energy_legend[0] == "Threshold ±1.2345 meV/atom,\nlog scale beyond"
-    assert force_legend[0] == "Thresholds ±0.0375 eV/Ang,\n±0.1 GPa, log scale beyond"
+    assert force_legend[0] == "Thresholds ±0.0375 eV/Å,\n±0.1 GPa, log scale beyond"
 
 
 def test_an_infinite_threshold_draws_without_a_band(qapp) -> None:

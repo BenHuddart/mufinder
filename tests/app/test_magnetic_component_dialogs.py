@@ -1126,7 +1126,7 @@ def test_component_dialog_k_range_follows_the_axis_and_refuses_bad_wavevectors(q
     assert dialog.q_vector() == pytest.approx((-5.0 * 3.0 / (2.0 * np.pi), 0.0, 0.0))
 
     dialog._wavevector.setText("0")
-    assert "non-zero number of inverse Angstrom" in dialog._summary.text()
+    assert "non-zero number of Å⁻¹" in dialog._summary.text()
 
     select_combo_data(dialog._wavevector_unit, "rlu")
     dialog._wavevector.setText("nan")

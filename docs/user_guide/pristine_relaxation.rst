@@ -45,8 +45,8 @@ Running the workflow
    selected the buttons read ``Run selected locally`` / ``Run selected on
    cluster``. Follow the jobs in the ``Status`` column and in the job
    dashboard (see :doc:`/getting_started/running_jobs`).
-7. **Read the relaxed lattice.** When a job completes, its ``a (Ang)``,
-   ``b (Ang)`` and ``c (Ang)`` cells show each relaxed length and its change
+7. **Read the relaxed lattice.** When a job completes, its ``a (Å)``,
+   ``b (Å)`` and ``c (Å)`` cells show each relaxed length and its change
    against the host, for example ``4.7091 (+0.30 %)``. A job whose CASTEP output
    reports incomplete geometry convergence is marked failed. The
    :doc:`/user_guide/journal` records each completed relaxation as a
@@ -99,7 +99,7 @@ a column's width.
    as ``FIX_ALL_CELL``.
 ``Status``
    The job's status, starting at ``ready``.
-``a (Ang)``, ``b (Ang)``, ``c (Ang)``
+``a (Å)``, ``b (Å)``, ``c (Å)``
    The relaxed lattice lengths once the job has completed, to five significant
    figures, each with its percent change against the host. The host is the
    structure the row relaxed from; a supercell row compares against the host
@@ -235,7 +235,7 @@ button.
    any you want to leave out (by clicking the checkbox or pressing Space on a
    selected row). Each row is read-only and shows the job's ``Label``,
    ``Supercell``, ``Cell`` (``Free`` or ``Fixed``), ``Total Energy (eV)``, and
-   relaxed ``a (Ang)``, ``b (Ang)`` and ``c (Ang)`` lengths with their signed
+   relaxed ``a (Å)``, ``b (Å)`` and ``c (Å)`` lengths with their signed
    percent changes against the source host. Leaving nothing ticked is refused.
 3. **Name the table.** Edit the ``Comparison table label`` if needed (it
    defaults to ``Comparison <N>``) and click ``OK``.
@@ -322,7 +322,7 @@ others out; generating the table again fills in every row.
 The page's lattice changes and the table
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``a (Ang)``, ``b (Ang)`` and ``c (Ang)`` cells on the page and the lattice rows
+The ``a (Å)``, ``b (Å)`` and ``c (Å)`` cells on the page and the lattice rows
 of a table can show different numbers for the same job, because they answer
 different questions:
 

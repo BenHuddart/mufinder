@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import MANUAL_DEFAULT_METHOD, ProvenanceRecord
@@ -410,7 +411,7 @@ def _quantity_text(value: object, default_unit: str) -> str | None:
         value = value.get("value")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return f"{value:g} {unit}"
+    return f"{value:g} {unit_display_text(unit)}"
 
 
 def _supercell_text(matrix: object) -> str | None:

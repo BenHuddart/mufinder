@@ -980,13 +980,29 @@ def test_constant_names_are_only_defined_in_their_home() -> None:
 
 #: Text the UI style (``docs/ui_text.rst``) rules out: ``(s)`` instead of a count
 #: that agrees with its number (``mufinder.domain.text.plural``), three dots
-#: instead of the one-character ellipsis, and ``->`` instead of ``Setup > CASTEP``
-#: in a menu path (or ``→`` for a change from one value to another).
+#: instead of the one-character ellipsis, ``->`` instead of ``Setup > CASTEP``
+#: in a menu path (or ``→`` for a change from one value to another), and the
+#: ASCII forms of units and symbols (``Ang``, ``dE``, ``<=``). CASTEP's own unit
+#: tokens are lower case (``1/ang``, ``eV/ang``) and pass: they are file text,
+#: shown through ``unit_display_text``.
 UI_TEXT_FORBIDDEN = (
     (re.compile(r"\w\(s\)"), "'(s)': write the count with mufinder.domain.text.plural"),
     (re.compile(r"\.\.\."), "'...': use the one-character ellipsis '…'"),
     (re.compile(r"->"), "'->': write menu paths as 'Setup > CASTEP', a change as '→'"),
+    (re.compile(r"\bAng(?:stroms?)?\b"), "'Ang', 'Angstrom': write Å, Å⁻¹, eV/Å"),
+    (re.compile(r"\bd[EFS]\b"), "'dE', 'dF', 'dS': write ΔE, ΔF, ΔS"),
+    (re.compile(r" [<>]= "), "'<=', '>=': write ≤, ≥"),
 )
+
+#: Literals that match a rule above because they are file text or CASTEP's own
+#: names, by ``(file, problem)``, with how many there are. ``dE/ion`` is the name
+#: CASTEP gives the energy row of its geometry table, matched when parsing it; a
+#: CIF spells ``Å`` as ``Angstrom``, since the format is ASCII. A pin only falls.
+PINNED_UI_TEXT_EXCEPTIONS: dict[tuple[str, str], int] = {
+    ("src/mufinder/castep_io/geometry_progress.py", UI_TEXT_FORBIDDEN[4][1]): 1,
+    ("src/mufinder/app/geometry_progress_dialog.py", UI_TEXT_FORBIDDEN[4][1]): 1,
+    ("src/mufinder/science/structure_io.py", UI_TEXT_FORBIDDEN[3][1]): 2,
+}
 
 #: ``numpy.einsum`` subscripts use ``...`` and ``->`` as syntax, not as text.
 EINSUM_SUBSCRIPTS = re.compile(r"^[a-z.,]+->[a-z.]*$")
@@ -1047,6 +1063,9 @@ def test_ui_text_check_flags_text_and_skips_docstrings_and_einsum() -> None:
         '    return f"Submitted {n} job(s) in Setup -> CASTEP"\n'
         'deleted = f"Deleted {n} {noun}(s)"\n'
         'swap = "Fe->Co"\n'
+        'axis = "K-point spacing (1/Ang)"\n'
+        'header = ("dE (eV)", "a (Angstrom)")\n'
+        'rule = f"dF <= {force} eV/ang"\n'
     )
 
     assert sorted(_ui_text_violations(source)) == sorted(
@@ -1056,19 +1075,109 @@ def test_ui_text_check_flags_text_and_skips_docstrings_and_einsum() -> None:
             (6, UI_TEXT_FORBIDDEN[2][1]),
             (7, UI_TEXT_FORBIDDEN[0][1]),
             (8, UI_TEXT_FORBIDDEN[2][1]),
+            (9, UI_TEXT_FORBIDDEN[3][1]),
+            (10, UI_TEXT_FORBIDDEN[4][1]),
+            (10, UI_TEXT_FORBIDDEN[3][1]),
+            (11, UI_TEXT_FORBIDDEN[4][1]),
+            (11, UI_TEXT_FORBIDDEN[5][1]),
         ]
     )
 
 
 def test_ui_text_follows_the_style_page() -> None:
-    """No ``(s)``, ``...`` or ``->`` in any string MuFinder can show (``docs/ui_text.rst``)."""
+    """No ``(s)``, ``...``, ``->``, ``Ang``, ``dE`` or ``<=`` in any string MuFinder can show.
 
+    The rules are ``docs/ui_text.rst``'s; ``PINNED_UI_TEXT_EXCEPTIONS`` holds the
+    file text and CASTEP names that match them.
+    """
+
+    found: dict[tuple[str, str], list[int]] = {}
+    for path in sorted(SOURCE_ROOT.rglob("*.py")):
+        relative = path.relative_to(PROJECT_ROOT).as_posix()
+        for line, problem in _ui_text_violations(path.read_text(encoding="utf-8")):
+            found.setdefault((relative, problem), []).append(line)
     violations = [
-        f"{path.relative_to(PROJECT_ROOT)}:{line}: {problem}"
-        for path in sorted(SOURCE_ROOT.rglob("*.py"))
-        for line, problem in _ui_text_violations(path.read_text(encoding="utf-8"))
+        f"{relative}:{line}: {problem}"
+        for (relative, problem), lines in sorted(found.items())
+        if len(lines) != PINNED_UI_TEXT_EXCEPTIONS.get((relative, problem), 0)
+        for line in lines
+    ]
+    stale = [
+        f"{relative}: {problem} (pinned {count}, found {len(found.get((relative, problem), []))})"
+        for (relative, problem), count in PINNED_UI_TEXT_EXCEPTIONS.items()
+        if len(found.get((relative, problem), [])) < count
     ]
     assert not violations, "UI text breaks docs/ui_text.rst:\n" + "\n".join(violations)
+    assert not stale, "Lower these pins in PINNED_UI_TEXT_EXCEPTIONS:\n" + "\n".join(stale)
+
+
+#: Qt calls that put text on screen, for the raw-unit check below.
+UNIT_TEXT_SINKS = frozenset(
+    {"QLabel", "QTableWidgetItem", "QTreeWidgetItem", "setText", "setToolTip", "addItem"}
+)
+
+
+def _names_a_spec(node: ast.expr) -> bool:
+    """Whether ``node`` is ``spec``, ``x_spec``, ``self.spec`` or ``self._spec``."""
+
+    name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
+    return isinstance(name, str) and (name.lstrip("_") == "spec" or name.endswith("_spec"))
+
+
+def _raw_keyword_units(source: str) -> list[int]:
+    """Lines where a keyword spec's CASTEP unit token reaches the screen as written.
+
+    ``spec.unit`` (or ``<name>_spec.unit``) inside an f-string field, or passed
+    straight to a Qt text call, is the token CASTEP writes (``1/ang``); the app
+    shows it through ``unit_display_text`` (``Å⁻¹``).
+    """
+
+    lines: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        candidates: list[ast.expr] = []
+        if isinstance(node, ast.FormattedValue):
+            candidates = [node.value]
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            if name in UNIT_TEXT_SINKS:
+                candidates = list(node.args)
+        lines.extend(
+            candidate.lineno
+            for candidate in candidates
+            if isinstance(candidate, ast.Attribute)
+            and candidate.attr == "unit"
+            and _names_a_spec(candidate.value)
+        )
+    return lines
+
+
+def test_raw_keyword_unit_check_flags_spec_units() -> None:
+    source = (
+        "QLabel(spec.unit)\n"
+        'text = f"Unit: {spec.unit}"\n'
+        "QLabel(unit_display_text(spec.unit))\n"
+        "item.setText(other_spec.unit)\n"
+        "edit.setText(value.unit)\n"
+        "QLabel(self.spec.unit)\n"
+        "item.setText(self._spec.unit)\n"
+    )
+
+    assert sorted(_raw_keyword_units(source)) == [1, 2, 4, 6, 7]
+
+
+def test_keyword_units_are_shown_through_the_display_map() -> None:
+    """No CASTEP unit token from a keyword spec is shown as written (``docs/ui_text.rst``)."""
+
+    violations = [
+        f"{path.relative_to(PROJECT_ROOT)}:{line}"
+        for path in sorted((SOURCE_ROOT / "app").rglob("*.py"))
+        for line in _raw_keyword_units(path.read_text(encoding="utf-8"))
+    ]
+    assert not violations, (
+        "A keyword's unit token is shown as CASTEP writes it; pass it through "
+        "mufinder.castep_io.gui_metadata.unit_display_text:\n" + "\n".join(violations)
+    )
 
 
 #: Qt calls that set a window's title from a literal: method -> the title's

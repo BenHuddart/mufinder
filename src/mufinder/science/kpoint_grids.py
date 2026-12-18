@@ -65,7 +65,7 @@ def grid_from_spacing(
 
     spacing_value = float(spacing)
     if not math.isfinite(spacing_value) or spacing_value <= 0.0:
-        raise ValueError("spacing must be a positive finite value in 1/Ang.")
+        raise ValueError("spacing must be a positive finite value in Å⁻¹.")
 
     reciprocal = reciprocal_lattice_vectors(lattice_vectors)
     denominator = 2.0 * math.pi * spacing_value
@@ -98,7 +98,7 @@ def kpoint_count_for_spacing(
 
     spacing_value = float(spacing)
     if not math.isfinite(spacing_value) or spacing_value <= 0.0:
-        raise ValueError("spacing must be a positive finite value in 1/Ang.")
+        raise ValueError("spacing must be a positive finite value in Å⁻¹.")
 
     reciprocal = reciprocal_lattice_vectors(lattice_vectors)
     denominator = 2.0 * math.pi * spacing_value

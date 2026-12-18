@@ -151,9 +151,9 @@ def test_comparison_job_dialog_shows_cell_constraint_percent_changes_and_readonl
             "Supercell",
             "Cell",
             "Total Energy (eV)",
-            "a (Ang)",
-            "b (Ang)",
-            "c (Ang)",
+            "a (Å)",
+            "b (Å)",
+            "c (Å)",
         ]
         assert table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
         assert table.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectRows

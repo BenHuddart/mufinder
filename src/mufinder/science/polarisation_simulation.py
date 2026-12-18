@@ -1216,7 +1216,7 @@ def _resolve_loaded_numerical_parameters(
     raw_sphere = _pick("sphere_points", None)
     sphere_points = None if raw_sphere is None else _strict_int(raw_sphere, "sphere_points")
     if sphere_points is not None and sphere_points < 1:
-        raise PolarisationError("sphere_points must be >= 1")
+        raise PolarisationError("sphere_points must be ≥ 1")
 
     if dynamic is not None:
         dynamics_method: DynamicsMethod = dynamic.method
@@ -1441,13 +1441,13 @@ def _strict_int(value: object, name: str) -> int:
 
 def _nonnegative_finite(value: object, name: str) -> float:
     if isinstance(value, bool):
-        raise PolarisationError(f"{name} must be finite and >= 0")
+        raise PolarisationError(f"{name} must be finite and ≥ 0")
     try:
         number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError) as exc:
-        raise PolarisationError(f"{name} must be finite and >= 0") from exc
+        raise PolarisationError(f"{name} must be finite and ≥ 0") from exc
     if not math.isfinite(number) or number < 0.0:
-        raise PolarisationError(f"{name} must be finite and >= 0")
+        raise PolarisationError(f"{name} must be finite and ≥ 0")
     return number
 
 

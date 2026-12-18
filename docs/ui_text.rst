@@ -102,8 +102,24 @@ Menus
 Units and terms
 ---------------
 
-- Units are ``Å``, ``Å⁻¹`` and ``eV``, with a space between the number and the
-  unit (``0.05 Å⁻¹``, ``500 eV``).
+- Units and symbols are written in one form: ``Å``, ``Å⁻¹``, ``Å³``, ``eV``,
+  ``eV/Å``, ``eV/Å²``, ``meV``, ``GPa``, ``cm⁻¹``, ``Ha``; ``ΔE``, ``ΔF`` and
+  ``ΔS`` for differences; ``≤`` and ``≥`` for bounds (``ΔF ≤ 0.05 eV/Å``).
+  Never ``Ang``, ``1/Ang``, ``eV/Ang``, ``Angstrom``, ``dE`` or ``<=``. A space
+  separates the number and the unit (``0.05 Å⁻¹``, ``500 eV``).
+- A table header or axis label puts its unit in parentheses after the name
+  (``ZPE (eV)``, ``K-point spacing (Å⁻¹)``); a header on two lines
+  breaks before the parenthesis.
+- A CASTEP keyword's unit is shown through ``unit_display_text`` in
+  ``mufinder.castep_io.gui_metadata``, which turns CASTEP's token into the form
+  above (``1/ang`` as ``Å⁻¹``, ``eV/ang`` as ``eV/Å``, ``cm-1`` as ``cm⁻¹``) and
+  shows a token it does not list as written. ``.cell`` and ``.param`` files, parsed
+  output, saved calculation parameters and exported files keep the token, and a
+  field where a unit is typed takes CASTEP's token. Text the app builds for
+  display and saves as it reads, such as a comparison table's parameter
+  differences, is saved in the display form.
+- CASTEP's own names keep their form where the app shows CASTEP's output, such
+  as ``dE/ion`` in the geometry table; their units follow the rule above.
 - Terms are spelled one way: ``k-point``, ``cutoff``, ``supercell`` and
   ``cluster`` (the menu is ``Setup > HPC clusters``).
 
@@ -143,7 +159,12 @@ How it is checked
 
 ``tests/test_agent_harness.py`` reads every string literal under
 ``src/mufinder`` (docstrings and ``numpy.einsum`` subscripts excepted) and fails
-on ``(s)`` after a word, on three dots and on ``->``. It also reads every
+on ``(s)`` after a word, on three dots, on ``->``, on ``Ang`` and ``Angstrom``,
+on ``dE``, ``dF`` and ``dS``, and on `` <= `` and `` >= ``;
+``PINNED_UI_TEXT_EXCEPTIONS`` holds the literals that are file text or CASTEP's
+own names (``dE/ion``, a CIF's ``Angstrom``). It fails, too, when a widget
+under ``src/mufinder/app`` shows a keyword spec's ``unit`` without
+``unit_display_text``. It also reads every
 literal dialog title under ``src/mufinder/app`` (window titles, message boxes,
 Qt's file, input and colour dialogs, and the app's helpers that pass a
 ``title`` on to them) and every literal menu entry, button and tab label

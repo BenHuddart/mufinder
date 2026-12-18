@@ -554,7 +554,7 @@ antiparallel spins on the two Co, ``PBE`` as the project functional and a saved
 
 ``fixture_project`` is the configured-but-unsubmitted project of the setup
 scenes: a cutoff sweep (300 to 800 eV) and a k-point sweep (the grids
-``Generate from spacing…`` gives down to 0.04 1/Ang), none submitted, and
+``Generate from spacing…`` gives down to 0.04 Å⁻¹), none submitted, and
 ten candidate muon sites from ``ProjectService.generate_candidate_sites``,
 one 1 Å from each fluorine and six random with a fixed seed. The builders make
 the calls the application makes, including the sweep widgets' own form logic,
@@ -1107,9 +1107,14 @@ The harness tests currently verify:
   ``setSpacing`` and ``setPixelSize`` calls outside ``mufinder.app.theme`` that
   pass a non-zero literal; a count may only fall (see :doc:`/branding`, Scales).
 - No string literal under ``src/mufinder`` (docstrings and ``numpy.einsum``
-  subscripts excepted) contains ``(s)`` after a word, three dots or ``->``:
-  counts go through ``mufinder.domain.text.plural``, the ellipsis is ``…`` and
-  menu paths are written ``Setup > CASTEP`` (see :doc:`/ui_text`).
+  subscripts excepted) contains ``(s)`` after a word, three dots, ``->``,
+  ``Ang`` or ``Angstrom``, ``dE``, ``dF`` or ``dS``, or `` <= `` or `` >= ``:
+  counts go through ``mufinder.domain.text.plural``, the ellipsis is ``…``,
+  menu paths are written ``Setup > CASTEP`` and units and symbols are ``Å``,
+  ``Å⁻¹``, ``ΔE`` and ``≤`` (see :doc:`/ui_text`). ``PINNED_UI_TEXT_EXCEPTIONS``
+  counts the literals that are file text or CASTEP's own names, per file and
+  rule; a count may only fall. No widget under ``src/mufinder/app`` shows a
+  keyword spec's ``unit`` without ``unit_display_text``.
 - Every literal dialog title under ``src/mufinder/app`` (``setWindowTitle``;
   ``QMessageBox`` and ``QFileDialog`` built or called statically;
   ``QInputDialog`` and ``QColorDialog``; a controller's bound ``show_warning``,

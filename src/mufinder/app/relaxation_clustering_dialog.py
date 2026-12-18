@@ -449,7 +449,7 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         # Columns are sized to content (with the Wyckoff column stretched), so
         # this opts out of the shared stretch-to-fill default.
         self._summary_table = create_workflow_table(
-            ("Cluster", "Wyckoff", "Size", "Representative", "Min dE (eV)", "Std. dev."),
+            ("Cluster", "Wyckoff", "Size", "Representative", "Min ΔE (eV)", "Std. dev."),
             default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
             accessible_name="Clusters",

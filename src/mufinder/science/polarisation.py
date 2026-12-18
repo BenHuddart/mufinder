@@ -364,7 +364,7 @@ def calculate_spectrum(
     times = np.asarray(times_us, dtype=float)
     values = np.asarray(polarisation, dtype=float)
     if times.ndim != 1 or values.shape != times.shape or times.size < 2:
-        raise PolarisationError("times and polarisation must be 1D arrays of the same length >= 2")
+        raise PolarisationError("times and polarisation must be 1D arrays of the same length ≥ 2")
     if not np.all(np.isfinite(times)) or not np.all(np.isfinite(values)):
         raise PolarisationError("times and polarisation must be finite")
     steps = np.diff(times)
@@ -408,7 +408,7 @@ def fibonacci_sphere(count: int) -> np.ndarray:
     """Return ``count`` near-uniform unit vectors on the sphere (a Fibonacci lattice)."""
 
     if count < 1:
-        raise PolarisationError("sphere_points must be >= 1")
+        raise PolarisationError("sphere_points must be ≥ 1")
     index = np.arange(count, dtype=float)
     z = 1.0 - (2.0 * index + 1.0) / count
     radius = np.sqrt(np.clip(1.0 - z * z, 0.0, None))
@@ -557,9 +557,9 @@ def _polarisation(
     )
     rotation = _rotation(crystal_rotation)
     if not lambda_z >= 0.0:
-        raise PolarisationError("lambda_z must be >= 0")
+        raise PolarisationError("lambda_z must be ≥ 0")
     if not math.isfinite(float(extra_sigma)) or float(extra_sigma) < 0.0:
-        raise PolarisationError("extra_sigma must be finite and >= 0")
+        raise PolarisationError("extra_sigma must be finite and ≥ 0")
     if int(magnitude_bins) != magnitude_bins or magnitude_bins < 1:
         raise PolarisationError("magnitude_bins must be a positive integer")
     if int(sphere_points) != sphere_points or sphere_points < 1:
@@ -581,7 +581,7 @@ def _polarisation(
     if auto_sigma and sigma_nuclear != "auto":
         raise PolarisationError("sigma_nuclear must be a width in μs⁻¹ or 'auto'")
     if not auto_sigma and not float(sigma_nuclear) >= 0.0:
-        raise PolarisationError("sigma_nuclear must be >= 0")
+        raise PolarisationError("sigma_nuclear must be ≥ 0")
     if auto_sigma and (nuclear_width_tensors is None or len(nuclear_width_tensors) != len(results)):
         raise PolarisationError(
             "sigma_nuclear='auto' needs nuclear_width_tensors, one per field result"

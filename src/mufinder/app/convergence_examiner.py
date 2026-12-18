@@ -263,7 +263,7 @@ class ConvergenceExaminerDialog(QDialog):
         for index, (caption, field, unit, accessible_name) in enumerate(
             (
                 ("Energy", self._energy_threshold, "eV/atom", "Energy threshold (eV/atom)"),
-                ("Force", self._force_threshold, "eV/Ang", "Force threshold (eV/Ang)"),
+                ("Force", self._force_threshold, "eV/Å", "Force threshold (eV/Å)"),
                 (self._include_stress, self._stress_threshold, "GPa", "Stress threshold (GPa)"),
             )
         ):
@@ -289,8 +289,8 @@ class ConvergenceExaminerDialog(QDialog):
             "total energy per atom."
         )
         self._force_threshold.setToolTip(
-            "Force convergence threshold (eV/Ang). The minimum is "
-            f"{_MIN_FORCE_THRESHOLD:.5f} eV/Ang, the precision CASTEP prints forces to."
+            "Force convergence threshold (eV/Å). The minimum is "
+            f"{_MIN_FORCE_THRESHOLD:.5f} eV/Å, the precision CASTEP prints forces to."
         )
         self._stress_threshold.setToolTip(
             "Stress convergence threshold (GPa). Mirrors GEOM_STRESS_TOL. The minimum is "
@@ -505,7 +505,7 @@ class ConvergenceExaminerDialog(QDialog):
                 for idx, (x_value, stress_y) in enumerate(zip(cutoffs, stresses, strict=False)):
                     text = f"{self._sweep_point_tooltip(x_value)}\nMax stress: {stress_y:.6g} GPa"
                     if idx < len(forces):
-                        text += f"\nMax force: {forces[idx]:.12g} eV/Ang"
+                        text += f"\nMax force: {forces[idx]:.12g} eV/Å"
                     points.append((x_value, stress_y, text))
             else:
                 anchor_ax = self._force_ax
@@ -519,8 +519,7 @@ class ConvergenceExaminerDialog(QDialog):
                     # in one tooltip.
                     for idx, (x_value, y_value) in enumerate(zip(cutoffs, forces, strict=False)):
                         text = (
-                            f"{self._sweep_point_tooltip(x_value)}"
-                            f"\nMax force: {y_value:.12g} eV/Ang"
+                            f"{self._sweep_point_tooltip(x_value)}\nMax force: {y_value:.12g} eV/Å"
                         )
                         if has_stress and idx < len(stresses):
                             text += f"\nMax stress: {stresses[idx]:.6g} GPa"
@@ -1047,7 +1046,7 @@ class ConvergenceExaminerDialog(QDialog):
 
         thresholds = [
             f"energy {number(self._energy_threshold.value())} eV/atom",
-            f"force {number(self._force_threshold.value())} eV/Ang",
+            f"force {number(self._force_threshold.value())} eV/Å",
         ]
         if analysis.stress is not None and stress_threshold is not None:
             thresholds.append(f"stress {number(stress_threshold)} GPa")
@@ -1081,7 +1080,7 @@ class ConvergenceExaminerDialog(QDialog):
                 grid = self._point_grids.get(float(self._recommended_value))
                 spacing = self._point_spacings.get(float(self._recommended_value))
                 if spacing is not None and grid is not None and grid != (1, 1, 1):
-                    value += f" (spacing {spacing:.4g} 1/Ang)"
+                    value += f" (spacing {spacing:.4g} Å⁻¹)"
             groups.append([(label, (value,))])
         else:
             unconverged = analysis.unconverged

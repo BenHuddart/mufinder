@@ -19,7 +19,7 @@ from mufinder.castep_io.types import BlockSection
                 rows=((5.43, 0.0, 0.0), (0.0, 5.43, 0.0), (0.0, 0.0, 5.43)),
                 unit="ang",
             ),
-            "ang 3x3 matrix",
+            "Å 3x3 matrix",
         ),
         (
             "positions_frac",

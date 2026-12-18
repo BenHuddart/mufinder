@@ -3309,13 +3309,13 @@ def test_main_window_applies_neb_row_configuration_to_materialized_job(
     assert "TSSEARCH_NEB_MAX_ITER : 24" in param_text
     # An even configured image count is rounded up to the next odd value for climbing NEB.
     assert "TSSEARCH_MAX_PATH_POINTS : 9" in param_text
-    # A user-set force tolerance is written through in eV/Ang.
+    # A user-set force tolerance is written through in eV/Å.
     assert "TSSEARCH_FORCE_TOL : 0.15 eV/ang" in param_text
 
 
 def test_energy_barrier_neb_specs_expose_force_tol_editable_with_castep_default(qapp) -> None:
     # TSSEARCH_FORCE_TOL is an editable NEB row defaulting to CASTEP's own value (0.05), surfaced in
-    # eV/Ang rather than its H/BOHR catalog unit so the editor labels it the way the .castep reports.
+    # eV/Å rather than its H/BOHR catalog unit so the editor labels it the way the .castep reports.
     window = MainWindow()
     try:
         spec = next(

@@ -396,7 +396,7 @@ def uep_sites_cif_header_lines(source_job_label: str, summary: UepBatchSummary) 
     lines = [
         f"UEP sites from the MuFinder batch search of '{source_job_label}'",
         f"Search: {plural(starts, 'start')}; {plural(minima, 'minimum', 'minima')} grouped into "
-        f"{plural(len(summary.clusters), 'site')} within {summary.threshold_ang:g} Angstrom and "
+        f"{plural(len(summary.clusters), 'site')} within {summary.threshold_ang:g} Å and "
         f"{summary.energy_tolerance_ev * 1000.0:g} meV.",
         _left_out_text(summary),
         summary.symmetry_warning or "",

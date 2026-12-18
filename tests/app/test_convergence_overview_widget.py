@@ -66,7 +66,7 @@ def test_convergence_overview_widget_renders_pinned_snapshots(qapp) -> None:
     widget.set_cutoff_panel(
         summary_rows=[
             ("Project default", "550 eV"),
-            ("Criteria", "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang"),
+            ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
         ],
         snapshot={
             "default_value": 550.0,
@@ -84,7 +84,7 @@ def test_convergence_overview_widget_renders_pinned_snapshots(qapp) -> None:
         summary_rows=[
             ("Project default", "2 x 2 x 2"),
             ("Cutoff default", "550 eV"),
-            ("Criteria", "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang"),
+            ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
         ],
         snapshot={
             "default_value": [2, 2, 2],
@@ -108,7 +108,7 @@ def test_convergence_overview_widget_renders_pinned_snapshots(qapp) -> None:
     assert widget._kpoint_card._plot._canvas.isHidden() is False
     assert len(widget._kpoint_card._plot._figure.axes) == 2
     assert "2 x 2 x 2" in widget._kpoint_card._summary_labels["Project default"].text()
-    assert "&lt;=" in widget._cutoff_card._summary_labels["Criteria"].text()
+    assert "ΔE ≤" in widget._cutoff_card._summary_labels["Criteria"].text()
     widget.close()
 
 
@@ -150,7 +150,7 @@ def test_convergence_overview_widget_pinned_kpoint_plot_uses_the_examiner_axis(q
     assert force_ax.get_xlabel() == "Number of k-points"
     assert force_ax.xaxis.get_minorticklocs().size == 0
     # Round spacings along the top, at fixed positions.
-    assert spacing_ax.get_xlabel() == "K-point spacing (1/Ang)"
+    assert spacing_ax.get_xlabel() == "K-point spacing (Å⁻¹)"
     spacings = [float(tick.get_text()) for tick in spacing_ax.get_xticklabels()]
     assert spacings and spacings == sorted(spacings, reverse=True)
     # The adopted grid is named once; no point carries a grid label.
@@ -236,7 +236,7 @@ def test_convergence_overview_widget_skips_stress_when_data_absent(qapp) -> None
     widget.set_cutoff_panel(
         summary_rows=[
             ("Project default", "550 eV"),
-            ("Criteria", "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang"),
+            ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
         ],
         snapshot={
             "default_value": 550.0,
@@ -263,7 +263,7 @@ def test_convergence_overview_widget_renders_stress_overlay_when_present(qapp) -
     widget.set_cutoff_panel(
         summary_rows=[
             ("Project default", "550 eV"),
-            ("Criteria", "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang, dS <= 0.1 GPa"),
+            ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å, ΔS ≤ 0.1 GPa"),
         ],
         snapshot={
             "default_value": 550.0,
@@ -294,7 +294,7 @@ def test_convergence_overview_widget_renders_stress_overlay_when_present(qapp) -
     assert force_ax.transData.transform((0.0, 0.05))[1] == pytest.approx(
         stress_ax.transData.transform((0.0, 0.1))[1]
     )
-    assert "dS <= 0.1 GPa" in format_default_criteria(
+    assert "ΔS ≤ 0.1 GPa" in format_default_criteria(
         method=None, energy_threshold=0.001, force_threshold=0.05, stress_threshold=0.1
     )
     widget.close()
@@ -358,7 +358,7 @@ def test_convergence_overview_widget_plot_colors_follow_active_theme(qapp) -> No
         widget.set_cutoff_panel(
             summary_rows=[
                 ("Project default", "550 eV"),
-                ("Criteria", "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang"),
+                ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
             ],
             snapshot={
                 "default_value": 550.0,
@@ -405,7 +405,7 @@ _FULL_SUMMARY_ROWS = [
     ("Project default", "4 x 4 x 6"),
     ("Cutoff default", "600 eV"),
     ("Functional", "PBE"),
-    ("Criteria", "dE <= 0.001 eV/atom, dF <= 0.05 eV/Ang"),
+    ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
 ]
 
 
@@ -546,7 +546,7 @@ def _plot_texts_under_pop_out_button(plot: _PinnedPlotWidget) -> list[str]:
     [
         ("cutoff", _cutoff_snapshot()),
         ("cutoff", _cutoff_snapshot(with_stress=True)),
-        # The 0.05 1/Ang spacing tick falls on the densest grid, at the right of the axis.
+        # The 0.05 Å⁻¹ spacing tick falls on the densest grid, at the right of the axis.
         ("kpoint", _kpoint_snapshot(lattice_vectors=_CUBIC_LATTICE)),
         ("kpoint", _kpoint_snapshot()),
     ],

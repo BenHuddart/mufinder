@@ -301,7 +301,7 @@ def fixture_project(directory: Path) -> Path:
 # and a grid with illustrative sweep data: smooth decays towards the converged
 # values, not CASTEP results. The examiner recommends exactly the adopted
 # values for this data at the default thresholds: 600 eV (the first cutoff
-# within 1 meV/atom and 0.05 eV/Ang of 800 eV) and 4 x 4 x 6.
+# within 1 meV/atom and 0.05 eV/Å of 800 eV) and 4 x 4 x 6.
 
 ADOPTED_CUTOFF_EV = 600.0
 ADOPTED_GRID = (4, 4, 6)

@@ -2022,7 +2022,7 @@ _COUNT_MESSAGES = {
         lambda label: label.show_problem(
             "Grids up to 10000001 x 10000001 x 10000001: too many to count here."
         ),
-        lambda label: label.show_problem("spacing must be a positive finite value in 1/Ang."),
+        lambda label: label.show_problem("spacing must be a positive finite value in Å⁻¹."),
     ),
 }
 

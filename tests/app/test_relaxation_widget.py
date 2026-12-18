@@ -1062,6 +1062,8 @@ def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> Non
     widget = PristineRelaxationWidget()
     for _ in range(40):
         widget._add_row()
+    # A wide first column makes the table scroll sideways whatever the header text.
+    widget._table.setColumnWidth(0, 900)
     widget.resize(500, 400)
     open_and_take_focus(widget)
     vertical = widget._table.verticalScrollBar()

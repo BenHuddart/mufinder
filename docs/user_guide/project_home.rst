@@ -71,7 +71,7 @@ The sections read from top to bottom:
        an empty project.
    * - Muon sites found
      - One row per site pinned to the Muon Sites summary, positive muon sites
-       first and then muonium sites, each lowest ``dE`` first, with the site's
+       first and then muonium sites, each lowest ``ΔE`` first, with the site's
        Wyckoff label and its energy above the lowest site of its charge state.
        With nothing pinned, one sentence says how far the search on the active
        host has got, for example ``7 candidate sites, 4 of 14 relaxed``, in
