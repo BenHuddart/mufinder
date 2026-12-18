@@ -122,8 +122,9 @@ Application shell
 - In a CASTEP parameter dialog, Tab goes through the controls
   above the parameter table, including the search box, then each shown
   parameter row from top to bottom, left to right along the row (its choice
-  button, the ``ⓘ`` beside its name that opens what the parameter means, its
-  value, remove button and ``Reset``), then ``+ Add parameter``, anything below
+  button, the ``ⓘ`` beside its name, which Space presses to open what the
+  parameter means while Enter still presses the default button, its value,
+  remove button and ``Reset``), then ``+ Add parameter``, anything below
   it, and the dialog's buttons. ``Reset`` shows only on a row you have changed
   from its default, and puts back the project's value, or else the keyword's.
   Rows the search hides are skipped, and the order is kept as parameters are

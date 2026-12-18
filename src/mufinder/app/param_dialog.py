@@ -525,6 +525,8 @@ class ParameterDialog(QDialog):
         # marker labels are kept so they can be hidden as soon as one is edited.
         self._mixed_names: set[str] = set()
         self._mixed_markers: dict[str, QLabel] = {}
+        # What each mixed parameter's editor showed before it was touched.
+        self._mixed_shown: dict[str, Any] = {}
         self._reset_names: set[str] = set()
         self._defaults_given = defaults is not None
         self._reset_values: dict[str, Any] = dict(defaults or {})
@@ -671,6 +673,7 @@ class ParameterDialog(QDialog):
 
         self._seeded_from_values = True
         self._reset_names.clear()
+        self._mixed_shown.clear()
         for name, value in values.items():
             if name == "task":
                 if self._task_editor is not None:
@@ -1307,6 +1310,7 @@ class ParameterDialog(QDialog):
                     editor.set_value(None)
                 if self._is_untouched_mixed(name):
                     editor.set_mixed(True)
+                    self._mixed_shown.setdefault(name, editor.value())
                 editor.value_changed.connect(lambda param=name: self._on_row_edited(param))
                 if self._in_inactive_exclusive_choice(name):
                     editor.setEnabled(False)
@@ -1626,7 +1630,11 @@ class ParameterDialog(QDialog):
             row.radio.setChecked(True)
         self._mark_edited(chosen)
         if chosen in self._mixed_defaults:
-            # Each row goes back to its own default, so the rows differ again.
+            # Each row goes back to its own default, so the rows differ again
+            # and the editor shows what it showed before it was touched.
+            if chosen in self._mixed_shown:
+                row.editor.set_value(self._mixed_shown[chosen])
+                self._values[chosen] = row.editor.value()
             self._mixed_names.add(chosen)
             row.editor.set_mixed(True)
             marker = self._mixed_markers.get(chosen)

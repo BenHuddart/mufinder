@@ -1670,6 +1670,46 @@ def test_relaxation_reset_puts_back_the_row_default_and_stores_nothing(
     assert widget._row_parameter_values.get(row_id, {}) == {}
 
 
+def test_reset_over_rows_whose_grid_defaults_differ_shows_the_mixed_value_again(
+    qapp, monkeypatch
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    widget.set_host_lattice(lattice)
+    widget.set_project_defaults(
+        cutoff_energy=500.0, kpoint_grid=(4, 4, 4), kpoint_reference_lattice=lattice
+    )
+    widget.set_supercell_options([{"label": "2x2x1", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 1]]}])
+    widget._add_row()
+    widget._add_row()
+    combo = widget._table.cellWidget(1, widget._SUPERCELL_COLUMN)
+    combo.setCurrentIndex(combo.findText("2x2x1"))
+    row_ids = (widget._row_id_at(0), widget._row_id_at(1))
+    seen: dict[str, object] = {}
+
+    def _edit_then_reset(dialog: ParameterDialog) -> int:
+        grid = dialog._rows["kpoint_mp_grid"]
+        seen["opened"] = grid.editor.value()
+        grid.radio.click()
+        grid.editor.set_value((6, 6, 6))
+        dialog._reset_buttons["kpoint_mp_grid"].click()
+        # No row gets the abandoned 6 x 6 x 6: the editor shows the mixed value again.
+        seen["reset"] = grid.editor.value()
+        seen["marked"] = not dialog._mixed_markers["kpoint_mp_grid"].isHidden()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ParameterDialog, "exec", _edit_then_reset)
+    widget._open_parameter_dialog(row_ids)
+
+    assert seen["reset"] == seen["opened"] != (6, 6, 6)
+    assert seen["marked"]
+    # Each row is back on its own grid and stores none of its own.
+    assert [widget._effective_params_for_row(row)["kpoint_mp_grid"] for row in row_ids] == [
+        widget._draft_params_for_row(row, {})["kpoint_mp_grid"] for row in row_ids
+    ]
+    assert all("kpoint_mp_grid" not in widget._row_parameter_values.get(row, {}) for row in row_ids)
+
+
 # ---------------------------------------------------------------------------
 # Multi-row snapshot tests (Windows selection-collapse simulation)
 # ---------------------------------------------------------------------------
