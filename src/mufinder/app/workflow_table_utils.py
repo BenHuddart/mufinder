@@ -62,6 +62,7 @@ from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.adapter_common import coerce_supercell_matrix, supercell_label
 from mufinder.app.relaxation_adapter import suggested_grid_for_row
 from mufinder.app.relaxation_types import SupercellMatrix
+from mufinder.app.screen_utils import available_screen_area, clamp_to_screen
 from mufinder.app.selection_snapshot import SelectionSnapshotComboBox, resolve_target_keys
 from mufinder.app.theme import (
     mark_main_action,
@@ -258,6 +259,100 @@ def make_message_box_resizable(box: QMessageBox) -> QMessageBox:
     return box
 
 
+#: The details toggle of a message box, closed and open (Qt's own reads ``Show Details...``).
+SHOW_DETAILS_TEXT = "Show details…"
+HIDE_DETAILS_TEXT = "Hide details"
+_DETAILS_TOGGLE_PROPERTY = "mufinderDetailsToggle"
+
+
+class _DetailsToggleFilter(QObject):
+    """Name a box's details toggle in MuFinder's words, and keep the open box on screen.
+
+    Qt names the toggle again each time it is pressed, and grows the box downwards
+    without moving it, so both are put right once Qt has finished: after the box is
+    shown and after each press.
+    """
+
+    def __init__(self, box: QMessageBox, toggle: QPushButton) -> None:
+        super().__init__(box)
+        self._box = box
+        self._toggle = toggle
+        toggle.clicked.connect(self._after_press)
+
+    def _details_open(self) -> bool:
+        view = self._box.findChild(QTextEdit)
+        holder = view.parentWidget() if view is not None else None
+        return holder is not None and not holder.isHidden()
+
+    def name_toggle(self) -> None:
+        if shiboken6.isValid(self._toggle):
+            text = HIDE_DETAILS_TEXT if self._details_open() else SHOW_DETAILS_TEXT
+            self._toggle.setText(text)
+            self._toggle.setAccessibleName(text)
+
+    def _settle(self) -> None:
+        if not (shiboken6.isValid(self) and shiboken6.isValid(self._box)):
+            return
+        self.name_toggle()
+        if self._box.isVisible():
+            self._fit_screen_height()
+            clamp_to_screen(self._box)
+
+    def _fit_screen_height(self) -> None:
+        """Let the box be no taller than the screen: the details give up the height."""
+
+        box = self._box
+        screen = box.screen()
+        if screen is None:
+            return
+        frame = box.frameGeometry().height() - box.height()
+        room = available_screen_area(screen).height() - frame
+        excess = box.minimumHeight() - room
+        view = box.findChild(QTextEdit)
+        if excess <= 0 or view is None or not self._details_open():
+            return
+        # The details scroll, so they shrink, down to a few lines; the box follows.
+        lines = 3 * view.fontMetrics().lineSpacing()
+        view.setMinimumHeight(max(lines, view.minimumHeight() - excess))
+        box.setMinimumHeight(max(room, box.minimumHeight() - excess))
+
+    def _after_press(self) -> None:
+        self.name_toggle()
+        # Qt resizes the box after the press; keep it on screen once it has.
+        QTimer.singleShot(0, self, self._settle)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
+        if watched is self._box and event.type() == QEvent.Type.Show:
+            QTimer.singleShot(0, self, self._settle)
+        return False
+
+
+def set_message_box_details(box: QMessageBox, text: str) -> None:
+    """Put ``text`` behind ``box``'s details toggle: the one way a box shows details.
+
+    The toggle reads ``Show details…`` and ``Hide details``. It is never the
+    default button, so Enter presses the box's default from it and Space opens
+    and closes the details. The details wrap at the box's width and scroll in an
+    area of bounded height; the box can be resized, and opening the details
+    never takes it past the screen's available area.
+    """
+
+    before = set(box.buttons())
+    box.setDetailedText(text)
+    make_message_box_resizable(box)
+    added = [button for button in box.buttons() if button not in before]
+    if box.property(_DETAILS_TOGGLE_PROPERTY) or not added:
+        return
+    toggle = added[0]
+    if not isinstance(toggle, QPushButton):
+        return
+    toggle.setAutoDefault(False)
+    details_filter = _DetailsToggleFilter(box, toggle)
+    box.installEventFilter(details_filter)
+    box.setProperty(_DETAILS_TOGGLE_PROPERTY, True)
+    details_filter.name_toggle()
+
+
 def _message_box(
     parent: QWidget,
     icon: QMessageBox.Icon,
@@ -281,12 +376,7 @@ def _message_box(
         if (informative := box.findChild(QLabel, "qt_msgbox_informativelabel")) is not None:
             informative.setTextFormat(Qt.TextFormat.PlainText)
     if detailed_text:
-        box.setDetailedText(detailed_text)
-        make_message_box_resizable(box)
-        # Show Details is the only button so far: a helper, never the default.
-        for button in box.buttons():
-            if isinstance(button, QPushButton):
-                button.setAutoDefault(False)
+        set_message_box_details(box, detailed_text)
     return box
 
 
@@ -309,7 +399,7 @@ def confirm_destructive(
     carry action labels (``Delete supercell`` / ``Cancel``) rather than Yes/No,
     and "Cancel" is replaced (by :data:`DONT_CANCEL_TEXT` for jobs) when the
     action being confirmed is itself a cancellation. ``detailed_text`` goes
-    behind the box's Show Details button. A question with more than two answers
+    behind the box's ``Show details…`` toggle. A question with more than two answers
     uses :func:`confirm_choice`.
 
     Kept as a module-level function so tests replace it instead of driving a

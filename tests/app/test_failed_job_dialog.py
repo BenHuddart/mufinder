@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractScrollArea, QLabel
 
 from mufinder.app.failed_job_dialog import (
@@ -358,7 +359,31 @@ def test_the_minimum_height_never_exceeds_the_screen(qapp) -> None:
 
     screen_height = dialog.screen().availableGeometry().height()
     assert dialog.layout().totalHeightForWidth(dialog.width()) > screen_height
-    assert dialog.minimumHeight() == screen_height
+    # The title bar and frame take their share of the screen too.
+    frame = dialog.frameGeometry().height() - dialog.height()
+    assert dialog.minimumHeight() == screen_height - frame
+    dialog.close()
+
+
+def test_open_details_wrap_and_keep_the_dialog_on_screen(qapp) -> None:
+    sentence = (
+        "CASTEP stopped in /work4/scarf/user/" + "a_long_folder_name_" * 8 + " and wrote no more."
+    )
+    dialog = _dialog([_long_report(details=(("Log excerpt", "\n".join([sentence] * 60)),))])
+    dialog.show()
+    qapp.processEvents()
+    # Low on the screen, so opening the details would take it past the bottom.
+    area = dialog.screen().availableGeometry()
+    dialog.move(dialog.x(), area.bottom() - dialog.frameGeometry().height())
+    qapp.processEvents()
+
+    QTest.keyClick(dialog.details_toggle, Qt.Key.Key_Space)
+    qapp.processEvents()
+
+    assert dialog.details_view.isVisible()
+    assert area.contains(dialog.frameGeometry())
+    # Long lines wrap, a long path anywhere, so nothing scrolls sideways.
+    assert dialog.details_view.horizontalScrollBar().maximum() == 0
     dialog.close()
 
 

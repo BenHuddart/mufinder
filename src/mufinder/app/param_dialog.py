@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from mufinder.app import workflow_table_utils
 from mufinder.app.eliding_label import breakable
 from mufinder.app.help_dialog import ParameterHelpDialog
+from mufinder.app.icons import icon
 from mufinder.app.param_widgets import ParamEditorBase, create_param_editor
 from mufinder.app.screen_utils import clamped_size
 from mufinder.castep_io.gui_metadata import (
@@ -83,8 +84,10 @@ _TASK_WORDS = {
     "PHONON": "Phonons",
 }
 
-#: The glyph of the button beside a parameter's name that opens its information.
-INFO_GLYPH = "\u24d8"
+#: Object names of the button beside a parameter's name that opens its
+#: information, and of the button that removes an added parameter.
+INFO_BUTTON_NAME = "parameterInfoButton"
+REMOVE_BUTTON_NAME = "parameterRemoveButton"
 
 #: What the "mixed" marker beside a value says, and what it says once Reset gives each row its own default.
 _MIXED_TOOLTIP = (
@@ -1226,7 +1229,7 @@ class ParameterDialog(QDialog):
             label_text = spec.label or spec.name.upper()
             first_in_row = row_index not in shared_cells
             if first_in_row:
-                # A pair's two names stand one above the other, each with its ⓘ.
+                # A pair's two names stand one above the other, each with its info button.
                 name_cell = QWidget(self._table_widget)
                 name_layout = QVBoxLayout(name_cell)
                 name_layout.setContentsMargins(0, 0, 0, 0)
@@ -1260,7 +1263,8 @@ class ParameterDialog(QDialog):
                 name_widget = QLabel(label_text, name_cell)
             # The information on the parameter is one button beside its name.
             info_button = QToolButton(name_cell)
-            info_button.setText(INFO_GLYPH)
+            info_button.setObjectName(INFO_BUTTON_NAME)
+            info_button.setIcon(icon("info"))
             info_button.setAutoRaise(True)
             info_button.setAccessibleName(f"Info on {label_text}")
             info_button.setToolTip(f"Info on {label_text}")
@@ -1340,7 +1344,9 @@ class ParameterDialog(QDialog):
             value_widget.setParent(member)
             member_layout.addWidget(value_widget, 1)
             remove_button = QToolButton(member)
-            remove_button.setText("x")
+            remove_button.setObjectName(REMOVE_BUTTON_NAME)
+            remove_button.setIcon(icon("remove"))
+            remove_button.setAutoRaise(True)
             remove_button.setAccessibleName(f"Remove {label_text}")
             can_remove = (
                 self._is_name_editable(name)

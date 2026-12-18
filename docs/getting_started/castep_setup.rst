@@ -120,9 +120,9 @@ What the status bar shows
 -------------------------
 
 A permanent indicator in the status bar shows the keyword catalog in use:
-``CASTEP keywords: <version>`` for an installed catalog, or ``⚠ CASTEP
-keywords: limited built-in set`` when none is loaded. It also flags a
-configured catalog that was skipped. Click it to open ``Setup > CASTEP``;
+``CASTEP keywords: <version>`` for an installed catalog, or ``CASTEP
+keywords: limited built-in set`` with a warning icon when none is loaded. The
+warning icon also flags a configured catalog that was skipped. Click it to open ``Setup > CASTEP``;
 hover it for the catalog's path and counts.
 
 Without a catalog

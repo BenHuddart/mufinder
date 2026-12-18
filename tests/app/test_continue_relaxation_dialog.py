@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QToolButt
 from mufinder.app import screen_utils as screen_utils_module
 from mufinder.app.continue_relaxation_dialog import ContinueRelaxationDialog, RenderJobInputs
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
-from mufinder.app.param_dialog import ParameterDialog
+from mufinder.app.param_dialog import REMOVE_BUTTON_NAME, ParameterDialog
 from mufinder.app.workflow_parameters import kpoint_exclusive_hint, reorder_workflow_parameter_specs
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.schema import KeywordSpec
@@ -587,7 +587,11 @@ def test_removing_a_parameter_with_the_keyboard_does_not_leave_focus_on_continue
     open_and_take_focus(dialog)
     assert not dialog._add_advanced_button.isEnabled()
     member = dialog._rows["mix_history_length"].member
-    next(button for button in member.findChildren(QToolButton) if button.text() == "x").setFocus()
+    next(
+        button
+        for button in member.findChildren(QToolButton)
+        if button.objectName() == REMOVE_BUTTON_NAME
+    ).setFocus()
 
     focused = press_key(Qt.Key.Key_Space)
 
