@@ -18,7 +18,8 @@ from mufinder.app.failed_job_dialog import (
     FailedJobDialog,
     failure_title,
 )
-from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_STEPS, FailedJobReport
+from mufinder.domain.cluster import SLURM_MEMORY_FIELD
+from mufinder.services.failure_diagnosis import FailedJobReport, out_of_memory_steps
 
 
 def _report(
@@ -65,7 +66,7 @@ _OOM_FACTS = (
 
 
 def test_one_job_shows_headline_facts_and_next_steps_in_order(qapp) -> None:
-    lead, steps = OUT_OF_MEMORY_STEPS
+    lead, steps = out_of_memory_steps(SLURM_MEMORY_FIELD)
     dialog = _dialog(
         [
             _report(
@@ -87,7 +88,7 @@ def test_one_job_shows_headline_facts_and_next_steps_in_order(qapp) -> None:
         "Run",
         "4 k-points on 32 MPI processes",
         "To run it again, request either:",
-        "• more memory per core\n• more cores per job, so each process holds less",
+        "• more 'Memory per CPU (GB)'\n• more cores per job, so each process holds less",
     ]
     # Nothing to put under Details, so there is no Details.
     assert dialog.details_toggle is None
@@ -274,7 +275,7 @@ _LONG_FACTS = (
 
 
 def _long_report(**fields) -> FailedJobReport:
-    lead, steps = OUT_OF_MEMORY_STEPS
+    lead, steps = out_of_memory_steps(SLURM_MEMORY_FIELD)
     return _report(
         headline="Error in keyword block: a_keyword_name not recognised by this build " * 2,
         facts=_LONG_FACTS,

@@ -15,6 +15,7 @@ running cluster job's runtime cell counts on from. :func:`job_is_imported` and
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -431,18 +432,32 @@ def _unretrieved_output(jobs: Sequence[Job]) -> tuple[list[Job], str]:
     return unretrieved, " or ".join(clusters.values())
 
 
+def _results_not_in_project(whose: str, count: int, action: str, where: str) -> str:
+    """Return the warning that ``count`` results ``whose`` are not in the project and ``action`` leaves them."""
+
+    one = count == 1
+    them = "it" if one else "them"
+    return (
+        f"The {'result' if one else 'results'} of {whose} {'is' if one else 'are'} not in the "
+        f"project yet. {action} does not fetch {them} from {where}; use 'Check now' or "
+        f"'Refresh queue' first to keep {them}."
+    )
+
+
 def unretrieved_output_note(
     jobs: Sequence[Job], *, prompt_job_count: int | None = None, action: str = "Dismissing"
 ) -> str:
     """Return the warning for the jobs in ``jobs`` with unretrieved output.
 
     ``action`` names what the prompt is about to do (``Dismissing`` or
-    ``Starting again``); neither retrieves the output.
+    ``Starting again``); neither fetches anything from the cluster.
 
-    Empty when none has any. Names the clusters involved, first seen first.
+    Empty when none has any. It says only what holds for every such job
+    (:func:`has_unretrieved_cluster_output`): its result is not in the project
+    yet. It names the clusters involved, first seen first.
     ``prompt_job_count`` is how many jobs the confirmation is about when it
     covers more than ``jobs`` (the jobs it also cancels); the note says "Its
-    output" only when the prompt is about a single job.
+    result" only when the prompt is about a single job.
     """
 
     unretrieved, where = _unretrieved_output(jobs)
@@ -450,23 +465,18 @@ def unretrieved_output_note(
         return ""
     if (len(jobs) if prompt_job_count is None else prompt_job_count) == 1:
         return (
-            f"Its output may still be on {where} and has not been retrieved. {action} "
-            "does not retrieve it; use Check now or Refresh queue first to keep the result."
+            f"Its result is not in the project yet. {action} does not fetch it from {where}; "
+            "use 'Check now' or 'Refresh queue' first to keep it."
         )
     count = len(unretrieved)
-    return (
-        f"The output of {count} of these jobs may still be on {where} and has not been "
-        f"retrieved. {action} does not retrieve it; use Check now or Refresh queue first "
-        "to keep "
-        f"the {'result' if count == 1 else 'results'}."
-    )
+    return _results_not_in_project(f"{count} of these jobs", count, action, where)
 
 
 def removal_unretrieved_note(jobs: Sequence[Job]) -> str:
     """Return the warning a removal of ``jobs`` gives for their unretrieved output, or ``""``.
 
     For the confirmation that removes rows or a sweep with their jobs. It
-    counts the jobs being removed whose output may still be on a cluster and
+    counts the jobs being removed whose result is not in the project yet and
     names them as such, so it reads the same whatever sentence comes before it.
     """
 
@@ -474,11 +484,46 @@ def removal_unretrieved_note(jobs: Sequence[Job]) -> str:
     if not unretrieved:
         return ""
     count = len(unretrieved)
-    return (
-        f"The output of {plural(count, 'job')} being removed may still be on {where} and has "
-        "not been retrieved. Removing does not retrieve it; use Check now or Refresh queue "
-        f"first to keep the {'result' if count == 1 else 'results'}."
+    return _results_not_in_project(
+        f"{plural(count, 'job')} being removed", count, "Removing", where
     )
+
+
+#: How each monitor source learnt what a job's status tooltip reports, read
+#: after its ``Last checked`` time. A stamp the tooltip explains in its own
+#: words, and one this build does not know, have none.
+_LAST_CHECK_SOURCE_TEXT = {
+    "scheduler_poll": "from the cluster's queue",
+    "retrieval": "from the job's output",
+    "reconciliation": "from the job's output",
+    "local_runner": "from the job's process",
+}
+
+#: A scheduler's answer as a monitor message records it (``scheduler reports QUEUED``).
+_SCHEDULER_REPORT = re.compile(r"\bscheduler( accounting)? reports (.+)$")
+
+
+def last_check_source_text(job: Job) -> str:
+    """Return where ``job``'s last check learnt its state, in words, or ``""``."""
+
+    return _LAST_CHECK_SOURCE_TEXT.get(job.last_status_source or "", "")
+
+
+def last_check_message_text(message: str) -> str:
+    """Return a job's monitor ``message`` as a sentence for its status tooltip.
+
+    A scheduler's state is given in lower-case words, not as the scheduler's
+    identifier (``The scheduler reported the job as queued.``).
+    """
+
+    def reported(match: re.Match[str]) -> str:
+        who = "the scheduler's accounting" if match[1] else "the scheduler"
+        return f"{who} reported the job as {match[2].replace('_', ' ').lower()}"
+
+    text = _SCHEDULER_REPORT.sub(reported, message.strip())
+    if not text:
+        return ""
+    return f"{text[0].upper()}{text[1:]}{'' if text.endswith('.') else '.'}"
 
 
 def job_is_imported(job: Job) -> bool:

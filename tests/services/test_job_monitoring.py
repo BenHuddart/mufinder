@@ -27,6 +27,8 @@ from mufinder.services.job_monitoring import (
     job_status_counts,
     job_where_text,
     jobs_in_states,
+    last_check_message_text,
+    last_check_source_text,
     parse_scheduler_elapsed_seconds,
     removal_unretrieved_note,
     submission_cut_off_message,
@@ -169,11 +171,14 @@ def _orphaned(label: str) -> object:
 
 def test_unretrieved_note_says_its_only_when_the_prompt_is_about_one_job() -> None:
     job = _orphaned("a")
-    assert unretrieved_output_note([job]).startswith("Its output may still be on scarf")
+    assert unretrieved_output_note([job]) == (
+        "Its result is not in the project yet. Dismissing does not fetch it from scarf; use "
+        "'Check now' or 'Refresh queue' first to keep it."
+    )
     # The same job dismissed in a prompt that also cancels others.
     note = unretrieved_output_note([job], prompt_job_count=3)
-    assert note.startswith("The output of 1 of these jobs may still be on scarf")
-    assert note.endswith("to keep the result.")
+    assert note.startswith("The result of 1 of these jobs is not in the project yet.")
+    assert note.endswith("to keep it.")
     assert unretrieved_output_note([_job(status="failed")]) == ""
 
 
@@ -255,7 +260,7 @@ def test_a_cancel_the_scheduler_never_received_leaves_state_to_fetch() -> None:
         "Cancelled in the project only: scarf was not told, so the job may still be "
         "running there. Use 'Check now' to find out."
     )
-    assert unretrieved_output_note([job]).startswith("Its output may still be on scarf")
+    assert unretrieved_output_note([job]).startswith("Its result is not in the project yet.")
 
 
 @pytest.mark.parametrize(
@@ -292,23 +297,32 @@ def test_an_unsent_cancel_needs_a_folder_to_check() -> None:
 def test_unretrieved_note_points_to_check_now_and_refresh_queue() -> None:
     note = unretrieved_output_note([_orphaned("a")])
 
-    assert note.endswith("use Check now or Refresh queue first to keep the result.")
+    assert note.endswith("use 'Check now' or 'Refresh queue' first to keep it.")
 
 
 def test_unretrieved_note_names_the_action_it_warns_about() -> None:
     jobs = [_orphaned("a"), _orphaned("b")]
 
-    assert "Dismissing does not retrieve it" in unretrieved_output_note(jobs)
-    assert "Resetting does not retrieve it" in unretrieved_output_note(jobs, action="Resetting")
+    assert unretrieved_output_note(jobs) == (
+        "The results of 2 of these jobs are not in the project yet. Dismissing does not fetch "
+        "them from scarf; use 'Check now' or 'Refresh queue' first to keep them."
+    )
+    assert "Resetting does not fetch them" in unretrieved_output_note(jobs, action="Resetting")
 
 
 @pytest.mark.parametrize(
     ("words", "expected"),
     [
-        (("stranded",), "The output of 1 job being removed may still be on SCARF"),
+        (("stranded",), "The result of 1 job being removed is not in the project yet."),
         # It counts the jobs with unretrieved output, whatever else goes.
-        (("stranded", "completed"), "The output of 1 job being removed may still be on SCARF"),
-        (("stranded", "stranded"), "The output of 2 jobs being removed may still be on SCARF"),
+        (
+            ("stranded", "completed"),
+            "The result of 1 job being removed is not in the project yet.",
+        ),
+        (
+            ("stranded", "stranded"),
+            "The results of 2 jobs being removed are not in the project yet.",
+        ),
         (("completed", "defined"), ""),
     ],
 )
@@ -323,7 +337,9 @@ def test_a_removal_warns_of_output_left_on_a_cluster(words, expected) -> None:
     note = removal_unretrieved_note(jobs)
 
     assert note.startswith(expected)
-    assert ("Removing does not retrieve it" in note) is bool(expected)
+    assert ("Removing does not fetch" in note) is bool(expected)
+    if expected:
+        assert "from SCARF; use 'Check now' or 'Refresh queue' first" in note
 
 
 @pytest.mark.parametrize(
@@ -540,3 +556,37 @@ def test_jobs_in_several_states_keep_their_order() -> None:
 
 def test_jobs_in_a_state_no_job_is_in_are_none() -> None:
     assert jobs_in_states(_jobs_by_word(), ("cancelled",)) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "words"),
+    [
+        ("scheduler_poll", "from the cluster's queue"),
+        ("retrieval", "from the job's output"),
+        ("reconciliation", "from the job's output"),
+        ("local_runner", "from the job's process"),
+        # A stamp explained in its own words, or one this build does not know.
+        ("cancelled_in_project", ""),
+        ("poll", ""),
+        (None, ""),
+    ],
+)
+def test_last_check_source_is_said_in_words(source, words) -> None:
+    assert last_check_source_text(_job(last_status_source=source)) == words
+
+
+@pytest.mark.parametrize(
+    ("message", "sentence"),
+    [
+        ("scheduler reports QUEUED", "The scheduler reported the job as queued."),
+        (
+            "missing from scheduler queue; scheduler accounting reports OUT_OF_MEMORY",
+            "Missing from scheduler queue; the scheduler's accounting reported the job as "
+            "out of memory.",
+        ),
+        ("output retrieved and parsed", "Output retrieved and parsed."),
+        ("  ", ""),
+    ],
+)
+def test_last_check_message_is_a_sentence_without_raw_states(message, sentence) -> None:
+    assert last_check_message_text(message) == sentence

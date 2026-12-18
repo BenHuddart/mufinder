@@ -70,10 +70,10 @@ def test_kpoint_adjustment_status_is_empty_without_adjustments() -> None:
 
 
 def test_kpoint_adjustment_status_counts_the_rows() -> None:
-    assert kpoint_adjustment_status([_adjustment("only")]) == "K-point grid rescaled for 1 row"
+    assert kpoint_adjustment_status([_adjustment("only")]) == "rescaled 1 k-point grid"
     assert (
         kpoint_adjustment_status([_adjustment(f"site_{index}") for index in range(4)])
-        == "K-point grid rescaled for 4 rows"
+        == "rescaled 4 k-point grids"
     )
 
 

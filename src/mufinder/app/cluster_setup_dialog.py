@@ -65,7 +65,13 @@ from mufinder.cluster_setup import (
     save_cluster_configs,
     with_builtin_cluster_properties,
 )
-from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup, ClusterQueue
+from mufinder.domain.cluster import (
+    ADDQUEUE_MEMORY_FIELD,
+    SLURM_MEMORY_FIELD,
+    ClusterConfig,
+    ClusterNodeGroup,
+    ClusterQueue,
+)
 from mufinder.domain.text import plural
 from mufinder.services.cluster_queues import node_group_issues, queue_issues, walltime_issue
 from mufinder.services.script_template import (
@@ -106,8 +112,6 @@ _QUEUE_HEADERS = (
     "CASTEP executable",
     "Template script",
 )
-_SLURM_MEMORY_HEADER = "Memory per CPU (GB)"
-_ADDQUEUE_MEMORY_HEADER = "Memory per core (GB)"
 
 # Columns of the node table: one row per kind of compute node.
 _NODE_COUNT_COLUMN = 0
@@ -1267,11 +1271,11 @@ class ClusterSetupDialog(QDialog):
         self._walltime_edit.setPlaceholderText("Optional (HH:MM:SS)" if is_addqueue else "HH:MM:SS")
         memory_header = self._queue_table.horizontalHeaderItem(_QUEUE_MEMORY_COLUMN)
         if memory_header is not None:
-            memory_header.setText(_ADDQUEUE_MEMORY_HEADER if is_addqueue else _SLURM_MEMORY_HEADER)
+            memory_header.setText(ADDQUEUE_MEMORY_FIELD if is_addqueue else SLURM_MEMORY_FIELD)
             memory_header.setToolTip(
-                "Memory per core passed to addqueue -m on this queue"
+                "Memory per core passed to addqueue -m on this queue."
                 if is_addqueue
-                else "#SBATCH --mem-per-cpu request on this queue"
+                else "#SBATCH --mem-per-cpu request on this queue."
             )
         # addqueue submits without a job script, so there is no template to override.
         self._queue_table.setColumnHidden(_QUEUE_TEMPLATE_COLUMN, not is_slurm)

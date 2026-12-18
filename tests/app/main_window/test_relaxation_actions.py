@@ -438,10 +438,7 @@ def test_running_supercell_rows_reports_rescaled_grids_in_the_status_bar(
     view._run_local_selected_rows()
 
     assert len(submitted) == 1
-    assert (
-        window.statusBar().currentMessage()
-        == "Submitted 4 local jobs; K-point grid rescaled for 4 rows"
-    )
+    assert window.statusBar().currentMessage() == "Submitted 4 local jobs; rescaled 4 k-point grids"
     window.close()
 
 
@@ -457,10 +454,7 @@ def test_rescaled_grid_note_counts_only_the_rows_being_run(
     view._table.selectRow(1)
     view._run_local_selected_rows()
 
-    assert (
-        window.statusBar().currentMessage()
-        == "Submitted 1 local jobs; K-point grid rescaled for 1 row"
-    )
+    assert window.statusBar().currentMessage() == "Submitted 1 local jobs; rescaled 1 k-point grid"
     window.close()
 
 
@@ -516,7 +510,7 @@ def test_rescaled_grid_note_keys_a_muon_row_by_its_charge_state(
 
     assert (
         window._with_kpoint_status_note("Submitted 1 local job")
-        == "Submitted 1 local job; K-point grid rescaled for 1 row"
+        == "Submitted 1 local job; rescaled 1 k-point grid"
     )
     window._set_submitted_rows(())
     window.close()

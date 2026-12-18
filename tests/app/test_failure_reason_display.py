@@ -9,7 +9,8 @@ import pytest
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.models import Job
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
-from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_STEPS
+from mufinder.domain.cluster import SLURM_MEMORY_FIELD
+from mufinder.services.failure_diagnosis import out_of_memory_steps
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
 from tests.support.jobs import set_job_state
@@ -82,6 +83,28 @@ def test_dashboard_tooltip_names_resubmit_only_where_the_row_offers_it(
     asked.clear()
     window._job_dashboard.refresh_job_status(job.id)
     assert asked == []
+    window.close()
+
+
+@pytest.mark.parametrize(
+    ("cluster", "memory"),
+    [("SCARF", "more 'Memory per CPU (GB)'"), ("Redwood", "more 'Memory per core (GB)'")],
+)
+def test_dashboard_memory_advice_names_the_field_of_the_jobs_profile(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cluster: str, memory: str
+) -> None:
+    window, _doc, job = _window_with_job(tmp_path, label="oom", status="failed")
+    job.end_reason = EndReason.OUT_OF_MEMORY
+    job.execution_target = cluster
+    job.remote_directory = "/work/oom"
+    monkeypatch.setattr(window._jobs, "can_resubmit", lambda _job: True)
+
+    item = _status_item(window)
+
+    assert item.toolTip() == (
+        f"Ran out of memory\n\nTo run it again, request either {memory} or more cores per "
+        "job, so each process holds less"
+    )
     window.close()
 
 
@@ -225,6 +248,7 @@ def test_inspect_quotes_castep_memory_estimate_for_an_out_of_memory_job(
     main_window._jobs.inspect_failed_jobs([job, other])
 
     first, _second = dialogs[0]._reports
-    assert (first.next_steps_lead, first.next_steps) == OUT_OF_MEMORY_STEPS
+    # SCARF is a SLURM profile, so the advice names its memory field.
+    assert (first.next_steps_lead, first.next_steps) == out_of_memory_steps(SLURM_MEMORY_FIELD)
     # The dialog's Resubmit… is settled by the first job that has a row, as before.
     assert asked == [job]

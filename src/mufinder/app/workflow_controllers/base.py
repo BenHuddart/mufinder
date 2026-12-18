@@ -262,13 +262,16 @@ class ControllerResult:
 
 
 def _success_message(target: str, skipped: int) -> Callable[..., str]:
-    """Build the backend status message that also reports ``skipped`` rows."""
+    """Build the backend status message, which also counts the ``skipped`` rows not ready.
 
-    rows = "row" if skipped == 1 else "rows"
-    note = f"; skipped {skipped} selected {rows} that {'was' if skipped == 1 else 'were'} not ready"
+    Counts, not names, so that it fits the status bar; the Journal and the Job
+    Dashboard say where the jobs went.
+    """
+
+    note = f"; skipped {plural(skipped, 'row')}"
     if target == "local":
-        return lambda count: f"Submitted {plural(count, 'local job')}{note}"
-    return lambda count, cluster: f"Submitted {plural(count, 'cluster job')} on {cluster}{note}"
+        return lambda count: f"Submitted {plural(count, 'job')}{note}"
+    return lambda count, _cluster: f"Submitted {plural(count, 'job')}{note}"
 
 
 @dataclass

@@ -111,6 +111,8 @@ from mufinder.services.job_monitoring import (
     job_where_text,
     jobs_in_states,
     parse_scheduler_elapsed_seconds,
+    last_check_message_text,
+    last_check_source_text,
     unretrieved_output_note,
 )
 from mufinder.services.job_progress import JobProgressMonitor, job_reports_geometry_progress
@@ -154,6 +156,9 @@ class JobRows(Protocol):
     def answering_rows_once(self) -> AbstractContextManager[object]:
         """A block in which :meth:`can_resubmit` reads each page's rows once, for a redraw."""
 
+    def memory_field(self, job: Job) -> str:
+        """The submission dialog's memory field on the job's cluster profile, or ``""``."""
+
 
 @dataclass(frozen=True)
 class JobDashboardDeps:
@@ -195,7 +200,7 @@ ROW_SLOTS: tuple[tuple[str, ...], ...] = (
     ("dismiss",),
 )
 
-DISMISS_TOOLTIP = "Dismiss this job from the dashboard. Show dismissed lists it again."
+DISMISS_TOOLTIP = "Dismiss this job from the dashboard. 'Show dismissed' lists it again."
 
 
 class RowSlotButton(SelectionSnapshotPushButton):
@@ -391,7 +396,7 @@ class JobDashboard(QWidget):
         self.show_dismissed_box = QCheckBox("Show dismissed", self)
         self.show_dismissed_box.setAccessibleName("Show dismissed jobs")
         self.show_dismissed_box.setToolTip(
-            "Show the jobs dismissed from the dashboard, greyed, with their actions"
+            "Show the jobs dismissed from the dashboard, greyed, with their actions."
         )
         self.show_dismissed_box.toggled.connect(self.show_dismissed_toggled)
 
@@ -882,7 +887,15 @@ class JobDashboard(QWidget):
         reason = check_now_reason(job)
         if job.status == JobStatus.ENDED and job.end_reason != EndReason.CANCELLED:
             detail = failure_status_reason(job.end_reason, job.error_message)
-            tooltip_parts.append(failure_tooltip(job, can_resubmit=can_resubmit))
+            # Only out-of-memory advice names it, and reading it reads the settings.
+            memory_field = (
+                self._deps.job_rows().memory_field(job)
+                if job.end_reason == EndReason.OUT_OF_MEMORY
+                else ""
+            )
+            tooltip_parts.append(
+                failure_tooltip(job, can_resubmit=can_resubmit, memory_field=memory_field)
+            )
         elif job.activity == JobActivity.RUNNING:
             progress = self._progress.progress_for(job.id)
             detail = progress_status_text(progress)
@@ -919,18 +932,18 @@ class JobDashboard(QWidget):
     ) -> list[str]:
         """Return the status tooltip's lines on when and how the job was last checked.
 
-        ``stamp_explained`` leaves out the source and message when the tooltip
-        already says in words what that stamp means.
+        The source and message are in words (:func:`last_check_source_text`,
+        :func:`last_check_message_text`). ``stamp_explained`` leaves them out
+        when the tooltip already says in words what that stamp means.
         """
 
         lines: list[str] = []
         if job.last_checked_at is not None:
-            lines.append(f"Last checked: {self.format_relative_age(job.last_checked_at, now=now)}")
-        if not stamp_explained:
-            if job.last_status_source:
-                lines.append(f"Source: {job.last_status_source}")
-            if job.last_status_message:
-                lines.append(f"Message: {job.last_status_message}")
+            checked = f"Last checked: {self.format_relative_age(job.last_checked_at, now=now)}"
+            source = "" if stamp_explained else last_check_source_text(job)
+            lines.append(f"{checked}, {source}" if source else checked)
+        if not stamp_explained and job.last_status_message:
+            lines.append(last_check_message_text(job.last_status_message))
         if stale_reason is not None:
             lines.append(f"Stale: {stale_reason}")
         return lines
@@ -1573,7 +1586,7 @@ class JobDashboard(QWidget):
                 parent,
                 "Dismiss job",
                 f"Dismiss {single_job_phrase(dismiss_labels[0], row)} from the dashboard?",
-                with_note("The job stays in the project. Show it again with Show dismissed."),
+                with_note("The job stays in the project. Show it again with 'Show dismissed'."),
                 "Dismiss job",
             )
         if cancel_summary:
@@ -1582,7 +1595,7 @@ class JobDashboard(QWidget):
             dismiss_summary = f"Dismiss {dismiss_summary}."
         cancel_phrase = plural(len(cancel_labels), "job")
         dismiss_phrase = plural(len(dismiss_labels), "job")
-        dismiss_note = "Dismissed jobs stay in the project. Show them again with Show dismissed."
+        dismiss_note = "Dismissed jobs stay in the project. Show them again with 'Show dismissed'."
         if not dismiss_labels:
             return workflow_table_utils.confirm_destructive(
                 parent,

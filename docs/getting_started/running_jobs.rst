@@ -442,8 +442,9 @@ the rows it applies to and says how many it left out:
   invalid or repeats another row's cannot run, so Run is greyed out when every
   row it would run is one of those.
 - The run buttons and the menu's run entries submit the rows that are ready and
-  the status bar reports the rest: ``Submitted 3 local job(s); skipped 2
-  selected rows that were not ready``.
+  the status bar counts the rest: ``Submitted 3 jobs; skipped 2 rows``. The
+  summary gives counts only, so it fits the status bar; the Journal and the
+  Job Dashboard say where the jobs went.
 - The three-way prompt of a row control states the same split (``Set this
   supercell on 3 of 5 selected rows? 2 are not eligible and will be
   skipped.``).
@@ -471,9 +472,9 @@ right-click menu, or Delete/Backspace):
   many (and, on the convergence pages, any jobs that stay in the project).
 - Removing rows or a convergence sweep says, in the same confirmation, when
   a job it removes may still have output on its cluster, as ``Dismiss`` does,
-  counting those jobs (``The output of 1 job being removed may still be on
-  …``): removing does not retrieve it, so use ``Check now`` or ``Refresh
-  queue`` first to keep the result.
+  counting those jobs (``The result of 1 job being removed is not in the
+  project yet``): removing does not fetch it, so use ``Check now`` or
+  ``Refresh queue`` first to keep it.
 - A single-row ``Cancel`` or ``Dismiss`` on the Job Dashboard, and ``Cancel``
   or ``Dismiss`` in a workflow table's or the dashboard's right-click menu, ask
   before acting, as does Delete or Backspace on the dashboard. Running a job
@@ -636,7 +637,8 @@ Each row has these columns:
    The job's state with its reason or progress beside it:
    ``failed · SCF did not converge``, ``stopped · walltime``, ``running · step
    12 of 100``. Hold the pointer over the cell for when and how the status was
-   last checked; for a failed or stopped job the tooltip first gives the cause
+   last checked (``Last checked: 2 min ago, from the cluster's queue``) and
+   what that check found (``The scheduler reported the job as queued.``); for a failed or stopped job the tooltip first gives the cause
    and at most one short next step, in the words of the ``Failed job`` dialog
    (see `When a job fails`_). A small clock on the row means the
    status of an active cluster job could not be confirmed; the tooltip says
@@ -1121,8 +1123,10 @@ workflow table's right-click menu). The ``Failed job`` dialog shows, in order:
 
 1. **A headline**: a few words for a recognised cause (``Ran out of memory``);
    for a CASTEP error, the error line of its ``.err`` file; otherwise the line
-   of the recorded message the ``Status`` column shows, or ``No cause found in
-   the logs``.
+   of the recorded message the ``Status`` column shows; otherwise ``No cause
+   found in the logs`` when this run's logs were read, or ``No cause recorded``
+   when there were none to read. The ``Status`` tooltip reads no logs, so there
+   it is always ``No cause recorded``.
 2. **Facts**, as short rows: CASTEP's memory estimate and the run's k-points
    and processes, why a submission was refused, a missing output folder, and
    the folder on the cluster when none of this run's logs were retrieved.
@@ -1229,7 +1233,9 @@ dialog's *What to do* and naming only an action the row offers. On a cluster
 job whose row offers ``Resubmit…``, a ``walltime`` row reads *Ran out of time*
 and *To run it again: 'Resubmit…' with a longer 'Maximum runtime'*, and a
 ``memory`` row *Ran out of memory* and *To run it again, request either more
-memory per core or more cores per job, so each process holds less*. A failure
+'Memory per CPU (GB)' or more cores per job, so each process holds less*, naming
+the memory field of the job's own cluster profile (``Memory per core (GB)`` on
+an ``addqueue`` profile). A failure
 with no recognised cause but a recorded message, and a ``CASTEP`` failure whose
 recorded message has no line of CASTEP's own (*CASTEP stopped with an error*),
 point at ``Inspect…`` for the job's logs. A cause quoted from the recorded message (a CASTEP error, a refused

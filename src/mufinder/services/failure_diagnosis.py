@@ -99,19 +99,33 @@ FAILURE_HEADLINES: dict[EndReason, str] = {
     EndReason.CANCELLED: "Cancelled",
 }
 
-#: The dialog's headline when nothing says why the job failed.
+#: The dialog's headline when the job's logs were read and nothing says why it failed.
 UNDIAGNOSED_HEADLINE = "No cause found in the logs"
+
+#: The headline when nothing says why the job failed and no log was read:
+#: the Status tooltip's always, and the dialog's when the job's logs are not there.
+NO_RECORDED_CAUSE_HEADLINE = "No cause recorded"
 
 #: The dialog's headline when the recorded message holds only an MPI
 #: launcher's boilerplate.
 NO_STATED_CAUSE_HEADLINE = "CASTEP stopped without saying why"
 
-#: What to change before running an out-of-memory job again: the lead line
-#: and its two choices, in the cluster submission dialog's terms.
-OUT_OF_MEMORY_STEPS = (
-    "To run it again, request either:",
-    ("more memory per core", "more cores per job, so each process holds less"),
-)
+
+def out_of_memory_steps(memory_field: str) -> tuple[str, tuple[str, str]]:
+    """Return what to change before running an out-of-memory job again.
+
+    The lead line and its two choices, in the cluster submission dialog's
+    terms: ``memory_field`` is that dialog's memory field on the job's
+    scheduler profile (:attr:`~mufinder.domain.cluster.ClusterConfig.memory_field`),
+    quoted; empty when the profile is gone, and then no field is named.
+    """
+
+    memory = f"more '{memory_field}'" if memory_field else "more memory for each process"
+    return "To run it again, request either:", (
+        memory,
+        "more cores per job, so each process holds less",
+    )
+
 
 #: Where a cluster job's output may still be, as a next step.
 CHECK_NOW_STEP = "'Check now' on its row in the Job Dashboard fetches its output"
@@ -432,7 +446,9 @@ def read_log_tail(path: Path, max_bytes: int = LOG_TAIL_BYTES) -> str:
     return "[… truncated] …\n" + remainder
 
 
-def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> str:
+def failure_headline(
+    diagnosis: FailureDiagnosis, error_message: str | None, *, logs_read: bool = False
+) -> str:
     """Return the failed-job dialog's headline: a few words saying why a job failed.
 
     A CASTEP error is headed by the line of its ``.err`` file that the
@@ -442,7 +458,9 @@ def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> 
     entry in :data:`FAILURE_HEADLINES`. Without a cause, the line of the
     recorded message says more than "no cause found": with no output folder
     (retrieval failed, the local folder was removed) it is all there is.
-    Always one line.
+    With neither, it says no cause was found in the logs only when
+    ``logs_read`` (this run's logs were there to read), and otherwise that
+    none was recorded. Always one line.
     """
 
     reason = diagnosis.reason
@@ -454,9 +472,8 @@ def failure_headline(diagnosis: FailureDiagnosis, error_message: str | None) -> 
         )
     if reason is not None and reason != EndReason.UNKNOWN:
         return FAILURE_HEADLINES[reason]
-    return (
-        failure_message_line(error_message, fallback=NO_STATED_CAUSE_HEADLINE)
-        or UNDIAGNOSED_HEADLINE
+    return failure_message_line(error_message, fallback=NO_STATED_CAUSE_HEADLINE) or (
+        UNDIAGNOSED_HEADLINE if logs_read else NO_RECORDED_CAUSE_HEADLINE
     )
 
 
@@ -494,6 +511,7 @@ def failed_job_report(
     memory_report: CastepMemoryReport | None = None,
     can_resubmit: bool = False,
     can_continue: bool = False,
+    memory_field: str = "",
 ) -> FailedJobReport:
     """Build the failed-job dialog's report for ``job``.
 
@@ -504,7 +522,8 @@ def failed_job_report(
     :func:`castep_memory_report`), quoted when the job ran out of memory.
     ``can_resubmit`` and ``can_continue`` say whether the dialog offers
     ``Resubmit…`` and ``Continue relaxation…`` for it, so that the next steps
-    name only buttons it has.
+    name only buttons it has, and ``memory_field`` is the memory field the
+    advice after an out-of-memory failure names (:func:`out_of_memory_steps`).
     """
 
     message = _printable(job.error_message or "").strip()
@@ -526,7 +545,7 @@ def failed_job_report(
     if diagnosis.reason != EndReason.SUBMISSION:
         facts.extend(_output_folder_facts(job, folder is not None, has_logs))
 
-    lead, steps = _next_steps(job, diagnosis.reason, can_resubmit, can_continue)
+    lead, steps = _next_steps(job, diagnosis.reason, can_resubmit, can_continue, memory_field)
 
     details: list[tuple[str, str]] = []
     if message:
@@ -541,7 +560,7 @@ def failed_job_report(
         job_id=job.id,
         label=job.label,
         status=job_status_word(job),
-        headline=failure_headline(diagnosis, message),
+        headline=failure_headline(diagnosis, message, logs_read=has_logs),
         facts=tuple(facts),
         next_steps_lead=lead,
         next_steps=steps,
@@ -563,7 +582,7 @@ def _output_folder_facts(job: Job, has_folder: bool, has_logs: bool) -> list[tup
 
 
 def _next_steps(
-    job: Job, reason: EndReason | None, can_resubmit: bool, can_continue: bool
+    job: Job, reason: EndReason | None, can_resubmit: bool, can_continue: bool, memory_field: str
 ) -> tuple[str, tuple[str, ...]]:
     """Return the lead line and bullets saying what to do about ``job``, or empty.
 
@@ -577,7 +596,7 @@ def _next_steps(
     if not is_cluster_job(job):
         return "", ()
     if reason == EndReason.OUT_OF_MEMORY and can_resubmit:
-        return OUT_OF_MEMORY_STEPS
+        return out_of_memory_steps(memory_field)
     if reason == EndReason.WALLTIME and can_resubmit and can_continue:
         return "To run it again, either:", (
             "'Resubmit…' with a longer 'Maximum runtime'",
@@ -591,7 +610,7 @@ def _next_steps(
     return "", ()
 
 
-def failure_next_step(job: Job, *, can_resubmit: bool) -> str:
+def failure_next_step(job: Job, *, can_resubmit: bool, memory_field: str = "") -> str:
     """Return the failed-job dialog's next steps for ``job`` as one line, or empty.
 
     The steps :func:`failed_job_report` gives for ``job``'s recorded cause,
@@ -599,10 +618,11 @@ def failure_next_step(job: Job, *, can_resubmit: bool) -> str:
     it): a lead and one step read as one sentence (``To run it again:
     'Resubmit…' with a longer 'Maximum runtime'``), and two choices are
     joined with ``or``. ``can_resubmit`` says whether ``Resubmit…`` applies
-    to ``job``, so that no step names an action its row does not offer.
+    to ``job``, so that no step names an action its row does not offer;
+    ``memory_field`` is as for :func:`failed_job_report`.
     """
 
-    lead, steps = _next_steps(job, job.end_reason, can_resubmit, False)
+    lead, steps = _next_steps(job, job.end_reason, can_resubmit, False, memory_field)
     if not steps:
         return ""
     if len(steps) == 1:
@@ -611,7 +631,7 @@ def failure_next_step(job: Job, *, can_resubmit: bool) -> str:
     return f"{lead.removesuffix(':')} {choices}" if lead else choices
 
 
-def failure_tooltip(job: Job, *, can_resubmit: bool) -> str:
+def failure_tooltip(job: Job, *, can_resubmit: bool, memory_field: str = "") -> str:
     """Return the Job Dashboard Status tooltip's account of why ended ``job`` did not finish.
 
     The cause, then at most one next step. The cause is the failed-job
@@ -636,7 +656,7 @@ def failure_tooltip(job: Job, *, can_resubmit: bool) -> str:
             cause = f"{cause}: {refusal}"
     step = ""
     if not check_now_reason(job):
-        step = failure_next_step(job, can_resubmit=can_resubmit)
+        step = failure_next_step(job, can_resubmit=can_resubmit, memory_field=memory_field)
         undiagnosed = reason in (None, EndReason.UNKNOWN) and bool(
             (job.error_message or "").strip()
         )

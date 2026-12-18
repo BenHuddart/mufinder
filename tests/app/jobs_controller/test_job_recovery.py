@@ -2354,8 +2354,8 @@ def test_run_again_asks_when_the_checkpoint_cannot_be_checked_and_warns_of_unret
         "starts it again from the beginning."
     ) in question["detail"]
     assert (
-        "Its output may still be on alpha and has not been retrieved. Starting again does not "
-        "retrieve it; use Check now or Refresh queue first to keep the result."
+        "Its result is not in the project yet. Starting again does not fetch it from alpha; "
+        "use 'Check now' or 'Refresh queue' first to keep it."
     ) in question["detail"]
     window.close()
 
@@ -2921,8 +2921,7 @@ def test_starting_again_over_unretrieved_output_asks_first_and_cancel_changes_no
     )
     assert "checkpoint" not in detail
     assert (
-        "Its output may still be on alpha and has not been retrieved. Starting again does not "
-        "retrieve it"
+        "Its result is not in the project yet. Starting again does not fetch it from alpha"
     ) in detail
     assert _snapshot(job, job_dir, doc) == before
     window.close()
@@ -2947,7 +2946,7 @@ def test_a_relaxation_with_unretrieved_output_defaults_the_one_question_to_cance
 
     (question,) = asked
     assert question["default"] == "cancel"
-    assert "Starting again does not retrieve it" in question["detail"]
+    assert "Starting again does not fetch it" in question["detail"]
     # One box: the warning is folded into the run-again question.
     assert confirmed == []
     window.close()
@@ -3163,7 +3162,7 @@ def test_start_again_end_to_end_clears_grouped_analysis_and_combines_unretrieved
     assert window._jobs.prepare_jobs_for_resubmission([job]) is None
     assert len(asked) == 1
     assert asked[0]["default"] == "cancel"
-    assert "Its output may still be on alpha and has not been retrieved." in asked[0]["detail"]
+    assert "Its result is not in the project yet." in asked[0]["detail"]
     assert expected_analysis_note in asked[0]["detail"]
 
     # When checkpoint is ABSENT, confirm_destructive includes both notes as well.
@@ -3181,7 +3180,7 @@ def test_start_again_end_to_end_clears_grouped_analysis_and_combines_unretrieved
     assert window._jobs.prepare_jobs_for_resubmission([job]) is None
     assert len(confirmed) == 1
     detail = confirmed[0][2]
-    assert "Its output may still be on alpha and has not been retrieved." in detail
+    assert "Its result is not in the project yet." in detail
     assert expected_analysis_note in detail
 
     # Accepting Start again locally resets the job, removes it from the workspace,

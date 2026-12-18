@@ -1768,9 +1768,9 @@ def test_dismissing_a_job_with_unretrieved_output_says_so(main_window, tmp_path,
         (
             "Dismiss job",
             "Dismiss job 'o0' from the dashboard?",
-            "The job stays in the project. Show it again with Show dismissed.\n\n"
-            "Its output may still be on SCARF and has not been retrieved. Dismissing "
-            "does not retrieve it; use Check now or Refresh queue first to keep the result.",
+            "The job stays in the project. Show it again with 'Show dismissed'.\n\n"
+            "Its result is not in the project yet. Dismissing does not fetch it from SCARF; "
+            "use 'Check now' or 'Refresh queue' first to keep it.",
             "Dismiss job",
         )
     ]
@@ -2309,7 +2309,7 @@ def test_a_cancel_never_reaches_a_cluster_connected_after_it_was_asked_for(
         "cancelled. If it is still queued or running, it carries on."
     )
     assert checks[0] == (
-        "Use Cancel in the Job Dashboard again: it offers to reconnect to SCARF first."
+        "Use 'Cancel' in the Job Dashboard again: it offers to reconnect to SCARF first."
     )
     assert window.statusBar().currentMessage() == (
         "Could not cancel 1 job on SCARF: MuFinder is not connected to SCARF"
@@ -2939,9 +2939,7 @@ def test_a_submission_nobody_cancels_sends_no_cancel(
     assert _cancels(cluster_worker) == []
     assert slow_submission.submitted == list(labels)
     assert [job_status_word(job) for job in jobs.values()] == ["queued"] * len(labels)
-    assert slow_submission.messages[-1] == (
-        f"Submitted {plural(len(labels), 'cluster job')} on alpha"
-    )
+    assert slow_submission.messages[-1] == (f"Submitted {plural(len(labels), 'job')}")
 
 
 @pytest.mark.parametrize(
@@ -2983,10 +2981,7 @@ def test_a_cancel_asked_for_while_a_job_is_submitted_is_sent_once_it_has_a_job_i
         assert "Cancellation requested for 1 job" in slow_submission.messages
         submitted = 3
     # Never only "Submitted": the cancel asked for is named until the scheduler confirms it.
-    assert (
-        f"Submitted {submitted} cluster jobs on alpha; cancellation requested for 1 job"
-        in slow_submission.messages
-    )
+    assert f"Submitted {submitted} jobs; cancelling 1" in slow_submission.messages
     assert slow_submission.messages[-1] == "Cancelled cluster job b"
     assert slow_submission.warnings == []
 
@@ -3020,7 +3015,7 @@ def test_a_cancel_reaches_the_cluster_while_the_submission_failure_is_shown(
     confirmed = cancel == "confirmed"
     assert seen == [([("cancel", "4242")], "cancelled" if confirmed else "queued")]
     assert _cancels(cluster_worker) == [("cancel", "4242")]
-    summary = "Submitted 1 cluster job on alpha; cancellation requested for 1 job"
+    summary = "Submitted 1 job; cancelling 1"
     if not confirmed:
         # It may still run, so it stays active; the failure is reported once.
         assert slow_submission.warnings == [

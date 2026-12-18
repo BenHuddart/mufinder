@@ -474,12 +474,8 @@ def test_submit_reports_rows_left_out_of_a_mixed_selection(tmp_path: Path) -> No
     controller.submit(["a", "b", "c"], target="cluster")
 
     (_jobs, local_extras), (_cluster_jobs, cluster_extras) = local.calls[0], cluster.calls[0]
-    assert local_extras["success_message"](1) == (
-        "Submitted 1 local job; skipped 2 selected rows that were not ready"
-    )
-    assert cluster_extras["success_message"](1, "hpc") == (
-        "Submitted 1 cluster job on hpc; skipped 2 selected rows that were not ready"
-    )
+    assert local_extras["success_message"](1) == ("Submitted 1 job; skipped 2 rows")
+    assert cluster_extras["success_message"](1, "hpc") == ("Submitted 1 job; skipped 2 rows")
 
 
 def test_submit_reports_a_single_skipped_row_in_the_singular(tmp_path: Path) -> None:
@@ -495,9 +491,7 @@ def test_submit_reports_a_single_skipped_row_in_the_singular(tmp_path: Path) -> 
 
     controller.submit(["a", "b"], target="local")
 
-    assert local.calls[0][1]["success_message"](1) == (
-        "Submitted 1 local job; skipped 1 selected row that was not ready"
-    )
+    assert local.calls[0][1]["success_message"](1) == ("Submitted 1 job; skipped 1 row")
 
 
 def test_submit_skipped_report_goes_on_the_last_group_only(tmp_path: Path) -> None:
@@ -1331,8 +1325,8 @@ def test_a_row_whose_files_cannot_be_updated_stays_and_the_others_go(
 
 
 _STRANDED_NOTE = (
-    "The output of {count} being removed may still be on SCARF and has not been retrieved. Removing does not retrieve "
-    "it; use Check now or Refresh queue first to keep the {result}."
+    "The {result} of {count} being removed {verb} not in the project yet. Removing does not "
+    "fetch {them} from SCARF; use 'Check now' or 'Refresh queue' first to keep {them}."
 )
 
 
@@ -1341,16 +1335,20 @@ _STRANDED_NOTE = (
     [
         ((), ["a", "b"], ""),
         (("a",), ["b"], ""),
-        (("a",), ["a"], _STRANDED_NOTE.format(count="1 job", result="result")),
+        (
+            ("a",),
+            ["a"],
+            _STRANDED_NOTE.format(count="1 job", result="result", verb="is", them="it"),
+        ),
         (
             ("a",),
             ["a", "b"],
-            _STRANDED_NOTE.format(count="1 job", result="result"),
+            _STRANDED_NOTE.format(count="1 job", result="result", verb="is", them="it"),
         ),
         (
             ("a", "b"),
             ["a", "b"],
-            _STRANDED_NOTE.format(count="2 jobs", result="results"),
+            _STRANDED_NOTE.format(count="2 jobs", result="results", verb="are", them="them"),
         ),
     ],
 )
