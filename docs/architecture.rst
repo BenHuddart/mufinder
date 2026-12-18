@@ -344,7 +344,7 @@ defined by two of these modules, and a pinned count may only fall.
        of clipping (``ElidingComboBox``), and the break points that let a
        word-wrapped label wrap a word too long for its line (``breakable``)
    * - ``mufinder.app.page_layout``
-     - The header every navigator page opens with (``PageHeader``): the
+     - The header every stage page and the Journal open with (``PageHeader``): the
        page's title over the line saying what it is for, with an optional
        widget on the right (the project-defaults strip, the Journal's
        controls), its text at the top however tall the page makes it. A page
@@ -353,7 +353,8 @@ defined by two of these modules, and a pinned count may only fall.
        entry: a stage page reads it from the stage catalogue (``stage_spec``,
        ``stage_info``, ``stage_group``) rather than typing it again, and
        ``tests/app/test_page_header_baseline.py`` checks the title and place
-       of every page the navigator opens.
+       of each. Project Home, titled with the project's name, and a comparison
+       table, titled by its editable name, keep their own layouts.
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of

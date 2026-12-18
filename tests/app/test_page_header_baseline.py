@@ -11,7 +11,7 @@ row opens a tab of the Analysis page, whose title stays ``Analysis``.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
 
 from mufinder.app.page_layout import PageHeader
 from mufinder.app.project_navigator import RowKind
@@ -26,7 +26,7 @@ def _position(widget, area) -> QPoint:
 
 
 def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
-    project_with_host, qapp
+    restore_app_theme, project_with_host, qapp
 ) -> None:
     window, _service, _document = project_with_host
     window.resize(1280, 900)
@@ -51,8 +51,8 @@ def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
                 if header.subtitle_label.isVisible()
                 else -1
             )
-            # The title's text sits at the top of the header: its label is no taller than its text.
-            assert header.title_label.height() == header.title_label.sizeHint().height(), row.route
+            # The title's text sits at the top of its label, however tall the header is.
+            assert header.title_label.alignment() & Qt.AlignmentFlag.AlignTop, row.route
             # The page's content starts right under the header: it takes no spare height.
             needed = (
                 header.heightForWidth(header.width())
@@ -60,7 +60,7 @@ def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
                 else header.sizeHint().height()
             )
             assert header.height() == needed, row.route
-            seen[row.route] = (header.title_label.text(), _position(header, area), gap)
+            seen[row.route] = (header.title_label.text(), _position(header.title_label, area), gap)
             assert header.title_label.text() == row.label, row.route
     finally:
         window.hide()
@@ -83,7 +83,9 @@ def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
         "provenance_log",
     }
     places = {route: position for route, (_title, position, _gap) in seen.items()}
-    assert set(places.values()) == {QPoint(margins.left(), margins.top())}, places
+    assert set(places.values()) == {QPoint(margins.left(), margins.top())}, {
+        r: p for r, p in places.items() if p != QPoint(margins.left(), margins.top())
+    }
     gaps = {route: gap for route, (_title, _position, gap) in seen.items() if gap >= 0}
     assert len(set(gaps.values())) == 1, gaps
 

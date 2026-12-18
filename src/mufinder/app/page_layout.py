@@ -9,7 +9,7 @@ the page's navigator entry, read from the stage catalogue
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from mufinder.app.theme import SPACING, style_section_subtitle, style_section_title
 
@@ -46,10 +46,13 @@ class PageHeader(QWidget):
         text.setSpacing(0)
         text.addWidget(self.title_label)
         text.addWidget(self.subtitle_label)
-        # Height the header has to spare (beside a taller trailing widget) goes under
-        # the subtitle's text, so the title and subtitle keep to the top.
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # Height the header has to spare (beside a taller trailing widget) goes to the
+        # subtitle, or to the title when there is none; both draw their text at the top.
+        for label in (self.title_label, self.subtitle_label):
+            label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        policy = self.subtitle_label.sizePolicy()
+        policy.setVerticalStretch(1)
+        self.subtitle_label.setSizePolicy(policy)
 
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
