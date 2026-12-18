@@ -509,7 +509,9 @@ reported and while the window is not closing, the cancel goes through
 ``ClusterController.cancel`` with that ID and the job's cluster, as any cancel
 does: ``job_cancelled`` ends the job, and a refusal, a lost connection or
 another cluster is reported by ``cancels_failed``. The report records the
-submitted jobs in the journal, autosaves and shows its status bar summary,
+submitted jobs in the journal, autosaves when a job of the batch changed state
+(submitted, failed, cancelled or given up on, also when none was sent; a
+submission that changed no job writes nothing) and shows its status bar summary,
 which adds ``cancellation requested for N jobs``, before any of its warnings
 runs an event loop, so the scheduler's answer is recorded and shown after
 them.
@@ -721,6 +723,17 @@ run on the GUI thread inside ``closeEvent`` and write atomically
 so the project file is complete before the process ends; the worker never
 writes the project.
 
+Once the window has closed, the submission opens nothing more. Its report
+records and saves its jobs as above, but shows no warning: each failure is
+already on its job, ended with ``submission`` and the error, and opening the
+project shows it. A check it still had to make starts nothing on the stopped
+worker, a prompt it still had to ask is answered with its safe choice, and a
+submission whose checks the close interrupted writes and sends nothing. A
+later group of the same submission (the second charge state of a muon
+relaxation) is not submitted, so its jobs stay as they were. A window shown
+then would cancel the application's quit on its last window, and the process
+would run on with no window.
+
 What an operation the close cut short leaves in the saved project:
 
 - A check or download: the jobs keep what the last applied check gave them,
@@ -743,7 +756,10 @@ What an operation the close cut short leaves in the saved project:
   its monitor message (``last_status_message``, source ``submission``), which
   the status tooltip shows. Its remote folder is kept.
 
-  - A job still ``submitting`` stays so. On the next open it is not being
+  - A job still ``submitting`` stays so, also when an earlier job of its
+    batch was submitted and the report saves after the close: the batch's
+    end cancels the jobs it has no result for, but not one the close found
+    in hand (``ClusterController.jobs_sent_when_closing``). On the next open it is not being
     submitted any more, so it gets the ``no_job_id`` marker (*"no scheduler
     job ID was recorded"*); a check with no scheduler job ID keeps the note
     beside the marker rather than replacing it, and a requested check reads
