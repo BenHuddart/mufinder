@@ -30,15 +30,18 @@ from mufinder.app.export_dialogs import (
     report_export_saved,
     write_export,
 )
+from mufinder.app.icons import IconLabel, disclosure_icon
 from mufinder.app.page_layout import PageHeader
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
+    INLINE_HELP_ICON_SIZE,
     ROUND_RADIUS,
     SPACING,
     card_margins,
     make_empty_state_label,
     page_margins,
     reading_scroll_area,
+    scaled_to_text,
 )
 from mufinder.app.workflow_table_utils import create_workflow_table, fill_workflow_table
 from mufinder.domain.models import ProvenanceRecord
@@ -54,8 +57,6 @@ from mufinder.services.journal import (
     stamp_label,
 )
 
-_COLLAPSED_CHEVRON = "▸"
-_EXPANDED_CHEVRON = "▾"
 #: Left of the title and the lines under it: the stamp dot and the gap after it.
 _TEXT_INDENT = 2 * ROUND_RADIUS.journal_stamp + SPACING.sm
 #: What the page says when it has nothing to show, by whether ``Findings only`` is ticked.
@@ -119,8 +120,11 @@ class _JournalCard(QFrame):
         meta.setObjectName("journalWorkflowLabel")
         header.addWidget(meta, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self._chevron = QLabel(_COLLAPSED_CHEVRON, self._header)
+        self._chevron = IconLabel(
+            disclosure_icon(False, quiet=True), scaled_to_text(INLINE_HELP_ICON_SIZE), self._header
+        )
         self._chevron.setObjectName("journalChevron")
+        self._chevron.setAccessibleName("Collapsed")
         header.addWidget(self._chevron, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self._header)
 
@@ -151,7 +155,8 @@ class _JournalCard(QFrame):
             self.refresh_open_button()
         self._title.setWordWrap(expanded)
         self._body.setWordWrap(expanded)
-        self._chevron.setText(_EXPANDED_CHEVRON if expanded else _COLLAPSED_CHEVRON)
+        self._chevron.set_icon(disclosure_icon(expanded, quiet=True))
+        self._chevron.setAccessibleName("Expanded" if expanded else "Collapsed")
         self._sync_accessible_description()
         self.expanded_changed.emit(expanded)
 

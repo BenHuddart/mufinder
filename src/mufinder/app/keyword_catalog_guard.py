@@ -12,8 +12,10 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QSettings
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QCheckBox, QMessageBox, QPushButton, QWidget
 
+from mufinder.app.icons import icon
 from mufinder.app.keyword_catalog_notice import (
     NO_CATALOG_HEADLINE,
     STARTUP_PROMPT_SUMMARY,
@@ -65,7 +67,10 @@ class KeywordCatalogGuard(QObject):
         status = keyword_catalog_status()
         label = catalog_short_label(status)
         needs_attention = status.is_starter or bool(status.issue)
-        self.status_button.setText(f"⚠ {label}" if needs_attention else label)
+        self.status_button.setText(label)
+        # The warning icon marks a catalog that needs attention; the name says it too.
+        self.status_button.setIcon(icon("warning") if needs_attention else QIcon())
+        self.status_button.setAccessibleName(f"Warning: {label}" if needs_attention else label)
         self.status_button.setToolTip(
             f"{catalog_detail_text(status)}\n\nClick to open CASTEP setup."
         )

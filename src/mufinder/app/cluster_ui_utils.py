@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
 
 from mufinder.app import workflow_table_utils
-from mufinder.app.workflow_table_utils import make_message_box_resizable
+from mufinder.app.workflow_table_utils import make_message_box_resizable, set_message_box_details
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
 from mufinder.app.cluster_controller import (
     CANCEL_CONNECTION_LOST,
@@ -71,8 +71,10 @@ def show_detailed_warning(
     box.setText(summary.strip())
     if checks:
         box.setInformativeText("\n".join(f"• {check}" for check in checks))
+    ok_button = box.addButton(QMessageBox.StandardButton.Ok)
+    box.setDefaultButton(ok_button)
     if details and details.strip():
-        box.setDetailedText(details.strip())
+        set_message_box_details(box, details.strip())
     box.exec()
 
 

@@ -324,8 +324,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.main`` installs the fallback hook for ``app.exec()`` and
        uninstalls it when the event loop ends.
    * - ``mufinder.app.cluster_ui_utils``
-     - The one warning box with a ``Details`` section
-       (``show_detailed_warning``): a short summary in MuFinder's words, the
+     - The one warning box with details (``show_detailed_warning``, through
+       ``set_message_box_details``): a short summary in MuFinder's words, the
        things to check as bullets, and the raw error or a long list collapsed
        under ``Details``, never leading the message. ``WarningText`` carries
        those three parts; ``format_cluster_connection_error`` builds one for
@@ -396,7 +396,12 @@ defined by two of these modules, and a pinned count may only fall.
        delete, remove, cancel or dismiss; ``confirm_choice`` for a
        question with other or more answers; no Yes/No buttons; the sentences
        for a removal's cancelled or kept jobs, ``cancelled_jobs_text`` and
-       ``kept_jobs_text``), selection feedback
+       ``kept_jobs_text``), a message box's details
+       (``set_message_box_details``, the only caller of ``setDetailedText``: a
+       ``Show details…`` / ``Hide details`` toggle that is never the default,
+       so Enter presses the box's default and Space opens the details, which
+       wrap and scroll in a bounded area, and the open box kept inside the
+       screen's available area), selection feedback
        (``SelectionFeedback``, ``selected_table_rows``), wiring a job table
        into its page (``wire_job_table`` binds the row menu, the selection
        feedback for the page's shared count label and run and remove buttons,
@@ -579,11 +584,16 @@ defined by two of these modules, and a pinned count may only fall.
        the module maps each role to a Lucide outline SVG bundled in
        ``mufinder/assets/icons`` and tints it from the theme palette when it
        paints: the text colour, the muted text colour for quiet help, a job
-       state's colour for the dashboard summary, and ``text_disabled`` for a
-       disabled control. Row removal and the Job Dashboard's dismiss share the
-       × icon. The stage seals (``workflow_stage_icon``) are the only glyphs
-       drawn in code. No page takes an icon from the desktop theme or
-       ``QStyle``.
+       state's colour for the dashboard summary, the theme's ``warning`` and
+       ``danger`` colours for the warning and error icons, and
+       ``text_disabled`` for a disabled control. Row removal, the Job
+       Dashboard's dismiss and a line edit's clear button share the × icon.
+       An icon shown on its own, not on a button (the Journal card's chevron),
+       is an ``IconLabel``. The stage seals (``workflow_stage_icon``) are the
+       only glyphs drawn in code. No page takes an icon from the desktop theme
+       or ``QStyle``: the base style in ``mufinder.app.theme`` answers Qt's own
+       requests, every message box's and a line edit's clear button, with the
+       family's icons.
    * - ``mufinder.app.help_bubble``
      - The help icon that explains a control in place (``help_button``): a
        small muted glyph at body-text height, flat until hover
@@ -4239,8 +4249,8 @@ opened through ``mufinder.app.workflow_dialogs``):
   default stores ``None`` for that row and clears the keyword via
   ``ParamTemplate.cleared_keywords`` so the rendered ``.param`` omits it.
 - Each parameter has a help dialog sourced from the keyword metadata, opened
-  by the ``ⓘ`` beside its name, a Tab stop of its own.
-- Each parameter's ``ⓘ`` and ``Reset`` buttons, and the remove button of a
+  by the info button (the ``info`` icon) beside its name, a Tab stop of its own.
+- Each parameter's info and ``Reset`` buttons, and the remove button of a
   parameter added with ``+ Add parameter``, are named for screen readers after
   the keyword as the row shows it: ``Info on Cutoff Energy``, ``Reset Cutoff
   Energy`` (``Reset Basis Precision or Cutoff Energy`` for a pair), and
@@ -4275,7 +4285,7 @@ reader sees, through ``breakable``) only when that name is wider than a whole
 line; the tooltip breaks such a name the same way. The dialog's opening size is clamped to the screen (``clamped_size``), and its
 minimum width follows its parameter table (reserving room for the vertical
 scroll bar and frame/viewport margins, capped to the available screen width) so
-every visible row's ``ⓘ``, ``Reset`` and remove controls stay on show without
+every visible row's info, ``Reset`` and remove controls stay on show without
 a sideways scroll whenever the table fits the screen. Its minimum
 height is its layout's least height at the dialog's width, so a narrower dialog
 grows taller rather than draw this line, or any other wrapped line, over the
@@ -4613,6 +4623,14 @@ each platform's native look:
   do not re-create their icons on a theme change. A disabled icon is drawn in
   ``text_disabled``. One icon per role is shared by every widget that shows it,
   and each SVG file is read once, on first use.
+- Message boxes show the family's icons, not the desktop's: the base style
+  (Fusion in a ``QProxyStyle``) answers ``standardIcon`` for information
+  (``info``, in the ink), warning (``triangle-alert``, in ``warning``), error
+  (``circle-x``, in ``danger``) and question (``circle-question-mark``, in the
+  ink), and for a line edit's clear button (``x``). This covers every box, the
+  static ``QMessageBox.warning`` and its siblings included, with no code at the
+  call. A box asks its style again on a theme change, so an open box takes the
+  new theme's colours.
 - Standard dialog buttons (``OK``, ``Cancel``, ``Yes``, ``No`` and the rest, in
   every ``QDialogButtonBox`` and ``QMessageBox``) carry no icon, whatever the
   platform theme asks for. The app stylesheet sets
@@ -4631,7 +4649,7 @@ each platform's native look:
   and the safe default of a destructive question stays the one filled. A dialog
   whose box holds only ``Close`` or ``Cancel``, or that has no box, keeps Qt's
   behaviour, since an action outside the box (``Calculate``) is its answer.
-  ``confirm_destructive`` and ``confirm_choice`` keep ``Show Details…`` from
+  ``set_message_box_details`` keeps a box's ``Show details…`` toggle from
   becoming the default, and ``ask_selection_scope`` does the same for both
   scope answers of a destructive action. Other dialogs need no code of their own.
 - In a dialog, Enter presses the default button, the filled one, and Space

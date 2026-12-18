@@ -15,8 +15,8 @@ import sys
 from matplotlib.figure import Figure
 import pytest
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeyEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, QSize, Qt
+from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -823,6 +823,80 @@ def test_apply_theme_keeps_dialog_standard_buttons_plain(qapp, mode) -> None:
         theme_module._BASE_STYLE_APP = None  # so apply_theme installs its base style again
         theme_module.apply_theme(qapp, previous_mode)
         qapp.setStyleSheet(previous_sheet)
+
+
+def _icon_colour_count(pixmap, colour: str) -> int:
+    """Count the opaque pixels of ``pixmap`` within a small tolerance of ``colour``."""
+
+    target = QColor(colour)
+    image = pixmap.toImage()
+    return sum(
+        1
+        for x in range(image.width())
+        for y in range(image.height())
+        if (pixel := image.pixelColor(x, y)).alpha() > 230
+        and max(
+            abs(pixel.red() - target.red()),
+            abs(pixel.green() - target.green()),
+            abs(pixel.blue() - target.blue()),
+        )
+        <= 12
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "role", "colour"),
+    [
+        (QMessageBox.Icon.Information, "info", "text_primary"),
+        (QMessageBox.Icon.Warning, "warning", "warning"),
+        (QMessageBox.Icon.Critical, "error", "danger"),
+        (QMessageBox.Icon.Question, "question", "text_primary"),
+    ],
+    ids=["information", "warning", "error", "question"],
+)
+@pytest.mark.parametrize("first", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_a_message_box_shows_the_familys_icon_and_follows_a_theme_change(
+    restore_app_theme, kind, role, colour, first
+) -> None:
+    from mufinder.app.icons import icon
+
+    second = (
+        theme_module.THEME_DARK if first == theme_module.THEME_LIGHT else theme_module.THEME_LIGHT
+    )
+    theme_module.apply_theme(restore_app_theme, first)
+    box = QMessageBox(kind, "Title", "Text")
+    try:
+        box.show()
+        QApplication.processEvents()
+        shown = box.findChild(QLabel, "qt_msgboxex_icon_label").pixmap()
+        family = icon(role).pixmap(shown.deviceIndependentSize().toSize(), shown.devicePixelRatio())
+        assert shown.toImage() == family.toImage()
+        before = getattr(theme_module.current_palette(), colour)
+        assert _icon_colour_count(shown, before) > 0
+
+        # The box is open while the theme changes: its icon takes the new colour.
+        theme_module.apply_theme(restore_app_theme, second)
+        QApplication.processEvents()
+        after = getattr(theme_module.current_palette(), colour)
+        repainted = box.findChild(QLabel, "qt_msgboxex_icon_label").pixmap()
+        assert _icon_colour_count(repainted, after) > 0
+        assert _icon_colour_count(repainted, before) == 0
+    finally:
+        box.close()
+        box.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_a_line_edits_clear_button_is_the_familys_cross(restore_app_theme) -> None:
+    from mufinder.app.icons import icon
+
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    edit = QLineEdit()
+    edit.setClearButtonEnabled(True)
+    (clear,) = [action for action in edit.findChildren(QAction) if not action.icon().isNull()]
+    size = QSize(16, 16)
+
+    assert clear.icon().pixmap(size, 1.0).toImage() == icon("remove").pixmap(size, 1.0).toImage()
 
 
 def test_feature_dialog_stylesheet_emphasises_radio_buttons_on_request(qapp) -> None:
@@ -2857,7 +2931,7 @@ on_modal("Remove row")
 results["remove_row_removed"] = wtu.confirm_destructive(
     None, "Remove row", "Remove 1 row?", accept_label="Remove row"
 )
-on_modal("Show Details")
+on_modal("Show details")
 results["details_removed"] = wtu.confirm_destructive(
     None, "Remove", "Remove 2 rows?", accept_label="Remove 2 rows", detailed_text="a\\nb"
 )
@@ -2921,7 +2995,7 @@ def test_enter_on_a_focused_button_presses_the_default_under_the_gtk_theme(tmp_p
 
     # Tab to the destructive answer, then Enter: the filled Cancel is pressed.
     assert results["remove_row_removed"] is False
-    # Enter on Show Details presses the default too, and closes the box.
+    # Enter on Show details… presses the default too, and closes the box.
     assert results["details_removed"] is False
     assert "left_open" not in results
     # Enter on a helper beside OK presses OK.
