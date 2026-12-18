@@ -53,6 +53,7 @@ from mufinder.app.energy_barriers_widget import (
     EnergyBarrierSourceRow,
     EnergyBarriersWidget,
 )
+from mufinder.app.workflow_table_utils import RUN_SELECTED_CLUSTER_TEXT, RUN_SELECTED_LOCAL_TEXT
 from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import (
     HopSymmetry,
@@ -354,6 +355,29 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
     # The table has the focus, on the row that took the removed row's place.
     assert widget._sources_table.hasFocus()
     assert widget.selected_source_keys() == ["path-b"]
+    widget.close()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+def test_energy_barriers_delete_keys_on_a_run_button_remove_the_selected_hop(
+    qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    removed = _remove_through_controller(widget)
+    open_and_take_focus(widget)
+    widget._sources_table.selectRow(0)
+    button = widget._submit_neb_cluster_button
+    assert widget._sources_group.isAncestorOf(button)
+    button.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(button, key)
+
+    assert removed == [["path-a"]]
     widget.close()
 
 
@@ -2943,6 +2967,101 @@ def test_energy_barriers_main_window_1160x776_keeps_the_viewer_large(
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_energy_barriers_1160x776_keeps_the_viewer_large_with_a_job_listed(
+    restore_app_theme, qapp, tmp_path: Path
+) -> None:
+    """With a job listed the Job Dashboard is open, and the viewer still keeps 350 px.
+
+    The run buttons end the Hops row rather than taking a box of their own, so
+    the open tray is the only thing that shares the height with the viewer.
+    """
+
+    from mufinder.app.main_window import MainWindow
+    from mufinder.services.project_service import ProjectService
+    from tests.support.dashboard import add_dashboard_job
+
+    project_dir = tmp_path / "eb_small"
+    ProjectService().create_project(project_dir, "Energy Barriers small")
+    host = host_structure()
+    window = MainWindow()
+    try:
+        assert window.open_project(project_dir) is True
+        add_dashboard_job(ProjectService(), window._document, "j0", "failed")
+        window._refresh_jobs_table()
+        window.resize(1160, 776)
+        window.show()
+        for _ in range(4):
+            qapp.processEvents()
+        assert window.show_page("energy_barriers") is True
+        eb = window._energy_barriers_view
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key=f"p{index}",
+                    hop=f"Site 1 → Site {index + 2}",
+                    path_length="1.719 Å",
+                    status="completed",
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="+1263 meV",
+                    barrier_forward_zpe="−1048 meV",
+                    barrier_reverse="+1000 meV",
+                    method="NEB",
+                    band_key=f"band-{index}",
+                    configured=True,
+                )
+                for index in range(6)
+            ]
+        )
+        eb._sources_table.selectRow(0)
+        eb.set_hop_card(_card_model("p0", configure=True, save_peak=True))
+        eb.set_neb_preview(
+            image_rows=[
+                EnergyBarrierPreviewImageRow(
+                    label=f"Image {index + 1}",
+                    distance=f"{index * 0.05:.3f} Å",
+                    energy=f"{index * 5} meV",
+                    distance_value=index * 0.05,
+                    energy_value=index * 0.005,
+                )
+                for index in range(12)
+            ],
+            structures=[host] * 12,
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        assert not window._job_tray.is_collapsed()
+        assert window._job_tray.dock.height() > window._job_tray.dock.minimumSizeHint().height()
+        assert eb._preview_viewer.width() >= 560
+        assert eb._preview_viewer.height() >= 350
+
+        # At the smallest window the Hops row keeps all five buttons whole on one line.
+        window.resize(window.minimumSizeHint())
+        for _ in range(4):
+            qapp.processEvents()
+        row = [
+            eb._add_hops_button,
+            eb._batch_configure_button,
+            eb._remove_sources_button,
+            eb._submit_neb_local_button,
+            eb._submit_neb_cluster_button,
+        ]
+        assert [button.text() for button in row[3:]] == [
+            RUN_SELECTED_LOCAL_TEXT,
+            RUN_SELECTED_CLUSTER_TEXT,
+        ]
+        group = eb._sources_group.contentsRect()
+        for left, right in zip(row, row[1:], strict=False):
+            assert left.geometry().right() < right.geometry().left()
+            assert left.geometry().top() == right.geometry().top()
+        for button in row:
+            assert button.isVisible()
+            assert button.width() >= button.sizeHint().width()
+            assert group.contains(button.geometry())
+    finally:
+        window.hide()
+        window.close()
 
 
 def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(

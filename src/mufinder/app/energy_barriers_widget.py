@@ -1026,11 +1026,14 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         actions.addWidget(self._add_hops_button)
         actions.addWidget(self._batch_configure_button)
-        actions.addWidget(self._submit_neb_local_button)
-        actions.addWidget(self._submit_neb_cluster_button)
         actions.addWidget(self._remove_sources_button)
         actions.addStretch(1)
         actions.addWidget(self._selection_count_label)
+        # The one job page with no Run Jobs box: a box under the table would cost the
+        # viewer its height whenever the Job Dashboard lists jobs, so the run buttons
+        # end the Hops row.
+        actions.addWidget(self._submit_neb_local_button)
+        actions.addWidget(self._submit_neb_cluster_button)
         sources_layout.addLayout(actions)
 
         self._sources_feedback = SelectionFeedback(

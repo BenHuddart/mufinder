@@ -1614,7 +1614,7 @@ def test_every_workflow_page_can_select_a_job_row(main_window, tmp_path: Path) -
 
 
 @pytest.mark.parametrize("open_before_showing", [False, True])
-def test_an_empty_dashboard_opens_one_row_tall(
+def test_an_empty_dashboard_opens_as_its_strip(
     main_window, qapp, tmp_path: Path, open_before_showing: bool
 ) -> None:
     # The dock stays hidden until a project opens, which may be after the first show.
@@ -1629,14 +1629,16 @@ def test_an_empty_dashboard_opens_one_row_tall(
         if not open_before_showing:
             assert window.open_project(root)
 
-        table = window._job_dashboard.table
-        row_height = table.verticalHeader().defaultSectionSize()
-        # The fit applies on a later pass of the event loop, once the show is laid out.
+        dock = window._job_tray.dock
+        strip = dock.minimumSizeHint().height()
+        # The tray is placed on a later pass of the event loop, once the show is laid out.
         for _attempt in range(100):
-            if table.viewport().height() == row_height:
+            if dock.isVisible() and dock.height() == strip:
                 break
             QTest.qWait(20)
-        assert table.viewport().height() == row_height
+        # With no jobs to list, only the strip shows.
+        assert dock.height() == strip
+        assert window._job_dashboard.table.isHidden()
     finally:
         window.hide()
 

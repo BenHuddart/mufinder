@@ -206,7 +206,10 @@ The ``Hops`` table
   One row per hop, sorted by its sites as the ``Hop`` column names them,
   then by length, with a finished band whose hop is no
   longer generated listed after them (see `Path generation and assumptions`_
-  for the columns). The batch buttons and ``Add hops…`` sit below it.
+  for the columns). ``Add hops…``, ``Configure…`` and ``Remove selected`` sit
+  below it, with ``Run all locally`` and ``Run all on cluster`` at the right
+  of the same row. This page has no ``Run Jobs`` box: one under the table
+  would take height from the viewer whenever the Job Dashboard lists jobs.
 
 The viewer
   Shows the current hop: before its band, the pristine supercell framed on the

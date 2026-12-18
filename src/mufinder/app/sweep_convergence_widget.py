@@ -70,7 +70,7 @@ import shiboken6
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import guard_action, run_guarded_action
-from mufinder.app.page_layout import PageHeader
+from mufinder.app.page_layout import PageHeader, run_jobs_box
 from mufinder.app.convergence_types import (
     ROWS_FROM_DEFINITION_FIELD,
     SWEEP_FORMS_FIELD,
@@ -1077,17 +1077,7 @@ class SweepConvergenceWidget(QWidget):
         sweep_layout.addLayout(controls_row)
         layout.addWidget(sweep_group, 1)
 
-        run_group = QGroupBox("Run Jobs")
-        run_layout = QVBoxLayout(run_group)
-        run_layout.setContentsMargins(10, 8, 10, 8)
-        run_layout.setSpacing(6)
-        run_row = QHBoxLayout()
-        run_row.setSpacing(8)
-        run_row.addStretch(1)
-        run_row.addWidget(self._run_local_button)
-        run_row.addWidget(self._run_cluster_button)
-        run_layout.addLayout(run_row)
-        layout.addWidget(run_group)
+        layout.addWidget(run_jobs_box((self._run_local_button, self._run_cluster_button)))
 
     def _connect_signals(self) -> None:
         self._add_button.clicked.connect(
