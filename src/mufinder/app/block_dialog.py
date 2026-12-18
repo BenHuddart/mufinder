@@ -38,15 +38,13 @@ def summarize_block_value(spec: KeywordSpec, value: BlockSection | None) -> str:
         return "Not set"
 
     schema = spec.block_schema
+    prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
     if schema is not None and schema.summary_mode == "matrix3":
-        prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
         return f"{prefix}3x3 matrix"
     if schema is not None and schema.summary_mode == "matrix2":
-        prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
         return f"{prefix}2-row matrix"
 
     row_count = len(value.rows)
-    prefix = f"{unit_display_text(value.unit)} " if value.unit else ""
     noun = "row" if row_count == 1 else "rows"
     return f"{prefix}{row_count} {noun}"
 

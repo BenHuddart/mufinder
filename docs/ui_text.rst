@@ -113,9 +113,11 @@ Units and terms
 - A CASTEP keyword's unit is shown through ``unit_display_text`` in
   ``mufinder.castep_io.gui_metadata``, which turns CASTEP's token into the form
   above (``1/ang`` as ``Å⁻¹``, ``eV/ang`` as ``eV/Å``, ``cm-1`` as ``cm⁻¹``) and
-  shows a token it does not list as written. The screen is all it changes:
-  ``.cell`` and ``.param`` files, parsed output, saved projects and exported
-  files keep the token, and a field where a unit is typed takes CASTEP's token.
+  shows a token it does not list as written. ``.cell`` and ``.param`` files, parsed
+  output, saved calculation parameters and exported files keep the token, and a
+  field where a unit is typed takes CASTEP's token. Text the app builds for
+  display and saves as it reads, such as a comparison table's parameter
+  differences, is saved in the display form.
 - CASTEP's own names keep their form where the app shows CASTEP's output, such
   as ``dE/ion`` in the geometry table; their units follow the rule above.
 - Terms are spelled one way: ``k-point``, ``cutoff``, ``supercell`` and

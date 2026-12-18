@@ -1117,6 +1117,13 @@ UNIT_TEXT_SINKS = frozenset(
 )
 
 
+def _names_a_spec(node: ast.expr) -> bool:
+    """Whether ``node`` is ``spec``, ``x_spec``, ``self.spec`` or ``self._spec``."""
+
+    name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
+    return isinstance(name, str) and (name.lstrip("_") == "spec" or name.endswith("_spec"))
+
+
 def _raw_keyword_units(source: str) -> list[int]:
     """Lines where a keyword spec's CASTEP unit token reaches the screen as written.
 
@@ -1140,8 +1147,7 @@ def _raw_keyword_units(source: str) -> list[int]:
             for candidate in candidates
             if isinstance(candidate, ast.Attribute)
             and candidate.attr == "unit"
-            and isinstance(candidate.value, ast.Name)
-            and (candidate.value.id == "spec" or candidate.value.id.endswith("_spec"))
+            and _names_a_spec(candidate.value)
         )
     return lines
 
@@ -1153,9 +1159,11 @@ def test_raw_keyword_unit_check_flags_spec_units() -> None:
         "QLabel(unit_display_text(spec.unit))\n"
         "item.setText(other_spec.unit)\n"
         "edit.setText(value.unit)\n"
+        "QLabel(self.spec.unit)\n"
+        "item.setText(self._spec.unit)\n"
     )
 
-    assert sorted(_raw_keyword_units(source)) == [1, 2, 4]
+    assert sorted(_raw_keyword_units(source)) == [1, 2, 4, 6, 7]
 
 
 def test_keyword_units_are_shown_through_the_display_map() -> None:

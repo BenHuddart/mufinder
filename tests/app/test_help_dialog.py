@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QLabel, QTextEdit
 
-from mufinder.app.help_dialog import ParameterHelpDialog, exclusive_sentence
+from mufinder.app.help_dialog import ParameterHelpDialog, exclusive_sentence, parameter_help_summary
 from mufinder.castep_io.schema import KeywordSpec, get_keyword_spec
 
 # Catalog internals the Info dialog never shows.
@@ -113,14 +113,11 @@ def test_info_for_a_block_reads_plainly(qapp) -> None:
     dialog.close()
 
 
-def test_info_shows_the_unit_in_ui_form(qapp) -> None:
+def test_info_shows_the_unit_in_ui_form() -> None:
     spec = get_keyword_spec("param", "geom_force_tol")
     assert spec is not None and spec.unit == "eV/ang"
 
-    dialog = ParameterHelpDialog(spec)
-
-    assert "Unit: eV/Å" in _summary(dialog)
-    dialog.close()
+    assert "Unit: eV/Å" in parameter_help_summary(spec)
 
 
 def test_info_for_an_exclusive_keyword_names_the_alternative(qapp) -> None:

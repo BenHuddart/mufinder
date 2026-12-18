@@ -2318,7 +2318,8 @@ defined by two of these modules, and a pinned count may only fall.
        summaries, the geometry table, comparison tables, the Journal and the
        site browser alike; and whether a keyword's label already names its
        unit (``keyword_unit_in_label``). Display only: files, parsed values and
-       saved projects keep CASTEP's token.
+       saved calculation parameters keep CASTEP's token; a comparison table
+       saves its parameter differences as displayed.
    * - ``mufinder.castep_io.continuation``
      - What a job continued from its checkpoint applies: the settings runs
        showed to apply, by the run's task (``RELAXATION_CONTINUATION_SETTINGS``,
