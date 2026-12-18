@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -28,18 +27,13 @@ from mufinder.app.uep_types import UepConfig, UepRunState, UepSourceRow
 from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell, write_param
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
-from tests.support.job_tables import answer_parameter_dialogs, parameter_rows
-from tests.support.parameter_dialogs import check_dialog_names_rows, overlaps_at_the_shortest
+from tests.support.job_tables import answer_parameter_dialogs
+from tests.support.parameter_dialogs import check_dialog_names_rows
 from tests.support.qt import click_button, record_warnings, select_table_rows
-from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
-    trigger,
 )
 from tests.support.structures import si_pair_host
 
@@ -226,29 +220,6 @@ def test_a_uep_row_that_chose_fine_over_the_project_cutoff_keeps_it(qapp, monkey
     assert _run_and_render_params(widget, monkeypatch, project_cutoff=700.0) == {
         "source_01": ["BASIS_PRECISION : FINE", "ELEC_ENERGY_TOL : 1e-06 eV"]
     }
-
-
-def test_the_uep_dialog_shows_the_shared_rows_first_with_fine_chosen(qapp, monkeypatch) -> None:
-    widget = UEPWidget()
-    widget._add_row()
-    seen: dict[str, object] = {}
-
-    def _look(dialog: ParameterDialog) -> None:
-        seen["shown"] = parameter_rows(dialog)
-        seen["values"] = dialog.collect_values()
-
-    answer_parameter_dialogs(monkeypatch, on_open=_look, accept=False)
-    click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
-
-    assert seen["shown"][:4] == [
-        "basis_precision",
-        "cut_off_energy",
-        "elec_energy_tol",
-        "kpoint_mp_grid",
-    ]
-    assert seen["values"]["basis_precision"] == "FINE"
-    assert seen["values"]["elec_energy_tol"] == ValueWithUnit(1e-6, "eV")
-    assert "cut_off_energy" not in seen["values"]
 
 
 def test_uep_widget_supercell_dropdown_lists_project_cells(qapp) -> None:
@@ -614,41 +585,6 @@ def test_uep_widget_queued_row_locks_controls_and_parameters(qapp) -> None:
     assert workflow_table_utils.workflow_row_is_locked(widget._row_status_for_id(row_id))
 
 
-def test_uep_widget_delete_shortcut_removes_selected_job(qapp) -> None:
-    widget = UEPWidget()
-    widget._add_row()
-    widget._add_row()
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    removed_label = widget._table.item(0, widget._LABEL_COLUMN).text()
-
-    widget._table.selectRow(0)
-    widget._delete_shortcut.activated.emit()
-
-    assert removed == [[removed_label]]
-    assert widget._table.rowCount() == 1
-
-
-def test_uep_widget_delete_key_removes_selected_job_from_child_focus(qapp) -> None:
-    widget = UEPWidget()
-    widget._add_row()
-    widget._add_row()
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    removed_label = widget._table.item(0, widget._LABEL_COLUMN).text()
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-
-    widget.show()
-    widget._table.selectRow(0)
-    configure_button.setFocus()
-    qapp.processEvents()
-    QTest.keyClick(configure_button, Qt.Key.Key_Delete)
-
-    assert removed == [[removed_label]]
-    assert widget._table.rowCount() == 1
-
-
 def test_uep_widget_cancelled_row_keeps_parameters_editable(qapp) -> None:
     widget = UEPWidget()
     widget._add_row()
@@ -788,34 +724,6 @@ def test_uep_batch_configure_empty_selection_is_noop(qapp, monkeypatch) -> None:
     assert infos == ["No rows selected"]
 
 
-def test_uep_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
-    # A row's Configure opens that row alone, without asking, whatever is
-    # selected; Configure Selected and the row menu open the selection, and the
-    # row's remove button still asks.
-    widget = UEPWidget()
-    for _ in range(3):
-        widget._add_row()
-    opened: list[set] = []
-    monkeypatch.setattr(
-        workflow_row_widget_module,
-        "run_row_parameter_dialog",
-        lambda request, parent=None: opened.append(set(request.row_values)),
-    )
-    widget.show()
-    table = widget._table
-
-    check_row_configure_targets(
-        monkeypatch,
-        table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        remove_column=widget._REMOVE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        opened=opened,
-        key_at_row=widget._row_id_at,
-    )
-    widget.close()
-
-
 def test_uep_batch_configure_does_not_swallow_delete_shortcut(qapp) -> None:
     # The batch-configure button must not consume the widget-scoped
     # Delete/Backspace shortcuts (WidgetWithChildrenShortcut) that remove rows.
@@ -832,35 +740,6 @@ def test_uep_batch_configure_does_not_swallow_delete_shortcut(qapp) -> None:
     widget._table.selectRow(0)
     widget._backspace_shortcut.activated.emit()
     assert widget._table.rowCount() == 0
-
-
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_uep_widget_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch, status
-) -> None:
-    widget = UEPWidget()
-    widget._add_row()
-    label_item = widget._table.item(0, widget._LABEL_COLUMN)
-    assert label_item is not None
-    label = label_item.text()
-    widget.set_runtime_states({label: UepRunState(status=status)})
-    submitted: list[object] = []
-    configured: list[object] = []
-    removed: list[object] = []
-    widget.submit_local_requested.connect(submitted.append)
-    widget.remove_requested.connect(removed.append)
-    monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._table, row=0)
-
-    assert_offers_no_reset(menu)
-    trigger(menu, "Run local")
-    trigger(menu, "Configure…")
-    trigger(menu, "Remove")
-    assert [list(payload) for payload in submitted] == [[label]]
-    assert len(configured) == 1
-    assert removed and widget._table.rowCount() == 0
 
 
 def test_uep_wizard_button_opens_clicked_row_without_prompt(
@@ -914,34 +793,6 @@ def test_uep_supercell_cancel_restores_combo_and_changes_nothing(qapp, monkeypat
     assert states == []
 
 
-def test_uep_delete_shortcut_declined_removes_nothing(qapp, monkeypatch) -> None:
-    widget = UEPWidget()
-    widget._add_row()
-    widget._add_row()
-    removed: list[object] = []
-    widget.remove_requested.connect(removed.append)
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._table.selectRow(0)
-    widget._backspace_shortcut.activated.emit()
-
-    assert removed == []
-    assert widget._table.rowCount() == 2
-
-
-def test_uep_remove_button_single_row_is_confirmed(qapp, confirmed_destructive_actions) -> None:
-    widget = UEPWidget()
-    widget._add_row()
-    widget._add_row()
-
-    btn = widget._table.cellWidget(1, widget._REMOVE_COLUMN)
-    btn.selection_snapshot_rows = (1,)
-    btn.clicked.emit()
-
-    assert widget._table.rowCount() == 1
-    assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 1 row?"]
-
-
 def test_uep_wizard_and_configure_buttons_are_not_marked_as_multi_row_targets(qapp) -> None:
     widget = UEPWidget()
     widget._add_row()
@@ -957,7 +808,6 @@ def test_uep_wizard_and_configure_buttons_are_not_marked_as_multi_row_targets(qa
 
 
 def test_uep_row_menu_uses_the_shared_core(qapp, monkeypatch) -> None:
-    from tests.support.row_menu import install_fake_menu, open_row_menu
 
     widget = UEPWidget()
     widget._add_row()
@@ -1150,60 +1000,6 @@ def test_the_parameter_dialog_names_a_row_with_a_blank_label_by_its_place(
         several="Included UEP source jobs: 'source_01', row 2, 'source_03'",
         rows=(1, 0, 2),
     )
-    widget.close()
-
-
-def test_uep_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> None:
-    widget = UEPWidget()
-    for _ in range(3):
-        widget._add_row()
-    widget._table.item(1, widget._LABEL_COLUMN).setText("")
-
-    assert widget._table.cellWidget(1, widget._SUPERCELL_COLUMN).accessibleName() == (
-        "Supercell for row 2"
-    )
-    assert widget._table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName() == (
-        "Configure row 2"
-    )
-    assert widget._table.cellWidget(1, widget._WIZARD_COLUMN).accessibleName() == (
-        "Open analysis for row 2"
-    )
-    assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
-
-    widget.remove_rows_for_keys(["source_01"])
-
-    assert widget._table.cellWidget(0, widget._SUPERCELL_COLUMN).accessibleName() == (
-        "Supercell for row 1"
-    )
-    assert widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).accessibleName() == (
-        "Configure row 1"
-    )
-    assert widget._table.cellWidget(0, widget._WIZARD_COLUMN).accessibleName() == (
-        "Open analysis for row 1"
-    )
-    assert widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == "Remove row 1"
-
-
-def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch) -> None:
-    widget = UEPWidget()
-    for _ in range(3):
-        widget._add_row()
-    for row in (1, 2):
-        widget._table.item(row, widget._LABEL_COLUMN).setText(
-            f"source_0{row + 1}_variable_cell_with_a_tight_force_tolerance"
-        )
-    widget.show()
-    found: list[list[str]] = []
-    answer_parameter_dialogs(
-        monkeypatch,
-        on_open=lambda dialog: found.append(overlaps_at_the_shortest(dialog)),
-        accept=False,
-    )
-
-    select_table_rows(widget._table, (0, 1, 2))
-    click_button(widget._batch_configure_button)
-
-    assert found == [[]]
     widget.close()
 
 

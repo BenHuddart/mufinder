@@ -1348,55 +1348,6 @@ def test_main_window_remove_convergence_cutoff_archives_files_when_kept(
     window.close()
 
 
-def test_main_window_remove_convergence_cutoff_cancel_keeps_row_and_files(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window = main_window
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "conv_remove_cancel.mufinder", "ConvRemoveCancel")
-    host = Structure(
-        label="Host",
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    doc.ui_state["convergence_form"] = {
-        "name_prefix": "conv",
-        "cutoff_energies": [300.0],
-        "shared_params": {"task": "SINGLEPOINT"},
-    }
-
-    output_root = doc.project_root / "files" / "convergence_cutoff"
-    ready_dir = output_root / "conv_ecut_300"
-    ready_dir.mkdir(parents=True, exist_ok=True)
-    (ready_dir / "conv_ecut_300.param").write_text("param", encoding="utf-8")
-
-    service.register_convergence_cutoff_definition(
-        doc,
-        host_structure_id=host.id,
-        parameters={
-            "name_prefix": "conv",
-            "sweep_values": [300.0],
-            "shared_params": {"task": "SINGLEPOINT"},
-            "overrides": [],
-        },
-        output_directory=output_root,
-    )
-
-    window._document = doc
-    window._refresh_ui_after_project_change()
-    monkeypatch.setattr(window._jobs, "prompt_job_file_disposition", lambda **kwargs: None)
-
-    window._convergence_view.remove_cutoff_requested.emit([300.0], 0)
-
-    assert ready_dir.exists()
-    assert len(doc.calculations) == 1
-    assert window._convergence_view._table.rowCount() == 1
-    window.close()
-
-
 def test_main_window_remove_cutoffs_without_document_delegates_to_widget(
     main_window, monkeypatch: pytest.MonkeyPatch
 ) -> None:

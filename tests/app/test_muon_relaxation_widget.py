@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
-from mufinder.app import workflow_table_utils
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
@@ -30,7 +29,6 @@ from mufinder.app.workflow_table_utils import EXPORT_RELAXED_STRUCTURE_ACTION_TE
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
-from mufinder.app import workflow_row_widget as workflow_row_widget_module
 from tests.support.controllers import StubRowRemover
 from tests.support.parameter_dialogs import check_dialog_names_rows
 from tests.support.qt import (
@@ -41,9 +39,7 @@ from tests.support.qt import (
     record_warnings,
     select_table_rows,
 )
-from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
     assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
@@ -441,99 +437,6 @@ def test_muon_relaxation_widget_allows_same_site_to_be_staged_multiple_times(qap
     config = widget._build_config_or_warn()
     assert config is not None
     assert [entry.site_id for entry in config.rows] == [site_id, site_id]
-
-
-def test_muon_relaxation_widget_delete_shortcut_removes_selected_jobs(qapp) -> None:
-    widget = MuonRelaxationWidget()
-    widget.add_staged_sites(
-        [
-            {"id": str(uuid4()), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]},
-            {"id": str(uuid4()), "label": "Site B", "fractional_position": [0.4, 0.5, 0.6]},
-        ]
-    )
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-
-    widget._table.selectRow(0)
-    widget._delete_shortcut.activated.emit()
-
-    assert removed == [["positivemuon:Site A"]]
-    assert widget._table.rowCount() == 1
-    assert widget._label_at_row(0, table=widget._table) == "Site B"
-
-
-def test_muon_relaxation_widget_delete_shortcut_removes_current_job_without_selection(qapp) -> None:
-    widget = MuonRelaxationWidget()
-    widget.add_staged_sites(
-        [
-            {"id": str(uuid4()), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]},
-            {"id": str(uuid4()), "label": "Site B", "fractional_position": [0.4, 0.5, 0.6]},
-        ]
-    )
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-
-    widget._table.setCurrentCell(1, widget._LABEL_COLUMN)
-    widget._table.clearSelection()
-    widget._delete_shortcut.activated.emit()
-
-    assert removed == [["positivemuon:Site B"]]
-    assert widget._table.rowCount() == 1
-    assert widget._label_at_row(0, table=widget._table) == "Site A"
-
-
-def test_muon_relaxation_widget_delete_shortcuts_include_cell_widgets(qapp) -> None:
-    widget = MuonRelaxationWidget()
-
-    assert widget._delete_shortcut.context() == Qt.ShortcutContext.WidgetWithChildrenShortcut
-    assert widget._backspace_shortcut.context() == Qt.ShortcutContext.WidgetWithChildrenShortcut
-
-
-def test_muon_relaxation_widget_delete_key_removes_selected_row_from_child_focus(qapp) -> None:
-    widget = MuonRelaxationWidget()
-    widget.add_staged_sites(
-        [
-            {"id": str(uuid4()), "label": "Site A", "fractional_position": [0.1, 0.2, 0.3]},
-            {"id": str(uuid4()), "label": "Site B", "fractional_position": [0.4, 0.5, 0.6]},
-        ]
-    )
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-
-    widget.show()
-    widget._table.selectRow(0)
-    configure_button.setFocus()
-    qapp.processEvents()
-    QTest.keyClick(configure_button, Qt.Key.Key_Delete)
-
-    assert removed == [["positivemuon:Site A"]]
-    assert widget._table.rowCount() == 1
-    assert widget._label_at_row(0, table=widget._table) == "Site B"
-
-
-def test_muon_relaxation_widget_backspace_shortcut_removes_selected_jobs_from_active_charge_tab(
-    qapp,
-) -> None:
-    widget = MuonRelaxationWidget()
-    widget.add_staged_sites(
-        [
-            {"id": str(uuid4()), "label": "Shared Site", "fractional_position": [0.1, 0.2, 0.3]},
-        ],
-        charge_states=("positive_muon", "muonium"),
-    )
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    muonium_table = widget._tables_by_charge_state["muonium"]
-
-    widget._charge_tabs.setCurrentWidget(muonium_table)
-    muonium_table.selectRow(0)
-    widget._backspace_shortcut.activated.emit()
-
-    assert removed == [["muonium:Shared Site"]]
-    assert muonium_table.rowCount() == 0
-    assert widget._tables_by_charge_state["positive_muon"].rowCount() == 1
 
 
 def test_muon_relaxation_widget_project_cutoff_removes_basis_precision_default(
@@ -968,33 +871,6 @@ def test_muon_relaxation_batch_configure_empty_selection_shows_info(qapp, monkey
     assert opened == []
 
 
-def test_muon_relaxation_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
-    # A row's Configure opens that row alone, without asking, whatever is
-    # selected; Configure Selected and the row menu open the selection, and the
-    # row's remove button still asks.
-    widget = MuonRelaxationWidget()
-    _stage_muon_rows(widget, 3)
-    opened: list[set] = []
-    monkeypatch.setattr(
-        workflow_row_widget_module,
-        "run_row_parameter_dialog",
-        lambda request, parent=None: opened.append(set(request.row_values)),
-    )
-    widget.show()
-    table = widget._active_table()
-
-    check_row_configure_targets(
-        monkeypatch,
-        table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        remove_column=widget._REMOVE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        opened=opened,
-        key_at_row=widget._row_id_at,
-    )
-    widget.close()
-
-
 def test_muon_relaxation_batch_configure_does_not_swallow_delete_shortcut(qapp) -> None:
     # Adding the batch-configure button must not consume the widget-scoped
     # Delete/Backspace shortcuts (WidgetWithChildrenShortcut) that remove rows.
@@ -1010,52 +886,6 @@ def test_muon_relaxation_batch_configure_does_not_swallow_delete_shortcut(qapp) 
     select_table_rows(widget._active_table(), (0,))
     widget._backspace_shortcut.activated.emit()
     assert widget._table.rowCount() == 0
-
-
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_muon_relaxation_widget_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch, status
-) -> None:
-    widget = MuonRelaxationWidget()
-    widget.add_staged_sites(
-        [
-            {
-                "id": str(uuid4()),
-                "label": "Ended Site",
-                "fractional_position": [0.1, 0.2, 0.3],
-            }
-        ]
-    )
-    widget.set_runtime_states({"positivemuon:Ended Site": RelaxationRunState(status=status)})
-    widget.set_continuable_predicate(lambda _key: True)
-    submitted: list[object] = []
-    configured: list[object] = []
-    continued: list[object] = []
-    inspected: list[object] = []
-    removed: list[object] = []
-    widget.submit_local_requested.connect(submitted.append)
-    widget.continue_relaxation_requested.connect(continued.append)
-    widget.inspect_failed_requested.connect(inspected.append)
-    widget.remove_requested.connect(removed.append)
-    monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._table, row=0)
-
-    assert_offers_no_reset(menu)
-    trigger(menu, "Run local")
-    trigger(menu, "Configure…")
-    trigger(menu, "Continue relaxation…")
-    if status != "cancelled":
-        trigger(menu, "Inspect failure")
-        # The payload is the runtime submission key, not the bare label, so
-        # MuonRelaxationController.jobs_for_keys can resolve the right job.
-        assert inspected == [["positivemuon:Ended Site"]]
-    trigger(menu, "Remove")
-    assert len(submitted) == 1
-    assert len(configured) == 1
-    assert continued == ["positivemuon:Ended Site"]
-    assert removed and widget._table.rowCount() == 0
 
 
 def test_muon_relaxation_widget_context_menu_targets_the_clicked_charge_state_table(
@@ -1181,34 +1011,6 @@ def test_muon_relaxation_widget_continue_dialog_seed_includes_charge_locked_valu
     assert seed["species_options"] == widget._parameter_species_options
 
     assert widget.continue_relaxation_dialog_seed("positivemuon:does-not-exist") is None
-
-
-def test_muon_relaxation_delete_shortcut_declined_removes_nothing(qapp, monkeypatch) -> None:
-    widget = MuonRelaxationWidget()
-    _stage_muon_rows(widget, 2)
-    removed: list[object] = []
-    widget.remove_requested.connect(removed.append)
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._table.selectRow(0)
-    widget._delete_shortcut.activated.emit()
-
-    assert removed == []
-    assert widget._table.rowCount() == 2
-
-
-def test_muon_relaxation_remove_button_single_row_is_confirmed(
-    qapp, confirmed_destructive_actions
-) -> None:
-    widget = MuonRelaxationWidget()
-    _stage_muon_rows(widget, 2)
-
-    btn = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    btn.selection_snapshot_rows = (0,)
-    btn.clicked.emit()
-
-    assert widget._table.rowCount() == 1
-    assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 1 row?"]
 
 
 def test_muon_relaxation_row_menu_cancel_emits_submission_keys(
@@ -1819,51 +1621,6 @@ def test_the_parameter_dialog_names_a_blank_muon_row_by_its_place_and_charge(
         rows=(1, 0, 2),
     )
     widget.close()
-
-
-@pytest.mark.parametrize(
-    ("charge_state", "charge_label"),
-    [
-        (POSITIVE_MUON_CHARGE_STATE, "positive muon"),
-        (MUONIUM_CHARGE_STATE, "muonium"),
-    ],
-)
-def test_muon_blank_row_controls_name_place_and_charge_and_refresh_on_removal(
-    qapp, charge_state: str, charge_label: str
-) -> None:
-    widget = MuonRelaxationWidget()
-    widget.add_staged_sites(
-        [
-            {"id": str(uuid4()), "label": f"Site {n}", "fractional_position": [0.1 * n, 0.2, 0.3]}
-            for n in (1, 2, 3)
-        ],
-        charge_states=(POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
-    )
-    table = widget._tables_by_charge_state[charge_state]
-    table.item(1, widget._LABEL_COLUMN).setText("")
-
-    assert table.cellWidget(1, widget._SUPERCELL_COLUMN).accessibleName() == (
-        f"Supercell for row 2 ({charge_label})"
-    )
-    assert table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName() == (
-        f"Configure row 2 ({charge_label})"
-    )
-    assert table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == (
-        f"Remove row 2 ({charge_label})"
-    )
-
-    first_key = widget._submission_key_at_row(0, table=table)
-    widget.remove_rows_for_keys([first_key])
-
-    assert table.cellWidget(0, widget._SUPERCELL_COLUMN).accessibleName() == (
-        f"Supercell for row 1 ({charge_label})"
-    )
-    assert table.cellWidget(0, widget._CONFIGURE_COLUMN).accessibleName() == (
-        f"Configure row 1 ({charge_label})"
-    )
-    assert table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == (
-        f"Remove row 1 ({charge_label})"
-    )
 
 
 def test_the_scope_question_names_the_cancel_only_for_the_choice_that_makes_it(

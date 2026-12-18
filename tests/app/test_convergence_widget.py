@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QPushButton,
-    QTableWidget,
     QToolButton,
     QWidget,
 )
@@ -31,16 +30,10 @@ from tests.support.qt import (
     pump_until,
     select_table_rows,
 )
-from tests.support.job_tables import table_row_control
 from tests.support.parameter_dialogs import (
-    DialogIntro,
-    check_dialog_names_rows,
     record_parameter_dialog_intros,
 )
-from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
     trigger,
@@ -644,37 +637,6 @@ def test_convergence_widget_single_cutoff_parameter_dialog_updates_row(
     assert configure_button.text() == "Configured…"
 
 
-def test_convergence_widget_queued_cutoff_parameter_dialog_is_read_only(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget._parameter_values[300.0] = {"max_scf_cycles": 50}
-    widget.set_runtime_states({300.0: SweepPointRunState(status="queued")})
-
-    observed: dict[str, object] = {}
-
-    def fake_exec(dialog) -> int:
-        observed["read_only"] = dialog._read_only
-        observed["title"] = dialog.windowTitle()
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(ParameterDialog, "exec", fake_exec)
-    monkeypatch.setattr(
-        ParameterDialog,
-        "collect_values",
-        lambda _self: {"task": "SINGLEPOINT", "max_scf_cycles": 99},
-    )
-
-    widget._open_parameter_dialog((300.0,))
-
-    assert observed == {"read_only": True, "title": "Inspect cutoff parameters"}
-    assert widget._parameter_values[300.0]["max_scf_cycles"] == 50
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-    assert configure_button.text() == "Configured…"
-
-
 def test_convergence_widget_cancelled_cutoff_parameters_are_editable(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -740,36 +702,6 @@ def test_convergence_widget_batch_configure_selected_cutoffs(
     assert intros[-1] == "Included cutoffs: 300 eV, 360 eV"
     assert widget._parameter_values[300.0]["xc_functional"] == "PBE"
     assert widget._parameter_values[360.0]["xc_functional"] == "PBE"
-
-
-def test_convergence_widget_parameter_dialog_places_kpoint_below_basis_controls(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget._added_advanced[300.0] = {"kpoint_mp_grid"}
-
-    observed: dict[str, object] = {}
-
-    def fake_exec(dialog) -> int:
-        names = dialog._visible_names()
-        observed["names"] = names
-        return QDialog.DialogCode.Rejected
-
-    monkeypatch.setattr(ParameterDialog, "exec", fake_exec)
-
-    widget._open_parameter_dialog((300.0,))
-
-    names = observed.get("names")
-    assert isinstance(names, list)
-    assert "cut_off_energy" in names
-    assert "elec_energy_tol" in names
-    assert "kpoint_mp_grid" in names
-    assert (
-        names.index("cut_off_energy")
-        < names.index("elec_energy_tol")
-        < names.index("kpoint_mp_grid")
-    )
 
 
 def test_convergence_widget_add_cutoff_fallback_on_invalid_previous(qapp) -> None:
@@ -970,22 +902,6 @@ def test_convergence_widget_remove_cutoff_running_is_announced_but_not_cancelled
     )
 
 
-def test_convergence_widget_declined_removal_cancels_nothing(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget.set_runtime_states({300.0: SweepPointRunState(status="running")})
-    emitted: list[object] = []
-    widget.cancel_requested.connect(emitted.append)
-    widget.remove_cutoff_requested.connect(lambda keys: emitted.append(keys))
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._request_removals((0,))
-
-    assert emitted == []
-
-
 def test_convergence_widget_remove_button_emits_removal_request(qapp) -> None:
     widget = CutoffConvergenceWidget()
     widget._add_row(300.0)
@@ -1077,49 +993,6 @@ def test_convergence_widget_remove_selected_or_current_cutoffs_uses_selection(
     widget._remove_selected_or_current()
 
     assert requested_rows == [(0, 1)]
-
-
-def test_convergence_widget_delete_shortcut_requests_selected_cutoff_removal(qapp) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget._add_row(360.0)
-    requested: list[list[float]] = []
-    widget.remove_cutoff_requested.connect(lambda cutoffs: requested.append(list(cutoffs)))
-
-    widget._table.selectRow(1)
-    widget._delete_shortcut.activated.emit()
-
-    assert requested == [[360.0]]
-
-
-def test_convergence_widget_backspace_shortcut_requests_current_cutoff_removal(qapp) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    requested: list[list[float]] = []
-    widget.remove_cutoff_requested.connect(lambda cutoffs: requested.append(list(cutoffs)))
-
-    widget._table.setCurrentCell(0, widget._KEY_COLUMN)
-    widget._backspace_shortcut.activated.emit()
-
-    assert requested == [[300.0]]
-
-
-def test_convergence_widget_delete_key_requests_selected_cutoff_from_child_focus(qapp) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget._add_row(360.0)
-    requested: list[list[float]] = []
-    widget.remove_cutoff_requested.connect(lambda cutoffs: requested.append(list(cutoffs)))
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-
-    widget.show()
-    widget._table.selectRow(0)
-    configure_button.setFocus()
-    qapp.processEvents()
-    QTest.keyClick(configure_button, Qt.Key.Key_Delete)
-
-    assert requested == [[300.0]]
 
 
 def test_convergence_widget_already_confirmed_removal_does_not_ask_again(
@@ -1255,32 +1128,6 @@ def test_convergence_widget_context_menu_emits_inspect_for_failed_rows(
     action.triggered.emit()
 
     assert emitted == [[300.0]]
-
-
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_convergence_widget_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch: pytest.MonkeyPatch, status: str
-) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget.set_runtime_states({300.0: SweepPointRunState(status=status)})
-    submitted: list[object] = []
-    configured: list[object] = []
-    removed: list[object] = []
-    widget.submit_cluster_requested.connect(submitted.append)
-    getattr(widget, widget._REMOVE_SIGNAL).connect(lambda keys: removed.append(keys))
-    monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._table)
-
-    assert_offers_no_reset(menu)
-    trigger(menu, "Run on cluster")
-    trigger(menu, "Configure…")
-    trigger(menu, "Remove")
-    assert submitted == [[300.0]]
-    assert configured == [(300.0,)]
-    assert removed == [[300.0]]
 
 
 def test_convergence_widget_enables_examine_button_for_completed_results(qapp) -> None:
@@ -1459,115 +1306,6 @@ def test_sweep_remove_scope_question_counts_no_cancel_for_a_repeat_row(
     assert widget._table.rowCount() == 1
 
 
-@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
-def test_sweep_single_row_remove_button_still_confirms_once(
-    qapp, monkeypatch: pytest.MonkeyPatch, widget_type
-) -> None:
-    widget = widget_type()
-    keys = (300.0, 360.0) if widget_type is CutoffConvergenceWidget else ((2, 2, 2), (3, 3, 2))
-    signal_name = (
-        "remove_cutoff_requested"
-        if widget_type is CutoffConvergenceWidget
-        else "remove_grid_requested"
-    )
-    for key in keys:
-        widget._add_row(key)
-    widget.set_runtime_states({keys[0]: SweepPointRunState(status="running")})
-    requested: list[list[object]] = []
-    getattr(widget, signal_name).connect(lambda removed: requested.append(list(removed)))
-    answers = [False, True]
-    prompts: list[tuple[object, ...]] = []
-
-    def _confirm(_parent, title, text, detail="", *_rest, **_kwargs) -> bool:
-        prompts.append((title, text, detail))
-        return answers.pop(0)
-
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
-
-    try:
-        open_and_take_focus(widget)
-        select_table_rows(widget._table, (0,))
-        click_button(widget._table.cellWidget(0, widget._REMOVE_COLUMN))
-        assert requested == []
-
-        click_button(widget._table.cellWidget(0, widget._REMOVE_COLUMN))
-        assert requested == [[keys[0]]]
-    finally:
-        widget.close()
-
-    assert len(prompts) == 2
-    assert prompts[0][2] == "1 job is queued or running and will be cancelled."
-
-
-@pytest.mark.parametrize(
-    ("answer", "removed"),
-    [
-        ({"key": Qt.Key.Key_Return}, []),
-        ({"key": Qt.Key.Key_Escape}, []),
-        ({"click": "All 3 selected rows"}, [[300.0, 360.0, 420.0]]),
-        ({"click": "This row only"}, [[360.0]]),
-    ],
-)
-def test_convergence_widget_remove_button_prompt_defaults_to_cancel(
-    qapp, answer, removed, confirmed_destructive_actions
-) -> None:
-    # The three-way prompt is the only confirmation of a multi-row removal, so
-    # Enter and Escape both answer Cancel; the other two answers still act.
-    widget = CutoffConvergenceWidget()
-    for cutoff in (300.0, 360.0, 420.0):
-        widget._add_row(cutoff)
-    requested: list[list[float]] = []
-    widget.remove_cutoff_requested.connect(lambda cutoffs: requested.append(list(cutoffs)))
-    widget.show()
-    select_table_rows(widget._table, (0, 1, 2))
-
-    seen = answer_next_message_box(**answer)
-    QTest.mouseClick(widget._table.cellWidget(1, widget._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
-
-    assert sorted(seen["buttons"]) == ["All 3 selected rows", "Cancel", "This row only"]
-    assert seen["default"] == "Cancel"
-    assert seen["escape"] == "Cancel"
-    assert seen["informative"] == ""
-    assert requested == removed
-    assert confirmed_destructive_actions == []
-    widget.close()
-
-
-def test_convergence_widget_context_cancel_is_confirmed(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = CutoffConvergenceWidget()
-    widget._add_row(300.0)
-    widget._add_row(360.0)
-    widget.set_runtime_states(
-        {300.0: SweepPointRunState(status="running"), 360.0: SweepPointRunState(status="queued")}
-    )
-    cancelled: list[object] = []
-    widget.cancel_requested.connect(cancelled.append)
-    prompts: list[tuple[str, ...]] = []
-    answers = [False, True]
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda _parent, *prompt: prompts.append(prompt) or answers.pop(0),
-    )
-    install_fake_menu(monkeypatch)
-    widget._table.selectAll()
-
-    open_row_menu(widget._table).action("Cancel").triggered.emit()
-    assert cancelled == []
-
-    open_row_menu(widget._table).action("Cancel").triggered.emit()
-    assert cancelled == [[300.0, 360.0]]
-    assert prompts[0] == (
-        "Cancel calculations",
-        "Cancel 2 calculations?",
-        "",
-        "Cancel 2 calculations",
-        "Don't cancel",
-    )
-
-
 def test_convergence_widget_context_menu_has_the_shared_order(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1677,54 +1415,6 @@ def test_convergence_widget_remove_button_is_named_after_its_cutoff(qapp) -> Non
         widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).accessibleName()
         == f"Configure Cutoff {key_item.text()}"
     )
-
-
-@pytest.mark.parametrize(
-    ("widget_type", "initial"),
-    [
-        (CutoffConvergenceWidget, (300.0, 350.0, 400.0)),
-        (KPointConvergenceWidget, ((2, 2, 2), (3, 3, 3), (4, 4, 4))),
-    ],
-)
-def test_sweep_blank_row_controls_are_named_row_n_and_refresh_on_add_and_remove(
-    qapp, monkeypatch: pytest.MonkeyPatch, widget_type, initial
-) -> None:
-    from mufinder.app.kpoint_convergence_widget import KPointGridDialog
-
-    widget = widget_type()
-    try:
-        for value in initial:
-            widget._add_row(value)
-        widget._table.item(1, widget._KEY_COLUMN).setText("")
-
-        assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
-        assert (
-            widget._table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName()
-            == "Configure row 2"
-        )
-
-        # Adding a new valid value through the Add button re-sorts the blank row to the end (row 4).
-        monkeypatch.setattr(KPointGridDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
-        widget._add_button.click()
-
-        assert widget._table.item(3, widget._KEY_COLUMN).text() == ""
-        assert widget._table.cellWidget(3, widget._REMOVE_COLUMN).accessibleName() == "Remove row 4"
-        assert (
-            widget._table.cellWidget(3, widget._CONFIGURE_COLUMN).accessibleName()
-            == "Configure row 4"
-        )
-
-        # Removing the first row shifts the blank row up to row 3.
-        widget.remove_keys([initial[0]])
-
-        assert widget._table.item(2, widget._KEY_COLUMN).text() == ""
-        assert widget._table.cellWidget(2, widget._REMOVE_COLUMN).accessibleName() == "Remove row 3"
-        assert (
-            widget._table.cellWidget(2, widget._CONFIGURE_COLUMN).accessibleName()
-            == "Configure row 3"
-        )
-    finally:
-        widget.close()
 
 
 def test_convergence_widget_disabled_symmetry_reopens_unchecked(qapp) -> None:
@@ -1871,102 +1561,6 @@ def test_a_selected_repeats_row_configure_says_so_without_asking(
     assert told == [widget._REPEATED_VALUE_MESSAGE[0]]
     assert opened == [] and asked == []
     widget.close()
-
-
-@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
-def test_sweep_row_configure_opens_its_row_only(
-    qapp, widget_type, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A row's Configure opens that row alone, without asking, whatever is
-    # selected; Configure Selected and the row menu open the selection, and the
-    # row's remove button still asks.
-    widget = widget_type()
-    keys = (
-        (300.0, 360.0, 420.0)
-        if widget_type is CutoffConvergenceWidget
-        else (
-            (2, 2, 2),
-            (3, 3, 3),
-            (4, 4, 4),
-        )
-    )
-    for key in keys:
-        widget._add_row(key)
-    opened: list[set] = []
-    monkeypatch.setattr(
-        sweep_widget_module,
-        "run_row_parameter_dialog",
-        lambda request, parent=None: opened.append(set(request.row_values)),
-    )
-    widget.show()
-
-    check_row_configure_targets(
-        monkeypatch,
-        widget._table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        remove_column=widget._REMOVE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        opened=opened,
-        key_at_row=lambda row: widget._key_at_row(row, strict=False),
-    )
-    widget.close()
-
-
-@pytest.mark.parametrize(
-    ("widget_type", "state", "running", "table_name", "subject"),
-    [
-        (
-            CutoffConvergenceWidget,
-            {"cutoff_energies": [300.0, 360.0, 420.0]},
-            420.0,
-            "Sweep 1 Cutoffs",
-            "cutoff parameters",
-        ),
-        (
-            KPointConvergenceWidget,
-            {"kpoint_grids": [[2, 2, 2], [3, 3, 3], [4, 4, 4]]},
-            (4, 4, 4),
-            "Sweep 1 K-Point Grids",
-            "K-point parameters",
-        ),
-    ],
-)
-def test_row_and_selection_dialogs_share_one_title(
-    qapp, widget_type, state, running, table_name, subject, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # One row or several, from its button, Configure Selected or the row menu,
-    # Configure or Inspect: the title names the parameters (cutoff or K-point), never a row.
-    widget = widget_type()
-    widget.set_form_state(state)
-    table = next(t for t in widget.findChildren(QTableWidget) if t.accessibleName() == table_name)
-    # The last row's job is running, so its parameters are locked.
-    widget.set_runtime_states({running: SweepPointRunState(status="running")})
-    titles: list[str] = []
-
-    def _record_title(dialog: ParameterDialog) -> int:
-        titles.append(dialog.windowTitle())
-        return QDialog.DialogCode.Rejected
-
-    monkeypatch.setattr(ParameterDialog, "exec", _record_title)
-    install_fake_menu(monkeypatch)
-    widget.show()
-
-    configure_selected = next(
-        button
-        for button in widget.findChildren(QPushButton)
-        if button.text() == "Configure selected parameters…"
-    )
-    click_button(table_row_control(table, 0, "Configure"))
-    click_button(table_row_control(table, 2, "Configure"))
-    for rows in ([0, 1], [1, 2]):
-        select_table_rows(table, rows)
-        click_button(configure_selected)
-    for rows in ([0, 1], [1, 2]):
-        select_table_rows(table, rows)
-        trigger(open_row_menu(table, row=rows[0]), "Configure…")
-    widget.close()
-
-    assert titles == [f"{verb} {subject}" for verb in ("Configure", "Inspect") * 3]
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
@@ -2267,43 +1861,6 @@ def test_the_row_menus_run_entries_on_a_mixed_selection_act_as_the_run_buttons(
     widget._run_cluster_button.click()
     assert emitted == []
     assert warned == [widget._INVALID_KEYS_MESSAGE[0]] * 4
-
-
-@pytest.mark.parametrize("tab", (0, 1))
-@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
-def test_a_selection_of_blank_rows_runs_nothing_and_says_why(
-    qapp, widget_type, tab, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = _sweep_on_tab(widget_type, tab)
-    widget._table.item(1, widget._KEY_COLUMN).setText("")
-    emitted: list[object] = []
-    warned: list[str] = []
-    widget.submit_local_requested.connect(emitted.append)
-    widget.submit_cluster_requested.connect(emitted.append)
-    monkeypatch.setattr(
-        sweep_widget_module.QMessageBox,
-        "warning",
-        lambda _parent, title, _text: warned.append(title),
-    )
-    select_table_rows(widget._table, (1,))
-
-    for button in (widget._run_local_button, widget._run_cluster_button):
-        assert not button.isEnabled()
-        assert button.toolTip() == widget._INVALID_KEYS_MESSAGE[1]
-        button.click()
-    assert (emitted, warned) == ([], [])
-    # Behind the disabled button too, the selection runs nothing rather than every row.
-    for button in (widget._run_local_button, widget._run_cluster_button):
-        button.clicked.emit()
-    assert emitted == []
-    assert warned == [widget._INVALID_KEYS_MESSAGE[0]] * 2
-
-    # With a valid row selected too, that row alone runs.
-    first, _second = _keys_for(widget_type)
-    select_table_rows(widget._table, (0, 1))
-    assert widget._run_local_button.isEnabled()
-    widget._run_local_button.click()
-    assert emitted == [[first]]
 
 
 @pytest.mark.parametrize("tab", (0, 1))
@@ -2723,61 +2280,6 @@ def test_two_saved_cutoffs_alike_to_twelve_figures_reopen_as_one_row(qapp) -> No
 
     assert widget._table.rowCount() == 1
     assert _run_cycles(widget, 360.0) == 55
-
-
-@pytest.mark.parametrize(
-    ("widget_type", "keys", "one", "several"),
-    [
-        (
-            CutoffConvergenceWidget,
-            (300.0, 360.0, 420.0),
-            "Included cutoffs: 300 eV",
-            "Included cutoffs: 300 eV, 360 eV, 420 eV",
-        ),
-        (
-            KPointConvergenceWidget,
-            ((2, 2, 2), (3, 3, 3), (4, 4, 4)),
-            "Included grids: 2 x 2 x 2",
-            "Included grids: 2 x 2 x 2, 3 x 3 x 3, 4 x 4 x 4",
-        ),
-    ],
-)
-def test_sweep_parameter_dialog_names_the_rows_it_opens_for(
-    qapp, widget_type, keys, one, several, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = widget_type()
-    for key in keys:
-        widget._add_row(key)
-    widget.show()
-
-    check_dialog_names_rows(
-        monkeypatch,
-        widget._table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        one=one,
-        several=several,
-    )
-    widget.close()
-
-
-def test_sweep_parameter_dialog_counts_rows_past_the_third(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = CutoffConvergenceWidget()
-    for cutoff in (300.0, 360.0, 420.0, 480.0, 540.0):
-        widget._add_row(cutoff)
-    widget.show()
-    opened = record_parameter_dialog_intros(monkeypatch)
-
-    select_table_rows(widget._table, range(5))
-    QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
-
-    every = "Included cutoffs: 300 eV, 360 eV, 420 eV, 480 eV, 540 eV"
-    assert opened == [
-        DialogIntro("Included cutoffs: 300 eV, 360 eV, 420 eV and\u00a02\u00a0more", every, every)
-    ]
-    widget.close()
 
 
 def test_kpoint_parameter_dialog_names_the_grids_in_table_order(

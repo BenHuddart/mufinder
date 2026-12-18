@@ -38,7 +38,7 @@ from mufinder.services.relaxation_import_removal import import_batches
 from mufinder.services.project_service import ProjectDocument
 
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, _run_param, build_folder
-from tests.support.qt import assert_tab_leaves_table, pump_until, shown_text
+from tests.support.qt import pump_until, shown_text
 
 
 @pytest.fixture()
@@ -2468,11 +2468,3 @@ class TestJournalAfterAnImport:
         assert not any(
             record.action == "configure_muon_relaxation" for record in window._document.provenance
         )
-
-
-def test_tab_leaves_the_runs_table(qapp, tmp_path: Path) -> None:
-    dialog = RelaxationImportDialog(_scan(build_folder(tmp_path, sites=(1, 2))))
-    try:
-        assert_tab_leaves_table(dialog._table)
-    finally:
-        dialog.close()

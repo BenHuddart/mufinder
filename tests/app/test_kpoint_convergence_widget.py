@@ -6,7 +6,6 @@ from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 from PySide6.QtGui import QAccessible
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -21,7 +20,6 @@ from PySide6.QtWidgets import (
 
 import mufinder.app.kpoint_convergence_widget as kpoint_widget_module
 import mufinder.app.sweep_convergence_widget as sweep_widget_module
-from mufinder.app import workflow_table_utils
 from mufinder.app.convergence_types import KPOINT_GRID_CODEC, SweepPointRunState
 from mufinder.app.kpoint_convergence_widget import (
     KPointConvergenceWidget,
@@ -37,13 +35,6 @@ from tests.support.qt import (
     open_and_take_focus,
     pump_until,
     select_table_rows,
-)
-from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
-    install_fake_menu,
-    open_row_menu,
-    trigger,
 )
 
 
@@ -563,37 +554,6 @@ def test_kpoint_widget_open_grid_parameter_dialog_applies_to_all_selected(
     assert widget._added_advanced[(2, 2, 2)] == {"basis_precision"}
 
 
-def test_kpoint_widget_queued_grid_parameter_dialog_is_read_only(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget._parameter_values[(2, 2, 2)] = {"max_scf_cycles": 50}
-    widget.set_runtime_states({(2, 2, 2): SweepPointRunState(status="queued")})
-
-    observed: dict[str, object] = {}
-
-    def fake_exec(dialog) -> int:
-        observed["read_only"] = dialog._read_only
-        observed["title"] = dialog.windowTitle()
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(ParameterDialog, "exec", fake_exec)
-    monkeypatch.setattr(
-        ParameterDialog,
-        "collect_values",
-        lambda _self: {"task": "SINGLEPOINT", "max_scf_cycles": 99},
-    )
-
-    widget._open_parameter_dialog(((2, 2, 2),))
-
-    assert observed == {"read_only": True, "title": "Inspect K-point parameters"}
-    assert widget._parameter_values[(2, 2, 2)]["max_scf_cycles"] == 50
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-    assert configure_button.text() == "Configured…"
-
-
 def test_kpoint_widget_cancelled_grid_parameters_are_editable(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -655,38 +615,6 @@ def test_kpoint_widget_parameter_dialog_prefers_cutoff_and_shows_spin_polarized(
     assert observed["spin_default"] is None
 
 
-def test_kpoint_widget_parameter_dialog_places_kpoint_below_basis_controls(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget._added_advanced[(2, 2, 2)] = {"cut_off_energy"}
-
-    observed: dict[str, object] = {}
-
-    def fake_exec(dialog) -> int:
-        names = dialog._visible_names()
-        observed["names"] = names
-        return QDialog.DialogCode.Rejected
-
-    monkeypatch.setattr(ParameterDialog, "exec", fake_exec)
-
-    widget._open_parameter_dialog(((2, 2, 2),))
-
-    names = observed.get("names")
-    assert isinstance(names, list)
-    assert "basis_precision" in names
-    assert "cut_off_energy" in names
-    assert "elec_energy_tol" in names
-    assert "kpoint_mp_grid" in names
-    assert (
-        names.index("basis_precision")
-        < names.index("cut_off_energy")
-        < names.index("elec_energy_tol")
-        < names.index("kpoint_mp_grid")
-    )
-
-
 def test_kpoint_widget_remove_grids_prunes_configs(qapp) -> None:
     widget = KPointConvergenceWidget()
     widget._add_row((2, 2, 2))
@@ -701,49 +629,6 @@ def test_kpoint_widget_remove_grids_prunes_configs(qapp) -> None:
 
     assert (2, 2, 2) not in widget._parameter_values
     assert _table_grids(widget) == [(3, 3, 2)]
-
-
-def test_kpoint_widget_delete_shortcut_requests_selected_grid_removal(qapp) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget._add_row((3, 3, 2))
-    requested: list[list[tuple[int, int, int]]] = []
-    widget.remove_grid_requested.connect(lambda grids: requested.append(list(grids)))
-
-    widget._table.selectRow(1)
-    widget._delete_shortcut.activated.emit()
-
-    assert requested == [[(3, 3, 2)]]
-
-
-def test_kpoint_widget_backspace_shortcut_requests_current_grid_removal(qapp) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    requested: list[list[tuple[int, int, int]]] = []
-    widget.remove_grid_requested.connect(lambda grids: requested.append(list(grids)))
-
-    widget._table.setCurrentCell(0, widget._KEY_COLUMN)
-    widget._backspace_shortcut.activated.emit()
-
-    assert requested == [[(2, 2, 2)]]
-
-
-def test_kpoint_widget_delete_key_requests_selected_grid_from_child_focus(qapp) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget._add_row((3, 3, 2))
-    requested: list[list[tuple[int, int, int]]] = []
-    widget.remove_grid_requested.connect(lambda grids: requested.append(list(grids)))
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-
-    widget.show()
-    widget._table.selectRow(0)
-    configure_button.setFocus()
-    qapp.processEvents()
-    QTest.keyClick(configure_button, Qt.Key.Key_Delete)
-
-    assert requested == [[(2, 2, 2)]]
 
 
 def test_kpoint_widget_build_config_warns_for_invalid_grids_and_duplicates(
@@ -874,62 +759,6 @@ def test_kpoint_widget_set_form_state_restores_structured_values(qapp) -> None:
     assert widget._added_advanced[(2, 2, 2)] == {"max_scf_cycles"}
 
 
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_kpoint_widget_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch, status
-) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget.set_runtime_states({(2, 2, 2): SweepPointRunState(status=status)})
-    submitted: list[object] = []
-    configured: list[object] = []
-    removed: list[object] = []
-    widget.submit_local_requested.connect(submitted.append)
-    getattr(widget, widget._REMOVE_SIGNAL).connect(lambda keys: removed.append(keys))
-    monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._table, row=0)
-
-    assert_offers_no_reset(menu)
-    trigger(menu, "Run local")
-    trigger(menu, "Configure…")
-    trigger(menu, "Remove")
-    assert submitted == [[(2, 2, 2)]]
-    assert configured == [((2, 2, 2),)]
-    assert removed == [[(2, 2, 2)]]
-
-
-def test_kpoint_widget_delete_shortcut_declined_requests_nothing(qapp, monkeypatch) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget._add_row((3, 3, 2))
-    requested: list[object] = []
-    widget.remove_grid_requested.connect(lambda grids: requested.append(grids))
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._table.selectRow(1)
-    widget._backspace_shortcut.activated.emit()
-
-    assert requested == []
-
-
-def test_kpoint_widget_removal_is_confirmed_once_per_request(
-    qapp, confirmed_destructive_actions
-) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget._add_row((3, 3, 2))
-    requested: list[object] = []
-    widget.remove_grid_requested.connect(lambda grids: requested.append(list(grids)))
-
-    widget._request_removals((0, 1))
-    widget._request_removals((0,), confirmed=True)
-
-    assert requested == [[(2, 2, 2), (3, 3, 2)], [(2, 2, 2)]]
-    assert [prompt["text"] for prompt in confirmed_destructive_actions] == ["Remove 2 grids?"]
-
-
 def test_kpoint_widget_remove_grid_running_is_announced_but_not_cancelled_here(
     qapp, confirmed_destructive_actions
 ) -> None:
@@ -956,22 +785,6 @@ def test_kpoint_widget_remove_grid_running_is_announced_but_not_cancelled_here(
     assert confirmed_destructive_actions[0]["detail"] == (
         "2 jobs are queued or running and will be cancelled. 1 grid already has a submitted job."
     )
-
-
-def test_kpoint_widget_declined_removal_cancels_nothing(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = KPointConvergenceWidget()
-    widget._add_row((2, 2, 2))
-    widget.set_runtime_states({(2, 2, 2): SweepPointRunState(status="running")})
-    emitted: list[object] = []
-    widget.cancel_requested.connect(emitted.append)
-    widget.remove_grid_requested.connect(lambda grids: emitted.append(grids))
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._request_removals((0,))
-
-    assert emitted == []
 
 
 def test_kpoint_widget_remove_button_scope_prompt_names_running_jobs_without_reconfirming(

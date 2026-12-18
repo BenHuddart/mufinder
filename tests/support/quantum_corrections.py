@@ -22,8 +22,7 @@ from tests.support.jobs import set_job_state
 
 
 # A minimal, valid CASTEP ``.phonon`` file with one Gamma q-point and an H:mu
-# atom (mirrors the fixture used by tests/app/test_main_window.py so build_result
-# exercises the same real science path validate_artifacts accepts).
+# atom so build_result exercises the real science path validate_artifacts accepts.
 QUANTUM_PHONON_TEXT = """ BEGIN header
  Number of ions         2
  Number of branches     6

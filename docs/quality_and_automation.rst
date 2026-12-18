@@ -254,8 +254,18 @@ Test cost
 - A new case for behaviour that already has a test is a new parameter, not a
   new test. When several cases must leave the same project unchanged,
   use labelled subtests with fresh patches and compare the original snapshot
-  after each attempt. The planned-job tests do this for ready, ended and
-  mixed row selections. Cases that change the project get a fresh window.
+  after each attempt. ``tests/app/main_window/test_planned_jobs_submission.py``
+  does this to test the shared ``JobsController`` cancellation and refusal
+  branches once across ready, ended and mixed row selections while checking
+  every workflow's accepted submission against
+  ``tests/data/accepted_submissions.json``. Cases that change the project get
+  a fresh window.
+- Cross-workflow table, parameter-dialog, keyboard, accessible-name and plot
+  contracts live in their shared baseline suites
+  (``test_job_table_baseline.py``, ``test_parameter_dialog_baseline.py``,
+  ``test_keyboard_baseline.py``, ``test_accessible_names.py`` and
+  ``test_plot_canvas_layout.py``); keep per-widget and per-window suites focused
+  on workflow-specific behaviour rather than repeating baseline clauses.
 - The energy-barrier drift tests check the full direction-and-magnitude matrix
   directly against ``cell_host_drift`` and run the downstream Voronoi and IDPP
   invariance check on one generic non-axial differential drift per host, charge
@@ -287,7 +297,10 @@ modules can take the names of the controller modules they test
 ``tests/science``.
 
 ``tests/app/main_window`` holds the integration tests that drive
-``MainWindow`` itself, one module per subject: the jobs dashboard's flushes and
+``MainWindow`` itself, one module per subject: window close, unsaved-save
+prompts, cluster shutdown and shell lifecycle (``test_close_lifecycle.py``),
+planned-job submission and golden accepted-submission round-trips
+(``test_planned_jobs_submission.py``), the jobs dashboard's flushes and
 status bar, each workflow's actions, and the project, structure and
 site-generation actions. ``tests/app/jobs_controller`` holds tests of cluster
 and local submission, dashboard actions and job recovery; non-window cases run

@@ -16,12 +16,10 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QTimer
 import pytest
 
 import mufinder.app.main_window as main_window_module
-from mufinder.app import workflow_table_utils
-from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 import mufinder.services.job_artifacts as job_artifacts_module
 import mufinder.services.local_runner as local_runner_module
 from mufinder.app.workflow_controllers.base import output_predates_run
@@ -43,7 +41,7 @@ from mufinder.services.project_summary import pristine_relaxation_complete
 from tests.support.controllers import pristine_sync_definition
 from tests.support.jobs import set_job_state
 from tests.support.main_window import open_project_with_host
-from tests.support.qt import answer_next_message_box, record_warnings
+from tests.support.qt import record_warnings
 
 
 def test_main_window_local_finish_pristine_relaxation_uses_first_three_lattice_parameters(
@@ -1026,56 +1024,6 @@ def test_pristine_relaxation_remove_row_deletes_associated_files_and_job(
     window.close()
 
 
-@pytest.mark.parametrize(
-    ("answer", "removed"),
-    [
-        pytest.param({"key": Qt.Key.Key_Return}, False, id="enter"),
-        pytest.param({"key": Qt.Key.Key_Escape}, False, id="escape"),
-        pytest.param({"click": "Delete files"}, True, id="delete-files"),
-    ],
-)
-def test_pristine_relaxation_file_question_defaults_to_cancel(
-    project_with_host, monkeypatch: pytest.MonkeyPatch, answer, removed
-) -> None:
-    # The relaxation pages ask the same file question as the sweep pages.
-    window, service, doc = project_with_host
-    view = window._pristine_relaxation_view
-    row = PristineRelaxationRow(label="row_1", parameter_values={})
-    definition = service.register_pristine_relaxation_definition(
-        doc,
-        input_structure_id=doc.project.host_structure_id,
-        parameters=serialize_pristine_relaxation_config(
-            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
-        ),
-        output_directory=doc.project_root / "files" / "pristine_relaxation",
-    )
-    doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
-    job = service.add_job(
-        doc,
-        label="pristine_relax_row_1",
-        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-        calc_type="castep_pristine_relaxation",
-    )
-    definition.parameters["job_ids_by_label"] = {"row_1": str(job.id)}
-    job_dir = doc.project_root / "files" / "pristine_relaxation" / job.label
-    job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
-    view.set_form_state({"name_prefix": "pristine_relax", "rows": [{"label": "row_1"}]})
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
-
-    seen = answer_next_message_box(**answer)
-    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
-
-    assert seen["text"].startswith("Relaxation row_1 has associated files in pristine_relax_row_1.")
-    assert seen["default"] == "Cancel"
-    assert seen["escape"] == "Cancel"
-    assert job_dir.exists() is not removed
-    assert (job.id in doc.jobs) is not removed
-    assert (definition.id in doc.calculations) is not removed
-    shown = [state["label"] for state in view.collect_state()["rows"]]
-    assert shown == ([] if removed else ["row_1"])
-
-
 def test_a_removed_pristine_row_stays_gone_after_reopening_without_saving(
     project_with_host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1168,30 +1116,6 @@ def _two_pristine_rows_one_with_files(window, tmp_path: Path):
     return doc, definition, jobs, job_dir
 
 
-def test_pristine_relaxation_cancel_at_a_later_file_question_keeps_every_row(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    window = main_window
-    doc, definition, jobs, job_dir = _two_pristine_rows_one_with_files(window, tmp_path)
-    asked: list[str] = []
-    monkeypatch.setattr(
-        window._jobs,
-        "prompt_job_file_disposition",
-        lambda **kwargs: asked.append(kwargs["text"]) or None,
-    )
-
-    window._pristine_relaxation_controller.remove_keys(["row_1", "row_2"])
-
-    # The first row, with no files, is not removed before the second row's question.
-    assert len(asked) == 1
-    assert all(job.id in doc.jobs for job in jobs.values())
-    assert definition.parameters["job_ids_by_label"] == {
-        label: str(job.id) for label, job in jobs.items()
-    }
-    assert job_dir.exists()
-    window.close()
-
-
 def test_pristine_relaxation_rows_go_together_once_every_question_is_answered(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1213,66 +1137,6 @@ def test_pristine_relaxation_rows_go_together_once_every_question_is_answered(
     assert not job_dir.exists()
     assert all(job.id not in doc.jobs for job in jobs.values())
     window.close()
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        pytest.param({"click": "Cancel"}, id="cancel"),
-        pytest.param({"key": Qt.Key.Key_Escape}, id="escape"),
-        pytest.param({"key": Qt.Key.Key_Return}, id="enter"),
-    ],
-)
-def test_cancelling_the_file_question_keeps_a_row_not_yet_configured(
-    project_with_host, monkeypatch: pytest.MonkeyPatch, answer
-) -> None:
-    window, service, doc = project_with_host
-    view = window._pristine_relaxation_view
-    row = PristineRelaxationRow(label="row_1", parameter_values={"geom_max_iter": 120})
-    definition = service.register_pristine_relaxation_definition(
-        doc,
-        input_structure_id=doc.project.host_structure_id,
-        parameters=serialize_pristine_relaxation_config(
-            PristineRelaxationConfig(name_prefix="pristine_relax", rows=(row,))
-        ),
-        output_directory=doc.project_root / "files" / "pristine_relaxation",
-    )
-    doc.ui_state[window._ACTIVE_PRISTINE_RELAXATION_DEFINITION_KEY] = str(definition.id)
-    job = service.add_job(
-        doc,
-        label="pristine_relax_row_1",
-        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-        calc_type="castep_pristine_relaxation",
-    )
-    definition.parameters["job_ids_by_label"] = {"row_1": str(job.id)}
-    job_dir = doc.project_root / "files" / "pristine_relaxation" / job.label
-    job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / f"{job.label}.cell").write_text("cell", encoding="utf-8")
-    view.set_form_state(
-        {
-            "name_prefix": "pristine_relax",
-            "rows": [{"label": "row_1", "params": {"geom_max_iter": 120}}],
-        }
-    )
-    # A second row, added and given a value but never configured.
-    view._add_row_button.click()
-    view._table.cellWidget(1, view._FIX_CELL_COLUMN).setChecked(True)
-    before = view.collect_state()
-    assert [state["label"] for state in before["rows"]] == ["row_1", "relax_2"]
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
-
-    seen = answer_next_message_box(**answer)
-    view._table.cellWidget(0, view._REMOVE_COLUMN).click()
-
-    assert seen["text"].startswith("Relaxation row_1 has associated files in pristine_relax_row_1.")
-    assert view.collect_state() == before
-    assert doc.ui_state["pristine_relaxation_form"] == before
-    assert job_dir.exists()
-    assert (job_dir / f"{job.label}.cell").read_text(encoding="utf-8") == "cell"
-    assert job.id in doc.jobs
-    assert definition.id in doc.calculations
-    assert definition.parameters["job_ids_by_label"] == {"row_1": str(job.id)}
-    assert window._pristine_relaxation_controller.build_states()["row_1"].job_id == job.id
 
 
 def _a_running_pristine_row(window, tmp_path: Path, monkeypatch, rows=None):

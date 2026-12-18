@@ -38,8 +38,7 @@ FILES ?= \
 	tests/app/test_convergence_widget.py \
 	tests/app/test_job_dashboard.py::test_dashboard_row_buttons_run_their_action_for_their_job \
 	tests/app/test_job_dashboard.py::test_dashboard_dismiss_button_confirms_before_dismissing \
-	tests/app/main_window/test_pristine_planned_jobs.py::test_an_accepted_run_writes_its_jobs_files_and_journal \
-	tests/app/main_window/test_remaining_planned_jobs.py::test_an_accepted_run_writes_its_jobs_files_journal_and_cluster_targets
+	tests/app/main_window/test_planned_jobs_submission.py::test_an_accepted_run_writes_its_jobs_files_journal_and_cluster_targets
 
 .PHONY: logos install test test-unit test-shard coverage test-fast harness screenshots screenshots-shard docs lint format quality
 

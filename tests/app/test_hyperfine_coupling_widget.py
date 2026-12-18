@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from mufinder.app import workflow_table_utils
 from mufinder.app.hyperfine_coupling_widget import (
     HYPERFINE_COLUMNS,
     USE_IN_MAGNETIC_FIELDS_TEXT,
@@ -15,16 +13,12 @@ from mufinder.app.hyperfine_coupling_widget import (
     HyperfineSourceRow,
 )
 from mufinder.app.workflow_row_widget import READ_ONLY_NOT_CONFIGURABLE_TEXT
-from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, REMOVE_SELECTED_TEXT
+from mufinder.app.workflow_table_utils import NO_VALUE_TEXT
 from mufinder.services.quantum_results import WARNING_MARK
 from tests.support.qt import open_and_take_focus
-from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
-    trigger,
 )
 from tests.support.controllers import StubRowRemover
 
@@ -234,138 +228,6 @@ def test_the_page_has_no_reset_button(qapp) -> None:
     assert not [text for text in texts if "reset" in text.casefold()]
 
 
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_an_ended_row_menu_runs_configures_and_removes_without_reset(
-    qapp, monkeypatch, status
-) -> None:
-    widget = HyperfineCouplingWidget()
-    widget.set_sources([_source_row("a", status=status), _source_row("b")])
-    submitted: list[object] = []
-    configured: list[object] = []
-    widget.submit_cluster_requested.connect(submitted.append)
-    widget.configure_requested.connect(configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._sources_table, row=0)
-
-    assert_offers_no_reset(menu)
-    assert menu.action("Remove").enabled is True
-    trigger(menu, "Run on cluster")
-    trigger(menu, "Configure…")
-    assert submitted == [["a"]]
-    assert configured == [["a"]]
-
-
-def test_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
-    # A row's Configure asks for that row alone, without asking about the
-    # selection; Configure Selected and the row menu ask for the selection.
-    widget = HyperfineCouplingWidget()
-    widget.set_sources([_source_row(key) for key in ("a", "b", "c")])
-    opened: list[set] = []
-    widget.configure_requested.connect(lambda keys: opened.append(set(keys)))
-    widget.show()
-
-    check_row_configure_targets(
-        monkeypatch,
-        widget._sources_table,
-        configure_column=widget._SOURCE_CONFIGURE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        opened=opened,
-        key_at_row=lambda row: "abc"[row],
-    )
-    widget.close()
-
-
-def test_hyperfine_blank_source_row_controls_are_named_row_n(qapp) -> None:
-    widget = HyperfineCouplingWidget()
-    widget.set_sources(
-        [
-            HyperfineSourceRow("a", "Site A", "positive muon", "relax-a", "ready"),
-            HyperfineSourceRow("b", "", "positive muon", "relax-b", "ready"),
-        ]
-    )
-
-    assert (
-        widget._sources_table.cellWidget(0, widget._SOURCE_CONFIGURE_COLUMN).accessibleName()
-        == "Configure Site A"
-    )
-    assert (
-        widget._sources_table.cellWidget(1, widget._SOURCE_CONFIGURE_COLUMN).accessibleName()
-        == "Configure row 2"
-    )
-    assert (
-        widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN).accessibleName()
-        == "Remove Site A"
-    )
-    assert (
-        widget._sources_table.cellWidget(1, widget._SOURCE_REMOVE_COLUMN).accessibleName()
-        == "Remove row 2"
-    )
-
-
-@pytest.mark.parametrize("via", ["row_x", "remove_selected", "Delete", "Backspace", "menu"])
-def test_every_removal_entry_point_confirms_and_delegates_to_row_remover(
-    qapp, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions, via: str
-) -> None:
-    widget = HyperfineCouplingWidget()
-    removed: list[list[str]] = []
-
-    def _drop(keys) -> None:
-        removed.append(list(keys))
-        widget.set_sources([row for row in widget._source_rows if row.key not in keys])
-
-    widget.set_row_remover(
-        StubRowRemover(
-            _drop,
-            cancelling=lambda keys: int("a" in keys),
-            note=lambda keys: "Its output may still be on SCARF." if "a" in keys else "",
-        )
-    )
-    widget.set_sources([_source_row("a", status="running"), _completed_row("b")])
-    open_and_take_focus(widget)
-    try:
-        widget._sources_table.selectRow(0)
-        QApplication.processEvents()
-        if via == "row_x":
-            widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN).click()
-        elif via == "remove_selected":
-            assert widget._remove_selected_button.text() == REMOVE_SELECTED_TEXT
-            widget._remove_selected_button.click()
-        elif via in ("Delete", "Backspace"):
-            widget._sources_table.setFocus()
-            QApplication.processEvents()
-            QTest.keyClick(
-                widget._sources_table,
-                Qt.Key.Key_Delete if via == "Delete" else Qt.Key.Key_Backspace,
-            )
-        else:
-            install_fake_menu(monkeypatch)
-            trigger(open_row_menu(widget._sources_table, row=0), "Remove")
-
-        assert len(confirmed_destructive_actions) == 1
-        detail = confirmed_destructive_actions[0]["detail"]
-        assert "queued or running and will be cancelled" in detail
-        # The remover's note (its unretrieved output) ends the confirmation.
-        assert detail.endswith(" Its output may still be on SCARF.")
-        assert removed == [["a"]]
-        assert [row.key for row in widget._source_rows] == ["b"]
-    finally:
-        widget.close()
-
-
-def test_declining_removal_via_row_x_changes_nothing(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
-    widget = HyperfineCouplingWidget()
-    removed: list[list[str]] = []
-    widget.set_row_remover(StubRowRemover(lambda keys: removed.append(list(keys))))
-    widget.set_sources([_completed_row("a")])
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-
-    widget._sources_table.cellWidget(0, widget._SOURCE_REMOVE_COLUMN).click()
-
-    assert removed == []
-    assert [row.key for row in widget._source_rows] == ["a"]
-
-
 def test_run_all_and_mixed_selection_exclude_read_only_rows(qapp) -> None:
     widget = HyperfineCouplingWidget()
     submitted: list[list[str]] = []
@@ -562,26 +424,3 @@ def test_set_sources_preserves_keyboard_focus_on_row_button_across_rebuild(qapp)
         assert QApplication.focusWidget() is moved_remove
     finally:
         widget.close()
-
-
-def test_tab_order_follows_visual_layout(qapp) -> None:
-    widget = HyperfineCouplingWidget()
-    expected = [
-        widget._sources_table,
-        widget._add_sites_button,
-        widget._use_in_magnetic_fields_button,
-        widget._remove_selected_button,
-        widget._batch_configure_button,
-        widget._submit_local_button,
-        widget._submit_cluster_button,
-    ]
-    seen: list[object] = []
-    node = widget._sources_table
-    for _ in range(100):
-        if node in expected and node not in seen:
-            seen.append(node)
-        node = node.nextInFocusChain()
-        if node is None or node is widget._sources_table:
-            break
-    assert seen == expected
-    widget.close()

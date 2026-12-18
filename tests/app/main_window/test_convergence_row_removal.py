@@ -30,7 +30,6 @@ import pytest
 from mufinder.app import workflow_table_utils
 import mufinder.app.main_window as main_window_module
 from mufinder.app.main_window import MainWindow
-from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.persistence.codec import to_jsonable
@@ -247,30 +246,6 @@ def test_a_finished_rows_files_are_asked_about_and_the_answer_is_done(
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_cancelling_the_file_question_keeps_the_row_its_job_and_its_files(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    document = window._document
-    first = page.finished[0]
-    job = jobs[first]
-    folder = _job_folder(window, page, job)
-    definition = page.controller.active_definition()
-    asked = _answer(monkeypatch, "cancel")
-
-    click_remove(page, first)
-
-    assert len(asked) == 1
-    assert (folder / f"{job.label}.castep").exists()
-    assert job.id in document.jobs
-    assert _listed(page) == list(page.finished)
-    assert definition.parameters[page.controller.mapping_name][
-        page.controller.mapping_key(first)
-    ] == str(job.id)
-    assert page.controller.build_states()[first].status == "completed"
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 def test_a_row_without_a_job_removes_with_no_question(
     qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answered_choices
 ) -> None:
@@ -371,109 +346,6 @@ def test_a_running_job_without_files_is_cancelled_and_removed_after_one_question
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_declining_the_row_confirmation_leaves_a_running_job_running(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    first = page.finished[0]
-    folder = _job_folder(window, page, jobs[first])
-    cancelled = _run(window, page, jobs, [first], monkeypatch)
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-    asked = _answer(monkeypatch, "archive")
-
-    click_remove(page, first)
-
-    assert cancelled == []
-    assert asked == []
-    assert jobs[first].status == JobStatus.ACTIVE
-    assert folder.exists()
-    assert _listed(page) == list(page.finished)
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-def test_cancel_at_the_file_question_leaves_a_running_job_running(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    document = window._document
-    first = page.finished[0]
-    job = jobs[first]
-    folder = _job_folder(window, page, job)
-    cancelled = _run(window, page, jobs, [first], monkeypatch)
-    asked = _answer(monkeypatch, "cancel")
-
-    click_remove(page, first)
-
-    assert "will be cancelled" in confirmed_destructive_actions[-1]["detail"]
-    assert [prompt["title"] for prompt in asked] == [WORDING[kind]["title"]]
-    assert cancelled == []
-    assert job.status == JobStatus.ACTIVE
-    assert job.id in document.jobs
-    assert (folder / f"{job.label}.castep").exists()
-    assert _listed(page) == list(page.finished)
-    assert page.controller.build_states()[first].status == "running"
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-@pytest.mark.parametrize("answer", ["archive", "delete"])
-def test_going_ahead_at_the_file_question_cancels_the_job_before_its_files_go(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    document = window._document
-    first = page.finished[0]
-    job = jobs[first]
-    folder = _job_folder(window, page, job)
-    cancelled = _run(window, page, jobs, [first], monkeypatch)
-    _answer(monkeypatch, answer)
-
-    click_remove(page, first)
-
-    # Cancelled after the answer, with the job and its folder still in place.
-    assert cancelled == [(job.id, True, True)]
-    assert not folder.exists()
-    archived = folder.parent / "removed_from_workflow" / folder.name
-    assert archived.exists() is (answer == "archive")
-    assert job.id not in document.jobs
-    assert _listed(page) == list(page.finished[1:])
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-@pytest.mark.parametrize(
-    ("answer", "goes"),
-    [("cancel", False), ("archive_all", True), ("delete_all", True)],
-)
-def test_several_running_rows_are_cancelled_only_when_their_removal_goes_ahead(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, goes: bool
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    document = window._document
-    first, second, third = page.finished
-    folders = {key: _job_folder(window, page, jobs[key]) for key in (first, second)}
-    # The third row's job has no folder: it goes with the others, or stays with them.
-    cancelled = _run(window, page, jobs, [first, second, third], monkeypatch)
-    asked = _answer(monkeypatch, answer)
-
-    _press_delete_on(window, page, (first, second, third))
-
-    assert len(asked) == 1
-    if not goes:
-        assert cancelled == []
-        assert all(jobs[key].status == JobStatus.ACTIVE for key in page.finished)
-        assert all(folder.exists() for folder in folders.values())
-        assert _listed(page) == list(page.finished)
-        return
-    assert cancelled == [
-        (jobs[first].id, True, True),
-        (jobs[second].id, True, True),
-        (jobs[third].id, True, False),
-    ]
-    assert not any(folder.exists() for folder in folders.values())
-    assert all(jobs[key].id not in document.jobs for key in page.finished)
-    assert _listed(page) == []
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_a_row_leaves_older_definitions_as_they_were(qapp, tmp_path, kind: str) -> None:
     window, page, jobs = _finished_harness(tmp_path, kind)
     document = window._document
@@ -513,37 +385,6 @@ def test_removing_a_row_leaves_older_definitions_as_they_were(qapp, tmp_path, ki
     assert earlier_job.id in document.jobs
 
 
-#: How the file question is answered in the real box, and what each answer does:
-#: ``None`` keeps the row, its job and its files; otherwise the folder is deleted
-#: or moved and the row and its job go.
-ONE_ROW_ANSWERS = [
-    pytest.param({"key": Qt.Key.Key_Return}, None, id="enter"),
-    pytest.param({"key": Qt.Key.Key_Escape}, None, id="escape"),
-    pytest.param({"click": "Cancel"}, None, id="cancel"),
-    pytest.param({"click": "Delete files"}, "delete", id="delete-files"),
-    pytest.param({"click": "Move files"}, "archive", id="move-files"),
-]
-SEVERAL_ROW_ANSWERS = [
-    pytest.param({"key": Qt.Key.Key_Return}, None, id="enter"),
-    pytest.param({"key": Qt.Key.Key_Escape}, None, id="escape"),
-    pytest.param({"click": "Cancel"}, None, id="cancel"),
-    pytest.param({"click": "Delete all"}, "delete", id="delete-all"),
-    pytest.param({"click": "Move all"}, "archive", id="move-all"),
-]
-
-
-def _assert_kept(
-    window: MainWindow | StandaloneJobsHarness, page: SweepPage, jobs: dict, folders: dict
-) -> None:
-    """Every finished row, and the jobs and files of ``folders``, are as they were."""
-
-    assert _listed(page) == list(page.finished)
-    for key, folder in folders.items():
-        assert (folder / f"{jobs[key].label}.castep").exists()
-        assert jobs[key].id in window._document.jobs
-        assert page.controller.build_states()[key].status == "completed"
-
-
 def _assert_done(
     window: MainWindow | StandaloneJobsHarness, jobs: dict, folders: dict, done: str
 ) -> None:
@@ -554,70 +395,6 @@ def _assert_done(
         archived = folder.parent / "removed_from_workflow" / folder.name
         assert archived.exists() is (done == "archive")
         assert jobs[key].id not in window._document.jobs
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-@pytest.mark.parametrize(("answer", "done"), ONE_ROW_ANSWERS)
-def test_the_file_question_for_one_row_defaults_to_cancel(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    first, *rest = page.finished
-    folders = {first: _job_folder(window, page, jobs[first])}
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _real_confirm_choice)
-
-    seen = answer_next_message_box(**answer)
-    click_remove(page, first)
-
-    assert seen["text"] == WORDING[kind]["text"].format(folder=folders[first].name)
-    assert sorted(seen["buttons"]) == ["Cancel", "Delete files", "Move files"]
-    assert seen["default"] == "Cancel"
-    assert seen["escape"] == "Cancel"
-    if done is None:
-        _assert_kept(window, page, jobs, folders)
-    else:
-        _assert_done(window, jobs, folders, done)
-        assert _listed(page) == rest
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
-@pytest.mark.parametrize(("answer", "done"), SEVERAL_ROW_ANSWERS)
-def test_the_file_question_for_several_rows_defaults_to_cancel(
-    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, answer, done
-) -> None:
-    window, page, jobs = _finished_harness(tmp_path, kind)
-    first, second, *rest = page.finished
-    folders = {key: _job_folder(window, page, jobs[key]) for key in (first, second)}
-    questions: list[str] = []
-
-    def _first_question_only(*args, **kwargs) -> str:
-        # Only the first question is shown; a second one means the first answer did
-        # not cover both rows, and it is recorded and answered Cancel unseen.
-        questions.append(args[1])
-        if len(questions) > 1:
-            return "cancel"
-        return _real_confirm_choice(*args, **kwargs)
-
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _first_question_only)
-    # One answer covers both rows: Delete all and Move all answer for the second
-    # too, and Cancel at the first keeps it and every row after it.
-    seen = _press_delete_on(window, page, (first, second), answer=answer)
-
-    assert questions == [WORDING[kind]["title"]]
-    assert sorted(seen["buttons"]) == [
-        "Cancel",
-        "Delete all",
-        "Delete files",
-        "Move all",
-        "Move files",
-    ]
-    assert seen["default"] == "Cancel"
-    assert seen["escape"] == "Cancel"
-    if done is None:
-        _assert_kept(window, page, jobs, folders)
-    else:
-        _assert_done(window, jobs, folders, done)
-        assert _listed(page) == rest
 
 
 # -- A sweep written before job mappings ----------------------------------------------

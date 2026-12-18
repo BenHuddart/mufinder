@@ -37,9 +37,8 @@ from tests.support.muon_sites import (
     add_relaxed_muon_site,
     relaxation_job_id,
 )
-from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.structures import host_structure
-from tests.support.parameter_dialogs import overlaps_at_the_shortest, record_parameter_dialog_intros
+from tests.support.parameter_dialogs import record_parameter_dialog_intros
 
 _MULLIKEN = """
      Atomic Populations (Mulliken)
@@ -987,25 +986,6 @@ def test_an_edited_rows_job_starts_again_and_a_cancelled_submission_changes_noth
     assert controller.build_states()[key].status == "edited"
 
 
-def test_configure_dialog_names_the_sources_it_opens_for(
-    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    document, controller, _view, key, _output_root = _setup(tmp_path)
-    other = add_relaxed_muon_site(document, label="siteB", species=("Fe", "Fe", "H:mu"))
-
-    one = controller.configure_request([key])
-    several = controller.configure_request([key, str(other.id)])
-
-    assert one is not None and several is not None
-    assert one.intro_text.startswith("Included sources: 'siteA' (positive muon)\n")
-    assert several.intro_text.startswith(
-        "Included sources: 'siteA' (positive muon), 'siteB' (positive muon)\n"
-    )
-    opened = record_parameter_dialog_intros(monkeypatch)
-    controller.run_configure_dialog(several)
-    assert opened[0].accessible_name.startswith(several.intro_text.split("\n")[0])
-
-
 def test_configure_dialog_tells_a_site_s_two_charge_states_apart(tmp_path: Path) -> None:
     from tests.support.muon_sites import MUONIUM_RELAXATION_CALC_TYPE
 
@@ -1113,27 +1093,6 @@ def test_configure_dialog_for_many_sources_lists_them_all_in_its_tooltip(
     assert request.intro_full_text.startswith(f"Included sources: {every}\n")
     assert opened[0].tooltip == request.intro_full_text
     assert opened[0].accessible_name == request.intro_full_text
-
-
-def test_the_configure_dialogs_row_line_overlaps_nothing_when_shortest(
-    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    document, controller, _view, key, _output_root = _setup(tmp_path)
-    others = [
-        add_relaxed_muon_site(document, label=label, species=("Fe", "Fe", "H:mu"))
-        for label in ("siteB", "siteC", "siteD")
-    ]
-    request = controller.configure_request([key, *(str(site.id) for site in others)])
-    found: list[list[str]] = []
-    answer_parameter_dialogs(
-        monkeypatch,
-        on_open=lambda dialog: found.append(overlaps_at_the_shortest(dialog)),
-        accept=False,
-    )
-
-    controller.run_configure_dialog(request)
-
-    assert found == [[]]
 
 
 # --- choosing and removing sites ---------------------------------------------------------

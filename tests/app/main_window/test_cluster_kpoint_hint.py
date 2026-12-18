@@ -19,7 +19,7 @@ import pytest
 
 import mufinder.app.jobs_controller as jobs_controller_module
 from mufinder.services.kpoint_parallelism import InitialKpoints, initial_scf_kpoints
-from tests.app.main_window.test_remaining_planned_jobs import _jobs, _project, _run, _staged
+from tests.app.main_window.test_planned_jobs_submission import _jobs, _project, _run, _staged
 from tests.support.submission_snapshot import cancel_submission, reopen_saved
 
 
@@ -119,7 +119,7 @@ def test_a_job_whose_inputs_cannot_be_read_has_no_count(
 def test_muon_and_quantum_jobs_run_again_are_described_by_their_new_inputs(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str
 ) -> None:
-    from tests.app.main_window import test_muon_quantum_planned_jobs as planned
+    from tests.app.main_window import test_planned_jobs_submission as planned
 
     window = main_window
     planned._project(window, tmp_path, workflow, ended_target="alpha")

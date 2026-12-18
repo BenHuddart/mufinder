@@ -35,7 +35,7 @@ from mufinder.app.relaxation_types import (
     PristineRelaxationRow,
     RelaxationRunState,
 )
-from mufinder.app.selection_snapshot import SelectionSnapshotPushButton, SelectionSnapshotToolButton
+from mufinder.app.selection_snapshot import SelectionSnapshotToolButton
 from mufinder.app.workflow_config_codecs import (
     deserialize_pristine_relaxation_config,
     serialize_pristine_relaxation_config,
@@ -52,10 +52,7 @@ from mufinder.services.structure_export import (
 from mufinder.persistence.codec import to_jsonable
 from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.parameter_dialogs import (
-    DialogIntro,
     check_dialog_names_rows,
-    overlaps_at_the_shortest,
-    record_parameter_dialog_intros,
 )
 from tests.support.qt import (
     answer_next_message_box,
@@ -66,13 +63,9 @@ from tests.support.qt import (
     select_table_rows,
     type_into_cell,
 )
-from tests.support.row_configure import check_row_configure_targets
 from tests.support.row_menu import (
-    ENDED_ROW_STATUSES,
-    assert_offers_no_reset,
     install_fake_menu,
     open_row_menu,
-    trigger,
 )
 from tests.support.controllers import StubRowRemover
 from tests.support.structures import si_pair_host
@@ -558,23 +551,6 @@ def test_relaxation_widget_defaults_fix_cell_to_relax(qapp) -> None:
     assert isinstance(check, QCheckBox)
     assert check.text() == ""
     assert not check.isChecked()
-
-
-def test_relaxation_widget_delete_shortcut_removes_selected_jobs(qapp) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    removed_label = widget._label_at_row(0)
-    remaining_label = widget._label_at_row(1)
-
-    widget._table.selectRow(0)
-    widget._delete_shortcut.activated.emit()
-
-    assert removed == [[removed_label]]
-    assert widget._table.rowCount() == 1
-    assert widget._label_at_row(0) == remaining_label
 
 
 def test_a_removal_that_does_not_go_ahead_leaves_the_table_as_it_was(qapp) -> None:
@@ -1089,40 +1065,6 @@ def test_a_removal_that_does_not_go_ahead_keeps_the_scroll_position(qapp) -> Non
     assert announced == [[widget._label_at_row(12)]]
     assert widget._table.rowCount() == 40
     assert (vertical.value(), horizontal.value()) == positions
-
-
-def test_relaxation_widget_backspace_shortcut_removes_selected_jobs(qapp) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    removed_label = widget._label_at_row(0)
-
-    widget._table.selectRow(0)
-    widget._backspace_shortcut.activated.emit()
-
-    assert removed == [[removed_label]]
-    assert widget._table.rowCount() == 0
-
-
-def test_relaxation_widget_delete_key_removes_selected_job_from_child_focus(qapp) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    removed_label = widget._label_at_row(0)
-    configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(configure_button, QPushButton)
-
-    widget.show()
-    widget._table.selectRow(0)
-    configure_button.setFocus()
-    qapp.processEvents()
-    QTest.keyClick(configure_button, Qt.Key.Key_Delete)
-
-    assert removed == [[removed_label]]
-    assert widget._table.rowCount() == 1
 
 
 def test_relaxation_widget_dialog_locks_write_cell_structure(qapp) -> None:
@@ -1744,61 +1686,6 @@ def test_relaxation_supercell_click_unselected_row_no_prompt(qapp, monkeypatch):
     assert widget.row_supercell_matrix(second_id) is None
 
 
-def test_relaxation_row_configure_opens_its_row_only(qapp, monkeypatch) -> None:
-    # A row's Configure opens that row alone, without asking, whatever is
-    # selected; Configure Selected and the row menu open the selection, and the
-    # row's remove button still asks.
-    widget = PristineRelaxationWidget()
-    for _ in range(3):
-        widget._add_row()
-    opened: list[set] = []
-    monkeypatch.setattr(
-        workflow_row_widget_module,
-        "run_row_parameter_dialog",
-        lambda request, parent=None: opened.append(set(request.row_values)),
-    )
-    widget.show()
-    table = widget._table
-
-    check_row_configure_targets(
-        monkeypatch,
-        table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        remove_column=widget._REMOVE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        opened=opened,
-        key_at_row=widget._row_id_at,
-    )
-    widget.close()
-
-
-def test_relaxation_configure_button_single_row_no_prompt(qapp, monkeypatch):
-    opened_for: list = []
-    monkeypatch.setattr(
-        PristineRelaxationWidget,
-        "_open_parameter_dialog",
-        lambda self, row_ids: opened_for.extend(row_ids),
-    )
-    prompts: list = []
-    monkeypatch.setattr(
-        selection_snapshot_module, "ask_selection_scope", lambda *a, **kw: prompts.append(1)
-    )
-
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    first_id = widget._row_id_at(0)
-
-    btn = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
-    assert isinstance(btn, SelectionSnapshotPushButton)
-    btn.selection_snapshot_rows = (0,)
-
-    btn.clicked.emit()
-
-    assert prompts == []
-    assert first_id in opened_for
-
-
 def test_relaxation_remove_button_applies_to_snapshot_rows(qapp, monkeypatch):
     removed: list = []
     monkeypatch.setattr(
@@ -1907,38 +1794,6 @@ def test_relaxation_batch_configure_empty_selection_shows_info(
 
     assert infos == ["No rows selected"]
     assert opened == []
-
-
-@pytest.mark.parametrize("status", ENDED_ROW_STATUSES)
-def test_relaxation_widget_ended_row_menu_runs_configures_continues_and_removes_without_reset(
-    qapp, monkeypatch, status
-) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    label = widget._label_at_row(0)
-    widget.set_runtime_states({label: RelaxationRunState(status=status)})
-    widget.set_continuable_predicate(lambda _key: True)
-    submitted: list[object] = []
-    configured: list[object] = []
-    continued: list[object] = []
-    removed: list[object] = []
-    widget.submit_cluster_requested.connect(submitted.append)
-    widget.continue_relaxation_requested.connect(continued.append)
-    widget.remove_requested.connect(removed.append)
-    monkeypatch.setattr(widget, "_open_parameter_dialog", configured.append)
-    install_fake_menu(monkeypatch)
-
-    menu = open_row_menu(widget._table, row=0)
-
-    assert_offers_no_reset(menu)
-    trigger(menu, "Run on cluster")
-    trigger(menu, "Configure…")
-    trigger(menu, "Continue relaxation…")
-    trigger(menu, "Remove")
-    assert [list(payload) for payload in submitted] == [[label]]
-    assert len(configured) == 1
-    assert continued == [label]
-    assert removed and widget._table.rowCount() == 0
 
 
 def test_relaxation_widget_continue_action_defaults_disabled_when_unwired(
@@ -2205,69 +2060,6 @@ def test_relaxation_supercell_cancel_restores_combo_and_changes_nothing(qapp, mo
     assert combo.currentText() == "Unit cell"
 
 
-def test_relaxation_remove_button_cancel_removes_nothing(qapp, monkeypatch) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    monkeypatch.setattr(
-        selection_snapshot_module, "ask_selection_scope", lambda *a, **kw: SelectionScope.CANCEL
-    )
-
-    btn = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    btn.selection_snapshot_rows = (0, 1)
-    btn.clicked.emit()
-
-    assert widget._table.rowCount() == 2
-
-
-def test_relaxation_delete_shortcut_confirms_and_declining_removes_nothing(
-    qapp, monkeypatch, confirmed_destructive_actions
-) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    widget.set_runtime_states({widget._label_at_row(1): RelaxationRunState(status="completed")})
-    removed: list[list[str]] = []
-    widget.remove_requested.connect(lambda labels: removed.append(list(labels)))
-    select_table_rows(widget._table, (0, 1))
-
-    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: False)
-    widget._backspace_shortcut.activated.emit()
-    assert removed == []
-    assert widget._table.rowCount() == 2
-
-    monkeypatch.setattr(
-        workflow_table_utils,
-        "confirm_destructive",
-        lambda _parent, *prompt: confirmed_destructive_actions.append(prompt) or True,
-    )
-    widget._delete_shortcut.activated.emit()
-    assert widget._table.rowCount() == 0
-    assert confirmed_destructive_actions == [
-        ("Remove rows", "Remove 2 rows?", "1 row already has a submitted job.", "Remove 2 rows")
-    ]
-
-
-def test_relaxation_remove_button_single_row_is_confirmed(qapp, monkeypatch) -> None:
-    widget = PristineRelaxationWidget()
-    widget._add_row()
-    widget._add_row()
-    answers = [False, True]
-    monkeypatch.setattr(
-        workflow_table_utils, "confirm_destructive", lambda *_a, **_k: answers.pop(0)
-    )
-
-    btn = widget._table.cellWidget(0, widget._REMOVE_COLUMN)
-    btn.selection_snapshot_rows = (0,)
-    btn.clicked.emit()
-    assert widget._table.rowCount() == 2
-
-    btn.selection_snapshot_rows = (0,)
-    btn.clicked.emit()
-    assert widget._table.rowCount() == 1
-    assert answers == []
-
-
 def test_relaxation_remove_button_multi_row_prompt_is_the_only_confirmation(
     qapp, monkeypatch, confirmed_destructive_actions
 ) -> None:
@@ -2286,37 +2078,6 @@ def test_relaxation_remove_button_multi_row_prompt_is_the_only_confirmation(
 
     assert widget._table.rowCount() == 0
     assert confirmed_destructive_actions == []
-
-
-@pytest.mark.parametrize(
-    ("answer", "left"),
-    [
-        ({"key": Qt.Key.Key_Return}, [0, 1, 2]),
-        ({"key": Qt.Key.Key_Escape}, [0, 1, 2]),
-        ({"click": "All 3 selected rows"}, []),
-        ({"click": "This row only"}, [0, 2]),
-    ],
-)
-def test_relaxation_remove_button_prompt_defaults_to_cancel(qapp, answer, left) -> None:
-    # The three-way prompt is the only confirmation of a multi-row removal, so
-    # Enter and Escape both answer Cancel; the other two answers still act.
-    widget = PristineRelaxationWidget()
-    for _ in range(3):
-        widget._add_row()
-    ids = [widget._row_id_at(row) for row in range(3)]
-    widget.show()
-    select_table_rows(widget._table, (0, 1, 2))
-
-    seen = answer_next_message_box(**answer)
-    QTest.mouseClick(widget._table.cellWidget(1, widget._REMOVE_COLUMN), Qt.MouseButton.LeftButton)
-
-    assert sorted(seen["buttons"]) == ["All 3 selected rows", "Cancel", "This row only"]
-    assert [widget._row_id_at(row) for row in range(widget._table.rowCount())] == [
-        ids[index] for index in left
-    ]
-    assert seen["default"] == "Cancel"
-    assert seen["escape"] == "Cancel"
-    widget.close()
 
 
 def test_relaxation_supercell_prompt_keeps_all_selected_as_default(qapp) -> None:
@@ -2615,38 +2376,6 @@ def test_relaxation_widget_row_controls_are_named_after_their_row(qapp) -> None:
     )
 
 
-def test_relaxation_blank_row_controls_are_named_row_n_and_refresh_on_removal(qapp) -> None:
-    widget = PristineRelaxationWidget()
-    for _ in range(3):
-        widget._add_row()
-    widget._table.item(1, widget._LABEL_COLUMN).setText("")
-
-    assert widget._table.cellWidget(1, widget._SUPERCELL_COLUMN).accessibleName() == (
-        "Supercell for row 2"
-    )
-    assert widget._table.cellWidget(1, widget._FIX_CELL_COLUMN).accessibleName() == (
-        "Fix cell for row 2"
-    )
-    assert widget._table.cellWidget(1, widget._CONFIGURE_COLUMN).accessibleName() == (
-        "Configure row 2"
-    )
-    assert widget._table.cellWidget(1, widget._REMOVE_COLUMN).accessibleName() == "Remove row 2"
-
-    # Removing the row above shifts the blank row to row 1 and refreshes its names.
-    widget.remove_rows_for_keys(["relax_1"])
-
-    assert widget._table.cellWidget(0, widget._SUPERCELL_COLUMN).accessibleName() == (
-        "Supercell for row 1"
-    )
-    assert widget._table.cellWidget(0, widget._FIX_CELL_COLUMN).accessibleName() == (
-        "Fix cell for row 1"
-    )
-    assert widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).accessibleName() == (
-        "Configure row 1"
-    )
-    assert widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == "Remove row 1"
-
-
 def test_relaxation_parameter_dialog_names_blank_row_alone_and_among_named(
     qapp, monkeypatch
 ) -> None:
@@ -2772,65 +2501,6 @@ def test_relaxation_widget_disabled_symmetry_survives_saving_and_reaches_the_cel
 
 def test_pristine_row_keeps_symmetry_on_when_it_says_nothing() -> None:
     assert "SYMMETRY_GENERATE" in _expand_pristine_row({"task": "GEOMETRYOPTIMIZATION"})
-
-
-def test_relaxation_parameter_dialog_names_the_rows_it_opens_for(qapp, monkeypatch) -> None:
-    widget = PristineRelaxationWidget()
-    for _ in range(3):
-        widget._add_row()
-    widget.show()
-
-    check_dialog_names_rows(
-        monkeypatch,
-        widget._table,
-        configure_column=widget._CONFIGURE_COLUMN,
-        batch_button=widget._batch_configure_button,
-        one="Included rows: 'relax_1'",
-        several="Included rows: 'relax_1', 'relax_2', 'relax_3'",
-    )
-    widget.close()
-
-
-def test_relaxation_parameter_dialog_counts_rows_past_the_third(qapp, monkeypatch) -> None:
-    widget = PristineRelaxationWidget()
-    for _ in range(5):
-        widget._add_row()
-    widget.show()
-    opened = record_parameter_dialog_intros(monkeypatch)
-
-    select_table_rows(widget._table, range(5))
-    QTest.mouseClick(widget._batch_configure_button, Qt.MouseButton.LeftButton)
-
-    every = "Included rows: " + ", ".join(f"'relax_{n}'" for n in range(1, 6))
-    assert opened == [
-        DialogIntro(
-            "Included rows: 'relax_1', 'relax_2', 'relax_3' and\u00a02\u00a0more", every, every
-        )
-    ]
-    widget.close()
-
-
-def test_the_row_line_overlaps_nothing_in_the_shortest_dialog(qapp, monkeypatch) -> None:
-    widget = PristineRelaxationWidget()
-    for _ in range(3):
-        widget._add_row()
-    for row in (1, 2):
-        widget._table.item(row, widget._LABEL_COLUMN).setText(
-            f"relax_0{row + 1}_variable_cell_with_a_tight_force_tolerance"
-        )
-    widget.show()
-    found: list[list[str]] = []
-    answer_parameter_dialogs(
-        monkeypatch,
-        on_open=lambda dialog: found.append(overlaps_at_the_shortest(dialog)),
-        accept=False,
-    )
-
-    select_table_rows(widget._table, (0, 1, 2))
-    click_button(widget._batch_configure_button)
-
-    assert found == [[]]
-    widget.close()
 
 
 def test_a_label_colliding_on_normalised_seed_name_is_refused_and_add_job_skips_it(

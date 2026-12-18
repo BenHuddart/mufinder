@@ -748,24 +748,6 @@ def test_a_project_saved_with_one_sweeps_form_state_opens_each_sweep_with_its_ro
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
-def test_the_tab_bar_the_new_sweep_button_and_each_table_are_named(
-    qapp, tmp_path, monkeypatch, kind: str
-) -> None:
-    page = standalone_sweep(tmp_path, kind)
-    _jobs = finish_sweep(page)
-    _new_sweep(page, monkeypatch, "Sweep 2")
-    view = page.view
-    noun = view._TABLE_NOUN
-
-    assert view._sweep_tabs.tabBar().accessibleName() == view._SWEEP_GROUP_TITLE
-    assert view._new_sweep_button.accessibleName() or view._new_sweep_button.text() == (
-        "New sweep…"
-    )
-    tables = [view._sweep_tabs.widget(index) for index in range(view._sweep_tabs.count())]
-    assert [table.accessibleName() for table in tables] == [f"sweep {noun}", f"Sweep 2 {noun}"]
-
-
-@pytest.mark.parametrize("kind", SWEEPS)
 def test_the_dashboard_opens_a_job_on_its_sweeps_tab(
     main_window, tmp_path, monkeypatch, kind: str
 ) -> None:

@@ -652,3 +652,203 @@ def test_main_window_submit_jobs_locally_refreshes_energy_barriers_view(
     assert job_status_word(job) == "submitting"
     assert [row.status for row in view._source_rows] == ["submitting"]
     window.close()
+
+
+def _register_neb_job(
+    harness,
+    tmp_path: Path,
+    *,
+    name: str,
+    label: str = "barrier_siteA_to_siteB_neb",
+    num_farms: int | None = None,
+    two_atoms: bool = False,
+):
+    from mufinder.app.workflow_controllers.energy_barriers import (
+        EnergyBarriersController,
+        EnergyBarriersDeps,
+    )
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    controller = EnergyBarriersController(
+        harness.workflow_context(),
+        EnergyBarriersDeps(
+            handle_structure_host_mismatch=lambda _err: False,
+            handle_site_host_mismatch=lambda _err: False,
+            show_warning=lambda _t, _m: None,
+            dialog_parent=lambda: harness,
+        ),
+        view_getter=lambda: None,
+    )
+    harness._workflow_controllers.append(controller)
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / f"{name}.mufinder", name)
+    harness._document = doc
+    host = Structure(
+        label="host",
+        origin="import",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Si", "Si"] if two_atoms else ["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]] if two_atoms else [[0.0, 0.0, 0.0]],
+    )
+    doc.structures[host.id] = host
+    doc.project.host_structure_id = host.id
+    job = service.add_job(
+        doc,
+        label=label,
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+    )
+    params: dict[str, object] = {"method": "NEB"}
+    if num_farms is not None:
+        params["row_settings"] = {
+            "source-key": {
+                "parameter_values": {},
+                "added_advanced": [],
+                "num_farms": num_farms,
+            }
+        }
+    service.register_nudged_elastic_band_definition(
+        doc,
+        input_structure_ids=[host.id],
+        input_site_ids=[],
+        parameters=params,
+        output_directory=doc.project_root / "files" / "energy_barriers_neb",
+        job_ids_by_label={"source-key": str(job.id)},
+    )
+    return doc, job
+
+
+def test_task_farming_dispatch_covers_farmed_and_unfarmed_neb_jobs(
+    jobs_harness, tmp_path: Path
+) -> None:
+    """``_task_farming_for_job`` resolves NEB jobs so runners read ``<seed>_farm001.*``."""
+
+    _doc, farmed = _register_neb_job(jobs_harness, tmp_path, name="FarmDispatch", num_farms=3)
+    assert jobs_harness._jobs._task_farming_for_job(farmed) == (True, 3)
+    assert jobs_harness._jobs._farm_counts_for_jobs([farmed]) == {"barrier_siteA_to_siteB_neb": 3}
+
+    _doc2, unfarmed = _register_neb_job(jobs_harness, tmp_path, name="FarmOff", num_farms=None)
+    assert jobs_harness._jobs._task_farming_for_job(unfarmed) == (False, None)
+    assert jobs_harness._jobs._farm_counts_for_jobs([unfarmed]) == {}
+
+
+def test_neb_submit_passes_farm_settings_to_local_runner(
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc, job = _register_neb_job(jobs_harness, tmp_path, name="FarmSubmit", num_farms=4)
+    output_dir = doc.project_root / "files" / "energy_barriers_neb" / job.label
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    submit_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        jobs_harness._local_runner,
+        "submit",
+        lambda **kwargs: submit_calls.append(kwargs),
+    )
+
+    jobs_harness._job_execution.submit_local_jobs(
+        [job],
+        num_cores=8,
+        max_concurrent=1,
+        castep_executable="/bin/castep",
+        mpirun_path="/bin/mpirun",
+        eligible_statuses={JobStatus.DEFINED},
+        task_farming_for_job=jobs_harness._jobs._task_farming_for_job,
+        retrieve_flags_for_job=jobs_harness._jobs._cluster_retrieve_flags,
+    )
+
+    assert len(submit_calls) == 1
+    assert submit_calls[0]["task_farming_enabled"] is True
+    assert submit_calls[0]["num_farms"] == 4
+    assert submit_calls[0]["retrieve_ts"] is True
+
+
+def test_fallback_collection_reads_farmed_ts(
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.services.job_artifacts as job_artifacts_module
+    from mufinder.castep_io.ts_parser import TransitionStateImage, TransitionStatePath
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    doc, job = _register_neb_job(
+        jobs_harness,
+        tmp_path,
+        name="FarmedFallback",
+        label="barrier_siteA_to_siteB_farmed_neb",
+        num_farms=3,
+        two_atoms=True,
+    )
+    output_dir = jobs_harness._job_output_directory(job)
+    assert output_dir is not None
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / f"{output_dir.name}_farm001.ts").write_text("placeholder", encoding="utf-8")
+
+    def _fake_parse(_path):
+        return TransitionStatePath(
+            images=(
+                TransitionStateImage(
+                    label="REA",
+                    iteration=1,
+                    reaction_coordinate=0.0,
+                    energy=-1.0,
+                    lattice_vectors=((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0)),
+                    species=("Si", "Si"),
+                    cartesian_positions=((0.0, 0.0, 0.0), (2.5, 2.5, 2.5)),
+                    forces=((0.0, 0.0, 0.0),) * 2,
+                ),
+                TransitionStateImage(
+                    label="TST",
+                    iteration=1,
+                    reaction_coordinate=0.5,
+                    energy=-0.8,
+                    lattice_vectors=((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0)),
+                    species=("Si", "Si"),
+                    cartesian_positions=((0.0, 0.0, 0.0), (2.5, 2.5, 2.5)),
+                    forces=((0.0, 0.0, 0.0),) * 2,
+                ),
+            )
+        )
+
+    monkeypatch.setattr(job_artifacts_module, "parse_transition_state_file", _fake_parse)
+
+    jobs_harness._jobs._on_local_job_finished(
+        job.id, jobs_controller_module.CastepResult(completed=True, total_energy=-1.0)
+    )
+
+    assert job_status_word(job) != "failed"
+    stored = next(iter(doc.results.values()))
+    assert stored.result_type == NUDGED_ELASTIC_BAND_CALC_TYPE
+    assert stored.data["num_images"] == 2
+    assert stored.data["transition_state_file"].endswith("_farm001.ts")
+
+
+def test_missing_farmed_ts_names_the_farmed_file(
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _doc, job = _register_neb_job(
+        jobs_harness,
+        tmp_path,
+        name="FarmedMissing",
+        label="barrier_siteA_to_siteB_farmed_neb",
+        num_farms=2,
+        two_atoms=True,
+    )
+    output_dir = jobs_harness._job_output_directory(job)
+    assert output_dir is not None
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    failures: list[str] = []
+    monkeypatch.setattr(
+        jobs_harness._jobs,
+        "_on_local_job_failed",
+        lambda _job_id, message: failures.append(message),
+    )
+
+    jobs_harness._jobs._on_local_job_finished(
+        job.id, jobs_controller_module.CastepResult(completed=True, total_energy=-1.0)
+    )
+
+    assert len(failures) == 1
+    assert "_farm001.ts" in failures[0]

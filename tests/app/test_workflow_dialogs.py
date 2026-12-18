@@ -7,8 +7,8 @@ from functools import partial
 import numpy as np
 import pytest
 from PySide6.QtTest import QTest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QSpinBox, QWidget
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtWidgets import QDialog, QLabel, QSpinBox, QWidget
 
 from mufinder.app import param_dialog as param_dialog_module
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
@@ -34,9 +34,7 @@ from mufinder.app.workflow_parameters import (
 from mufinder.castep_io.schema import KeywordSpec
 from tests.support.parameter_dialogs import DialogIntro, record_parameter_dialog_intros
 from tests.support.qt import (
-    buttons_left_to_right,
     open_and_take_focus,
-    press_key,
     selected_text,
 )
 from tests.support.structures import host_structure
@@ -101,36 +99,6 @@ def test_quantum_corrections_config_dialog_locks_everything_or_nothing(
     assert dialog._rows["metals_method"].editor is not None
     assert dialog._rows["metals_method"].editor.isEnabled() is not read_only
     assert dialog._num_farms_spin.isEnabled() is not read_only
-
-
-@pytest.mark.parametrize("intro_text", [None, "Phonons of the selected sites."])
-def test_quantum_corrections_tab_order_takes_the_farm_count_in_its_place_on_screen(
-    qapp, intro_text: str | None
-) -> None:
-    dialog = QuantumCorrectionsConfigDialog(
-        specs=_quantum_specs(), num_farms=2, intro_text=intro_text
-    )
-    dialog.show()
-    dialog.activateWindow()
-    assert QTest.qWaitForWindowActive(dialog)
-    # The farm count sits above the search box; the task, in words, takes no focus.
-    expected = sorted(
-        (dialog._num_farms_spin, dialog._search_input),
-        key=lambda control: control.mapTo(dialog, QPoint(0, 0)).y(),
-    )
-    assert expected[-1] is dialog._search_input
-    # Tab wraps round to the top from the last button on screen.
-    buttons_left_to_right(dialog.findChild(QDialogButtonBox))[-1].setFocus()
-
-    forward = [press_key(Qt.Key.Key_Tab) for _ in expected]
-    # Into the rows: the first row's ⓘ beside its name.
-    into_rows = press_key(Qt.Key.Key_Tab)
-    backward = [press_key(Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier) for _ in expected]
-
-    assert forward == expected
-    assert into_rows.accessibleName() == "Info on METALS_METHOD"
-    assert backward == list(reversed(expected))
-    dialog.close()
 
 
 @pytest.mark.parametrize(
