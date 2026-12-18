@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -112,9 +113,9 @@ def test_quantum_corrections_tab_order_takes_the_farm_count_in_its_place_on_scre
     dialog.show()
     dialog.activateWindow()
     assert QTest.qWaitForWindowActive(dialog)
-    # The farm count sits above or below the task, as the notices above them allow.
+    # The farm count sits above the search box; the task, in words, takes no focus.
     expected = sorted(
-        (dialog._task_display, dialog._num_farms_spin, dialog._search_input),
+        (dialog._num_farms_spin, dialog._search_input),
         key=lambda control: control.mapTo(dialog, QPoint(0, 0)).y(),
     )
     assert expected[-1] is dialog._search_input
@@ -122,11 +123,12 @@ def test_quantum_corrections_tab_order_takes_the_farm_count_in_its_place_on_scre
     buttons_left_to_right(dialog.findChild(QDialogButtonBox))[-1].setFocus()
 
     forward = [press_key(Qt.Key.Key_Tab) for _ in expected]
+    # Into the rows: the first row's ⓘ beside its name.
     into_rows = press_key(Qt.Key.Key_Tab)
     backward = [press_key(Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier) for _ in expected]
 
     assert forward == expected
-    assert dialog._rows["metals_method"].editor.isAncestorOf(into_rows)
+    assert into_rows.accessibleName() == "Info on METALS_METHOD"
     assert backward == list(reversed(expected))
     dialog.close()
 
@@ -135,26 +137,28 @@ def test_quantum_corrections_tab_order_takes_the_farm_count_in_its_place_on_scre
     "options",
     [{}, {"intro_text": "Phonons of the selected sites."}, {"read_only": True}],
 )
-def test_quantum_corrections_dialog_opens_on_its_locked_task_with_nothing_selected(
+def test_quantum_corrections_dialog_opens_on_the_search_box_with_nothing_selected(
     qapp, options: dict[str, object]
 ) -> None:
     dialog = QuantumCorrectionsConfigDialog(specs=_quantum_specs(), num_farms=2, **options)
 
     focused = open_and_take_focus(dialog)
 
-    assert focused is dialog._task_display
+    assert dialog._task_display.text() == "Phonons"
+    assert focused is dialog._search_input
     assert selected_text(focused) == ""
     dialog.close()
 
 
-def test_hyperfine_dialog_opens_on_its_locked_task_with_nothing_selected(qapp) -> None:
+def test_hyperfine_dialog_opens_on_the_search_box_with_nothing_selected(qapp) -> None:
     dialog = HyperfineCouplingConfigDialog(
         specs=_quantum_specs(), intro_text="One magres job per site."
     )
 
     focused = open_and_take_focus(dialog)
 
-    assert focused is dialog._task_display
+    assert dialog._task_display.text() == "Magnetic resonance"
+    assert focused is dialog._search_input
     assert selected_text(focused) == ""
     dialog.close()
 
@@ -310,6 +314,28 @@ def test_run_row_parameter_dialog_merges_batch_edit_into_each_row(qapp, monkeypa
     assert {values["xc_functional"] for values in result.row_values.values()} == {"LDA"}
     assert result.row_values[1]["sanitized"] is True
     assert set(result.row_values) == set(result.row_advanced) == {1, 2}
+
+
+def test_a_reset_with_no_row_default_keeps_the_keyword_default_the_dialog_shows(
+    qapp, monkeypatch
+) -> None:
+    shown: list[object] = []
+
+    def _reset(dialog: ParameterDialog) -> None:
+        dialog._reset_buttons["max_scf_cycles"].click()
+        shown.append(dialog._rows["max_scf_cycles"].editor.value())
+
+    _capture_exec(monkeypatch, QDialog.DialogCode.Accepted, _reset)
+    request = replace(
+        _row_request({1: {"max_scf_cycles": 80}}, row_advanced={1: {"max_scf_cycles"}}),
+        row_defaults={1: {}},
+    )
+
+    result = run_row_parameter_dialog(request)
+
+    # The row has no default of its own here, so it is written as the dialog shows it.
+    assert result is not None and shown[0] != 80
+    assert result.row_values[1]["max_scf_cycles"] == shown[0]
 
 
 def test_run_row_parameter_dialog_seeds_advanced_names_from_every_row(qapp, monkeypatch) -> None:

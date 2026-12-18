@@ -209,7 +209,6 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     _ROW_KEY_FIELD = "grid"
     _DEFAULT_RANGE_STATE = {"spacing": _DEFAULT_KPOINT_SPACING}
     _REMOVE_SIGNAL = "remove_grid_requested"
-    _KEY_COLUMN_WIDTH = 128
 
     _TITLE = "K-Point Convergence"
     _SUBTITLE = "Refine k-point sampling so energies and forces are stable."

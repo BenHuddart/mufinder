@@ -289,10 +289,10 @@ lists each unnamed control with its kind, text and tooltip; name it where it
 is built (see :doc:`/architecture`, Widget contract). The census holds no
 dialogs, but the same count runs on every parameter dialog a workflow opens,
 which must have no unnamed control: the shared dialog of the row workflows
-and each workflow's own subclass. Their read-only ``Task`` field, search box
+and each workflow's own subclass. Their ``Task`` field or locked task text, search box
 and the ``Farms`` spin box of Quantum Corrections and Energy Barriers are
-named after their visible labels, and each parameter row's ``Reset`` and
-``Info`` buttons have names of their own, which say the row's keyword. The
+named after their visible labels, and each parameter's ``ⓘ`` and ``Reset``
+buttons have names of their own, which say the keyword. The
 same count also runs on the quantum analysis dialog across its tabs (and its
 pair and help dialogs), checking that its help buttons keep their ``?`` text
 and carry ``Info on <thing>`` accessible names.
@@ -347,8 +347,10 @@ follow one pattern, that the dialog names the rows it applies to, that the
 dialog, made as short as it goes at each of several widths from the
 narrowest, shows every wrapped line above and below its rows in full (the
 catalog notice, that line with the workflow's note, the ``mixed`` note), that
-at its least width every row's ``Reset`` and ``Info`` controls stay on show with
-no sideways scroll, that
+at its least width every row's ``ⓘ``, and the ``Reset`` of every changed row,
+stay on show with no sideways scroll, that the row writes the same ``.cell`` and
+``.param`` for the same settings however the dialog shows them, and after
+``Reset`` the same as a row never changed, that
 OK is the default and Escape cancels, and that an accepted read-only dialog
 changes nothing.
 

@@ -671,8 +671,8 @@ Each row has these columns:
 Every column is at least as wide as its contents, and ``Job``, ``Stage``,
 ``Status``, ``Where`` and ``Job ID`` share the spare width, ``Job`` the most.
 A very long failure reason is shortened with ``…``; its tooltip gives it in
-full. When the window is too narrow for every column, the table scrolls
-sideways.
+full. ``Runtime`` and ``Cores`` are right-aligned. When the window is too narrow
+for every column, the table scrolls sideways.
 
 Double-click a row to show its stage's page with the job's row selected. The
 counts in the header strip filter the table by state (see `Filtering by

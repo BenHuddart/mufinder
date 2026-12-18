@@ -39,6 +39,7 @@ from mufinder.app.theme import (
     style_section_title,
 )
 from mufinder.app.workflow_table_utils import (
+    balance_table_columns,
     create_workflow_table,
     fill_workflow_table,
     fit_table_height_to_rows,
@@ -206,6 +207,7 @@ class ProjectHomeWidget(QWidget):
             accessible_name="Muon Sites Found",
             prefer_maximum_height=True,
         )
+        balance_table_columns(self.sites_table, main_column=0, number_columns=(3,))
         self.sites_table.setParent(card)
         self.sites_table.setToolTip(
             "Select a site to find it in the survey; double-click it or press Return to "
