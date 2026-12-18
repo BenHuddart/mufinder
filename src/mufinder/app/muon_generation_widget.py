@@ -46,6 +46,7 @@ from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.app.theme import (
     STRUCTURE_OVERLAY_COLOURS,
+    mark_main_action,
     page_margins,
     refresh_widget_style,
     set_progress_bar_state,
@@ -530,6 +531,7 @@ class MuonGenerationWidget(QWidget):
         self._delete_btn.clicked.connect(self._emit_delete_selected)
         action_row.addWidget(self._delete_btn)
         self._create_jobs_btn = QPushButton(CREATE_JOBS_ALL_TEXT)
+        mark_main_action(self._create_jobs_btn)
         self._create_jobs_btn.setEnabled(False)
         action_row.addWidget(self._create_jobs_btn)
         action_row.addStretch(1)

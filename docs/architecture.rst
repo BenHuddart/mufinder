@@ -2964,6 +2964,16 @@ run since is never left out. Every step acts on the plan's own job objects, so a
 never gains a duplicate job (see :doc:`/job_lifecycle`, Ended rows are
 submittable and editable; Dismiss only hides).
 
+A Job Dashboard redraw asks every ended job whether ``Resubmit…`` applies,
+so it runs inside ``JobsController.answering_rows_once``, which opens each
+controller's ``answering_rows_once`` block. In the block ``key_for_job`` and
+``earlier_row_for_job`` answer from one read of the page's rows: its row
+states, built on the first lookup, and each row's jobs, read at most once. The
+read is dropped when the block ends, so no lookup outside a redraw sees it.
+The binding copies a read makes (``sync_mappings``) come out the same however
+often it runs; beyond those, code in a block adds, removes or rebinds no row
+or job.
+
 Jobs created on acceptance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -4604,6 +4614,38 @@ each platform's native look:
   ``dialogbuttonbox-buttons-have-icons: 0`` on ``QDialogButtonBox``, overriding
   the platform theme that would otherwise make Fusion add an icon to each button
   on a Linux desktop. Dialogs need no code of their own for this.
+- A dialog's default button, the one Enter presses, is filled: with the accent
+  in dark, and with the primary text colour in light, where a red accent would
+  make a safe answer such as ``Don't cancel`` read as the dangerous one
+  (``default_button_colours``). Only an answer in the dialog's
+  ``QDialogButtonBox`` takes the fill. The base style is Fusion wrapped in a
+  proxy whose ``polish`` makes a reset, help or destructive button in a button
+  box not auto-default, and every push button outside the box too when the box
+  holds an accept answer: ``Browse…``, ``Reset`` or ``Info`` never becomes the
+  default while it has focus, so Enter presses the dialog's default from them,
+  and the safe default of a destructive question stays the one filled. A dialog
+  whose box holds only ``Close`` or ``Cancel``, or that has no box, keeps Qt's
+  behaviour, since an action outside the box (``Calculate``) is its answer.
+  ``confirm_destructive`` and ``confirm_choice`` keep ``Show Details…`` from
+  becoming the default, and ``ask_selection_scope`` does the same for both
+  scope answers of a destructive action. Other dialogs need no code of their own.
+- In a dialog, Enter presses the default button, the filled one, and Space
+  presses the focused button, on every platform. A GNOME desktop's platform
+  theme makes Return and Enter press a focused button whatever its
+  auto-default, so the proxy style also gives every push button in a dialog a
+  key filter (``_DialogEnterKeys``): Enter or Return on a focused button that
+  is not the default presses the dialog's enabled default and is consumed. A
+  dialog with no default button or no button box (the asset editors press the
+  focused button on Enter themselves), Enter with a modifier other than the
+  keypad's, and buttons outside dialogs are left as they are; a disabled default
+  or a repeated key presses nothing.
+- A page marks its one main action with ``mark_main_action``
+  (``mufinder.app.theme``): an accent outline and heavier text. ``SelectionFeedback``
+  marks a job page's ``Run all on cluster``, and Magnetic Fields and Site
+  Generation mark ``Calculate all`` and ``Create relaxation jobs…``. A disabled
+  main action or default button looks like any disabled button, a destructive
+  button is never marked, and hover changes only a button's fill, so a hovered
+  button does not look like the main action.
 - Checkbox and radio-button indicators are drawn by the stylesheet with bundled
   tick and dot glyphs and tinted with the muon-red accent, instead of each
   operating system's native artwork and accent colour. Checkable rows in tree,
@@ -4615,7 +4657,8 @@ each platform's native look:
   checkbox and radio indicators, in ``mufinder.app.theme``. A 1 px surface-coloured
   keyline keeps the ring visible on an accent fill: along its inner edge everywhere,
   and along its outer edge too for a control in an item view, whose row may be
-  selected. The ring is painted by a small
+  selected. On a page's main action the ring runs a keyline's width inside the
+  accent outline, so focus shows as a double line. The ring is painted by a small
   child widget of the focused control rather than by a stylesheet border: a
   focused control keeps its size and contents, the ring stays inside a row
   button's table row, and a feature-local stylesheet cannot remove it. It

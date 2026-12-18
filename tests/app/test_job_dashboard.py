@@ -12,6 +12,7 @@ from mufinder.services.job_monitoring import (
     job_status_word,
     submission_cut_off_message,
 )
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -2991,7 +2992,9 @@ def _standalone_dashboard(doc, *, width: int) -> JobDashboard:
         JobDashboardDeps(
             document=lambda: doc,
             staleness=lambda _job, _now: None,
-            can_resubmit=lambda _job: True,
+            job_rows=lambda: SimpleNamespace(
+                can_resubmit=lambda _job: True, answering_rows_once=nullcontext
+            ),
             dialog_parent=lambda: None,
         ),
         JobProgressMonitor(

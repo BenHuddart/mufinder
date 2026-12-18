@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
+from mufinder.app.theme import MAIN_ACTION_PROPERTY, apply_base_style
 from mufinder.app import workflow_table_utils
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
@@ -446,7 +447,7 @@ def test_additional_action_disabled_when_multiple_rows_selected(qapp, monkeypatc
 
 @pytest.mark.parametrize(("click_accept", "expected"), [(True, True), (False, False)])
 def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
-    qapp, monkeypatch, click_accept, expected
+    restore_app_theme, monkeypatch, click_accept, expected
 ) -> None:
     from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -459,11 +460,14 @@ def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
         seen["escape"] = box.escapeButton().text()
         # The window title is not asserted: macOS message boxes do not show one.
         seen["text"] = (box.text(), box.informativeText())
+        box.ensurePolished()
+        seen["auto_default"] = {text: button.autoDefault() for text, button in labels.items()}
         chosen = labels["Cancel 2 jobs" if click_accept else "Don't cancel"]
         monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: chosen)
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+    apply_base_style(restore_app_theme)
 
     parent = QWidget()
     result = _real_confirm_destructive(
@@ -480,6 +484,8 @@ def test_confirm_destructive_maps_buttons_and_defaults_to_the_safe_choice(
     assert seen["default"] == "Don't cancel"
     assert seen["escape"] == "Don't cancel"
     assert seen["text"] == ("Cancel 2 jobs?", "They are running.")
+    # The safe default keeps the fill: the destructive button never becomes the default.
+    assert seen["auto_default"] == {"Cancel 2 jobs": False, "Don't cancel": True}
 
 
 def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypatch) -> None:
@@ -490,6 +496,9 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
     def _fake_exec(box):
         seen["detailed"] = box.detailedText()
         seen["size_grip"] = box.isSizeGripEnabled()
+        # Show Details is a helper: it never takes the default from the safe answer.
+        details = next(b for b in box.buttons() if b.text().startswith("Show Details"))
+        seen["details_auto_default"] = details.autoDefault()
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
@@ -504,7 +513,11 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
         )
         is False
     )
-    assert seen == {"detailed": "- /a\n- /b", "size_grip": True}
+    assert seen == {
+        "detailed": "- /a\n- /b",
+        "size_grip": True,
+        "details_auto_default": False,
+    }
 
 
 def test_a_confirmations_detail_shows_a_label_as_typed_beside_a_rich_subject(
@@ -545,7 +558,7 @@ _SAVE_CHOICES = [("save", "Save"), ("discard", "Don't save"), ("cancel", "Cancel
     [("Save", "save"), ("Don't save", "discard"), ("Cancel", "cancel"), (None, "cancel")],
 )
 def test_confirm_choice_returns_the_key_of_the_clicked_action(
-    qapp, monkeypatch, click, expected
+    restore_app_theme, monkeypatch, click, expected
 ) -> None:
     from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -558,12 +571,15 @@ def test_confirm_choice_returns_the_key_of_the_clicked_action(
         seen["escape"] = box.escapeButton().text()
         seen["roles"] = {text: box.buttonRole(button) for text, button in labels.items()}
         seen["text"] = (box.text(), box.informativeText())
+        box.ensurePolished()
+        seen["auto_default"] = {text: button.autoDefault() for text, button in labels.items()}
         # ``None`` is the box closed without a click (Escape or the title bar).
         chosen = labels[click] if click is not None else None
         monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: chosen)
         return 0
 
     monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+    apply_base_style(restore_app_theme)
 
     result = _real_confirm_choice(
         QWidget(),
@@ -586,6 +602,7 @@ def test_confirm_choice_returns_the_key_of_the_clicked_action(
         "Cancel": QMessageBox.ButtonRole.RejectRole,
     }
     assert seen["text"] == ("Save the current project before closing?", "Layouts changed.")
+    assert seen["auto_default"] == {"Save": True, "Don't save": False, "Cancel": True}
 
 
 @pytest.mark.parametrize(("default", "escape"), [("missing", "cancel"), ("save", "missing")])
@@ -945,6 +962,9 @@ def test_selection_feedback_tracks_count_hint_run_labels_and_buttons(qapp) -> No
     assert widgets["cluster"].text() == "Run all on cluster"
     assert widgets["local"].isEnabled()
     assert not widgets["remove"].isEnabled()
+    # Run all on cluster is the page's main action.
+    assert widgets["cluster"].property(MAIN_ACTION_PROPERTY) is True
+    assert widgets["local"].property(MAIN_ACTION_PROPERTY) is None
 
     select_table_rows(table, [1])
     assert widgets["count"].text() == "1 selected"
