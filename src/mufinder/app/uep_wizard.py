@@ -72,6 +72,7 @@ from mufinder.app.export_dialogs import (
     write_export,
     report_export_saved,
 )
+from mufinder.app.icons import disclosure_icon, icon
 from mufinder.app.plot_canvas import create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
@@ -2126,7 +2127,7 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_layer_tabs.currentChanged.connect(self._on_isosurface_tab_changed)
         header_row.addWidget(self._isosurface_layer_tabs, 0, Qt.AlignmentFlag.AlignRight)
 
-        self._isosurface_delete_button = QPushButton("−", card)
+        self._isosurface_delete_button = QPushButton(icon("subtract"), "", card)
         self._isosurface_delete_button.setObjectName("uepIsosurfaceLayerButton")
         self._isosurface_delete_button.setAccessibleName("Remove isosurface")
         self._isosurface_delete_button.setToolTip("Remove this isosurface.")
@@ -2134,7 +2135,7 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_delete_button.clicked.connect(self._delete_current_isosurface_layer)
         header_row.addWidget(self._isosurface_delete_button, 0, Qt.AlignmentFlag.AlignRight)
 
-        self._isosurface_add_button = QPushButton("+", card)
+        self._isosurface_add_button = QPushButton(icon("add"), "", card)
         self._isosurface_add_button.setObjectName("uepIsosurfaceLayerButton")
         self._isosurface_add_button.setAccessibleName("Add isosurface")
         self._isosurface_add_button.setToolTip("Add an isosurface.")
@@ -2374,7 +2375,7 @@ class UepAnalysisDialog(QDialog):
         self._batch_advanced_toggle.setAccessibleName("Advanced search settings")
         self._batch_advanced_toggle.setCheckable(True)
         self._batch_advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._batch_advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self._batch_advanced_toggle.setIcon(disclosure_icon(False))
         self._batch_advanced_toggle.toggled.connect(self._on_batch_advanced_toggled)
         search_form.addRow(self._batch_advanced_toggle)
 
@@ -2528,9 +2529,7 @@ class UepAnalysisDialog(QDialog):
         return tab
 
     def _on_batch_advanced_toggled(self, shown: bool) -> None:
-        self._batch_advanced_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow
-        )
+        self._batch_advanced_toggle.setIcon(disclosure_icon(shown))
         for control in (
             self._batch_max_attempts,
             self._batch_force_tolerance,

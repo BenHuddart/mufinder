@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 import mufinder.app.quantum_analysis_dialog as quantum_analysis_dialog_module
+from mufinder.app.icons import icon
 from mufinder.app.math_label import MathLabel
 from mufinder.app.quantum_analysis_dialog import (
     MuonCouplingPairDialog,
@@ -597,7 +598,7 @@ def test_the_muon_coupling_controls_are_named(qapp) -> None:
         assert tensors.covariance_table.accessibleName() == "Covariance tensor"
         assert tensors.correlation_table.accessibleName() == "Correlation tensor"
         help_button = dialog.findChildren(QToolButton, "quantumAnalysisHelpButton")[0]
-        assert help_button.text() == "?"
+        assert help_button.icon().cacheKey() == icon("help").cacheKey()
         assert help_button.accessibleName() == "Info on Muon's nearest atoms"
     finally:
         dialog.close()

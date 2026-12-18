@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QPushButton, QToolButton
 
+from mufinder.app.icons import icon
 from mufinder.app.polarisation_tab_widget import (
     EMPTY_NO_FIELDS_TEXT,
     EMPTY_NO_SIMULATIONS_TEXT,
@@ -131,7 +132,7 @@ def test_rows_table_columns_inline_rename_double_click_and_action_bar(qapp) -> N
         assert "Site 1 (67%)" in widget.table.item(0, 1).text()
         assert "Site 1 (67%)" in widget.table.item(0, 1).toolTip()
         assert _cell_button(widget, 0, 5).text() == "Configure…"
-        assert _cell_button(widget, 0, 6).text() == "✕"
+        assert _cell_button(widget, 0, 6).icon().cacheKey() == icon("remove").cacheKey()
         assert "ZF powder" in _cell_button(widget, 0, 5).accessibleName()
         assert "ZF powder" in _cell_button(widget, 0, 6).accessibleName()
 

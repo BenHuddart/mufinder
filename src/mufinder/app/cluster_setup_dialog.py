@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.icons import icon
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app import workflow_table_utils
 from mufinder.app.cluster_connection_check import ClusterConnectionCheck
@@ -341,7 +342,7 @@ class ClusterSetupDialog(QDialog):
         self._keychain_check = QCheckBox(f"Use {store.name} passwords", self._keychain_row)
         keychain_layout.addWidget(self._keychain_check, 1)
         self._keychain_help_button = QToolButton(self._keychain_row)
-        self._keychain_help_button.setText("?")
+        self._keychain_help_button.setIcon(icon("help"))
         self._keychain_help_button.setToolTip(f"Show {store.name} setup commands.")
         style_help_button(self._keychain_help_button)
         keychain_layout.addWidget(self._keychain_help_button)

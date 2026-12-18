@@ -39,6 +39,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.eliding_label import ElidingComboBox, ElidingLabel
+from mufinder.app.icons import disclosure_icon
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
@@ -1910,7 +1911,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._details_toggle.setObjectName("sectionToggleButton")
         self._details_toggle.setCheckable(True)
         self._details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._details_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self._details_toggle.setIcon(disclosure_icon(False))
         self._details_toggle.setAccessibleName("Show geometric seeds")
         self._details_toggle.setToolTip(
             "Show the Voronoi and Wyckoff seeds whose site symmetry is the identity alone "
@@ -2981,9 +2982,7 @@ class TransitionStateExplorerWidget(QWidget):
         """Hide or show the geometric extras below the main list, as the toggle says."""
 
         expanded = self._details_toggle.isChecked()
-        self._details_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
-        )
+        self._details_toggle.setIcon(disclosure_icon(expanded))
         self._details_toggle.setText(
             DETAILS_TOGGLE_TEXT.format(count=plural(self._details_count(), "geometric candidate"))
         )

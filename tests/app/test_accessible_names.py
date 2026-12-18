@@ -477,9 +477,7 @@ def test_the_quantum_analysis_dialog_names_every_control(qapp, tmp_path, monkeyp
                     help_buttons.append(widget)
                 elif isinstance(widget, QPushButton) and widget.text() == "Other pair…":
                     other_pair_buttons.append(widget)
-        assert [(b.text(), b.accessibleName()) for b in help_buttons] == [
-            ("?", "Info on Muon's nearest atoms")
-        ]
+        assert [b.accessibleName() for b in help_buttons] == ["Info on Muon's nearest atoms"]
         assert len(other_pair_buttons) == 1
         assert dialog._phonon_amplitude_spin.accessibleName() == "Amplitude (Å)"
         assert dialog._phonon_cycle_spin.accessibleName() == "Cycle time (s)"

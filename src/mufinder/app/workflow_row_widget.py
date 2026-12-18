@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.export_dialogs import STRUCTURE_FORMATS, JobFilesMenu, export_relaxed_structure
 from mufinder.app.adapter_common import coerce_supercell_matrix
+from mufinder.app.icons import icon
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
@@ -1144,7 +1145,7 @@ class RowTableWidget(QWidget):
 
             remove_button = SelectionSnapshotToolButton(target)
             remove_button.selection_snapshot_key = row_id
-            remove_button.setText("x")
+            remove_button.setIcon(icon("remove"))
             remove_button.setAutoRaise(True)
             remove_button.clicked.connect(
                 lambda _checked=False, btn=remove_button: run_guarded_action(
@@ -1320,7 +1321,9 @@ class RowTableWidget(QWidget):
         if isinstance(remove_button, QToolButton):
             name_row_control(remove_button, "Remove", row_label)
             remove_button.setEnabled(not read_only)
-            remove_button.setToolTip(self._READ_ONLY_ROW_TOOLTIP if read_only else "")
+            remove_button.setToolTip(
+                self._READ_ONLY_ROW_TOOLTIP if read_only else "Remove this row."
+            )
 
         self._set_status_item(row, status, table=target)
         self.refresh_row_cells(target, row, row_id, runtime, status=status, locked=locked)
@@ -3361,7 +3364,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         table = self._sources_table
         remove_button = SelectionSnapshotToolButton(table)
         remove_button.selection_snapshot_key = row.key
-        remove_button.setText("x")
+        remove_button.setIcon(icon("remove"))
         remove_button.setAutoRaise(True)
         name_row_control(remove_button, "Remove", self.source_row_label(row), row=row_index)
         remove_button.setToolTip(f"Remove this site from {self._PAGE_TITLE}.")
