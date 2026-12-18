@@ -166,6 +166,20 @@ def test_a_cell_drift_follows_a_rigid_translation_past_one_displaced_ion() -> No
     ] == pytest.approx(lengths, abs=1e-9)
 
 
+def test_cell_drift_survives_eviction_from_a_full_cache(monkeypatch) -> None:
+    # Exercise eviction even when the test workers each see very few structures.
+    monkeypatch.setattr(eb, "_CELL_DRIFT_CACHE", {})
+    monkeypatch.setattr(eb, "_CELL_DRIFT_CACHE_SIZE", 1)
+    host, cells = _cells("CoF2")
+    cell = cells["a"]
+    shifted = rigidly_drifted(cell, (0.01, 0.02, 0.03))
+
+    original = eb.cell_host_drift(host, cell)
+    assert not _same_translation(eb.cell_host_drift(host, shifted), original)
+    assert len(eb._CELL_DRIFT_CACHE) == 1
+    assert eb.cell_host_drift(host, cell) == pytest.approx(original)
+
+
 def test_a_cell_whose_host_cannot_be_paired_has_no_drift() -> None:
     host, cells = _cells("GdRu2Si2")
     other = host_structure(label="other")
