@@ -381,6 +381,7 @@ JOB_TABLES: dict[str, JobTable] = {
                 "configure_selected_opens_selection": NO_CONFIGURE,
                 "completed_row_dialog_read_only": NO_CONFIGURE,
                 "columns_follow_the_rule:short_columns_stay_near_contents": DASHBOARD_WEIGHTS,
+                "resubmit_writes_what_run_writes": NO_CONFIGURE,
             },
         ),
     )

@@ -75,6 +75,9 @@ stylesheets.
    * - ``text_primary``, ``text_muted``
      - Dark ink; muted brown secondary text
      - Warm cream; muted secondary text
+   * - ``text_disabled``
+     - Faded brown text of a disabled control
+     - Dimmed text of a disabled control
    * - ``accent``, ``accent_hover``, ``accent_pressed``
      - Compass red
      - Lantern amber
@@ -83,9 +86,25 @@ stylesheets.
      - Completion seals and milestone marks
 
 Semantic colours (``success``, ``warning``, ``danger``) and the job-state
-colours (``status_*``) live in the same palettes. Both themes keep strong
-contrast, and text labels sit on transparent backgrounds unless a component
-needs its own surface.
+colours (``status_*``) live in the same palettes. Text labels sit on
+transparent backgrounds unless a component needs its own surface.
+
+Both themes hold these contrast ratios against ``bg_primary``, ``bg_surface``
+and ``bg_surface_alt``, and ``tests/app/test_theme.py`` checks each token:
+
+- Text, the semantic and job-state colours, and ``accent`` and
+  ``accent_hover`` (drawn as text on hover) reach 4.5:1.
+- ``border``, ``seal_gold`` and ``accent_pressed`` reach 3:1, the floor for a
+  control's edge and other graphics. A table's grid lines are decoration and
+  are drawn at half the border's strength; its frame keeps the full border.
+- ``text_disabled`` is exempt from 4.5:1 and keeps 3:1. It is fainter than
+  ``text_muted``, so a disabled control reads apart from a hint or caption.
+- A selected row, a highlighted menu item and a ticked box draw their text and
+  check in ``text_on_accent()``, whichever of the two surfaces reads better on
+  the accent.
+
+Tooltips take ``bg_surface`` and ``text_primary`` in both themes, whatever the
+desktop's own tooltip colours.
 
 Typography
 ----------

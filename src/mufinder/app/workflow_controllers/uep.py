@@ -567,18 +567,19 @@ class UepController(LabelledRowController):
         finally:
             self._handling_form_state = False
 
-    def configure(self, config: UepConfig) -> None:
+    def configure(self, config: UepConfig) -> bool:
         """Register ``config`` as the active UEP definition on the selected source structure.
 
         A ``config`` the active definition already stores for that structure
-        registers nothing (:meth:`store_configuration`).
+        registers nothing (:meth:`store_configuration`). Returns whether
+        ``config`` is stored; a refusal warns and returns ``False``.
         """
 
         parent = self._deps.dialog_parent()
         document = self._context.document()
         if document is None:
             QMessageBox.information(parent, "No project", "Create or open a project first.")
-            return
+            return False
         source_structure = selected_uep_source_structure(document)
         if source_structure is None:
             QMessageBox.warning(
@@ -586,7 +587,7 @@ class UepController(LabelledRowController):
                 "No source structure",
                 "Load a host structure or select a pristine-relaxed structure first.",
             )
-            return
+            return False
         try:
             expansion = expand_uep_jobs(
                 host_structure=source_structure,
@@ -598,7 +599,7 @@ class UepController(LabelledRowController):
             )
         except (ValueError, StructureBridgeError) as exc:
             QMessageBox.warning(parent, "UEP setup invalid", str(exc))
-            return
+            return False
         self._deps.note_kpoint_adjustments(expansion)
 
         output_root = document.project_root / "files" / "uep"
@@ -613,6 +614,7 @@ class UepController(LabelledRowController):
         self._context.status_message(
             f"Configured {plural(len(config.rows), 'UEP source job')}; input files will be generated on submission"
         )
+        return True
 
     # --- row removal (the base's remove_keys; LabelledRowController's hooks) ---
     #

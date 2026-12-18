@@ -214,9 +214,9 @@ class PristineRelaxationController(RelaxationController):
         self._track_current_host()
         super().store_form_state(state)
 
-    def configure(self, config: Any) -> None:
+    def configure(self, config: Any) -> bool:
         self._track_current_host()
-        super().configure(config)
+        return super().configure(config)
 
     # --- configuration and completed jobs ---
 

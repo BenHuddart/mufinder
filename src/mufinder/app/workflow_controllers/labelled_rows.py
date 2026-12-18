@@ -59,6 +59,8 @@ class LabelledRowView(Protocol):
 
     def set_runtime_states(self, states: Mapping[str, Any]) -> None: ...
 
+    def submission_config(self, keys: Sequence[object]) -> object | None: ...
+
 
 class LabelledRowController(WorkflowJobController):
     """A workflow whose rows are labels on a row table; removes them with their jobs.
@@ -82,6 +84,20 @@ class LabelledRowController(WorkflowJobController):
 
     def clear_runtime_state(self) -> None:
         self._view.set_runtime_states({})
+
+    def configure(self, config: Any) -> object:
+        """Store ``config``, the page's rows, as the active definition (each page's own)."""
+
+        raise NotImplementedError
+
+    def store_shown_configuration(self, keys: Sequence[object]) -> bool:
+        """Store the page's rows, as its ``Run`` does: the page's checks, then :meth:`configure`.
+
+        ``False`` when a check failed (it warned) or :meth:`configure` refused.
+        """
+
+        config = self._view.submission_config(keys)
+        return config is not None and self.configure(config) is not False
 
     def removed_row_label(self, key: str) -> str:
         """Return how a removal's questions and warnings name the row of ``key``."""
