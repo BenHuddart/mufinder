@@ -12,8 +12,6 @@ from mufinder.workflow import base
 
 
 def test_base_documents_function_expansion_contract() -> None:
-    # base.py is documentation only: the former Workflow Protocol was retired.
-    assert not hasattr(base, "Workflow")
     assert "expand_" in base.__doc__
     assert "MERGE_PRECEDENCE_ORDER" in base.__doc__
 

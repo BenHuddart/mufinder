@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -895,6 +896,26 @@ def _hop_discovery(document):
     return hop, discovery
 
 
+@pytest.fixture(scope="module")
+def _cached_default_hop_discovery(tmp_path_factory: pytest.TempPathFactory):
+    """Compute the default seeded hop and its Voronoi/IDPP discovery once per module."""
+
+    service = ProjectService()
+    root = tmp_path_factory.mktemp("energy_barrier_hops")
+    base_document, _definition, source, _project_root = seed_energy_barriers_document(service, root)
+    hop, discovery = _hop_discovery(base_document)
+    return base_document, source, hop, discovery
+
+
+@pytest.fixture
+def default_hop_discovery(_cached_default_hop_discovery):
+    """Isolated copy of the default seeded document with its cached ``(hop, discovery)``."""
+
+    base_document, source, hop, discovery = _cached_default_hop_discovery
+    document, cloned_source, cloned_hop = copy.deepcopy((base_document, source, hop))
+    return document, cloned_source, cloned_hop, discovery
+
+
 def _moved_to(candidate, unwrapped):
     """``candidate`` placed at ``unwrapped`` (and its wrapped point)."""
 
@@ -917,14 +938,15 @@ def _matched(result):
 
 
 def test_a_relaxed_transition_state_at_a_candidate_is_matched_with_its_records(
-    tmp_path: Path,
+    default_hop_discovery,
 ) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+    from mufinder.services.source_candidates import eligible_energy_barrier_source_candidates
 
     service = ProjectService()
-    document, _definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, source, _hop, discovery = default_hop_discovery
     record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(service, document, source)
-    hop, discovery = _hop_discovery(document)
+    (hop,) = eligible_energy_barrier_source_candidates(document)
 
     result = transition_state_catalogue_matches(document, hop, discovery)
 
@@ -949,13 +971,14 @@ def test_a_relaxed_transition_state_at_a_candidate_is_matched_with_its_records(
     assert "catalogue_site" in result.candidates[0].generating_methods
 
 
-def test_a_match_gives_no_energy_unless_the_relaxations_are_comparable(tmp_path: Path) -> None:
+def test_a_match_gives_no_energy_unless_the_relaxations_are_comparable(
+    default_hop_discovery,
+) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, _source, hop, discovery = default_hop_discovery
     seed_relaxed_transition_state(service, document, total_energy_eV=-99.95)
-    hop, discovery = _hop_discovery(document)
 
     result = transition_state_catalogue_matches(document, hop, discovery)
 
@@ -964,17 +987,16 @@ def test_a_match_gives_no_energy_unless_the_relaxations_are_comparable(tmp_path:
 
 
 def test_a_catalogued_site_on_the_exchange_plane_is_listed_as_a_candidate(
-    tmp_path: Path,
+    default_hop_discovery,
 ) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, _source, hop, discovery = default_hop_discovery
     # On the mirror half-way along the hop, 0.43 Å from it and from any sampled point.
     record, *_rest = seed_relaxed_transition_state(
         service, document, name="TS plane", host_fractional=(0.5, 0.2, 0.32)
     )
-    hop, discovery = _hop_discovery(document)
 
     result = transition_state_catalogue_matches(document, hop, discovery)
 
@@ -986,8 +1008,8 @@ def test_a_catalogued_site_on_the_exchange_plane_is_listed_as_a_candidate(
     ]
     assert {c.verdict for c in added} == {SiteVerdict.EXCHANGE_PLANE}
     assert [c.hop_distance_ang for c in added] == [pytest.approx(0.43, abs=0.005)] * 2
-    own, copy = (c.catalogue_matches for c in added)
-    ((own_match,), (copy_match,)) = own, copy
+    own, copy_ = (c.catalogue_matches for c in added)
+    ((own_match,), (copy_match,)) = own, copy_
     assert own_match.distance_ang == pytest.approx(0.0, abs=1e-6)
     assert not own_match.symmetry_copy
     assert copy_match.symmetry_copy
@@ -1019,12 +1041,12 @@ def test_a_catalogued_site_on_a_hop_longer_than_the_cell_is_taken_on_its_swap_pl
     assert {c.verdict for c in added} <= {SiteVerdict.EXCHANGE_PLANE, SiteVerdict.EXCHANGE_AXIS}
 
 
-def test_an_end_match_is_judged_at_the_ends_discovery_unwrapped(tmp_path: Path) -> None:
+def test_an_end_match_is_judged_at_the_ends_discovery_unwrapped(
+    _cached_default_hop_discovery,
+) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
-    service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
-    hop, discovery = _hop_discovery(document)
+    document, _source, hop, discovery = _cached_default_hop_discovery
     # Discovery carried the hop a cell on from where the stored path has it.
     shifted = [
         replace(
@@ -1043,12 +1065,10 @@ def test_an_end_match_is_judged_at_the_ends_discovery_unwrapped(tmp_path: Path) 
     assert at_end[hop.product.key] is False
 
 
-def test_an_end_match_gives_the_distance_to_that_end(tmp_path: Path) -> None:
+def test_an_end_match_gives_the_distance_to_that_end(_cached_default_hop_discovery) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
-    service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
-    hop, discovery = _hop_discovery(document)
+    document, _source, hop, discovery = _cached_default_hop_discovery
     # The candidate is at the final site's relaxed muon; the hop's end, as discovery
     # carried it, is 0.08 Å along x from there.
     first, *rest = discovery.candidates
@@ -1068,11 +1088,11 @@ def test_an_end_match_gives_the_distance_to_that_end(tmp_path: Path) -> None:
     assert distances == sorted(distances)
 
 
-def test_a_catalogued_site_in_another_charge_state_is_not_listed(tmp_path: Path) -> None:
+def test_a_catalogued_site_in_another_charge_state_is_not_listed(default_hop_discovery) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, _source, hop, discovery = default_hop_discovery
     seed_relaxed_transition_state(
         service,
         document,
@@ -1080,19 +1100,19 @@ def test_a_catalogued_site_in_another_charge_state_is_not_listed(tmp_path: Path)
         host_fractional=(0.5, 0.2, 0.32),
         charge_state="muonium",
     )
-    hop, discovery = _hop_discovery(document)
 
     result = transition_state_catalogue_matches(document, hop, discovery)
 
     assert result.candidates == discovery.candidates
 
 
-def test_catalogued_candidates_are_kept_until_the_catalogue_changes(tmp_path: Path) -> None:
+def test_catalogued_candidates_are_kept_until_the_catalogue_changes(
+    default_hop_discovery,
+) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
-    hop, discovery = _hop_discovery(document)
+    document, _source, hop, discovery = default_hop_discovery
     cache: dict = {}
 
     first = transition_state_catalogue_matches(
@@ -1113,13 +1133,12 @@ def test_catalogued_candidates_are_kept_until_the_catalogue_changes(tmp_path: Pa
     assert list(cache) == ["hop"]
 
 
-def test_a_site_relaxed_in_another_charge_state_is_not_matched(tmp_path: Path) -> None:
+def test_a_site_relaxed_in_another_charge_state_is_not_matched(default_hop_discovery) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, _source, hop, discovery = default_hop_discovery
     seed_relaxed_transition_state(service, document, name="TS Mu", charge_state="muonium")
-    hop, discovery = _hop_discovery(document)
 
     result = transition_state_catalogue_matches(document, hop, discovery)
 
@@ -1128,21 +1147,21 @@ def test_a_site_relaxed_in_another_charge_state_is_not_matched(tmp_path: Path) -
     assert result.candidates == discovery.candidates
 
 
-def test_a_candidate_on_a_copy_of_the_final_site_is_a_symmetry_copy(tmp_path: Path) -> None:
+def test_a_candidate_on_a_copy_of_the_final_site_is_a_symmetry_copy(
+    _cached_default_hop_discovery,
+) -> None:
     import numpy as np
 
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
-    service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
-    hop, discovery = _hop_discovery(document)
+    document, _source, hop, discovery = _cached_default_hop_discovery
     end = np.asarray(hop.path.end_fractional, dtype=float)
     lattice = np.asarray(hop.reactant.structure.lattice_vectors, dtype=float)
     rotations, translations = discovery.operations
     images = [
         rotation @ end + translation for rotation, translation in zip(rotations, translations)
     ]
-    copy = next(
+    copy_image = next(
         image
         for image in images
         if np.linalg.norm(((image - end + 0.5) % 1.0 - 0.5) @ lattice) > 1.0
@@ -1152,7 +1171,7 @@ def test_a_candidate_on_a_copy_of_the_final_site_is_a_symmetry_copy(tmp_path: Pa
         discovery,
         candidates=(
             _moved_to(first, tuple(float(v) for v in end)),
-            _moved_to(second, tuple(float(v) for v in copy)),
+            _moved_to(second, tuple(float(v) for v in copy_image)),
             *rest,
         ),
     )
@@ -1195,13 +1214,12 @@ def test_a_hop_add_hops_found_invalid_says_so_with_a_job_or_without(tmp_path: Pa
     assert bound.invalid_reason == bare.invalid_reason
 
 
-def test_only_sites_the_catalogue_lists_are_matched(tmp_path: Path) -> None:
+def test_only_sites_the_catalogue_lists_are_matched(default_hop_discovery) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, _source, hop, discovery = default_hop_discovery
     record, _job, _structure, _phonon = seed_relaxed_transition_state(service, document)
-    hop, discovery = _hop_discovery(document)
     assert transition_state_catalogue_matches(document, hop, discovery).sites
 
     # A record that no longer stands for its site is not in the catalogue.
@@ -1212,19 +1230,24 @@ def test_only_sites_the_catalogue_lists_are_matched(tmp_path: Path) -> None:
     assert _matched(result) == []
 
 
-def test_no_energy_is_given_once_the_initial_site_is_relaxed_again(tmp_path: Path) -> None:
+def test_no_energy_is_given_once_the_initial_site_is_relaxed_again(
+    default_hop_discovery,
+) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+    from mufinder.services.source_candidates import eligible_energy_barrier_source_candidates
 
     service = ProjectService()
-    document, _definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    document, source, _hop, discovery = default_hop_discovery
     _comparable_endpoints_and_saddle(service, document, source)
-    hop, discovery = _hop_discovery(document)
+    (hop,) = eligible_energy_barrier_source_candidates(document)
     assert transition_state_catalogue_matches(document, hop, discovery).sites
 
     # The initial site now follows a newer run than the one its hop was made from.
     document.sites[UUID(source["reactant_site_id"])].relaxation_run_id = uuid4()
-    hop, _discovery = _hop_discovery(document)
-    (readout,) = transition_state_catalogue_matches(document, hop, discovery).sites.values()
+    (refreshed_hop,) = eligible_energy_barrier_source_candidates(document)
+    (readout,) = transition_state_catalogue_matches(
+        document, refreshed_hop, discovery
+    ).sites.values()
 
     assert readout.relative_energy_eV is None
 

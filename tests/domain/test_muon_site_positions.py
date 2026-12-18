@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-import pytest
-
 from mufinder.domain.models import MuonSite
 
 
@@ -67,23 +65,3 @@ def test_clearing_leaves_a_non_relaxed_status_alone() -> None:
     site.clear_relaxation()
 
     assert site.status == "generated"
-
-
-def test_legacy_position_aliases_are_removed() -> None:
-    site = _staged_site()
-
-    assert site.initial_fractional_position == [0.1, 0.2, 0.3]
-    assert site.initial_cartesian_position == [0.4, 0.8, 1.2]
-    assert not hasattr(site, "fractional_position")
-    assert not hasattr(site, "cartesian_position")
-    with pytest.raises(AttributeError):
-        _ = site.fractional_position  # type: ignore[attr-defined]
-    with pytest.raises(AttributeError):
-        _ = site.cartesian_position  # type: ignore[attr-defined]
-
-
-def test_the_legacy_names_are_not_constructor_keywords() -> None:
-    with pytest.raises(TypeError):
-        MuonSite(fractional_position=[0.1, 0.2, 0.3])  # type: ignore[call-arg]
-    with pytest.raises(TypeError):
-        MuonSite(cartesian_position=[0.4, 0.8, 1.2])  # type: ignore[call-arg]

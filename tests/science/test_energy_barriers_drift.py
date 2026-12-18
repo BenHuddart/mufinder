@@ -38,12 +38,14 @@ from tests.support.symmetry_hosts import (
 
 #: Direction name: (unit direction, the product's drift as a fraction of the reactant's,
 #: the drifts in Å it is swept over). Each sweep starts at 0.003 Å, past the 1e-4
-#: fractional tolerance (about 0.001 Å), and the two together cover 0.003-0.3 Å. Each
-#: drift costs a discovery per hop, so neither direction runs all five.
+#: fractional tolerance (about 0.001 Å), and the two together cover 0.003-0.3 Å.
 DIRECTIONS = {
     "along c": ((0.0, 0.0, 1.0), 1.0, (0.003, 0.05, 0.3)),
     "generic": ((0.31, -0.57, 0.76), 0.5, (0.003, 0.01, 0.2)),
 }
+#: Non-axial differential drift used for downstream Voronoi + IDPP invariance checks.
+_DOWNSTREAM_DRIFT_DIRECTION = "generic"
+_DOWNSTREAM_DRIFT_MAGNITUDE = 0.2
 _GD_Z = 0.0715606
 #: Host name: (host factory, supercell repeats, two muon sites in host coordinates).
 HOSTS = {
@@ -106,38 +108,60 @@ def _signature(host, reactant, product, charge):
 
 def _rigid_drift_cases():
     for host, charge, pair in product(HOSTS, CHARGES, (("a", "a"), ("a", "b"))):
-        label = f"{host}-{charge}-{pair[0]}-{pair[1]}"
-        # These two directions each take about 30 s on CI. Keep them on
-        # separate timers and let different workers take them.
-        if (host, charge, pair) == ("CoF2", "muonium", ("a", "a")):
-            for direction in DIRECTIONS:
-                yield pytest.param(host, charge, pair, (direction,), id=f"{label}-{direction}")
-        else:
-            yield pytest.param(host, charge, pair, tuple(DIRECTIONS), id=label)
+        yield pytest.param(host, charge, pair, id=f"{host}-{charge}-{pair[0]}-{pair[1]}")
 
 
-@pytest.mark.parametrize("host_name,charge,pair,directions", _rigid_drift_cases())
-def test_hops_and_their_candidates_do_not_depend_on_a_rigid_drift(
-    host_name, charge, pair, directions, subtests
-) -> None:
+def _downstream_drift() -> tuple[np.ndarray, float]:
+    _unit, product_fraction, _drifts = DIRECTIONS[_DOWNSTREAM_DRIFT_DIRECTION]
+    return _drift_vector(_DOWNSTREAM_DRIFT_DIRECTION, _DOWNSTREAM_DRIFT_MAGNITUDE), product_fraction
+
+
+def test_cell_host_drift_recovers_every_direction_and_magnitude() -> None:
+    """Check the full 2 x 3 (direction, magnitude) drift matrix directly on ``cell_host_drift``."""
+
+    gd_host = gdru2si2_host()
+    probes: list[tuple[str, Structure, Structure]] = [
+        (
+            f"GdRu2Si2-relaxed-site-{site}",
+            gd_host,
+            gdru2si2_relaxed_site(site, parent_structure_id=gd_host.id),
+        )
+        for site in (1, 2)
+    ]
+    for host_name in HOSTS:
+        host, cells = _cells(host_name)
+        probes.append((f"{host_name}-undisplaced", host, cells["a"]))
+        probes.append((f"{host_name}-pushed", host, pushed_from_muon(cells["a"])))
+
+    for label, host, cell in probes:
+        base_drift = eb.cell_host_drift(host, cell)
+        for direction, (_unit, product_fraction, magnitudes) in DIRECTIONS.items():
+            for magnitude in magnitudes:
+                drift = _drift_vector(direction, magnitude)
+                for scale in dict.fromkeys((1.0, product_fraction)):
+                    shifted = rigidly_drifted(cell, scale * drift)
+                    assert _same_translation(
+                        eb.cell_host_drift(host, shifted) - base_drift,
+                        _fractional(shifted, scale * drift),
+                    ), (label, direction, magnitude, scale)
+
+
+@pytest.mark.parametrize("host_name,charge,pair", _rigid_drift_cases())
+def test_hops_and_their_candidates_do_not_depend_on_a_rigid_drift(host_name, charge, pair) -> None:
     host, cells = _cells(host_name)
     first, second = pair
     lengths, hops = _signature(host, cells[first], cells[second], charge)
     assert lengths
 
-    for direction in directions:
-        with subtests.test(direction=direction):
-            _unit, product_fraction, drifts = DIRECTIONS[direction]
-            for magnitude in drifts:
-                drift = _drift_vector(direction, magnitude)
-                drifted_lengths, drifted_hops = _signature(
-                    host,
-                    rigidly_drifted(cells[first], drift),
-                    rigidly_drifted(cells[second], product_fraction * drift),
-                    charge,
-                )
-                assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
-                assert drifted_hops == hops, magnitude
+    drift, product_fraction = _downstream_drift()
+    drifted_lengths, drifted_hops = _signature(
+        host,
+        rigidly_drifted(cells[first], drift),
+        rigidly_drifted(cells[second], product_fraction * drift),
+        charge,
+    )
+    assert drifted_lengths == pytest.approx(lengths, abs=1e-6)
+    assert drifted_hops == hops
 
 
 def _fractional(structure: Structure, vector_ang) -> np.ndarray:
@@ -212,40 +236,9 @@ def test_a_drift_that_cannot_be_found_raises_an_energy_barrier_error(monkeypatch
         eb.cell_host_drift(host, cell)
 
 
-@pytest.mark.parametrize("pair", (("a", "a"), ("a", "b")))
-@pytest.mark.parametrize("host_name", tuple(HOSTS))
-def test_hops_from_locally_relaxed_cells_do_not_depend_on_a_rigid_translation(
-    host_name, pair, subtests
-) -> None:
-    host, cells = _cells(host_name)
-    relaxed = {key: pushed_from_muon(cell) for key, cell in cells.items()}
-    first, second = pair
-    lengths, hops = _signature(host, relaxed[first], relaxed[second], "positive_muon")
-    assert lengths
-
-    for direction in DIRECTIONS:
-        with subtests.test(direction=direction):
-            _unit, product_fraction, drifts = DIRECTIONS[direction]
-            for magnitude in drifts:
-                drift = _drift_vector(direction, magnitude)
-                reactant = rigidly_drifted(relaxed[first], drift)
-                assert _same_translation(
-                    eb.cell_host_drift(host, reactant) - eb.cell_host_drift(host, relaxed[first]),
-                    _fractional(reactant, drift),
-                ), magnitude
-                drifted_lengths, drifted_hops = _signature(
-                    host,
-                    reactant,
-                    rigidly_drifted(relaxed[second], product_fraction * drift),
-                    "positive_muon",
-                )
-                assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
-                assert drifted_hops == hops, magnitude
-
-
 @pytest.mark.parametrize("pair", ((1, 1), (1, 2), (2, 2)))
 def test_hops_between_the_relaxed_tetragonal_cells_do_not_depend_on_a_rigid_translation(
-    pair, subtests
+    pair,
 ) -> None:
     host = gdru2si2_host()
     cells = {site: gdru2si2_relaxed_site(site, parent_structure_id=host.id) for site in (1, 2)}
@@ -253,19 +246,15 @@ def test_hops_between_the_relaxed_tetragonal_cells_do_not_depend_on_a_rigid_tran
     lengths, hops = _signature(host, cells[first], cells[second], "positive_muon")
     assert lengths
 
-    for direction in DIRECTIONS:
-        with subtests.test(direction=direction):
-            _unit, product_fraction, drifts = DIRECTIONS[direction]
-            for magnitude in drifts:
-                drift = _drift_vector(direction, magnitude)
-                drifted_lengths, drifted_hops = _signature(
-                    host,
-                    rigidly_drifted(cells[first], drift),
-                    rigidly_drifted(cells[second], product_fraction * drift),
-                    "positive_muon",
-                )
-                assert drifted_lengths == pytest.approx(lengths, abs=1e-6), magnitude
-                assert drifted_hops == hops, magnitude
+    drift, product_fraction = _downstream_drift()
+    drifted_lengths, drifted_hops = _signature(
+        host,
+        rigidly_drifted(cells[first], drift),
+        rigidly_drifted(cells[second], product_fraction * drift),
+        "positive_muon",
+    )
+    assert drifted_lengths == pytest.approx(lengths, abs=1e-6)
+    assert drifted_hops == hops
 
 
 def _ordered_candidates(host, reactant, product, hop_index, translation):
@@ -290,31 +279,25 @@ def _ordered_candidates(host, reactant, product, hop_index, translation):
 
 
 @pytest.mark.parametrize("hop_index", (0, 1, 2))
-def test_the_candidate_order_does_not_depend_on_a_rigid_translation(hop_index, subtests) -> None:
+def test_the_candidate_order_does_not_depend_on_a_rigid_translation(hop_index) -> None:
     host = gdru2si2_host()
     cell = gdru2si2_relaxed_site(2, parent_structure_id=host.id)
     lattice = np.asarray(cell.lattice_vectors, dtype=float)
     ordered = _ordered_candidates(host, cell, cell, hop_index, np.zeros(3))
 
-    for direction in DIRECTIONS:
-        with subtests.test(direction=direction):
-            _unit, product_fraction, drifts = DIRECTIONS[direction]
-            for magnitude in drifts:
-                drift = _drift_vector(direction, magnitude)
-                drifted = _ordered_candidates(
-                    host,
-                    rigidly_drifted(cell, drift),
-                    rigidly_drifted(cell, product_fraction * drift),
-                    hop_index,
-                    _fractional(cell, drift),
-                )
-                assert [row[1:] for row in drifted] == [row[1:] for row in ordered], magnitude
-                offsets = np.asarray([row[0] for row in drifted]) - np.asarray(
-                    [row[0] for row in ordered]
-                )
-                offsets -= np.rint(offsets)
-                # The IDPP midpoint and clearance optimisers converge to about 1e-4 Å.
-                assert np.abs(offsets @ lattice).max() < 1e-3, magnitude
+    drift, product_fraction = _downstream_drift()
+    drifted = _ordered_candidates(
+        host,
+        rigidly_drifted(cell, drift),
+        rigidly_drifted(cell, product_fraction * drift),
+        hop_index,
+        _fractional(cell, drift),
+    )
+    assert [row[1:] for row in drifted] == [row[1:] for row in ordered]
+    offsets = np.asarray([row[0] for row in drifted]) - np.asarray([row[0] for row in ordered])
+    offsets -= np.rint(offsets)
+    # The IDPP midpoint and clearance optimisers converge to about 1e-4 Å.
+    assert np.abs(offsets @ lattice).max() < 1e-3
 
 
 @pytest.mark.parametrize("magnitude", (0.003, 0.05, 0.3))

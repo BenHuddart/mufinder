@@ -9,11 +9,13 @@ matrices (primitive FCC).
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cache
 from pathlib import Path
 from uuid import UUID
 
 from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.domain.models import Structure
+from mufinder.science.quantum_phonons import PhononCalculation, parse_phonon_path
 
 
 def bcc_host() -> Structure:
@@ -196,10 +198,15 @@ def gdru2si2_host() -> Structure:
 GDRU2SI2_FIXTURES = Path(__file__).parents[1] / "fixtures" / "gdru2si2"
 
 
+@cache
+def _gdru2si2_relaxed_cell(number: int):
+    return parse_cell_file(GDRU2SI2_FIXTURES / f"GdRu2Si2_site{number}-out.cell")
+
+
 def gdru2si2_relaxed_site(number: int, *, parent_structure_id: UUID | None = None) -> Structure:
     """The relaxed muon cell of GdRu2Si2 site ``number`` (1 or 2) from the fixture outputs."""
 
-    cell = parse_cell_file(GDRU2SI2_FIXTURES / f"GdRu2Si2_site{number}-out.cell")
+    cell = _gdru2si2_relaxed_cell(number)
     return Structure(
         label=f"site {number} relaxed",
         lattice_vectors=[list(row) for row in cell.lattice_vectors],
@@ -207,3 +214,13 @@ def gdru2si2_relaxed_site(number: int, *, parent_structure_id: UUID | None = Non
         fractional_positions=[list(row) for row in cell.fractional_positions],
         parent_structure_id=parent_structure_id,
     )
+
+
+@cache
+def gdru2si2_phonon(number: int) -> PhononCalculation:
+    """The parsed CASTEP ``.phonon`` calculation of GdRu2Si2 site ``number`` (1 or 2)."""
+
+    calculation = parse_phonon_path(GDRU2SI2_FIXTURES / f"GdRu2Si2_site{number}.phonon")
+    for qpoint in calculation.qpoints:
+        qpoint.eigenvectors.flags.writeable = False
+    return calculation

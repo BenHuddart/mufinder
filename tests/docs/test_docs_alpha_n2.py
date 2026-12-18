@@ -51,6 +51,14 @@ def relaxed() -> tuple[np.ndarray, np.ndarray, list[str]]:
     )
 
 
+@pytest.fixture(scope="module")
+def phonon():
+    calculation = parse_phonon_path(PHONON)
+    for qpoint in calculation.qpoints:
+        qpoint.eigenvectors.flags.writeable = False
+    return calculation
+
+
 @pytest.mark.parametrize(
     ("name", "md5"),
     [
@@ -166,20 +174,18 @@ def test_the_displacements_against_the_pa3_host_of_the_calculation(relaxed) -> N
     assert max(moved) == pytest.approx(0.93, abs=5e-3)
 
 
-def test_the_phonon_run_finished_and_used_the_muon_mass() -> None:
+def test_the_phonon_run_finished_and_used_the_muon_mass(phonon) -> None:
     result = parse_castep_output(FIXTURES / "aN2_mu_phonon.castep")
-    calculation = parse_phonon_path(PHONON)
-    muon = calculation.atoms[MUON - 1]
+    muon = phonon.atoms[MUON - 1]
 
     assert result.completed is True
     assert result.error_message is None
     assert muon.mass_amu == pytest.approx(0.113429)
-    assert muon_mass_warning(calculation) is None
+    assert muon_mass_warning(phonon) is None
 
 
-def test_the_harmonic_muon_modes_widths_and_zero_point_energy() -> None:
-    calculation = parse_phonon_path(PHONON)
-    zpe = muon_zpe(calculation)
+def test_the_harmonic_muon_modes_widths_and_zero_point_energy(phonon) -> None:
+    zpe = muon_zpe(phonon)
 
     # The three most muon-like modes are the three highest of the 195.
     assert [mode.mode_index for mode in zpe.modes] == [193, 194, 195]
@@ -193,12 +199,11 @@ def test_the_harmonic_muon_modes_widths_and_zero_point_energy() -> None:
     )
     assert zpe.total_eV == pytest.approx(0.576, abs=5e-4)
     assert zpe.warnings == ()
-    assert w1_entanglement_witness(calculation) == pytest.approx(-0.1377, abs=5e-5)
+    assert w1_entanglement_witness(phonon) == pytest.approx(-0.1377, abs=5e-5)
 
 
-def test_the_hybridised_stretch_and_the_unstable_librations() -> None:
-    calculation = parse_phonon_path(PHONON)
-    gamma = calculation.gamma_point()
+def test_the_hybridised_stretch_and_the_unstable_librations(phonon) -> None:
+    gamma = phonon.gamma_point()
     frequencies = np.asarray(gamma.frequencies_cm)
     participation = np.sum(np.abs(np.asarray(gamma.eigenvectors)[:, MUON - 1, :]) ** 2, axis=1)
 
@@ -220,17 +225,14 @@ def test_the_hybridised_stretch_and_the_unstable_librations() -> None:
 
 
 @pytest.mark.parametrize(("nitrogen", "w2"), [(57, -0.3105), (1, -0.2984)])
-def test_the_muon_correlates_with_its_nearest_nitrogens(nitrogen: int, w2: float) -> None:
-    calculation = parse_phonon_path(PHONON)
-
-    assert w2_entanglement_witness(calculation, MUON, nitrogen) == pytest.approx(w2, abs=5e-5)
+def test_the_muon_correlates_with_its_nearest_nitrogens(phonon, nitrogen: int, w2: float) -> None:
+    assert w2_entanglement_witness(phonon, MUON, nitrogen) == pytest.approx(w2, abs=5e-5)
 
 
-def test_the_correlation_falls_off_with_distance_but_not_evenly() -> None:
+def test_the_correlation_falls_off_with_distance_but_not_evenly(phonon) -> None:
     """The figures of *Coupling to the nitrogens*."""
 
-    calculation = parse_phonon_path(PHONON)
-    neighbours = muon_nearest_atoms(calculation, 64)
+    neighbours = muon_nearest_atoms(phonon, 64)
 
     # The twelve nearest atoms, in the order the tab lists them.
     assert [neighbour.atom_index for neighbour in neighbours[:12]] == [
@@ -248,9 +250,7 @@ def test_the_correlation_falls_off_with_distance_but_not_evenly() -> None:
         39,
     ]
     for neighbour in neighbours:
-        assert neighbour.correlation == -w2_entanglement_witness(
-            calculation, MUON, neighbour.atom_index
-        )
+        assert neighbour.correlation == -w2_entanglement_witness(phonon, MUON, neighbour.atom_index)
     assert [neighbour.correlation for neighbour in neighbours[:2]] == pytest.approx(
         (0.3105, 0.2984), abs=5e-5
     )
@@ -274,7 +274,7 @@ def test_the_correlation_falls_off_with_distance_but_not_evenly() -> None:
 
 @pytest.mark.parametrize(("nitrogen", "correlation"), [(57, 0.263), (1, 0.244)])
 def test_the_papers_mode_cutoff_gives_its_harmonic_26_percent(
-    nitrogen: int, correlation: float
+    phonon, nitrogen: int, correlation: float
 ) -> None:
     """The paper's 26 % sums only the modes with a muon participation of at least 1e-4.
 
@@ -282,11 +282,10 @@ def test_the_papers_mode_cutoff_gives_its_harmonic_26_percent(
     those 20 of the 195 modes; MuFinder sums every stable mode.
     """
 
-    calculation = parse_phonon_path(PHONON)
-    gamma = calculation.gamma_point()
+    gamma = phonon.gamma_point()
     frequencies = np.asarray(gamma.frequencies_cm)
     vectors = np.asarray(gamma.eigenvectors)
-    masses = np.array([atom.mass_amu for atom in calculation.atoms])
+    masses = np.array([atom.mass_amu for atom in phonon.atoms])
     kept = (np.sum(np.abs(vectors[:, MUON - 1, :]) ** 2, axis=1) >= 1e-4) & (frequencies > 0.0)
     weight = np.zeros_like(frequencies)
     weight[kept] = 1.0 / np.sqrt(frequencies[kept])

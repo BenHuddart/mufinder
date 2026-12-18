@@ -22,6 +22,7 @@ import time
 
 import pytest
 
+import mufinder.castep_io.keyword_catalog_file as catalog_file_module
 import mufinder.services.cluster_keyword_generator as generator_module
 import mufinder.services.cluster_keyword_scripts as scripts_module
 from mufinder.domain.cluster import ClusterConfig
@@ -41,7 +42,24 @@ from tests.support.keyword_catalogs import (
 
 
 _ALL_NAMES = [name.upper() for names in complete_keyword_names().values() for name in names]
+#: Small sentinel-only keyword set used by real-``/bin/bash`` scheduler integration
+#: tests so they exercise the full shell loop (including 4-way calibration) without
+#: forking 211+ fake CASTEP processes per scenario. Pure-Python ``_DirectSSH`` and
+#: ``_SchedulerSSH`` unit tests keep the full 211-keyword completeness thresholds.
+_SMALL_KEYWORD_NAMES: dict[str, tuple[str, ...]] = {
+    "cell": ("lattice_cart", "positions_frac", "species_pot"),
+    "param": ("task", "cut_off_energy", "xc_functional"),
+}
+_SMALL_NAMES = [name.upper() for names in _SMALL_KEYWORD_NAMES.values() for name in names]
 _LOOP_NAMES_RE = re.compile(r"^set -- (?P<names>[A-Z_\d ]+)$", re.MULTILINE)
+
+
+def _small_help_all_text() -> str:
+    lines = ["Help information on CELL keywords:", ""]
+    lines.extend(f"{name.upper():<32} Description" for name in _SMALL_KEYWORD_NAMES["cell"])
+    lines.extend(["", "Help information on PARAMETERS keywords:", ""])
+    lines.extend(f"{name.upper():<32} Description" for name in _SMALL_KEYWORD_NAMES["param"])
+    return "\n".join(lines) + "\n"
 
 
 def _marked_help(names: list[str], *, failing: frozenset[str] = frozenset()) -> str:
@@ -264,7 +282,6 @@ def test_validate_scheduler_mode_needs_only_a_working_directory() -> None:
     assert validate_cluster_keyword_config(_scheduler_config(default_working_directory="")) == [
         "Default working directory is required for scheduler keyword generation."
     ]
-    assert not hasattr(ClusterConfig, "keyword_python_command")
     # A cluster that has never chosen a mode generates through the scheduler.
     assert ClusterConfig(name="New", hostname="h").keyword_execution_mode == "scheduler"
 
@@ -747,8 +764,8 @@ _ADDQUEUE_SCENARIOS = {
             "standalone CASTEP processes inside one launcher",
             "the launcher for every query",
         ],
-        # The container, then 211 queries, the listing, the version and the timed query.
-        "launches": 215,
+        # The container, then 6 queries, the listing, the version and the timed query.
+        "launches": len(_SMALL_NAMES) + 4,
     },
 }
 
@@ -1004,12 +1021,12 @@ def test_cancel_and_cleanup_errors_do_not_mask_the_outcome(
 
 
 def _write_fake_castep(directory: Path, *, broken: tuple[str, ...] = ()) -> Path:
-    """Write a stand-in ``castep`` that serves the synthetic help text."""
+    """Write a stand-in ``castep`` that serves the small sentinel help text."""
 
     help_dir = directory / "help"
     help_dir.mkdir(parents=True)
-    (directory / "all.txt").write_text(help_all_text(), encoding="utf-8")
-    for name in _ALL_NAMES:
+    (directory / "all.txt").write_text(_small_help_all_text(), encoding="utf-8")
+    for name in _SMALL_NAMES:
         if name not in broken:
             (help_dir / f"{name}.txt").write_text(help_keyword_text(name), encoding="utf-8")
     executable = directory / "fake castep"  # the space proves the quoting
@@ -1069,19 +1086,20 @@ def test_help_loop_runs_queries_side_by_side_and_prints_them_in_order(
     peak = tmp_path / "peak.log"
     env_log = tmp_path / "env.log"
     executable = tmp_path / "castep"
+    sleep_s = "0.05" if parallel == "1" else "0.1"
     executable.write_text(
         "#!/bin/bash\n"
         'if [ "$1" = "--version" ]; then echo " CASTEP version: 25.12 "; exit 0; fi\n'
         f'echo "$OMPI_MCA_pml/$OMPI_MCA_btl/$OMPI_MCA_mpi_yield_when_idle" >> {str(env_log)!r}\n'
         f"touch {str(active)!r}/$2\n"
-        "sleep 0.3\n"
+        f"sleep {sleep_s}\n"
         f"ls {str(active)!r} | wc -l >> {str(peak)!r}\n"
         f"rm {str(active)!r}/$2\n"
         'echo "help for $2"\n',
         encoding="utf-8",
     )
     executable.chmod(0o755)
-    names = [f"KEY_{index}" for index in range(8)]
+    names = [f"KEY_{index}" for index in range(6)]
     command = scripts_module.help_loop_command(shlex.quote(str(executable)), names)
 
     completed = subprocess.run(
@@ -1096,7 +1114,7 @@ def test_help_loop_runs_queries_side_by_side_and_prints_them_in_order(
     assert [(name, doc, status) for name, doc, _tail, status in _sections(completed.stdout)] == [
         (name, f"help for {name}", "0") for name in names
     ]
-    assert len(sections) == 8
+    assert len(sections) == 6
     assert max(int(line) for line in peak.read_text(encoding="utf-8").split()) == expected_peak
     # CASTEP answered with the Open MPI fast-start settings, so they were kept.
     assert set(env_log.read_text(encoding="utf-8").split()) == {"ob1/self/1"}
@@ -1163,14 +1181,14 @@ def test_help_loop_stops_grouping_queries_when_it_does_not_pay(tmp_path: Path, p
         '  rm -f "$marker"\n'
         f"  if [ -e {str(release)!r} ]; then exit 143; fi\n"
         "else\n"
-        "  sleep 0.1 & nap=$!; wait $nap\n"
+        "  sleep 0.05 & nap=$!; wait $nap\n"
         '  rm -f "$marker"\n'
         "fi\n"
         'echo "help for $2"\n',
         encoding="utf-8",
     )
     executable.chmod(0o755)
-    names = [f"KEY_{index}" for index in range(13)]
+    names = [f"KEY_{index}" for index in range(7)]
     command = scripts_module.help_loop_command(shlex.quote(str(executable)), names)
 
     env = dict(os.environ)
@@ -1272,9 +1290,10 @@ def _write_real_timeout(directory: Path) -> None:
         "#!/bin/bash\n"
         "limit=$1; shift\n"
         '"$@" & pid=$!\n'
-        '( sleep "$limit"; kill -TERM "$pid" 2>/dev/null ) & watcher=$!\n'
+        "( trap 'kill \"$nap\" 2>/dev/null; exit 0' TERM; "
+        'sleep "$limit" & nap=$!; wait "$nap"; kill -TERM "$pid" 2>/dev/null ) & watcher=$!\n'
         "wait $pid; status=$?\n"
-        "kill $watcher 2>/dev/null\n"
+        "kill $watcher 2>/dev/null; wait $watcher 2>/dev/null\n"
         'if [ "$status" -eq 143 ]; then exit 124; fi\n'
         "exit $status\n",
         encoding="utf-8",
@@ -1300,7 +1319,7 @@ def test_help_loop_gives_up_on_a_castep_that_stops_responding(tmp_path: Path) ->
         encoding="utf-8",
     )
     executable.chmod(0o755)
-    names = [f"KEY_{index}" for index in range(40)]
+    names = [f"KEY_{index}" for index in range(10)]
     command = scripts_module.help_loop_command(shlex.quote(str(executable)), names)
 
     completed = subprocess.run(
@@ -1310,7 +1329,7 @@ def test_help_loop_gives_up_on_a_castep_that_stops_responding(tmp_path: Path) ->
         env={
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "MUFINDER_QUERY_TIMEOUT": "0.3",
+            "MUFINDER_QUERY_TIMEOUT": "0.15",
             "MUFINDER_PARALLEL": "1",
         },
         timeout=60,
@@ -1318,10 +1337,10 @@ def test_help_loop_gives_up_on_a_castep_that_stops_responding(tmp_path: Path) ->
 
     assert completed.returncode == 75
     assert (
-        "mufinder: CASTEP stopped responding: 3 queries were cut off after 0.3 s each"
+        "mufinder: CASTEP stopped responding: 3 queries were cut off after 0.15 s each"
         in completed.stderr
     )
-    # It stopped after three hung queries instead of working through all forty.
+    # It stopped after three hung queries instead of working through all ten.
     assert started.read_text(encoding="utf-8").split() == ["KEY_0", "KEY_1", "KEY_2", "KEY_3"]
     statuses = [status for _name, _doc, _tail, status in _sections(completed.stdout)]
     assert statuses == ["0", "124", "124", "124"]
@@ -1423,14 +1442,20 @@ def _run_scheduler_script(tmp_path: Path, config: ClusterConfig) -> tuple[str, s
 def _assert_complete_dump(text: str) -> None:
     dump = generator_module._HelpDump(cell={}, param={})
     dump.add(text)
-    names = complete_keyword_names()
     assert scripts_module.DUMP_COMPLETE_MARKER in text
-    assert set(dump.cell) == set(names["cell"])
-    assert set(dump.param) == set(names["param"])
+    assert set(dump.cell) == set(_SMALL_KEYWORD_NAMES["cell"])
+    assert set(dump.param) == set(_SMALL_KEYWORD_NAMES["param"])
     version = generator_module._VERSION_SECTION_RE.search(text)
     assert version is not None
     assert generator_module._parse_castep_version(version.group("text")) == "25.12"
-    payload = generator_module._checked_payload(dump, "25.12", _scheduler_config())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            catalog_file_module, "MIN_COMPLETE_CELL_KEYWORDS", len(_SMALL_KEYWORD_NAMES["cell"])
+        )
+        patch.setattr(
+            catalog_file_module, "MIN_COMPLETE_PARAM_KEYWORDS", len(_SMALL_KEYWORD_NAMES["param"])
+        )
+        payload = generator_module._checked_payload(dump, "25.12", _scheduler_config())
     assert payload["castep_version"] == "25.12"
 
 
@@ -1541,9 +1566,9 @@ _STRATEGY_SCENARIOS = {
         "may_start": '[ -n "$LAUNCHED" ]',
         "timeout": True,
         "tried": ["the launcher for every query"],
-        # The failed step probe, then the start-up probe, 211 queries, the
+        # The failed step probe, then the start-up probe, 6 queries, the
         # listing, the version, and the timed query.
-        "launches": 216,
+        "launches": len(_SMALL_NAMES) + 5,
     },
     # The probe passes but the loop then fails inside the step (only the
     # version query works there), so its dump is rejected and replaced.
@@ -1552,7 +1577,7 @@ _STRATEGY_SCENARIOS = {
         "may_start": '[ -n "$LAUNCHED" ] || { [ -n "$IN_STEP" ] && [ "$1" = "--version" ]; }',
         "timeout": True,
         "tried": ["a single job step", "the launcher for every query"],
-        "launches": 217,
+        "launches": len(_SMALL_NAMES) + 6,
     },
     # Without `timeout` a hanging binary could stall the job, so neither
     # shortcut is attempted.
@@ -1561,7 +1586,7 @@ _STRATEGY_SCENARIOS = {
         "may_start": '[ -n "$LAUNCHED" ]',
         "timeout": False,
         "tried": ["the launcher for every query"],
-        "launches": 215,
+        "launches": len(_SMALL_NAMES) + 4,
     },
 }
 

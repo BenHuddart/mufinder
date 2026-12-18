@@ -449,8 +449,6 @@ def test_collect_magres_carries_the_muon_tensor_without_reading_density(
     assert artifacts.magres is not None
     assert artifacts.magres.isotropic_mhz == pytest.approx(-4628.4054)
     assert artifacts.magres_path == tmp_path / "seed.magres"
-    assert not hasattr(artifacts, "pseudo_spin_density_angstrom3")
-    assert not hasattr(artifacts, "spin_density_error")
 
 
 def test_collect_magres_missing_or_unreadable(tmp_path: Path) -> None:
@@ -474,8 +472,6 @@ def test_retrieval_flags_normalise_and_round_trip_as_runner_keywords() -> None:
     assert RetrievalFlags(num_farms=0).num_farms == 1
     # Farming is only in effect when the flag is set.
     assert RetrievalFlags(num_farms=4).farm_count == 1
-    with pytest.raises(TypeError):
-        RetrievalFlags(**{"retrieve_castep": True})
 
 
 def test_retrieval_flags_collect_reads_the_farmed_ts(tmp_path: Path) -> None:

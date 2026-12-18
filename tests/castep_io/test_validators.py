@@ -42,7 +42,7 @@ from mufinder.castep_io.validators import (
 from tests.support.golden_inputs import pinned_starter_catalog
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(scope="module", autouse=True)
 def _starter_catalog() -> Iterator[None]:
     """Validate against the bundled starter catalog, whatever is installed locally."""
 

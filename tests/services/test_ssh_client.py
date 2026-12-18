@@ -31,7 +31,13 @@ from mufinder.services.ssh_client import (
     trusted_host_lookup_name,
     trusted_host_settings_prefix,
 )
-from tests.support.ssh_server import KEY_PASSPHRASE, LocalSSHServer, write_key
+from tests.support.ssh_server import (
+    KEY_PASSPHRASE,
+    LocalSSHServer,
+    public_key_blob,
+    session_host_key,
+    write_key,
+)
 
 
 class _FakeTransport:
@@ -1390,7 +1396,7 @@ def local_ssh_server() -> Iterator[tuple[int, paramiko.PKey, threading.Event]]:
     connections without ever sending its SSH banner.
     """
 
-    host_key = paramiko.RSAKey.generate(1024)
+    host_key = session_host_key()
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     silent = threading.Event()
@@ -1529,12 +1535,8 @@ class _KeylessAgent:
 
 
 @pytest.fixture
-def start_ssh_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: ANN201
-    """Start :class:`LocalSSHServer` objects, closed after the test.
-
-    Paramiko also tries agent keys and keys in ``~/.ssh``, so the test gets an
-    empty home folder and an agent with no keys.
-    """
+def isolated_ssh_client_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Give a test an empty home folder and an SSH agent holding no keys."""
 
     home = tmp_path / "home"
     home.mkdir()
@@ -1542,6 +1544,16 @@ def start_ssh_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: 
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     monkeypatch.setattr(paramiko.client, "Agent", _KeylessAgent)
+
+
+@pytest.fixture
+def start_ssh_server(isolated_ssh_client_env):  # noqa: ANN201
+    """Start :class:`LocalSSHServer` objects, closed after the test.
+
+    Paramiko also tries agent keys and keys in ``~/.ssh``, so the test gets an
+    empty home folder and an agent with no keys.
+    """
+
     servers: list[LocalSSHServer] = []
 
     def start(**kwargs) -> LocalSSHServer:  # noqa: ANN003
@@ -1550,6 +1562,17 @@ def start_ssh_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: 
 
     yield start
     for server in servers:
+        server.close()
+
+
+@pytest.fixture(scope="module")
+def shared_auth_ssh_server() -> Iterator[LocalSSHServer]:
+    """One loopback SSH server reused across key-sign-in and key-rejection cases."""
+
+    server = LocalSSHServer(password="server-password")
+    try:
+        yield server
+    finally:
         server.close()
 
 
@@ -1619,13 +1642,19 @@ def _local_config(port: int, key_path: Path | str) -> ClusterConfig:
     ],
 )
 def test_a_failed_key_sign_in_says_why(
-    start_ssh_server, key_files, key, accepted, secret, reason, secret_may_help
+    isolated_ssh_client_env,
+    shared_auth_ssh_server,
+    key_files,
+    key,
+    accepted,
+    secret,
+    reason,
+    secret_may_help,
 ) -> None:
     path = key_files[key] if key in key_files else key_files["rsa_pem"].with_name(key)
-    server = start_ssh_server(
-        accepted_keys=(path,) if accepted and path.exists() else (),
-        password="server-password",
-    )
+    server = shared_auth_ssh_server
+    server.accepted_keys = {public_key_blob(path)} if accepted and path.exists() else set()
+    server.passwords_tried.clear()
     connection = _trusting_connection(_local_config(server.port, path), target=server)
 
     with pytest.raises(SSHAuthenticationError) as exc_info:
@@ -1656,12 +1685,18 @@ def test_a_failed_key_sign_in_says_why(
     ],
 )
 def test_keys_the_server_accepts_still_sign_in(
-    start_ssh_server, key_files, monkeypatch: pytest.MonkeyPatch, key, secret, source
+    isolated_ssh_client_env,
+    shared_auth_ssh_server,
+    key_files,
+    monkeypatch: pytest.MonkeyPatch,
+    key,
+    secret,
+    source,
 ) -> None:
     path = key_files[key]
-    server = start_ssh_server(
-        accepted_keys=() if source == "password" else (path,), password="server-password"
-    )
+    server = shared_auth_ssh_server
+    server.accepted_keys = set() if source == "password" else {public_key_blob(path)}
+    server.passwords_tried.clear()
     # Agent and home-folder keys are tried after a configured key the server rejects.
     key_path = key_files["rsa_pem"] if source in {"home", "agent"} else path
     if source == "home":
@@ -1674,9 +1709,10 @@ def test_keys_the_server_accepts_still_sign_in(
     connection = _trusting_connection(_local_config(server.port, key_path), target=server)
 
     connection.connect(credentials=SSHCredentials(target_secret=secret))
-
-    assert connection.is_connected
-    connection.disconnect()
+    try:
+        assert connection.is_connected
+    finally:
+        connection.disconnect()
 
 
 def test_a_closed_port_keeps_the_network_advice(start_ssh_server, key_files) -> None:

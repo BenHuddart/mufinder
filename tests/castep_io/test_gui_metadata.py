@@ -43,7 +43,7 @@ from mufinder.castep_io.types import (
 from tests.support.golden_inputs import pinned_starter_catalog
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def starter_catalog() -> Iterator[None]:
     """Read keyword specs from the bundled starter catalog, whatever is installed locally."""
 

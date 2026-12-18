@@ -113,9 +113,28 @@ def test_the_limit_does_not_outlive_its_scene() -> None:
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "86401"])
-def test_a_scene_timeout_out_of_range_is_refused(value: str) -> None:
+def test_a_scene_timeout_out_of_range_is_refused(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    from docs_screenshots import __main__ as cli
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli._run(["--list", "--scene-timeout", value])
+
+    assert excinfo.value.code == 2
+    assert (
+        f"--scene-timeout: must be more than 0 and at most 86400 seconds, not {value}"
+        in capsys.readouterr().err
+    )
+    assert "docs_screenshots.render" not in sys.modules
+    assert "PySide6.QtWidgets" not in sys.modules
+
+
+def test_the_renderer_cli_refuses_an_invalid_scene_timeout_without_loading_qt() -> None:
     completed = subprocess.run(
-        [sys.executable, str(RENDERER), "--list", "--scene-timeout", value],
+        [sys.executable, str(RENDERER), "--list", "--scene-timeout", "0"],
         capture_output=True,
         text=True,
         timeout=SUBPROCESS_TIMEOUT_S,
@@ -124,8 +143,7 @@ def test_a_scene_timeout_out_of_range_is_refused(value: str) -> None:
 
     assert completed.returncode == 2
     assert (
-        f"--scene-timeout: must be more than 0 and at most 86400 seconds, not {value}"
-        in completed.stderr
+        "--scene-timeout: must be more than 0 and at most 86400 seconds, not 0" in completed.stderr
     )
 
 

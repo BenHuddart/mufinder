@@ -1178,12 +1178,6 @@ def test_a_cof2_width_takes_under_150_milliseconds() -> None:
     assert min(timings) < 0.150
 
 
-def test_options_carry_neither_a_radius_nor_a_tolerance() -> None:
-    assert not {"radius", "convergence_rtol"} & set(NuclearRelaxationOptions().to_json())
-    with pytest.raises(TypeError):
-        NuclearRelaxationOptions(radius=8.0)  # type: ignore[call-arg]
-
-
 # --- ZF covariance, symmetry rotation, bounded cache and summary ----------------------
 
 

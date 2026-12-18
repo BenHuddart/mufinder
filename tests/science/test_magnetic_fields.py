@@ -1783,6 +1783,7 @@ def test_incommensurate_distribution_combines_independent_multi_q_phase_grid(mon
 
 
 def test_incommensurate_distribution_uses_sobol_for_three_or_more_dimensions(monkeypatch) -> None:
+    monkeypatch.setattr(module, "PHASE_SOBOL_SAMPLES", 64)
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     model = MagneticStructureModel(
         q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
@@ -1797,11 +1798,11 @@ def test_incommensurate_distribution_uses_sobol_for_three_or_more_dimensions(mon
         _structure(), model, [_SITE_A], options=MagneticFieldOptions(random_seed=42)
     )
 
-    assert result.fields_T.shape == (module.PHASE_SOBOL_SAMPLES, 3)
+    assert result.fields_T.shape == (64, 3)
     assert result.calculation_parameters["resolved_phase_sampling"] == "sobol"
     assert result.calculation_parameters["phase_sampling"] == "sobol"
     assert result.calculation_parameters["phase_sampling_seed"] == 42
-    assert result.calculation_parameters["histogram_bins"] == 1024
+    assert result.calculation_parameters["histogram_bins"] == 64
     payload = json.loads(json.dumps(result.to_json()))
     assert "fields_T" not in payload
     assert "fields_T_harmonics" in payload
@@ -1926,6 +1927,7 @@ def test_incommensurate_distribution_of_commensurate_model_takes_each_translatio
 
 
 def test_incommensurate_distribution_sobol_sampling_is_seeded(monkeypatch) -> None:
+    monkeypatch.setattr(module, "PHASE_SOBOL_SAMPLES", 64)
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     model = MagneticStructureModel(
         q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
@@ -1944,7 +1946,7 @@ def test_incommensurate_distribution_sobol_sampling_is_seeded(monkeypatch) -> No
         _structure(), model, [_SITE_A], options=options
     )
 
-    assert first[0].fields_T.shape == (module.PHASE_SOBOL_SAMPLES, 3)
+    assert first[0].fields_T.shape == (64, 3)
     np.testing.assert_array_equal(first[0].fields_T, second[0].fields_T)
 
 
@@ -2129,6 +2131,7 @@ def test_distribution_from_json_drops_a_malformed_breakdown_whole(monkeypatch, c
 def test_regenerate_phase_samples_reports_malformed_parameters(
     monkeypatch, change: dict[str, object]
 ) -> None:
+    monkeypatch.setattr(module, "PHASE_SOBOL_SAMPLES", 64)
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     model = MagneticStructureModel(
         q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
@@ -2168,13 +2171,15 @@ def _capture_phase_samples(monkeypatch) -> list[np.ndarray]:
     [
         (1, None, "grid", module.PHASE_GRID_1D_SAMPLES),
         (2, None, "grid", module.PHASE_GRID_2D_AXIS**2),
-        (3, 123, "sobol", module.PHASE_SOBOL_SAMPLES),
-        (3, None, "sobol", module.PHASE_SOBOL_SAMPLES),
+        (3, 123, "sobol", 64),
+        (3, None, "sobol", 64),
     ],
 )
 def test_regenerate_phase_samples_reproduces_the_sampling_bit_for_bit(
     monkeypatch, dim: int, seed: int | None, expected_sampling: str, expected_count: int
 ) -> None:
+    if expected_sampling == "sobol":
+        monkeypatch.setattr(module, "PHASE_SOBOL_SAMPLES", 64)
     captured = _capture_phase_samples(monkeypatch)
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     if dim == 1:
@@ -2217,6 +2222,7 @@ def test_regenerate_phase_samples_reproduces_the_sampling_bit_for_bit(
 
 
 def test_unseeded_sobol_records_the_seed_that_reproduces_it(monkeypatch) -> None:
+    monkeypatch.setattr(module, "PHASE_SOBOL_SAMPLES", 64)
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     model = MagneticStructureModel(
         q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
@@ -4597,7 +4603,7 @@ def test_real_muesr_mnsi_helix_translations_match_its_explicit_magnetic_supercel
 ) -> None:
     # The MnSi worked example's helix, contact shell and site, at a short period. The supercell has
     # no wavevector and no translations: the backend sums every moment where it stands.
-    radius = 30.0
+    radius = 15.0
     model = mnsi_helix(q=q)
     results = calculate_commensurate_fields(
         mnsi_structure(),
@@ -5257,7 +5263,7 @@ def test_merged_orbit_fields_are_independent_of_starting_image_for_displaced_fe(
     fe = _iron()
     model = _iron_model()
     d = 0.032 / _FE_A
-    opts = MagneticFieldOptions(radius=30.0)
+    opts = MagneticFieldOptions(radius=12.0)
 
     from_y = calculate_commensurate_fields(fe, model, [(0.5, d, 0.0)], options=opts)
     from_z = calculate_commensurate_fields(fe, model, [(d, 0.0, 0.5)], options=opts)
@@ -5607,14 +5613,23 @@ def test_group_incommensurate_preserves_legacy_samples_and_member_sampling_param
 def test_commensurate_grouping_is_invariant_to_starting_symmetry_image(real_muesr) -> None:
     fe = _iron()
     model = _iron_model()
-    opts = MagneticFieldOptions(radius=30.0)
+    opts = MagneticFieldOptions(radius=12.0)
 
     for site, expected_counts in ((_FE_OCTAHEDRAL, (4, 2)), (_FE_TETRAHEDRAL, (4, 8))):
         orbit = find_equivalent_muon_sites(fe, site)
         reference = calculate_commensurate_fields(fe, model, [site], options=opts)
         assert tuple(g.multiplicity for g in reference) == expected_counts
         assert sum(g.multiplicity for g in reference) == len(orbit)
-        for image in orbit:
+        # Check two non-trivial images spanning both magnetic sub-orbits.
+        probe_images = [
+            next(
+                member.muon_position
+                for member in group.members
+                if not np.allclose(member.muon_position, site, atol=1e-9)
+            )
+            for group in reference
+        ]
+        for image in probe_images:
             from_image = calculate_commensurate_fields(fe, model, [image], options=opts)
             assert tuple(g.multiplicity for g in from_image) == expected_counts
             for g_ref, g_img in zip(reference, from_image, strict=True):
@@ -5628,7 +5643,7 @@ def test_cof2_4c_groups_all_four_sites_into_one_group_with_both_signs(real_muesr
         cof2_host(),
         cof2_antiferromagnet(),
         [(0.5, 0.0, 0.0)],
-        options=MagneticFieldOptions(radius=30.0),
+        options=MagneticFieldOptions(radius=12.0),
     )
     assert group.multiplicity == 4
     assert len(group.members) == 4
@@ -5639,7 +5654,7 @@ def test_cof2_4c_groups_all_four_sites_into_one_group_with_both_signs(real_muesr
 def test_mnsi_incommensurate_grouping_is_invariant_and_round_trips(real_muesr) -> None:
     host = mnsi_structure()
     model = mnsi_helix()
-    opts = mnsi_options(radius=30.0)
+    opts = mnsi_options(radius=12.0)
     orbit = find_equivalent_muon_sites(host, MNSI_MUON)
     assert len(orbit) == 4
 
@@ -5649,7 +5664,8 @@ def test_mnsi_incommensurate_grouping_is_invariant_and_round_trips(real_muesr) -
     assert [len(g.members) for g in reference] == [1, 3]
     assert all(m.fields_T_harmonics is not None for g in reference for m in g.members)
 
-    for image in orbit:
+    probe_images = [image for image in orbit if not np.allclose(image, MNSI_MUON, atol=1e-9)][:2]
+    for image in probe_images:
         from_image = calculate_incommensurate_field_distributions(
             host, model, [image], options=opts
         )

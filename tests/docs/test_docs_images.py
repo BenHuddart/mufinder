@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 from PIL import Image
+import pytest
 from sphinx.application import Sphinx
 
 CONF = Path(__file__).resolve().parents[2] / "docs" / "conf.py"
@@ -46,6 +47,9 @@ def _build(tmp_path: Path, page: str) -> str:
     Image.new("RGB", (64, 40), (200, 120, 40)).save(
         source / "_generated" / "shot.webp", "WEBP", lossless=True
     )
+    Image.new("RGB", (64, 40), (200, 120, 40)).save(
+        source / "_generated" / "sized.webp", "WEBP", lossless=True
+    )
     Image.new("RGB", (30, 20), (40, 120, 200)).save(source / "_generated" / "logo.png")
     (source / "conf.py").write_text("", encoding="utf-8")
     (source / "index.rst").write_text(page, encoding="utf-8")
@@ -76,13 +80,24 @@ PAGE = """Images
 
    A caption.
 
+.. figure:: _generated/sized.webp
+   :alt: A sized screenshot.
+   :width: 50
+
+   A sized caption.
+
 .. image:: _generated/logo.png
    :alt: A logo.
 """
 
 
-def test_a_screenshot_is_lazy_loaded_at_half_its_pixel_size(tmp_path: Path) -> None:
-    tag = _img(_build(tmp_path, PAGE), "shot.webp")
+@pytest.fixture(scope="module")
+def built_html(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return _build(tmp_path_factory.mktemp("docs_images"), PAGE)
+
+
+def test_a_screenshot_is_lazy_loaded_at_half_its_pixel_size(built_html: str) -> None:
+    tag = _img(built_html, "shot.webp")
 
     assert 'src="_images/shot.webp"' in tag
     assert 'width="32"' in tag and 'height="20"' in tag
@@ -90,16 +105,14 @@ def test_a_screenshot_is_lazy_loaded_at_half_its_pixel_size(tmp_path: Path) -> N
     assert 'alt="A screenshot."' in tag
 
 
-def test_an_image_that_is_not_a_screenshot_is_left_alone(tmp_path: Path) -> None:
-    tag = _img(_build(tmp_path, PAGE), "logo.png")
+def test_an_image_that_is_not_a_screenshot_is_left_alone(built_html: str) -> None:
+    tag = _img(built_html, "logo.png")
 
     assert "loading=" not in tag and "width=" not in tag
 
 
-def test_a_screenshot_with_an_explicit_width_keeps_it(tmp_path: Path) -> None:
-    page = PAGE.replace("   :alt: A screenshot.", "   :alt: A screenshot.\n   :width: 50")
-
-    tag = _img(_build(tmp_path, page), "shot.webp")
+def test_a_screenshot_with_an_explicit_width_keeps_it(built_html: str) -> None:
+    tag = _img(built_html, "sized.webp")
 
     assert 'loading="lazy"' in tag
     assert 'width="50"' in tag
