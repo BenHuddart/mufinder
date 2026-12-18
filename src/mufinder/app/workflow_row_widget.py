@@ -120,17 +120,16 @@ from mufinder.app.workflow_table_utils import (
     SelectionFeedback,
     SupercellColumn,
     apply_padded_table_rows,
+    balance_table_columns,
     bind_delete_shortcuts,
     bind_row_context_menu,
     cancelled_jobs_text,
     confirm_row_removal,
     create_workflow_table,
-    distribute_spare_column_width,
     name_row_control,
     reapply_status_column_colors,
     row_display_name,
     selected_table_rows,
-    set_flex_column_base_width,
     set_header_tooltips,
     set_workflow_table_item,
     standard_row_actions,
@@ -319,22 +318,12 @@ class RowTableWidget(QWidget):
 
     _LABEL_COLUMN = 0
     _SUPERCELL_COLUMN = 1
-    #: Starting widths of the label and supercell columns; the user can drag them.
-    #: The supercell width shows a name like ``YBa2Cu3O7 2x2x1`` in full.
-    _LABEL_COLUMN_WIDTH = 130
-    #: The widest a read-only row's label widens the column, in average characters.
-    #: Small enough that the row's Parameters and remove controls stay on screen at
-    #: the default window size.
-    _READ_ONLY_LABEL_CHARACTERS = 32
-    _SUPERCELL_COLUMN_WIDTH = 164
     _STATUS_COLUMN: int
     _CONFIGURE_COLUMN: int
     _REMOVE_COLUMN: int
     _COLUMN_HEADERS: tuple[str, ...] = ()
-    #: Mapping of column index to positive spare-width weight, expanded via
-    #: :func:`distribute_spare_column_width` when the viewport is wider than
-    #: the table's natural floor.
-    _FLEX_COLUMN_WEIGHTS: Mapping[int, int] = {}
+    #: Columns of numbers, right-aligned (:func:`balance_table_columns`).
+    _NUMBER_COLUMNS: tuple[int, ...] = ()
 
     _WORKFLOW_STAGE = ""
     _PINNED_PARAMS: Mapping[str, object] = {}
@@ -399,7 +388,6 @@ class RowTableWidget(QWidget):
         )
 
         self._tables = self._create_tables()
-        self._fitted_label_widths: dict[QTableWidget, int] = {}
 
         self._name_prefix = (
             QLineEdit(self._NAME_PREFIX_DEFAULT) if self._NAME_PREFIX_DEFAULT is not None else None
@@ -454,6 +442,24 @@ class RowTableWidget(QWidget):
         """Return the run configuration for ``rows``, already validated."""
 
         return self.build_config_for_rows(rows, use_recorded=True)
+
+    def shown_config_row(self, key: object) -> object | None:
+        """Return row ``key`` as :meth:`config_for_rows` builds it for ``Run``, or ``None``.
+
+        An edit made on the page and not run since is part of it. ``None`` when
+        the page does not list the row.
+        """
+
+        location = self._row_location_for_key(str(key))
+        if location is None:
+            return None
+        table, row = location
+        row_id = self._row_id_at(row, table=table)
+        if row_id is None:
+            return None
+        entry = RowEntry(table, row, row_id, self._label_at_row(row, table=table))
+        rows = getattr(self.config_for_rows([entry]), "rows", ())
+        return rows[0] if rows else None
 
     def ownership_config_for_rows(self, rows: Sequence[RowEntry]) -> object:
         """Return configuration rows used for duplicate-label ownership and rename checks.
@@ -617,9 +623,9 @@ class RowTableWidget(QWidget):
     ) -> QTableWidget:
         """Return an editable job table with the workflow's columns.
 
-        Label and supercell start at a set width the user can drag, the remove
-        column is a fixed 34 px, and every other column fits its contents with
-        some padding. ``header_factory`` installs a custom horizontal header.
+        The columns follow the app's rule for tables (:func:`balance_table_columns`),
+        the label column the main one. ``header_factory`` installs a custom
+        horizontal header.
         """
 
         headers = self._COLUMN_HEADERS
@@ -628,9 +634,8 @@ class RowTableWidget(QWidget):
             table.setHorizontalHeader(header_factory(table))
             table.setHorizontalHeaderLabels(list(headers))
         # Per-widget settings the shared helper does not cover (or that this
-        # editable table overrides): extended multi-select, in-place editing,
-        # a fixed row height, per-column resize modes, and a non-stretching
-        # last (Remove) column.
+        # editable table overrides): extended multi-select, in-place editing
+        # and a fixed row height.
         apply_padded_table_rows(table)
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setEditTriggers(
@@ -638,49 +643,10 @@ class RowTableWidget(QWidget):
             | QAbstractItemView.EditTrigger.EditKeyPressed
             | QAbstractItemView.EditTrigger.SelectedClicked
         )
-        header = table.horizontalHeader()
-        header.setStretchLastSection(False)
-        for column in range(len(headers)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        for column, width in (
-            (self._LABEL_COLUMN, self._LABEL_COLUMN_WIDTH),
-            (self._SUPERCELL_COLUMN, self._SUPERCELL_COLUMN_WIDTH),
-        ):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
-            table.setColumnWidth(column, width)
-        header.setSectionResizeMode(self._REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(self._REMOVE_COLUMN, 34)
-        if self._FLEX_COLUMN_WEIGHTS:
-            distribute_spare_column_width(table, self._FLEX_COLUMN_WEIGHTS)
+        balance_table_columns(
+            table, main_column=self._LABEL_COLUMN, number_columns=self._NUMBER_COLUMNS
+        )
         return table
-
-    def _fit_read_only_labels(self) -> None:
-        """Fit each label column to the read-only labels it holds, up to a limit.
-
-        A read-only row keeps the name it arrived with, so the width that suits a
-        typed label would clip it for good. A longer one elides; its tooltip holds it.
-
-        Once per table, after the rows are in: reading a column's width lays out the
-        table, so doing it for every row costs a layout of every row. The width is
-        set only when this fit changes, so a width the user chose survives until then.
-        """
-
-        for table in self._all_tables():
-            limit = table.fontMetrics().averageCharWidth() * self._READ_ONLY_LABEL_CHARACTERS
-            widest = 0
-            for row in range(table.rowCount()):
-                item = table.item(row, self._LABEL_COLUMN)
-                if item is None:
-                    continue
-                if self._row_is_read_only(item.data(Qt.ItemDataRole.UserRole)):
-                    font = item.font()
-                    font.setItalic(True)
-                    item.setFont(font)
-                    widest = max(widest, table.sizeHintForIndex(table.indexFromItem(item)).width())
-            fitted = max(self._LABEL_COLUMN_WIDTH, min(widest, limit))
-            if fitted != self._fitted_label_widths.get(table, self._LABEL_COLUMN_WIDTH):
-                set_flex_column_base_width(table, self._LABEL_COLUMN, fitted)
-                self._fitted_label_widths[table] = fitted
 
     def _all_tables(self) -> tuple[QTableWidget, ...]:
         return self._tables
@@ -3105,7 +3071,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         subtitle: str,
         jobs_group_title: str,
         columns: Sequence[tuple[str, str]],
-        flex_column_weights: Mapping[int, int],
+        number_columns: Sequence[int],
         primary_action_factory: Callable[[QWidget], QPushButton] | None = None,
     ) -> None:
         """Build the standard header, ``Jobs`` table groupbox and bottom ``Run Jobs`` bar."""
@@ -3129,21 +3095,14 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
 
         self._sources_table = create_workflow_table(
             tuple(header for header, _tip in columns),
-            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
-            stretch_last_section=False,
             accessible_name=jobs_group_title,
         )
         apply_padded_table_rows(self._sources_table)
-        header = self._sources_table.horizontalHeader()
-        if self._SOURCE_REMOVE_COLUMN is not None:
-            header.setSectionResizeMode(self._SOURCE_REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
-            self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, 34)
         set_header_tooltips(
             self._sources_table,
             {header_text: tip for header_text, tip in columns if tip},
         )
-        if flex_column_weights:
-            distribute_spare_column_width(self._sources_table, flex_column_weights)
+        balance_table_columns(self._sources_table, main_column=0, number_columns=number_columns)
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sources_table.itemSelectionChanged.connect(self._update_actions)
         self._sources_table.setToolTip(

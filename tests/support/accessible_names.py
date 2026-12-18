@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
     QComboBox,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QSlider,
@@ -43,7 +44,8 @@ def counted_controls(area: QWidget) -> Iterator[QWidget]:
             widget.parent(), (QComboBox, QAbstractSpinBox)
         ):
             continue
-        if type(widget).__name__ == "QHeaderView":
+        if isinstance(widget, QHeaderView) and isinstance(widget.parent(), QAbstractItemView):
+            # A view's own header is part of the view, which carries the name.
             continue
         if type(widget).__name__ == "QAbstractButton" and isinstance(
             widget.parent(), QAbstractItemView

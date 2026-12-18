@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -43,7 +42,11 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
+from mufinder.app.workflow_table_utils import (
+    balance_table_columns,
+    bind_delete_shortcuts,
+    create_workflow_table,
+)
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import Structure
 from mufinder.science.structure_io import CifMuonSite
@@ -177,21 +180,13 @@ class _ChargeStatePanel(QFrame):
         empty_layout.addWidget(self._placeholder)
         empty_layout.addStretch(1)
 
-        # Columns other than _POSITION_COLUMN are sized to content via
-        # resizeColumnsToContents() in _populate_table, so this table opts out
-        # of the shared stretch-to-fill default (default_resize_mode=Interactive)
-        # and instead stretches only the fractional-position column explicitly.
         self._table = create_workflow_table(
             ("Site", "dE (eV)", "Fractional position", "Wyckoff"),
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
             corner_style="tabbed",
-            default_resize_mode=QHeaderView.ResizeMode.Interactive,
-            stretch_last_section=False,
             accessible_name="Muon Sites",
         )
-        self._table.horizontalHeader().setSectionResizeMode(
-            self._POSITION_COLUMN, QHeaderView.ResizeMode.Stretch
-        )
+        balance_table_columns(self._table, number_columns=(1,))
         self._table.itemClicked.connect(self._on_table_item_clicked)
 
         self._viewer = AtomicStructureViewer(self)
@@ -390,15 +385,7 @@ class _ChargeStatePanel(QFrame):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(_CLUSTER_ROLE, cluster_index)
-                if column != self._POSITION_COLUMN:
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                    )
                 self._table.setItem(row, column, item)
-        self._table.resizeColumnsToContents()
-        self._table.horizontalHeader().setSectionResizeMode(
-            self._POSITION_COLUMN, QHeaderView.ResizeMode.Stretch
-        )
 
     def _populate_viewer(
         self,

@@ -2488,7 +2488,7 @@ def test_dashboard_resubmit_runs_each_row_on_its_own_target(
         controller = getattr(window, name)
         monkeypatch.setattr(
             controller,
-            "submit",
+            "run_rows",
             lambda keys, *, _name=name, **kwargs: calls.append((_name, list(keys), kwargs)),
         )
 

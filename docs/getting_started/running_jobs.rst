@@ -671,8 +671,8 @@ Each row has these columns:
 Every column is at least as wide as its contents, and ``Job``, ``Stage``,
 ``Status``, ``Where`` and ``Job ID`` share the spare width, ``Job`` the most.
 A very long failure reason is shortened with ``…``; its tooltip gives it in
-full. When the window is too narrow for every column, the table scrolls
-sideways.
+full. ``Runtime`` and ``Cores`` are right-aligned. When the window is too narrow
+for every column, the table scrolls sideways.
 
 Double-click a row to show its stage's page with the job's row selected. The
 counts in the header strip filter the table by state (see `Filtering by
@@ -898,10 +898,15 @@ for the current row.
 ``Resubmit…``
    Runs the job's workflow row again, as the row's ``Run`` does, on the job's
    own target: locally, or on its own cluster, which the submission dialog
-   preselects. The inputs are rebuilt from the row, and when the job has a
+   preselects. The inputs are rebuilt from the row as it shows now, an edit
+   made with ``Configure…`` and not run since included, and when the job has a
    checkpoint MuFinder asks whether to continue from it or start again (see
    :ref:`resubmit-continue-or-start-again`). Available for failed, stopped and
-   cancelled jobs whose row still holds them. The scheduler submit script is
+   cancelled jobs whose row still holds them. Cancelling it, or the row's
+   ``Run``, leaves the edit stored on the row, as the row's ``Run`` does;
+   ``Resubmit…`` stays available for the job and asks the same question again.
+   A relaxation row's ``Continue relaxation…`` is not offered until the row
+   runs: use ``Run`` or ``Resubmit…`` and choose ``Continue``. The scheduler submit script is
    regenerated on every submission, so an updated walltime, core count, or
    memory request takes effect on resubmission.
 
@@ -1240,9 +1245,11 @@ A failed, stopped or cancelled job runs again from its workflow row: the row's
 ``Run`` (or ``Run all``), or the dashboard's ``Resubmit…``, which runs the same
 row. The job's inputs are rebuilt from the row's current settings, and the job
 keeps its identity and its row. A row whose job ended can also be edited
-first, in its table or its ``Configure…`` dialog: the edited row reads
-``ready`` and runs as a new job in the same folder, and the failed job keeps
-its record on the dashboard. Either way the edit takes effect on this run; a
+first, in its table or its ``Configure…`` dialog, and the edit takes effect
+when the row runs, from its ``Run`` or from ``Resubmit…`` on the failed job.
+An edited relaxation or UEP row runs as a new job in the same folder (a
+relaxation row reads ``ready`` until then), and the failed job keeps its record
+on the dashboard; a convergence sweep's row keeps its job. Either way the edit takes effect on this run; a
 continued relaxation keeps the project defaults its run used, and an edit a
 continuation would not apply means starting again (see ``Continue`` below).
 

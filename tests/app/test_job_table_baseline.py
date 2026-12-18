@@ -35,9 +35,18 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.blocking_call import BlockingCallCancelled
-from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
+from mufinder.app.theme import (
+    THEME_DARK,
+    THEME_LIGHT,
+    apply_theme,
+    scaled_to_text,
+    status_brush,
+)
 from mufinder.app.workflow_table_utils import (
     CANCEL_ACTION_TEXT,
+    PADDED_CELL_HORIZONTAL_PADDING,
+    TEXT_COLUMN_MAXIMUM_FLOOR,
+    _spare_width_distributor,
     REMOVE_SELECTED_TEXT,
     RUN_CLUSTER_ACTION_TEXT,
     RUN_LOCAL_ACTION_TEXT,
@@ -72,8 +81,10 @@ from tests.support.job_tables import (
     start_removal,
     status_message,
 )
+from tests.support.main_window import fake_local_submission
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
 from tests.support.keyboard import address
+from tests.support.qt import shown_alignment
 from tests.support.row_menu import FakeMenu, trigger
 
 SWEEPS = ("convergence_cutoff", "convergence_kpoint")
@@ -125,9 +136,11 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "row_configure_opens_that_row": (),
     "configure_selected_opens_selection": (),
     "completed_row_dialog_read_only": (),
+    "resubmit_writes_what_run_writes": (),
     "accessible_names": (),
     "blank_row_controls_named": (),
     "status_colors_follow_theme": (),
+    "columns_follow_the_rule": ("fit_contents", "short_columns_stay_near_contents", "aligned"),
 }
 
 
@@ -624,6 +637,102 @@ def test_a_completed_rows_dialog_is_read_only(window, tmp_path, monkeypatch, nam
     assert not accept, f"{dialog.windowTitle()!r} opens editable: {accept}"
 
 
+@pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+def test_resubmit_after_an_edit_not_yet_run_writes_what_run_writes(
+    window, tmp_path, monkeypatch, name
+) -> None:
+    """``Resubmit…`` of an ended job whose row was edited and not run takes the edit.
+
+    The inputs it writes are those the row's own ``Run`` then writes again, and
+    the other row's job, whose row was not edited, gets its inputs byte for byte.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    edited, unedited = scene.jobs[0], scene.jobs[1]
+    require(edited is not None and unedited is not None, "both rows have a job")
+    answer_parameter_dialogs(monkeypatch)
+    configure_rows(scene, [0])
+    require(configured_rows(scene) == {0}, "the edit is on row 0 alone")
+    unedited_folder = scene.folder(unedited)
+    require(unedited_folder is not None, "the unedited job has a folder")
+    before = snapshot(scene)["files"]
+
+    scene.window._jobs._on_resubmit_from_dashboard([edited.id, unedited.id])
+
+    resubmitted = snapshot(scene)["files"]
+    folder = str(unedited_folder.relative_to(scene.document.project_root / "files"))
+    assert {path: digest for path, digest in resubmitted.items() if path.startswith(folder)} == {
+        path: digest for path, digest in before.items() if path.startswith(folder)
+    }
+    assert resubmitted != before, "Resubmit wrote the inputs the row had before its edit"
+    select_rows(scene, [0, 1])
+    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    assert snapshot(scene)["files"] == resubmitted
+
+
+@pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+@pytest.mark.parametrize("cancelled", ["resubmit", "run"])
+def test_resubmit_is_still_offered_after_a_cancelled_run_of_an_edited_row(
+    window, tmp_path, monkeypatch, name, cancelled
+) -> None:
+    """A cancelled ``Resubmit…`` or ``Run`` leaves the edit stored, and the ended job resubmittable.
+
+    The second ``Resubmit…`` writes what the row's own ``Run`` writes.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    edited = scene.jobs[0]
+    require(edited is not None, "row 0 has a job")
+    answer_parameter_dialogs(monkeypatch)
+    configure_rows(scene, [0])
+    before = snapshot(scene)["files"]
+    fake_local_submission(scene.window, monkeypatch, accept=False)
+    if cancelled == "resubmit":
+        scene.window._jobs._on_resubmit_from_dashboard([edited.id])
+    else:
+        select_rows(scene, [0])
+        click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    require(snapshot(scene)["files"] == before, "the cancelled submission wrote nothing")
+
+    assert scene.window._jobs.can_resubmit(edited)
+    submitted = fake_local_submission(scene.window, monkeypatch)
+    scene.window._jobs._on_resubmit_from_dashboard([edited.id])
+    assert submitted, "the second Resubmit submitted nothing"
+    resubmitted = snapshot(scene)["files"]
+    assert resubmitted != before
+    select_rows(scene, [0])
+    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    assert snapshot(scene)["files"] == resubmitted
+
+
+@pytest.mark.parametrize("name", cases("resubmit_writes_what_run_writes"))
+@pytest.mark.parametrize("then", ["run", "remove"])
+def test_an_earlier_job_is_not_resubmittable_once_its_row_ran_again_or_went(
+    window, tmp_path, monkeypatch, name, then
+) -> None:
+    """After a cancelled Run, the earlier job is the row's until the row runs again or is removed."""
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed")
+    edited = scene.jobs[0]
+    require(edited is not None, "row 0 has a job")
+    answer_parameter_dialogs(monkeypatch)
+    configure_rows(scene, [0])
+    fake_local_submission(scene.window, monkeypatch, accept=False)
+    select_rows(scene, [0])
+    click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    require(scene.window._jobs.can_resubmit(edited), "the cancelled Run left it resubmittable")
+
+    if then == "run":
+        fake_local_submission(scene.window, monkeypatch)
+        select_rows(scene, [0])
+        click(page_button(scene, RUN_SELECTED_LOCAL_TEXT))
+    else:
+        answer_questions(scene, monkeypatch, confirm=True)
+        remove(scene, [0], "Delete", monkeypatch)
+
+    assert edited.id not in scene.document.jobs or not scene.window._jobs.can_resubmit(edited)
+
+
 # ------------------------------------------------------------------- names
 
 
@@ -701,6 +810,107 @@ def test_status_colors_follow_theme_changes(
                 row,
                 item.text(),
             )
+
+
+# ------------------------------------------------------------------- columns
+
+#: Window widths the columns are measured at: the default and the narrowest a user sets.
+COLUMN_WINDOW_WIDTHS = (1280, 1100)
+
+
+def _column_floors(table) -> dict[int, int]:
+    """Each shown column's contents (header and cells), a long text counted at its cap."""
+
+    header = table.horizontalHeader()
+    cap = scaled_to_text(TEXT_COLUMN_MAXIMUM_FLOOR)
+    return {
+        column: max(
+            min(max(table.sizeHintForColumn(column), header.sectionSizeHint(column)), cap),
+            header.sectionSizeHint(column),
+            header.minimumSectionSize(),
+        )
+        for column in range(table.columnCount())
+        if not table.isColumnHidden(column)
+    }
+
+
+@pytest.mark.parametrize("name", cases("columns_follow_the_rule"))
+def test_columns_fit_their_contents_and_share_the_spare_width(
+    subtests, window, tmp_path, monkeypatch, name
+) -> None:
+    """The rule for table columns in ``docs/architecture.rst``, measured on every job table.
+
+    No column is narrower than its contents while the viewport has room, and the
+    columns then fill it without a scroll bar; only the main column takes more
+    than half its contents again of the spare width; a column's cells and header
+    are aligned alike.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "running")
+    table = scene.table
+    height = window.height()
+
+    def at_each_width(check: Callable[[int], None]) -> None:
+        for width in COLUMN_WINDOW_WIDTHS:
+            window.resize(width, height)
+            QApplication.processEvents()
+            check(width)
+
+    def fit_contents(width: int) -> None:
+        floors = _column_floors(table)
+        widths = {column: table.columnWidth(column) for column in floors}
+        viewport = table.viewport().width()
+        # Columns of text may give up their cell padding to save a scroll bar.
+        padding = (
+            PADDED_CELL_HORIZONTAL_PADDING if table.horizontalScrollBar().maximum() == 0 else 0
+        )
+        short = {
+            column: (widths[column], floor)
+            for column, floor in floors.items()
+            if widths[column] < floor - padding
+        }
+        assert not short, (width, short)
+        if sum(floors.values()) <= viewport:
+            assert table.horizontalScrollBar().maximum() == 0, (width, widths, viewport)
+            assert table.horizontalHeader().length() == viewport, (width, widths, viewport)
+
+    def near_contents(width: int) -> None:
+        floors = _column_floors(table)
+        spare = {column: table.columnWidth(column) - floor for column, floor in floors.items()}
+        if _spare_width_distributor(table)._main_column is None:
+            # No main column: the columns that grow share in proportion to contents.
+            ratios = [spare[column] / floors[column] for column in floors if spare[column] > 0]
+            assert not ratios or max(ratios) - min(ratios) < 0.05, (width, spare, floors)
+            return
+        main = max(spare, key=spare.__getitem__)
+        wide = {
+            column: (spare[column], floors[column])
+            for column in floors
+            if column != main and spare[column] > floors[column] // 2 + 1
+        }
+        assert not wide, (width, main, wide)
+
+    def aligned(_width: int) -> None:
+        for column in range(table.columnCount()):
+            header_item = table.horizontalHeaderItem(column)
+            header_right = bool(
+                header_item is not None
+                and header_item.textAlignment() & Qt.AlignmentFlag.AlignRight
+            )
+            for row in range(table.rowCount()):
+                if table.item(row, column) is None:
+                    continue
+                cell_right = shown_alignment(table, row, column) == Qt.AlignmentFlag.AlignRight
+                assert cell_right == header_right, (column, row, table.item(row, column).text())
+
+    checks = {
+        "fit_contents": fit_contents,
+        "short_columns_stay_near_contents": near_contents,
+        "aligned": aligned,
+    }
+    each_variant(
+        subtests, "columns_follow_the_rule", name, lambda variant: at_each_width(checks[variant])
+    )
 
 
 # ------------------------------------------------------------------- the registry

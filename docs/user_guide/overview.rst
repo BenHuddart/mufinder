@@ -107,6 +107,22 @@ Application shell
   before it. The arrow keys move between cells. While you edit a cell, Tab
   keeps the edit and moves on to edit the next cell; Escape then stops editing
   and leaves that cell as it was.
+- The workflow tables, the host's atom table, the Muon Sites table and the
+  project home's site table share one rule for their columns. Every column is
+  at least as wide as its contents while the window has room. A long text,
+  such as an imported label, claims only about 240 px of that: when the table
+  has no more room to give it, the text is shortened with ``…``, and a cell
+  without a tooltip of its own shows the whole text in its tooltip. The spare width goes to the table's main
+  column, its label, and the other columns of text grow by at most half their
+  width, so a status stays near its contents; columns of buttons and boxes keep
+  their width. A table with no main column, such as a convergence sweep or the
+  atom table, shares the spare width in proportion to the columns' contents. In a
+  window too narrow for every column, the table scrolls sideways. Drag a
+  column's header edge to set its width; the table keeps it. Columns of single
+  numbers, with their headers, are right-aligned, and so is a number you type
+  beside them, such as an atom's spin, while you edit it; labels,
+  IDs, grids such as ``4×4×4``, triples of numbers and a sweep's values stay
+  left-aligned.
 - The 3D structure viewer is used with the mouse and is not a Tab stop; Tab
   reaches the boxes and buttons above it.
 - Tab moves through every dialog and page in screen order, panel by panel: it

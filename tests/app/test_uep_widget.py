@@ -1568,54 +1568,6 @@ def test_uep_widget_configure_can_select_kpoint_option_without_project_grid(
     widget.close()
 
 
-def test_uep_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
-    designed_text_scale,
-) -> None:
-    qapp = designed_text_scale
-    widget = UEPWidget()
-    widget.resize(1280, 600)
-    widget.show()
-    qapp.processEvents()
-    table = widget._table
-
-    # Empty page shows the empty-state hint instead of the table.
-    assert widget._empty_rows_label is not None
-    assert widget._empty_rows_label.isVisible() is True
-    assert table.isVisible() is False
-
-    # Adding a row reveals the table and fills the wide viewport with no gutter.
-    widget._add_row()
-    qapp.processEvents()
-    assert widget._empty_rows_label.isVisible() is False
-    assert table.isVisible() is True
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-
-    # Populating a row with a long energy value keeps every column whole and flush.
-    widget.set_runtime_states(
-        {widget._label_at_row(0): UepRunState(status="completed", total_energy=-12345.6789)}
-    )
-    qapp.processEvents()
-    assert table.item(0, widget._TOTAL_ENERGY_COLUMN).text() == "-12345.679"
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-    assert table.columnWidth(widget._TOTAL_ENERGY_COLUMN) >= table.sizeHintForColumn(
-        widget._TOTAL_ENERGY_COLUMN
-    )
-
-    # Narrow viewport preserves every floor and activates the horizontal scrollbar.
-    widget.resize(600, 600)
-    qapp.processEvents()
-    assert table.columnWidth(widget._LABEL_COLUMN) >= widget._LABEL_COLUMN_WIDTH
-    assert table.columnWidth(widget._SUPERCELL_COLUMN) >= widget._SUPERCELL_COLUMN_WIDTH
-    assert table.columnWidth(widget._TOTAL_ENERGY_COLUMN) >= max(
-        table.horizontalHeader().sectionSizeHint(widget._TOTAL_ENERGY_COLUMN),
-        table.sizeHintForColumn(widget._TOTAL_ENERGY_COLUMN),
-    )
-    assert table.horizontalScrollBar().maximum() > 0
-    widget.close()
-
-
 def test_uep_table_preserves_dragged_label_width_across_resizes(designed_text_scale) -> None:
     qapp = designed_text_scale
     widget = UEPWidget()

@@ -599,10 +599,12 @@ class JobsController(QObject):
         """Run each ended job's workflow row again, as the row's Run does.
 
         Each job goes to its owning controller's
-        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.submit`
+        :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.run_rows`
         for its row, on its own target: locally, or on its own cluster, which the
-        cluster submission dialog preselects. Inputs are rebuilt from the row,
-        and the row's continue-or-start-again question is asked there. A
+        cluster submission dialog preselects. That stores the page's
+        configuration first, as the row's Run does, so inputs are rebuilt from
+        the row as shown, an edit not yet run included, and the row's
+        continue-or-start-again question is asked there. A
         selection is submitted once per workflow and target. A job with no row
         (:meth:`can_resubmit`) is not offered Resubmit; one that lost its row
         since is reported and left as it is.
@@ -670,17 +672,26 @@ class JobsController(QObject):
 
         for controller, target, keys in groups.values():
             if target == "local":
-                controller.submit(keys, target="local")
+                controller.run_rows(keys, target="local")
             else:
-                controller.submit(keys, target="cluster", default_cluster_name=target)
+                controller.run_rows(keys, target="cluster", default_cluster_name=target)
 
     def _row_for_job(self, job: Job) -> tuple[WorkflowJobController, object] | None:
-        """Return ``job``'s owning controller and its row key, or ``None`` without a row."""
+        """Return ``job``'s owning controller and its row key, or ``None`` without a row.
+
+        The row bound to ``job``, or else the row an earlier configuration
+        bound it to while that row has not run since
+        (:meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.earlier_row_for_job`):
+        an edited row whose ``Run`` or ``Resubmit…`` was cancelled has stored
+        its edit and not yet run it.
+        """
 
         controller = owning_controller(self._deps.workflow_controllers(), job)
         if controller is None:
             return None
         key = controller.key_for_job(job.id)
+        if key is None:
+            key = controller.earlier_row_for_job(job)
         return None if key is None else (controller, key)
 
     def can_resubmit(self, job: Job) -> bool:
@@ -2676,6 +2687,7 @@ class JobsController(QObject):
         *,
         rendered: JobInputTexts | None = None,
         job: Job | None = None,
+        settings: tuple[Mapping[str, object], Sequence[str]] | None = None,
     ) -> tuple[JobInputTexts, frozenset[str]] | None:
         """Return what continuing row ``key`` writes with no edit, and the names it keeps.
 
@@ -2693,10 +2705,15 @@ class JobsController(QObject):
         (:meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings_for_job`)
         are kept, and none when it or its row is not found. Returning a setting
         to the project default, or setting it on the row, is then an edit.
+        ``settings`` are the row's ``(parameter_values, added_advanced)``
+        (default: :meth:`~mufinder.app.workflow_controllers.relaxation.RelaxationController.row_settings`,
+        the row as stored); when they are the row as the page shows it, a
+        setting the stored row set and they leave to the project default is
+        not kept either, as the job's own run used the stored row.
         ``None`` when the row cannot be rendered.
         """
 
-        settings = controller.row_settings(key)
+        settings = settings if settings is not None else controller.row_settings(key)
         if settings is None:
             return None
         values, advanced = settings
@@ -2708,8 +2725,13 @@ class JobsController(QObject):
         last = controller.last_run_in_folder(job) if job is not None else None
         if last is None and job is not None and controller.planned_job(job.id) is None:
             last = job  # A job of the project with no recorded run: its own files.
-        if job is None or (last is not None and last.id == job.id):
-            earlier: tuple[Mapping[str, object], Sequence[str]] | None = ({}, ())
+        earlier: tuple[Mapping[str, object], Sequence[str]] | None
+        if job is None:
+            earlier = ({}, ())
+        elif last is not None and last.id == job.id:
+            # The job's own run, made from the row as stored: a setting the row
+            # stored and ``settings`` (the page) no longer hold is an edit too.
+            earlier = controller.row_settings(key) or ({}, ())
         else:
             earlier = controller.row_settings_for_job(last) if last is not None else None
         kept_names = (
@@ -3179,7 +3201,7 @@ class JobsController(QObject):
         def render_inputs(
             values: Mapping[str, object], advanced: tuple[str, ...]
         ) -> JobInputTexts | None:
-            return controller.render_row_inputs(key, values, advanced)
+            return controller.render_row_inputs(key, values, advanced, as_shown=True)
 
         # The inputs are written locally for every job before it is submitted
         # (a cluster job's files are uploaded from there), and Continue
@@ -3191,8 +3213,23 @@ class JobsController(QObject):
             else None
         )
 
+        # The row as the page shows it: an edit not run since, made with
+        # Configure… or to the row's supercell, Fix cell or muon constraint, is
+        # compared with the run, and continued or refused, as one stored is.
+        shown = controller.shown_row_settings(key)
         kept = (
-            self._kept_row_inputs(controller, key, old_inputs, job=job)
+            self._kept_row_inputs(
+                controller,
+                key,
+                old_inputs,
+                rendered=(
+                    controller.render_row_inputs(key, *shown, already_stored=True, as_shown=True)
+                    if shown is not None
+                    else None
+                ),
+                job=job,
+                settings=shown,
+            )
             if old_inputs is not None
             else None
         )
@@ -3246,6 +3283,7 @@ class JobsController(QObject):
                     parameter_values,
                     added_advanced,
                     write_continuation_inputs=_write_inputs,
+                    as_shown=True,
                 )
                 if continuation_inputs is not None
                 else None

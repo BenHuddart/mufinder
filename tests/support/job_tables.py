@@ -240,6 +240,9 @@ COMPLETED_ROW_EDITS = (
     "for running again (completed_row_edits)."
 )
 DASHBOARD_RUNNING = "Delete on a running job cancels it and keeps its record."
+DASHBOARD_WEIGHTS = (
+    "Its columns share the spare width by the weights of the layout approved from a mock-up."
+)
 
 _SWEEP_NOT_APPLICABLE: dict[str, str] = {"accessible_names": CENSUS}
 _ROW_NOT_APPLICABLE: dict[str, str] = {"accessible_names": CENSUS}
@@ -377,6 +380,8 @@ JOB_TABLES: dict[str, JobTable] = {
                 "row_configure_opens_that_row": NO_CONFIGURE,
                 "configure_selected_opens_selection": NO_CONFIGURE,
                 "completed_row_dialog_read_only": NO_CONFIGURE,
+                "columns_follow_the_rule:short_columns_stay_near_contents": DASHBOARD_WEIGHTS,
+                "resubmit_writes_what_run_writes": NO_CONFIGURE,
             },
         ),
     )
