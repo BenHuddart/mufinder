@@ -316,11 +316,14 @@ def restore_app_theme(qapp: QApplication) -> Iterator[QApplication]:
     """
 
     from PySide6.QtGui import QFont, QPalette
+    from PySide6.QtWidgets import QToolTip
 
     from mufinder.app import theme as theme_module
 
     previous_sheet = qapp.styleSheet()
     previous_palette = QPalette(qapp.palette())
+    # apply_theme sets the tooltips' own palette as well as the application's.
+    previous_tooltip_palette = QPalette(QToolTip.palette())
     previous_font = QFont(qapp.font())
     previous_style = qapp.style().objectName() if qapp.style() is not None else ""
     previous_theme_palette = theme_module._CURRENT_PALETTE
@@ -345,6 +348,7 @@ def restore_app_theme(qapp: QApplication) -> Iterator[QApplication]:
                 qapp.setFont(previous_font)
             theme_module._CURRENT_PALETTE = previous_theme_palette
             theme_module._CURRENT_TYPE_SCALE = previous_type_scale
+        QToolTip.setPalette(previous_tooltip_palette)
         qapp.processEvents()
 
 
