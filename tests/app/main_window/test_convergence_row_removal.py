@@ -1079,8 +1079,8 @@ def test_scope_question_combines_cancelled_and_kept_jobs_without_reconfirming(
 
 #: The warning a removal gives for a job whose output may still be on its cluster.
 UNRETRIEVED = (
-    "The output of 1 job being removed may still be on SCARF and has not been retrieved. "
-    "Removing does not retrieve it; use Check now or Refresh queue first to keep the result."
+    "The result of 1 job being removed is not in the project yet. Removing does not fetch it "
+    "from SCARF; use 'Check now' or 'Refresh queue' first to keep it."
 )
 
 

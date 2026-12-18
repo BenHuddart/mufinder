@@ -72,7 +72,7 @@ class KeywordCatalogGuard(QObject):
         self.status_button.setIcon(icon("warning") if needs_attention else QIcon())
         self.status_button.setAccessibleName(f"Warning: {label}" if needs_attention else label)
         self.status_button.setToolTip(
-            f"{catalog_detail_text(status)}\n\nClick to open CASTEP setup."
+            f"{catalog_detail_text(status)}\n\nClick to open Setup > CASTEP."
         )
         self.status_button.setProperty("catalogLimited", needs_attention)
 
@@ -144,7 +144,7 @@ class KeywordCatalogGuard(QObject):
         box.setWindowTitle(title)
         box.setText(text)
         box.setInformativeText(informative_text)
-        setup_button = box.addButton("Open CASTEP setup…", QMessageBox.ButtonRole.AcceptRole)
+        setup_button = box.addButton("Open Setup > CASTEP…", QMessageBox.ButtonRole.AcceptRole)
         continue_button = box.addButton(continue_label, QMessageBox.ButtonRole.DestructiveRole)
         skip_box: QCheckBox | None = None
         if offer_skip:

@@ -28,6 +28,11 @@ USERNAME_TOKEN = "{username}"
 PLACEHOLDER_USERNAME = "username"
 PLACEHOLDER_JUMP_USERNAME = "physics_username"
 
+#: The cluster submission dialog's memory field on a SLURM profile and on an
+#: ``addqueue`` one. Advice after an out-of-memory failure names the job's own.
+SLURM_MEMORY_FIELD = "Memory per CPU (GB)"
+ADDQUEUE_MEMORY_FIELD = "Memory per core (GB)"
+
 
 @dataclass(frozen=True, slots=True)
 class ClusterNodeGroup:
@@ -111,6 +116,14 @@ class ClusterConfig:
     #: wins over ``template_script_path``. Last, so positional construction
     #: keeps its meaning.
     template_script_text: str = ""
+
+    @property
+    def memory_field(self) -> str:
+        """The submission dialog's memory field for this profile's scheduler."""
+
+        if self.queue_system.strip().lower() == "addqueue":
+            return ADDQUEUE_MEMORY_FIELD
+        return SLURM_MEMORY_FIELD
 
     def working_directory_for(self, username: str | None = None) -> str:
         """Return the default working directory with ``{username}`` filled in.

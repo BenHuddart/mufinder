@@ -838,7 +838,7 @@ class JobsController(QObject):
                 QMessageBox.information(
                     self._parent(),
                     "No jobs to check",
-                    "Check now is for failed or stopped cluster jobs whose output may still "
+                    "'Check now' is for failed or stopped cluster jobs whose output may still "
                     "be on the cluster.",
                 )
             return
@@ -1213,10 +1213,10 @@ class JobsController(QObject):
             "Jobs not started",
             f"{text} No files were changed.",
             (
-                "On the Job Dashboard, select the earlier job and choose Check now, then run "
+                "On the Job Dashboard, select the earlier job and choose 'Check now', then run "
                 "the row again.",
                 "If its cluster can no longer be checked, select the earlier job and choose "
-                "Dismiss, then run the row again.",
+                "'Dismiss', then run the row again.",
             ),
             details="\n".join(
                 f"{job_display_label(job, charges)}: earlier job on "
@@ -1368,7 +1368,7 @@ class JobsController(QObject):
             message = (
                 success_message(outcome.submitted_count)
                 if success_message is not None
-                else f"Submitted {plural(outcome.submitted_count, 'local job')}"
+                else f"Submitted {plural(outcome.submitted_count, 'job')}"
             )
             self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
         return outcome.submitted_count
@@ -1760,10 +1760,10 @@ class JobsController(QObject):
             message = (
                 success_message(submitted, cluster_name)
                 if success_message is not None
-                else f"Submitted {plural(submitted, 'cluster job')} on {cluster_name}"
+                else f"Submitted {plural(submitted, 'job')}"
             )
             if cancelling:
-                message += f"; cancellation requested for {plural(cancelling, 'job')}"
+                message += f"; cancelling {cancelling}"
             self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
         if self._cluster_runner.closing:
             # The window has closed: a window shown now would keep the application
@@ -2486,6 +2486,7 @@ class JobsController(QObject):
                 memory_report=memory_reports.get(job.id),
                 can_resubmit=can_resubmit,
                 can_continue=continue_relaxation is not None,
+                memory_field=self.memory_field(job),
             )
             for job in failed_jobs
         ]
@@ -2508,6 +2509,19 @@ class JobsController(QObject):
             self._on_resubmit_from_dashboard([job.id for job in failed_jobs])
         elif action == FailedJobAction.CONTINUE_RELAXATION and continue_relaxation is not None:
             continue_relaxation()
+
+    def memory_field(self, job: Job) -> str:
+        """Return the submission dialog's memory field on ``job``'s cluster profile, or ``""``.
+
+        Only a profile the submission dialog offers counts: one the user removed
+        has no field to name, even when a built-in preset has its name.
+        """
+
+        target = job.execution_target.strip().casefold()
+        for config in load_cluster_configs(self._settings):
+            if config.name.strip().casefold() == target:
+                return config.memory_field
+        return ""
 
     def continue_relaxation_for_job(self, job: Job) -> Callable[[], None] | None:
         """Return the row menu's ``Continue relaxation…`` for ``job``'s row.

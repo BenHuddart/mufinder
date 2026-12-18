@@ -1423,10 +1423,10 @@ def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_name
             "output on Cluster A that has not been retrieved into its folder. No files were "
             "changed.",
             (
-                "On the Job Dashboard, select the earlier job and choose Check now, then run the "
+                "On the Job Dashboard, select the earlier job and choose 'Check now', then run the "
                 "row again.",
                 "If its cluster can no longer be checked, select the earlier job and choose "
-                "Dismiss, then run the row again.",
+                "'Dismiss', then run the row again.",
             ),
             "Site 1 (positive muon): earlier job on Cluster A",
         )

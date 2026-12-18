@@ -659,11 +659,11 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
     assert warning.summary == summary
     assert warning.details == details
     assert warning.checks[0] == (
-        "Use Cancel in the Job Dashboard again: it offers to reconnect to SCARF first."
+        "Use 'Cancel' in the Job Dashboard again: it offers to reconnect to SCARF first."
         if why != CANCEL_REFUSED
-        else "Use Cancel in the Job Dashboard to try again."
+        else "Use 'Cancel' in the Job Dashboard to try again."
     )
-    assert warning.checks[1].startswith("Use Refresh queue in the status bar to see")
+    assert warning.checks[1].startswith("Use 'Refresh queue' in the status bar to see")
 
 
 @pytest.mark.parametrize(
@@ -674,8 +674,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             None,
             "SCARF is not connected. Reconnect to cancel 'c0' there?",
             (
-                "Cancel in project only ends it in MuFinder alone: it may keep running on "
-                "SCARF. Check now can ask about it later.",
+                "'Cancel in project only' ends it in MuFinder alone: it may keep running on "
+                "SCARF. 'Check now' can ask about it later.",
             ),
             "",
             id="one-job",
@@ -685,8 +685,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             None,
             "SCARF is not connected. Reconnect to cancel 2 jobs there?",
             (
-                "Cancel in project only ends them in MuFinder alone: they may keep running on "
-                "SCARF. Check now can ask about them later.",
+                "'Cancel in project only' ends them in MuFinder alone: they may keep running on "
+                "SCARF. 'Check now' can ask about them later.",
             ),
             "",
             id="several-jobs",
@@ -697,8 +697,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             "Redwood and SCARF are not connected. Reconnect to cancel 4 jobs there "
             "(3 on Redwood and 1 on SCARF)?",
             (
-                "Cancel in project only ends them in MuFinder alone: they may keep running on "
-                "Redwood and SCARF. Check now can ask about them later.",
+                "'Cancel in project only' ends them in MuFinder alone: they may keep running on "
+                "Redwood and SCARF. 'Check now' can ask about them later.",
             ),
             "",
             id="several-clusters",
@@ -714,8 +714,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             "2 jobs on SCARF were not cancelled.",
             (
                 "Check VPN or network access.",
-                "Cancel in project only ends them in MuFinder alone: they may keep running on "
-                "SCARF. Check now can ask about them later.",
+                "'Cancel in project only' ends them in MuFinder alone: they may keep running on "
+                "SCARF. 'Check now' can ask about them later.",
             ),
             "timed out",
             id="connection-failed",

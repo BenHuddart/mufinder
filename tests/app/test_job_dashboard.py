@@ -551,12 +551,13 @@ def test_dashboard_row_offers_check_now_while_cluster_state_is_still_to_fetch(
     else:
         assert reason in tooltip
         assert "Use Inspect" not in tooltip
-    # A stamp still awaiting an answer is explained in words, not as raw fields.
-    assert ("Source: " in tooltip) is (case not in {"cancel-not-sent", "cut-off"})
+    # A stamp still awaiting an answer is explained by the reason alone.
+    explained = case in {"cancel-not-sent", "cut-off"}
+    assert ("Checked; no complete output found." in tooltip) is not explained
     window.close()
 
 
-def test_dashboard_tooltip_keeps_the_raw_stamp_where_it_gives_no_check_now_reason(
+def test_dashboard_tooltip_keeps_the_stamp_where_it_gives_no_check_now_reason(
     main_window, tmp_path, monkeypatch
 ):
     # Without a remote folder the row offers no Check now, so the tooltip has no
@@ -576,8 +577,8 @@ def test_dashboard_tooltip_keeps_the_raw_stamp_where_it_gives_no_check_now_reaso
 
     assert row_actions(window) == ("Resubmit…", "", "✕")
     tooltip = window._job_dashboard.table.item(0, window._job_dashboard.STATUS_COLUMN).toolTip()
-    assert "Source: cancelled_in_project" in tooltip
-    assert "Message: cancelled in the project only; the scheduler was not told" in tooltip
+    assert "Cancelled in the project only; the scheduler was not told." in tooltip
+    assert "cancelled_in_project" not in tooltip
     window.close()
 
 
@@ -764,7 +765,7 @@ def test_dashboard_dismiss_button_is_an_icon_with_a_name_and_a_tooltip(main_wind
     assert not button.icon().isNull()
     assert button.accessibleName() == "Dismiss j0"
     assert button.toolTip() == (
-        "Dismiss this job from the dashboard. Show dismissed lists it again."
+        "Dismiss this job from the dashboard. 'Show dismissed' lists it again."
     )
     window.close()
 
@@ -798,7 +799,7 @@ def test_dashboard_dismiss_button_confirms_before_dismissing(main_window, tmp_pa
     assert asked[0] == (
         "Dismiss job",
         "Dismiss job 'j0' from the dashboard?",
-        "The job stays in the project. Show it again with Show dismissed.",
+        "The job stays in the project. Show it again with 'Show dismissed'.",
         "Dismiss job",
     )
     window.close()
@@ -2012,7 +2013,7 @@ def test_dashboard_delete_keys_cancel_active_jobs_and_dismiss_the_rest(
         (
             "Cancel and dismiss jobs",
             "Cancel 2 jobs and dismiss 3 jobs from the dashboard?",
-            "Dismissed jobs stay in the project. Show them again with Show dismissed.",
+            "Dismissed jobs stay in the project. Show them again with 'Show dismissed'.",
             "Cancel 2, dismiss 3",
             "Keep them",
         )
@@ -2067,7 +2068,7 @@ def test_dashboard_confirmations_centre_on_the_main_window(
             (
                 "Dismiss job",
                 "Dismiss job 'job_0_failed' from the dashboard?",
-                "The job stays in the project. Show it again with Show dismissed.",
+                "The job stays in the project. Show it again with 'Show dismissed'.",
                 "Dismiss job",
             ),
         ),
@@ -2529,7 +2530,7 @@ def test_main_window_dashboard_dismiss_button_is_confirmed_on_its_own_row(
     assert prompts[0] == (
         "Dismiss job",
         "Dismiss job 'j0' from the dashboard?",
-        "The job stays in the project. Show it again with Show dismissed.",
+        "The job stays in the project. Show it again with 'Show dismissed'.",
         "Dismiss job",
     )
     window.close()
@@ -2998,7 +2999,9 @@ def _standalone_dashboard(doc, *, width: int) -> JobDashboard:
             document=lambda: doc,
             staleness=lambda _job, _now: None,
             job_rows=lambda: SimpleNamespace(
-                can_resubmit=lambda _job: True, answering_rows_once=nullcontext
+                can_resubmit=lambda _job: True,
+                answering_rows_once=nullcontext,
+                memory_field=lambda _job: "",
             ),
             dialog_parent=lambda: None,
         ),
@@ -3304,8 +3307,8 @@ def test_status_tooltip_carries_the_last_check(qapp, tmp_path: Path) -> None:
     job.activity = JobActivity.RUNNING
     job.execution_target = "scarf"
     job.last_checked_at = datetime.now(UTC) - timedelta(minutes=2)
-    job.last_status_source = "poll"
-    job.last_status_message = "queued on scarf"
+    job.last_status_source = "scheduler_poll"
+    job.last_status_message = "scheduler reports RUNNING"
     window._document = doc
     job.remote_job_id = "4127731"
     # Connected to the job's cluster and checked recently, so the row is NOT stale.
@@ -3315,7 +3318,11 @@ def test_status_tooltip_carries_the_last_check(qapp, tmp_path: Path) -> None:
 
     item = _status_item(window)
     assert item.text() == "running"
-    assert item.toolTip() == "Last checked: 2 min ago\nSource: poll\nMessage: queued on scarf"
+    # In words, not the stamp's raw source and the scheduler's state name.
+    assert item.toolTip() == (
+        "Last checked: 2 min ago, from the cluster's queue\n"
+        "The scheduler reported the job as running."
+    )
     assert item.icon().isNull()
     window.close()
 

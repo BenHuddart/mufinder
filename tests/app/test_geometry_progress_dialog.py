@@ -173,14 +173,14 @@ def test_dashboard_progress_tooltip_joins_the_last_check(main_window, tmp_path: 
         main_window, tmp_path, stage=main_window_module.WorkflowStage.MUON_RELAXATION
     )
     try:
-        job.last_status_source = "poll"
+        job.last_status_source = "scheduler_poll"
         job.last_status_message = "a < b"
         window._refresh_jobs_table()
 
         tooltip = _status_item(window, job).toolTip()
 
         assert "iteration 7 of at most 30" in tooltip
-        assert "<br>Source: poll<br>Message: a &lt; b" in tooltip
+        assert "<br>A &lt; b." in tooltip
     finally:
         window._document = None
 

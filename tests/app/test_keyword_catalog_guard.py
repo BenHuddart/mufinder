@@ -85,7 +85,7 @@ def test_status_button_flags_the_limited_set_and_opens_setup(
     assert button.toolTip() == (
         "No keyword catalog is loaded; MuFinder is using its limited built-in keyword set.\n\n"
         "Some parameters are hidden, and some results may not load.\n\n"
-        "Click to open CASTEP setup."
+        "Click to open Setup > CASTEP."
     )
     assert button.property("catalogLimited") is True
     button.click()
@@ -261,7 +261,7 @@ def test_submission_proceeds_only_if_setup_installed_a_catalog(
 @pytest.mark.parametrize(
     ("button_text", "offer_skip", "tick_skip", "expected"),
     [
-        ("Open CASTEP setup…", True, False, (CHOICE_SETUP, False)),
+        ("Open Setup > CASTEP…", True, False, (CHOICE_SETUP, False)),
         ("Not now", True, True, (CHOICE_CONTINUE, True)),
         ("Submit anyway", False, False, (CHOICE_CONTINUE, False)),
         ("Cancel", False, False, (CHOICE_CANCEL, False)),

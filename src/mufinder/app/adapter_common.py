@@ -95,11 +95,14 @@ class AdapterExpansion:
 
 
 def kpoint_adjustment_status(adjustments: Sequence[KpointAdjustment]) -> str:
-    """The status-bar note for ``adjustments``, empty when nothing was rescaled."""
+    """The status-bar note for ``adjustments``, empty when nothing was rescaled.
+
+    It follows a submission's summary after a semicolon (``rescaled 3 k-point grids``).
+    """
 
     if not adjustments:
         return ""
-    return f"K-point grid rescaled for {plural(len(adjustments), 'row')}"
+    return f"rescaled {plural(len(adjustments), 'k-point grid')}"
 
 
 def find_keyword_spec(name: str):

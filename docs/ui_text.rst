@@ -134,7 +134,7 @@ shape, in this order, and leaves out any part it has nothing for:
 2. **Facts**: short label and value rows (``Run``, ``4 k-points on 32 MPI
    processes``).
 3. **What to do**: at most two short bullets, each naming a button or field
-   that exists and applies to this job (``more memory per core``). A cause
+   that exists and applies to this job (``more 'Memory per CPU (GB)'``). A cause
    with no useful advice has none.
 4. **Details**, collapsed at first: the recorded message in full, the log
    lines that show the cause, and longer explanation. Text moved out of the

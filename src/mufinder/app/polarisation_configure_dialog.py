@@ -784,13 +784,13 @@ class PolarisationConfigureDialog(QDialog):
         self._along_beam = VectorInput(
             _DEFAULT_BEAM_UVW,
             name="Crystal [uvw] along beam",
-            tooltip="Lattice direction [uvw] along the beam (lab +z)",
+            tooltip="Lattice direction [uvw] along the beam (lab +z).",
             parent=sample_group,
         )
         self._along_spin = VectorInput(
             _DEFAULT_SPIN_UVW,
             name="Crystal [uvw] along spin",
-            tooltip="Lattice direction [uvw] projected onto the transverse-field spin (lab +x)",
+            tooltip="Lattice direction [uvw] projected onto the transverse-field spin (lab +x).",
             parent=sample_group,
         )
         self._sample_form.addRow("[uvw] along beam", self._along_beam)

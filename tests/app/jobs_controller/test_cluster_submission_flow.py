@@ -1545,7 +1545,7 @@ def test_main_window_submit_jobs_on_cluster_does_not_submit_a_job_whose_director
             "could not be checked (SFTP stat failed).",
         )
     ]
-    assert window.statusBar().currentMessage() == "Submitted 1 cluster job on alpha"
+    assert window.statusBar().currentMessage() == "Submitted 1 job"
 
     window.close()
 
