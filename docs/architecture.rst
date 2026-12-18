@@ -344,7 +344,13 @@ defined by two of these modules, and a pinned count may only fall.
        of clipping (``ElidingComboBox``), and the break points that let a
        word-wrapped label wrap a word too long for its line (``breakable``)
    * - ``mufinder.app.page_layout``
-     - The header every stage page and the Journal open with (``PageHeader``): the
+     - The navigator's ``PageStack`` and the layout shared by its pages.
+       The main window attaches the empty stack to the window before
+       ``PageStack.add_page`` builds each page with the stack as its parent.
+       Insertion order sets the page order. Energy Barriers is built on
+       first use and inserted before the Journal.
+
+       The header every stage page and the Journal open with (``PageHeader``): the
        page's title over the line saying what it is for, with an optional
        widget on the right (the project-defaults strip, the Journal's
        controls), its text at the top however tall the page makes it. A page
@@ -4623,10 +4629,11 @@ each platform's native look:
   predictable, fully styleable baseline instead of leaking native controls
   through on unstyled widgets.
 - With the application stylesheet active, moving a container to a new parent
-  makes Qt restyle its children. The site generation page
-  (``MuonGenerationWidget``) builds from the page stack down. The form, its
-  method pages, both tables and the viewer each have their layout's parent
-  widget from construction, so adding them to the layout keeps the same parent.
+  makes Qt restyle its children. The window assembles the page area and
+  navigator splitter while the stack is empty. The site generation page
+  (``MuonGenerationWidget``) follows the same principle inside the page.
+  It creates the form, method pages, tables and viewer under their final
+  parents before filling them.
 - Typography ships with the application. The bundled families, **Fraunces**
   for the "field-journal" headings and **Inter** for body text, live in
   ``mufinder/assets/fonts`` and are registered at startup by
