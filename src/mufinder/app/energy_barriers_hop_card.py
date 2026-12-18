@@ -195,8 +195,6 @@ LINE_LINKS: dict[str, tuple[str, str, str]] = {
     **{line_id: _hessian_link(role) for line_id, role in HESSIAN_LINE_ROLES.items()},
 }
 
-#: What the card says while the page has hops but none is current.
-NO_HOP_SELECTED_TEXT = "Select a hop to see what each route has done."
 #: What the card says while the page has no hops.
 NO_HOPS_TEXT = "No hops yet. Choose Add hops… to generate hops between two relaxed stopping sites."
 #: The tooltip of both routes' sections: they are alternatives, not steps.

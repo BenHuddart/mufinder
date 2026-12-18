@@ -57,7 +57,7 @@ equivalents, and at least 1.0 Å from every atom. Those rules, set under
 for the seed this project uses. The paper's draw stopped at 30.
 
 .. figure:: ../../_generated/screenshots/gdru2si2_site_generation.webp
-   :alt: The Initial Muon Position Generation page with random generation,
+   :alt: The Generation page with random generation,
          a muon-muon separation of 0.5 A and a minimum muon-atom distance of
          1 A, the generated random sites listed and marked in the GdRu2Si2
          cell.
@@ -73,7 +73,7 @@ The two sites
 -------------
 
 .. figure:: ../../_generated/screenshots/gdru2si2_muon_relaxations.webp
-   :alt: The Structural Relaxations page with Manual Site 1 and Manual Site 2
+   :alt: The Relaxations page with Manual Site 1 and Manual Site 2
          completed in the GdRu2Si2 2x2x1 supercell, with total energies of
          -69184.849 and -69184.592 eV.
 

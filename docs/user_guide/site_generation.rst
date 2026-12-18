@@ -409,14 +409,14 @@ Muon Relaxations
 ----------------
 
 .. figure:: ../_generated/screenshots/muon_relaxations_page.webp
-   :alt: The Structural Relaxations page, Positive muon tab, with ten completed
+   :alt: The Relaxations page, Positive muon tab, with ten completed
          relaxations in a 2x2x2 CoF2 supercell, their initial and final positions
          and energies.
 
    Positive-muon relaxations in CoF₂, from synthetic outputs (see
    :doc:`/user_guide/examples/cof2`).
 
-The ``Muon Sites > Relaxations`` page (titled ``Structural Relaxations``) is
+The ``Muon Sites > Relaxations`` page is
 where you configure and run the full CASTEP geometry optimizations, one muon or
 muonium start per row. Before any rows are staged, an empty-state hint directs
 you to generate starting positions under ``Muon Sites > Generation`` and choose
@@ -455,7 +455,7 @@ row. The navigator's
 another host keep the cell they were configured with.
 
 .. figure:: ../_generated/screenshots/muonium_relaxations_page.webp
-   :alt: The Structural Relaxations page, Muonium tab, with the same ten
+   :alt: The Relaxations page, Muonium tab, with the same ten
          CoF2 starts relaxed as muonium in the supercell.
 
    The ``Muonium`` tab of the same project, the same starts staged with

@@ -15,17 +15,17 @@ says what the hop's two routes have done and offers their next actions.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
 import dataclasses
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, KeyEvent, MouseButton, MouseEvent
 from matplotlib.lines import Line2D
 from matplotlib.text import Annotation
-import numpy as np
 from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor
 from PySide6.QtWidgets import (
@@ -42,7 +42,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.settings import application_settings
 from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.eliding_label import ElidingLabel
@@ -54,7 +53,6 @@ from mufinder.app.energy_barriers_dialogs import (
     CounterpartNote,
 )
 from mufinder.app.energy_barriers_hop_card import (
-    NO_HOP_SELECTED_TEXT,
     NO_HOPS_TEXT,
     HopCardModel,
     HopStepCard,
@@ -67,6 +65,7 @@ from mufinder.app.export_dialogs import (
     write_export,
 )
 from mufinder.app.icons import icon
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, PlotFrame, create_plot_canvas
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotToolButton,
@@ -86,8 +85,6 @@ from mufinder.app.theme import (
     structure_overlay_colours,
     style_hint_text,
     style_plot_axes,
-    style_section_subtitle,
-    style_section_title,
 )
 from mufinder.app.transition_state_explorer_widget import TransitionStateExplorerWidget
 from mufinder.app.workflow_row_widget import (
@@ -116,8 +113,10 @@ from mufinder.app.workflow_table_utils import (
     workflow_row_has_submitted_job,
 )
 from mufinder.domain.constants import MEV_PER_EV
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
 from mufinder.domain.text import file_stem, plural
+from mufinder.domain.workflows import stage_spec
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     periodic_images_near_band,
@@ -132,6 +131,7 @@ from mufinder.services.tabular_export import (
     TableSection,
     write_table_export,
 )
+from mufinder.settings import application_settings
 
 #: The Hops table shows this many rows; more scroll inside it.
 _VISIBLE_HOP_ROWS = 3
@@ -139,7 +139,7 @@ _VISIBLE_HOP_ROWS = 3
 #: Where the width the user dragged the step card to is remembered between runs.
 CARD_WIDTH_SETTINGS_KEY = "ui/energy_barriers_card_width"
 #: The page's title, which its pop-out windows' titles start with.
-PAGE_TITLE = "Energy Barriers"
+PAGE_TITLE = stage_spec(WorkflowStage.ENERGY_BARRIERS).title
 #: What the popped-out viewer window holds; its title is ``<page> - <this>``, as the
 #: plot pop-out windows are named.
 VIEWER_WINDOW_NAME = "Structure viewer"
@@ -802,22 +802,14 @@ class EnergyBarriersWidget(SourceTableWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.xs)
 
-        # The title and subtitle sit together, so the viewer keeps the height they save.
-        header = QVBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(0)
-        title = QLabel(PAGE_TITLE, self)
-        style_section_title(title)
-        header.addWidget(title)
-        subtitle = QLabel(
-            "Explore symmetry-guided transition states, validate saddle modes, and compute "
-            "classical and ZPE-corrected barriers.",
-            self,
+        layout.addWidget(
+            PageHeader(
+                PAGE_TITLE,
+                "Explore symmetry-guided transition states, validate saddle modes, and compute "
+                "classical and ZPE-corrected barriers.",
+                parent=self,
+            )
         )
-        subtitle.setWordWrap(True)
-        style_section_subtitle(subtitle)
-        header.addWidget(subtitle)
-        layout.addLayout(header)
         layout.addWidget(self._build_hops_group())
 
         self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -1159,8 +1151,9 @@ class EnergyBarriersWidget(SourceTableWidget):
             self._preview_viewer_placeholder.setText(self._viewer_hint())
         elif not self.shows_band():
             self._preview_viewer.set_empty_message(self._viewer_hint())
+        # With hops, the viewer's hint asks for one; the card stays blank so it is said once.
         if self._source_rows:
-            self._hop_card.set_model(HopCardModel.empty(NO_HOP_SELECTED_TEXT))
+            self._hop_card.set_model(HopCardModel())
         else:
             self._hop_card.set_model(HopCardModel.empty(NO_HOPS_TEXT))
 

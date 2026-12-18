@@ -5,8 +5,8 @@ This page is the reference for how the examiner dialog of
 :doc:`/user_guide/convergence_testing` judges a completed sweep: the thresholds,
 the criterion, the recommendation, the sweep-length check of a cutoff sweep, how
 to read the results and plot, and how an adopted grid is used as a k-point
-spacing. The same rules apply to the ``Cutoff Convergence`` and ``K-Point
-Convergence`` sweeps unless a section says otherwise.
+spacing. The same rules apply to the ``Cutoff Energy`` and ``K-Point
+Grid`` sweeps unless a section says otherwise.
 
 Thresholds
 ----------

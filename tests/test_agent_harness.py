@@ -548,8 +548,8 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 #: "none" and not a step on a scale, so a call whose literals are all zero is not
 #: counted. Pages move to the scales when they are next rebuilt: lower the count then.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
-    "setContentsMargins": 50,
-    "setSpacing": 85,
+    "setContentsMargins": 45,
+    "setSpacing": 77,
     "setPixelSize": 4,
 }
 
@@ -2041,8 +2041,8 @@ def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
     assert title_case_words("Open Setup > HPC clusters…", controls=True) == []
     assert title_case_words("Open Setup > HPC Clusters…", controls=True) == ["Clusters"]
     assert title_case_words("Open CASTEP Setup…", controls=True) == ["Setup"]
-    assert title_case_words("Open Cutoff Convergence", controls=True) == []
-    assert title_case_words("Open K-Point Convergence", controls=True) == []
+    assert title_case_words("Open Cutoff Energy", controls=True) == []
+    assert title_case_words("Open K-Point Grid", controls=True) == []
     assert title_case_words("Go to Analysis →", controls=True) == []
     assert title_case_words("Open in Analysis →", controls=True) == []
     assert title_case_words("Delete Analysis…", controls=True) == ["Analysis"]
