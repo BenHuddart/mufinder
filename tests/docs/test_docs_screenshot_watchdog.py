@@ -120,6 +120,7 @@ def test_a_scene_timeout_out_of_range_is_refused(
         sys.path.insert(0, str(SCRIPTS))
     from docs_screenshots import __main__ as cli
 
+    before = set(sys.modules)
     with pytest.raises(SystemExit) as excinfo:
         cli._run(["--list", "--scene-timeout", value])
 
@@ -128,13 +129,29 @@ def test_a_scene_timeout_out_of_range_is_refused(
         f"--scene-timeout: must be more than 0 and at most 86400 seconds, not {value}"
         in capsys.readouterr().err
     )
-    assert "docs_screenshots.render" not in sys.modules
-    assert "PySide6.QtWidgets" not in sys.modules
+    newly_imported = set(sys.modules) - before
+    assert "docs_screenshots.render" not in newly_imported
+    assert "scripts.docs_screenshots.render" not in newly_imported
+    assert "PySide6.QtWidgets" not in newly_imported
 
 
 def test_the_renderer_cli_refuses_an_invalid_scene_timeout_without_loading_qt() -> None:
+    program = "\n".join(
+        [
+            "import runpy, sys",
+            f"sys.argv = [{str(RENDERER)!r}, '--list', '--scene-timeout', '0']",
+            "try:",
+            f"    runpy.run_path({str(RENDERER)!r}, run_name='__main__')",
+            "except SystemExit as exc:",
+            "    loaded = sorted(",
+            "        m for m in ('PySide6.QtWidgets', 'docs_screenshots.render') if m in sys.modules",
+            "    )",
+            "    print(f'code={exc.code} loaded={loaded}')",
+            "    raise SystemExit(exc.code)",
+        ]
+    )
     completed = subprocess.run(
-        [sys.executable, str(RENDERER), "--list", "--scene-timeout", "0"],
+        [sys.executable, "-c", program],
         capture_output=True,
         text=True,
         timeout=SUBPROCESS_TIMEOUT_S,
@@ -142,9 +159,44 @@ def test_the_renderer_cli_refuses_an_invalid_scene_timeout_without_loading_qt() 
     )
 
     assert completed.returncode == 2
+    assert completed.stdout.strip() == "code=2 loaded=[]"
     assert (
         "--scene-timeout: must be more than 0 and at most 86400 seconds, not 0" in completed.stderr
     )
+
+
+def test_an_empty_example_name_is_refused(tmp_path: Path) -> None:
+    env = {**os.environ, "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path)}
+    completed = subprocess.run(
+        [sys.executable, str(RENDERER), "--example", "", "--list"],
+        capture_output=True,
+        text=True,
+        timeout=SUBPROCESS_TIMEOUT_S,
+        check=False,
+        env=env,
+    )
+
+    assert completed.returncode == 2
+    assert "argument --example: invalid choice: ''" in completed.stderr
+    assert completed.stdout == ""
+    assert list(tmp_path.glob("mufinder-screenshots-*")) == []
+
+
+def test_running_as_module_cleans_up_its_scratch_directory(tmp_path: Path) -> None:
+    env = {**os.environ, "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path)}
+    completed = subprocess.run(
+        [sys.executable, "-m", "scripts.docs_screenshots", "--list"],
+        cwd=SCRIPTS.parent,
+        capture_output=True,
+        text=True,
+        timeout=SUBPROCESS_TIMEOUT_S,
+        check=False,
+        env=env,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines()
+    assert list(tmp_path.glob("mufinder-screenshots-*")) == []
 
 
 def test_a_limit_that_runs_out_as_its_scene_finishes_does_nothing() -> None:

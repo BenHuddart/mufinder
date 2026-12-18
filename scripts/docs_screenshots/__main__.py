@@ -102,10 +102,10 @@ def _parser() -> argparse.ArgumentParser:
 def _run(argv: list[str] | None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.example and args.names:
+    if args.example is not None and args.names:
         parser.error("name screenshots or pass --example, not both")
     shard_spec: tuple[int, int] | None = None
-    if args.shard:
+    if args.shard is not None:
         try:
             shard_spec = parse_shard(args.shard)
         except ValueError as exc:
@@ -117,7 +117,7 @@ def _run(argv: list[str] | None) -> int:
     # until pure command-line argument validation has succeeded.
     from .registry import EXAMPLES, SCREENSHOTS
 
-    if args.example and args.example not in EXAMPLES:
+    if args.example is not None and args.example not in EXAMPLES:
         choices = ", ".join(repr(name) for name in sorted(EXAMPLES))
         parser.error(
             f"argument --example: invalid choice: {args.example!r} (choose from {choices})"
@@ -125,7 +125,7 @@ def _run(argv: list[str] | None) -> int:
     unknown = sorted(set(args.names) - set(SCREENSHOTS))
     if unknown:
         parser.error(f"unknown screenshots: {', '.join(unknown)}")
-    if args.example:
+    if args.example is not None:
         names = list(EXAMPLES[args.example].SCENES)
     else:
         names = args.names or list(SCREENSHOTS)
@@ -140,7 +140,7 @@ def _run(argv: list[str] | None) -> int:
 
     output: Path = args.output
     output.mkdir(parents=True, exist_ok=True)
-    if args.example or args.names or args.shard:
+    if args.example is not None or args.names or shard_spec is not None:
         return _render_selection(names, output, args, SCREENSHOTS)
 
     # A clean directory proves that this invocation wrote exactly the registered
@@ -246,6 +246,21 @@ def _render_here(
     return seconds
 
 
+def _loaded_render_modules() -> list[object]:
+    """Return any already-imported renderer modules for this package without importing them."""
+
+    candidates = (
+        f"{__package__}.render" if __package__ else None,
+        "docs_screenshots.render",
+    )
+    modules: list[object] = []
+    for module_name in dict.fromkeys(name for name in candidates if name):
+        module = sys.modules.get(module_name)
+        if module is not None:
+            modules.append(module)
+    return modules
+
+
 def main(argv: list[str] | None = None) -> int:
     # A crash inside Qt then prints the Python stack of every thread before
     # the process dies; worker processes run this too.
@@ -253,8 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run(argv)
     finally:
-        render_module = sys.modules.get("docs_screenshots.render")
-        if render_module is not None:
+        for render_module in _loaded_render_modules():
             render_module.remove_scratch()
 
 

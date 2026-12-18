@@ -1285,20 +1285,87 @@ def _empties(directory: Path, timeout: float = 30.0) -> bool:
 def _write_real_timeout(directory: Path) -> None:
     """Provide a working ``timeout`` (absent on macOS): exit 124 when the limit passes."""
 
+    # Delegate directly to Python's ``subprocess.Popen.wait(timeout=...)`` via
+    # ``exec ... -S`` so there is no separate ``sleep`` watcher child to race
+    # against ``SIGTERM``, leak zombies, or hold stdout open past command exit.
+    script = (
+        "import signal, subprocess, sys\n"
+        "limit = float(sys.argv[1])\n"
+        "proc = subprocess.Popen(sys.argv[2:])\n"
+        "def _terminate_and_reap(exit_code):\n"
+        "    proc.terminate()\n"
+        "    try:\n"
+        "        proc.wait(timeout=1.0)\n"
+        "    except subprocess.TimeoutExpired:\n"
+        "        proc.kill()\n"
+        "        proc.wait()\n"
+        "    raise SystemExit(exit_code)\n"
+        "signal.signal(signal.SIGTERM, lambda _s, _f: _terminate_and_reap(143))\n"
+        "try:\n"
+        "    rc = proc.wait(timeout=limit)\n"
+        "except subprocess.TimeoutExpired:\n"
+        "    _terminate_and_reap(124)\n"
+        "raise SystemExit(128 - rc if rc < 0 else rc)\n"
+    )
     command = directory / "timeout"
     command.write_text(
-        "#!/bin/bash\n"
-        "limit=$1; shift\n"
-        '"$@" & pid=$!\n'
-        "( trap 'kill \"$nap\" 2>/dev/null; exit 0' TERM; "
-        'sleep "$limit" & nap=$!; wait "$nap"; kill -TERM "$pid" 2>/dev/null ) & watcher=$!\n'
-        "wait $pid; status=$?\n"
-        "kill $watcher 2>/dev/null; wait $watcher 2>/dev/null\n"
-        'if [ "$status" -eq 143 ]; then exit 124; fi\n'
-        "exit $status\n",
+        f'#!/bin/bash\nexec {shlex.quote(sys.executable)} -S -c {shlex.quote(script)} "$@"\n',
         encoding="utf-8",
     )
     command.chmod(0o755)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the remote help loop is a POSIX shell script")
+def test_real_timeout_helper_closes_stdout_immediately_and_leaves_no_sleep(
+    tmp_path: Path,
+) -> None:
+    """Fast commands must close stdout immediately with no leftover ``sleep``; hung ones exit 124."""
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_real_timeout(bin_dir)
+    sleep_pids = tmp_path / "sleep.pids"
+    real_sleep = shutil.which("sleep") or "/bin/sleep"
+    # Wrap ``sleep`` in PATH to observe any spawned timer child and verify none survive.
+    probe_sleep = bin_dir / "sleep"
+    probe_sleep.write_text(
+        f'#!/bin/bash\necho $$ >> {shlex.quote(str(sleep_pids))}\nexec {shlex.quote(real_sleep)} "$@"\n',
+        encoding="utf-8",
+    )
+    probe_sleep.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    timeout_bin = str(bin_dir / "timeout")
+
+    started = time.monotonic()
+    for _ in range(10):
+        completed = subprocess.run(
+            [timeout_bin, "5", "true"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+            check=False,
+        )
+        assert completed.returncode == 0
+    # A leaked watcher holding stdout open for even one 5 s deadline blows past this bound.
+    assert time.monotonic() - started < 4.0
+
+    # Any timer ``sleep`` child spawned must already be dead (neither running nor zombie).
+    if sleep_pids.exists():
+        for raw_pid in sleep_pids.read_text(encoding="utf-8").splitlines():
+            pid = int(raw_pid)
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    hung = subprocess.run(
+        [timeout_bin, "0.05", sys.executable, "-S", "-c", "import time; time.sleep(10)"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+        check=False,
+    )
+    assert hung.returncode == 124
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the remote help loop is a POSIX shell script")
