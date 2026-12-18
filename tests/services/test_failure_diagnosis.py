@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mufinder.castep_io.output_parser import CastepMemoryReport
+from mufinder.domain.cluster import ADDQUEUE_MEMORY_FIELD, SLURM_MEMORY_FIELD
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import Job
 from mufinder.services.failure_diagnosis import (
@@ -19,8 +20,8 @@ from mufinder.services.failure_diagnosis import (
     INSPECT_LOGS_STEP,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
     NO_STATED_CAUSE,
+    NO_RECORDED_CAUSE_HEADLINE,
     NO_STATED_CAUSE_HEADLINE,
-    OUT_OF_MEMORY_STEPS,
     RETRIEVAL_FAILURE_PREFIX,
     UNDIAGNOSED_HEADLINE,
     UNDIAGNOSED_SUMMARY,
@@ -270,8 +271,9 @@ _CASTEP_ERROR = FailureDiagnosis(
         (_CASTEP_ERROR, _EXIT_CODE_MESSAGE, "Error in keyword block: KEYWORD not recognised"),
         (FailureDiagnosis(), _EXIT_CODE_MESSAGE, _EXIT_CODE_MESSAGE),
         (FailureDiagnosis(), f"  {_SCF}\n", _SCF),
-        (FailureDiagnosis(), "  ", UNDIAGNOSED_HEADLINE),
-        (FailureDiagnosis(reason=EndReason.UNKNOWN), None, "No cause found in the logs"),
+        (FailureDiagnosis(), "  ", NO_RECORDED_CAUSE_HEADLINE),
+        # No log was read, so none is said to have been.
+        (FailureDiagnosis(reason=EndReason.UNKNOWN), None, "No cause recorded"),
         # A launcher notice that says nothing about the cause is never the headline.
         (FailureDiagnosis(), OPEN_MPI_ABORT_NOTICE, NO_STATED_CAUSE_HEADLINE),
     ],
@@ -292,6 +294,23 @@ _CASTEP_ERROR = FailureDiagnosis(
 )
 def test_headline_is_the_most_specific_line_known(diagnosis, message, headline) -> None:
     assert failure_headline(diagnosis, message) == headline
+
+
+@pytest.mark.parametrize(
+    ("logs", "headline"),
+    [(True, UNDIAGNOSED_HEADLINE), (False, NO_RECORDED_CAUSE_HEADLINE)],
+    ids=["logs-read", "no-logs"],
+)
+def test_a_report_with_no_cause_says_whether_logs_were_read(
+    tmp_path: Path, logs: bool, headline: str
+) -> None:
+    job = _job()
+    if logs:
+        _write(tmp_path / f"{job.label}.err", "nothing useful\n")
+
+    report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
+
+    assert report.headline == headline
 
 
 def test_every_cause_has_a_short_headline() -> None:
@@ -772,6 +791,8 @@ def _cluster_job(reason: EndReason) -> Job:
 
 
 _RESUBMIT_ONLY = {"can_resubmit": True, "can_continue": False}
+_OUT_OF_MEMORY_LEAD = "To run it again, request either:"
+_MORE_CORES = "more cores per job, so each process holds less"
 _BOTH = {"can_resubmit": True, "can_continue": True}
 _NEITHER = {"can_resubmit": False, "can_continue": False}
 
@@ -779,7 +800,29 @@ _NEITHER = {"can_resubmit": False, "can_continue": False}
 @pytest.mark.parametrize(
     ("reason", "cluster", "buttons", "lead", "steps"),
     [
-        (EndReason.OUT_OF_MEMORY, True, _RESUBMIT_ONLY, *OUT_OF_MEMORY_STEPS),
+        # The memory step names the field of the job's own scheduler profile.
+        (
+            EndReason.OUT_OF_MEMORY,
+            True,
+            {**_RESUBMIT_ONLY, "memory_field": SLURM_MEMORY_FIELD},
+            _OUT_OF_MEMORY_LEAD,
+            ("more 'Memory per CPU (GB)'", _MORE_CORES),
+        ),
+        (
+            EndReason.OUT_OF_MEMORY,
+            True,
+            {**_RESUBMIT_ONLY, "memory_field": ADDQUEUE_MEMORY_FIELD},
+            _OUT_OF_MEMORY_LEAD,
+            ("more 'Memory per core (GB)'", _MORE_CORES),
+        ),
+        # A profile that is gone names no field.
+        (
+            EndReason.OUT_OF_MEMORY,
+            True,
+            _RESUBMIT_ONLY,
+            _OUT_OF_MEMORY_LEAD,
+            ("more memory for each process", _MORE_CORES),
+        ),
         # A local job has no memory or runtime request to change.
         (EndReason.OUT_OF_MEMORY, False, _RESUBMIT_ONLY, "", ()),
         (EndReason.OUT_OF_MEMORY, True, _NEITHER, "", ()),
@@ -813,6 +856,8 @@ _NEITHER = {"can_resubmit": False, "can_continue": False}
     ],
     ids=[
         "memory",
+        "memory-addqueue",
+        "memory-no-profile",
         "memory-local",
         "memory-no-resubmit",
         "walltime",
@@ -856,7 +901,7 @@ _TOOLTIP_CASES = [
         True,
         "Scheduler reported the job as OUT_OF_MEMORY.",
         "Ran out of memory",
-        "To run it again, request either more memory per core or more cores per job, "
+        "To run it again, request either more 'Memory per CPU (GB)' or more cores per job, "
         "so each process holds less",
     ),
     (EndReason.OUT_OF_MEMORY, False, True, None, "Ran out of memory", ""),
@@ -938,7 +983,8 @@ _TOOLTIP_CASES = [
         _EXIT_CODE_MESSAGE,
         INSPECT_LOGS_STEP,
     ),
-    (EndReason.UNKNOWN, False, True, None, UNDIAGNOSED_HEADLINE, ""),
+    # The tooltip reads no log, so it says only that no cause was recorded.
+    (EndReason.UNKNOWN, False, True, None, "No cause recorded", ""),
     # The tooltip's line on Check now, which follows, names the next step.
     (
         EndReason.UNKNOWN,
@@ -985,7 +1031,7 @@ def test_status_tooltip_gives_the_cause_and_at_most_one_short_next_step(
     job.end_reason = reason
     job.error_message = message
 
-    tooltip = failure_tooltip(job, can_resubmit=can_resubmit)
+    tooltip = failure_tooltip(job, can_resubmit=can_resubmit, memory_field=SLURM_MEMORY_FIELD)
 
     assert tooltip == "\n\n".join(part for part in (cause, step) if part)
     assert len(tooltip.split()) <= _TOOLTIP_WORD_LIMIT

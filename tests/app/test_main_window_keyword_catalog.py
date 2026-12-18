@@ -39,6 +39,43 @@ def test_status_bar_shows_the_catalog_indicator(qapp) -> None:
     window.close()
 
 
+def test_the_longest_submission_summary_fits_the_status_bar_at_minimum_width(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every clause a cluster submission's summary can have, with two-digit counts,
+    # beside an installed catalog's indicator and a connected cluster's widgets.
+    from PySide6.QtWidgets import QApplication
+
+    import mufinder.app.keyword_catalog_guard as guard_module
+    from mufinder.app.adapter_common import kpoint_adjustment_status
+    from mufinder.app.workflow_controllers.base import _success_message
+    from mufinder.castep_io.schema import KeywordCatalogStatus
+
+    installed = KeywordCatalogStatus("setup", None, False, "26.11", 118, 449)
+    monkeypatch.setattr(guard_module, "keyword_catalog_status", lambda: installed)
+    window = MainWindow()
+    window.show()
+    queue = window._cluster_queue_status
+    queue.connection_label.setText("Connected to SCARF")
+    queue.queue_checked_label.setText("Queue last checked: 12:34:56")
+    for widget in queue.widgets():
+        widget.setVisible(True)
+    window.resize(window.minimumSize())
+    QApplication.processEvents()
+    rescaled = kpoint_adjustment_status([SimpleNamespace(row_key=str(n)) for n in range(12)])
+    summary = f"{_success_message(12)(12, 'A cluster with a long name')}; cancelling 12"
+    summary = f"{summary}; {rescaled}"
+    bar = window.statusBar()
+    free = min(
+        child.x() for child in bar.children() if hasattr(child, "isVisible") and child.isVisible()
+    )
+
+    assert window._keyword_catalog_guard.status_button.text() == "CASTEP keywords: 26.11"
+    assert summary == "Submitted 12 jobs; skipped 12 rows; cancelling 12; rescaled 12 k-point grids"
+    assert bar.fontMetrics().horizontalAdvance(summary) < free
+    window.close()
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_closing_castep_setup_refreshes_the_indicator_and_reports_a_save(
     qapp,

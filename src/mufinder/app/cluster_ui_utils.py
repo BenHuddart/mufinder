@@ -447,20 +447,22 @@ def cancel_failures_warning(
             if one
             else f"{because}, so {len(failures)} jobs were not cancelled."
         )
-        again = f"Use Cancel in the Job Dashboard again: it offers to reconnect to {cluster} first."
+        again = (
+            f"Use 'Cancel' in the Job Dashboard again: it offers to reconnect to {cluster} first."
+        )
     else:
         what = (
             f"Could not cancel {named[0]} on {cluster}."
             if one
             else f"Could not cancel {len(failures)} jobs on {cluster}."
         )
-        again = "Use Cancel in the Job Dashboard to try again."
+        again = "Use 'Cancel' in the Job Dashboard to try again."
     if one:
         return WarningText(
             f"{what} If it is still queued or running, it carries on.",
             (
                 again,
-                "Use Refresh queue in the status bar to see whether it is still queued or running.",
+                "Use 'Refresh queue' in the status bar to see whether it is still queued or running.",
             ),
             errors[0],
         )
@@ -471,7 +473,7 @@ def cancel_failures_warning(
         "\n".join([f"{what} Any of them still queued or running carries on.", *shown]),
         (
             again,
-            "Use Refresh queue in the status bar to see which are still queued or running.",
+            "Use 'Refresh queue' in the status bar to see which are still queued or running.",
         ),
         "\n\n".join(f"{name}\n{error}" for name, error in zip(named, errors, strict=True)),
     )
@@ -500,8 +502,8 @@ def reconnect_to_cancel_question(
     else:
         on = f" on {where}"
     project_only = (
-        f"Cancel in project only ends {pronoun[1]} in MuFinder alone: {pronoun[0]} may keep "
-        f"running on {where}. Check now can ask about {pronoun[1]} later."
+        f"'Cancel in project only' ends {pronoun[1]} in MuFinder alone: {pronoun[0]} may keep "
+        f"running on {where}. 'Check now' can ask about {pronoun[1]} later."
     )
     if failure is None:
         verb = "is" if len(names) == 1 else "are"

@@ -43,7 +43,13 @@ from mufinder.app.theme import (
     style_inline_group,
     style_warning_text,
 )
-from mufinder.domain.cluster import PLACEHOLDER_USERNAME, ClusterConfig, ClusterSubmissionConfig
+from mufinder.domain.cluster import (
+    ADDQUEUE_MEMORY_FIELD,
+    PLACEHOLDER_USERNAME,
+    SLURM_MEMORY_FIELD,
+    ClusterConfig,
+    ClusterSubmissionConfig,
+)
 from mufinder.domain.text import plural
 from mufinder.services.cluster_queues import (
     ProcessPlacement,
@@ -286,7 +292,7 @@ class ClusterSubmissionDialog(QDialog):
         self._walltime_issue = self._issue_label("Maximum runtime problem", form_group)
         form.addRow("", self._walltime_issue)
 
-        self._memory_label = QLabel("Memory per core (GB)", form_group)
+        self._memory_label = QLabel(ADDQUEUE_MEMORY_FIELD, form_group)
         self._memory_spin = DecimalLineEdit(form_group)
         self._memory_spin.setRange(0.1, 2048.0)
         self._memory_spin.setDecimals(2)
@@ -297,7 +303,7 @@ class ClusterSubmissionDialog(QDialog):
         # SLURM path: the checkbox doubles as the row label so "off" (no
         # #SBATCH memory directive, scheduler default applies) stays distinct
         # from "0 GB", which the value field cannot express.
-        self._mem_per_cpu_check = QCheckBox("Memory per CPU (GB)", form_group)
+        self._mem_per_cpu_check = QCheckBox(SLURM_MEMORY_FIELD, form_group)
         self._mem_per_cpu_edit = DecimalLineEdit(form_group)
         self._mem_per_cpu_edit.setRange(0.1, 2048.0)
         self._mem_per_cpu_edit.setDecimals(2)

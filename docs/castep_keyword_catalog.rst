@@ -379,10 +379,10 @@ Running without a catalog is allowed, never blocked, but it is made visible by
 
 - A permanent status-bar indicator shows the catalog's CASTEP version, or
   ``CASTEP keywords: limited built-in set`` with a warning icon. Clicking it
-  opens CASTEP setup. The warning icon also flags a configured catalog that was
+  opens ``Setup > CASTEP``. The warning icon also flags a configured catalog that was
   skipped.
 - At startup, with no catalog, a short prompt says what is limited and offers
-  ``Open CASTEP setup…``. Ticking ``Don't show this again`` dismisses it
+  ``Open Setup > CASTEP…``. Ticking ``Don't show this again`` dismisses it
   permanently. Its wording, and that of the submission warning and the
   indicator's tooltip, comes from ``mufinder.app.keyword_catalog_notice``.
 - Before a local or cluster submission, with no catalog, a warning offers to

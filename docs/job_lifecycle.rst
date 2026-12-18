@@ -512,7 +512,7 @@ another cluster is reported by ``cancels_failed``. The report records the
 submitted jobs in the journal, autosaves when a job of the batch changed state
 (submitted, failed, cancelled or given up on, also when none was sent; a
 submission that changed no job writes nothing) and shows its status bar summary,
-which adds ``cancellation requested for N jobs``, before any of its warnings
+which adds ``cancelling N``, before any of its warnings
 runs an event loop, so the scheduler's answer is recorded and shown after
 them.
 Once the window is closing the cancel is not sent; the job is recorded as
@@ -1133,8 +1133,10 @@ saved, unticked whenever a project opens) it lists the dismissed ones too, with 
 when the job was dismissed. The ``Status`` cell shows the status word, with the
 reason for a failed or stopped job (``failed · SCF did not converge``,
 ``stopped · walltime``) and geometry progress for a running relaxation. Its
-tooltip explains the failure and carries the last check's age, source and
-message. An active cluster job that ``JobExecutionController.staleness``
+tooltip explains the failure and carries the last check's age, where it
+looked (``from the cluster's queue``) and what it found, in words
+(``services.job_monitoring.last_check_source_text`` and
+``last_check_message_text``). An active cluster job that ``JobExecutionController.staleness``
 (``services.job_monitoring.job_staleness``) gives a reason for gets a stale
 icon, with the reason in the tooltip: its cluster is disconnected, its last
 check left a marker, it has no scheduler job ID, or its last check is older
@@ -1299,8 +1301,8 @@ actions:
    * - Dismiss (``✕``, accessible name ``Dismiss <label>``)
      - ``ended`` without a ``dismissed_at`` stamp, confirmed first. When
        ``has_unretrieved_cluster_output`` holds, the confirmation adds
-       ``services.job_monitoring.unretrieved_output_note``: the output may still
-       be on the cluster and ``Check now`` or ``Refresh queue`` retrieves it.
+       ``services.job_monitoring.unretrieved_output_note``: the job's result is
+       not in the project yet, and ``Check now`` or ``Refresh queue`` fetches it.
 
 The table's context menu lists every action above plus ``Open in <stage>``,
 each enabled when it applies to at least one selected job, with the partial

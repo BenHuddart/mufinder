@@ -661,7 +661,7 @@ def test_a_cancel_the_cluster_never_received_offers_check_now(simulated, tmp_pat
     # The project has nothing else on a cluster, yet Refresh Queue stays.
     assert _refresh_queue_shown(window)
     # The dismiss confirmation warns about it too.
-    assert unretrieved_output_note([job]).startswith("Its output may still be on SCARF")
+    assert unretrieved_output_note([job]).startswith("Its result is not in the project yet.")
 
     # Saved and opened again, it still asks to be checked.
     service.save_project(document)

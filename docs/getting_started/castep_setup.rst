@@ -146,7 +146,7 @@ skipped, each also gives the reason.
 
 - At startup, a prompt headed ``No CASTEP keyword catalog`` says that some
   parameters are hidden, that some results may not load, and that setting the
-  catalog up takes a minute or two. It offers ``Open CASTEP setup…`` or ``Not
+  catalog up takes a minute or two. It offers ``Open Setup > CASTEP…`` or ``Not
   now``; tick ``Don't show this again`` to stop it appearing at later
   launches.
 - Before a local or cluster submission, a ``No CASTEP keyword catalog``
