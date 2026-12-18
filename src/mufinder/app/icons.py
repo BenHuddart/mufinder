@@ -23,7 +23,7 @@ from shiboken6 import isValid
 
 from PySide6.QtCore import QByteArray, QLibraryInfo, QRectF, QSize, Qt, QVersionNumber
 from PySide6.QtGui import QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 #: Role -> Lucide file name (without ``.svg``) in ``mufinder/assets/icons``.
 _ROLE_FILES: dict[str, str] = {
@@ -40,6 +40,10 @@ _ROLE_FILES: dict[str, str] = {
     "appearance_system": "monitor",
     "help": "circle-question-mark",
     "help_quiet": "circle-question-mark",
+    "info": "info",
+    "warning": "triangle-alert",
+    "error": "circle-x",
+    "question": "circle-question-mark",
     "dismiss": "x",
     "remove": "x",
     "add": "plus",
@@ -74,8 +78,14 @@ ROLE_NAMES: tuple[str, ...] = tuple(_ROLE_FILES)
 ICON_FILES: frozenset[str] = frozenset({*_ROLE_FILES.values(), *_JOB_STATE_FILES.values(), "dot"})
 """Every Lucide file the app uses: exactly the SVG files bundled."""
 
-#: Roles drawn in the theme's muted text colour instead of the ink.
-_MUTED_ROLES = frozenset({"help_quiet"})
+#: Roles drawn in another palette colour than the ink (``text_primary``): quiet
+#: help in the muted text colour, and a message box's warning and error in the
+#: theme's severity colours.
+_ROLE_INKS: dict[str, str] = {
+    "help_quiet": "text_muted",
+    "warning": "warning",
+    "error": "danger",
+}
 
 # Qt 6.8 changed ``QIconEngine.scaledPixmap`` to receive the logical size;
 # earlier releases pass the size already multiplied by the scale.
@@ -238,14 +248,50 @@ def icon(role: str) -> QIcon:
     """
 
     file_name = _ROLE_FILES[role]
-    ink = "text_muted" if role in _MUTED_ROLES else "text_primary"
-    return _shared_svg_icon(role, file_name, _palette_colour(ink))
+    return _shared_svg_icon(role, file_name, _palette_colour(_ROLE_INKS.get(role, "text_primary")))
 
 
-def disclosure_icon(expanded: bool) -> QIcon:
-    """Return the chevron of a show/hide toggle: down when open, right when folded."""
+def disclosure_icon(expanded: bool, *, quiet: bool = False) -> QIcon:
+    """Return the chevron of a show/hide toggle: down when open, right when folded.
 
-    return icon("chevron_down" if expanded else "chevron_right")
+    ``quiet`` draws it in the muted text colour, for a chevron beside muted text.
+    """
+
+    role = "chevron_down" if expanded else "chevron_right"
+    if not quiet:
+        return icon(role)
+    return _shared_svg_icon(f"{role}:quiet", _ROLE_FILES[role], _palette_colour("text_muted"))
+
+
+class IconLabel(QWidget):
+    """An icon on its own, not a button, such as a card's disclosure chevron.
+
+    It paints its icon each time it is drawn, so it follows a theme change like
+    an icon on a button. ``side`` is the icon's logical size in pixels.
+    """
+
+    def __init__(self, shown: QIcon, side: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._icon = shown
+        self._side = side
+        self.setFixedSize(side, side)
+
+    def set_icon(self, shown: QIcon) -> None:
+        self._icon = shown
+        self.update()
+
+    def shown_icon(self) -> QIcon:
+        """Return the icon the label shows."""
+
+        return self._icon
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        return QSize(self._side, self._side)
+
+    def paintEvent(self, _event: object) -> None:  # noqa: N802 - Qt API naming.
+        painter = QPainter(self)
+        self._icon.paint(painter, self.rect())
+        painter.end()
 
 
 def job_state_icon(word: str) -> QIcon:

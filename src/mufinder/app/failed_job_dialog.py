@@ -18,7 +18,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QTextOption
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.icons import disclosure_icon
+from mufinder.app.screen_utils import available_screen_area, clamp_to_screen
 from mufinder.app.theme import (
     SPACING,
     form_spacing,
@@ -182,14 +183,16 @@ class FailedJobDialog(QDialog):
     def _fit_minimum_height(self) -> None:
         """Keep room for the wrapped text at the current width, so lines never overlap.
 
-        Never more than the screen's height, so the buttons stay reachable on a
-        short screen or at a large text scale.
+        Never more than the screen's height less the window frame, so the
+        buttons stay reachable on a short screen or at a large text scale.
         """
 
         needed = self._natural_height(self.width())
         screen = self.screen()
         if screen is not None:
-            needed = min(needed, screen.availableGeometry().height())
+            # The title bar and frame share the screen with the dialog's contents.
+            frame = self.frameGeometry().height() - self.height()
+            needed = min(needed, available_screen_area(screen).height() - frame)
         self.setMinimumHeight(needed)
 
     def _spare_stretch(self, *, details_shown: bool) -> int:
@@ -318,7 +321,9 @@ class FailedJobDialog(QDialog):
         view = QPlainTextEdit()
         view.setReadOnly(True)
         view.setAccessibleName(DETAILS_TEXT)
-        view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        # Lines wrap at the view's width, a long path anywhere, so nothing scrolls sideways.
+        view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        view.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         view.setPlainText(text)
         view.setMinimumHeight(220)
@@ -330,6 +335,9 @@ class FailedJobDialog(QDialog):
             layout.setStretch(self._spacer_index, self._spare_stretch(details_shown=shown))
             self._fit_minimum_height()
             self.adjustSize()
+            # Opening the details grows the dialog downwards; keep all of it on screen.
+            if self.isVisible():
+                clamp_to_screen(self)
 
         toggle.toggled.connect(show_details)
         layout.addSpacing(SPACING.sm)

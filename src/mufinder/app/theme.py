@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QLabel,
     QLineEdit,
+    QProxyStyle,
     QRadioButton,
     QScrollArea,
     QScrollBar,
@@ -3418,10 +3419,6 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
         font-weight: 600;
         color: {p.text_muted};
     }}
-    QLabel#journalChevron {{
-        font-size: {t.caption}px;
-        color: {p.text_muted};
-    }}
     QLabel#journalEntryBody {{
         font-size: {t.body}px;
         color: {p.text_primary};
@@ -3716,6 +3713,35 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     return "\n".join(sections)
 
 
+#: QStyle's message-box and line-edit icons -> the role in ``mufinder.app.icons`` drawn instead.
+_STANDARD_ICON_ROLES = {
+    QStyle.StandardPixmap.SP_MessageBoxInformation: "info",
+    QStyle.StandardPixmap.SP_MessageBoxWarning: "warning",
+    QStyle.StandardPixmap.SP_MessageBoxCritical: "error",
+    QStyle.StandardPixmap.SP_MessageBoxQuestion: "question",
+    QStyle.StandardPixmap.SP_LineEditClearButton: "remove",
+}
+
+
+class _MuFinderStyle(QProxyStyle):
+    """The Fusion style, with MuFinder's icons where Qt would take the desktop's.
+
+    Every message box, including ``QMessageBox.warning`` and its siblings, asks
+    the style for its icon, and so does a line edit's clear button. They get the
+    family's icon instead of the desktop theme's: ink for information and
+    questions, the theme's warning and danger colours for warnings and errors.
+    A message box asks again when the theme changes, so an open box follows it.
+    """
+
+    def standardIcon(self, standard_icon, option=None, widget=None):  # noqa: N802 - Qt API.
+        role = _STANDARD_ICON_ROLES.get(standard_icon)
+        if role is not None:
+            from mufinder.app.icons import icon
+
+            return icon(role)
+        return super().standardIcon(standard_icon, option, widget)
+
+
 def apply_base_style(app: QApplication) -> None:
     """Force the shared Fusion base style for cross-platform consistency.
 
@@ -3732,7 +3758,7 @@ def apply_base_style(app: QApplication) -> None:
 
     if _BASE_STYLE_APP is app:
         return
-    app.setStyle(_BASE_STYLE)
+    app.setStyle(_MuFinderStyle(_BASE_STYLE))
     _BASE_STYLE_APP = app
 
 

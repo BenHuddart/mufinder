@@ -291,11 +291,11 @@ dialogs, but the same count runs on every parameter dialog a workflow opens,
 which must have no unnamed control: the shared dialog of the row workflows
 and each workflow's own subclass. Their ``Task`` field or locked task text, search box
 and the ``Farms`` spin box of Quantum Corrections and Energy Barriers are
-named after their visible labels, and each parameter's ``ⓘ`` and ``Reset``
+named after their visible labels, and each parameter's info and ``Reset``
 buttons have names of their own, which say the keyword. The
 same count also runs on the quantum analysis dialog across its tabs (and its
-pair and help dialogs), checking that its help buttons keep their ``?`` text
-and carry ``Info on <thing>`` accessible names.
+pair and help dialogs), checking that its help buttons
+carry ``Info on <thing>`` accessible names.
 
 Job-table and parameter-dialog baselines
 ----------------------------------------
@@ -347,7 +347,7 @@ follow one pattern, that the dialog names the rows it applies to, that the
 dialog, made as short as it goes at each of several widths from the
 narrowest, shows every wrapped line above and below its rows in full (the
 catalog notice, that line with the workflow's note, the ``mixed`` note), that
-at its least width every row's ``ⓘ``, and the ``Reset`` of every changed row,
+at its least width every row's info button, and the ``Reset`` of every changed row,
 stay on show with no sideways scroll, that the row writes the same ``.cell`` and
 ``.param`` for the same settings however the dialog shows them, and after
 ``Reset`` the same as a row never changed, that
@@ -1046,6 +1046,9 @@ The harness tests currently verify:
   ``NoToAll`` included): confirmations go through ``confirm_destructive`` or
   ``confirm_choice`` in ``mufinder.app.workflow_table_utils``, whose buttons
   name their action.
+- Only ``set_message_box_details`` in ``mufinder.app.workflow_table_utils``
+  calls ``setDetailedText``: every message box with details gets its
+  ``Show details…`` toggle, its Enter rule and its screen bound there.
 - No module under ``src/mufinder`` other than ``mufinder.app.theme`` and
   ``mufinder.app.splash_screen`` contains a ``#rrggbb`` literal or a
   ``background: transparent`` stylesheet, apart from the allow-lists

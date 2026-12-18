@@ -138,7 +138,7 @@ Application shell
 - In a CASTEP parameter dialog, Tab goes through the controls
   above the parameter table, including the search box, then each shown
   parameter row from top to bottom, left to right along the row (its choice
-  button, the ``ⓘ`` beside its name, which Space presses to open what the
+  button, the info button beside its name, which Space presses to open what the
   parameter means while Enter still presses the default button, its value,
   remove button and ``Reset``), then ``+ Add parameter``, anything below
   it, and the dialog's buttons. ``Reset`` shows only on a row you have changed
@@ -150,6 +150,11 @@ Application shell
   option that can; the arrow keys move the choice. In a read-only dialog
   with more rows than fit, the table itself is a stop, so the arrow and page
   keys can scroll it.
+- A message box marks information, a warning, an error or a question with
+  MuFinder's own icon, in the theme's colours, on every platform. A box with
+  more to say has ``Show details…``: Space or a click opens the details, which
+  wrap and scroll, and ``Hide details`` closes them; Enter still presses the
+  box's default button, and the open box stays on the screen.
 - The project home reminds you what the project has found and where you left
   off: the host and its convergence defaults, the stage of the latest activity,
   the pinned muon sites beside a survey of the host cell, the later workflows'

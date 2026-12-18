@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QToolTip,
 )
 
@@ -505,6 +506,93 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
         is False
     )
     assert seen == {"detailed": "- /a\n- /b", "size_grip": True}
+
+
+def _long_details() -> str:
+    sentence = "The scheduler refused the job because /scratch/user/" + "very_long_folder_" * 12
+    return "\n".join(f"{index}: {sentence} and gave no further reason." for index in range(300))
+
+
+def _ask_with_details():
+    return _real_confirm_choice(
+        None,
+        "Run again",
+        "Run 3 jobs again?",
+        [("run", "Run again"), ("cancel", "Cancel")],
+        default="run",
+        escape="cancel",
+        detailed_text=_long_details(),
+    )
+
+
+def _warn_with_details():
+    from mufinder.app.cluster_ui_utils import show_detailed_warning
+
+    show_detailed_warning(None, "Jobs not started", "3 jobs were not started.", (), _long_details())
+    return None
+
+
+@pytest.mark.parametrize(
+    ("show_box", "default", "after_enter"),
+    [(_ask_with_details, "Run again", "run"), (_warn_with_details, "OK", None)],
+    ids=["question", "warning"],
+)
+def test_a_box_with_details_names_its_toggle_keeps_enter_and_stays_on_screen(
+    qapp, show_box, default, after_enter
+) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    from mufinder.app.screen_utils import available_screen_area
+
+    seen: dict[str, object] = {}
+
+    def _drive() -> None:
+        box = QApplication.activeModalWidget()
+        if not isinstance(box, QMessageBox) or not box.isVisible():
+            QTimer.singleShot(10, _drive)
+            return
+        try:
+            _inspect(box)
+        except Exception as error:  # an exception would leave the modal box open
+            seen["error"] = repr(error)
+        if box.isVisible():
+            box.reject()
+
+    def _inspect(box: QMessageBox) -> None:
+        QTest.qWait(20)
+        (toggle,) = [b for b in box.buttons() if b.text().startswith(("Show", "Hide"))]
+        seen["closed"] = (toggle.text(), toggle.accessibleName(), toggle.autoDefault())
+        # Low on the screen, so opening the details would take it past the bottom.
+        area = available_screen_area(box.screen())
+        box.move(box.x(), area.bottom() - box.frameGeometry().height())
+        toggle.setFocus()
+        QTest.keyClick(toggle, Qt.Key.Key_Space)
+        QTest.qWait(50)
+        view = box.findChild(QTextEdit)
+        seen["open"] = toggle.text()
+        seen["inside"] = area.contains(box.frameGeometry())
+        seen["wraps"] = view.horizontalScrollBar().maximum() == 0
+        seen["scrolls"] = view.verticalScrollBar().maximum() > 0
+        seen["default"] = box.defaultButton().text()
+        # Enter on the toggle presses the box's default, not the toggle.
+        QTest.keyClick(toggle, Qt.Key.Key_Return)
+        QTest.qWait(20)
+        seen["open after enter"] = box.isVisible()
+
+    QTimer.singleShot(10, _drive)
+    result = show_box()
+
+    assert seen == {
+        "closed": ("Show details…", "Show details…", False),
+        "open": "Hide details",
+        "inside": True,
+        "wraps": True,
+        "scrolls": True,
+        "default": default,
+        "open after enter": False,
+    }
+    assert result == after_enter
 
 
 def test_a_confirmations_detail_shows_a_label_as_typed_beside_a_rich_subject(

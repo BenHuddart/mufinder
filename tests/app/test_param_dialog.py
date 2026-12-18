@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 import mufinder.app.param_dialog as param_dialog_module
 from mufinder.app.param_widgets import HubbardUParamEditor
 from mufinder.app.eliding_label import ZERO_WIDTH_SPACE
-from mufinder.app.param_dialog import INFO_GLYPH, ParameterDialog
+from mufinder.app.param_dialog import INFO_BUTTON_NAME, REMOVE_BUTTON_NAME, ParameterDialog
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
@@ -611,7 +611,8 @@ def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> N
         names = [
             button.accessibleName()
             for button in dialog._table_widget.findChildren(QAbstractButton)
-            if button.text() in {"Reset", INFO_GLYPH, "x"}
+            if button.text() == "Reset"
+            or button.objectName() in {INFO_BUTTON_NAME, REMOVE_BUTTON_NAME}
         ]
         # The ⓘ sits beside the name it is named after, in the same row.
         for name, row in dialog._rows.items():
@@ -621,7 +622,8 @@ def test_each_rows_reset_and_info_buttons_are_named_after_its_keyword(qapp) -> N
                 for button in row.cells[0].findChildren(QToolButton)
                 if button.accessibleName() == f"Info on {label}"
             ]
-            assert info.text() == INFO_GLYPH and info.toolTip() == f"Info on {label}"
+            assert info.objectName() == INFO_BUTTON_NAME and not info.icon().isNull()
+            assert info.toolTip() == f"Info on {label}"
         assert {
             "Reset Exchange-Correlation Functional",
             "Info on Exchange-Correlation Functional",
@@ -1755,7 +1757,7 @@ def _info_button(dialog: ParameterDialog, name: str) -> QToolButton:
     return next(
         button
         for button in dialog._rows[name].cells[0].findChildren(QToolButton)
-        if button.text() == INFO_GLYPH
+        if button.objectName() == INFO_BUTTON_NAME
     )
 
 
@@ -1763,7 +1765,11 @@ def _remove_button(dialog: ParameterDialog, name: str) -> QToolButton:
     """The button that removes the added row ``name``."""
 
     member = dialog._rows[name].member
-    return next(button for button in member.findChildren(QToolButton) if button.text() == "x")
+    return next(
+        button
+        for button in member.findChildren(QToolButton)
+        if button.objectName() == REMOVE_BUTTON_NAME
+    )
 
 
 def _neb_dialog(**kwargs):
@@ -2366,7 +2372,7 @@ def _tab_round(backward: bool = False) -> list[QWidget]:
 
 
 def _is_info(widget: QWidget) -> bool:
-    return isinstance(widget, QToolButton) and widget.text() == INFO_GLYPH
+    return isinstance(widget, QToolButton) and widget.objectName() == INFO_BUTTON_NAME
 
 
 def _tab_past_info() -> QWidget:
