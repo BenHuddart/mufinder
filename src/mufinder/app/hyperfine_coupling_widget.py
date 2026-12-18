@@ -113,7 +113,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
             ),
             jobs_group_title="Hyperfine Jobs",
             columns=HYPERFINE_COLUMNS,
-            flex_column_weights={0: 2, 5: 2},
+            number_columns=(3, 4),
             primary_action_factory=self._make_use_in_magnetic_fields_button,
         )
 

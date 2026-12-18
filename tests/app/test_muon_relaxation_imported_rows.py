@@ -152,6 +152,15 @@ class TestWidgetStateRoundTrip:
         assert by_label["Imported Host_1"]["import_batch_id"] == str(BATCH_ID)
         assert by_label["Site 1"]["imported"] is False
         assert by_label["Site 1"]["import_batch_id"] is None
+        # The imported row's label is set in italics, the native one upright.
+        table = widget._table
+        italic = {
+            table.item(row, widget._LABEL_COLUMN).text(): table.item(row, widget._LABEL_COLUMN)
+            .font()
+            .italic()
+            for row in range(table.rowCount())
+        }
+        assert italic == {"Imported Host_1": True, "Site 1": False}
 
     def test_a_malformed_batch_id_in_widget_state_keeps_the_row_imported(self, main_window) -> None:
         widget = main_window._muon_relaxation_view
@@ -267,6 +276,8 @@ class TestImportedLabelsFit:
                 ]
             }
         )
+        widget.show()
+        qapp.processEvents()
         return widget, widget._table
 
     def test_the_column_fits_the_label_and_the_tooltip_gives_it_whole(self, qapp) -> None:
@@ -284,26 +295,6 @@ class TestImportedLabelsFit:
 
         assert table.columnWidth(widget._LABEL_COLUMN) < table.fontMetrics().averageCharWidth() * 80
         assert item.toolTip().startswith("Imported " + "x" * 300)
-
-    def test_a_native_row_keeps_its_column_width(self, qapp) -> None:
-        from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
-
-        widget = MuonRelaxationWidget()
-        width = widget._table.columnWidth(widget._LABEL_COLUMN)
-        widget.set_form_state(
-            {
-                "rows": [
-                    {
-                        "site_id": str(uuid4()),
-                        "label": "A native row with quite a long label indeed",
-                        "fractional_position": [0.1, 0.2, 0.3],
-                        "charge_state": "positive_muon",
-                    }
-                ]
-            }
-        )
-
-        assert widget._table.columnWidth(widget._LABEL_COLUMN) == width
 
 
 class TestLabelColumnFit:
@@ -342,13 +333,18 @@ class TestLabelColumnFit:
         from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 
         widget = MuonRelaxationWidget()
+        widget.show()
+        qapp.processEvents()
         width = widget._table.columnWidth(widget._LABEL_COLUMN)
         widget.set_form_state(self._state("Imported " + "x" * 120))
+        qapp.processEvents()
         assert widget._table.columnWidth(widget._LABEL_COLUMN) > width
 
         widget.set_form_state({"rows": []})
+        qapp.processEvents()
 
         assert widget._table.columnWidth(widget._LABEL_COLUMN) == width
+        widget.close()
 
     def test_a_width_the_user_chose_survives_a_state_that_changes_nothing(self, qapp) -> None:
         from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget

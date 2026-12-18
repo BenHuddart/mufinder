@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -40,8 +39,8 @@ from mufinder.app.theme import (
     style_subsection_title,
 )
 from mufinder.app.workflow_table_utils import (
+    balance_table_columns,
     create_workflow_table,
-    fill_with_last_column,
     set_header_tooltips,
     table_natural_width,
 )
@@ -101,19 +100,15 @@ class HostStructureWidget(QWidget):
         # This table keeps row numbers (vertical header) as a visual atom index
         # and allows editing the Spin column in place, so it opts out of the
         # shared no-edit/hidden-header defaults via show_vertical_header/editable.
-        # It also opts out of stretch-to-fill: a stretched last column would
-        # shrink and elide before the horizontal scrollbar appears. Instead the
-        # last column takes the spare width of the viewport and never goes
-        # below its contents (_stretch_last_column).
+        # Its columns follow the app's rule for tables; the coordinates and spins are numbers.
         self._atom_table = create_workflow_table(
             ("Element", "x", "y", "z", SPIN_HEADER),
             selection_mode=QAbstractItemView.SelectionMode.ExtendedSelection,
             editable=True,
             show_vertical_header=True,
-            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
-            stretch_last_section=False,
             accessible_name="Atoms",
         )
+        balance_table_columns(self._atom_table, number_columns=(1, 2, 3, 4))
         set_header_tooltips(
             self._atom_table,
             {
@@ -126,11 +121,6 @@ class HostStructureWidget(QWidget):
         self._atom_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._atom_table.itemSelectionChanged.connect(self._on_table_selection_changed)
         self._atom_table.cellChanged.connect(self._on_table_cell_changed)
-        self._last_column_content_width = 0
-        self._atom_table.viewport().installEventFilter(self)
-        # The header resizes the content-sized columns after the rows change;
-        # the last column then takes up the new spare width.
-        self._atom_table.horizontalHeader().sectionResized.connect(self._on_section_resized)
 
         # The components are in reciprocal-lattice units, along a*, b* and c*,
         # each named by a faint caption inside its box.
@@ -256,55 +246,6 @@ class HostStructureWidget(QWidget):
         layout.addWidget(self._splitter, 1)
         layout.addStretch(0)
 
-    def _fit_atom_columns(self) -> None:
-        """Make each column as wide as its widest value, whatever the row count.
-
-        ``ResizeToContents`` measures only the first ``resizeContentsPrecision``
-        rows, and again on every resize event. Above that many rows the columns
-        are fixed instead, at the width of the value that measures widest.
-        """
-        table = self._atom_table
-        header = table.horizontalHeader()
-        row_count = table.rowCount()
-        last = table.columnCount() - 1
-        if row_count <= header.resizeContentsPrecision():
-            header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-            # The last column is sized by hand so it can take the spare width.
-            header.setSectionResizeMode(last, QHeaderView.ResizeMode.Fixed)
-            # Measure the other columns now, not at the header's next layout.
-            header.resizeSections(QHeaderView.ResizeMode.ResizeToContents)
-            self._last_column_content_width = max(
-                header.sectionSizeHint(last), table.sizeHintForColumn(last)
-            )
-            self._stretch_last_column()
-            return
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        table.ensurePolished()
-        metrics = table.fontMetrics()
-        grid_width = 1 if table.showGrid() else 0
-        for column in range(table.columnCount()):
-            row_of_text = {table.item(row, column).text(): row for row in range(row_count)}
-            widest = row_of_text[max(row_of_text, key=metrics.horizontalAdvance)]
-            cell_width = table.sizeHintForIndex(table.model().index(widest, column)).width()
-            table.setColumnWidth(
-                column, max(header.sectionSizeHint(column), cell_width + grid_width)
-            )
-        self._last_column_content_width = table.columnWidth(last)
-        self._stretch_last_column()
-
-    def _stretch_last_column(self) -> None:
-        """Let the last column fill the viewport's spare width (``fill_with_last_column``)."""
-        fill_with_last_column(self._atom_table, self._last_column_content_width)
-
-    def _on_section_resized(self, column: int, _old: int, _new: int) -> None:
-        if column != self._atom_table.columnCount() - 1:
-            self._stretch_last_column()
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming.
-        if watched is self._atom_table.viewport() and event.type() == QEvent.Type.Resize:
-            self._stretch_last_column()
-        return super().eventFilter(watched, event)
-
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         # The columns and the row are measured right only once the theme has
         # styled the table and the row's controls.
@@ -317,9 +258,7 @@ class HostStructureWidget(QWidget):
             self._remeasure()
 
     def _remeasure(self) -> None:
-        """Fit the columns and seed the split again, after the text or style changed."""
-        if self._atom_table.rowCount():
-            self._fit_atom_columns()
+        """Seed the split again, after the text or style changed."""
         self._seed_splitter()
 
     def _propagation_row_width(self) -> int:
@@ -333,7 +272,7 @@ class HostStructureWidget(QWidget):
     def _seed_splitter(self) -> None:
         """Open the table pane as wide as the table or the propagation row needs, the wider.
 
-        The table fills a pane wider than its columns (``fill_with_last_column``).
+        The table's columns fill a pane wider than they are (``balance_table_columns``).
         A refresh of the same structure at the same width, such as a spin edit,
         keeps a split the user dragged.
         """
@@ -343,7 +282,6 @@ class HostStructureWidget(QWidget):
         if seed != self._table_seed:
             self._table_seed = seed
             self._splitter.setSizes([width, self._viewer.minimumWidth()])
-        self._stretch_last_column()
 
     @staticmethod
     def _render_fingerprint(structure: Structure | None) -> tuple[object, ...]:
@@ -473,7 +411,6 @@ class HostStructureWidget(QWidget):
                 self._set_readonly_item(row, 3, f"{float(frac[2]):.4f}")
                 self._set_spin_item(row, self._atomic_spins[row])
 
-            self._fit_atom_columns()
             self._seed_splitter()
             self._viewer.set_spins(self._atomic_spins)
             self._updating = False
@@ -571,7 +508,6 @@ class HostStructureWidget(QWidget):
             self._set_spin_item(row, spin_value)
         finally:
             self._updating = False
-        self._fit_atom_columns()
         self._seed_splitter()
         self._viewer.set_spins(self._atomic_spins)
         self._emit_magnetic_configuration()

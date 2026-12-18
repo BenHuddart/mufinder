@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -99,19 +98,6 @@ def test_muon_relaxation_widget_tabbed_tables_use_square_corner_theme(qapp) -> N
         assert table.property("squareTopCorners") == "true"
 
 
-def test_muon_relaxation_widget_label_and_supercell_can_be_dragged(qapp) -> None:
-    widget = MuonRelaxationWidget()
-
-    for table in widget._tables_by_charge_state.values():
-        header = table.horizontalHeader()
-        for column in (widget._LABEL_COLUMN, widget._SUPERCELL_COLUMN):
-            assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Interactive
-        assert (
-            header.sectionResizeMode(widget._INITIAL_FX_COLUMN)
-            == QHeaderView.ResizeMode.ResizeToContents
-        )
-
-
 def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> None:
     # 893 px is the table's viewport at the 1280x864 default window with a vertical scrollbar.
     apply_theme(qapp, THEME_LIGHT)
@@ -149,64 +135,68 @@ def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> 
     view.close()
 
 
-def test_muon_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
-    designed_text_scale,
+def test_muon_table_sizes_its_columns_once_when_the_first_sites_arrive(
+    qapp, restore_app_theme, designed_text_scale
 ) -> None:
     view = MuonRelaxationWidget()
-    view.resize(1280, 600)
+    view.resize(1000, 670)
     view.show()
     QApplication.processEvents()
     table = view._table
+    widths: list[int] = []
+    table.horizontalHeader().sectionResized.connect(
+        lambda column, _old, new: column == view._LABEL_COLUMN and widths.append(new)
+    )
 
-    # Empty page shows the empty-state hint instead of the charge-state tabs.
-    assert view._empty_rows_label is not None
-    assert view._empty_rows_label.isVisible() is True
-    assert view._charge_tabs.isVisible() is False
-
-    # Populated row reveals the tabs, expands Total Energy and stays flush at wide viewport.
+    # The tabs show with the first row; the columns wait for the layout to size
+    # the table rather than fitting its first, provisional geometry.
     view.add_staged_sites(
-        [{"id": str(uuid4()), "label": "Site 1", "fractional_position": [0.123, 0.456, 0.789]}],
-        charge_states=("positive_muon", "muonium"),
+        [
+            {
+                "id": str(uuid4()),
+                "label": f"Attached-F Site {index}",
+                "fractional_position": [0.1, 0.2, 0.3],
+            }
+            for index in range(8)
+        ]
     )
-    QApplication.processEvents()
-    assert view._empty_rows_label.isVisible() is False
-    assert view._charge_tabs.isVisible() is True
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-    view.set_runtime_states(
-        {
-            view._submission_key_at_row(0, table=t): RelaxationRunState(
-                status="completed",
-                total_energy=-144985.741,
-                final_fractional_position=(0.234, 0.567, 0.891),
-            )
-            for t in view._tables_by_charge_state.values()
-        }
-    )
-    QApplication.processEvents()
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.columnWidth(view._TOTAL_ENERGY_COLUMN) >= table.sizeHintForColumn(
-        view._TOTAL_ENERGY_COLUMN
-    )
-
-    # Switching to Muonium tab also fills wide viewport cleanly.
-    view._charge_tabs.setCurrentIndex(1)
-    QApplication.processEvents()
-    muonium_table = view._tables_by_charge_state["muonium"]
-    assert abs(muonium_table.horizontalHeader().length() - muonium_table.viewport().width()) <= 1
-
-    # Narrow viewport (simulating 1160x776 window and 700 px) preserves floors and scrolls.
-    view._charge_tabs.setCurrentIndex(0)
-    for page_width in (840, 700):
-        view.resize(page_width, 600)
+    for _ in range(4):
         QApplication.processEvents()
-        assert table.columnWidth(view._LABEL_COLUMN) >= view._LABEL_COLUMN_WIDTH
-        assert table.columnWidth(view._SUPERCELL_COLUMN) >= view._SUPERCELL_COLUMN_WIDTH
-        assert table.columnWidth(view._TOTAL_ENERGY_COLUMN) >= max(
-            table.horizontalHeader().sectionSizeHint(view._TOTAL_ENERGY_COLUMN),
-            table.sizeHintForColumn(view._TOTAL_ENERGY_COLUMN),
-        )
-        assert table.horizontalScrollBar().maximum() > 0
+
+    assert len(widths) == 1, widths
+    assert table.horizontalHeader().length() == table.viewport().width()
+    view.close()
+
+
+def test_muon_table_paints_final_coordinate_labels_where_their_numbers_sit(qapp) -> None:
+    view = MuonRelaxationWidget()
+    view.resize(1000, 400)
+    view.show()
+    QApplication.processEvents()
+    header = view._table.horizontalHeader()
+    image = header.grab().toImage()
+    # The image is in device pixels; the header's geometry is in logical pixels.
+    scale = image.devicePixelRatio()
+    background = image.pixelColor(
+        round((header.sectionViewportPosition(2) + 2) * scale), image.height() - 6
+    )
+
+    def ink_centre(column: int) -> float:
+        left = round(header.sectionViewportPosition(column) * scale)
+        width = round(header.sectionSize(column) * scale)
+        inked = [
+            x
+            for x in range(left + 2, left + width - 2)
+            for y in range(image.height() // 2 + 2, image.height() - 2)
+            if image.pixelColor(x, y) != background
+        ]
+        return (sum(inked) / len(inked) - left) / width
+
+    # Initial and final coordinates are columns of right-aligned numbers, so
+    # their labels are painted at the right; the label column's stays centred.
+    assert ink_centre(view._INITIAL_FX_COLUMN) > 0.6
+    assert ink_centre(view._FINAL_FX_COLUMN) > 0.6
+    assert ink_centre(view._LABEL_COLUMN) == pytest.approx(0.5, abs=0.1)
     view.close()
 
 

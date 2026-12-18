@@ -87,11 +87,7 @@ class UEPWidget(RowTableWidget):
         "Analysis",
         "",
     )
-    _FLEX_COLUMN_WEIGHTS = {
-        _LABEL_COLUMN: 3,
-        _SUPERCELL_COLUMN: 3,
-        _TOTAL_ENERGY_COLUMN: 3,
-    }
+    _NUMBER_COLUMNS = (_TOTAL_ENERGY_COLUMN,)
 
     _WORKFLOW_STAGE = "uep"
     _PINNED_PARAMS = {"write_formatted_density": True}

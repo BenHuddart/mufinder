@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -75,8 +74,10 @@ from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
 from mufinder.app.workflow_table_utils import (
     JobTableTabs,
     PaddedCellDelegate,
+    WorkflowTableHeader,
     selected_table_rows,
     set_workflow_table_item,
+    with_number_gap,
 )
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Structure
@@ -310,7 +311,7 @@ def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
     )
 
 
-class _GroupedCoordinateHeader(QHeaderView):
+class _GroupedCoordinateHeader(WorkflowTableHeader):
     """Horizontal header that groups coordinate components under one label."""
 
     def __init__(
@@ -318,7 +319,7 @@ class _GroupedCoordinateHeader(QHeaderView):
         groups: tuple[tuple[int, int, str], ...],
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(Qt.Orientation.Horizontal, parent)
+        super().__init__(parent)
         self._groups = groups
         self._coordinate_columns = {
             column for start, end, _label in groups for column in range(start, end + 1)
@@ -353,11 +354,18 @@ class _GroupedCoordinateHeader(QHeaderView):
         text = self.model().headerData(
             logical_index, self.orientation(), Qt.ItemDataRole.DisplayRole
         )
-        label_rect = QRect(rect)
+        text = "" if text is None else str(text)
+        # A column of numbers right-aligns its label as its cells, the same
+        # gap in from the right; the rest centre it.
+        horizontal = Qt.AlignmentFlag.AlignHCenter
+        if self.right_aligned(logical_index):
+            horizontal = Qt.AlignmentFlag.AlignRight
+            if logical_index not in self.gapless:
+                text = with_number_gap(text)
+        margin = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderMargin, None, self)
+        label_rect = QRect(rect).adjusted(margin, 0, -margin, 0)
         label_rect.setTop(rect.top() + rect.height() // 2)
-        painter.drawText(
-            label_rect, Qt.AlignmentFlag.AlignCenter, "" if text is None else str(text)
-        )
+        painter.drawText(label_rect, horizontal | Qt.AlignmentFlag.AlignVCenter, text)
         painter.restore()
 
     def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt override signature.
@@ -415,11 +423,15 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         "Parameters",
         "",
     )
-    _FLEX_COLUMN_WEIGHTS = {
-        _LABEL_COLUMN: 2,
-        _SUPERCELL_COLUMN: 2,
-        _TOTAL_ENERGY_COLUMN: 2,
-    }
+    _NUMBER_COLUMNS = (
+        _INITIAL_FX_COLUMN,
+        _INITIAL_FY_COLUMN,
+        _INITIAL_FZ_COLUMN,
+        _FINAL_FX_COLUMN,
+        _FINAL_FY_COLUMN,
+        _FINAL_FZ_COLUMN,
+        _TOTAL_ENERGY_COLUMN,
+    )
 
     _WORKFLOW_STAGE = "muon_relaxation"
     _EXCLUDED_PARAMETER_NAMES = frozenset(
@@ -1713,4 +1725,3 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                         pass
                 self._insert_row(row_id, label, table=table)
             self._last_seen_row_matrices = dict(self._supercells.matrices)
-        self._fit_read_only_labels()

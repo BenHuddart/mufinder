@@ -99,10 +99,11 @@ The host-structure panel
   share a resizable splitter. The table opens wide enough for every column and
   for the propagation-vector line,
   and the viewer takes the rest of the window and never gets narrower than
-  380 px. In a narrow window the table scrolls sideways instead. The last
-  column takes any width the table has to spare, so the columns reach the
-  table's right edge; when the rows need a vertical scrollbar it takes that
-  room and every column stays whole.
+  380 px. In a narrow window the table scrolls sideways instead. The columns
+  share any width the table has to spare in proportion to their contents, so
+  they reach the table's right edge; when the rows need a vertical scrollbar it
+  takes that room and every column stays whole. The coordinates are
+  right-aligned.
 - The atom table lists every atom in the structure, one row each, however
   large the cell: its element, its fractional coordinates ``x``, ``y`` and
   ``z`` along a, b and c (the column tooltips say so), and its editable spin

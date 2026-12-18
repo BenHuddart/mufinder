@@ -2605,6 +2605,18 @@ reference, no project data depends on it, and only MuFinder's own code called it
   ``mufinder.domain.text``; ``count_phrase(n, ("row", "rows"))`` is
   ``plural(n, "row", "rows")``.
 
+The helpers below were removed without a deprecation period when one rule came
+to size the columns of the app's tables. ``mufinder.app`` is not in the API
+reference, no project data depends on them, and only MuFinder's own code and
+tests called them.
+
+- ``fill_with_last_column`` (``mufinder.app.workflow_table_utils``): call
+  ``balance_table_columns`` from the same module, which shares the spare width
+  among the columns without dropping any below its contents.
+- ``set_flex_column_base_width`` (``mufinder.app.workflow_table_utils``): call
+  ``balance_table_columns``, which sizes each column to its contents; a table
+  sets no widths of its own.
+
 The name below moved without a deprecation period or a shim when the project
 navigator left the main window. It is not in the API reference, no project data
 depends on it, and only MuFinder's own code and tests used it.

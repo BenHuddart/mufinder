@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QGroupBox,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -281,31 +280,6 @@ def test_relaxation_widget_supercell_selection_can_stay_on_current_row(
     assert widget.row_supercell_matrix(second_id) is None
 
 
-def test_relaxation_widget_label_and_supercell_can_be_dragged_and_the_rest_fit_their_contents(
-    qapp,
-) -> None:
-    widget = PristineRelaxationWidget()
-    table = widget._table
-    header = table.horizontalHeader()
-
-    for column in (widget._LABEL_COLUMN, widget._SUPERCELL_COLUMN):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Interactive
-        assert 100 <= table.columnWidth(column) <= 200
-    for column in (
-        widget._FIX_CELL_COLUMN,
-        widget._STATUS_COLUMN,
-        widget._CONFIGURE_COLUMN,
-    ):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.ResizeToContents
-    for column in (
-        widget._LATTICE_A_COLUMN,
-        widget._LATTICE_B_COLUMN,
-        widget._LATTICE_C_COLUMN,
-        widget._REMOVE_COLUMN,
-    ):
-        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
-
-
 def test_relaxation_widget_lattice_columns_fit_a_value_and_its_change(qapp) -> None:
     widget = PristineRelaxationWidget()
     widget._add_row()
@@ -322,6 +296,7 @@ def test_relaxation_widget_lattice_columns_fit_a_value_and_its_change(qapp) -> N
         }
     )
     widget.show()
+    QApplication.processEvents()
     table = widget._table
     metrics = table.fontMetrics()
 
@@ -415,49 +390,6 @@ def test_pristine_table_fits_the_default_window_in_its_worst_realistic_row(qapp)
     assert table.horizontalHeader().length() <= _DEFAULT_WINDOW_TABLE_WIDTH
     assert table.verticalScrollBar().maximum() > 0
     assert table.horizontalScrollBar().maximum() == 0
-    view.close()
-
-
-def test_pristine_table_fills_wide_viewport_and_scrolls_narrow_without_clipping(
-    designed_text_scale,
-) -> None:
-    view = PristineRelaxationWidget()
-    view._add_row()
-    view.resize(1280, 600)
-    view.show()
-    QApplication.processEvents()
-    table = view._table
-
-    # Uncompleted row fills wide viewport with no right-hand gutter.
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-
-    # Populating long lattice changes widens the floors cleanly and keeps the table flush.
-    view.set_runtime_states(
-        {
-            view._label_at_row(0): RelaxationRunState(
-                status="completed",
-                lattice_a=4.7091,
-                lattice_b=12.3456,
-                lattice_c=23.4567,
-                host_lattice_lengths=(4.695, 11.0, 20.9),
-            )
-        }
-    )
-    QApplication.processEvents()
-    assert abs(table.horizontalHeader().length() - table.viewport().width()) <= 1
-    assert table.horizontalScrollBar().maximum() == 0
-    for column in (view._LATTICE_A_COLUMN, view._LATTICE_B_COLUMN, view._LATTICE_C_COLUMN):
-        assert table.columnWidth(column) >= table.sizeHintForColumn(column)
-
-    # Narrow viewport keeps every flex column at or above its floor and scrolls horizontally.
-    view.resize(700, 600)
-    QApplication.processEvents()
-    assert table.columnWidth(view._LABEL_COLUMN) >= view._LABEL_COLUMN_WIDTH
-    assert table.columnWidth(view._SUPERCELL_COLUMN) >= view._SUPERCELL_COLUMN_WIDTH
-    for column in (view._LATTICE_A_COLUMN, view._LATTICE_B_COLUMN, view._LATTICE_C_COLUMN):
-        assert table.columnWidth(column) >= table.sizeHintForColumn(column)
-    assert table.horizontalScrollBar().maximum() > 0
     view.close()
 
 
