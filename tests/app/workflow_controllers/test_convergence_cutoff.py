@@ -289,7 +289,10 @@ def test_convergence_controller_materialize_keeps_non_defined_job_inputs(
     assert param_path.read_text() == "STALE"
 
 
-def test_convergence_controller_submit_local_reaches_local_backend(tmp_path: Path) -> None:
+@pytest.mark.parametrize("refused", [False, True], ids=["configured", "refused"])
+def test_convergence_controller_submit_local_reaches_local_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
     service = ProjectService()
     document = service.create_project(tmp_path / "conv.mufinder", "Conv")
     _seed_convergence_document(service, document)
@@ -301,10 +304,24 @@ def test_convergence_controller_submit_local_reaches_local_backend(tmp_path: Pat
         service, document, local_backend=local, cluster_backend=cluster
     )
     controller = ConvergenceCutoffController(context, deps, view)
+    if refused:
+        # The page's Run: its configuration is refused (the warning is shown),
+        # then the run of its rows, which submits nothing (#413).
+        def fail(**_kwargs: object) -> None:
+            raise ValueError("invalid")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(sweep_convergence_module, "expand_convergence_jobs", fail)
+            controller.configure(_cutoff_config(300.0))
 
     controller.submit([300.0], target="local")
 
     assert cluster.calls == []
+    if refused:
+        assert local.calls == []
+        assert not (document.project_root / "files" / "convergence_cutoff").exists()
+        # The refusal holds for that Run only: the next run of the rows goes ahead.
+        controller.submit([300.0], target="local")
     assert len(local.calls) == 1
     submitted, extras = local.calls[0]
     # The new rows' jobs are created once the backend accepts the submission.

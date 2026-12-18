@@ -240,7 +240,10 @@ def test_uep_controller_materialize_writes_job_ids_by_label(tmp_path: Path) -> N
     assert again[0].id == job.id
 
 
-def test_uep_controller_submit_local_reaches_local_backend(tmp_path: Path) -> None:
+@pytest.mark.parametrize("refused", [False, True], ids=["configured", "refused"])
+def test_uep_controller_submit_local_reaches_local_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
     from mufinder.domain.models import Structure
 
     service = ProjectService()
@@ -274,10 +277,27 @@ def test_uep_controller_submit_local_reaches_local_backend(tmp_path: Path) -> No
         definition_output_directory=lambda _defn: output_root,
     )
     controller = UepController(context, deps, _FakeUepView())
+    if refused:
+        # The page's Run: its configuration is refused (the warning is shown),
+        # then the run of its rows, which submits nothing (#413).
+        shown = _messages(monkeypatch)
+
+        def _refuse(**_kwargs):
+            raise ValueError("bad row")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(uep_module, "expand_uep_jobs", _refuse)
+            controller.configure(UepConfig(rows=(UepSourceRow(label="row1"),)))
+        assert shown == [("warning", "UEP setup invalid", "bad row")]
 
     controller.submit(["row1"], target="local")
 
     assert cluster.calls == []
+    if refused:
+        assert local.calls == []
+        assert not output_root.exists()
+        # The refusal holds for that Run only: the next run of the rows goes ahead.
+        controller.submit(["row1"], target="local")
     assert len(local.calls) == 1
     submitted, extras = local.calls[0]
     # The new rows' jobs are created once the backend accepts the submission.

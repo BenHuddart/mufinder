@@ -571,11 +571,13 @@ class UepController(LabelledRowController):
         """Register ``config`` as the active UEP definition on the selected source structure.
 
         A ``config`` the active definition already stores for that structure
-        registers nothing (:meth:`store_configuration`).
+        registers nothing (:meth:`store_configuration`). A refusal warns, and
+        the ``Run`` that sent ``config`` submits nothing.
         """
 
         parent = self._deps.dialog_parent()
         document = self._context.document()
+        self._configure_refused = True
         if document is None:
             QMessageBox.information(parent, "No project", "Create or open a project first.")
             return
@@ -599,6 +601,7 @@ class UepController(LabelledRowController):
         except (ValueError, StructureBridgeError) as exc:
             QMessageBox.warning(parent, "UEP setup invalid", str(exc))
             return
+        self._configure_refused = False
         self._deps.note_kpoint_adjustments(expansion)
 
         output_root = document.project_root / "files" / "uep"

@@ -338,6 +338,9 @@ class WorkflowJobController:
         self._removal_jobs_left_active = 0
         #: Whether the last :meth:`submit` call actually submitted at least one job.
         self._last_submit_dispatched = False
+        #: Whether the page's configuration was just refused (it warned): the
+        #: next :meth:`submit`, the same ``Run``'s, submits nothing and clears it.
+        self._configure_refused = False
         #: Whether the most recent :meth:`accept_submission` call kept at least one job.
         self._last_accept_kept_jobs = False
 
@@ -1859,7 +1862,8 @@ class WorkflowJobController:
     ) -> None:
         """Template method: plan the submission and dispatch each group.
 
-        ``pre_submit_check`` → coordinator plan → if no jobs,
+        A ``Run`` whose configuration the page just refused (``_configure_refused``)
+        submits nothing. Then ``pre_submit_check`` → coordinator plan → if no jobs,
         ``show_info(no_ready_message)`` → else submit each
         :meth:`submission_groups` group via the local/cluster backend.
 
@@ -1888,6 +1892,9 @@ class WorkflowJobController:
         action = "submitting local jobs" if target == "local" else "submitting cluster jobs"
         keys = list(values)
         self._last_submit_dispatched = False
+        if self._configure_refused:
+            self._configure_refused = False
+            return
         try:
             if not self.pre_submit_check(keys):
                 return
