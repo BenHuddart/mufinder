@@ -344,6 +344,7 @@ class ClusterSetupDialog(QDialog):
         self._keychain_help_button = QToolButton(self._keychain_row)
         self._keychain_help_button.setIcon(icon("help"))
         self._keychain_help_button.setToolTip(f"Show {store.name} setup commands.")
+        self._keychain_help_button.setAccessibleName(f"Setup commands for {store.name}")
         style_help_button(self._keychain_help_button)
         keychain_layout.addWidget(self._keychain_help_button)
 

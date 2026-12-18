@@ -59,12 +59,9 @@ def _opaque_pixels_near(
 
 
 @pytest.fixture
-def light_theme(qapp):
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-    try:
-        yield qapp
-    finally:
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+def light_theme(restore_app_theme):
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    yield restore_app_theme
 
 
 def test_every_role_resolves_to_a_bundled_lucide_file(qapp) -> None:
@@ -87,6 +84,8 @@ def test_icons_load_from_the_files_a_wheel_carries(qapp, monkeypatch, tmp_path) 
     source = repo / "src" / "mufinder" / "assets"
     installed = tmp_path / "mufinder" / "assets"
     for pattern in globs:
+        if not pattern.startswith("icons/"):
+            continue
         for path in source.glob(pattern):
             target = installed / path.relative_to(source)
             target.parent.mkdir(parents=True, exist_ok=True)
