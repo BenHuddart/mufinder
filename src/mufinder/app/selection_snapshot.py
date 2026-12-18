@@ -550,6 +550,11 @@ def ask_selection_scope(
         else box.addButton(cancel_label, QMessageBox.ButtonRole.RejectRole)
     )
     box.setDefaultButton(cancel_button if destructive else all_button)
+    if destructive:
+        # Either scope answer does the destructive action, so neither takes the
+        # default (and its fill) from the safe answer while it has focus.
+        all_button.setAutoDefault(False)
+        one_button.setAutoDefault(False)
     box.setEscapeButton(cancel_button)
     box.exec()
     clicked = box.clickedButton()
