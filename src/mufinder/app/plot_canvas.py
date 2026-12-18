@@ -297,6 +297,17 @@ def _leave_navigation_mode(toolbar: object) -> None:
         toolbar.zoom()
 
 
+#: Matplotlib toolbar callback -> MuFinder icon role.
+_TOOLBAR_ICON_ROLES = {
+    "home": "reset_view",
+    "back": "back",
+    "forward": "forward",
+    "pan": "pan",
+    "zoom": "zoom",
+    "save_figure": "save_figure",
+}
+
+
 class _PlotWindowToolbar(NavigationToolbar2QT):
     """Matplotlib's toolbar without "Configure subplots" and "Edit axes".
 
@@ -310,6 +321,10 @@ class _PlotWindowToolbar(NavigationToolbar2QT):
 
     def __init__(self, canvas: FigureCanvasQTAgg, parent: QWidget) -> None:
         super().__init__(canvas, parent)
+        # Matplotlib's own pictures are replaced by MuFinder's icon family.
+        for callback, role in _TOOLBAR_ICON_ROLES.items():
+            if callback in self._actions:
+                self._actions[callback].setIcon(icon(role))
         for action in self.actions():
             widget = self.widgetForAction(action)
             if isinstance(widget, QToolButton):

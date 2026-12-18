@@ -168,6 +168,22 @@ Layouts take ``page_margins()``, ``card_margins()`` and ``form_spacing()``, or a
 counts the literal sizes still passed outside ``theme.py``, and that count may
 only fall.
 
+Icons
+-----
+
+Every icon is from `Lucide <https://lucide.dev>`_ (version 1.8.0, ISC licence,
+some icons MIT from Feather): outline glyphs on a 24-unit grid with a 2-unit
+stroke and round ends. The files used are bundled in ``mufinder/assets/icons``
+with the licence as ``LICENSE.txt``. Each icon is drawn in the text colour of
+the current theme, or the disabled text colour on a disabled control; the job
+states on the Job Dashboard take their state's colour. The navigator's stage
+seals are MuFinder's own marks and are drawn in code.
+
+Pages name an icon by its role (``remove``, ``help``, ``chevron_down``), and
+``mufinder.app.icons`` maps the role to a file. To add an icon, copy the Lucide
+SVG into ``mufinder/assets/icons`` unchanged and add its role to that map;
+removing a row and dismissing a job use the same × (``x``).
+
 Navigation
 ----------
 

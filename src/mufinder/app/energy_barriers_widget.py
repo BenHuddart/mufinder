@@ -66,6 +66,7 @@ from mufinder.app.export_dialogs import (
     report_export_saved,
     write_export,
 )
+from mufinder.app.icons import icon
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, PlotFrame, create_plot_canvas
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotToolButton,
@@ -75,7 +76,6 @@ from mufinder.app.selection_snapshot import (
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
-    arrow_icon,
     current_palette,
     form_spacing,
     is_theme_change_event,
@@ -671,7 +671,7 @@ def _build_image_stepper(
     """
 
     prev_button = QToolButton(parent)
-    prev_button.setIcon(arrow_icon("left"))
+    prev_button.setIcon(icon("chevron_left"))
     prev_button.setText("")
     prev_button.setAutoRepeat(True)
     prev_button.setToolTip("Previous image along the band.")
@@ -680,7 +680,7 @@ def _build_image_stepper(
     position_label = QLabel("", parent)
     position_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     next_button = QToolButton(parent)
-    next_button.setIcon(arrow_icon("right"))
+    next_button.setIcon(icon("chevron_right"))
     next_button.setText("")
     next_button.setAutoRepeat(True)
     next_button.setToolTip("Next image along the band.")
@@ -1275,7 +1275,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         table = self._sources_table
         remove_button = SelectionSnapshotToolButton(table)
         remove_button.selection_snapshot_key = row.key
-        remove_button.setText("x")
+        remove_button.setIcon(icon("remove"))
         remove_button.setAutoRaise(True)
         name_row_control(remove_button, "Remove", self.source_row_label(row), row=row_index)
         remove_button.setToolTip("Remove this hop and any NEB job it has from Energy Barriers.")

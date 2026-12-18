@@ -39,6 +39,7 @@ from mufinder.app.atomic_structure_viewer import (
     viewer_atomic_spins,
 )
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.icons import disclosure_icon
 from mufinder.app.muon_generation_support import host_geometry_snapshot
 from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
@@ -336,7 +337,7 @@ class MuonGenerationWidget(QWidget):
         self._random_advanced_toggle.setAccessibleName("Advanced random generation settings")
         self._random_advanced_toggle.setCheckable(True)
         self._random_advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._random_advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self._random_advanced_toggle.setIcon(disclosure_icon(False))
 
         self._random_max_attempts = QSpinBox()
         self._random_max_attempts.setRange(100, 1_000_000)
@@ -600,9 +601,7 @@ class MuonGenerationWidget(QWidget):
                 parent.layout().activate()
 
     def _on_random_advanced_toggled(self, shown: bool) -> None:
-        self._random_advanced_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow
-        )
+        self._random_advanced_toggle.setIcon(disclosure_icon(shown))
         self._random_layout.setRowVisible(self._random_max_attempts, shown)
         self._update_param_stack_height()
 
