@@ -313,6 +313,44 @@ def test_parameter_dialog_spin_polarized_reset_uses_workflow_default_when_true(q
     assert dialog.collect_values()["spin_polarized"] is True
 
 
+def test_parameter_dialog_enter_on_reset_presses_ok_and_reset_never_takes_the_fill(
+    restore_app_theme,
+) -> None:
+    from mufinder.app import theme as theme_module
+
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    spec = replace(spin_polarized_spec("muon_relaxation"), default_value=True)
+    dialog = ParameterDialog(
+        specs=[*_dialog_specs(), spec],
+        workflow_stage="muon_relaxation",
+        values={"spin_polarized": False},
+        defaults={},
+    )
+    dialog.show()
+    QApplication.processEvents()
+    try:
+        reset = dialog._reset_buttons["spin_polarized"]
+        ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+        assert reset.isVisible()
+        # Reset is a helper, and the information buttons are tool buttons: neither can
+        # become the default, so the fill stays on OK.
+        answers = set(dialog.findChild(QDialogButtonBox).buttons())
+        helpers = [b for b in dialog.findChildren(QPushButton) if b not in answers]
+        assert reset in helpers
+        assert not any(button.autoDefault() for button in helpers)
+        assert ok.isDefault()
+        reset.setFocus()
+        QApplication.processEvents()
+        assert ok.isDefault()
+        assert not reset.isDefault()
+        QTest.keyClick(reset, Qt.Key.Key_Return)
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert dialog._rows["spin_polarized"].editor.value() is False
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
 def test_parameter_dialog_spin_polarized_mixed_mode_supports_selecting_unspecified(qapp) -> None:
     from mufinder.app.param_widgets import OptionalBoolParamEditor
 

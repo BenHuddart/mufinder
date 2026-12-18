@@ -100,6 +100,10 @@ Application shell
   clicking a count lists only the jobs in that state. It
   stays closed if you closed it, and collapsed if you collapsed it, including
   across projects and restarts.
+- A page's main action has a coloured outline and bold text: on a job page
+  ``Run all on cluster``, on Magnetic Fields ``Calculate all`` and on Site
+  Generation ``Create relaxation jobs…``. In a dialog the default button, the
+  one Enter presses, is filled.
 - Every table is one stop on the way round a page or dialog with Tab, however
   many rows it has. Tab goes from the table to the buttons, boxes and fields in
   the current row's cells, then on to the next control after the table;
@@ -132,7 +136,8 @@ Application shell
   buttons you choose one of, such as the sample shape in ``Samples…``, is one
   stop: Tab stops on the chosen option, or, while it cannot be chosen, on the
   first option that can, and the arrow keys move the choice. In a dialog, Enter
-  presses the highlighted default button and Escape cancels; Enter in the
+  presses the filled default button, also from a helper button such as
+  ``Browse…`` or ``Reset`` (Space presses the focused button), and Escape cancels; Enter in the
   cluster submission dialog's queue box keeps the queue name you typed, and the
   Magnetic Structure Builder closes on Enter only from a focused button.
 - In a CASTEP parameter dialog, Tab goes through the controls

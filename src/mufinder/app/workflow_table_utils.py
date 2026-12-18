@@ -65,6 +65,7 @@ from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.screen_utils import clamp_to_screen
 from mufinder.app.selection_snapshot import SelectionSnapshotComboBox, resolve_target_keys
 from mufinder.app.theme import (
+    mark_main_action,
     scaled_to_text,
     status_brush,
     use_square_top_table_corners,
@@ -2199,6 +2200,8 @@ class SelectionFeedback(QObject):
       to the rows (added, removed or edited, a status included) is judged once
       control returns to the event loop, after the page has finished
       rebuilding the table; a selection change and :meth:`refresh` at once;
+    - ``run_cluster_button`` is marked as the page's main action
+      (:func:`~mufinder.app.theme.mark_main_action`);
     - ``selection_buttons`` are enabled only while rows are selected;
     - row controls that will act on the whole selection carry
       :data:`MULTI_ROW_TARGET_PROPERTY` while two or more rows are selected.
@@ -2249,6 +2252,8 @@ class SelectionFeedback(QObject):
         self._run_buttons_timer.setSingleShot(True)
         self._run_buttons_timer.setInterval(0)
         self._run_buttons_timer.timeout.connect(self._on_rows_settled)
+        if run_cluster_button is not None:
+            mark_main_action(run_cluster_button)
         self._connections: list[QMetaObject.Connection] = []
         selection_model = table.selectionModel()
         if selection_model is not None:

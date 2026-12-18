@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -13,7 +15,7 @@ from matplotlib.figure import Figure
 import pytest
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, QSize, Qt
-from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase
+from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -974,13 +976,25 @@ CONTRAST_PAIRS: dict[str, tuple[tuple[str, ...], float]] = {
     "status_completed": (_PAGE_BACKGROUNDS, _TEXT),
     "status_failed": (_PAGE_BACKGROUNDS, _TEXT),
     "status_cancelled": (_PAGE_BACKGROUNDS, _TEXT),
-    "text_on_accent": (("accent", "accent_hover"), _TEXT),
+    "text_on_accent": (("accent", "accent_hover", "accent_pressed"), _TEXT),
+    # A dialog's default button: its fill against the page and the focus ring's
+    # surface keyline, and its text on every fill it takes.
+    "default_button_fill": (_PAGE_BACKGROUNDS, _GRAPHIC),
+    "default_button_text": (
+        ("default_button_fill", "default_button_hover_fill", "default_button_pressed_fill"),
+        _TEXT,
+    ),
 }
+_DERIVED_COLOURS = {"text_on_accent", "default_button_fill", "default_button_text"}
 
 
 def _palette_colour(palette: theme_module.MuFinderPalette, name: str) -> str:
     if name == "text_on_accent":
         return theme_module.text_on_accent(palette)
+    if name.startswith("default_button_"):
+        return getattr(
+            theme_module.default_button_colours(palette), name.removeprefix("default_button_")
+        )
     if name == "navigator_selected_fill":
         return theme_module.navigator_colours(palette).selected_fill
     return getattr(palette, name)
@@ -988,7 +1002,7 @@ def _palette_colour(palette: theme_module.MuFinderPalette, name: str) -> str:
 
 def test_every_palette_colour_has_a_contrast_floor() -> None:
     names = {field.name for field in dataclasses.fields(theme_module.MuFinderPalette)}
-    assert names - {"mode", *_PAGE_BACKGROUNDS} == CONTRAST_PAIRS.keys() - {"text_on_accent"}
+    assert names - {"mode", *_PAGE_BACKGROUNDS} == CONTRAST_PAIRS.keys() - _DERIVED_COLOURS
 
 
 @pytest.mark.parametrize("role", CONTRAST_PAIRS)
@@ -1287,11 +1301,10 @@ def test_stylesheet_padding_is_on_the_spacing_scale(qapp) -> None:
     gutters = {theme_module._COMBO_ARROW_GUTTER, theme_module._SPIN_ARROW_GUTTER}
     offenders = set()
     for selector, pixels in _declared_pixels(r"padding(?:-\w+)?"):
-        # A multi-row marker's thicker border is given back by the padding, so
-        # the control keeps its size.
-        compensated = (
-            {step - 1 for step in steps | gutters} if "multiRowTarget" in selector else set()
-        )
+        # A multi-row marker's or main action's thicker border is given back by the
+        # padding, so the control keeps its size.
+        thicker = "multiRowTarget" in selector or theme_module.MAIN_ACTION_PROPERTY in selector
+        compensated = {step - 1 for step in steps | gutters} if thicker else set()
         if pixels not in steps | gutters | compensated:
             offenders.add((selector, pixels))
 
@@ -1972,6 +1985,103 @@ def test_ring_stands_out_on_a_checked_accent_filled_button(focus_scene, mode: st
     assert fill == QColor(palette.accent)
     assert ring == fill
     assert _wcag_ratio(keyline, fill) >= 3
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_ring_runs_inside_a_main_actions_outline(focus_scene, mode: str) -> None:
+    button = QPushButton("Run all on cluster")
+    theme_module.mark_main_action(button)
+    scene = focus_scene(button, mode)
+    scene.tab_to_control()
+
+    image = button.grab().toImage()
+    ratio = button.devicePixelRatioF()
+    y = int(button.height() / 2 * ratio)
+    # Sample each stroke at its middle, so a fractional scale's blended edges are missed.
+    outline, keyline, ring = (image.pixelColor(int(x * ratio), y) for x in (1, 2.5, 4))
+
+    accent = QColor(theme_module.current_palette().accent)
+    assert outline == accent
+    assert ring == accent
+    # A keyline between the outline and the ring makes a double line, which shows.
+    assert _wcag_ratio(keyline, accent) >= 3
+
+
+def _shown_dialog(*buttons: tuple[str, QDialogButtonBox.ButtonRole | None]) -> QDialog:
+    """A dialog with each named button in its box under a role, or outside it for None."""
+
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    box = QDialogButtonBox(dialog)
+    for text, role in buttons:
+        if role is None:
+            layout.addWidget(QPushButton(text, dialog))
+        else:
+            box.addButton(text, role)
+    layout.addWidget(box)
+    dialog.show()
+    QApplication.processEvents()
+    return dialog
+
+
+_ROLE = QDialogButtonBox.ButtonRole
+
+
+@pytest.mark.parametrize(
+    ("buttons", "auto_default"),
+    [
+        # Answers stay auto-default; helpers and destructive answers do not.
+        (
+            [
+                ("Browse…", None),
+                ("OK", _ROLE.AcceptRole),
+                ("Cancel", _ROLE.RejectRole),
+                ("Open", _ROLE.ActionRole),
+                ("Remove", _ROLE.DestructiveRole),
+                ("Reset", _ROLE.ResetRole),
+                ("Help", _ROLE.HelpRole),
+            ],
+            {"OK", "Cancel", "Open"},
+        ),
+        # With only Close in the box, an action outside it is what Enter presses.
+        ([("Calculate", None), ("Close", _ROLE.RejectRole)], {"Calculate", "Close"}),
+        # A dialog with no button box keeps Qt's behaviour.
+        ([("Analyse", None)], {"Analyse"}),
+    ],
+)
+def test_in_a_dialog_only_answers_are_auto_default(
+    restore_app_theme, buttons, auto_default
+) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    dialog = _shown_dialog(*buttons)
+    try:
+        found = {b.text(): b.autoDefault() for b in dialog.findChildren(QPushButton)}
+        assert {text for text, auto in found.items() if auto} == auto_default
+        assert len(found) == len(buttons)
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_focus_on_a_helper_leaves_the_default_and_pages_are_untouched(restore_app_theme) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    dialog = _shown_dialog(("Browse…", None), ("OK", _ROLE.AcceptRole))
+    try:
+        buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        buttons["OK"].setDefault(True)
+        buttons["Browse…"].setFocus()
+        QApplication.processEvents()
+        # Focus on a helper leaves the default, and its fill, where it was.
+        assert buttons["OK"].isDefault()
+        assert not buttons["Browse…"].isDefault()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+    # Outside a dialog a push button is left as it is: only code makes one auto-default.
+    page_button = QPushButton("Open")
+    page_button.setAutoDefault(True)
+    page_button.ensurePolished()
+    assert page_button.autoDefault()
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
@@ -2711,3 +2821,229 @@ def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
                 assert ratio >= 4.5, (
                     f"{palette.mode} {role} ({colour}) on {background}: {ratio:.2f}"
                 )
+
+
+# Runs in its own interpreter under the GTK platform theme. Like Qt on a GNOME desktop,
+# that theme lists Return and Enter among the keys that press a focused button, whatever
+# its auto-default; Qt's default theme, as offscreen, does not.
+_GNOME_ENTER_SCRIPT = """
+import json
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QDialogButtonBox, QPushButton, QVBoxLayout, QWidget,
+)
+
+from mufinder.settings import use_temporary_settings
+
+use_temporary_settings(Path(sys.argv[1]))
+app = QApplication([])
+from mufinder.app import theme
+from mufinder.app import workflow_table_utils as wtu
+
+results = {}
+
+# The platform condition: Enter presses a focused, non-auto-default button on a page.
+page = QWidget()
+page_button = QPushButton("Run", page)
+page_button.setAutoDefault(False)
+pressed = []
+page_button.clicked.connect(lambda: pressed.append(True))
+page.show()
+page_button.setFocus()
+QTest.keyClick(page_button, Qt.Key.Key_Return)
+results["platform_presses_focused"] = bool(pressed)
+theme.apply_theme(app, theme.THEME_LIGHT)
+
+
+def on_modal(focus_text):
+    def step():
+        box = app.activeModalWidget()
+        if box is None:
+            QTimer.singleShot(10, step)
+            return
+        button = next(b for b in box.findChildren(QPushButton) if b.text().startswith(focus_text))
+        button.setFocus()
+        app.processEvents()
+        QTest.keyClick(button, Qt.Key.Key_Return)
+        if box.isVisible():
+            results.setdefault("left_open", []).append(focus_text)
+            box.reject()
+
+    QTimer.singleShot(0, step)
+
+
+on_modal("Remove row")
+results["remove_row_removed"] = wtu.confirm_destructive(
+    None, "Remove row", "Remove 1 row?", accept_label="Remove row"
+)
+on_modal("Show details")
+results["details_removed"] = wtu.confirm_destructive(
+    None, "Remove", "Remove 2 rows?", accept_label="Remove 2 rows", detailed_text="a\\nb"
+)
+
+
+def dialog_with(*names, default=True):
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    clicked = []
+    buttons = {}
+    for name in names:
+        button = QPushButton(name, dialog)
+        button.setAutoDefault(False)
+        button.clicked.connect(lambda _c=False, n=name: clicked.append(n))
+        layout.addWidget(button)
+        buttons[name] = button
+    if default:
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
+        ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok.clicked.connect(lambda: clicked.append("OK"))
+        buttons["OK"] = ok
+        layout.addWidget(box)
+    dialog.show()
+    app.processEvents()
+    return dialog, buttons, clicked
+
+
+dialog, buttons, clicked = dialog_with("Browse…")
+buttons["Browse…"].setFocus()
+QTest.keyClick(buttons["Browse…"], Qt.Key.Key_Return)
+results["browse"] = clicked
+dialog.close()
+
+# No button box and no auto-default button: no default, so Enter is left alone.
+dialog, buttons, clicked = dialog_with("First", "Second", default=False)
+results["no_default_has_default"] = any(b.isDefault() for b in dialog.findChildren(QPushButton))
+buttons["First"].setFocus()
+QTest.keyClick(buttons["First"], Qt.Key.Key_Return)
+results["no_default"] = clicked
+dialog.close()
+print(json.dumps(results))
+"""
+
+
+def test_enter_on_a_focused_button_presses_the_default_under_the_gtk_theme(tmp_path) -> None:
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QPA_PLATFORMTHEME": "gtk3"}
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    finished = subprocess.run(
+        [sys.executable, "-c", _GNOME_ENTER_SCRIPT, str(tmp_path / "settings")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    if finished.returncode != 0 and "cannot open display" in finished.stderr:
+        pytest.skip("the GTK platform theme needs a display, and there is none here")
+    assert finished.returncode == 0, finished.stderr[-2000:]
+    results = json.loads(finished.stdout.strip().splitlines()[-1])
+    if not results["platform_presses_focused"]:
+        pytest.skip("the GTK platform theme is not available here")
+
+    # Tab to the destructive answer, then Enter: the filled Cancel is pressed.
+    assert results["remove_row_removed"] is False
+    # Enter on Show details… presses the default too, and closes the box.
+    assert results["details_removed"] is False
+    assert "left_open" not in results
+    # Enter on a helper beside OK presses OK.
+    assert results["browse"] == ["OK"]
+    # A dialog with no default keeps the platform's behaviour.
+    assert results["no_default_has_default"] is False
+    assert results["no_default"] == ["First"]
+
+
+class _GnomeButton(QPushButton):
+    """A push button that, as on a GNOME desktop, presses itself on Return and Enter."""
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
+def _enter_dialog() -> tuple[QDialog, dict[str, QPushButton], list[str]]:
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    clicked: list[str] = []
+    helper = _GnomeButton("Browse…", dialog)
+    layout.addWidget(helper)
+    box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
+    ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
+    layout.addWidget(box)
+    buttons = {"Browse…": helper, "OK": ok}
+    for name, button in buttons.items():
+        button.clicked.connect(lambda _c=False, n=name: clicked.append(n))
+    ok.setDefault(True)
+    dialog.show()
+    QApplication.processEvents()
+    helper.setFocus()
+    return dialog, buttons, clicked
+
+
+def _key(widget: QWidget, key: Qt.Key, *, modifiers=Qt.KeyboardModifier.NoModifier, repeat=False):
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(widget, QKeyEvent(kind, key, modifiers, "", repeat))
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("return", ["OK"]),
+        ("keypad enter", ["OK"]),
+        ("space", ["Browse…"]),
+        ("disabled default", []),
+        ("repeat", []),
+        ("with shift", ["Browse…"]),
+    ],
+)
+def test_enter_on_a_focused_dialog_button_presses_the_default(
+    restore_app_theme, case: str, expected: list[str]
+) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    dialog, buttons, clicked = _enter_dialog()
+    helper = buttons["Browse…"]
+    try:
+        if case == "return":
+            _key(helper, Qt.Key.Key_Return)
+        elif case == "keypad enter":
+            _key(helper, Qt.Key.Key_Enter, modifiers=Qt.KeyboardModifier.KeypadModifier)
+        elif case == "space":
+            QTest.keyClick(helper, Qt.Key.Key_Space)
+        elif case == "disabled default":
+            buttons["OK"].setEnabled(False)
+            _key(helper, Qt.Key.Key_Return)
+        elif case == "repeat":
+            _key(helper, Qt.Key.Key_Return, repeat=True)
+        elif case == "with shift":
+            _key(helper, Qt.Key.Key_Return, modifiers=Qt.KeyboardModifier.ShiftModifier)
+        assert clicked == expected
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("window_kind", ["page", "dialog without a button box"])
+def test_enter_outside_a_button_box_dialog_is_left_to_the_button(
+    restore_app_theme, window_kind: str
+) -> None:
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    window = QWidget() if window_kind == "page" else QDialog()
+    button = _GnomeButton("Save as", window)
+    other = QPushButton("Save", window)
+    layout = QVBoxLayout(window)
+    layout.addWidget(button)
+    layout.addWidget(other)
+    other.setDefault(True)
+    clicked: list[str] = []
+    button.clicked.connect(lambda: clicked.append("Save as"))
+    other.clicked.connect(lambda: clicked.append("Save"))
+    window.show()
+    QApplication.processEvents()
+    _key(button, Qt.Key.Key_Return)
+    # The asset editors, which have no button box, press the focused button on Enter.
+    assert clicked == ["Save as"]
+    window.close()
+    window.deleteLater()

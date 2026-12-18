@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QIcon,
+    QKeyEvent,
     QPainter,
     QPalette,
     QPen,
@@ -34,9 +35,12 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QLabel,
     QLineEdit,
     QProxyStyle,
+    QPushButton,
     QRadioButton,
     QScrollArea,
     QScrollBar,
@@ -234,6 +238,9 @@ _STANDARD_BUTTON_HEIGHT = 28
 _FOCUS_RING_WIDTH = 2
 _FOCUS_RING_NAME = "mufinderFocusRing"
 _FOCUS_RING_KEYLINE = 1
+# The dynamic property that marks a page's one main action, and its outline's width.
+MAIN_ACTION_PROPERTY = "mainAction"
+_MAIN_ACTION_OUTLINE = 2
 # How far a ring reaches into a scroll area, whose rounded corners go a pixel further in.
 _FOCUS_RING_BAND = _FOCUS_RING_WIDTH + _FOCUS_RING_KEYLINE + 1
 _TAB_GAP = 4
@@ -679,6 +686,34 @@ def active_toggle_colours(p: MuFinderPalette) -> ActiveToggleColours:
 
 
 @dataclass(frozen=True, slots=True)
+class DefaultButtonColours:
+    """Colours of a dialog's default button, the one Enter presses."""
+
+    fill: str
+    hover_fill: str
+    pressed_fill: str
+    text: str
+
+
+def default_button_colours(p: MuFinderPalette) -> DefaultButtonColours:
+    """Return the fills and ink of a dialog's default button for ``p``.
+
+    The dark theme fills it with the accent. The light theme's accent is red, and a red
+    safe answer (``Don't cancel``, ``Save``) would read as the dangerous one, so there the
+    fill is ``p.text_primary``, lightening towards the surface on hover and press.
+    """
+
+    if p.mode == THEME_DARK:
+        return DefaultButtonColours(p.accent, p.accent_hover, p.accent_pressed, text_on_accent(p))
+    return DefaultButtonColours(
+        fill=p.text_primary,
+        hover_fill=_mixed_colour(p.text_primary, p.bg_surface, 0.85),
+        pressed_fill=_mixed_colour(p.text_primary, p.bg_surface, 0.72),
+        text=p.bg_surface,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class TemplateEditorColours:
     """Colours of the job script template editor and its preview.
 
@@ -745,6 +780,17 @@ def refresh_widget_style(widget: QWidget) -> None:
     """Refresh stylesheet-dependent state after dynamic properties change."""
 
     _repolish_widget(widget)
+
+
+def mark_main_action(button: QPushButton) -> None:
+    """Mark ``button`` as its page's one main action: an accent outline, heavier text.
+
+    Pages only: in a dialog the default button, the one Enter presses, is marked by a
+    fill instead, with no call needed. Never mark a destructive button.
+    """
+
+    button.setProperty(MAIN_ACTION_PROPERTY, True)
+    _repolish_widget(button)
 
 
 class _TableCornerStyler(QObject):
@@ -983,6 +1029,13 @@ class _FocusRing(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._outer_keyline = _is_inside_item_view(control)
+        # The ring would merge with a main action's accent outline, so it runs inside
+        # the outline, a keyline's width in.
+        self._inset = (
+            _MAIN_ACTION_OUTLINE + _FOCUS_RING_KEYLINE
+            if control.property(MAIN_ACTION_PROPERTY) is True
+            else 0
+        )
         # The ring is an event filter only while it exists, and only on its own
         # control, so this costs nothing on any other widget. A click usually lands
         # on a child: a view's viewport or a spin box's line edit.
@@ -1058,7 +1111,7 @@ class _FocusRing(QWidget):
         control = self.parentWidget()
         palette = current_palette()
         keyline = _FOCUS_RING_KEYLINE
-        edge = keyline if self._outer_keyline else 0
+        edge = (keyline if self._outer_keyline else 0) + self._inset
         inset = edge + _FOCUS_RING_WIDTH / 2
         ring = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
         round_shape = isinstance(control, QRadioButton)
@@ -3100,6 +3153,7 @@ def _button_styles(p: MuFinderPalette) -> str:
     # stay plain like every other MuFinder button. Without this, a Linux
     # desktop's platform theme makes Fusion add an icon to each one.
     animation = active_toggle_colours(p)
+    default = default_button_colours(p)
     return f"""
     QDialogButtonBox {{
         dialogbuttonbox-buttons-have-icons: 0;
@@ -3128,8 +3182,9 @@ def _button_styles(p: MuFinderPalette) -> str:
         min-height: {_STANDARD_BUTTON_HEIGHT - 2 * SPACING.xs - 2}px;
         background: {p.bg_surface};
     }}
+    /* Hover changes the fill only, so a hovered button does not look like a
+       page's main action. */
     QPushButton:hover {{
-        border-color: {p.accent};
         background: {p.bg_surface_alt};
     }}
     QPushButton:pressed {{
@@ -3137,6 +3192,39 @@ def _button_styles(p: MuFinderPalette) -> str:
     }}
     QPushButton:disabled {{
         color: {p.text_disabled};
+    }}
+    /* A page's one main action (mark_main_action): an accent outline and
+       heavier text. The padding gives back the extra border pixel. */
+    QPushButton[{MAIN_ACTION_PROPERTY}="true"] {{
+        border: {_MAIN_ACTION_OUTLINE}px solid {p.accent};
+        padding: {SPACING.xs - 1}px {SPACING.sm - 1}px;
+        font-weight: 600;
+    }}
+    /* A dialog's default button, the one Enter presses, is filled. Only an
+       answer in the button box takes the fill: other buttons in a dialog are
+       not auto-default (_MuFinderStyle). */
+    QDialogButtonBox QPushButton:default {{
+        background: {default.fill};
+        color: {default.text};
+        border-color: {default.fill};
+        font-weight: 600;
+    }}
+    QDialogButtonBox QPushButton:default:hover {{
+        background: {default.hover_fill};
+        border-color: {default.hover_fill};
+    }}
+    QDialogButtonBox QPushButton:default:pressed {{
+        background: {default.pressed_fill};
+        border-color: {default.pressed_fill};
+    }}
+    /* A disabled main action or default button looks like any disabled button. */
+    QPushButton[{MAIN_ACTION_PROPERTY}="true"]:disabled,
+    QDialogButtonBox QPushButton:default:disabled {{
+        border: 1px solid {p.border};
+        padding: {SPACING.xs}px {SPACING.sm}px;
+        background: {p.bg_surface};
+        color: {p.text_disabled};
+        font-weight: normal;
     }}
     /* A row control that will act on the whole multi-row selection. The
        selected row behind it is filled with the accent colour, so the marker
@@ -3713,6 +3801,68 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     return "\n".join(sections)
 
 
+# Buttons in a button box that are not answers: they never become the default.
+_HELPER_BUTTON_ROLES = (
+    QDialogButtonBox.ButtonRole.ResetRole,
+    QDialogButtonBox.ButtonRole.HelpRole,
+    QDialogButtonBox.ButtonRole.DestructiveRole,
+)
+# A button box with one of these answers is where a dialog's Enter goes.
+_ANSWER_BUTTON_ROLES = (
+    QDialogButtonBox.ButtonRole.AcceptRole,
+    QDialogButtonBox.ButtonRole.YesRole,
+    QDialogButtonBox.ButtonRole.ApplyRole,
+)
+
+
+_ENTER_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+
+
+class _DialogEnterKeys(QObject):
+    """Make Enter on a focused push button in a dialog press the dialog's default.
+
+    The GNOME platform theme (and so Qt on a GNOME desktop) lists Return and Enter
+    among the keys that press a focused button, whatever its auto-default, so there
+    Enter on ``Browse…`` or a destructive answer would press it while the filled
+    default says otherwise. Installed on each push button in a dialog, this presses
+    the dialog's enabled default instead and consumes the key, as Qt does on other
+    platforms. A dialog with no default or no button box, the default itself, Space
+    and Enter with a modifier are left alone; a disabled default or a repeated key
+    presses nothing.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Type.KeyPress or not isinstance(event, QKeyEvent):
+            return False
+        key = event.key()
+        modifiers = event.modifiers()
+        if key not in _ENTER_KEYS or not (
+            modifiers == Qt.KeyboardModifier.NoModifier
+            or (modifiers == Qt.KeyboardModifier.KeypadModifier and key == Qt.Key.Key_Enter)
+        ):
+            return False
+        if not isinstance(watched, QPushButton) or watched.isDefault():
+            return False
+        window = watched.window()
+        # A dialog without a button box answers Enter its own way (the asset editors
+        # press the focused button), as on every platform before.
+        if window.findChild(QDialogButtonBox) is None:
+            return False
+        default = next(
+            (
+                button
+                for button in window.findChildren(QPushButton)
+                if button.isDefault() and button.isVisible() and button.window() is window
+            ),
+            None,
+        )
+        if default is None:
+            return False
+        if default.isEnabled() and not event.isAutoRepeat():
+            default.click()
+        return True
+
+
 #: QStyle's message-box and line-edit icons -> the role in ``mufinder.app.icons`` drawn instead.
 _STANDARD_ICON_ROLES = {
     QStyle.StandardPixmap.SP_MessageBoxInformation: "info",
@@ -3724,14 +3874,52 @@ _STANDARD_ICON_ROLES = {
 
 
 class _MuFinderStyle(QProxyStyle):
-    """The Fusion style, with MuFinder's icons where Qt would take the desktop's.
+    """The Fusion style, with only a dialog's answers auto-default and MuFinder's icons.
 
-    Every message box, including ``QMessageBox.warning`` and its siblings, asks
-    the style for its icon, and so does a line edit's clear button. They get the
-    family's icon instead of the desktop theme's: ink for information and
-    questions, the theme's warning and danger colours for warnings and errors.
-    A message box asks again when the theme changes, so an open box follows it.
+    Qt makes every push button in a dialog auto-default: while one has focus it is
+    the default button, so Enter presses it and it takes the default button's fill.
+    A click gives a button focus on Linux, so the fill would move to ``Browse…`` or
+    ``Reset``. Here a reset, help or destructive button in a button box is not
+    auto-default, and nor is a button outside the box when the box holds an accept
+    answer, so Enter presses the dialog's default from them and the safe default of
+    a destructive question stays the one filled. A dialog whose box holds only
+    ``Close`` or ``Cancel``, or that has no box, keeps Qt's behaviour: an action
+    button outside the box, such as ``Calculate``, is what Enter presses there.
+    Every push button in a dialog also gets ``_DialogEnterKeys``, so that holds on
+    every platform.
+
+    Every message box, ``QMessageBox.warning`` and its siblings included, asks the
+    style for its icon, and so does a line edit's clear button: they get the
+    family's icon instead of the desktop theme's, the ink for information and
+    questions, the theme's warning and danger colours for warnings and errors. A
+    message box asks again when the theme changes, so an open box follows it.
     """
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self._enter_keys = _DialogEnterKeys(self)
+
+    def polish(self, target: Any) -> Any:  # One override for QStyle's three overloads.
+        result = super().polish(target)
+        if not isinstance(target, QPushButton):
+            return result
+        window = target.window()
+        if not isinstance(window, QDialog):
+            return result
+        target.installEventFilter(self._enter_keys)
+        if not target.autoDefault():
+            return result
+        parent = target.parentWidget()
+        if isinstance(parent, QDialogButtonBox):
+            helper = parent.buttonRole(target) in _HELPER_BUTTON_ROLES
+        else:
+            box = window.findChild(QDialogButtonBox)
+            helper = box is not None and any(
+                box.buttonRole(button) in _ANSWER_BUTTON_ROLES for button in box.buttons()
+            )
+        if helper:
+            target.setAutoDefault(False)
+        return result
 
     def standardIcon(self, standard_icon, option=None, widget=None):  # noqa: N802 - Qt API.
         role = _STANDARD_ICON_ROLES.get(standard_icon)

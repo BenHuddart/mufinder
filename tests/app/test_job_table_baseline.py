@@ -23,7 +23,10 @@ row menu that is in neither ``JOB_TABLES`` nor ``NOT_JOB_TABLES``.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
+from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt
@@ -137,6 +140,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "configure_selected_opens_selection": (),
     "completed_row_dialog_read_only": (),
     "resubmit_writes_what_run_writes": (),
+    "dashboard_redraw_reads_rows_once": (),
     "accessible_names": (),
     "blank_row_controls_named": (),
     "status_colors_follow_theme": (),
@@ -584,6 +588,40 @@ def test_a_selection_of_only_blank_rows_runs_nothing_and_says_why(
         assert len(messages) > shown, "nothing said why"
 
     each_variant(subtests, "blank_rows_run_nothing", name, check)
+
+
+@pytest.mark.parametrize("name", cases("dashboard_redraw_reads_rows_once"))
+def test_a_dashboard_redraw_reads_each_pages_rows_once_however_many_jobs_it_lists(
+    window, tmp_path, monkeypatch, name
+) -> None:
+    """Finding every ended job's row costs one read of the page, not one per job.
+
+    The failed rows' jobs are on the page; the copies of them are on no row, so
+    finding that out reads every row's jobs: once for the redraw, not per job.
+    """
+
+    scene = _open(window, tmp_path, monkeypatch, name, "failed", "failed", "failed")
+    failed = [job for job in scene.jobs if job is not None]
+    require(len(failed) == 3, "three failed rows")
+    for job in failed:
+        copy = replace(job, id=uuid4(), label=f"{job.label} copy")
+        scene.document.jobs[copy.id] = copy
+    reads: Counter[tuple[int, str]] = Counter()
+    for controller in window._workflow_controllers:
+        for method in ("build_states", "jobs_for_keys"):
+
+            def counted(*args, _real=getattr(controller, method), _key=(id(controller), method)):
+                reads[_key] += 1
+                return _real(*args)
+
+            monkeypatch.setattr(controller, method, counted)
+    rows = scene.table.rowCount()
+
+    window._job_dashboard.refresh()
+
+    for controller in window._workflow_controllers:
+        assert reads[(id(controller), "build_states")] <= 2, type(controller).__name__
+        assert reads[(id(controller), "jobs_for_keys")] <= rows + 1, type(controller).__name__
 
 
 # ------------------------------------------------------------------- configuring
