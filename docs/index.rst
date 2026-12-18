@@ -44,6 +44,7 @@ and quality standards.
    user_guide/structure_viewer
    user_guide/structure_files
    user_guide/supercells
+   user_guide/parameter_dialog
    user_guide/convergence_testing
    user_guide/convergence_criteria
    user_guide/pristine_relaxation

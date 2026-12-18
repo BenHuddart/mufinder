@@ -78,7 +78,8 @@ Open ``UEP`` in the project navigator, then:
    :doc:`/user_guide/supercells`).
 3. **Check the parameters.** Click ``Configure…`` in the row's ``Parameters``
    column to adjust the CASTEP settings, or select several rows and click
-   ``Configure selected parameters…``. The shared parameter dialog lists
+   ``Configure selected parameters…``. The shared parameter dialog (see
+   :doc:`/user_guide/parameter_dialog`) lists
    ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance`` and
    ``K-Point MP Grid`` first. A row writes the project default cutoff, or
    ``BASIS_PRECISION : FINE`` while the project has none, and

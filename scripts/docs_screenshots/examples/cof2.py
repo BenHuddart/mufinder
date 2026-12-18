@@ -1075,6 +1075,25 @@ def open_cutoff_parameters(window: MainWindow) -> None:
     view._table.cellWidget(CUTOFFS_EV.index(500.0), view._CONFIGURE_COLUMN).click()
 
 
+def open_relaxation_parameters(window: MainWindow) -> None:
+    """Add a pristine relaxation row and click its ``Configure…``."""
+
+    view = window._pristine_relaxation_view
+    view._add_row()
+    (entry,) = view._row_entries()
+    view._open_parameter_dialog((entry.row_id,))
+
+
+def tighten_scf_tolerance(dialog: QWidget) -> None:
+    """Set ``SCF Energy Tolerance`` below the workflow's value, so its ``Reset`` shows."""
+
+    from mufinder.castep_io.types import ValueWithUnit
+
+    hide_catalog_notice(dialog)
+    dialog._rows["elec_energy_tol"].editor.set_value(ValueWithUnit(1e-7, "eV"))
+    settle(QApplication.instance())
+
+
 def open_cutoff_examiner(window: MainWindow) -> None:
     """Click ``Examine Cutoff Convergence`` on the run cutoff sweep."""
 
@@ -1483,6 +1502,16 @@ SCENES: dict[str, Scene] = {
             kind="ParameterDialog",
             size=(900, 520),
             prepare=hide_catalog_notice,
+        ),
+    ),
+    "relaxation_parameter_dialog": Scene(
+        converged_project,
+        "pristine_relaxation",
+        Dialog(
+            open_relaxation_parameters,
+            kind="ParameterDialog",
+            size=(900, 560),
+            prepare=tighten_scf_tolerance,
         ),
     ),
     "site_generation_page": Scene(
