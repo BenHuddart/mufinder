@@ -540,6 +540,48 @@ def test_default_is_ready_uses_workflow_row_predicate() -> None:
     assert controller.is_ready({"k": FakeRowState("completed")}, "k") is False
 
 
+class _CountingRowsController(_FakeController):
+    """A fake whose row states leave every job out, as an edited row's state does."""
+
+    def __init__(self, context: WorkflowControllerContext, rows: int) -> None:
+        self.jobs = {f"r{index}": make_job(f"r{index}") for index in range(rows)}
+        super().__init__(
+            context,
+            states={key: FakeRowState("ready") for key in self.jobs},
+            existing=self.jobs,
+        )
+        self.reads: list[list[object]] = []
+
+    def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+        self.reads.append(list(keys))
+        return super().jobs_for_keys(keys)
+
+
+@pytest.mark.parametrize("asked", [["r0"], ["r5"], ["r0", "r3", "r5", "r1"]])
+def test_row_lookups_in_a_block_read_each_row_at_most_once(asked: list[str]) -> None:
+    """In ``answering_rows_once`` a job its row's state leaves out costs no more row reads.
+
+    Every row is read at most once per block, and only up to the row holding the
+    job asked about; the answers are those given outside a block.
+    """
+
+    controller = _CountingRowsController(make_context(), rows=6)
+    jobs = [controller.jobs[key] for key in asked]
+    outside = [controller.key_for_job(job.id) for job in jobs]
+    controller.reads.clear()
+
+    with controller.answering_rows_once():
+        inside = [controller.key_for_job(job.id) for job in jobs]
+
+    assert inside == outside == asked
+    per_row = [keys for keys in controller.reads if len(keys) == 1]
+    assert len(per_row) == len({str(key[0]) for key in per_row})
+    assert len(per_row) == max(int(key[1:]) for key in asked) + 1
+    controller.reads.clear()
+    controller.key_for_job(jobs[0].id)
+    assert len(controller.reads) == int(asked[0][1:]) + 1, "no read outlives the block"
+
+
 class _StagedFakeController(_FakeController):
     stage = WorkflowStage.UEP
     active_key = "active_fake_definition_id"

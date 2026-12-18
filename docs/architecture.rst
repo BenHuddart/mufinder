@@ -2946,8 +2946,10 @@ so it runs inside ``JobsController.answering_rows_once``, which opens each
 controller's ``answering_rows_once`` block. In the block ``key_for_job`` and
 ``earlier_row_for_job`` answer from one read of the page's rows: its row
 states, built on the first lookup, and each row's jobs, read at most once. The
-read is dropped when the block ends, so no lookup outside a redraw sees it,
-and code in a block changes no row, definition or job.
+read is dropped when the block ends, so no lookup outside a redraw sees it.
+The binding copies a read makes (``sync_mappings``) come out the same however
+often it runs; beyond those, code in a block adds, removes or rebinds no row
+or job.
 
 Jobs created on acceptance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

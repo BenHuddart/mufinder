@@ -281,8 +281,8 @@ class _RowIndex:
     bound: dict[UUID, object]
     #: Every job any row holds (``jobs_for_keys`` of all rows); read on the first job not in ``bound``.
     held: set[UUID] | None = None
-    #: The jobs each row holds; read on the first job in ``held`` but not in ``bound``.
-    jobs_by_key: dict[object, set[UUID]] | None = None
+    #: The jobs of each row read so far, for jobs in ``held`` but not in ``bound``.
+    jobs_by_key: dict[object, set[UUID]] = field(default_factory=dict)
 
 
 class WorkflowJobController:
@@ -1843,11 +1843,13 @@ class WorkflowJobController:
                 index.held = {job.id for job in self.jobs_for_keys(list(index.keys))}
             if job_id not in index.held:
                 return None
-            if index.jobs_by_key is None:
-                index.jobs_by_key = {
-                    key: {job.id for job in self.jobs_for_keys([key])} for key in index.keys
-                }
-            return next((key for key, ids in index.jobs_by_key.items() if job_id in ids), None)
+            # Rows in order up to the first that holds it, each row read once per block.
+            for key in index.keys:
+                if key not in index.jobs_by_key:
+                    index.jobs_by_key[key] = {job.id for job in self.jobs_for_keys([key])}
+                if job_id in index.jobs_by_key[key]:
+                    return key
+            return None
         states = self.build_states()
         for key, state in states.items():
             if getattr(state, "job_id", None) == job_id:
@@ -1867,8 +1869,9 @@ class WorkflowJobController:
         redraw asking about every job would cost jobs x rows. In the block the
         states are built on the first lookup and each row's jobs read at most
         once; the index is dropped when the outermost block ends, so no lookup
-        outside a block reads it. Only for code that changes no row, definition
-        or job inside the block.
+        outside a block reads it. The binding copies a read makes
+        (:meth:`sync_mappings`) are the same however often it runs; otherwise
+        only for code that adds, removes or rebinds no row or job in the block.
         """
 
         self._row_lookup_depth += 1
