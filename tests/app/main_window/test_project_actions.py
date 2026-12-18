@@ -206,6 +206,47 @@ def test_project_pages_are_built_once_on_demand_from_the_latest_project(main_win
     assert view.collect_state()["manual"]["x"] == pytest.approx(0.3)
 
 
+@pytest.mark.parametrize("first_visit", ["at_open", "after_switch", "after_return"])
+def test_generation_uses_the_new_host_after_switching(main_window, tmp_path, first_visit):
+    from tests.support.main_window import project_with_host
+    from tests.support.structures import host_structure
+
+    service, document, initial = project_with_host(
+        tmp_path, "Hosts", host=host_structure(species=("Co", "F"))
+    )
+    iron = host_structure(label="Iron", lattice=6.0, species=("Fe",), positions=((0, 0, 0),))
+    service.add_structure(document, iron)
+    document.ui_state["muon_generation_form"] = {
+        "method": "near_element",
+        "near_element": {"element": "F"},
+        "random": {"selection_mode": "count", "count": 12, "min_muon_muon": 0.25},
+    }
+    service.save_project(document)
+    assert main_window.open_project(document.project_root)
+    if first_visit == "at_open":
+        assert main_window.show_page("muon_candidates")
+        saved = main_window._muon_generation_view.collect_state()
+        assert saved["near_element"]["element"] == "F"
+        assert saved["random"]["min_muon_muon"] == 0.25
+
+    assert main_window.show_page("host_structure")
+    main_window._host_structure_view.active_host_change_requested.emit(str(iron.id))
+    assert main_window._document.project.host_structure_id == iron.id
+    if first_visit != "after_return":
+        assert main_window.show_page("muon_candidates")
+        view = main_window._muon_generation_view
+        state = view.collect_state()
+        assert state["near_element"]["element"] == "Fe"
+        assert view._near_element.count() == 1
+        assert state["random"]["count"] == 12
+        assert state["random"]["min_muon_muon"] != 0.25
+
+    # A round trip through iron also drops the saved F selection.
+    main_window._host_structure_view.active_host_change_requested.emit(str(initial.id))
+    assert main_window.show_page("muon_candidates")
+    assert main_window._muon_generation_view.collect_state()["near_element"]["element"] == "Co"
+
+
 def test_refresh_and_close_leave_unvisited_project_pages_unbuilt(main_window, tmp_path):
     from tests.support.main_window import open_project_with_host
 

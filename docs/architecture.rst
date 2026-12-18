@@ -560,7 +560,9 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.project_pages``
      - ``ProjectPages`` keeps the Host Structure, Muon Generation, Muon Sites
        and Magnetic Fields pages that the window has built. Each starts from
-       the current document on first use. Both Magnetic Fields tabs share a
+       the current document on first use. Muon Generation applies the saved
+       form to the host at project open, then applies any host switches in
+       order so the selected element and spacing follow the host. Both Magnetic Fields tabs share a
        page. Each of these pages and its tabs precede the Job Dashboard in
        the window's Tab order. A dashboard refresh, project change or shutdown updates or closes
        only pages that exist. Job controllers stay registered even when their
@@ -4607,9 +4609,10 @@ options, for their choice, for losing focus and for being enabled, shown or
 hidden: no other widget and nothing application-wide. A group's options are
 removed together.
 
-Main windows and their workflow pages keep the order their controls were made
-in, which meets the baseline; the job dashboard's header strip, whose buttons
-come and go, calls ``set_screen_tab_order`` with ``followed_by`` itself.
+The main window uses creation order for pages built at startup.
+``ProjectPages`` calls ``set_screen_tab_order`` with ``followed_by`` to place
+each page built on first use and its tab contents before the job dashboard.
+The dashboard's header strip repeats this step as its buttons come and go.
 
 ``tests/app/test_keyboard_baseline.py`` builds every ``QDialog`` subclass in
 ``mufinder.app`` and opens every workflow page and the job dashboard, walks

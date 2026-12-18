@@ -33,6 +33,7 @@ from mufinder.app.workflow_controllers import (
 )
 from mufinder.domain.models import Structure
 from mufinder.services.generation_runs import generation_run_groups, generation_site_rows
+from mufinder.services.project_service import ProjectDocument
 from mufinder.services.uep_results import uep_cluster_source_rows
 
 
@@ -56,6 +57,7 @@ class ProjectPages:
     host: HostStructureWidget | None = field(init=False, default=None)
     generation: MuonGenerationWidget | None = field(init=False, default=None)
     generation_controller: SiteGenerationController | None = field(init=False, default=None)
+    _generation_hosts: list[UUID | None] = field(init=False, default_factory=list)
     summary: MuonSitesSummaryWidget | None = field(init=False, default=None)
     magnetic: MagneticFieldsPage | None = field(init=False, default=None)
 
@@ -71,14 +73,37 @@ class ProjectPages:
                 set_screen_tab_order(tabs.widget(index), followed_by=dashboard)
         return page
 
+    def restore_generation_form(self, document: ProjectDocument) -> None:
+        if self.generation is None:
+            self._generation_hosts = [document.project.host_structure_id]
+        else:
+            self.generation.set_form_state(document.ui_state.get("muon_generation_form", {}))
+
+    def refresh_generation(self) -> None:
+        if self.generation is not None:
+            self.populate_generation(self.generation)
+        elif self._generation_hosts:
+            document = self.context.document()
+            if (
+                document is not None
+                and document.project.host_structure_id != self._generation_hosts[-1]
+            ):
+                self._generation_hosts.append(document.project.host_structure_id)
+
     def bind_generation(self, view: MuonGenerationWidget) -> None:
         # Restore before connecting form edits. Visiting a page must never mark
         # the project dirty or settle unrelated unsaved changes.
         view.set_active_host(self.active_host())
-        self.populate_generation(view)
         document = self.context.document()
         if document is not None:
-            view.set_form_state(document.ui_state.get("muon_generation_form", {}))
+            # Restore against the host at open. Each subsequent switch can
+            # change the chosen element, even if we return to the first host.
+            for index, host_id in enumerate(self._generation_hosts):
+                view.set_host_structure(document.structures.get(host_id) if host_id else None)
+                if index == 0:
+                    view.set_form_state(document.ui_state.get("muon_generation_form", {}))
+            self._generation_hosts.clear()
+        self.populate_generation(view)
         generation = SiteGenerationController(
             self.context,
             SiteGenerationDeps(

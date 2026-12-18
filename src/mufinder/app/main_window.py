@@ -1326,10 +1326,7 @@ class MainWindow(QMainWindow):
                     self._document.ui_state.get("pristine_relaxation_form", {})
                 )
                 self._uep_view.set_form_state(self._document.ui_state.get("uep_form", {}))
-                if self._pages.generation is not None:
-                    self._pages.generation.set_form_state(
-                        self._document.ui_state.get("muon_generation_form", {})
-                    )
+                self._pages.restore_generation_form(self._document)
                 self._muon_relaxation_view.set_form_state(
                     self._document.ui_state.get("muon_relaxation_form", {})
                 )
@@ -2683,8 +2680,7 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_muon_generation_table(self) -> None:
-        if self._pages.generation is not None:
-            self._pages.populate_generation(self._pages.generation)
+        self._pages.refresh_generation()
         if self._document is not None:
             self._refresh_navigator()
             if self._main_stack.currentWidget() is self._pages.summary:
