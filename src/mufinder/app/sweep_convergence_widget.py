@@ -82,6 +82,7 @@ from mufinder.app.convergence_types import (
 )
 from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.export_dialogs import JobFilesMenu
+from mufinder.app.icons import icon
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.selection_snapshot import (
     focus_table_after_removal,
@@ -1530,7 +1531,7 @@ class SweepConvergenceWidget(QWidget):
         self._table.setCellWidget(row, self._CONFIGURE_COLUMN, configure_button)
 
         remove_button = SelectionSnapshotToolButton(self._table)
-        remove_button.setText("x")
+        remove_button.setIcon(icon("remove"))
         remove_button.setAutoRaise(True)
         remove_button.setToolTip(self._REMOVE_ROW_TOOLTIP)
         remove_button.clicked.connect(

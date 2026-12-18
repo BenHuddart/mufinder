@@ -29,6 +29,7 @@ from mufinder.app.export_dialogs import (
     report_export_saved,
 )
 from mufinder.app.comparison_export import export_comparison_csv, table_metric_definitions
+from mufinder.app.icons import disclosure_icon
 from mufinder.app.theme import BEST_AGREEMENT_COLOUR, adjust_font_size
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, create_workflow_table
 from mufinder.branding import DOCUMENTATION_URL
@@ -333,9 +334,7 @@ class ComparisonTableWidget(QWidget):
             return
         self._parameter_diff_toggle.blockSignals(True)
         self._parameter_diff_toggle.setChecked(self._parameter_diff_expanded)
-        self._parameter_diff_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if self._parameter_diff_expanded else Qt.ArrowType.RightArrow
-        )
+        self._parameter_diff_toggle.setIcon(disclosure_icon(self._parameter_diff_expanded))
         self._parameter_diff_toggle.blockSignals(False)
 
     @staticmethod

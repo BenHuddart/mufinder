@@ -31,7 +31,7 @@ def test_pyproject_packages_runtime_assets_and_science_data() -> None:
     pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
 
     assert (
-        '"mufinder.assets" = ["*.png", "*.ico", "*.icns", "*.yaml", "fonts/*.ttf", "fonts/*.txt", "shell/*.sh"]'
+        '"mufinder.assets" = ["*.png", "*.ico", "*.icns", "*.yaml", "fonts/*.ttf", "fonts/*.txt", "icons/*.svg", "icons/*.txt", "shell/*.sh"]'
         in pyproject_text
     )
     assert '"mufinder.data" = ["*.ini"]' in pyproject_text

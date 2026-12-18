@@ -1,8 +1,12 @@
-"""Tests for MuFinder's painted icons: lookup, rendering size and theme following."""
+"""Tests for MuFinder's icon family: roles, bundled files, rendering and theme following."""
 
 from __future__ import annotations
 
 import gc
+from pathlib import Path
+import re
+import shutil
+import tomllib
 
 import pytest
 from PySide6.QtCore import QSize, Qt
@@ -10,17 +14,34 @@ from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 
 import mufinder.app.icons as icons_module
 from mufinder.app import theme as theme_module
-from mufinder.app.icons import GLYPH_NAMES, icon, workflow_stage_icon
+from mufinder.app.icons import (
+    ICON_FILES,
+    ROLE_NAMES,
+    disclosure_icon,
+    icon,
+    icon_file,
+    job_state_icon,
+    role_file,
+    workflow_stage_icon,
+)
 from tests.support.qt import shown_text
 
 STAGE_STATES = ("completed", "complete", "in_progress", "incomplete", "not_started", "unknown")
+JOB_STATES = ("running", "queued", "submitting", "retrieving", "failed", "stopped", "cancelled")
+SRC_APP = Path(__file__).resolve().parents[2] / "src" / "mufinder" / "app"
 
 
-def _opaque_pixels_near(icon_to_render: QIcon, colour: str, *, size: int = 16) -> int:
+def _opaque_pixels_near(
+    icon_to_render: QIcon,
+    colour: str,
+    *,
+    size: int = 16,
+    mode: QIcon.Mode = QIcon.Mode.Normal,
+) -> int:
     """Count the clearly opaque pixels within a small tolerance of ``colour``."""
 
     target = QColor(colour)
-    image = icon_to_render.pixmap(QSize(size, size), 2.0).toImage()
+    image = icon_to_render.pixmap(QSize(size, size), 2.0, mode).toImage()
     image = image.convertToFormat(QImage.Format.Format_ARGB32)
     count = 0
     for x in range(image.width()):
@@ -38,51 +59,101 @@ def _opaque_pixels_near(icon_to_render: QIcon, colour: str, *, size: int = 16) -
 
 
 @pytest.fixture
-def light_theme(qapp):
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+def light_theme(restore_app_theme):
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    yield restore_app_theme
+
+
+def test_every_role_resolves_to_a_bundled_lucide_file(qapp) -> None:
+    bundled = {path.name.removesuffix(".svg") for path in icon_file("x").parent.iterdir()}
+
+    for role in ROLE_NAMES:
+        assert icon_file(role_file(role)).is_file(), role
+        assert not icon(role).pixmap(QSize(16, 16), 1.0).isNull(), role
+    # Only the files the app uses are bundled, beside Lucide's licence.
+    assert bundled == ICON_FILES | {"LICENSE.txt"}
+    assert "ISC License" in icon_file("x").parent.joinpath("LICENSE.txt").read_text()
+
+
+def test_icons_load_from_the_files_a_wheel_carries(qapp, monkeypatch, tmp_path) -> None:
+    # Lay out mufinder/assets as an installed wheel would: only the files the
+    # pyproject package-data globs select. Every icon must load from there.
+    repo = SRC_APP.parents[2]
+    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    globs = pyproject["tool"]["setuptools"]["package-data"]["mufinder.assets"]
+    source = repo / "src" / "mufinder" / "assets"
+    installed = tmp_path / "mufinder" / "assets"
+    for pattern in globs:
+        if not pattern.startswith("icons/"):
+            continue
+        for path in source.glob(pattern):
+            target = installed / path.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+    monkeypatch.setattr(icons_module, "files", lambda _package: installed)
+    icons_module._svg_text.cache_clear()
+    monkeypatch.setattr(icons_module, "_SHARED_ICONS", {})
     try:
-        yield qapp
+        assert (installed / "icons" / "LICENSE.txt").is_file()
+        for file_name in ICON_FILES:
+            assert icon_file(file_name).is_file(), file_name
+        for role in ROLE_NAMES:
+            assert not icon(role).pixmap(QSize(16, 16), 1.0).isNull(), role
     finally:
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+        icons_module._svg_text.cache_clear()
 
 
-def test_workflow_stage_icon_states_render(qapp) -> None:
-    for state in STAGE_STATES:
-        rendered = workflow_stage_icon(state)
-        assert not rendered.isNull(), state
-        assert not rendered.pixmap(16, 16).isNull(), state
+def test_unknown_role_is_an_error(qapp) -> None:
+    with pytest.raises(KeyError):
+        icon("no_such_icon")
+
+
+def test_row_removal_uses_the_dashboard_dismiss_cross(qapp) -> None:
+    assert role_file("remove") == role_file("dismiss") == "x"
+
+
+def test_no_page_takes_an_icon_from_the_desktop_or_a_text_glyph() -> None:
+    # Pages ask mufinder.app.icons for a role: no desktop-theme or QStyle icons,
+    # no Qt arrow glyphs, and no letter or symbol standing in for an icon.
+    # The parameter dialog's remove button waits for its own change.
+    forbidden = re.compile(
+        r"QIcon\.fromTheme|standardIcon\(|standardPixmap\(|setArrowType\("
+        r"|setText\(\"(x|✕|\?|−|\+)\"\)|QPushButton\(\"(−|\+)\""
+    )
+    offenders = [
+        f"{path.name}:{number}"
+        for path in sorted(SRC_APP.rglob("*.py"))
+        if path.name != "param_dialog.py"
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if forbidden.search(line)
+    ]
+
+    assert offenders == []
 
 
 @pytest.mark.parametrize("dpr", [1.0, 2.0])
-@pytest.mark.parametrize("name", GLYPH_NAMES)
-def test_glyph_pixmap_is_painted_at_the_requested_physical_size(qapp, name, dpr) -> None:
-    for logical in (16, 22):
-        pixmap = icon(name).pixmap(QSize(logical, logical), dpr)
+def test_icons_are_painted_at_the_requested_physical_size(qapp, dpr) -> None:
+    rendered = [icon(role) for role in ROLE_NAMES]
+    rendered += [job_state_icon(word) for word in (*JOB_STATES, "other")]
+    rendered += [workflow_stage_icon(state) for state in STAGE_STATES]
+    for each in rendered:
+        for logical in (16, 22):
+            pixmap = each.pixmap(QSize(logical, logical), dpr)
 
-        expected = int(logical * dpr)
-        assert (pixmap.width(), pixmap.height()) == (expected, expected), (name, logical)
-        assert pixmap.devicePixelRatio() == dpr
-
-
-@pytest.mark.parametrize("dpr", [1.0, 2.0])
-def test_stage_icon_pixmap_is_painted_at_the_requested_physical_size(qapp, dpr) -> None:
-    for state in STAGE_STATES:
-        pixmap = workflow_stage_icon(state).pixmap(QSize(16, 16), dpr)
-
-        assert (pixmap.width(), pixmap.height()) == (int(16 * dpr), int(16 * dpr)), state
-        assert pixmap.devicePixelRatio() == dpr
+            expected = int(logical * dpr)
+            assert (pixmap.width(), pixmap.height()) == (expected, expected)
+            assert pixmap.devicePixelRatio() == dpr
 
 
 def _rgba_image(pixmap) -> QImage:
     return pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
 
 
-@pytest.mark.parametrize("name", ["settings", "project_home"])
-def test_glyph_is_painted_for_the_device_pixel_ratio_not_resampled(qapp, name) -> None:
-    # The 2x pixmap of a 16 px icon is the glyph painted straight onto 32
+def test_icon_is_painted_for_the_device_pixel_ratio_not_resampled(qapp) -> None:
+    # The 2x pixmap of a 16 px icon is the SVG painted straight onto 32
     # physical pixels: identical to a 32 px icon at 1x, and not the 16 px
     # rendering scaled up.
-    rendered = icon(name)
+    rendered = icon("settings")
     at_2x = _rgba_image(rendered.pixmap(QSize(16, 16), 2.0))
     painted_at_32 = _rgba_image(rendered.pixmap(QSize(32, 32), 1.0))
     upscaled = _rgba_image(rendered.pixmap(QSize(16, 16), 1.0)).scaled(
@@ -96,7 +167,7 @@ def test_glyph_is_painted_for_the_device_pixel_ratio_not_resampled(qapp, name) -
 def test_scaled_pixmap_reads_a_physical_size_before_qt_6_8(monkeypatch, qapp) -> None:
     # Before Qt 6.8, QIcon passes scaledPixmap the size already multiplied by
     # the scale; from 6.8 on it passes the logical size.
-    engine = icons_module._GlyphIconEngine(
+    engine = icons_module._TintedIconEngine(
         icons_module._draw_stage_pending, 16.0, icons_module._stage_colours
     )
     monkeypatch.setattr(icons_module, "_SCALED_PIXMAP_TAKES_LOGICAL_SIZE", False)
@@ -110,7 +181,7 @@ def test_scaled_pixmap_reads_a_physical_size_before_qt_6_8(monkeypatch, qapp) ->
 
 
 def test_render_cache_keeps_scales_apart(qapp) -> None:
-    rendered = icon("delete")
+    rendered = icon("remove")
 
     at_1x = rendered.pixmap(QSize(32, 32), 1.0)
     at_2x = rendered.pixmap(QSize(16, 16), 2.0)
@@ -138,18 +209,45 @@ def test_copied_icon_can_be_changed_without_touching_the_original(qapp) -> None:
     assert not icon("settings").pixmap(QSize(16, 16), 2.0).isNull()
 
 
-def test_existing_icon_follows_apply_theme(light_theme) -> None:
-    light = theme_module.light_palette()
-    dark = theme_module.dark_palette()
-    created_in_light = icon("new_project")
-    assert _opaque_pixels_near(created_in_light, light.text_primary) > 0
+@pytest.mark.parametrize(
+    ("make", "colour_of"),
+    [
+        (lambda: icon("remove"), lambda palette: palette.text_primary),
+        (lambda: icon("help_quiet"), lambda palette: palette.text_muted),
+        (lambda: job_state_icon("failed"), lambda palette: palette.status_failed),
+        (lambda: workflow_stage_icon("completed"), lambda palette: palette.seal_gold),
+    ],
+    ids=["ink", "muted", "job-state", "stage-seal"],
+)
+def test_existing_icon_retints_on_a_theme_change(light_theme, make, colour_of) -> None:
+    light = colour_of(theme_module.light_palette())
+    dark = colour_of(theme_module.dark_palette())
+    created_in_light = make()
+    assert _opaque_pixels_near(created_in_light, light) > 0
 
     theme_module.apply_theme(light_theme, theme_module.THEME_DARK)
 
-    assert _opaque_pixels_near(created_in_light, dark.text_primary) > 0
-    assert _opaque_pixels_near(created_in_light, dark.accent) > 0
-    assert _opaque_pixels_near(created_in_light, light.text_primary) == 0
-    assert _opaque_pixels_near(created_in_light, light.accent) == 0
+    assert _opaque_pixels_near(created_in_light, dark) > 0
+    assert _opaque_pixels_near(created_in_light, light) == 0
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_disabled_icon_is_drawn_in_the_disabled_text_colour(light_theme, mode) -> None:
+    theme_module.apply_theme(light_theme, mode)
+    palette = theme_module.current_palette()
+    rendered = icon("remove")
+
+    disabled = QIcon.Mode.Disabled
+    assert _opaque_pixels_near(rendered, palette.text_disabled, mode=disabled) > 0
+    assert _opaque_pixels_near(rendered, palette.text_primary, mode=disabled) == 0
+
+
+def test_disclosure_icon_points_down_when_open(qapp) -> None:
+    def image(each: QIcon) -> QImage:
+        return each.pixmap(QSize(16, 16), 1.0).toImage()
+
+    assert image(disclosure_icon(True)) == image(icon("chevron_down"))
+    assert image(disclosure_icon(False)) == image(icon("chevron_right"))
 
 
 def test_each_stage_state_has_its_own_seal(qapp) -> None:
@@ -167,16 +265,10 @@ def test_each_stage_state_has_its_own_seal(qapp) -> None:
     assert _opaque_pixels_near(workflow_stage_icon("incomplete"), gold) == 0
 
 
-def test_existing_stage_icon_follows_apply_theme(light_theme) -> None:
-    light = theme_module.light_palette()
-    dark = theme_module.dark_palette()
-    completed = workflow_stage_icon("completed")
-    assert _opaque_pixels_near(completed, light.seal_gold) > 0
+def test_each_job_state_has_its_own_shape(qapp) -> None:
+    files = {icons_module._JOB_STATE_FILES.get(word, "dot") for word in (*JOB_STATES, "other")}
 
-    theme_module.apply_theme(light_theme, theme_module.THEME_DARK)
-
-    assert _opaque_pixels_near(completed, dark.seal_gold) > 0
-    assert _opaque_pixels_near(completed, light.seal_gold) == 0
+    assert len(files) == len(JOB_STATES) + 1
 
 
 def test_home_icon_and_file_menu_follow_appearance_switch(main_window, light_theme) -> None:
@@ -195,77 +287,11 @@ def test_home_icon_and_file_menu_follow_appearance_switch(main_window, light_the
     view_actions = submenu_actions(menu_bar_actions, "View")
     appearance = submenu_actions(list(view_actions.values()), "Appearance")
     home_icon = icon("project_home")
-    assert _opaque_pixels_near(home_icon, light.accent, size=22) > 0
-    assert _opaque_pixels_near(new_project.icon(), light.accent) > 0
+    assert _opaque_pixels_near(home_icon, light.text_primary, size=22) > 0
+    assert _opaque_pixels_near(new_project.icon(), light.text_primary) > 0
 
     appearance["Dark"].trigger()
 
     for rendered, size in ((home_icon, 22), (new_project.icon(), 16)):
-        assert _opaque_pixels_near(rendered, dark.accent, size=size) > 0
-        assert _opaque_pixels_near(rendered, light.accent, size=size) == 0
+        assert _opaque_pixels_near(rendered, dark.text_primary, size=size) > 0
         assert _opaque_pixels_near(rendered, light.text_primary, size=size) == 0
-
-
-def test_disabled_icon_is_generated_from_the_current_rendering(qapp) -> None:
-    rendered = icon("open_project")
-    normal = rendered.pixmap(QSize(16, 16), 1.0, QIcon.Mode.Normal).toImage()
-    disabled = rendered.pixmap(QSize(16, 16), 1.0, QIcon.Mode.Disabled).toImage()
-
-    assert disabled.size() == normal.size()
-    assert disabled != normal
-
-
-def test_semantic_icons_render_even_without_style_icons(monkeypatch, qapp) -> None:
-    class _StyleWithoutIcons:
-        def standardIcon(self, _standard):
-            return QIcon()
-
-    monkeypatch.setattr(qapp, "style", lambda: _StyleWithoutIcons())
-
-    for name in GLYPH_NAMES:
-        rendered = icon(name)
-        assert not rendered.isNull(), name
-        assert not rendered.pixmap(18, 18).isNull(), name
-
-
-def test_branded_icons_prefer_semantic_over_platform_standard(monkeypatch, qapp) -> None:
-    # Names with a MuFinder glyph never consult the platform's standard icon,
-    # so they look the same on every platform.
-    class _StyleThatShouldNotBeUsed:
-        def standardIcon(self, _standard):
-            raise AssertionError("a branded glyph must be used instead of the platform icon")
-
-    monkeypatch.setattr(qapp, "style", lambda: _StyleThatShouldNotBeUsed())
-
-    for name in ("new_project", "open_project", "save_project", "cluster", "settings"):
-        rendered = icon(name)
-        assert not rendered.isNull(), name
-        assert not rendered.pixmap(18, 18).isNull(), name
-
-
-def test_unbranded_name_falls_back_to_platform_standard_icon(monkeypatch, qapp) -> None:
-    # Names without a hand-drawn glyph still resolve, via the platform standard
-    # icon (which, under the forced Fusion style, is itself cross-platform).
-    sentinel = icon("new_project")
-    calls: list[object] = []
-
-    class _StyleWithStandardIcon:
-        def standardIcon(self, standard):
-            calls.append(standard)
-            return sentinel
-
-    monkeypatch.setattr(qapp, "style", lambda: _StyleWithStandardIcon())
-
-    rendered = icon("refresh")  # mapped in _ICON_MAP but has no semantic drawing
-
-    assert calls, "fallback to the platform standard icon was expected"
-    assert not rendered.isNull()
-
-
-def test_unknown_name_gives_a_null_icon(qapp) -> None:
-    assert icon("no_such_icon").isNull()
-    assert "no_such_icon" not in icons_module.GLYPH_NAMES
-
-
-def test_stale_icon_is_a_painted_glyph(qapp) -> None:
-    assert not icon("stale").pixmap(QSize(16, 16), 1.0).isNull()

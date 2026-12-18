@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app import theme as theme_module
 from mufinder.app import uep_wizard as uep_wizard_module
+from mufinder.app.icons import disclosure_icon
 from mufinder.app.theme import cluster_color_map, current_palette
 from mufinder.app.uep_wizard import (
     UepAnalysisDialog,
@@ -3502,7 +3503,7 @@ def test_the_tolerance_says_it_is_a_force_and_the_advanced_settings_start_hidden
     assert not dialog._batch_count.isHidden()
     dialog._batch_advanced_toggle.click()
     assert not any(control.isHidden() for control in advanced)
-    assert dialog._batch_advanced_toggle.arrowType() == Qt.ArrowType.DownArrow
+    assert dialog._batch_advanced_toggle.icon().cacheKey() == disclosure_icon(True).cacheKey()
     dialog._batch_advanced_toggle.click()
     assert all(control.isHidden() for control in advanced)
     dialog.close()

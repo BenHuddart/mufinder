@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.icons import disclosure_icon
 from mufinder.app.theme import (
     SPACING,
     form_spacing,
@@ -311,7 +312,7 @@ class FailedJobDialog(QDialog):
         toggle.setAccessibleName("Show details")
         toggle.setCheckable(True)
         toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        toggle.setArrowType(Qt.ArrowType.RightArrow)
+        toggle.setIcon(disclosure_icon(False))
         toggle.setAutoRaise(True)
 
         view = QPlainTextEdit()
@@ -324,7 +325,7 @@ class FailedJobDialog(QDialog):
         view.setVisible(False)
 
         def show_details(shown: bool) -> None:
-            toggle.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
+            toggle.setIcon(disclosure_icon(shown))
             view.setVisible(shown)
             layout.setStretch(self._spacer_index, self._spare_stretch(details_shown=shown))
             self._fit_minimum_height()

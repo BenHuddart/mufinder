@@ -132,3 +132,8 @@ MuFinder is free software released under the GNU General Public License,
 version 3 or (at your option) any later version. See [LICENSE](LICENSE).
 CASTEP is separate, proprietary software that MuFinder drives but does not
 include; obtain it under its own licence.
+
+The bundled icons are from [Lucide](https://lucide.dev) (ISC licence, some
+icons MIT from Feather; see `src/mufinder/assets/icons/LICENSE.txt`). The
+bundled fonts, Inter and Fraunces, are under the SIL Open Font License (see
+`src/mufinder/assets/fonts`).
