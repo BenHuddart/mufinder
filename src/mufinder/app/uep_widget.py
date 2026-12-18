@@ -147,7 +147,6 @@ class UEPWidget(RowTableWidget):
             ),
             table_group_title="UEP Source Jobs",
             control_extras=(self._source_structure_container,),
-            separate_run_group=False,
         )
         self._connect_signals()
         self._source_structure_combo.currentIndexChanged.connect(self._on_source_structure_changed)

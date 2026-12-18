@@ -1,17 +1,37 @@
-"""The parts every navigator page shares: its header.
+"""The parts every navigator page shares: its header, and a job page's ``Run Jobs`` box.
 
 A page lays its content out with ``page_margins()`` and puts :class:`PageHeader`
 first, so every page's title and subtitle sit at the same place. The title is
 the page's navigator entry, read from the stage catalogue
-(``mufinder.domain.workflows``) rather than typed again.
+(``mufinder.domain.workflows``) rather than typed again. A page that runs jobs
+puts its run buttons in :func:`run_jobs_box`.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from collections.abc import Sequence
 
-from mufinder.app.theme import SPACING, style_section_subtitle, style_section_title
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mufinder.app.theme import (
+    SPACING,
+    card_margins,
+    form_spacing,
+    style_section_subtitle,
+    style_section_title,
+)
+
+RUN_JOBS_TITLE = "Run Jobs"
+JOB_NAME_PREFIX_TEXT = "Job name prefix"
 
 
 class PageHeader(QWidget):
@@ -66,3 +86,38 @@ class PageHeader(QWidget):
 
         self.subtitle_label.setText(subtitle)
         self.subtitle_label.setVisible(bool(subtitle))
+
+
+def run_jobs_box(
+    buttons: Sequence[QPushButton],
+    *,
+    name_prefix: QLineEdit | None = None,
+    below: Sequence[QWidget] = (),
+    parent: QWidget | None = None,
+) -> QGroupBox:
+    """Return a job page's ``Run Jobs`` box: its run ``buttons`` on the right of one row.
+
+    ``name_prefix``, when the page names its jobs, takes the rest of the row with
+    its ``Job name prefix`` label on the left. ``below`` (a warning about the
+    prefix) goes under the row. Tab goes through the row left to right.
+    """
+
+    box = QGroupBox(RUN_JOBS_TITLE, parent)
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(card_margins())
+    layout.setSpacing(form_spacing())
+    row = QHBoxLayout()
+    row.setSpacing(form_spacing())
+    if name_prefix is not None:
+        label = QLabel(JOB_NAME_PREFIX_TEXT, box)
+        label.setBuddy(name_prefix)
+        row.addWidget(label)
+        row.addWidget(name_prefix, 1)
+    else:
+        row.addStretch(1)
+    for button in buttons:
+        row.addWidget(button)
+    layout.addLayout(row)
+    for widget in below:
+        layout.addWidget(widget)
+    return box
