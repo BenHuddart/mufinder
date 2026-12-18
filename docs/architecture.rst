@@ -2941,6 +2941,14 @@ run since is never left out. Every step acts on the plan's own job objects, so a
 never gains a duplicate job (see :doc:`/job_lifecycle`, Ended rows are
 submittable and editable; Dismiss only hides).
 
+A Job Dashboard redraw asks every ended job whether ``Resubmit…`` applies,
+so it runs inside ``JobsController.answering_rows_once``, which opens each
+controller's ``answering_rows_once`` block. In the block ``key_for_job`` and
+``earlier_row_for_job`` answer from one read of the page's rows: its row
+states, built on the first lookup, and each row's jobs, read at most once. The
+read is dropped when the block ends, so no lookup outside a redraw sees it,
+and code in a block changes no row, definition or job.
+
 Jobs created on acceptance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
