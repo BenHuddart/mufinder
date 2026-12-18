@@ -470,7 +470,8 @@ Running the relaxations
    ``Unit cell``) in each row's ``Supercell`` drop-down, or choose
    ``Manage supercells…`` to create one. Click ``Configure…`` in a row's
    ``Parameters`` column for one row, or select rows and click ``Configure
-   selected parameters…`` for several. The ``task``, ``charge``,
+   selected parameters…`` for several (see
+   :doc:`/user_guide/parameter_dialog`). The ``task``, ``charge``,
    ``fix_all_cell``, and ``write_cell_structure`` settings are locked by
    MuFinder: the tab always writes geometry-optimization jobs, keeps the host
    cell fixed, writes the relaxed ``-out.cell`` file needed for result

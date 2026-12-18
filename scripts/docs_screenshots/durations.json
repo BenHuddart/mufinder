@@ -10,6 +10,7 @@
   "cutoff_range_dialog": 2.3,
   "kpoint_spacing_dialog": 0.9,
   "parameter_dialog": 1.1,
+  "relaxation_parameter_dialog": 3.1,
   "site_generation_page": 2.2,
   "charge_state_dialog": 1.2,
   "journal_page": 13.0,
