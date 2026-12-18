@@ -643,6 +643,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if app is not None:
         _cleanup_qt_application(app)
 
+    # pytest-split writes the cache at session finish before this trylast hook.
+    # Only the controller sees the reports of all workers.
+    config = session.config
+    if config.getoption("store_durations", False) and not hasattr(config, "workerinput"):
+        from tests.support.shard_durations import count_grouped_tests_once
+
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
+        reports = (report for group in reporter.stats.values() for report in group)
+        count_grouped_tests_once(Path(config.getoption("durations_path")), reports)
+
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Auto-mark GUI tests for fast local selection and strict marker hygiene."""

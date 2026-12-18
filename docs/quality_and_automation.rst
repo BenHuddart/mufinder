@@ -161,7 +161,10 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   all eight split from the same file (a shard whose entry has gone fails rather
   than split differently). Each shard records the durations of the tests it
   ran (``--store-durations --clean-durations``) and uploads them in its
-  ``coverage-shard-n`` artifact.
+  ``coverage-shard-n`` artifact. For tests with subtests the controller
+  records setup, the entire parent call and teardown once. The parent call
+  already includes its subtests, whose individual times remain in pytest's
+  reports but do not add to the shard estimate.
   On ``main`` the ``tests`` job merges the eight parts into one file and saves
   it to the cache, so every run on ``main`` refreshes the durations and pull
   requests read ``main``'s. With no file, as for ``make test-shard`` run
