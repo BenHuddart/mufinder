@@ -1670,8 +1670,9 @@ def test_relaxation_reset_puts_back_the_row_default_and_stores_nothing(
     assert widget._row_parameter_values.get(row_id, {}) == {}
 
 
+@pytest.mark.parametrize("shared", [None, (5, 5, 5)], ids=["mixed", "shared_override"])
 def test_reset_over_rows_whose_grid_defaults_differ_shows_the_mixed_value_again(
-    qapp, monkeypatch
+    qapp, monkeypatch, shared
 ) -> None:
     lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
     widget = PristineRelaxationWidget()
@@ -1686,10 +1687,15 @@ def test_reset_over_rows_whose_grid_defaults_differ_shows_the_mixed_value_again(
     combo.setCurrentIndex(combo.findText("2x2x1"))
     row_ids = (widget._row_id_at(0), widget._row_id_at(1))
     seen: dict[str, object] = {}
+    if shared is not None:
+        # Both rows set one grid of their own over their different defaults.
+        for row in row_ids:
+            widget._row_parameter_values[row] = {"kpoint_mp_grid": shared}
 
     def _edit_then_reset(dialog: ParameterDialog) -> int:
         grid = dialog._rows["kpoint_mp_grid"]
         seen["opened"] = grid.editor.value()
+        seen["untouched"] = dialog._default_editor_value(grid.spec)
         grid.radio.click()
         grid.editor.set_value((6, 6, 6))
         dialog._reset_buttons["kpoint_mp_grid"].click()
@@ -1701,7 +1707,10 @@ def test_reset_over_rows_whose_grid_defaults_differ_shows_the_mixed_value_again(
     monkeypatch.setattr(ParameterDialog, "exec", _edit_then_reset)
     widget._open_parameter_dialog(row_ids)
 
-    assert seen["reset"] == seen["opened"] != (6, 6, 6)
+    # What an untouched mixed grid shows, as when the rows already differed at opening.
+    assert seen["reset"] == seen["untouched"] not in ((6, 6, 6), shared)
+    if shared is None:
+        assert seen["reset"] == seen["opened"]
     assert seen["marked"]
     # Each row is back on its own grid and stores none of its own.
     assert [widget._effective_params_for_row(row)["kpoint_mp_grid"] for row in row_ids] == [

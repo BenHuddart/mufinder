@@ -1631,10 +1631,13 @@ class ParameterDialog(QDialog):
         self._mark_edited(chosen)
         if chosen in self._mixed_defaults:
             # Each row goes back to its own default, so the rows differ again
-            # and the editor shows what it showed before it was touched.
-            if chosen in self._mixed_shown:
-                row.editor.set_value(self._mixed_shown[chosen])
-                self._values[chosen] = row.editor.value()
+            # and the editor shows what an untouched mixed parameter shows.
+            shown = self._mixed_shown.get(chosen, self._default_editor_value(row.spec))
+            try:
+                row.editor.set_value(shown)
+            except (TypeError, ValueError):
+                pass
+            self._values[chosen] = row.editor.value()
             self._mixed_names.add(chosen)
             row.editor.set_mixed(True)
             marker = self._mixed_markers.get(chosen)

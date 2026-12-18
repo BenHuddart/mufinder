@@ -586,8 +586,10 @@ def test_reset_of_rows_with_different_defaults_returns_each_to_its_own(qapp) -> 
     assert "xc_functional" in dialog._mixed_names
     assert not dialog._mixed_markers["xc_functional"].isHidden()
     assert "xc_functional" not in dialog.collect_values()
+    # The editor shows what an untouched mixed parameter shows.
+    assert dialog._rows["xc_functional"].editor.value() == "PBE"
     # One value set for every row changes the rows whose default differs from it.
-    dialog._rows["xc_functional"].editor.set_value("PBE")
+    dialog._rows["xc_functional"].editor.set_value("LDA")
     assert not dialog._reset_buttons["xc_functional"].isHidden()
     dialog.close()
 
