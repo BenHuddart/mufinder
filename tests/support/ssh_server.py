@@ -82,7 +82,7 @@ class _Server(paramiko.ServerInterface):
         return paramiko.OPEN_SUCCEEDED
 
 
-def _relay(channel: paramiko.Channel, sock: socket.socket) -> None:
+def _relay(channel: paramiko.Channel, sock: socket.socket, stopping: threading.Event) -> None:
     with sock:
         while True:
             readable, _, _ = select.select([channel, sock], [], [], 0.5)
@@ -92,10 +92,16 @@ def _relay(channel: paramiko.Channel, sock: socket.socket) -> None:
             if source not in readable:
                 continue
             data = source.recv(65536)
-            if not data:
-                channel.close()
+            try:
+                if not data:
+                    channel.close()
+                    return
+                sink.sendall(data)
+            except EOFError:
+                # The jump host may close the transport between select and send.
+                if not stopping.is_set() and not channel.closed:
+                    raise
                 return
-            sink.sendall(data)
 
 
 class LocalSSHServer:
@@ -119,11 +125,14 @@ class LocalSSHServer:
         self.speaks_ssh = speaks_ssh
         self.passwords_tried: list[str] = []
         self.host_key = paramiko.RSAKey.generate(2048)
+        self._stopping = threading.Event()
+        self._listener_thread: threading.Thread | None = None
         self._transports: list[paramiko.Transport] = []
         self._threads: list[threading.Thread] = []
         if listening:
             self._listener = socket.create_server(("127.0.0.1", 0))
-            self._start(self._serve)
+            self._listener_thread = threading.Thread(target=self._serve, daemon=True)
+            self._listener_thread.start()
         else:
             self._listener = socket.socket()
             self._listener.bind(("127.0.0.1", 0))
@@ -158,22 +167,28 @@ class LocalSSHServer:
             self._start(self._accept, transport, server)
 
     def _accept(self, transport: paramiko.Transport, server: _Server) -> None:
-        while transport.is_active():
-            channel = transport.accept(0.5)
+        while not self._stopping.is_set() and transport.is_active():
+            channel = transport.accept(0.05)
             sock = server.forwards.pop(channel.get_id(), None) if channel is not None else None
             if sock is not None:
-                self._start(_relay, channel, sock)
+                self._start(_relay, channel, sock, self._stopping)
 
     def close(self) -> None:
         """Stop serving and wait for the server's threads to end."""
 
+        self._stopping.set()
         try:
             # Wakes the blocked accept, which closing alone does not.
             self._listener.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         self._listener.close()
+        # A handshake already in progress can still register its transport.
+        if self._listener_thread is not None:
+            self._listener_thread.join(5)
         for transport in self._transports:
             transport.close()
         for thread in self._threads:
             thread.join(5)
+        assert self._listener_thread is None or not self._listener_thread.is_alive()
+        assert not any(thread.is_alive() for thread in self._threads)

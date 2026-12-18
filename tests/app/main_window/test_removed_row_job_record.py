@@ -94,7 +94,7 @@ def _with_files(folder: Path, seed: str) -> Path:
 def _sweep_row(window: MainWindow, tmp_path: Path, kind: str) -> RemovedRow:
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
-    jobs = finish_sweep(window, page)
+    jobs = finish_sweep(page)
     key = page.finished[0]
     job = jobs[key]
     folder = window._document.project_root / "files" / page.controller.output_folder / job.label

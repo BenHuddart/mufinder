@@ -18,7 +18,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
 from mufinder.castep_setup import CastepSetup
 from mufinder.domain.models import Structure
-from mufinder.services.project_service import ProjectService
+from mufinder.services.project_service import ProjectService, UnsavedChanges
 from tests.support.muon_sites import choose_page_sites
 from tests.support.main_window import answer_new_project, select_route
 from tests.support.qt import shown_text
@@ -142,6 +142,129 @@ def test_open_project_reports_an_unreadable_project(
 
     assert errors == ["Open failed"]
     assert main_window._document is None
+
+
+def test_project_pages_are_built_once_on_demand_from_the_latest_project(main_window, tmp_path):
+    from tests.support.main_window import project_with_host
+
+    window = main_window
+    stack = window._main_stack
+    eager = stack.count()
+    for index in (1, 2):
+        service, document, host = project_with_host(tmp_path, f"Project {index}")
+        document.ui_state["muon_generation_form"] = {
+            "method": "manual",
+            "manual": {"x": index / 10},
+        }
+        service.save_project(document)
+        assert window.open_project(document.project_root)
+        window._refresh_jobs_table()
+        assert stack.count() == eager
+
+    current = window._document
+    before = window._project_service.unsaved_changes(current)
+    assert before is not UnsavedChanges.UI_STATE
+    assert window.show_page("muon_candidates")
+    view = stack.currentWidget()
+    assert view._host_structure.id == host.id
+    assert view.collect_state()["manual"]["x"] == pytest.approx(0.2)
+    assert window._project_service.unsaved_changes(current) is before
+    view._manual_x.setValue(0.3)
+    assert current.ui_state["muon_generation_form"]["manual"]["x"] == pytest.approx(0.3)
+    assert window._project_service.unsaved_changes(current) is UnsavedChanges.UI_STATE
+
+    assert stack.count() == eager + 1
+    assert window.show_page("magnetic_fields:polarisation")
+    magnetic = stack.currentWidget()
+    assert magnetic.active_tab_key() == "polarisation"
+    assert window.show_page("magnetic_fields")
+    assert stack.currentWidget() is magnetic
+    assert magnetic.active_tab_key() == "local_fields"
+    assert window.show_page("polarisation")
+    assert stack.currentWidget() is magnetic
+    assert magnetic.active_tab_key() == "polarisation"
+    assert window.show_page("muon_sites")
+    summary = stack.currentWidget()
+    assert window.show_page("host_structure")
+    host_page = stack.currentWidget()
+    assert stack.count() == eager + 4
+    assert (
+        stack.indexOf(host_page)
+        < stack.indexOf(view)
+        < stack.indexOf(summary)
+        < stack.indexOf(magnetic)
+    )
+    assert window.show_page("muon_candidates")
+    assert stack.currentWidget() is view
+    assert stack.count() == eager + 4
+    assert view.collect_state()["manual"]["x"] == pytest.approx(0.3)
+    assert window._project_service.unsaved_changes(current) is UnsavedChanges.UI_STATE
+    window._save_project()
+    assert window.open_project(document.project_root)
+    assert window.show_page("muon_candidates")
+    assert stack.currentWidget() is view
+    assert view.collect_state()["manual"]["x"] == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("first_visit", ["at_open", "after_switch", "after_return"])
+def test_generation_uses_the_new_host_after_switching(main_window, tmp_path, first_visit):
+    from tests.support.main_window import project_with_host
+    from tests.support.structures import host_structure
+
+    service, document, initial = project_with_host(
+        tmp_path, "Hosts", host=host_structure(species=("Co", "F"))
+    )
+    iron = host_structure(label="Iron", lattice=6.0, species=("Fe",), positions=((0, 0, 0),))
+    service.add_structure(document, iron)
+    document.ui_state["muon_generation_form"] = {
+        "method": "near_element",
+        "near_element": {"element": "F"},
+        "random": {"selection_mode": "count", "count": 12, "min_muon_muon": 0.25},
+    }
+    service.save_project(document)
+    assert main_window.open_project(document.project_root)
+    if first_visit == "at_open":
+        assert main_window.show_page("muon_candidates")
+        saved = main_window._muon_generation_view.collect_state()
+        assert saved["near_element"]["element"] == "F"
+        assert saved["random"]["min_muon_muon"] == 0.25
+
+    assert main_window.show_page("host_structure")
+    main_window._host_structure_view.active_host_change_requested.emit(str(iron.id))
+    assert main_window._document.project.host_structure_id == iron.id
+    if first_visit != "after_return":
+        assert main_window.show_page("muon_candidates")
+        view = main_window._muon_generation_view
+        state = view.collect_state()
+        assert state["near_element"]["element"] == "Fe"
+        assert view._near_element.count() == 1
+        assert state["random"]["count"] == 12
+        assert state["random"]["min_muon_muon"] != 0.25
+
+    # A round trip through iron also drops the saved F selection.
+    main_window._host_structure_view.active_host_change_requested.emit(str(initial.id))
+    assert main_window.show_page("muon_candidates")
+    assert main_window._muon_generation_view.collect_state()["near_element"]["element"] == "Co"
+
+
+def test_refresh_and_close_leave_unvisited_project_pages_unbuilt(main_window, tmp_path):
+    from tests.support.main_window import open_project_with_host
+
+    window = main_window
+    count = window._main_stack.count()
+    open_project_with_host(window, tmp_path)
+    window._request_dashboard_flush(failure_message="Could not save")
+    window._flush_dashboard()
+    window.close()
+    assert window._main_stack.count() == count
+
+
+def test_project_pages_without_a_document_show_no_host(main_window):
+    host = main_window._host_structure_view
+    generation = main_window._muon_generation_view
+    assert not host._viewer._atoms
+    assert generation._host_structure is None
+    assert generation._active_host is None
 
 
 def test_show_page_selects_a_workflow_page(project_with_host) -> None:

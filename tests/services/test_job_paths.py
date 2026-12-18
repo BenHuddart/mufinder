@@ -260,6 +260,32 @@ def test_job_labels_and_fallbacks_require_an_existing_directory(document: Projec
     assert job_output_directory(None, orphan, quantum_seed_name=_no_quantum_seed) is None
 
 
+@pytest.mark.parametrize(
+    "locations",
+    [
+        ("muon_relaxation",),
+        ("convergence_cutoff",),
+        ("",),
+        ("muon_relaxation", "convergence_cutoff", ""),
+        ("convergence_cutoff", ""),
+    ],
+)
+def test_unmapped_job_prefers_stage_then_legacy_cutoff_then_flat_directory(
+    document: ProjectDocument, locations: tuple[str, ...]
+) -> None:
+    job = make_job(
+        "job_path", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="castep_geom_opt"
+    )
+    document.jobs[job.id] = job
+    files = document.project_root / "files"
+    for location in locations:
+        (files / location / job.label).mkdir(parents=True)
+    assert (
+        job_output_directory(document, job, quantum_seed_name=_no_quantum_seed)
+        == files / locations[0] / job.label
+    )
+
+
 def test_job_seed_name_prefers_remote_directory_then_output_directory() -> None:
     remote = make_job("label", remote_directory="/scratch/run/seed_remote")
     local = make_job("label")

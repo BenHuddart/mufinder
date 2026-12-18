@@ -11,8 +11,6 @@ import pytest
 import mufinder.app.main_window as main_window_module
 from mufinder.app.convergence_types import ConvergenceConfig, SweepPointRunState
 from mufinder.app.main_window import MainWindow
-from mufinder.app.workflow_config_codecs import deserialize_convergence_config
-from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, Result, Structure
 from mufinder.services.job_paths import definition_output_directory
@@ -750,38 +748,6 @@ def test_main_window_syncs_convergence_row_max_force(main_window, tmp_path: Path
         window._convergence_view._table.item(0, window._convergence_view._MAX_FORCE_COLUMN).text()
         == "0.0987"
     )
-    window.close()
-
-
-def test_main_window_deserializes_convergence_config_with_structured_values(main_window) -> None:
-    window = main_window
-
-    config = deserialize_convergence_config(
-        {
-            "name_prefix": " conv ",
-            "sweep_values": [300.0, 360.0],
-            "shared_params": {
-                "task": "SINGLEPOINT",
-                "elec_energy_tol": {"value": 1e-6, "unit": "eV"},
-                "kpoint_mp_grid": [2, 2, 2],
-                "species_pot": {"name": "species_pot", "rows": [["Si", "Si_00PBE.usp"]]},
-            },
-            "overrides": [
-                {
-                    "cutoffs": [360.0],
-                    "params": {"elec_energy_tol": {"value": 2e-6, "unit": "eV"}},
-                },
-                {"cutoffs": ["bad"], "params": {"task": "SINGLEPOINT"}},
-            ],
-        }
-    )
-
-    assert config is not None
-    assert config.name_prefix == "conv"
-    assert isinstance(config.shared_params["elec_energy_tol"], ValueWithUnit)
-    assert config.shared_params["kpoint_mp_grid"] == (2, 2, 2)
-    assert isinstance(config.shared_params["species_pot"], BlockSection)
-    assert config.overrides[frozenset({360.0})]["elec_energy_tol"].unit == "eV"
     window.close()
 
 

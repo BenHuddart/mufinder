@@ -932,36 +932,63 @@ class PolarisationController(QObject):
         return dialog
 
 
+@dataclass(frozen=True)
+class MagneticFieldsPage:
+    """Both tabs share a page and are refreshed together."""
+
+    view: MagneticFieldWidget
+    fields: MagneticFieldsController
+    polarisation: PolarisationController
+
+    def refresh(self) -> None:
+        self.fields.refresh_view()
+        self.polarisation.refresh_view()
+
+
 def register_magnetic_fields_routes(
     registry: PageRegistry,
     view: MagneticFieldWidget,
     magnetic_fields: MagneticFieldsController,
     polarisation: PolarisationController,
 ) -> None:
-    """Register ``magnetic_fields``, ``magnetic_fields:polarisation``, and legacy ``polarisation``."""
+    """Register a page whose widget and controllers already exist."""
+    page = MagneticFieldsPage(view, magnetic_fields, polarisation)
+    register_lazy_magnetic_fields_routes(registry, lambda: page)
+
+
+def register_lazy_magnetic_fields_routes(
+    registry: PageRegistry, page: Callable[[], MagneticFieldsPage]
+) -> None:
+    """Resolve both tabs and the legacy route to one lazily constructed page."""
+
+    def _view() -> MagneticFieldWidget:
+        return page().view
 
     def _show_local_fields() -> None:
-        magnetic_fields.refresh_view()
-        polarisation.refresh_view()
-        view.show_local_fields_tab()
+        current = page()
+        current.refresh()
+        current.view.show_local_fields_tab()
 
     def _show_polarisation() -> None:
-        magnetic_fields.refresh_view()
-        polarisation.refresh_view()
-        view.show_polarisation_tab()
+        current = page()
+        current.refresh()
+        current.view.show_polarisation_tab()
 
-    registry.register(WorkflowStage.MAGNETIC_FIELD, view, on_show=_show_local_fields)
+    registry.register(WorkflowStage.MAGNETIC_FIELD, _view, on_show=_show_local_fields, lazy=True)
     for route in (MAGNETIC_FIELDS_POLARISATION_ROUTE, LEGACY_POLARISATION_ROUTE):
         registry.register(
             route,
-            view,
+            _view,
             on_show=_show_polarisation,
             navigator_route="magnetic_fields",
+            lazy=True,
         )
 
 
 __all__ = [
+    "MagneticFieldsPage",
     "PolarisationController",
     "PolarisationControllerDeps",
     "register_magnetic_fields_routes",
+    "register_lazy_magnetic_fields_routes",
 ]

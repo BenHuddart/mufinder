@@ -2033,7 +2033,7 @@ def test_atomic_structure_viewer_coalesces_theme_change_events(
     viewer.close()
 
 
-def test_atomic_structure_viewer_shutdown_closes_pyvista_resources(qapp) -> None:
+def test_atomic_structure_viewer_shutdown_closes_pyvista_resources(qapp, monkeypatch) -> None:
     widget = HostStructureWidget()
     widget.set_structure(magnetic_silicon_oxide_host())
     viewer = widget._viewer
@@ -2055,6 +2055,10 @@ def test_atomic_structure_viewer_shutdown_closes_pyvista_resources(qapp) -> None
 
     viewer.shutdown()
     viewer.shutdown()
+    # A queued palette change after close must leave the released canvases alone.
+    with monkeypatch.context() as patch:
+        patch.setattr(viewer, "isVisible", lambda: pytest.fail("queried a closed viewer"))
+        viewer.refresh_theme()
 
     assert viewer._shutting_down is True
     assert viewer._pyvista_camera_timer.stop_calls == 1

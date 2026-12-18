@@ -39,16 +39,17 @@ def empty_project(tmp_path: Path, name: str = "Alpha") -> Path:
 
 
 def project_with_host(
-    tmp_path: Path, name: str
+    tmp_path: Path, name: str, *, host: Structure | None = None, filename: str | None = None
 ) -> tuple[ProjectService, ProjectDocument, Structure]:
-    """Create ``<name>.mufinder`` under ``tmp_path`` with a one-atom Si host, not opened.
+    """Create an unopened project, defaulting to ``<name>.mufinder`` with a one-atom Si host.
 
     The caller adds what its test needs and saves it, for ``MainWindow.open_project``.
     """
 
     service = ProjectService()
-    document = service.create_project(tmp_path / f"{name}.mufinder", name)
-    host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
+    document = service.create_project(tmp_path / (filename or f"{name}.mufinder"), name)
+    if host is None:
+        host = host_structure(species=("Si",), positions=((0.0, 0.0, 0.0),))
     service.add_structure(document, host)
     document.project.host_structure_id = host.id
     return service, document, host
@@ -96,11 +97,9 @@ def open_project_with_host(
     ``host`` defaults to :func:`tests.support.structures.host_structure`.
     """
 
-    service = ProjectService()
-    document = service.create_project(tmp_path / filename, name)
-    host = host_structure() if host is None else host
-    service.add_structure(document, host)
-    document.project.host_structure_id = host.id
+    service, document, host = project_with_host(
+        tmp_path, name, filename=filename, host=host_structure() if host is None else host
+    )
     window._document = document
     window._refresh_ui_after_project_change()
     return service, document, host

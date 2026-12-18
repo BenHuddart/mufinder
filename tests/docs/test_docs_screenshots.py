@@ -4,10 +4,9 @@ The screenshots are not committed, so the only check that a page can build is
 that the renderer still writes every image the pages reference. The renderer
 runs in subprocesses: importing ``docs_screenshots.render`` configures Qt, VTK
 and the settings directories before importing them, which must not leak into
-the test session. ``--list`` gives the registry's screenshot names, and each
-example module is rendered in one process with ``--example``, so its projects
-are built once per render worker and shared by that worker's scenes, and
-``pytest-xdist`` spreads the examples across test workers.
+the test session. Batch the --list queries in one isolated process per worker.
+Reuse a complete matching local documentation render or render each example
+from scratch. Both paths check every registered image with Qt.
 """
 
 from __future__ import annotations
@@ -21,6 +20,8 @@ import sys
 import pytest
 import yaml
 from PySide6.QtGui import QImage
+
+from scripts.docs_screenshots.stamp import can_reuse_render
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -54,21 +55,29 @@ def _examples() -> list[str]:
     return sorted(path.stem for path in EXAMPLES_ROOT.glob("*.py") if path.stem != "__init__")
 
 
-def _listed(*arguments: str) -> list[str]:
+@pytest.fixture(scope="module")
+def listings() -> dict[str, list[str]]:
+    count = _ci_screenshot_shards()
+    queries = {
+        "all": [],
+        **{example: ["--example", example] for example in _examples()},
+        **{str(i): ["--shard", f"{i}/{count}"] for i in range(1, count + 1)},
+    }
     completed = subprocess.run(
-        [sys.executable, str(SCRIPT), "--list", *arguments],
+        [sys.executable, "-m", "tests.support.screenshot_lists"],
+        input=json.dumps(queries),
         capture_output=True,
         text=True,
         timeout=LIST_TIMEOUT_S,
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    return completed.stdout.split()
+    return json.loads(completed.stdout)
 
 
-def test_the_pages_reference_exactly_the_screenshots_the_registry_renders() -> None:
+def test_the_pages_reference_exactly_the_screenshots_the_registry_renders(listings) -> None:
     referenced = _referenced_screenshots()
-    rendered = set(_listed())
+    rendered = set(listings["all"])
 
     assert referenced, "no page references a generated screenshot"
     assert referenced <= rendered, (
@@ -79,19 +88,18 @@ def test_the_pages_reference_exactly_the_screenshots_the_registry_renders() -> N
     )
 
 
-@pytest.mark.timeout(0)  # Each registry listing has its own subprocess timeout.
-def test_every_example_module_is_registered() -> None:
-    per_example = [name for example in _examples() for name in _listed("--example", example)]
+def test_every_example_module_is_registered(listings) -> None:
+    per_example = [name for example in _examples() for name in listings[example]]
 
-    assert sorted(per_example) == sorted(_listed()), (
+    assert sorted(per_example) == sorted(listings["all"]), (
         "an example module is missing from the registry"
     )
 
 
-def test_the_recorded_durations_cover_exactly_the_registry() -> None:
+def test_the_recorded_durations_cover_exactly_the_registry(listings) -> None:
     recorded = json.loads(DURATIONS.read_text(encoding="utf-8"))
 
-    assert list(recorded) == _listed(), (
+    assert list(recorded) == listings["all"], (
         "durations.json is out of step with the registry; record the new screenshots with "
         "python scripts/render_docs_screenshots.py --store-durations NAME ..."
     )
@@ -114,13 +122,12 @@ def _ci_screenshot_shards() -> int:
     return len(shards)
 
 
-@pytest.mark.timeout(0)  # Each registry listing has its own subprocess timeout.
-def test_the_ci_shards_render_every_screenshot_exactly_once() -> None:
+def test_the_ci_shards_render_every_screenshot_exactly_once(listings) -> None:
     count = _ci_screenshot_shards()
-    shards = [_listed("--shard", f"{shard}/{count}") for shard in range(1, count + 1)]
+    shards = [listings[str(shard)] for shard in range(1, count + 1)]
 
     assert all(shards), "a CI shard renders no screenshot"
-    assert sorted(name for shard in shards for name in shard) == sorted(_listed())
+    assert sorted(name for shard in shards for name in shard) == sorted(listings["all"])
 
 
 def test_a_shard_out_of_range_is_refused() -> None:
@@ -136,12 +143,30 @@ def test_a_shard_out_of_range_is_refused() -> None:
     assert "--shard: shard 5 is not between 1 and 4" in completed.stderr
 
 
+@pytest.fixture(scope="module")
+def local_render(listings) -> Path | None:
+    output = DOCS_ROOT / "_generated" / "screenshots"
+    filenames = [f"{name}{IMAGE_SUFFIX}" for name in listings["all"]]
+    return output if can_reuse_render(PROJECT_ROOT, output, filenames) else None
+
+
 @pytest.mark.gui
 @pytest.mark.screenshots
 @pytest.mark.timeout(0)  # The subprocess timeout below scales with the scene count.
 @pytest.mark.parametrize("example", _examples())
-def test_the_renderer_renders_every_scene_of_an_example(example: str, tmp_path: Path) -> None:
-    names = _listed("--example", example)
+def test_the_renderer_renders_every_scene_of_an_example(
+    example: str, tmp_path: Path, listings, local_render
+) -> None:
+    names = listings[example]
+    if local_render is None:
+        _render_example(example, names, tmp_path)
+    for name in names:
+        image = QImage(str((local_render or tmp_path) / f"{name}{IMAGE_SUFFIX}"))
+        assert not image.isNull(), name
+        assert min(image.width(), image.height()) >= 64, name
+
+
+def _render_example(example: str, names: list[str], tmp_path: Path) -> None:
     timeout = PROJECT_BUILD_TIMEOUT_S + SCENE_TIMEOUT_S * len(names)
 
     completed = subprocess.run(
@@ -156,7 +181,3 @@ def test_the_renderer_renders_every_scene_of_an_example(example: str, tmp_path: 
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
         f"{name}{IMAGE_SUFFIX}" for name in names
     )
-    for name in names:
-        image = QImage(str(tmp_path / f"{name}{IMAGE_SUFFIX}"))
-        assert not image.isNull(), name
-        assert min(image.width(), image.height()) >= 64, name

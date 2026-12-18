@@ -26,7 +26,7 @@ from mufinder.app.workflow_controllers import (
     QuantumCorrectionsController,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.services.project_service import ProjectService, UnsavedChanges
+from mufinder.services.project_service import ProjectService
 from tests.support.jobs import set_job_state
 from tests.support.main_window import (
     fake_local_submission,
@@ -38,7 +38,9 @@ from tests.support.submission_snapshot import (
     accepted_summary,
     expected_accepted,
     ProjectSnapshot,
-    accept_cluster_dialog,
+    refuse_cluster_submission,
+    submission_rows,
+    assert_unchanged,
     cancel_submission,
     quiet_messages,
     reach_the_remote_check,
@@ -123,15 +125,6 @@ def _run(window: MainWindow, workflow: str, keys: list[str], target: str) -> Non
     signal.emit(list(keys))
 
 
-def _assert_unchanged(before: ProjectSnapshot, window: MainWindow) -> None:
-    after = ProjectSnapshot.take(window)
-    assert after.files == before.files
-    assert after.model == before.model
-    assert after.journal == before.journal
-    assert after.unsaved is before.unsaved is UnsavedChanges.NONE
-
-
-_ROWS = {"ready": [0], "ended": [1], "mixed": [0, 1]}
 _WORKFLOWS = ["muon", "quantum"]
 
 
@@ -140,22 +133,23 @@ _WORKFLOWS = ["muon", "quantum"]
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows", list(_ROWS))
 @pytest.mark.parametrize("target", ["local", "alpha"])
 @pytest.mark.parametrize("workflow", _WORKFLOWS)
 def test_a_run_cancelled_at_its_dialog_changes_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow, target, rows
+    main_window, tmp_path: Path, subtests, workflow, target
 ) -> None:
     window = main_window
     keys = _project(window, tmp_path, workflow)
     before = ProjectSnapshot.take(window)
-    opened = cancel_submission(window, monkeypatch, target)
+    for rows, selected in submission_rows(keys).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            opened = cancel_submission(window, patch, target)
 
-    _run(window, workflow, [keys[index] for index in _ROWS[rows]], target)
+            _run(window, workflow, selected, target)
 
-    assert opened == ["local" if target == "local" else "cluster"]
-    _assert_unchanged(before, window)
-    assert _controller(window, workflow).planned_jobs() == ()
+            assert opened == ["local" if target == "local" else "cluster"]
+            assert_unchanged(before, window)
+            assert _controller(window, workflow).planned_jobs() == ()
 
 
 @pytest.mark.parametrize("target", ["local", "alpha"])
@@ -172,7 +166,7 @@ def test_a_resubmit_cancelled_at_its_dialog_changes_nothing(
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     assert opened == ["local" if target == "local" else "cluster"]
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 @pytest.mark.parametrize("target", ["local", "alpha"])
@@ -199,7 +193,7 @@ def test_an_edited_quantum_corrections_row_cancelled_at_its_dialog_changes_nothi
     _run(window, "quantum", [ready, completed_key], target)
 
     assert opened == ["local" if target == "local" else "cluster"]
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
     assert job.status == JobStatus.COMPLETED
 
 
@@ -208,30 +202,26 @@ def test_an_edited_quantum_corrections_row_cancelled_at_its_dialog_changes_nothi
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows", list(_ROWS))
 @pytest.mark.parametrize("refusal", ["no credentials", "connection failed"])
 @pytest.mark.parametrize("workflow", _WORKFLOWS)
 def test_a_cluster_run_refused_before_its_batch_changes_nothing(
-    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow, refusal, rows
+    main_window, tmp_path: Path, subtests, workflow, refusal
 ) -> None:
     window = main_window
     keys = _project(window, tmp_path, workflow, ended_target="alpha")
     before = ProjectSnapshot.take(window)
-    shown = quiet_messages(monkeypatch)
-    accept_cluster_dialog(window, monkeypatch, credentials=refusal != "no credentials")
-    if refusal == "connection failed":
+    for rows, selected in submission_rows(keys).items():
+        with subtests.test(rows=rows), pytest.MonkeyPatch.context() as patch:
+            shown = refuse_cluster_submission(window, patch, refusal)
 
-        def refuse(*_args, **_kwargs):
-            raise ConnectionError("host unreachable")
+            _run(window, workflow, selected, "alpha")
 
-        monkeypatch.setattr(window._jobs, "_connect_to_cluster_with_trust", refuse)
-
-    _run(window, workflow, [keys[index] for index in _ROWS[rows]], "alpha")
-
-    assert (
-        "Missing credentials" if refusal == "no credentials" else "Cluster connection failed"
-    ) in shown
-    _assert_unchanged(before, window)
+            assert (
+                "Missing credentials"
+                if refusal == "no credentials"
+                else "Cluster connection failed"
+            ) in shown
+            assert_unchanged(before, window)
 
 
 @pytest.mark.parametrize("answer", ["no", "no_to_all"])
@@ -248,7 +238,7 @@ def test_a_cluster_run_whose_overwrite_prompts_are_declined_changes_nothing(
     _run(window, workflow, keys, "alpha")
 
     assert batches == []
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 @pytest.mark.parametrize("workflow", _WORKFLOWS)
@@ -271,7 +261,7 @@ def test_a_cluster_run_with_no_output_directory_changes_nothing(
 
     assert "Missing job directories" in shown
     assert batches == []
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 @pytest.mark.parametrize("workflow", _WORKFLOWS)
@@ -293,7 +283,7 @@ def test_a_resubmit_whose_previous_output_cannot_be_cleared_changes_nothing(
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     assert "Previous output not cleared" in shown
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +440,7 @@ def test_a_write_that_fails_once_accepted_keeps_the_previous_output(
     assert submitted == []
     assert "Jobs not started" in shown
     assert output.read_text(encoding="utf-8") == "the previous run's output\n"
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 def test_an_accepted_start_again_clears_the_previous_output_after_the_new_inputs(
@@ -496,7 +486,7 @@ def test_a_start_again_job_left_out_for_its_output_keeps_its_row_as_it_was(
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     assert job.label == "an earlier name"
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)
 
 
 def test_a_failure_after_the_inputs_are_written_takes_them_back(
@@ -520,4 +510,4 @@ def test_a_failure_after_the_inputs_are_written_takes_them_back(
 
     assert submitted == []
     assert "Jobs not started" in shown
-    _assert_unchanged(before, window)
+    assert_unchanged(before, window)

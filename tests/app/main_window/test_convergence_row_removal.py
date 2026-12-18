@@ -82,7 +82,7 @@ def _several_rows_keep(kind: str) -> str:
 def _finished_page(window: MainWindow, tmp_path: Path, kind: str) -> tuple[SweepPage, dict]:
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
-    return page, finish_sweep(window, page)
+    return page, finish_sweep(page)
 
 
 def _job_folder(window: MainWindow, page: SweepPage, job: Job) -> Path:

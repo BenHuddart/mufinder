@@ -1,7 +1,7 @@
 """Sweep rows keep their results while the sweep list changes, on both sweep pages.
 
 Each test runs a sweep through :func:`tests.support.convergence_sweeps.finish_sweep`
-in a ``MainWindow``, then changes the page's list as the user would: Add,
+on its own or in a ``MainWindow``, then changes the page's list as the user would: Add,
 the generator, an in-place edit, a removal. A row whose value
 is in the sweep on show shows its job;
 any other row reads ``ready``. The generator only adds values not listed yet,
@@ -37,6 +37,7 @@ from tests.support.convergence_sweeps import (
     change_host,
     click_remove,
     finish_sweep,
+    standalone_sweep,
     sweep_page,
 )
 from tests.support.main_window import open_project_with_host
@@ -48,7 +49,7 @@ SWEEPS = ("cutoff", "kpoint")
 def _finished_page(window: MainWindow, tmp_path, kind: str) -> tuple[SweepPage, dict[Any, Job]]:
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, kind)
-    return page, finish_sweep(window, page)
+    return page, finish_sweep(page)
 
 
 def _row_texts(page: SweepPage) -> dict[Any, tuple[str, str, str]]:
@@ -104,9 +105,10 @@ def _generate(page: SweepPage, monkeypatch: pytest.MonkeyPatch, keys: tuple[Any,
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_adding_a_value_keeps_the_finished_rows_and_examine(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     assert page.view._examine_button.isEnabled()
 
     _add(page, monkeypatch, page.extra)
@@ -119,9 +121,10 @@ def test_adding_a_value_keeps_the_finished_rows_and_examine(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_generating_values_keeps_the_finished_rows(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     _generate(page, monkeypatch, (page.finished[0], page.extra, page.another))
 
     assert list(_row_texts(page)) == [*page.finished, page.extra, page.another]
@@ -133,9 +136,10 @@ def test_generating_values_keeps_the_finished_rows(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_generating_below_inside_and_above_the_list_adds_only_new_values_in_order(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     _add(page, monkeypatch, page.extra)
     configured = {**view._effective_params_for_key(page.extra), "max_scf_cycles": 77}
@@ -168,9 +172,10 @@ def test_generating_below_inside_and_above_the_list_adds_only_new_values_in_orde
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_add_puts_a_value_below_the_list_first(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
 
     _add(page, monkeypatch, page.below)
     _add(page, monkeypatch, page.between)
@@ -183,9 +188,10 @@ def test_add_puts_a_value_below_the_list_first(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_an_edited_row_sorted_by_an_add_is_removed_by_its_own_x(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     _add(page, monkeypatch, page.extra)
     (row,) = view._rows_for_keys((page.extra,))
@@ -203,9 +209,10 @@ def test_an_edited_row_sorted_by_an_add_is_removed_by_its_own_x(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_an_edited_row_stays_put_until_the_next_add(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     _add(page, monkeypatch, page.extra)
     (row,) = view._rows_for_keys((page.extra,))
@@ -222,9 +229,10 @@ def test_an_edited_row_stays_put_until_the_next_add(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_repeated_value_keeps_its_job_on_the_finished_row_through_a_sort(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     first = page.finished[0]
     _add(page, monkeypatch, page.extra)
@@ -245,9 +253,10 @@ def test_a_repeated_value_keeps_its_job_on_the_finished_row_through_a_sort(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_the_selection_and_row_buttons_move_with_their_rows(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     last = page.finished[-1]
     view.select_rows_for_keys((last,))
@@ -299,9 +308,10 @@ def test_a_project_saved_with_replace_ticked_generates_without_replacing(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_editing_an_unsubmitted_row_in_place_keeps_the_finished_rows(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     _add(page, monkeypatch, page.extra)
     view = page.view
 
@@ -315,9 +325,10 @@ def test_editing_an_unsubmitted_row_in_place_keeps_the_finished_rows(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_a_finished_row_stays_locked_while_the_list_has_an_added_value(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    finish_sweep(page)
     _add(page, monkeypatch, page.extra)
     view = page.view
 
@@ -350,9 +361,10 @@ def test_removing_rows_while_a_value_is_unsaved_keeps_the_other_finished_rows(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_jobs_for_keys_finds_the_finished_rows_while_the_list_has_an_added_value(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     _add(page, monkeypatch, page.extra)
     first = page.finished[0]
 
@@ -473,9 +485,10 @@ def test_a_run_sweep_keeps_its_name_whatever_name_the_form_saved(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_an_added_row_edited_to_a_finished_value_stays_editable(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     _add(page, monkeypatch, page.extra)
     view = page.view
     first = page.finished[0]
@@ -556,9 +569,10 @@ def _button(page: SweepPage, row: int, column: int):
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_an_edited_rows_x_removes_that_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, confirmed_destructive_actions
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     _add(page, monkeypatch, page.extra)
     added_row = view._table.rowCount() - 1
@@ -575,9 +589,10 @@ def test_an_edited_rows_x_removes_that_row(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_an_edited_rows_x_removes_that_row_after_another_is_added(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     _add(page, monkeypatch, page.extra)
     edited_row = view._table.rowCount() - 1
@@ -594,9 +609,10 @@ def test_an_edited_rows_x_removes_that_row_after_another_is_added(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_an_edited_rows_configure_opens_that_row(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    finish_sweep(page)
     view = page.view
     _add(page, monkeypatch, page.extra)
     added_row = view._table.rowCount() - 1
@@ -639,14 +655,15 @@ def _press(page: SweepPage, how: str, row: int) -> None:
 @pytest.mark.parametrize("how", ["x", "delete", "backspace", "remove_selected"])
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_a_repeated_value_removes_that_row_only(
-    main_window,
+    qapp,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
     how: str,
     confirmed_destructive_actions,
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     repeat_row = _with_repeat(page, monkeypatch)
     cancelled: list[object] = []
@@ -662,14 +679,15 @@ def test_removing_a_repeated_value_removes_that_row_only(
     ]
     _assert_finished_rows_kept(page, jobs)
     assert cancelled == []
-    assert all(job.id in main_window._document.jobs for job in jobs.values())
+    assert all(job.id in page.document.jobs for job in jobs.values())
 
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_removing_the_original_of_a_repeated_value_leaves_the_repeat_ready(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    jobs = finish_sweep(page)
     view = page.view
     _with_repeat(page, monkeypatch)
     first, *rest = page.finished
@@ -686,9 +704,10 @@ def test_removing_the_original_of_a_repeated_value_leaves_the_repeat_ready(
 
 @pytest.mark.parametrize("kind", SWEEPS)
 def test_configure_on_a_repeated_value_says_so_and_changes_nothing(
-    main_window, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    page, _jobs = _finished_page(main_window, tmp_path, kind)
+    page = standalone_sweep(tmp_path, kind)
+    finish_sweep(page)
     view = page.view
     repeat_row = _with_repeat(page, monkeypatch)
     opened: list[tuple[Any, ...]] = []
@@ -1033,9 +1052,7 @@ def test_a_cutoff_typed_with_many_figures_keeps_its_job_and_parameters_through_a
     open_project_with_host(window, tmp_path)
     page = sweep_page(window, "cutoff")
     run = 500.123456789
-    jobs = finish_sweep(
-        window, page, keys=(300.0, run), row_parameters={run: {"max_scf_cycles": 77}}
-    )
+    jobs = finish_sweep(page, keys=(300.0, run), row_parameters={run: {"max_scf_cycles": 77}})
     # An unrun row edited in place to a cutoff with many figures, then configured.
     view = page.view
     other_xc = "PBE" if view._default_params["xc_functional"] != "PBE" else "LDA"

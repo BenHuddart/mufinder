@@ -600,8 +600,9 @@ def test_escape_hands_on_a_view_change_that_has_not_settled(qapp) -> None:
     assert [state["current_tab"] for state in emitted] == [1]
 
 
+@pytest.mark.parametrize("stage", ["grid", "mesh"])
 def test_escape_stops_the_potential_calculation_before_the_dialog_is_deleted(
-    qapp, monkeypatch
+    qapp, monkeypatch, stage
 ) -> None:
     """Escape deletes the dialog, and Qt aborts the process if a running thread goes with it.
 
@@ -609,23 +610,33 @@ def test_escape_stops_the_potential_calculation_before_the_dialog_is_deleted(
     running when Escape is pressed.
     """
 
-    real_potential_grid = uep_wizard_module.potential_grid
+    calculation = potential_grid if stage == "grid" else extract_isosurface
     started = threading.Event()
 
-    def potential_grid_until_interrupted(field):
+    def finish_on_interruption(*args, **kwargs):
         started.set()
         while not QThread.currentThread().isInterruptionRequested():
             threading.Event().wait(0.005)
-        return real_potential_grid(field)
+        return calculation(*args, **kwargs)
 
-    monkeypatch.setattr(uep_wizard_module, "potential_grid", potential_grid_until_interrupted)
     dialog = _si2_dialog()
     dialog.show()
-    dialog._tabs.setCurrentWidget(dialog._potential_tab)
-    thread = dialog._isosurface_grid_thread
+    if stage == "grid":
+        monkeypatch.setattr(uep_wizard_module, "potential_grid", finish_on_interruption)
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        thread = dialog._isosurface_grid_thread
+    else:
+        dialog._apply_potential_grid_cache(potential_grid(dialog._field))
+        monkeypatch.setattr(uep_wizard_module, "extract_isosurface", finish_on_interruption)
+        dialog._start_isosurface_mesh_calculation(2.0)
+        thread = dialog._isosurface_mesh_thread
     assert thread is not None
     assert started.wait(10)
     # A direct connection runs on the calculation's thread as it finishes, whatever loop runs here.
+    ready = thread.grid_ready if stage == "grid" else thread.mesh_ready
+    results = []
+    thread.failed.connect(lambda *args: results.append(args), Qt.ConnectionType.DirectConnection)
+    ready.connect(lambda *args: results.append(args), Qt.ConnectionType.DirectConnection)
     finished: list[bool] = []
     thread.finished.connect(lambda: finished.append(True), Qt.ConnectionType.DirectConnection)
 
@@ -633,6 +644,7 @@ def test_escape_stops_the_potential_calculation_before_the_dialog_is_deleted(
 
     # Escape joined the thread: it has finished, whether or not it is deleted yet.
     assert finished == [True]
+    assert results == []
     assert not shiboken6.isValid(thread) or thread.isFinished()
 
 

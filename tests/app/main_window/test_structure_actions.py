@@ -275,6 +275,7 @@ def test_host_page_spin_edit_reaches_the_document(main_window, tmp_path: Path) -
     _, document, host = open_project_with_host(
         window, tmp_path, host=host_structure(species=["Fe"], positions=[(0.0, 0.0, 0.0)])
     )
+    select_route(window, "host_structure")
     (atoms,) = [
         table for table in window.findChildren(QTableWidget) if table.accessibleName() == "Atoms"
     ]
@@ -294,6 +295,7 @@ def test_host_page_spin_on_a_later_atom_puts_the_moment_on_that_atom(
     _, document, host = open_project_with_host(
         window, tmp_path, host=host_structure(species=["F", "Co"])
     )
+    select_route(window, "host_structure")
     (atoms,) = [
         table for table in window.findChildren(QTableWidget) if table.accessibleName() == "Atoms"
     ]
@@ -330,6 +332,7 @@ def test_a_spin_typed_on_a_moved_host_keeps_the_mark_on_its_magnetic_results(
     )
     window._document = document
     window._refresh_ui_after_project_change()
+    select_route(window, "host_structure")
     (atoms,) = [
         table for table in window.findChildren(QTableWidget) if table.accessibleName() == "Atoms"
     ]
@@ -376,6 +379,7 @@ def _assert_built_model_kept(window, document, host, built) -> None:
 def test_host_page_spin_edit_keeps_a_built_magnetic_model(main_window, tmp_path: Path) -> None:
     window = main_window
     document, host, built = _open_project_with_a_built_model(window, tmp_path)
+    select_route(window, "host_structure")
     (atoms,) = [
         table for table in window.findChildren(QTableWidget) if table.accessibleName() == "Atoms"
     ]
@@ -398,6 +402,7 @@ def test_host_page_propagation_edit_keeps_a_built_magnetic_model(
 ) -> None:
     window = main_window
     document, host, built = _open_project_with_a_built_model(window, tmp_path)
+    select_route(window, "host_structure")
     (k_c,) = [
         edit
         for edit in window.findChildren(DecimalLineEdit)

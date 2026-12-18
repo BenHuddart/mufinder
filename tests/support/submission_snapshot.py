@@ -242,6 +242,27 @@ def accept_cluster_dialog(
     )
 
 
+def submission_rows(keys: Sequence) -> dict[str, list]:
+    """The three selections on a reopened project, each tried against the same snapshot."""
+    ready, ended = keys
+    return {"ready": [ready], "ended": [ended], "mixed": [ready, ended]}
+
+
+def refuse_cluster_submission(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> list[str]:
+    """Accept the dialog but refuse credentials or the connection. Record the warnings."""
+    shown = quiet_messages(monkeypatch)
+    accept_cluster_dialog(window, monkeypatch, credentials=refusal != "no credentials")
+    if refusal == "connection failed":
+
+        def refuse(*_args, **_kwargs):
+            raise ConnectionError("host unreachable")
+
+        monkeypatch.setattr(window._jobs, "_connect_to_cluster_with_trust", refuse)
+    return shown
+
+
 def reach_the_remote_check(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, *, answer: str, existing: bool = True
 ) -> list[list[dict]]:

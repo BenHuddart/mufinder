@@ -56,3 +56,12 @@ def test_settings_resolve_under_the_test_temp_dir(
     resolved = Path(factory().fileName()).resolve()
 
     assert resolved.is_relative_to(tmp_path.resolve()), resolved
+
+
+def test_catalog_has_its_own_empty_directory_per_test(tmp_path, tmp_path_factory):
+    from mufinder.castep_setup import managed_keywords_json_path
+
+    directory = managed_keywords_json_path().parent.resolve()
+    assert directory.is_relative_to(tmp_path_factory.getbasetemp().resolve())
+    assert not directory.is_relative_to(tmp_path.resolve())
+    assert not list(directory.iterdir())

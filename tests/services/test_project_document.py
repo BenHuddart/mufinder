@@ -53,6 +53,8 @@ def test_hyperfine_coupling_row_lookups_resolve_site_labels_and_charge_suffixes(
             "job_ids_by_label": {
                 primary_key: str(primary.id),
                 second_key: str(second_charge.id),
+                # A second binding must not replace the label that job_row_label sees.
+                str(site_b.id): str(primary.id),
             }
         },
     )

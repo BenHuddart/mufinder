@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import threading
 import time
+from unittest.mock import Mock
 
 import paramiko
 import pytest
@@ -1550,6 +1551,32 @@ def start_ssh_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # noqa: 
     yield start
     for server in servers:
         server.close()
+
+
+def test_server_closes_a_transport_that_finishes_negotiating_during_shutdown(monkeypatch):
+    # Hold the last handshake until close() waits for the listener, so the
+    # transport cannot be in the list when shutdown begins.
+    negotiated = threading.Event()
+    transport = Mock(spec=paramiko.Transport)
+
+    def serve(server):
+        if negotiated.wait(5):
+            server._transports.append(transport)
+
+    monkeypatch.setattr(LocalSSHServer, "_serve", serve)
+    server = LocalSSHServer()
+    listener = server._listener_thread
+    assert listener is not None
+    join = listener.join
+
+    def finish_handshake(timeout):
+        negotiated.set()
+        join(timeout)
+
+    monkeypatch.setattr(listener, "join", finish_handshake)
+    server.close()
+    assert not listener.is_alive()
+    transport.close.assert_called_once_with()
 
 
 def _trusting_connection(config: ClusterConfig, **servers: LocalSSHServer) -> SSHConnection:

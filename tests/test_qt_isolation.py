@@ -102,3 +102,39 @@ def test_the_per_test_clean_up_keeps_the_desktop_widget_qt_made(qapp) -> None:
     # Qt goes on using the same widget, rather than reading a deleted one.
     leave_a_child_with_a_cursor()
     assert _desktop_widgets() == desktop
+
+
+def test_theme_restoration_waits_for_the_last_window_to_be_deleted(
+    qapp, request, _after_qt_cleanup
+) -> None:
+    from PySide6.QtGui import QFont, QPalette
+    from PySide6.QtWidgets import QToolTip
+
+    from mufinder.app import theme
+
+    sheet = qapp.styleSheet()
+    font = QFont(qapp.font())
+    palette = QPalette(qapp.palette())
+    tooltip = QPalette(QToolTip.palette())
+    original = theme.current_palette()
+    mode = theme.THEME_DARK if original.mode == theme.THEME_LIGHT else theme.THEME_LIGHT
+    at_deletion = []
+
+    # Register first so this runs after the restore_app_theme callback.
+    @_after_qt_cleanup.callback
+    def check_restored():
+        assert not shiboken6.isValid(window)
+        assert at_deletion == [mode]
+        assert theme.current_palette() == original
+        assert qapp.styleSheet() == sheet
+        assert qapp.font() == font
+        assert qapp.palette() == palette
+        assert QToolTip.palette() == tooltip
+        assert theme._FOCUS_RING_TRACKER is None
+        assert theme._TABLE_CORNER_STYLER is None
+
+    request.getfixturevalue("restore_app_theme")
+    theme.apply_theme(qapp, mode)
+    window = QWidget()
+    window.destroyed.connect(lambda: at_deletion.append(theme.current_palette().mode))
+    window.show()

@@ -164,3 +164,22 @@ def test_navigator_route_alias_resolves_parent_route() -> None:
 
     with pytest.raises(ValueError, match="Navigator route"):
         registry.register("bad_nav", page, navigator_route="   ")
+
+
+def test_existing_magnetic_page_is_shared_by_all_three_routes(qapp):
+    from unittest.mock import Mock
+    from mufinder.app.magnetic_field_widget import MagneticFieldWidget
+    from mufinder.app.polarisation_controller import register_magnetic_fields_routes
+
+    registry = PageRegistry(fallback=object())
+    view = MagneticFieldWidget()
+    fields, polarisation = Mock(), Mock()
+    register_magnetic_fields_routes(registry, view, fields, polarisation)
+    for route, tab in (
+        ("polarisation", "polarisation"),
+        ("magnetic_fields", "local_fields"),
+        ("magnetic_fields:polarisation", "polarisation"),
+    ):
+        assert registry.activate(route) is view
+        assert view.active_tab_key() == tab
+    assert fields.refresh_view.call_count == polarisation.refresh_view.call_count == 3

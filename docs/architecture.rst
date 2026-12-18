@@ -347,8 +347,9 @@ defined by two of these modules, and a pinned count may only fall.
      - The navigator's ``PageStack`` and the layout shared by its pages.
        The main window attaches the empty stack to the window before
        ``PageStack.add_page`` builds each page with the stack as its parent.
-       Insertion order sets the page order. Energy Barriers is built on
-       first use and inserted before the Journal.
+       A page built on first use is inserted before its next eager neighbour
+       so the order is independent of the order of visits. Energy Barriers
+       goes before the Journal.
 
        The header every stage page and the Journal open with (``PageHeader``): the
        page's title over the line saying what it is for, with an optional
@@ -556,6 +557,16 @@ defined by two of these modules, and a pinned count may only fall.
        action checked. Hiding the navigator while it has
        focus moves focus to the page; showing it focuses its list. The main
        window builds it and wires it; it holds no other logic for the panel.
+   * - ``mufinder.app.project_pages``
+     - ``ProjectPages`` keeps the Host Structure, Muon Generation, Muon Sites
+       and Magnetic Fields pages that the window has built. Each starts from
+       the current document on first use. Muon Generation applies the saved
+       form to the host at project open, then applies any host switches in
+       order so the selected element and spacing follow the host. Both Magnetic Fields tabs share a
+       page. Each of these pages and its tabs precede the Job Dashboard in
+       the window's Tab order. A dashboard refresh, project change or shutdown updates or closes
+       only pages that exist. Job controllers stay registered even when their
+       pages have never been shown, so completion and recovery still work.
    * - ``mufinder.app.page_registry``
      - The declarative navigator route-to-page registry (``PageRegistry``,
        ``PageEntry``): maps static routes (route strings or ``WorkflowStage``
@@ -1038,6 +1049,11 @@ defined by two of these modules, and a pinned count may only fall.
        row's job, how a row's job config is built and expanded, and how its
        definition is registered and which stored sources it reads back
        (``stored_source_keys``).
+   * - ``mufinder.app.convergence_pages``
+     - ``bind_sweep_page`` builds the matching controller for a cutoff or
+       k-point page. The controller connects the form, row, simulation cell
+       and sweep tab signals. The window supplies dialogs, dashboard callbacks
+       and the shared job menu actions.
    * - ``mufinder.app.workflow_controllers.sweep_convergence``
      - The cycle the two convergence sweeps share
        (``SweepConvergenceController``), including storing a configured
@@ -4593,9 +4609,10 @@ options, for their choice, for losing focus and for being enabled, shown or
 hidden: no other widget and nothing application-wide. A group's options are
 removed together.
 
-Main windows and their workflow pages keep the order their controls were made
-in, which meets the baseline; the job dashboard's header strip, whose buttons
-come and go, calls ``set_screen_tab_order`` with ``followed_by`` itself.
+The main window uses creation order for pages built at startup.
+``ProjectPages`` calls ``set_screen_tab_order`` with ``followed_by`` to place
+each page built on first use and its tab contents before the job dashboard.
+The dashboard's header strip repeats this step as its buttons come and go.
 
 ``tests/app/test_keyboard_baseline.py`` builds every ``QDialog`` subclass in
 ``mufinder.app`` and opens every workflow page and the job dashboard, walks

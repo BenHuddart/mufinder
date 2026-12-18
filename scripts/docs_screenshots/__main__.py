@@ -1,7 +1,7 @@
 """The command line: ``python scripts/render_docs_screenshots.py [--example NAME] [--shard K/N] [--jobs N] [--scene-timeout S] [NAME ...]``.
 
 With no names, no ``--example`` and no ``--shard`` every screenshot is
-rendered, and the output directory's ``.stamp`` is touched once they all are.
+rendered, and the output directory's ``.stamp`` records the completed render.
 ``--shard K/N`` renders the K-th of N shares of the selection, the split CI's
 screenshot jobs use. Several screenshots are shared out between ``--jobs``
 worker processes the same way, each rendering its share as a run with names
@@ -22,6 +22,7 @@ import faulthandler
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 # The render module configures Qt and VTK, so it is imported before them.
@@ -35,12 +36,12 @@ from .render import (
 )
 from .registry import EXAMPLES, SCREENSHOTS
 from .shards import load_durations, parse_shard, partition, store_durations
+from .stamp import publish_render, render_inputs
 from .watchdog import scene_deadline
 from .workers import DONE_FILE_OPTION, record_done, render_shares
 
 from PySide6.QtWidgets import QApplication
 
-STAMP_NAME = ".stamp"
 SCRIPT = Path(__file__).resolve().parents[1] / "render_docs_screenshots.py"
 DEFAULT_JOBS = min(4, os.cpu_count() or 1)
 # The slowest scene takes about 15 s and a worker's first scene of a project
@@ -135,6 +136,21 @@ def _run(argv: list[str] | None) -> int:
         parser.error("--jobs must be at least 1")
     output: Path = args.output
     output.mkdir(parents=True, exist_ok=True)
+    if args.example or args.names or args.shard:
+        return _render_selection(names, output, args)
+
+    # A clean directory proves that this invocation wrote exactly the registered
+    # images, even when the destination still holds scenes from another branch.
+    inputs = render_inputs(SCRIPT.parents[1])
+    with TemporaryDirectory(dir=output) as staging:
+        staged = Path(staging)
+        if _render_selection(names, staged, args):
+            return 1
+        publish_render(inputs, staged, output, [f"{name}{IMAGE_SUFFIX}" for name in names])
+    return 0
+
+
+def _render_selection(names: list[str], output: Path, args: argparse.Namespace) -> int:
     jobs = 1 if args.store_durations else min(args.jobs, len(names))
     if jobs > 1:
         if not _render_in_workers(names, output, jobs, args.scene_timeout):
@@ -143,10 +159,6 @@ def _run(argv: list[str] | None) -> int:
         seconds = _render_here(names, output, args.scene_timeout, args.done_file)
         if args.store_durations:
             store_durations(seconds, list(SCREENSHOTS))
-    if not (args.example or args.names or args.shard):
-        # A full render marks the output complete; ``make docs`` renders again
-        # only once a source is newer than this stamp.
-        (output / STAMP_NAME).touch()
     return 0
 
 

@@ -56,7 +56,10 @@ def test_building_the_window_renders_no_viewer(qapp, renders: Counter) -> None:
         window.show()
         qapp.processEvents()
 
-        assert window.findChildren(AtomicStructureViewer)
+        assert not window.findChildren(AtomicStructureViewer)
+        viewer = window._host_structure_view._viewer
+        qapp.processEvents()
+        assert viewer in window.findChildren(AtomicStructureViewer)
         assert sum(renders.values()) == 0
     finally:
         window.close()
@@ -70,11 +73,12 @@ def test_building_the_window_creates_no_render_window_until_a_viewer_page_shows(
     try:
         window.show()
         qapp.processEvents()
-        assert window.findChildren(AtomicStructureViewer)
+        assert not window.findChildren(AtomicStructureViewer)
         assert interactors == []
 
         open_project_with_host(window, tmp_path)
         qapp.processEvents()
+        assert not window.findChildren(AtomicStructureViewer)
         assert interactors == []
 
         select_route(window, "host_structure")
