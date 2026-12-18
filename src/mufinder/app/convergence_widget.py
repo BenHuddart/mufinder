@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 from mufinder.app.convergence_types import CUTOFF_KEY_CODEC, CUTOFF_RANGE_EV
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.castep_io.gui_metadata import infer_task
 
 _DEFAULT_CUTOFF_RANGE: Mapping[str, object] = {
@@ -171,7 +173,7 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
     _DEFAULT_RANGE_STATE = _DEFAULT_CUTOFF_RANGE
     _REMOVE_SIGNAL = "remove_cutoff_requested"
 
-    _TITLE = "Cutoff Convergence"
+    _TITLE = stage_spec(WorkflowStage.CONVERGENCE_CUTOFF).title
     _SUBTITLE = "Check whether cutoff settings are accurate enough before production runs."
     _SWEEP_GROUP_TITLE = "Cutoff Sweeps"
     _TABLE_NOUN = "Cutoffs"

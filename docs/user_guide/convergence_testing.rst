@@ -15,9 +15,9 @@ functional the sweep was run with.
 In the workflow navigator, ``Convergence Testing`` is a group with two stages
 listed under it:
 
-- ``Cutoff Energy`` opens the ``Cutoff Convergence`` page, which sweeps
+- ``Cutoff Energy`` opens the ``Cutoff Energy`` page, which sweeps
   ``CUT_OFF_ENERGY``;
-- ``K-Point Grid`` opens the ``K-Point Convergence`` page, which sweeps
+- ``K-Point Grid`` opens the ``K-Point Grid`` page, which sweeps
   ``KPOINT_MP_GRID``.
 
 Selecting ``Convergence Testing`` itself opens an overview page that summarizes
@@ -52,7 +52,7 @@ Converge the cutoff first, then the k-point grid: the k-point sweep takes the
 adopted cutoff as its default ``CUT_OFF_ENERGY``.
 
 1. **Open the cutoff sweep.** Select ``Cutoff Energy`` in the navigator (or
-   click ``Open Cutoff Convergence`` on the overview page). In the ``Simulation
+   click ``Open Cutoff Energy`` on the overview page). In the ``Simulation
    cell`` drop-down, leave ``Single unit cell`` selected or choose a saved
    supercell. The cell is the sweep's and is fixed once one of its rows has a
    job.
@@ -110,8 +110,8 @@ The overview page
    The overview of the CoF₂ example (:doc:`/user_guide/examples/cof2`) after adopting a
    cutoff and a grid; the pinned sweeps are illustrative data.
 
-The ``Convergence Testing`` page has two cards, ``Cutoff Convergence`` and
-``K-Point Convergence``. Each card has an ``Open ...`` button that jumps to its
+The ``Convergence Testing`` page has two cards, ``Cutoff Energy`` and
+``K-Point Grid``. Each card has an ``Open …`` button that jumps to its
 sweep page and lists:
 
 - ``Project default`` — the current default cutoff or grid, or ``Not set``;
@@ -141,13 +141,13 @@ The sweep pages
 ---------------
 
 .. figure:: ../_generated/screenshots/cutoff_convergence_page.webp
-   :alt: The Cutoff Convergence page with six cutoff rows from 300 to 800 eV
+   :alt: The Cutoff Energy page with six cutoff rows from 300 to 800 eV
          ready to run.
 
-   The ``Cutoff Convergence`` page of the CoF₂ example with six configured
+   The ``Cutoff Energy`` page of the CoF₂ example with six configured
    cutoffs ready to run.
 
-``Cutoff Convergence`` and ``K-Point Convergence`` share one layout.
+``Cutoff Energy`` and ``K-Point Grid`` share one layout.
 
 ``Project defaults`` strip
    The current ``XC``, ``Cutoff`` and ``K-points`` defaults. Hover a value for
@@ -428,7 +428,7 @@ Generating k-point grids
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. figure:: ../_generated/screenshots/kpoint_convergence_page.webp
-   :alt: The K-Point Convergence page with the grids generated for CoF2
+   :alt: The K-Point Grid page with the grids generated for CoF2
          down to 0.04 Å⁻¹.
 
    Grids generated for CoF₂ with a minimum spacing of 0.04 Å⁻¹.

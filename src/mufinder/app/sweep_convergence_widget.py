@@ -70,6 +70,7 @@ import shiboken6
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import guard_action, run_guarded_action
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.convergence_types import (
     ROWS_FROM_DEFINITION_FIELD,
     SWEEP_FORMS_FIELD,
@@ -93,11 +94,11 @@ from mufinder.app.selection_snapshot import (
 )
 from mufinder.app.table_keyboard import cell_position
 from mufinder.app.theme import (
+    form_spacing,
+    page_margins,
     is_theme_change_event,
     status_brush,
     style_hint_text,
-    style_section_subtitle,
-    style_section_title,
     style_warning_text,
 )
 from mufinder.app.workflow_dialogs import (
@@ -1041,25 +1042,11 @@ class SweepConvergenceWidget(QWidget):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(6)
-
-        header_row = QHBoxLayout()
-        header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(10)
-        title_column = QVBoxLayout()
-        title_column.setContentsMargins(0, 0, 0, 0)
-        title_column.setSpacing(3)
-        title = QLabel(self._TITLE)
-        style_section_title(title)
-        title_column.addWidget(title)
-        subtitle = QLabel(self._SUBTITLE)
-        style_section_subtitle(subtitle)
-        subtitle.setWordWrap(True)
-        title_column.addWidget(subtitle)
-        header_row.addLayout(title_column, 1)
-        header_row.addWidget(self.project_defaults_strip, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(header_row)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+        layout.addWidget(
+            PageHeader(self._TITLE, self._SUBTITLE, trailing=self.project_defaults_strip)
+        )
 
         simulation_row = QHBoxLayout()
         simulation_row.setSpacing(8)

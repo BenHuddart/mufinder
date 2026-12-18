@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from html import escape
-import json
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
@@ -24,20 +24,23 @@ from mufinder.app.convergence_plot import (
     draw_convergence_plot,
     restyle_convergence_plot,
 )
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.theme import (
+    SPACING,
     MuFinderPalette,
     current_palette,
     is_theme_change_event,
     make_empty_state_label,
+    page_margins,
     reading_scroll_area,
     style_hint_text,
-    style_section_subtitle,
-    style_section_title,
 )
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.science.kpoint_grids import format_kpoint_grid, kpoint_count
 from mufinder.services.convergence_defaults import overview_snapshot_sweep_name
-
+from mufinder.services.project_summary import stage_group
 
 _PINNED_PLOT_TITLES = {"cutoff": "Cutoff convergence", "kpoint": "K-point convergence"}
 #: A sweep name longer than about this many average characters is cut short on
@@ -319,27 +322,25 @@ class ConvergenceOverviewWidget(QWidget):
         self._content.setObjectName("convergenceOverviewContent")
         self._scroll.setWidget(self._content)
 
-        self._title = QLabel("Convergence Testing", self._content)
-        style_section_title(self._title)
-
-        self._subtitle = QLabel(
+        self._header = PageHeader(
+            stage_group("convergence").title,
             "Converge the plane-wave cutoff and the k-point grid before the muon workflows.",
-            self._content,
+            parent=self,
         )
-        self._subtitle.setWordWrap(True)
-        style_section_subtitle(self._subtitle)
+        cutoff_title = stage_spec(WorkflowStage.CONVERGENCE_CUTOFF).title
+        kpoint_title = stage_spec(WorkflowStage.CONVERGENCE_KPOINT).title
 
         self._cutoff_card = _OverviewCard(
-            title="Cutoff Convergence",
+            title=cutoff_title,
             guidance="Set a stable plane-wave cutoff and pin the adopted analysis here.",
-            action_text="Open Cutoff Convergence",
+            action_text=f"Open {cutoff_title}",
             sweep_kind="cutoff",
             parent=self._content,
         )
         self._kpoint_card = _OverviewCard(
-            title="K-Point Convergence",
+            title=kpoint_title,
             guidance="Set a stable reciprocal-space grid and pin the adopted analysis here.",
-            action_text="Open K-Point Convergence",
+            action_text=f"Open {kpoint_title}",
             sweep_kind="kpoint",
             parent=self._content,
         )
@@ -352,14 +353,15 @@ class ConvergenceOverviewWidget(QWidget):
         cards_row.addWidget(self._kpoint_card, stretch=1)
 
         content_layout = QVBoxLayout(self._content)
-        content_layout.setContentsMargins(24, 24, 24, 24)
-        content_layout.setSpacing(12)
-        content_layout.addWidget(self._title)
-        content_layout.addWidget(self._subtitle)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(SPACING.md)
         content_layout.addLayout(cards_row, stretch=1)
 
+        # The header stays put above the cards, which scroll under it.
         outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setContentsMargins(page_margins())
+        outer_layout.setSpacing(SPACING.md)
+        outer_layout.addWidget(self._header)
         outer_layout.addWidget(self._scroll)
 
     def set_cutoff_panel(

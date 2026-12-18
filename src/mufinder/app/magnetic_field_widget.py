@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.icons import icon
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.polarisation_tab_widget import PolarisationTabWidget
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotComboBox,
@@ -36,7 +37,6 @@ from mufinder.app.selection_snapshot import (
     select_and_reveal_table_rows,
 )
 from mufinder.app.theme import (
-    SPACING,
     card_margins,
     form_spacing,
     is_theme_change_event,
@@ -46,8 +46,6 @@ from mufinder.app.theme import (
     status_brush,
     style_hint_text,
     style_inline_group,
-    style_section_subtitle,
-    style_section_title,
     style_tab_widget,
 )
 from mufinder.app.workflow_table_utils import (
@@ -55,10 +53,10 @@ from mufinder.app.workflow_table_utils import (
     REMOVE_SELECTED_TEXT,
     RowMenuAction,
     apply_padded_table_rows,
+    balance_table_columns,
     bind_delete_shortcuts,
     bind_row_context_menu,
     create_workflow_table,
-    balance_table_columns,
     name_row_control,
     reapply_status_column_colors,
     selected_table_rows,
@@ -66,7 +64,9 @@ from mufinder.app.workflow_table_utils import (
     style_workflow_configure_button,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.text import plural
+from mufinder.domain.workflows import stage_spec
 from mufinder.services.magnetic_field_rows import MagneticFieldRowStatus
 
 _ROW_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 41
@@ -176,14 +176,6 @@ class MagneticFieldWidget(QWidget):
         self._removal_detail_provider: Callable[[Sequence[UUID]], str] | None = None
 
         # Header controls.
-        self._title = QLabel("Magnetic Fields", self)
-        style_section_title(self._title)
-        self._subtitle = QLabel(
-            "Calculate local magnetic fields at candidate muon sites and simulate μSR polarisation spectra.",
-            self,
-        )
-        self._subtitle.setWordWrap(True)
-        style_section_subtitle(self._subtitle)
 
         self._magnetic_structures_button = QPushButton("Magnetic structures…", self)
         self._magnetic_structures_button.setToolTip(
@@ -312,21 +304,21 @@ class MagneticFieldWidget(QWidget):
         root.setContentsMargins(page_margins())
         root.setSpacing(form_spacing())
 
-        header_row = QHBoxLayout()
-        header_row.setSpacing(form_spacing())
-        title_column = QVBoxLayout()
-        title_column.setContentsMargins(0, 0, 0, 0)
-        title_column.setSpacing(SPACING.xs)
-        title_column.addWidget(self._title)
-        title_column.addWidget(self._subtitle)
-        header_row.addLayout(title_column, 1)
-        header_buttons = QHBoxLayout()
-        header_buttons.setContentsMargins(0, 0, 0, 0)
-        header_buttons.setSpacing(form_spacing())
-        header_buttons.addWidget(self._magnetic_structures_button)
-        header_buttons.addWidget(self._samples_button)
-        header_row.addLayout(header_buttons)
-        root.addLayout(header_row)
+        header_buttons = QWidget(self)
+        header_buttons_layout = QHBoxLayout(header_buttons)
+        header_buttons_layout.setContentsMargins(0, 0, 0, 0)
+        header_buttons_layout.setSpacing(form_spacing())
+        header_buttons_layout.addWidget(self._magnetic_structures_button)
+        header_buttons_layout.addWidget(self._samples_button)
+        root.addWidget(
+            PageHeader(
+                stage_spec(WorkflowStage.MAGNETIC_FIELD).title,
+                "Calculate local magnetic fields at candidate muon sites and simulate μSR"
+                " polarisation spectra.",
+                trailing=header_buttons,
+                parent=self,
+            )
+        )
 
         local_layout = QVBoxLayout(self._local_fields_tab)
         local_layout.setContentsMargins(card_margins())

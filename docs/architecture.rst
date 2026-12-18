@@ -343,6 +343,16 @@ defined by two of these modules, and a pinned count may only fall.
        combo box whose current text elides instead
        of clipping (``ElidingComboBox``), and the break points that let a
        word-wrapped label wrap a word too long for its line (``breakable``)
+   * - ``mufinder.app.page_layout``
+     - The header every navigator page opens with (``PageHeader``): the
+       page's title over the line saying what it is for, with an optional
+       widget on the right (the project-defaults strip, the Journal's
+       controls), never taller than its text. A page lays its content out with
+       ``page_margins()`` and puts the header first, so every title sits at the
+       same place; the title is the page's navigator entry, read from the
+       stage catalogue (``stage_spec``, ``stage_info``, ``stage_group``) rather
+       than typed again. ``tests/app/test_page_header_baseline.py`` checks
+       both on every page.
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of
@@ -2467,7 +2477,7 @@ controllers treat every workflow alike:
   ``kpoint_mp_grid`` / ``kpoint_mp_spacing``; every restore passes through the
   shared sanitiser (``sanitize_parameter_mapping``); the shared rows come first (see Workflow parameter surface
   policy).
-- **Layout.** A header row with the title, subtitle and project-defaults strip;
+- **Layout.** A ``PageHeader`` with the title, subtitle and project-defaults strip;
   a controls row (``Add…``, a count label, ``Remove selected``,
   ``Configure selected parameters…``); and a run row with the job-name prefix
   and the two run buttons.

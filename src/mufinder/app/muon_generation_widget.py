@@ -24,8 +24,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSizePolicy,
-    QSplitter,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QTableWidgetItem,
     QToolButton,
@@ -41,10 +41,12 @@ from mufinder.app.atomic_structure_viewer import (
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.icons import disclosure_icon
 from mufinder.app.muon_generation_support import host_geometry_snapshot
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.app.theme import (
     STRUCTURE_OVERLAY_COLOURS,
+    page_margins,
     refresh_widget_style,
     set_progress_bar_state,
     style_section_subtitle,
@@ -62,8 +64,10 @@ from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
 )
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import GENERATION_METHOD_LABELS, Structure
 from mufinder.domain.text import plural
+from mufinder.domain.workflows import stage_spec
 from mufinder.science.site_generation import (
     DEFAULT_MIN_MUON_ATOM_DISTANCE_ANG,
     DEFAULT_MUONS_PER_ATOM,
@@ -416,18 +420,12 @@ class MuonGenerationWidget(QWidget):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-
-        header = QLabel("Initial Muon Position Generation")
-        self._header_label = header
-        style_section_title(header)
-        layout.addWidget(header)
-
-        subtitle = QLabel(
-            "Generate initial muon site positions using a suite of generation methods."
+        layout.setContentsMargins(page_margins())
+        header = PageHeader(
+            stage_spec(WorkflowStage.MUON_GENERATION).title,
+            "Generate initial muon site positions using a suite of generation methods.",
         )
-        style_section_subtitle(subtitle)
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
+        layout.addWidget(header)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setChildrenCollapsible(False)

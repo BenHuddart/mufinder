@@ -70,6 +70,7 @@ from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.export_dialogs import STRUCTURE_FORMATS, JobFilesMenu, export_relaxed_structure
 from mufinder.app.adapter_common import coerce_supercell_matrix
 from mufinder.app.icons import icon
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
@@ -90,8 +91,6 @@ from mufinder.app.theme import (
     page_margins,
     status_brush,
     style_hint_text,
-    style_section_subtitle,
-    style_section_title,
     style_warning_text,
 )
 from mufinder.app.workflow_dialogs import (
@@ -679,22 +678,9 @@ class RowTableWidget(QWidget):
         """
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(6)
-
-        header_row = QHBoxLayout()
-        title_column = QVBoxLayout()
-        title_column.setSpacing(3)
-        title_label = QLabel(title)
-        style_section_title(title_label)
-        subtitle_label = QLabel(subtitle)
-        subtitle_label.setWordWrap(True)
-        style_section_subtitle(subtitle_label)
-        title_column.addWidget(title_label)
-        title_column.addWidget(subtitle_label)
-        header_row.addLayout(title_column, 1)
-        header_row.addWidget(self.project_defaults_strip, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(header_row)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+        layout.addWidget(PageHeader(title, subtitle, trailing=self.project_defaults_strip))
 
         for widget in preamble:
             layout.addWidget(widget)
@@ -3083,13 +3069,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
 
-        title_label = QLabel(title)
-        style_section_title(title_label)
-        layout.addWidget(title_label)
-        subtitle_label = QLabel(subtitle)
-        subtitle_label.setWordWrap(True)
-        style_section_subtitle(subtitle_label)
-        layout.addWidget(subtitle_label)
+        layout.addWidget(PageHeader(title, subtitle))
 
         sources_group = QGroupBox(jobs_group_title)
         sources_layout = QVBoxLayout(sources_group)

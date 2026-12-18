@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
 import copy
+from collections.abc import Callable, Mapping, Sequence
 from uuid import UUID
 
 import numpy as np
@@ -32,8 +32,8 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.atomic_structure_viewer import (
-    AtomicStructureViewer,
     MUON_VIEWER_RADIUS_ANG,
+    AtomicStructureViewer,
 )
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.export_dialogs import (
@@ -43,6 +43,7 @@ from mufinder.app.export_dialogs import (
     export_relaxed_structure,
     export_relaxed_structures_to_folder,
 )
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.relaxation_clustering_dialog import (
     RelaxationClusteringDialog,
     format_energy,
@@ -53,17 +54,19 @@ from mufinder.app.text_editing import refresh_line_edit
 from mufinder.app.theme import (
     cluster_color_map,
     current_palette,
+    form_spacing,
     is_theme_change_event,
+    page_margins,
     status_brush,
     style_hint_text,
-    style_section_subtitle,
-    style_section_title,
     style_warning_text,
     use_tabbed_table_corners,
 )
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
+from mufinder.domain.workflows import stage_spec
 from mufinder.science.relaxation_analysis import (
     AnchoredRelaxedSite,
     RelaxationAnalysisError,
@@ -437,18 +440,16 @@ class RelaxationAnalysisWidget(QWidget):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(8)
-        title = QLabel("Structural Relaxation Analysis", self)
-        style_section_title(title)
-        subtitle = QLabel(
-            "Cluster completed relaxation endpoints and inspect muon-induced distortions.", self
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+        layout.addWidget(
+            PageHeader(
+                stage_spec(WorkflowStage.SITE_ANALYSIS).title,
+                "Cluster completed relaxation endpoints and inspect muon-induced distortions.",
+                parent=self,
+            )
         )
-        subtitle.setWordWrap(True)
-        style_section_subtitle(subtitle)
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
-        layout.addWidget(self._empty_label)
+        layout.addWidget(self._empty_label, 0, Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self._workspace_tabs, 1)
 
     def set_context(

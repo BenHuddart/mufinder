@@ -78,9 +78,11 @@ Application shell
   ``Cutoff Energy`` and ``K-Point Grid``, ``Pristine Relaxation``), ``Find
   sites`` (``UEP``, ``Muon Sites`` with ``Generation``, ``Relaxations`` and
   ``Analysis``) and ``Interpret`` (``Hyperfine Coupling``, ``Magnetic Fields``,
-  ``Quantum Corrections``, ``Energy Barriers``). Saved
+  ``Quantum Corrections``, ``Energy Barriers``). Each page a row opens is
+  titled with the row's name, at the same place on every page, with a line
+  under the title saying what the page is for. Saved
   comparison tables and analysis workspaces are listed one step in under their
-  stage. Each stage shows a seal: a dotted ring
+  stage; an analysis workspace's row opens its tab of the ``Analysis`` page. Each stage shows a seal: a dotted ring
   when not started, a half-filled seal when under way and a gold seal with a
   tick when complete; its tooltip says when it is complete. ``Convergence
   Testing`` and ``Muon Sites`` are complete once every stage under them is.

@@ -162,7 +162,7 @@ and k-point grid, so settle them first.
    and ``Step (eV)``, or change them.
 
    .. figure:: ../_generated/screenshots/cutoff_convergence_page.webp
-      :alt: The Cutoff Convergence page with six cutoff rows from 300 to 800 eV
+      :alt: The Cutoff Energy page with six cutoff rows from 300 to 800 eV
             ready to run.
 
       Six cutoffs from 300 to 800 eV, ready to run.
@@ -184,7 +184,7 @@ and k-point grid, so settle them first.
    ``Minimum spacing (Å⁻¹)``. The new rows use the cutoff you just adopted.
 
    .. figure:: ../_generated/screenshots/kpoint_convergence_page.webp
-      :alt: The K-Point Convergence page with the grids generated for CoF2 down
+      :alt: The K-Point Grid page with the grids generated for CoF2 down
             to 0.04 Å⁻¹.
 
       The grids generated for CoF₂ down to a spacing of 0.04 Å⁻¹.

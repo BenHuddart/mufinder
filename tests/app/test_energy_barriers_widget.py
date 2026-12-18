@@ -3006,9 +3006,12 @@ def test_energy_barriers_empty_card_points_to_the_add_hops_button(qapp) -> None:
     assert widget.add_hops_dialog() is not None
     widget.add_hops_dialog().reject()
 
-    # With hops but none selected, the card asks for a selection instead.
+    # With hops but none selected, the viewer asks for a selection and the card is blank,
+    # so the page says it once.
     widget.set_sources([_path_row("path-a")])
-    assert card.empty_message() == "Select a hop to see what each route has done."
+    assert card.empty_message() == ""
+    assert not card._heading_row.isVisibleTo(card)
+    assert widget._viewer_hint() == "Select a hop to see it, or its band once it has run."
     widget.close()
 
 
