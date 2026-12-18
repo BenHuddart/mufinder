@@ -4605,9 +4605,10 @@ each platform's native look:
   auto-default, so the proxy style also gives every push button in a dialog a
   key filter (``_DialogEnterKeys``): Enter or Return on a focused button that
   is not the default presses the dialog's enabled default and is consumed. A
-  dialog with no default button, Enter with a modifier other than the keypad's,
-  and buttons outside dialogs are left as they are; a disabled default or a
-  repeated key presses nothing.
+  dialog with no default button or no button box (the asset editors press the
+  focused button on Enter themselves), Enter with a modifier other than the
+  keypad's, and buttons outside dialogs are left as they are; a disabled default
+  or a repeated key presses nothing.
 - A page marks its one main action with ``mark_main_action``
   (``mufinder.app.theme``): an accent outline and heavier text. ``SelectionFeedback``
   marks a job page's ``Run all on cluster``, and Magnetic Fields and Site

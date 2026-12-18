@@ -2869,6 +2869,8 @@ def test_enter_on_a_focused_button_presses_the_default_under_the_gtk_theme(tmp_p
         timeout=120,
         env=env,
     )
+    if finished.returncode != 0 and "cannot open display" in finished.stderr:
+        pytest.skip("the GTK platform theme needs a display, and there is none here")
     assert finished.returncode == 0, finished.stderr[-2000:]
     results = json.loads(finished.stdout.strip().splitlines()[-1])
     if not results["platform_presses_focused"]:
@@ -2957,17 +2959,25 @@ def test_enter_on_a_focused_dialog_button_presses_the_default(
         dialog.deleteLater()
 
 
-def test_enter_on_a_page_button_is_left_to_the_button(restore_app_theme) -> None:
+@pytest.mark.parametrize("window_kind", ["page", "dialog without a button box"])
+def test_enter_outside_a_button_box_dialog_is_left_to_the_button(
+    restore_app_theme, window_kind: str
+) -> None:
     theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
-    page = QWidget()
-    button = _GnomeButton("Run", page)
-    other = QPushButton("Other", page)
+    window = QWidget() if window_kind == "page" else QDialog()
+    button = _GnomeButton("Save as", window)
+    other = QPushButton("Save", window)
+    layout = QVBoxLayout(window)
+    layout.addWidget(button)
+    layout.addWidget(other)
     other.setDefault(True)
     clicked: list[str] = []
-    button.clicked.connect(lambda: clicked.append("Run"))
-    page.show()
+    button.clicked.connect(lambda: clicked.append("Save as"))
+    other.clicked.connect(lambda: clicked.append("Save"))
+    window.show()
     QApplication.processEvents()
     _key(button, Qt.Key.Key_Return)
-    assert clicked == ["Run"]
-    page.close()
-    page.deleteLater()
+    # The asset editors, which have no button box, press the focused button on Enter.
+    assert clicked == ["Save as"]
+    window.close()
+    window.deleteLater()

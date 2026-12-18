@@ -3845,8 +3845,9 @@ class _DialogEnterKeys(QObject):
     Enter on ``Browse…`` or a destructive answer would press it while the filled
     default says otherwise. Installed on each push button in a dialog, this presses
     the dialog's enabled default instead and consumes the key, as Qt does on other
-    platforms. A dialog with no default, the default itself, Space and Enter with a
-    modifier are left alone; a disabled default or a repeated key presses nothing.
+    platforms. A dialog with no default or no button box, the default itself, Space
+    and Enter with a modifier are left alone; a disabled default or a repeated key
+    presses nothing.
     """
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
@@ -3862,6 +3863,10 @@ class _DialogEnterKeys(QObject):
         if not isinstance(watched, QPushButton) or watched.isDefault():
             return False
         window = watched.window()
+        # A dialog without a button box answers Enter its own way (the asset editors
+        # press the focused button), as on every platform before.
+        if window.findChild(QDialogButtonBox) is None:
+            return False
         default = next(
             (
                 button
