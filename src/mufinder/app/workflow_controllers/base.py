@@ -354,6 +354,9 @@ class WorkflowJobController:
         self._removal_jobs_left_active = 0
         #: Whether the last :meth:`submit` call actually submitted at least one job.
         self._last_submit_dispatched = False
+        #: Whether the page's configuration was just refused (it warned): the
+        #: next :meth:`submit`, the same ``Run``'s, submits nothing and clears it.
+        self._configure_refused = False
         #: Whether the most recent :meth:`accept_submission` call kept at least one job.
         self._last_accept_kept_jobs = False
         #: How many :meth:`answering_rows_once` blocks are open, and the row index they share.
@@ -1962,11 +1965,13 @@ class WorkflowJobController:
         :meth:`store_shown_configuration`, then :meth:`submit`, so a row edited
         and not run since runs with its edit, and whether its job can continue
         is decided on the row as shown. The Job Dashboard's ``Resubmit…`` runs
-        a job's row through this.
+        a job's row through this. A refused configuration stops here, with no
+        :meth:`submit` to clear ``_configure_refused``, so it is cleared here.
         """
 
         self._last_submit_dispatched = False
         if not self.store_shown_configuration(keys):
+            self._configure_refused = False
             return False
         self.submit(list(keys), target=target, default_cluster_name=default_cluster_name)
         return self._last_submit_dispatched
@@ -2002,7 +2007,8 @@ class WorkflowJobController:
     ) -> None:
         """Template method: plan the submission and dispatch each group.
 
-        ``pre_submit_check`` → coordinator plan → if no jobs,
+        A ``Run`` whose configuration the page just refused (``_configure_refused``)
+        submits nothing. Then ``pre_submit_check`` → coordinator plan → if no jobs,
         ``show_info(no_ready_message)`` → else submit each
         :meth:`submission_groups` group via the local/cluster backend.
 
@@ -2031,6 +2037,9 @@ class WorkflowJobController:
         action = "submitting local jobs" if target == "local" else "submitting cluster jobs"
         keys = list(values)
         self._last_submit_dispatched = False
+        if self._configure_refused:
+            self._configure_refused = False
+            return
         try:
             if not self.pre_submit_check(keys):
                 return

@@ -1684,10 +1684,12 @@ class SweepConvergenceController(WorkflowJobController):
         longer available (:meth:`cell_unavailable`): the Run's submission
         refuses it and says why (:meth:`pre_submit_check`). A jobless sweep
         whose cell resolves elsewhere moves to the cell it resolves to; one
-        that holds a job keeps its cell and output folder.
+        that holds a job keeps its cell and output folder. Any other refusal
+        warns, and the Run that sent ``config`` submits nothing.
         """
 
         document = self._context.document()
+        self._configure_refused = True
         if document is None:
             self._context.show_info("No project", "Create or open a project first.")
             return
@@ -1701,6 +1703,7 @@ class SweepConvergenceController(WorkflowJobController):
             )
             return
         if self._cell_gone(document, resolution):
+            self._configure_refused = False  # The Run's submission refuses it and says why.
             return
 
         try:
@@ -1709,6 +1712,7 @@ class SweepConvergenceController(WorkflowJobController):
         except (ValueError, StructureBridgeError) as exc:
             self._context.show_warning("Convergence setup invalid", str(exc))
             return
+        self._configure_refused = False
 
         (
             input_structure_id,

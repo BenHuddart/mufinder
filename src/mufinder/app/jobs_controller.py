@@ -605,7 +605,8 @@ class JobsController(QObject):
         configuration first, as the row's Run does, so inputs are rebuilt from
         the row as shown, an edit not yet run included, and the row's
         continue-or-start-again question is asked there. A
-        selection is submitted once per workflow and target. A job with no row
+        selection is submitted once per workflow and target, and no further
+        workflow runs once the window begins closing. A job with no row
         (:meth:`can_resubmit`) is not offered Resubmit; one that lost its row
         since is reported and left as it is.
         """
@@ -671,6 +672,8 @@ class JobsController(QObject):
             return
 
         for controller, target, keys in groups.values():
+            if self._cluster_runner.closing:
+                return  # The window began closing during an earlier group.
             if target == "local":
                 controller.run_rows(keys, target="local")
             else:
