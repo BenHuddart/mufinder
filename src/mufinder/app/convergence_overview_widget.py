@@ -362,7 +362,7 @@ class ConvergenceOverviewWidget(QWidget):
         outer_layout.setContentsMargins(page_margins())
         outer_layout.setSpacing(SPACING.md)
         outer_layout.addWidget(self._header)
-        outer_layout.addWidget(self._scroll)
+        outer_layout.addWidget(self._scroll, 1)
 
     def set_cutoff_panel(
         self,

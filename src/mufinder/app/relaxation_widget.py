@@ -30,8 +30,9 @@ from mufinder.app.workflow_table_utils import (
     set_workflow_table_item,
     show_status_message,
 )
+from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.workflows import stage_spec
 from mufinder.science.structure_metrics import format_with_change
-
 
 #: Significant figures of a lattice cell, which leaves the three of them room
 #: for the row's other columns at the default window size.
@@ -81,7 +82,7 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
         super().__init__(parent)
         self._generate_comparison_button = QPushButton("Generate comparison table…")
         self._build_layout(
-            title="Pristine Relaxation",
+            title=stage_spec(WorkflowStage.PRISTINE_RELAXATION).title,
             subtitle=(
                 "Relax the host without a muon, to check the settings against experiment "
                 "and give the later stages a reference structure."

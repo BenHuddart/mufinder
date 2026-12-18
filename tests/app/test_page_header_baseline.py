@@ -53,6 +53,13 @@ def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
             )
             # The title's text sits at the top of the header: its label is no taller than its text.
             assert header.title_label.height() == header.title_label.sizeHint().height(), row.route
+            # The page's content starts right under the header: it takes no spare height.
+            needed = (
+                header.heightForWidth(header.width())
+                if header.hasHeightForWidth()
+                else header.sizeHint().height()
+            )
+            assert header.height() == needed, row.route
             seen[row.route] = (header.title_label.text(), _position(header, area), gap)
             assert header.title_label.text() == row.label, row.route
     finally:
@@ -79,3 +86,23 @@ def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
     assert set(places.values()) == {QPoint(margins.left(), margins.top())}, places
     gaps = {route: gap for route, (_title, _position, gap) in seen.items() if gap >= 0}
     assert len(set(gaps.values())) == 1, gaps
+
+
+def test_a_header_grows_to_show_a_subtitle_that_wraps(qapp) -> None:
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(page_margins())
+    header = PageHeader("Title", "A subtitle long enough to wrap onto several lines " * 4)
+    layout.addWidget(header)
+    layout.addWidget(QLabel("Content"), 1)
+    page.resize(260, 600)
+    page.show()
+    qapp.processEvents()
+
+    subtitle = header.subtitle_label
+    assert subtitle.height() >= subtitle.heightForWidth(subtitle.width())
+    # The spare height goes to the page's content, not between the title and subtitle.
+    assert subtitle.y() == header.title_label.geometry().bottom() + 1
+    page.close()

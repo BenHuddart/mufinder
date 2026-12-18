@@ -17,8 +17,8 @@ from mufinder.app.theme import SPACING, style_section_subtitle, style_section_ti
 class PageHeader(QWidget):
     """A page's title over its subtitle, with an optional widget on the right.
 
-    The header never grows taller than its text, so a page that has little to
-    show keeps its title at the top. ``trailing`` (a project-defaults strip,
+    The text sits at the top of the header however tall the page makes it, so
+    a page that has little to show keeps its title at the top. ``trailing`` (a project-defaults strip,
     a row of controls) is aligned with the top of the title.
     """
 
@@ -32,7 +32,6 @@ class PageHeader(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("pageHeader")
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
 
         self.title_label = QLabel(title, self)
         style_section_title(self.title_label)
@@ -47,9 +46,10 @@ class PageHeader(QWidget):
         text.setSpacing(0)
         text.addWidget(self.title_label)
         text.addWidget(self.subtitle_label)
-        # Height the header has to spare (a taller trailing widget, a subtitle that
-        # wraps less than its size hint assumed) goes below the text, never into it.
-        text.addStretch(1)
+        # Height the header has to spare (beside a taller trailing widget) goes under
+        # the subtitle's text, so the title and subtitle keep to the top.
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
 
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)

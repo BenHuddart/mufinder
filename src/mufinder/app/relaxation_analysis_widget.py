@@ -449,8 +449,10 @@ class RelaxationAnalysisWidget(QWidget):
                 parent=self,
             )
         )
-        layout.addWidget(self._empty_label, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self._empty_label)
         layout.addWidget(self._workspace_tabs, 1)
+        # With no workspace tabs, the spare height goes below the empty page's text.
+        layout.addStretch(0)
 
     def set_context(
         self,

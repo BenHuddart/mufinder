@@ -578,55 +578,53 @@ def test_style_tab_widget_uses_the_shared_tab_rules(qapp) -> None:
 
 
 @pytest.mark.parametrize("mode", ["light", "dark"])
-def test_a_disabled_tab_does_not_look_like_an_unselected_one(qapp, mode: str) -> None:
+def test_a_disabled_tab_does_not_look_like_an_unselected_one(restore_app_theme, mode: str) -> None:
     from PySide6.QtWidgets import QTabWidget
 
+    qapp = restore_app_theme
     theme_module.apply_theme(qapp, mode)
-    try:
-        tabs = QTabWidget()
-        for _ in range(4):
-            tabs.addTab(QWidget(), "Same text")
-        theme_module.style_tab_widget(tabs)
-        tabs.setCurrentIndex(0)
-        tabs.setTabEnabled(2, False)
-        tabs.resize(480, 120)
-        tabs.show()
-        qapp.processEvents()
-        bar = tabs.tabBar()
-        # The widget behind the bar is painted too, so the text is drawn on an opaque fill.
-        image = tabs.grab().toImage()
-        ratio = image.devicePixelRatio()
-        origin = bar.mapTo(tabs, bar.rect().topLeft())
+    tabs = QTabWidget()
+    for _ in range(4):
+        tabs.addTab(QWidget(), "Same text")
+    theme_module.style_tab_widget(tabs)
+    tabs.setCurrentIndex(0)
+    tabs.setTabEnabled(2, False)
+    tabs.resize(480, 120)
+    tabs.show()
+    qapp.processEvents()
+    bar = tabs.tabBar()
+    # The widget behind the bar is painted too, so the text is drawn on an opaque fill.
+    image = tabs.grab().toImage()
+    ratio = image.devicePixelRatio()
+    origin = bar.mapTo(tabs, bar.rect().topLeft())
 
-        def distance(first: QColor, second: QColor) -> int:
-            return max(
-                abs(first.red() - second.red()),
-                abs(first.green() - second.green()),
-                abs(first.blue() - second.blue()),
-            )
+    def distance(first: QColor, second: QColor) -> int:
+        return max(
+            abs(first.red() - second.red()),
+            abs(first.green() - second.green()),
+            abs(first.blue() - second.blue()),
+        )
 
-        def ink(index: int) -> QColor:
-            """The tab's text colour: the pixel inside its padding furthest from its fill."""
+    def ink(index: int) -> QColor:
+        """The tab's text colour: the pixel inside its padding furthest from its fill."""
 
-            rect = bar.tabRect(index).translated(origin)
-            rect = rect.adjusted(
-                theme_module.SPACING.lg, theme_module.SPACING.sm, -theme_module.SPACING.lg, -1
-            )
-            pixels = [
-                image.pixelColor(int(x * ratio), int(y * ratio))
-                for x in range(rect.left(), rect.right())
-                for y in range(rect.top(), rect.bottom())
-            ]
-            fill = QColor.fromRgb(Counter(pixel.rgb() for pixel in pixels).most_common(1)[0][0])
-            return max(pixels, key=lambda pixel: abs(pixel.lightness() - fill.lightness()))
+        rect = bar.tabRect(index).translated(origin)
+        rect = rect.adjusted(
+            theme_module.SPACING.lg, theme_module.SPACING.sm, -theme_module.SPACING.lg, -1
+        )
+        pixels = [
+            image.pixelColor(int(x * ratio), int(y * ratio))
+            for x in range(rect.left(), rect.right())
+            for y in range(rect.top(), rect.bottom())
+        ]
+        fill = QColor.fromRgb(Counter(pixel.rgb() for pixel in pixels).most_common(1)[0][0])
+        return max(pixels, key=lambda pixel: abs(pixel.lightness() - fill.lightness()))
 
-        palette = theme_module.current_palette()
-        # The unselected tab's text is muted; the disabled tab's is the disabled colour.
-        assert distance(ink(1), QColor(palette.text_muted)) <= 12
-        assert distance(ink(2), QColor(palette.text_disabled)) <= 12
-        tabs.close()
-    finally:
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    palette = theme_module.current_palette()
+    # The unselected tab's text is muted; the disabled tab's is the disabled colour.
+    assert distance(ink(1), QColor(palette.text_muted)) <= 12
+    assert distance(ink(2), QColor(palette.text_disabled)) <= 12
+    tabs.close()
 
 
 def test_checkboxes_and_radio_buttons_take_their_parent_background(qapp) -> None:
@@ -2216,7 +2214,7 @@ def test_a_click_does_not_scroll_a_scroll_area(fresh_focus_tracker) -> None:
     QApplication.processEvents()
 
     assert partly_shown.hasFocus()
-    assert area.verticalScrollBar().value() <= 12
+    assert area.verticalScrollBar().value() == 0
     dialog.close()
 
 
