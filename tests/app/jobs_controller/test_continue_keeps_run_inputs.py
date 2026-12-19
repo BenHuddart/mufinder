@@ -706,6 +706,46 @@ def test_continue_preview_recovers_from_a_short_iteration_limit(
     ran.window.close()
 
 
+def test_continue_without_a_checkpoint_can_repair_a_stored_negative_window(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
+
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={
+            "geom_convergence_win": catalog_entry("Integer"),
+            "write_cell_structure": catalog_entry("Boolean (Logical)"),
+        },
+    )
+    ran = _run_rows(tmp_path, "pristine")["row_1"]
+    assert ran.controller().update_row_parameters(
+        ran.key, {"geom_convergence_win": -1}, ("geom_convergence_win",)
+    )
+    (ran.job_dir / f"{ran.seed}.check").unlink()
+    warnings = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, _title, text, *args, **kwargs: warnings.append(text),
+    )
+
+    def edit(dialog):
+        editor = dialog._rows["geom_convergence_win"].editor
+        assert editor.isEnabled() and editor.value() == -1
+        assert dialog.continuation_inputs() is None
+        editor.set_value(2)
+
+    seen = _continue_through_dialog(monkeypatch, ran, edit, accept=False)
+    assert not warnings
+    assert seen["can_continue"]
+    assert seen["table"] == [(".param", "GEOM_CONVERGENCE_WIN", "Added", "2")]
+    assert ran.stored()[0]["geom_convergence_win"] == -1
+    ran.window.close()
+
+
 def _set_max_iterations(dialog) -> None:
     dialog._rows["geom_max_iter"].editor.set_value(250)
 

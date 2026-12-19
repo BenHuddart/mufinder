@@ -141,8 +141,16 @@ in both catalogs. The catalog's origin is recorded in the import's provenance.
 used. It keeps only keywords the runtime schema knows as ``param`` keywords and
 resolves mutually exclusive ones rather than keeping both: the echoed
 ``CUT_OFF_ENERGY`` wins over a ``BASIS_PRECISION`` from the ``.param``, and the
-loser is named in a warning. The rendered ``.param`` and the definition row both
-use this one function, so they cannot disagree.
+loser is named in a warning. The read-only definition row and the rendered
+``.param`` share this resolution.
+
+The echo can supply ``GEOM_MAX_ITER`` without ``GEOM_CONVERGENCE_WIN``. Only a
+catalog that recognises the window can recover an explicit value from the
+``.param``. If the limit is below the available window (default 2), or the
+window is invalid, the rendered ``.param`` omits both settings. The row keeps
+the values recovered under the current catalog. The import reports the
+omission and records it in the run's provenance so downstream calculations
+can still inherit the other settings.
 
 What an import writes
 ---------------------

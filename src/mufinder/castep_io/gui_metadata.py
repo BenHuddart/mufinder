@@ -416,7 +416,9 @@ def validate_gui_values(
 
         try:
             normalized_value = normalize_gui_value(spec, raw_value)
-            validate_keyword_value(spec.file, spec.name, normalized_value)
+            # A saved window on an unselected row need not be valid yet.
+            if check_geometry_iterations or spec.name != "geom_convergence_win":
+                validate_keyword_value(spec.file, spec.name, normalized_value)
             normalized[spec.name] = normalized_value
         except (TypeError, ValueError, CastepValidationError) as exc:
             errors.append(str(exc))

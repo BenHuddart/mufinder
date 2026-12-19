@@ -2558,22 +2558,29 @@ def test_restoring_an_unlabeled_row_preserves_its_exact_bound_key_beside_a_seed_
     assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax 2", "relax_2"]
 
 
-def test_saved_short_iteration_limit_survives_restore_and_is_checked_on_submission(
-    qapp, monkeypatch
+@pytest.mark.parametrize(("name", "value"), [("geom_max_iter", 0), ("geom_convergence_win", -1)])
+def test_saved_iteration_settings_survive_restore_and_are_checked_on_submission(
+    qapp, monkeypatch, tmp_path, name, value
 ) -> None:
+    if name == "geom_convergence_win":
+        from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
+
+        refresh_from_catalog(
+            tmp_path, monkeypatch, cell={}, param={"geom_convergence_win": catalog_entry("Integer")}
+        )
     widget = PristineRelaxationWidget()
     widget.set_form_state(
-        {"rows": [{"label": "saved", "params": {"geom_max_iter": 0}}, {"label": "ready"}]}
+        {"rows": [{"label": "saved", "params": {name: value}}, {"label": "ready"}]}
     )
     warnings = record_warnings(monkeypatch)
-    assert widget.collect_state()["rows"][0]["params"]["geom_max_iter"] == 0
-    assert widget.submission_config(["ready"]) is not None
+    assert widget.collect_state()["rows"][0]["params"][name] == value
+    assert widget.submission_config(["ready"]) is not None, warnings
     assert not warnings
     assert widget.submission_config(["saved"]) is None
-    assert "saved" in warnings[0][1] and "GEOM_MAX_ITER" in warnings[0][1]
+    assert "saved" in warnings[0][1] and name.upper() in warnings[0][1]
     widget.set_runtime_states({"saved": RelaxationRunState(status="completed")})
     assert widget.submission_config(["ready"]) is not None
-    assert widget.collect_state()["rows"][0]["params"]["geom_max_iter"] == 0
+    assert widget.collect_state()["rows"][0]["params"][name] == value
     widget.close()
 
 

@@ -3470,8 +3470,8 @@ class JobsController(QObject):
         if shown is not None and old_inputs is not None:
             rendered = controller.render_row_inputs(key, *shown, already_stored=True, as_shown=True)
             if rendered is None:
-                # An older row can have a short limit. Keep the run's defaults
-                # for the editors until the row can be rendered after an edit.
+                # An older row can have a short limit or a negative window.
+                # Keep the run's defaults until the row can be rendered after an edit.
                 values, _ = shown
                 try:
                     validate_geometry_iterations(

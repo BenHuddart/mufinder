@@ -176,9 +176,11 @@ def validate_param_file(param_file: ParamFile) -> None:
 
 
 def validate_geometry_iterations(limit: object, window: object) -> None:
-    """Compare individually validated geometry settings, including a zero window."""
+    """Check the recovered or edited window and its relation to the limit."""
     if window is None:
         window = 2
+    else:
+        validate_keyword_value("param", "geom_convergence_win", window)
     if isinstance(limit, int) and isinstance(window, int) and limit < window:
         raise CastepValidationError(
             f"Set GEOM_MAX_ITER to at least {window} to cover the convergence window "

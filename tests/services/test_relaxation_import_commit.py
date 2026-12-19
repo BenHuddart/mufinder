@@ -36,6 +36,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.source_candidates import (
     eligible_energy_barrier_endpoint_candidates,
     eligible_quantum_source_candidates,
+    source_relaxation_parameter_values,
 )
 from mufinder.workflow.quantum import quantum_source_eligibility
 
@@ -463,6 +464,84 @@ class TestFiles:
         assert values["charge"] == 1
         assert values["task"] == "GEOMETRYOPTIMIZATION"
 
+    @pytest.mark.parametrize(
+        ("full_catalog", "window", "render_pair"),
+        [
+            (False, 1, False),
+            (True, None, False),
+            (True, 1, True),
+            (True, 3, False),
+            (True, -1, False),
+        ],
+        ids=["starter", "echo-only", "explicit-window", "incompatible-window", "negative-window"],
+    )
+    def test_short_geometry_limit_does_not_lose_inherited_settings(
+        self, tmp_path, document, host_structure, monkeypatch, full_catalog, window, render_pair
+    ) -> None:
+        from mufinder.castep_io.param_parser import parse_param_file
+        from mufinder.castep_io.types import ValueWithUnit
+        from tests.services.test_relaxation_import_scan import _castep
+        from tests.support.keyword_catalogs import (
+            catalog_entry,
+            isolate_catalog_sources,
+            refresh_from_catalog,
+        )
+
+        isolate_catalog_sources(monkeypatch)
+        if full_catalog:
+            refresh_from_catalog(
+                tmp_path,
+                monkeypatch,
+                cell={},
+                param={
+                    "geom_max_iter": catalog_entry("Integer"),
+                    "geom_convergence_win": catalog_entry("Integer"),
+                },
+            )
+        if window is None:
+            echo = _castep().replace(
+                " Final energy,",
+                " **** Geometry Optimization Parameters ****\n max. number of steps : 1\n Final energy,",
+            )
+            folder = write_run(tmp_path / "runs", castep_text=echo)
+        else:
+            folder = build_folder(
+                tmp_path / "runs",
+                sites=(1,),
+                param_text=(
+                    f"task : geometryoptimization\ngeom_max_iter : 1\ngeom_convergence_win : {window}\n"
+                ),
+            )
+        scan, outcome = _commit(document, folder, host_structure)
+        (item,) = outcome.imported
+        row = item.row_payload["parameter_values"]
+        assert row["geom_max_iter"] == 1
+        inherited = source_relaxation_parameter_values(
+            document.jobs[item.job_id], lambda _job: item.job_directory, observed_only=True
+        )
+        assert inherited["cut_off_energy"] == ValueWithUnit(600.0, "eV")
+        assert inherited["xc_functional"] == "PBE"
+        assert inherited["spin_polarized"] is False
+        seed = parse_param_file(item.job_directory / f"{item.seed_name}.param")
+        values = {kw.name: kw.value for kw in seed.param_file.keywords}
+        assert values["max_scf_cycles"] == 100
+        if window is not None:
+            original = scan.runs[0].run_param_path
+            assert original is not None
+            archived = item.job_directory / SOURCE_DIRNAME / original.name
+            assert archived.read_bytes() == original.read_bytes()
+        if full_catalog and window is not None:
+            assert row["geom_convergence_win"] == window
+        warnings = [w for w in item.warnings if "GEOM_MAX_ITER" in w]
+        if render_pair:
+            assert values["geom_max_iter"] == values["geom_convergence_win"] == 1
+            assert not warnings
+        else:
+            assert "geom_max_iter" not in values and "geom_convergence_win" not in values
+            assert len(warnings) == 1 and "GEOM_CONVERGENCE_WIN" in warnings[0]
+            assert outcome.provenance is not None
+            assert warnings[0] in outcome.provenance.parameters["imported_sites"][0]["warnings"]
+
     def test_the_rendered_cell_holds_the_initial_geometry(
         self, tmp_path: Path, document: ProjectDocument, host_structure: Structure
     ) -> None:
@@ -685,9 +764,8 @@ class TestCoordinateFrames:
 class TestResolvedParameters:
     """One resolution feeds both the rendered ``.param`` and the definition row.
 
-    The row is what the parameter dialog shows; the file is what downstream jobs
-    inherit. Two descriptions of the same historical run that disagree would be
-    worse than either being wrong alone, so the rule lives in one place.
+    The row is what the parameter dialog shows. Downstream jobs read the file,
+    which omits any iteration settings that fail validation.
     """
 
     def test_the_cutoff_wins_over_the_precision_that_implied_it(self) -> None:

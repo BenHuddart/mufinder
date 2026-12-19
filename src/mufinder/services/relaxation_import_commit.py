@@ -56,6 +56,10 @@ from mufinder.castep_io.types import (
     ParamFile,
     PositionBlock,
 )
+from mufinder.castep_io.validators import (
+    CastepValidationError,
+    validate_geometry_iterations,
+)
 from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
     muon_charge_for_state,
@@ -254,8 +258,8 @@ def resolve_recovered_parameters(
     emission order, and the keywords deliberately dropped because a mutually
     exclusive partner won.
 
-    Only keywords the runtime schema recognises as ``param`` keywords survive,
-    so a file rendered from this always validates.
+    Only keywords the runtime schema recognises as ``param`` keywords survive.
+    The seed file still needs validation when recovery is incomplete.
 
     **Mutually exclusive keywords must be resolved, not merged.** A run often
     declares ``BASIS_PRECISION`` in its ``.param`` while the output
@@ -265,11 +269,9 @@ def resolve_recovered_parameters(
     is the value downstream jobs inherit. Emitting them in the order they happen
     to sort would keep the wrong one.
 
-    Shared deliberately by the rendered ``.param`` and by the definition row the
-    parameter dialog displays. The row is what a user reads to learn what the
-    run used; the file is what downstream jobs inherit. Two descriptions of one
-    historical run that disagree would be worse than either being wrong alone,
-    so the rule lives here once rather than being restated at each call site.
+    The read-only definition row and the seed file share this resolution.
+    Only :func:`_param_for_seed` omits a geometry limit and window that
+    cannot be reconstructed together.
     """
 
     resolved: dict[str, Any] = {}
@@ -309,20 +311,43 @@ def _param_for_seed(
 ) -> tuple[ParamFile, list[str]]:
     """Build the ``.param`` an imported job directory should carry.
 
-    Returns the file and the keywords deliberately dropped from it. ``TASK`` and
+    Returns the file and warnings about omitted settings. ``TASK`` and
     ``CHARGE`` are forced to the values the import asserts rather than taken from
     recovery, because they define what the job *is*; everything else comes from
     :func:`resolve_recovered_parameters`.
     """
 
     resolved, dropped = resolve_recovered_parameters(parameters)
+    warnings = []
+    if dropped:
+        warnings.append(
+            "Superseded by the value the run actually used, so omitted from the "
+            f"rendered .param: {', '.join(sorted(dropped))}."
+        )
+
+    # The echo can supply a short limit without its window, and the starter
+    # catalog cannot represent an explicit window. Keep the other settings
+    # available for downstream inheritance without guessing either value.
+    try:
+        validate_geometry_iterations(
+            resolved.get("geom_max_iter"), resolved.get("geom_convergence_win")
+        )
+    except CastepValidationError:
+        resolved.pop("geom_max_iter", None)
+        resolved.pop("geom_convergence_win", None)
+        warnings.append(
+            "MuFinder could not reconstruct a valid combination of GEOM_MAX_ITER and "
+            "GEOM_CONVERGENCE_WIN. The rendered .param omits both. The read-only row "
+            "keeps the recovered settings."
+        )
+
     keywords: list[KeywordAssignment] = [
         KeywordAssignment("task", "GEOMETRYOPTIMIZATION"),
         KeywordAssignment("charge", muon_charge_for_state(charge_state)),
     ]
     keywords.extend(KeywordAssignment(name, value) for name, value in resolved.items())
 
-    return ParamFile(keywords=tuple(keywords)), dropped
+    return ParamFile(keywords=tuple(keywords)), warnings
 
 
 class RelaxationImportCancelled(Exception):
@@ -527,26 +552,20 @@ def _materialise_files(
         )
         written.append(f"{seed_name}.cell")
 
-    param_text: str | None = None
-    dropped: list[str] = []
     try:
-        param_file, dropped = _param_for_seed(parameters, charge_state=charge_state)
+        param_file, param_warnings = _param_for_seed(parameters, charge_state=charge_state)
         param_text = write_param(param_file)
     except Exception as exc:  # noqa: BLE001 - reported, never fatal
         warnings.append(
             f"Could not render {seed_name}.param, so downstream jobs will not inherit "
             f"this run's cutoff: {plain_error(exc)}."
         )
-    if param_text is not None:
+    else:
         created.file(job_directory / f"{seed_name}.param").write_text(
             param_text, encoding="utf-8", newline="\n"
         )
         written.append(f"{seed_name}.param")
-        if dropped:
-            warnings.append(
-                "Superseded by the value the run actually used, so omitted from the "
-                f"rendered .param: {', '.join(sorted(dropped))}."
-            )
+        warnings.extend(param_warnings)
 
     return written, warnings
 
@@ -602,7 +621,7 @@ def _build_structure(
 def row_parameter_values(run: DetectedRun) -> dict[str, Any]:
     """Return the parameters an imported definition row should carry.
 
-    The resolved recovery — the same set the rendered ``.param`` holds — plus
+    The resolved recovery, including any limit omitted from the seed, plus
     ``KPOINT_MP_GRID``, which belongs to the ``.cell`` rather than the ``.param``
     and is frequently recoverable only from the output echo. The keywords the
     import asserts are excluded; see :data:`_ASSERTED_KEYWORDS`.
