@@ -133,6 +133,7 @@ from mufinder.app.cluster_controller import (
     CANCEL_CONNECTION_LOST,
     CANCEL_NOT_CONNECTED,
     CANCEL_REFUSED,
+    CLOSED_BEFORE_SUBMITTING,
     ClusterController,
 )
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
@@ -484,6 +485,11 @@ class JobsController(QObject):
         # Jobs whose cancel was asked for while they were being submitted: each
         # is cancelled on its scheduler once its submission brings a job ID.
         self._cancel_when_submitted: set[UUID] = set()
+        # Active submission batches' accepted jobs, and job IDs whose
+        # ``submit_jobs`` milestone was already written before a closing cancel
+        # ended them.
+        self._active_batch_submissions: list[list[Job]] = []
+        self._recorded_batch_submission_ids: set[UUID] = set()
         self._cluster_status_tone = ClusterConnectionTone.NEUTRAL
         self._queue_refreshes_pending = 0
         # Every minute, check each active job: a local one against the local
@@ -514,10 +520,11 @@ class JobsController(QObject):
             self._on_abandoned_cluster_job_cancel_failed
         )
         self._cluster_runner.cancels_failed.connect(self._on_cluster_cancels_failed)
-        # Emitted while the window closes; the close saves what it records.
+        # Emitted while the window closes; the close saves what they record.
         self._cluster_runner.submission_cut_off.connect(
             lambda job_id: self._job_execution.note_submission_cut_off(job_id)
         )
+        self._cluster_runner.closing_cancel_not_sent.connect(self._on_closing_cancel_not_sent)
 
     @property
     def _document(self) -> ProjectDocument | None:
@@ -1535,8 +1542,8 @@ class JobsController(QObject):
             )
             failed_submit.extend(batch_failed)
         # The cancels asked for during the submission go at once, ahead of any
-        # warning the report opens. Once the window is closing, the worker takes
-        # no more work.
+        # warning the report opens. Once the window is closing, shutdown has
+        # already attempted them on the worker before disconnecting.
         if cancels and not self._cluster_runner.closing:
             self._cluster_runner.cancel(cancels)
 
@@ -1742,7 +1749,11 @@ class JobsController(QObject):
         """
 
         if submitted_jobs:
-            if self._job_execution.record_submission(submitted_jobs, cluster_name):
+            unrecorded = [
+                job for job in submitted_jobs if job.id not in self._recorded_batch_submission_ids
+            ]
+            self._recorded_batch_submission_ids.difference_update(job.id for job in submitted_jobs)
+            if unrecorded and self._job_execution.record_submission(unrecorded, cluster_name):
                 self._deps.refresh_journal_view()
             if self._cluster_runner.closing and self._document is not None:
                 # Kept even when the user closed with "Don't save", when the save below writes nothing.
@@ -2034,6 +2045,9 @@ class JobsController(QObject):
         failed: list[str] = []
         cancels: list[tuple[UUID, str, str]] = []
         batch_job_ids = [item["job_id"] for item in submit_items]
+        self._recorded_batch_submission_ids.difference_update(
+            job_id for job_id in batch_job_ids if isinstance(job_id, UUID)
+        )
         results_seen: set[UUID] = set()
         total = len(submit_items)
         loop = QEventLoop()
@@ -2092,6 +2106,19 @@ class JobsController(QObject):
                 outcome = self._job_execution.finalize_cluster_submission(
                     prepared, str(remote_job_id)
                 )
+            elif error == CLOSED_BEFORE_SUBMITTING and job_id in self._cancel_when_submitted:
+                # The user cancelled before closing stopped the batch ahead of this job.
+                self._cancel_when_submitted.discard(job_id)
+                update = self._job_execution.cancel_job(prepared.job.id)
+                if self._settle_removal(job_id):
+                    self._persist_settled_removal_on_close(job_id)
+                    self._deps.request_dashboard_flush(
+                        failure_message="Removed job record was deleted, but autosave failed."
+                    )
+                if update.journal_changed:
+                    self._deps.refresh_journal_view()
+                progress.setValue(progress.value() + 1)
+                return
             else:
                 outcome = self._job_execution.fail_cluster_submission(prepared, error)
             if outcome.submitted_job is not None:
@@ -2106,6 +2133,7 @@ class JobsController(QObject):
                     cancels.append((job.id, str(remote_job_id), job.execution_target))
                 elif self._settle_removal(job_id):
                     # Nothing to cancel: a removed row's job goes now.
+                    self._persist_settled_removal_on_close(job_id)
                     self._deps.request_dashboard_flush(
                         failure_message="Removed job record was deleted, but autosave failed."
                     )
@@ -2126,8 +2154,12 @@ class JobsController(QObject):
                 progress.setLabelText("Cancelling…")
                 cancel_button.setEnabled(False)
                 # The job in hand is cancelled once submitted; those not started never are.
-                self._cancel_when_submitted.update(
-                    job_id for job_id in batch_job_ids if job_id not in results_seen
+                pending = [job_id for job_id in batch_job_ids if job_id not in results_seen]
+                self._cancel_when_submitted.update(pending)
+                self._cluster_runner.cancel_when_submitted(
+                    (job_id, prepared_by_job[job_id].job.execution_target)
+                    for job_id in pending
+                    if job_id in prepared_by_job
                 )
                 self._cluster_runner.cancel_batch(batch_id)
 
@@ -2138,12 +2170,14 @@ class JobsController(QObject):
         progress.canceled.disconnect(progress.cancel)
         progress.canceled.connect(on_cancel)
         held_open = _HeldOpen(progress, on_cancel)
+        self._active_batch_submissions.append(submitted_jobs)
         progress.show()
         try:
             batch_id = self._cluster_runner.submit_batch(submit_items)
             watchdog.start()
             loop.exec()
         finally:
+            self._active_batch_submissions.remove(submitted_jobs)
             watchdog.stop()
             watchdog.deleteLater()
             self._cluster_runner.submit_batch_progress.disconnect(on_progress)
@@ -2155,6 +2189,7 @@ class JobsController(QObject):
             # A job with no result now has none to wait for: it is cancelled below,
             # or the batch was given up on, which cancels it on the scheduler.
             self._cancel_when_submitted.difference_update(batch_job_ids)
+            self._cluster_runner.clear_cancel_when_submitted(batch_job_ids)
 
         if timed_out:
             pending = total - len(results_seen)
@@ -2279,6 +2314,10 @@ class JobsController(QObject):
                 [(job.id, remote, job.execution_target) for job, remote in plan.on_cluster]
             )
         self._cancel_when_submitted.update(job.id for job in plan.when_submitted)
+        if plan.when_submitted:
+            self._cluster_runner.cancel_when_submitted(
+                (job.id, job.execution_target) for job in plan.when_submitted
+            )
         return len(plan.on_cluster) + len(plan.when_submitted)
 
     def _cluster_names_set_up(self) -> list[str]:
@@ -3630,7 +3669,9 @@ class JobsController(QObject):
         if job is not None:
             self._deps.status_bar().showMessage(f"Cancelled local job {job.label}")
 
-    def _record_cancel(self, job_id: UUID, *, scheduler_told: bool = True) -> Job | None:
+    def _record_cancel(
+        self, job_id: UUID, *, scheduler_told: bool = True, remote_job_id: str | None = None
+    ) -> Job | None:
         """End ``job_id`` as cancelled and save it; return the job, or ``None``.
 
         ``scheduler_told`` is False when the cancel never reached the job's
@@ -3643,7 +3684,7 @@ class JobsController(QObject):
         if update.job is None:
             return None
         if not scheduler_told:
-            self._job_execution.mark_cancel_not_sent(job_id)
+            self._job_execution.mark_cancel_not_sent(job_id, remote_job_id)
         # A removed row's job goes once its cancel is confirmed.
         self._settle_removal(job_id)
         self._deps.request_dashboard_flush(
@@ -3693,10 +3734,48 @@ class JobsController(QObject):
                 failure_message="Cluster job state was recorded, but autosave failed.",
             )
 
+    def _persist_settled_removal_on_close(self, job_id: UUID) -> None:
+        """Delete a settled waiting removal's saved record when closing without saving."""
+
+        if not self._cluster_runner.closing or self._document is None:
+            return
+        try:
+            self._project_service.save_job_records(self._document, [job_id])
+        except (OSError, ValueError):
+            _LOG.warning("Could not remove settled job record while closing", exc_info=True)
+
+    def _record_submission_before_closing_cancel(self, job_id: UUID) -> None:
+        """Record an accepted batch's submission milestone before a closing cancel ends the job."""
+
+        for batch_submitted in self._active_batch_submissions:
+            if not any(job.id == job_id for job in batch_submitted):
+                continue
+            unrecorded = [
+                job for job in batch_submitted if job.id not in self._recorded_batch_submission_ids
+            ]
+            if not unrecorded:
+                return
+            cluster_name = (
+                unrecorded[0].execution_target
+                or self._cluster_runner.connected_cluster_name
+                or "cluster"
+            )
+            if self._job_execution.record_submission(unrecorded, cluster_name):
+                self._deps.refresh_journal_view()
+            self._recorded_batch_submission_ids.update(job.id for job in unrecorded)
+            return
+
     def _on_cluster_job_cancelled(self, job_id: UUID) -> None:
+        if self._cluster_runner.closing:
+            self._record_submission_before_closing_cancel(job_id)
         job = self._record_cancel(job_id)
         if job is not None:
             self._deps.status_bar().showMessage(f"Cancelled cluster job {job.label}")
+
+    def _on_closing_cancel_not_sent(self, job_id: object, remote_job_id: str) -> None:
+        if isinstance(job_id, UUID):
+            self._record_submission_before_closing_cancel(job_id)
+            self._record_cancel(job_id, scheduler_told=False, remote_job_id=remote_job_id)
 
     def _on_cluster_connection_status_changed(self, connected: bool) -> None:
         if connected:

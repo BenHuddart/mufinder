@@ -181,6 +181,9 @@ class _FakeRunner(QObject):
     def cancel(self, job_id, remote_job_id, cluster_name) -> None:
         self.threads["cancel"] = QThread.currentThread()
         self.calls.append(("cancel", job_id, remote_job_id))
+        self._stall("cancel")
+        if self.aborted.is_set():
+            raise ConnectionError("the SSH connection was closed")
         if self.on_cancel is not None:
             self.on_cancel()
         if cluster_name != "SCARF":  # the cluster this stand-in is connected to
@@ -1432,6 +1435,132 @@ def test_a_submit_answered_while_closing_is_not_reported_cut_off(controller) -> 
     ctrl.shutdown()
 
     assert cut_off == []
+
+
+@pytest.mark.parametrize("timing", ["during-shutdown", "before-shutdown", "before-gui-processed"])
+def test_closing_cancels_a_pending_job_accepted_before_disconnect(controller, timing: str) -> None:
+    ctrl, fake = controller
+    cancelled: list[object] = []
+    not_sent: list[tuple[object, str]] = []
+    finished: list[int] = []
+    ctrl.job_cancelled.connect(cancelled.append)
+    ctrl.closing_cancel_not_sent.connect(lambda job_id, rid: not_sent.append((job_id, rid)))
+    ctrl.submit_batch_finished.connect(finished.append)
+
+    fake.stall_in = "submit"
+    batch = ctrl.submit_batch(_items("a", "b"))
+    assert fake.stalled.wait(2.0)
+    ctrl.cancel_when_submitted([("a", "SCARF"), ("b", "SCARF")])
+    ctrl.cancel_batch(batch)
+
+    if timing == "before-shutdown":
+        fake.release.set()
+        assert pump_until(lambda: finished == [batch])
+    elif timing == "before-gui-processed":
+        # Worker finishes submit and records the remote ID before shutdown runs,
+        # without the GUI event loop having delivered job_submit_finished yet.
+        worker_done = threading.Event()
+        fake.release.set()
+        ctrl._async_task.emit(worker_done.set)
+        assert worker_done.wait(2.0)
+    else:
+        threading.Timer(0.05, fake.release.set).start()
+
+    ctrl.shutdown()
+
+    assert cancelled == ["a"]
+    assert not_sent == []
+    assert ctrl.jobs_sent_when_closing == ("a",)
+    assert ctrl.results_arrived_while_closing
+    cancel_idx = fake.calls.index(("cancel", "a", "JOB-1"))
+    shutdown_idx = fake.calls.index(("shutdown",))
+    assert cancel_idx < shutdown_idx
+    assert [call for call in fake.calls if call[0] == "cancel"] == [("cancel", "a", "JOB-1")]
+    assert [call for call in fake.calls if call[0] == "submit"] == [("submit", "a")]
+
+
+@pytest.mark.parametrize("outcome", ["refused", "aborted", "abandoned", "before-shutdown-refused"])
+def test_closing_reports_unconfirmed_cancel_when_cancel_fails_or_times_out(
+    controller, monkeypatch, outcome: str
+) -> None:
+    ctrl, fake = controller
+    _quick_shutdown(monkeypatch)
+    cancelled: list[object] = []
+    not_sent: list[tuple[object, str]] = []
+    cut_off: list[object] = []
+    cancel_failures: list[object] = []
+    finished: list[int] = []
+    ctrl.job_cancelled.connect(cancelled.append)
+    ctrl.closing_cancel_not_sent.connect(lambda job_id, rid: not_sent.append((job_id, rid)))
+    ctrl.submission_cut_off.connect(cut_off.append)
+    ctrl.cancels_failed.connect(cancel_failures.append)
+    ctrl.submit_batch_finished.connect(finished.append)
+
+    if outcome == "refused":
+        fake.cancel_refuses = {"JOB-1"}
+        fake.stall_in = "submit"
+    elif outcome == "before-shutdown-refused":
+        fake.cancel_refuses = {"JOB-1"}
+        fake.stall_in = "submit"
+    else:
+        fake.stall_in = "cancel"
+        fake.abort_releases = outcome == "aborted"
+
+    if outcome in ("aborted", "abandoned"):
+        # Hold submit briefly until cancel_when_submitted + shutdown start, then stall in cancel.
+        submit_entered = threading.Event()
+        submit_gate = threading.Event()
+
+        def hold_submit() -> None:
+            submit_entered.set()
+            submit_gate.wait(5.0)
+
+        fake.on_submit = hold_submit
+        batch = ctrl.submit_batch(_items("a", "b"))
+        assert submit_entered.wait(2.0)
+        ctrl.cancel_when_submitted([("a", "SCARF"), ("b", "SCARF")])
+        ctrl.cancel_batch(batch)
+        threading.Timer(0.05, submit_gate.set).start()
+    else:
+        batch = ctrl.submit_batch(_items("a", "b"))
+        assert fake.stalled.wait(2.0)
+        ctrl.cancel_when_submitted([("a", "SCARF"), ("b", "SCARF")])
+        ctrl.cancel_batch(batch)
+        if outcome == "before-shutdown-refused":
+            fake.release.set()
+            assert pump_until(lambda: finished == [batch])
+        else:
+            threading.Timer(0.05, fake.release.set).start()
+
+    ctrl.shutdown()
+
+    assert cancelled == []
+    assert cancel_failures == []
+    assert cut_off == []
+    assert not_sent == [("a", "JOB-1")]
+    assert ctrl.jobs_sent_when_closing == ("a",)
+    assert ctrl.results_arrived_while_closing
+    if outcome == "abandoned":
+        assert ctrl.worker_abandoned
+        fake.release.set()
+        assert ctrl._thread.wait(5000)
+
+
+def test_clear_cancel_when_submitted_prevents_re_cancelling_on_later_shutdown(controller) -> None:
+    ctrl, fake = controller
+    finished: list[int] = []
+    ctrl.submit_batch_finished.connect(finished.append)
+    fake.stall_in = "submit"
+    batch = ctrl.submit_batch(_items("a"))
+    assert fake.stalled.wait(2.0)
+    ctrl.cancel_when_submitted([("a", "SCARF")])
+    fake.release.set()
+    assert pump_until(lambda: finished == [batch])
+    ctrl.clear_cancel_when_submitted(["a"])
+
+    ctrl.shutdown()
+
+    assert not any(call[0] == "cancel" for call in fake.calls)
 
 
 def test_an_abandoned_worker_keeps_the_process_from_finalising_until_it_stops(

@@ -515,8 +515,14 @@ submission that changed no job writes nothing) and shows its status bar summary,
 which adds ``cancelling N``, before any of its warnings
 runs an event loop, so the scheduler's answer is recorded and shown after
 them.
-Once the window is closing the cancel is not sent; the job is recorded as
-submitted and opens active with its scheduler job ID and ``Cancel`` (see
+When the window closes before the batch hands its cancels to
+``ClusterController.cancel`` (either after the job already answered while the
+close confirmation was open, or while the submit is still in hand),
+``ClusterController.shutdown`` attempts the scheduler cancel on the still-open
+worker within ``SHUTDOWN_GRACE_SECONDS`` before disconnecting; if that cancel
+fails or shutdown times out, ``closing_cancel_not_sent`` ends the job as
+``cancelled`` with ``mark_cancel_not_sent`` so it keeps its scheduler job ID
+and offers ``Check now`` (see
 :ref:`closing the window <closing-during-cluster-work>`). When the
 submission fails there is nothing to cancel: the failure is reported as usual and the request is dropped, and a
 removed row's job (see :ref:`waiting-removals`) then goes. The batch's
@@ -676,11 +682,19 @@ waits for the worker, and it waits a bounded time at most:
 1. Work still queued on the worker is skipped, and every submission batch
    stops before its next job. A job a batch had not reached reports
    ``job_submit_finished`` at once with the error *"MuFinder closed before
-   submitting this job."*, so it ends with ``submission``.
-2. One last task disconnects on the worker, which owns the connection, and
-   quits the worker's event loop. The window waits
-   ``SHUTDOWN_GRACE_SECONDS`` (2 s) for it, with the event loop running, so a
-   result the worker delivers meanwhile is applied.
+   submitting this job."*, ending with ``submission`` — except a job whose
+   cancel was already requested (``_cancel_when_submitted``), which ends as
+   ``cancelled`` instead.
+2. Any pending cancel of a job cancelled while submitting whose submit has
+   already answered (for example while the save question was open), or answers
+   in hand during the grace window, runs on the still-open worker before one
+   last task disconnects on the worker, which owns the connection, and quits
+   the worker's event loop. The window waits ``SHUTDOWN_GRACE_SECONDS`` (2 s)
+   for it, with the event loop running, so a result or cancel confirmation the
+   worker delivers meanwhile is applied. If an accepted job's closing cancel
+   fails or shutdown times out before it is confirmed,
+   ``ClusterController.closing_cancel_not_sent`` ends the job as ``cancelled``
+   with ``mark_cancel_not_sent`` (``CANCEL_NOT_SENT_SOURCE``).
 3. If the worker is still busy, ``ClusterJobRunner.abort_connection`` closes
    the SSH transports from the GUI thread (``SSHConnection.abort``; paramiko's
    ``Transport.close`` may be called from any thread). Every SSH call blocked
@@ -714,7 +728,9 @@ closing began (``ClusterController.jobs_sent_when_closing``), and of their runs
 once ``closeEvent`` has returned, writes the records of the jobs it submitted
 the same way, which covers a batch that finished while the save question was
 open. So a job with a scheduler job ID keeps it and can be checked and
-cancelled, and a cut-off job keeps its note and can be checked; every other
+cancelled, a cut-off job keeps its note and can be checked, and a removed row's
+waiting removal whose cancellation was confirmed is removed from disk together
+with its runs rather than reopening as a stale active record; every other
 unsaved change is dropped. A job never written before, or a project that
 opening upgraded and no save has written yet, gets no such record. Both saves
 run on the GUI thread inside ``closeEvent`` and write atomically
@@ -740,10 +756,16 @@ What an operation the close cut short leaves in the saved project:
   and the check that opens the project next time looks again. A partly
   downloaded file is downloaded again.
 - A geometry-progress read, a connect, a folder probe: nothing.
-- A cancel: the job stays active until a check sees the scheduler's answer.
-  A cancel waiting for its job's scheduler job ID is not sent: the job is
-  recorded as submitted when its submit answers while closing, so it opens
-  active with its scheduler job ID and ``Cancel``, or, cut off, as below.
+- A cancel: a cancel already queued for an active job leaves it active until a
+  check sees the scheduler's answer. A cancel waiting for a submitting job's
+  scheduler job ID is attempted on the still-open worker within
+  ``SHUTDOWN_GRACE_SECONDS`` before disconnecting once its submit answers
+  (whether before or after the close confirmation); if the scheduler confirms
+  it, the job is saved ``cancelled`` without a warning stamp, and if the cancel
+  fails or shutdown times out, it is saved ``cancelled`` with
+  ``mark_cancel_not_sent`` (``CANCEL_NOT_SENT_SOURCE``) and its scheduler job
+  ID so ``Check now`` can settle it. If the submit itself is cut off without
+  answering, the job stays ``submitting`` with its cut-off note as below.
 - A submission answered in time: recorded as usual. A batch step before the
   submit that the closed connection ended (deleting an old run's folder, or
   asking whether that run is still active): ``ended`` with ``submission`` and
@@ -1325,10 +1347,12 @@ cluster, and say so in their monitor metadata, with no field of their own
   stamps the source ``CANCEL_NOT_SENT_SOURCE`` (``"cancelled_in_project"``)
   and the message ``CANCEL_NOT_SENT_MESSAGE``, leaving the time of the last
   check as it is. It is called for the project-only ``Cancel`` (no scheduler
-  job ID, or the job's cluster not connected) and when the scheduler cancel of
-  a submission that answered after its batch was abandoned fails, which also
-  records that submission's scheduler job ID when the job holds none. A job
-  cancelled while being submitted whose late cancel succeeds, and a job the
+  job ID, or the job's cluster not connected), when the scheduler cancel of
+  a submission that answered after its batch was abandoned fails, and when the
+  closing cancel of a job cancelled while submitting fails or times out during
+  ``ClusterController.shutdown`` (``closing_cancel_not_sent``); the latter two
+  also record that submission's scheduler job ID when the job holds none. A job
+  cancelled while being submitted whose cancel succeeds, and a job the
   scheduler confirms cancelled, are not stamped.
 - A cancelled job whose submission closing MuFinder cut off
   (``cut_off_submission_unanswered``): its message starts with
