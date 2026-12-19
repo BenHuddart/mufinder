@@ -1133,6 +1133,55 @@ def test_real_error_line_after_incidental_chatter_and_numbered_err_priority(tmp_
     )
 
 
+@pytest.mark.parametrize(
+    "rank_line",
+    [
+        "SCF not converged",
+        "Insufficient memory for calculation",
+        "Cell symmetry broken during run",
+    ],
+    ids=["scf-not-converged", "insufficient-memory", "unlisted-castep-message"],
+)
+def test_numbered_castep_rank_err_preserves_genuine_errors_over_launcher_stderr(
+    tmp_path: Path, rank_line: str
+) -> None:
+    launcher_stderr = _write(
+        tmp_path / "seed.err",
+        "Loading castep/24.1\nmpirun: error: rank 0 exited non-zero\n",
+    )
+    rank_err = _write(
+        tmp_path / "seed.0001.err",
+        f"{rank_line}\nCurrent trace stack\n main_subroutine\n",
+    )
+
+    diagnosis = diagnose_failure(None, [launcher_stderr, rank_err])
+
+    assert diagnosis == FailureDiagnosis(
+        reason=EndReason.CASTEP_ERROR,
+        evidence=rank_line,
+        evidence_source="seed.0001.err",
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["SCF not converged", "Insufficient memory for calculation"],
+    ids=["scf-not-converged", "insufficient-memory"],
+)
+def test_generic_err_recognises_convergence_and_insufficient_messages(
+    tmp_path: Path, line: str
+) -> None:
+    stderr = _write(tmp_path / "seed.err", f"Loading castep/24.1\n{line}\n")
+
+    diagnosis = diagnose_failure(None, [stderr])
+
+    assert diagnosis == FailureDiagnosis(
+        reason=EndReason.CASTEP_ERROR,
+        evidence=line,
+        evidence_source="seed.err",
+    )
+
+
 def test_unreadable_log_surfaces_in_headline_and_facts_instead_of_no_cause_found(
     tmp_path: Path,
 ) -> None:

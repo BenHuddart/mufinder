@@ -1009,18 +1009,24 @@ class JobExecutionController:
         if job is None:
             return LifecycleUpdate()
 
-        was_unsubmitted = job.status == JobStatus.DEFINED or (
-            job.activity == JobActivity.SUBMITTING and not (job.remote_job_id or "").strip()
-        )
+        was_defined = job.status == JobStatus.DEFINED
+        had_remote_id = bool((job.remote_job_id or "").strip())
         if job.status in {JobStatus.DEFINED, JobStatus.ACTIVE}:
             self._project_service.end_job(job, EndReason.CANCELLED)
 
         if stamp:
             if is_cluster_job(job):
                 resolved_source = source or "cancel"
-                default_message = (
-                    "cancelled before submission" if was_unsubmitted else "cancelled on the cluster"
-                )
+                if was_defined:
+                    default_message = "cancelled before submission"
+                elif had_remote_id:
+                    default_message = "cancelled on the cluster"
+                else:
+                    # An active job without a scheduler ID (such as an in-flight
+                    # SUBMITTING job whose batch watchdog expired) may already
+                    # have been accepted by the scheduler, so keep the stamp
+                    # neutral rather than claiming it was never submitted.
+                    default_message = "cancelled"
                 resolved_message = status_message or default_message
             else:
                 resolved_source = source or "local_runner"

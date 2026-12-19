@@ -191,7 +191,7 @@ _INCIDENTAL_ERR_LINE = re.compile(
 # the failure headline.
 _CASTEP_ERR_CAUSE = re.compile(
     r"\b(?:error|fatal|severe|failed|failure|exception|traceback|panic|"
-    r"did not converge|not converge|unrecognised|unrecognized|invalid|"
+    r"did not converge|not converg(?:e|ed)|insufficient|unrecognised|unrecognized|invalid|"
     r"cannot|unable to|no such file|not found|permission denied|"
     r"segmentation fault|segfault|sigsegv|sigbus|sigfpe|sigill|sigkill|sigabrt|"
     r"bus error|floating[- ]point exception|out of memory|allocat(?:e|ion)\s+fail)\b",
@@ -384,7 +384,8 @@ def diagnose_failure(
     err_logs = [(path, text) for path, text in logs if path.suffix == ".err"]
     err_logs.sort(key=lambda item: 0 if _NUMBERED_CASTEP_ERR.search(item[0].name) else 1)
     for path, text in err_logs:
-        line = _first_castep_error_line(text)
+        is_numbered = bool(_NUMBERED_CASTEP_ERR.search(path.name))
+        line = _first_castep_error_line(text, require_cause=not is_numbered)
         if line:
             return FailureDiagnosis(
                 reason=EndReason.CASTEP_ERROR, evidence=line, evidence_source=path.name
@@ -977,12 +978,17 @@ def _scheduler_evidence(sources: Sequence[tuple[str, str]]) -> FailureDiagnosis 
     return None
 
 
-def _first_castep_error_line(text: str) -> str:
+def _first_castep_error_line(text: str, *, require_cause: bool = True) -> str:
     """Return the first line of a ``.err`` file that names an actual error or cause.
 
-    MPI launcher abort boilerplate, stack-trace headings, module chatter,
-    harmless warnings/notes and incidental non-error lines are skipped so they
-    are never promoted to the failed-job headline (they stay visible in Details).
+    MPI launcher abort boilerplate, stack-trace headings, module chatter and
+    harmless warnings/notes are always skipped so they are never promoted to
+    the failed-job headline (they stay visible in Details). When
+    ``require_cause`` is true (generic ``<seed>.err`` stderr files), a plain
+    line must also match :data:`_CASTEP_ERR_CAUSE` or be a non-abort ruled
+    launcher notice. CASTEP's own per-rank ``.NNNN.err`` files pass
+    ``require_cause=False`` so genuine CASTEP errors without a listed marker
+    are still preserved.
     """
 
     parts = _message_parts(text)
@@ -992,7 +998,7 @@ def _first_castep_error_line(text: str) -> str:
             continue
         if _CASTEP_ERR_NOISE.match(line) or _INCIDENTAL_ERR_LINE.match(line):
             continue
-        if kind == "notice" or _CASTEP_ERR_CAUSE.search(line):
+        if not require_cause or kind == "notice" or _CASTEP_ERR_CAUSE.search(line):
             return line
     return ""
 

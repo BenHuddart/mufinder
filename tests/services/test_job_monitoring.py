@@ -620,6 +620,9 @@ def test_last_check_source_is_said_in_words(source, words) -> None:
             "Missing from scheduler queue; the scheduler's accounting reported the job as "
             "out of memory.",
         ),
+        ("cancelled", "Cancelled."),
+        ("cancelled before submission", "Cancelled before submission."),
+        ("cancelled on the cluster", "Cancelled on the cluster."),
         ("output retrieved and parsed", "Output retrieved and parsed."),
         ("  ", ""),
     ],

@@ -826,13 +826,24 @@ def test_cancel_job_replaces_stale_scheduler_poll_stamp(tmp_path: Path) -> None:
 
 
 def test_cancel_job_before_submission_records_unsubmitted_message(tmp_path: Path) -> None:
+    service, document = _document(tmp_path)
+    job = make_job("defined", service=service, document=document, execution_target="scarf")
+    controller = _controller(document=document, service=service, output_dir=tmp_path)
+
+    controller.cancel_job(job.id)
+
+    assert job.last_status_source == "cancel"
+    assert job.last_status_message == "cancelled before submission"
+
+
+def test_cancel_job_in_flight_submission_uses_neutral_cancelled_message(tmp_path: Path) -> None:
     controller, _runner, _document_, job, _run = _cluster_setup(tmp_path, "submitting")
     job.remote_job_id = None
 
     controller.cancel_job(job.id)
 
     assert job.last_status_source == "cancel"
-    assert job.last_status_message == "cancelled before submission"
+    assert job.last_status_message == "cancelled"
 
 
 def test_check_now_waits_for_connection_includes_active_retrieving_and_cut_off_jobs(
