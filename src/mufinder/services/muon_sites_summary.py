@@ -31,6 +31,7 @@ from mufinder.domain.workflows import stage_spec
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, host_symmetry
+from mufinder.services.job_paths import conflicting_relaxation_outputs
 from mufinder.services.job_results import latest_runs_by_job
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_summary import muon_relaxation_job_for_row
@@ -124,8 +125,10 @@ def muon_sites_summary_empty_states(
 ) -> dict[str, MuonSitesEmptyState]:
     """Return the next-step empty-card state for each charge state in ``charge_states``.
 
-    Indexes latest runs once in O(N) and stops checking a charge state as soon as
-    the first usable completed relaxation (matching Analysis eligibility) is found.
+    Indexes latest runs and output-ownership conflicts once in O(N) when the first
+    completed candidate relaxation is reached, and stops checking a charge state as
+    soon as the first usable, non-conflicting completed relaxation (matching Analysis
+    eligibility) is found.
     """
 
     requested = list(charge_states)
@@ -145,6 +148,7 @@ def muon_sites_summary_empty_states(
     if document is not None and host_id is not None:
         pending = set(canonical_for.values())
         latest_runs: dict[UUID, CalculationRun] | None = None
+        excluded_job_ids: set[UUID] | None = None
         for definition in document.calculations.values():
             if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
                 continue
@@ -172,6 +176,15 @@ def muon_sites_summary_empty_states(
                     continue
                 if latest_runs is None:
                     latest_runs = latest_runs_by_job(document)
+                    excluded_job_ids = {
+                        job_id
+                        for ids in conflicting_relaxation_outputs(
+                            document, latest_runs=latest_runs
+                        ).values()
+                        for job_id in ids
+                    }
+                if excluded_job_ids and job.id in excluded_job_ids:
+                    continue
                 if _row_has_usable_completed_relaxation(document, latest_runs, job.id, entry):
                     completed_states.add(row_charge_state)
                     pending.discard(row_charge_state)

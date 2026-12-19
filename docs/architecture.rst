@@ -1289,7 +1289,10 @@ method may be defined by two of these modules, and a pinned count may only fall.
        to the newest job that wrote its inputs, so a reader of a job's
        ``.cell`` and ``.param`` (the relaxation controllers' recorded
        parameters, the Site catalogue's ``Relaxed with``) knows whether they
-       are still that job's.
+       are still that job's. ``conflicting_relaxation_outputs`` maps each
+       multiply claimed ``.castep`` output among latest runs to the jobs
+       excluded from relaxation analysis and the Muon Sites summary empty-card
+       route (accepting an optional precomputed ``latest_runs`` mapping).
    * - ``mufinder.services.job_file_cleanup``
      - Cleaning up jobs' files and records when rows are removed, and a job's
        output when it starts again
@@ -1668,8 +1671,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        summary card and its CIF export state; the module also builds the
        provenance records of a new analysis workspace and of an applied grouping
        (``analysis_workspace_created_record``, ``relaxed_sites_grouped_record``),
-       reads the relaxations a workspace groups (``workspace_job_ids``) and
-       removes a pin (``unpin_muon_sites``).
+       reads the relaxations a workspace groups (``workspace_job_ids``),
+       chooses each unpinned charge state's empty-card next step
+       (``muon_sites_summary_empty_states``, ``muon_sites_summary_empty_state``)
+       using the same usable-relaxation and ``conflicting_relaxation_outputs``
+       exclusions as Analysis, and removes a pin (``unpin_muon_sites``).
    * - ``mufinder.services.stopping_sites``
      - The project's distinct muon stopping sites, stored as durable
        ``StoppingSite`` entities in ``ProjectDocument.stopping_sites``

@@ -46,7 +46,12 @@ def _add_definition(document: ProjectDocument, **fields) -> CalculationDefinitio
     return definition
 
 
-def test_only_latest_attempts_claim_shared_relaxation_outputs(document: ProjectDocument) -> None:
+def test_only_latest_attempts_claim_shared_relaxation_outputs(
+    document: ProjectDocument, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services import job_paths as job_paths_module
+    from mufinder.services.job_results import latest_runs_by_job
+
     calc_type = MUON_RELAXATION_CALC_TYPES["positive_muon"]
     first = make_job("first", calc_type=calc_type)
     second = make_job("second", calc_type=calc_type, created_at=first.created_at)
@@ -59,6 +64,18 @@ def test_only_latest_attempts_claim_shared_relaxation_outputs(document: ProjectD
 
     assert list(conflicting_relaxation_outputs(document).values()) == [{first.id, second.id}]
 
+    precomputed = latest_runs_by_job(document)
+    monkeypatch.setattr(
+        job_paths_module,
+        "latest_runs_by_job",
+        lambda _doc: pytest.fail("should reuse provided latest_runs"),
+    )
+    assert list(conflicting_relaxation_outputs(document, latest_runs=precomputed).values()) == [
+        {first.id, second.id}
+    ]
+    assert conflicting_relaxation_outputs(document, latest_runs={}) == {}
+
+    monkeypatch.undo()
     retry = CalculationRun(job_id=second.id, run_index=2)
     document.runs[retry.id] = retry
     assert conflicting_relaxation_outputs(document) == {}
