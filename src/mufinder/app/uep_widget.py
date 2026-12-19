@@ -271,18 +271,21 @@ class UEPWidget(RowTableWidget):
         self, row_id: int, own: Mapping[str, object] | None = None
     ) -> dict[str, object]:
         # The row's effective values reflect what would land in the rendered
-        # .cell: only ONE of kpoint_mp_grid / kpoint_mp_spacing, never both.
-        # The defaults carry the project grid; a row that chose spacing drops
-        # it, and a supercell row without its own choice gets the grid rescaled
-        # to its supercell.
+        # .cell: at most ONE of kpoint_mp_grid / kpoint_mp_spacing /
+        # kpoints_list, never more than one. The defaults carry the project
+        # grid; a row with its own k-point choice drops it, and a supercell row
+        # without its own choice gets the grid rescaled to its supercell.
         effective = dict(self._default_params)
         row_values = self._row_parameter_values.get(row_id, {}) if own is None else own
         effective.update(row_values)
-        # A row's own cutoff or basis precision wins over the other's default.
+        # A row's own basis or k-point choice wins over a conflicting default.
         drop_explicit_conflicts(effective, self._specs_by_name, explicit_names=set(row_values))
-        if "kpoint_mp_spacing" in row_values:
+        if row_values.get("kpoints_list") is not None:
             effective.pop("kpoint_mp_grid", None)
-        elif "kpoint_mp_grid" in row_values:
+            effective.pop("kpoint_mp_spacing", None)
+        elif row_values.get("kpoint_mp_spacing") is not None:
+            effective.pop("kpoint_mp_grid", None)
+        elif row_values.get("kpoint_mp_grid") is not None:
             effective.pop("kpoint_mp_spacing", None)
         elif (
             self._supercells.matrices.get(row_id) is not None

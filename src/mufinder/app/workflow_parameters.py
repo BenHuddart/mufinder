@@ -24,34 +24,48 @@ STRUCTURE_CONTROLLED_CELL_KEYWORDS = frozenset(
     {"lattice_cart", "lattice_abc", "positions_frac", "positions_abs"}
 )
 
-# Inside a mutually exclusive group, the default that survives is the first of
-# these names present; otherwise the alphabetically first name.
-_PREFERRED_DEFAULT_PARAMETER_NAMES = (
-    "cut_off_energy",
+# Mutually exclusive CASTEP .cell k-point sampling choices.
+KPOINT_SAMPLING_PARAMETER_NAMES = (
     "kpoint_mp_grid",
     "kpoint_mp_spacing",
     "kpoints_list",
 )
 
+# Inside a mutually exclusive group, the default that survives is the first of
+# these names present; otherwise the alphabetically first name.
+_PREFERRED_DEFAULT_PARAMETER_NAMES = (
+    "cut_off_energy",
+    *KPOINT_SAMPLING_PARAMETER_NAMES,
+)
+
+
+def has_kpoint_sampling(values: Mapping[str, object]) -> bool:
+    """Return whether ``values`` sets a k-point grid, spacing, or explicit list."""
+
+    return any(values.get(name) is not None for name in KPOINT_SAMPLING_PARAMETER_NAMES)
+
 
 def kpoint_exclusive_hint(
     effective_params_sequence: Iterable[Mapping[str, object]],
 ) -> str | None:
-    """Return the preferred_exclusive hint for the kpoint grid/spacing pair.
+    """Return the preferred_exclusive hint for the k-point sampling group.
 
-    Returns ``"kpoint_mp_spacing"`` when every dict in the sequence contains
-    ``kpoint_mp_spacing``, indicating the user's active kpoint choice is spacing
-    across all rows/cutoffs.  Returns ``None`` for grid mode, mixed rows, or an
+    Returns ``"kpoints_list"`` when every dict in the sequence holds an active
+    ``kpoints_list``, or ``"kpoint_mp_spacing"`` when every dict holds an
+    active ``kpoint_mp_spacing``, indicating the user's active k-point choice
+    across all rows/cutoffs. Returns ``None`` for grid mode, mixed rows, or an
     empty sequence.
 
     Pass the effective (pre-prefill) params for each row so the hint reflects
-    the user's stored choice rather than the pre-filled inactive half added for
-    UX toggle convenience.
+    the user's stored choice rather than any pre-filled inactive members added
+    for UX toggle convenience.
     """
     params = list(effective_params_sequence)
     if not params:
         return None
-    if all("kpoint_mp_spacing" in p for p in params):
+    if all(p.get("kpoints_list") is not None for p in params):
+        return "kpoints_list"
+    if all(p.get("kpoint_mp_spacing") is not None for p in params):
         return "kpoint_mp_spacing"
     return None
 

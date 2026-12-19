@@ -1443,3 +1443,26 @@ def test_recorded_parameters_fallback_malformed_param_observation_only(tmp_path:
     assert ran["cut_off_energy"] == ValueWithUnit(500.0, "eV")
     assert ran["geom_max_iter"] == 160
     assert "xc_functional" not in ran
+
+
+def test_parse_cell_input_file_records_explicit_kpoints_list(tmp_path: Path) -> None:
+    from mufinder.app.workflow_controllers.relaxation import _parse_cell_input_file
+    from mufinder.castep_io.types import BlockSection
+
+    cell_path = tmp_path / "run.cell"
+    cell_path.write_text(
+        "%BLOCK LATTICE_CART\nang\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n"
+        "%BLOCK KPOINTS_LIST\n0.0 0.0 0.0 0.5\n0.5 0.5 0.5 0.5\n%ENDBLOCK KPOINTS_LIST\n",
+        encoding="utf-8",
+    )
+
+    parsed = _parse_cell_input_file(cell_path)
+
+    assert parsed is not None
+    assert parsed["kpoints_list"] == BlockSection(
+        "kpoints_list",
+        ((0.0, 0.0, 0.0, 0.5), (0.5, 0.5, 0.5, 0.5)),
+    )
+    assert "kpoint_mp_grid" not in parsed
+    assert "kpoint_mp_spacing" not in parsed

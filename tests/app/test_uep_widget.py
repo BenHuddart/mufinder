@@ -26,7 +26,7 @@ from mufinder.app.uep_adapter import expand_uep_jobs
 from mufinder.app.uep_types import UepConfig, UepRunState, UepSourceRow
 from mufinder.app.uep_widget import UEPWidget
 from mufinder.castep_io import write_cell, write_param
-from mufinder.castep_io.types import ValueWithUnit
+from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from tests.support.controllers import StubRowRemover
 from tests.support.job_tables import answer_parameter_dialogs
 from tests.support.parameter_dialogs import check_dialog_names_rows
@@ -1554,3 +1554,144 @@ def test_a_reset_uep_cutoff_follows_a_project_cutoff_changed_later(qapp, monkeyp
     assert _run_and_render_params(widget, monkeypatch, project_cutoff=800.0) == {
         "source_01": ["CUT_OFF_ENERGY : 800 eV", "ELEC_ENERGY_TOL : 1e-06 eV"]
     }
+
+
+def test_uep_supercell_row_keeps_explicit_kpoints_list_through_unchanged_dialog_accept(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = si_pair_host()
+    lattice = [list(vec) for vec in host.lattice_vectors]
+    kpoints_list = BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+    widget = UEPWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget._add_row()
+        widget._add_row()
+        row1 = widget._row_id_at(0)
+        row2 = widget._row_id_at(1)
+        assert row1 is not None and row2 is not None
+        supercell = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+        widget._supercells.matrices[row1] = supercell
+        widget._supercells.matrices[row2] = supercell
+        widget._row_parameter_values[row1] = {"kpoints_list": kpoints_list}
+        widget._row_added_advanced[row1] = {"kpoints_list"}
+        widget._refresh_all_rows()
+
+        # Single-row open and accept unchanged keeps explicit kpoints_list.
+        checked_list: list[bool] = []
+
+        def _accept_single(dialog: ParameterDialog) -> int:
+            list_row = dialog._rows.get("kpoints_list")
+            checked_list.append(
+                bool(
+                    list_row is not None
+                    and list_row.radio is not None
+                    and list_row.radio.isChecked()
+                )
+            )
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _accept_single)
+        configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+        assert isinstance(configure_button, QPushButton)
+        click_button(configure_button)
+
+        assert checked_list == [True]
+        assert widget._row_parameter_values[row1]["kpoints_list"] == kpoints_list
+        assert "kpoint_mp_grid" not in widget._row_parameter_values[row1]
+
+        # Multi-row mixed open and accept unchanged preserves both rows' k-point choices.
+        select_table_rows(widget._table, [0, 1])
+        monkeypatch.setattr(
+            ParameterDialog, "exec", lambda _dialog: int(QDialog.DialogCode.Accepted)
+        )
+        widget._batch_configure_button.click()
+
+        assert widget._row_parameter_values[row1]["kpoints_list"] == kpoints_list
+        assert "kpoint_mp_grid" not in widget._row_parameter_values[row1]
+        assert "kpoints_list" not in widget._row_parameter_values[row2]
+
+        config = widget.config_for_rows(tuple(widget._row_entries()))
+        expansion = expand_uep_jobs(
+            host_structure=host,
+            config=config,
+            project_cutoff_energy=600.0,
+            project_kpoint_grid=(4, 4, 4),
+            project_kpoint_reference_lattice=lattice,
+            project_xc_functional="PBE",
+        )
+        cells = {str(job.provenance["label"]): write_cell(job.cell_file) for job in expansion.jobs}
+        assert "%BLOCK KPOINTS_LIST" in cells["source_01"]
+        assert "KPOINT_MP_GRID" not in cells["source_01"]
+        assert "KPOINT_MP_SPACING" not in cells["source_01"]
+        assert "KPOINT_MP_GRID 2 2 2" in cells["source_02"]
+        assert "%BLOCK KPOINTS_LIST" not in cells["source_02"]
+    finally:
+        widget.close()
+
+
+def test_uep_multi_row_remove_shared_kpoints_list_restores_per_row_grids(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QAbstractButton
+    from tests.support.qt import find_control
+
+    host = si_pair_host()
+    lattice = [list(vec) for vec in host.lattice_vectors]
+    kpoints_list = BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+    widget = UEPWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(6, 6, 6),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget.set_supercell_options(
+            [{"label": "2x2x2", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]]}]
+        )
+        widget._add_row()
+        widget._add_row()
+        combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
+        assert combo is not None
+        combo.setCurrentIndex(combo.findText("2x2x2"))
+        row1 = widget._row_id_at(0)
+        row2 = widget._row_id_at(1)
+        assert row1 is not None and row2 is not None
+        for row_id in (row1, row2):
+            widget._row_parameter_values[row_id] = {"kpoints_list": kpoints_list}
+            widget._row_added_advanced[row_id] = {"kpoints_list"}
+        select_table_rows(widget._table, [0, 1])
+
+        def _remove_list(dialog: ParameterDialog) -> int:
+            find_control(dialog, "Remove K-points list", QAbstractButton).click()
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _remove_list)
+        widget._batch_configure_button.click()
+
+        config = widget.config_for_rows(tuple(widget._row_entries()))
+        expansion = expand_uep_jobs(
+            host_structure=host,
+            config=config,
+            project_cutoff_energy=600.0,
+            project_kpoint_grid=(6, 6, 6),
+            project_kpoint_reference_lattice=lattice,
+            project_xc_functional="PBE",
+        )
+        cells = {str(job.provenance["label"]): write_cell(job.cell_file) for job in expansion.jobs}
+        assert "KPOINT_MP_GRID 3 3 3" in cells["source_01"]
+        assert "%BLOCK KPOINTS_LIST" not in cells["source_01"]
+        assert "KPOINT_MP_SPACING" not in cells["source_01"]
+        assert "KPOINT_MP_GRID 6 6 6" in cells["source_02"]
+        assert "%BLOCK KPOINTS_LIST" not in cells["source_02"]
+        assert "KPOINT_MP_SPACING" not in cells["source_02"]
+    finally:
+        widget.close()

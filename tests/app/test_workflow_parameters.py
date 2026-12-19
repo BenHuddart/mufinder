@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import mufinder.app.workflow_parameters as workflow_parameters_module
 from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.workflow_parameters import (
@@ -11,6 +13,7 @@ from mufinder.app.workflow_parameters import (
     drop_default_conflicts,
     drop_explicit_conflicts,
     geometry_relaxation_parameter_specs,
+    has_kpoint_sampling,
     kpoint_exclusive_hint,
     merge_species_options,
     reorder_workflow_parameter_specs,
@@ -87,25 +90,38 @@ def test_build_workflow_parameter_surface_promotes_basic_names(monkeypatch) -> N
     assert "quantum_corrections" in specs[1].advanced_workflows
 
 
-def test_kpoint_exclusive_hint_returns_spacing_when_all_rows_have_spacing() -> None:
-    params = [{"kpoint_mp_spacing": 0.07}, {"kpoint_mp_spacing": 0.05}]
-    assert kpoint_exclusive_hint(params) == "kpoint_mp_spacing"
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ([{"kpoint_mp_spacing": 0.07}, {"kpoint_mp_spacing": 0.05}], "kpoint_mp_spacing"),
+        ([{"kpoints_list": "list_a"}, {"kpoints_list": "list_b"}], "kpoints_list"),
+        ([], None),
+        ([{"kpoint_mp_spacing": 0.07}, {"kpoint_mp_grid": (4, 4, 4)}], None),
+        ([{"kpoints_list": "list_a"}, {"kpoint_mp_grid": (4, 4, 4)}], None),
+        ([{"kpoints_list": "list_a"}, {"kpoint_mp_spacing": 0.07}], None),
+        # When project defaults or dialog pre-fill inject kpoint_mp_grid alongside
+        # a row's active spacing or explicit k-point list, the active choice wins.
+        ([{"kpoint_mp_spacing": 0.07, "kpoint_mp_grid": (4, 4, 4)}], "kpoint_mp_spacing"),
+        ([{"kpoints_list": "list_a", "kpoint_mp_grid": (4, 4, 4)}], "kpoints_list"),
+    ],
+)
+def test_kpoint_exclusive_hint_identifies_uniform_non_grid_choice(params, expected) -> None:
+    assert kpoint_exclusive_hint(params) == expected
 
 
-def test_kpoint_exclusive_hint_returns_none_for_empty_sequence() -> None:
-    assert kpoint_exclusive_hint([]) is None
-
-
-def test_kpoint_exclusive_hint_returns_none_when_any_row_lacks_spacing() -> None:
-    params = [{"kpoint_mp_spacing": 0.07}, {"kpoint_mp_grid": (4, 4, 4)}]
-    assert kpoint_exclusive_hint(params) is None
-
-
-def test_kpoint_exclusive_hint_returns_spacing_even_when_grid_also_present() -> None:
-    # When project defaults inject kpoint_mp_grid alongside user-saved spacing
-    # (as in the energy-barrier path), spacing presence is still the signal.
-    params = [{"kpoint_mp_spacing": 0.07, "kpoint_mp_grid": (4, 4, 4)}]
-    assert kpoint_exclusive_hint(params) == "kpoint_mp_spacing"
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({}, False),
+        ({"xc_functional": "PBE"}, False),
+        ({"kpoints_list": None}, False),
+        ({"kpoint_mp_grid": (2, 2, 2)}, True),
+        ({"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")}, True),
+        ({"kpoints_list": "list_block"}, True),
+    ],
+)
+def test_has_kpoint_sampling_recognizes_all_three_kpoint_choices(values, expected) -> None:
+    assert has_kpoint_sampling(values) is expected
 
 
 def test_workflow_basic_parameter_names_prefixes_common_parameters() -> None:

@@ -2529,7 +2529,7 @@ controllers treat every workflow alike:
   ``run_row_parameter_dialog``. The widget supplies the targeted rows' effective
   parameters and advanced names, the dialog seed, its locked values and
   sanitiser; the launcher titles the dialog ``Configure …`` or ``Inspect …``,
-  applies the k-point grid/spacing preference, marks parameters that differ
+  applies the k-point sampling preference, marks parameters that differ
   between the rows as mixed, sanitises what the dialog returns and resolves it
   per row, keeping each row's own value for a mixed parameter left untouched.
   It returns ``None`` on cancel and for a read-only inspection; the widget
@@ -2537,8 +2537,8 @@ controllers treat every workflow alike:
   and mixed names to the ``ParameterDialog`` constructor, so the rows are built
   once per open, and deletes the dialog once it closes.
 - **Parameters.** Specs exclude ``task``; defaults are seeded from the schema
-  and the project defaults; effective parameters carry exactly one of
-  ``kpoint_mp_grid`` / ``kpoint_mp_spacing``; every restore passes through the
+  and the project defaults; effective parameters carry at most one of
+  ``kpoint_mp_grid``, ``kpoint_mp_spacing`` or ``kpoints_list``; every restore passes through the
   shared sanitiser (``sanitize_parameter_mapping``); the shared rows come first (see Workflow parameter surface
   policy).
 - **Layout.** A ``PageHeader`` with the title, subtitle and project-defaults strip;
@@ -4296,10 +4296,10 @@ opened through ``mufinder.app.workflow_dialogs``):
   own and follows the project's defaults again. Where the targeted rows'
   defaults differ, each row goes back to its own and the parameter shows
   ``mixed``. The ``Continue relaxation`` dialog resets to the run's inputs.
-- Each either/or pair (``basis_precision`` or ``cut_off_energy``,
-  ``kpoint_mp_grid`` or ``kpoint_mp_spacing``) is one row: a choice of the
-  keyword to set, with one value and one ``Reset`` for the pair. Which keyword is
-  stored and written is unchanged by the layout.
+- Each mutually exclusive group (``basis_precision`` or ``cut_off_energy``;
+  ``kpoint_mp_grid``, ``kpoint_mp_spacing`` and, when added, ``kpoints_list``)
+  is one row: a choice of the keyword to set, with one value and one ``Reset``
+  for the group. Which keyword is stored and written is unchanged by the layout.
 - A task the dialog cannot change reads as words (``Geometry optimisation``),
   with the keyword's value in its tooltip.
   Choosing ``Unspecified`` on a row with an underlying inherited or workflow

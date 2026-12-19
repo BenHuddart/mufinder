@@ -3409,3 +3409,128 @@ def test_parameter_dialog_unseeded_group_reset_restores_every_member_editor_defa
     rebuilt_grid.radio.setChecked(True)
     assert rebuilt_grid.editor.value() == (4, 4, 4)
     assert dialog.collect_values()["kpoint_mp_grid"] == (4, 4, 4)
+
+
+def test_parameter_dialog_honours_kpoints_list_preferred_exclusive_over_prefilled_grid_and_spacing(
+    qapp,
+) -> None:
+    kpoints_list = BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={
+            "xc_functional": "PBE",
+            "kpoint_mp_grid": (2, 2, 2),
+            "kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang"),
+            "kpoints_list": kpoints_list,
+        },
+        preferred_exclusive="kpoints_list",
+    )
+
+    list_row = dialog._rows["kpoints_list"]
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert list_row.radio is not None and list_row.editor is not None
+    assert grid_row.radio is not None and grid_row.editor is not None
+    assert spacing_row.radio is not None and spacing_row.editor is not None
+
+    assert list_row.radio.isChecked()
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    collected = dialog.collect_values()
+    assert collected["kpoints_list"] == kpoints_list
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+    # Toggling to grid selects the pre-filled grid and drops kpoints_list.
+    grid_row.radio.setChecked(True)
+    collected_grid = dialog.collect_values()
+    assert collected_grid["kpoint_mp_grid"] == (2, 2, 2)
+    assert "kpoints_list" not in collected_grid
+    assert "kpoint_mp_spacing" not in collected_grid
+
+
+def test_parameter_dialog_mixed_kpoints_list_keeps_hint_and_seeds_grid_switch(qapp) -> None:
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={
+            "xc_functional": "PBE",
+            "kpoint_mp_grid": (6, 6, 6),
+            "kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang"),
+        },
+        preferred_exclusive="kpoints_list",
+        advanced_names={"kpoints_list"},
+        mixed_names={"kpoints_list"},
+        defaults={"kpoint_mp_grid": (6, 6, 6)},
+    )
+
+    list_row = dialog._rows["kpoints_list"]
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert list_row.radio is not None
+    assert grid_row.radio is not None and grid_row.editor is not None
+    assert spacing_row.radio is not None
+
+    assert list_row.radio.isChecked()
+    assert not dialog._mixed_markers["kpoints_list"].isHidden()
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    assert grid_row.editor.value() == (6, 6, 6)
+    assert dialog.untouched_mixed_names() == {
+        "kpoint_mp_grid",
+        "kpoint_mp_spacing",
+        "kpoints_list",
+    }
+    collected = dialog.collect_values()
+    assert "kpoints_list" not in collected
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+    # Toggling K-point MP grid without editing applies the pre-filled 6x6x6 grid.
+    grid_row.radio.setChecked(True)
+    assert dialog.untouched_mixed_names() == set()
+    collected_grid = dialog.collect_values()
+    assert collected_grid["kpoint_mp_grid"] == (6, 6, 6)
+    assert "kpoints_list" not in collected_grid
+    assert "kpoint_mp_spacing" not in collected_grid
+
+
+def test_parameter_dialog_removing_kpoints_list_with_mixed_grid_defaults_leaves_group_unselected(
+    qapp,
+) -> None:
+    from PySide6.QtWidgets import QAbstractButton
+    from tests.support.qt import find_control
+
+    kpoints_list = BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={
+            "xc_functional": "PBE",
+            "kpoints_list": kpoints_list,
+            "kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang"),
+        },
+        preferred_exclusive="kpoints_list",
+        advanced_names={"kpoints_list"},
+        defaults={},
+        mixed_defaults=("kpoint_mp_grid",),
+    )
+
+    remove_button = find_control(dialog, "Remove K-points list", QAbstractButton)
+    remove_button.click()
+
+    assert "kpoints_list" not in dialog._rows
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert grid_row.radio is not None and spacing_row.radio is not None
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    collected = dialog.collect_values()
+    assert "kpoints_list" not in collected
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+    # Clicking Reset afterwards resets the whole exclusive family (including the removed list).
+    _click_reset_button(dialog, "K-point MP grid")
+    assert {"kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"} <= dialog.reset_names()
