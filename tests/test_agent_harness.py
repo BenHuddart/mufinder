@@ -1988,6 +1988,24 @@ AMERICAN_SPELLING_RE = re.compile(
     re.IGNORECASE,
 )
 
+_AMERICAN_SPELLING_STEMS = (
+    "optimiz",
+    "analyz",
+    "demagnetiz",
+    "magnetiz",
+    "polariz",
+    "normaliz",
+    "minimiz",
+    "visualiz",
+    "color",
+    "center",
+    "neighbor",
+    "behavior",
+    "canceled",
+    "gray",
+    "catalog",
+)
+
 _AMERICAN_SPELLING_PREFILTER_RE = re.compile(
     r"(?:"
     r"optimiz\w*|analyz\w*|demagnetiz\w*|magnetiz\w*|polariz\w*|"
@@ -2049,11 +2067,15 @@ def _strip_markup_and_css(text: str) -> str:
 
 
 def _has_candidate_american_spelling_string(source: str) -> bool:
-    if not _AMERICAN_SPELLING_PREFILTER_RE.search(source):
+    lowered = source.lower()
+    if not any(stem in lowered for stem in _AMERICAN_SPELLING_STEMS):
         return False
     for match in _STRING_OR_COMMENT_RE.finditer(source):
         token = match.group(0)
-        if token[0] == "#" or not _AMERICAN_SPELLING_PREFILTER_RE.search(token):
+        if token[0] == "#":
+            continue
+        token_lower = token.lower()
+        if not any(stem in token_lower for stem in _AMERICAN_SPELLING_STEMS):
             continue
         if _is_probable_docstring(source, match.start(), token):
             continue
