@@ -126,7 +126,7 @@ Setting up CASTEP
 -----------------
 
 Before running calculations, open ``Setup > CASTEP`` to set the local CASTEP
-executable and MPI launcher and to install a CASTEP keyword catalog; the steps
+executable and MPI launcher and to install a CASTEP keyword catalogue; the steps
 are in :doc:`/getting_started/castep_setup`. Cluster profiles are configured
 under ``Setup > HPC clusters`` and described in
 :doc:`/getting_started/running_jobs`.

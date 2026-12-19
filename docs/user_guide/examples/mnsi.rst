@@ -99,7 +99,7 @@ The field at the muon
 
 The field is the sum of the dipolar field from the Mn moments, the Lorentz
 field and the contact field. The Lorentz field is zero for a helix. The sample
-has no demagnetizing field, so the row's ``Sample`` is ``None``. The dipolar
+has no demagnetising field, so the row's ``Sample`` is ``None``. The dipolar
 field is a lattice sum, and as the moment direction changes along the helix its
 value at the muon depends on the phase of the helix at the muon.
 

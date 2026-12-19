@@ -217,7 +217,7 @@ def test_results_dialog_commensurate_grouped_per_image_and_breakdown(qapp, tmp_p
             "Dipolar",
             "Lorentz",
             "Contact",
-            "Demagnetizing",
+            "Demagnetising",
             "Distortion correction",
             "Total",
         ]
@@ -289,7 +289,7 @@ def test_results_dialog_distribution_plot_breakdown_and_plot_export(
             dialog._dist_breakdown_table.item(r, 0).text()
             for r in range(dialog._dist_breakdown_table.rowCount())
         ]
-        assert terms == ["Dipolar (incl. Lorentz)", "Contact", "Demagnetizing", "Total"]
+        assert terms == ["Dipolar (incl. Lorentz)", "Contact", "Demagnetising", "Total"]
 
         # Convergence checks & contact-shell tie warning shown.
         assert "Phase samples: OK." in dialog._dist_hint_label.text()

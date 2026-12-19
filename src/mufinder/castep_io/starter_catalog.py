@@ -219,7 +219,7 @@ def load_starter_catalog_entries(catalog_path: Path) -> dict[FileKind, list[dict
     payload = yaml.safe_load("\n".join(normalized_lines) + "\n") or {}
     keywords = payload.get("keywords", ())
     if not isinstance(keywords, list):
-        raise TypeError(f"Expected 'keywords' list in starter catalog {catalog_path}.")
+        raise TypeError(f"Expected 'keywords' list in starter catalogue {catalog_path}.")
 
     entries: dict[FileKind, list[dict[str, Any]]] = {"cell": [], "param": []}
     per_file_order: dict[FileKind, int] = {"cell": 0, "param": 0}

@@ -199,11 +199,11 @@ def _adopt_legacy_keyword_catalog(setup: CastepSetup, settings: QSettings) -> bo
             return False
         install_keyword_catalog(legacy, settings)
     except KeywordCatalogValidationError as exc:
-        _LOG.info("Keeping the keyword catalog '%s' in place, not adopting it: %s", legacy, exc)
+        _LOG.info("Keeping the keyword catalogue '%s' in place, not adopting it: %s", legacy, exc)
         return False
     except OSError as exc:
         _LOG.warning(
-            "Could not adopt the keyword catalog '%s' into '%s'; reading it in place: %s",
+            "Could not adopt the keyword catalogue '%s' into '%s'; reading it in place: %s",
             legacy,
             managed,
             exc,

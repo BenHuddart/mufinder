@@ -2603,7 +2603,7 @@ def relaxation_artifact_failure(
     if parsed.geom_converged is False:
         return (
             parsed.error_message
-            or "Geometry optimization did not satisfy CASTEP convergence criteria."
+            or "Geometry optimisation did not satisfy CASTEP convergence criteria."
         )
     if artifacts.cell_missing:
         return f"Expected relaxed structure output was not found: {seed_name}-out.cell"

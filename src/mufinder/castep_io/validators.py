@@ -240,7 +240,7 @@ def _unknown_keyword_message(file: FileKind, name: str) -> str:
     prefix = f"Unsupported CASTEP {file} keyword '{name}'. "
     if keyword_catalog_status().is_starter:
         return prefix + (
-            "MuFinder is running on its limited built-in keyword set because no CASTEP keyword catalog "
+            "MuFinder is running on its limited built-in keyword set because no CASTEP keyword catalogue "
             "(castep_keywords.json) is loaded. Generate or import one in Setup > CASTEP so MuFinder "
             "recognises every keyword your CASTEP version writes."
         )

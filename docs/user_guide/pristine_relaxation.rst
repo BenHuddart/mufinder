@@ -21,7 +21,7 @@ Pristine Relaxation needs:
   functional, cutoff energy and k-point grid, so adopt them first in
   :doc:`/user_guide/convergence_testing`.
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
-  under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
+  under ``Setup``, and load a keyword catalogue (:doc:`/castep_keyword_catalog`).
 
 Running the workflow
 --------------------

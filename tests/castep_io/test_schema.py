@@ -223,7 +223,7 @@ def test_retired_catalog_sources_are_ignored_and_starter_catalog_is_used(
 
     with pytest.raises(FileNotFoundError, match=r"Open Setup > CASTEP") as excinfo:
         refresh_keyword_catalog()
-    assert "no catalog is configured" in str(excinfo.value)
+    assert "no catalogue is configured" in str(excinfo.value)
 
 
 def test_override_and_installed_catalog_are_tried_in_that_order(

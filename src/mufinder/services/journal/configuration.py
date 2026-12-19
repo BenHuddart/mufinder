@@ -477,7 +477,7 @@ def _configuration_parameters_line(
         parts.append(UNIT_CELL_TEXT)
     spin = parameters.get("spin_polarized")
     if isinstance(spin, bool):
-        parts.append("spin polarized" if spin else "not spin polarized")
+        parts.append("spin polarised" if spin else "not spin polarised")
     functional = parameters.get("xc_functional")
     parts.append(str(functional) if functional else None)
     parts.append(_quantity_text(parameters.get("cut_off_energy"), "eV"))

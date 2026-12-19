@@ -86,7 +86,7 @@ class KeywordCatalogGuard(QObject):
             return
 
         choice, skip_in_future = self._show_choice(
-            title="CASTEP keyword catalog needed",
+            title="CASTEP keyword catalogue needed",
             text=NO_CATALOG_HEADLINE,
             informative_text=catalog_prompt_text(status, STARTUP_PROMPT_SUMMARY),
             continue_label="Not now",

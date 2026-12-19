@@ -40,10 +40,10 @@ Convergence Testing needs:
   meaningful for the functional it was converged with. New sweep rows take the
   project default functional, so set it before you start: click ``Edit…`` on
   the ``Project defaults`` strip at the top of either sweep page and choose an
-  ``XC functional``. With no project functional set, rows use the catalog
+  ``XC functional``. With no project functional set, rows use the catalogue
   default (``LDA``).
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
-  under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
+  under ``Setup``, and load a keyword catalogue (:doc:`/castep_keyword_catalog`).
 
 Running the workflow
 --------------------
@@ -512,7 +512,7 @@ Rows that have not been configured use these defaults:
    * - ``XC functional``
      - project default, else ``LDA``
      - project default, else ``LDA``
-   * - ``Spin polarized``
+   * - ``Spin polarised``
      - not written
      - not written
    * - ``Max SCF cycles``
@@ -573,7 +573,7 @@ Examining the results
 ``Examine cutoff convergence`` and ``Examine K-point convergence`` open the
 examiner dialog. It uses only rows with ``completed`` status, and opens with a
 summary of how many completed points have energy, force, and stress values and
-how many atoms are used for per-atom normalization.
+how many atoms are used for per-atom normalisation.
 
 ``Convergence criteria``
    One row with the energy threshold, the force threshold, and an optional
@@ -689,7 +689,7 @@ Limitations
   adopted pair is still converged if either changes substantially.
 - Every point is a single-point calculation on the unrelaxed cell; there is no
   muon in the cell.
-- The examiner normalizes energies by the number of atoms in the cell the
+- The examiner normalises energies by the number of atoms in the cell the
   sweep ran on, and the k-point examiner (and the overview plot, which reuses
   its analysis) computes spacings from that cell's lattice, whether it is the
   unit cell or a saved supercell.

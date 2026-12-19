@@ -1157,8 +1157,8 @@ def _correlation_help_definition() -> dict[str, object]:
         "title": "Muon coupling tensors",
         "paragraphs": (
             "The covariance matrix estimates how zero-point displacements of two atoms are coupled by the parsed Gamma-point phonon modes. MuFinder reports the tensor for the muon and the selected atom, or for any two atoms through 'Other pair…'.",
-            "The correlation matrix normalizes each covariance component by the corresponding auto-covariances, so values are dimensionless and easier to compare across atom pairs.",
-            "The w2 witness is minus the magnitude of the pair-covariance trace, normalized by the geometric mean of the two auto-covariance traces. It lies between −1 and 0, with values closer to −1 indicating more strongly correlated zero-point motion, and is intended as a comparative diagnostic rather than a standalone proof of many-body quantum behavior. The table lists its size, |c| = −w2, from 0 to 1.",
+            "The correlation matrix normalises each covariance component by the corresponding auto-covariances, so values are dimensionless and easier to compare across atom pairs.",
+            "The w2 witness is minus the magnitude of the pair-covariance trace, normalised by the geometric mean of the two auto-covariance traces. It lies between −1 and 0, with values closer to −1 indicating more strongly correlated zero-point motion, and is intended as a comparative diagnostic rather than a standalone proof of many-body quantum behaviour. The table lists its size, |c| = −w2, from 0 to 1.",
             "Here w2 is the harmonic (phonon-covariance) estimate of the positional entanglement witness w2 = −|c| of Gomilšek et al., where c is the Pearson correlation of the muon and nuclear displacements. The sum runs over every stable mode; modes with imaginary frequencies are left out. On the α-N₂ phonon run of that paper this gives |c| = 0.30 and 0.31 for the two nitrogens nearest the muon, against 0.30(4) from path-integral molecular dynamics. The paper's harmonic ≈ 0.26 sums only the modes that carry some muon motion (a participation of at least 10⁻⁴), so it leaves out the soft host modes that widen each nitrogen's motion.",
         ),
         "equations": (
@@ -1168,11 +1168,11 @@ def _correlation_help_definition() -> dict[str, object]:
         ),
         "symbols": (
             (r"C_{ab}", "Covariance tensor between atoms a and b, reported in Å²."),
-            (r"\rho_{ab}", "Normalized correlation tensor between atoms a and b."),
+            (r"\rho_{ab}", "Normalised correlation tensor between atoms a and b."),
             (r"e_{an}^i", "Cartesian phonon eigenvector component for atom a in mode n."),
             (
                 r"w_2",
-                "Pairwise witness: the normalized covariance trace, from −1 (strongly correlated) to 0.",
+                "Pairwise witness: the normalised covariance trace, from −1 (strongly correlated) to 0.",
             ),
         ),
     }

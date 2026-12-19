@@ -349,7 +349,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "fix_all_cell": {
             "label": "Fix all cell",
-            "description": "Keep lattice vectors fixed during geometry optimization.",
+            "description": "Keep lattice vectors fixed during geometry optimisation.",
             "category": "constraints",
             "widget_hint": "checkbox",
             "allowed_values": ("TRUE", "FALSE"),
@@ -541,7 +541,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "nonscf_eigenvalue_tol": {
             "label": "Response eigenvalue tolerance",
-            "description": "Diagonalization tolerance for response-property calculations such as phonons.",
+            "description": "Diagonalisation tolerance for response-property calculations such as phonons.",
             "category": "scf",
             "widget_hint": "physical",
             "advanced_workflows": ("quantum_corrections",),
@@ -550,8 +550,8 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
             "min_value": 0.0,
         },
         "spin_polarized": {
-            "label": "Spin polarized",
-            "description": "Enable spin-polarized treatment.",
+            "label": "Spin polarised",
+            "description": "Enable spin-polarised treatment.",
             "category": "electronic",
             "widget_hint": "optional_bool",
             "basic_workflows": (),
@@ -572,7 +572,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "metals_method": {
             "label": "Metals method",
-            "description": "Electronic minimization method used for metals or finite-temperature occupations.",
+            "description": "Electronic minimisation method used for metals or finite-temperature occupations.",
             "category": "electronic",
             "widget_hint": "dropdown",
             "basic_workflows": ("convergence_cutoff",),
@@ -601,7 +601,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "geom_energy_tol": {
             "label": "Geometry energy tolerance",
-            "description": "Energy convergence threshold for geometry optimization.",
+            "description": "Energy convergence threshold for geometry optimisation.",
             "category": "geometry",
             "widget_hint": "physical",
             "advanced_workflows": ALL_WORKFLOWS,
@@ -611,7 +611,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "geom_force_tol": {
             "label": "Geometry force tolerance",
-            "description": "Force convergence threshold for geometry optimization.",
+            "description": "Force convergence threshold for geometry optimisation.",
             "category": "geometry",
             "widget_hint": "physical",
             "advanced_workflows": ALL_WORKFLOWS,
@@ -621,7 +621,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "geom_stress_tol": {
             "label": "Geometry stress tolerance",
-            "description": "Stress convergence threshold for geometry optimization.",
+            "description": "Stress convergence threshold for geometry optimisation.",
             "category": "geometry",
             "widget_hint": "physical",
             "advanced_workflows": ALL_WORKFLOWS,
@@ -631,7 +631,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "geom_max_iter": {
             "label": "Geometry max iterations",
-            "description": "Maximum ionic optimization iterations.",
+            "description": "Maximum ionic optimisation iterations.",
             "category": "geometry",
             "widget_hint": "spinbox_int",
             "advanced_workflows": ALL_WORKFLOWS,
@@ -642,7 +642,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         "geom_disp_tol": {
             "label": "Geometry displacement tolerance",
-            "description": "Ionic displacement convergence threshold for geometry optimization.",
+            "description": "Ionic displacement convergence threshold for geometry optimisation.",
             "category": "geometry",
             "widget_hint": "physical",
             "advanced_workflows": ALL_WORKFLOWS,

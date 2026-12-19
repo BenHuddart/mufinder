@@ -1292,6 +1292,15 @@ The harness tests currently verify:
   counts the literals that are file text or CASTEP's own names, per file and
   rule; a count may only fall. No widget under ``src/mufinder/app`` shows a
   keyword spec's ``unit`` without ``unit_display_text``.
+- No multi-word non-docstring string literal under ``src/mufinder`` uses an
+  American spelling (``optimiz*``, ``analyz*``, ``demagnetiz*``, ``magnetiz*``,
+  ``polariz*``, ``normaliz*``, ``minimiz*``, ``visualiz*``, ``color``,
+  ``center``, ``neighbor*``, ``behavior*``, ``canceled``, ``gray`` or
+  ``catalog``), skipping CSS style declarations, HTML tag attributes
+  (``<...>``), ``re.compile`` patterns and Matplotlib ``loc=`` / ``color=``
+  keyword arguments (see :doc:`/ui_text`). ``PINNED_BRITISH_SPELLING_EXCEPTIONS``
+  pins, with a documented reason per file, the literals that match CASTEP output
+  or name an internal Python class; counts may only fall.
 - No module under ``src/mufinder`` outside ``mufinder.domain.text`` formats a
   three-axis grid with an f-string (``{}x{}x{}``, ``{} x {} x {}``,
   ``{} × {} × {}``, ``{}×{}×{}``) or calls ``.join(...)`` on an ``x`` or ``×``

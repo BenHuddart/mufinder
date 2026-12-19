@@ -982,8 +982,8 @@ def scan_relaxation_folder(
     catalog = keyword_catalog_source_info()
     if catalog is not None and catalog.origin == "bundled_starter_catalog":
         warnings.append(
-            "No CASTEP keyword catalog is loaded, so parameter recovery uses the bundled "
-            "starter catalog and will be less complete. Generate or import a catalog in "
+            "No CASTEP keyword catalogue is loaded, so parameter recovery uses the bundled "
+            "starter catalogue and will be less complete. Generate or import a catalogue in "
             "Setup > CASTEP to improve it. This does not affect the relaxed structures themselves."
         )
 

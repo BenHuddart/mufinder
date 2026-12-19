@@ -1416,7 +1416,7 @@ def open_relaxation_import(window: MainWindow) -> None:
     )
     scan = replace(
         scan,
-        warnings=tuple(warning for warning in scan.warnings if "keyword catalog" not in warning),
+        warnings=tuple(warning for warning in scan.warnings if "keyword catalogue" not in warning),
     )
     RelaxationImportDialog(scan, parent=window).exec()
 

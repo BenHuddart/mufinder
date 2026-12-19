@@ -1015,7 +1015,7 @@ _FIELD_TERMS = (
     ("dipolar", "dipolar"),
     ("lorentz", "Lorentz"),
     ("contact", "contact"),
-    ("demag", "demagnetizing"),
+    ("demag", "demagnetising"),
     ("applied", "applied"),
 )
 
@@ -1275,7 +1275,7 @@ DISTRIBUTION_BREAKDOWN_TERMS: tuple[tuple[str, str], ...] = (
     ("Dipolar", "dipolar"),
     ("Lorentz", "lorentz"),
     ("Contact", "contact"),
-    ("Demagnetizing", "demag"),
+    ("Demagnetising", "demag"),
     ("Applied", "applied"),
 )
 

@@ -2342,7 +2342,7 @@ class AtomicStructureViewer(QWidget):
         self._show_bonds.setChecked(False)
         self._show_spins = QCheckBox("Spins")
         self._show_spins.setChecked(False)
-        self._show_bonds.setToolTip("Show or hide nearest-neighbor bonds.")
+        self._show_bonds.setToolTip("Show or hide nearest-neighbour bonds.")
         self._show_spins.setToolTip("Show magnetic spin arrows.")
         self._view_x_button = QPushButton("a")
         self._view_y_button = QPushButton("b")

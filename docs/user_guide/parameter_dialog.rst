@@ -27,7 +27,7 @@ From the top:
   chose in single quotes (``Included rows: 'relax_1', 'relax_2'``). For more
   than three rows it names the first three and counts the rest (``…
   'relax_3' and 27 more``), and its tooltip names them all;
-- a note when no CASTEP keyword catalog is set up, saying that only a limited
+- a note when no CASTEP keyword catalogue is set up, saying that only a limited
   built-in set of parameters is offered (see
   :doc:`/getting_started/castep_setup`);
 - the task the workflow runs, in words (``Geometry optimisation``,
@@ -46,7 +46,7 @@ MP grid`` until you add one, and the k-point sweep chooses ``Cutoff energy``
 once the project has a cutoff and until then offers ``Basis precision`` alone (see
 :doc:`/user_guide/convergence_testing`). The workflow's own parameters
 follow. Where the workflow leaves the spin treatment to you, ``Spin
-polarized`` is always shown; at ``Unspecified`` nothing is written for it, so
+polarised`` is always shown; at ``Unspecified`` nothing is written for it, so
 CASTEP's default applies.
 
 Some workflows add settings of their own to the dialog, such as the muon
@@ -59,7 +59,7 @@ A parameter row
 Each row has, from left to right:
 
 - the parameter's name, with an information button beside it. The button
-  opens a window with what the keyword catalog says about the parameter: a
+  opens a window with what the keyword catalogue says about the parameter: a
   short description, its CASTEP keyword and, where they apply, its unit, its
   default and the parameters it cannot be set with;
 - its value, in a control that suits it: a number with its unit, a list to

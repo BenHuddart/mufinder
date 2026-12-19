@@ -40,7 +40,7 @@ are antiparallel, and the ordered moment is 2.64 μB per Co (Lines 1965).
 
 The spins in the ``Spin (ħ/2)`` column mark the two sublattices (see
 :doc:`/user_guide/host_structure`). A
-calculation with ``Spin polarized`` set to ``True`` in its parameters starts
+calculation with ``Spin polarised`` set to ``True`` in its parameters starts
 from that antiferromagnetic order; the example sets it to ``True`` for the
 pristine relaxation, the UEP source job and the positive-muon relaxations, and
 muonium rows are spin-polarised by default. The magnitude of the ordered moment
@@ -260,7 +260,7 @@ c on the corner Co, and −2.64 μB on the body-centre Co.
 
 The muon site is the pinned 4c cluster, added via ``Add sites…`` with the
 correction for the muon-induced displacements enabled in ``Configure…``. No
-demagnetizing sample is needed: the antiferromagnet has no net moment.
+demagnetising sample is needed: the antiferromagnet has no net moment.
 
 .. figure:: ../../_generated/screenshots/magnetic_muon_site_dialog.webp
    :alt: The Site catalogue opened from Magnetic Fields showing the pinned CoF2

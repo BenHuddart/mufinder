@@ -540,7 +540,7 @@ class SampleEditorDialog(StructureViewerDialog):
         return group
 
     def _build_tensor_group(self) -> QGroupBox:
-        group = QGroupBox("Demagnetizing tensor N")
+        group = QGroupBox("Demagnetising tensor N")
         group.setMinimumWidth(scaled_to_text(245))
         group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(group)
@@ -1356,7 +1356,7 @@ class SampleEditorDialog(StructureViewerDialog):
         return workflow_table_utils.confirm_destructive(
             parent,
             "Cancel tensor calculation",
-            "Cancel the demagnetizing tensor calculation?",
+            "Cancel the demagnetising tensor calculation?",
             detail="The tensor will remain unavailable until another shape is chosen or tried again.",
             accept_label="Cancel calculation",
             reject_label=DONT_CANCEL_TEXT,
@@ -1376,7 +1376,7 @@ class SampleEditorDialog(StructureViewerDialog):
                         self,
                         lambda: fourier_demagnetizing_result(shape, should_cancel=stop.is_set),
                         title="Sample editor",
-                        description="Calculating the demagnetizing tensor…",
+                        description="Calculating the demagnetising tensor…",
                         cancellable=True,
                         cancel_event=stop,
                         confirm_cancel=self._confirm_cancel_tensor_calculation,

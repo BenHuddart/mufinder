@@ -122,7 +122,7 @@ class CastepSetupDialog(QDialog):
         local_group = QGroupBox("CASTEP on this computer (optional)", self)
         local_layout = QVBoxLayout(local_group)
         local_note = QLabel(
-            "Only needed to run calculations on this computer, or to generate the keyword catalog from "
+            "Only needed to run calculations on this computer, or to generate the keyword catalogue from "
             "'This computer'. Cluster jobs and cluster keyword generation never use these paths: each "
             "cluster's own CASTEP executable is set in Setup > HPC clusters."
         )
@@ -175,11 +175,11 @@ class CastepSetupDialog(QDialog):
         local_layout.addLayout(paths)
         root.addWidget(local_group)
 
-        catalog_group = QGroupBox("Keyword catalog", self)
+        catalog_group = QGroupBox("Keyword catalogue", self)
         catalog_layout = QVBoxLayout(catalog_group)
 
         intro = QLabel(
-            "The keyword catalog (castep_keywords.json) lists the keywords your CASTEP version "
+            "The keyword catalogue (castep_keywords.json) lists the keywords your CASTEP version "
             "understands; without one, fewer parameters are offered and some results cannot be "
             "loaded. MuFinder keeps its own copy of whatever you generate or import."
         )
@@ -200,7 +200,7 @@ class CastepSetupDialog(QDialog):
         status_text.addWidget(self._catalog_warning_label)
         status_row.addLayout(status_text, 1)
         self._show_catalog_file_button = QPushButton("Show file", catalog_group)
-        self._show_catalog_file_button.setAccessibleName("Show the keyword catalog file")
+        self._show_catalog_file_button.setAccessibleName("Show the keyword catalogue file")
         self._show_catalog_file_button.clicked.connect(self._show_catalog_file)
         status_row.addWidget(self._show_catalog_file_button, 0, Qt.AlignmentFlag.AlignTop)
         catalog_layout.addLayout(status_row)
@@ -239,7 +239,7 @@ class CastepSetupDialog(QDialog):
         )
         generate_row.addWidget(self._generate_method_combo)
         self._generate_button = QPushButton("Generate", catalog_group)
-        self._generate_button.setAccessibleName("Generate the keyword catalog")
+        self._generate_button.setAccessibleName("Generate the keyword catalogue")
         self._generate_button.clicked.connect(self._generate_keywords)
         generate_row.addWidget(self._generate_button)
         self._import_button = QPushButton("Use existing file…", catalog_group)
@@ -249,7 +249,7 @@ class CastepSetupDialog(QDialog):
         self._import_button.clicked.connect(self._import_keywords_json)
         generate_row.addWidget(self._import_button)
         self._cancel_generation_button = QPushButton("Cancel", catalog_group)
-        self._cancel_generation_button.setAccessibleName("Cancel keyword catalog generation")
+        self._cancel_generation_button.setAccessibleName("Cancel keyword catalogue generation")
         self._cancel_generation_button.clicked.connect(self._cancel_generation)
         self._cancel_generation_button.setVisible(False)
         generate_row.addWidget(self._cancel_generation_button)
@@ -269,7 +269,7 @@ class CastepSetupDialog(QDialog):
         catalog_layout.addWidget(self._progress_label)
 
         self._progress_bar = QProgressBar(catalog_group)
-        self._progress_bar.setAccessibleName("Keyword catalog generation progress")
+        self._progress_bar.setAccessibleName("Keyword catalogue generation progress")
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
         self._progress_bar.setVisible(False)
@@ -385,7 +385,7 @@ class CastepSetupDialog(QDialog):
         self._show_catalog_file_button.setToolTip(
             f"Open the folder holding {status.path} in the file manager."
             if has_file
-            else "No keyword catalog is installed yet."
+            else "No keyword catalogue is installed yet."
         )
 
     def _show_catalog_file(self) -> None:
@@ -436,7 +436,7 @@ class CastepSetupDialog(QDialog):
     def _import_keywords_json(self) -> None:
         path, _selected_filter = QFileDialog.getOpenFileName(
             self,
-            "Select an existing CASTEP keyword catalog",
+            "Select an existing CASTEP keyword catalogue",
             self._start_dir(self._executable_edit.text()),
             "JSON files (*.json);;All files (*)",
         )
@@ -451,28 +451,28 @@ class CastepSetupDialog(QDialog):
         except KeywordCatalogValidationError as exc:
             QMessageBox.warning(
                 self,
-                "Keyword catalog not usable",
-                f"{source.name} was not installed, and the current keyword catalog is unchanged.\n\n{exc}",
+                "Keyword catalogue not usable",
+                f"{source.name} was not installed, and the current keyword catalogue is unchanged.\n\n{exc}",
             )
             return False
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                "Keyword catalog not saved",
-                f"MuFinder could not save its copy of the keyword catalog.\n\n{exc}",
+                "Keyword catalogue not saved",
+                f"MuFinder could not save its copy of the keyword catalogue.\n\n{exc}",
             )
             return False
 
         self._changes_saved = True
         self._refresh_catalog_status()
-        message = f"Keyword catalog {action}: {summary.describe()}."
+        message = f"Keyword catalogue {action}: {summary.describe()}."
         status = keyword_catalog_status()
         if status.origin == OVERRIDE_CATALOG_ORIGIN:
             message += (
                 "\n\nIt is not in use yet: the "
                 f"{OVERRIDE_KEYWORDS_JSON_ENV_VAR} environment variable overrides CASTEP setup."
             )
-        QMessageBox.information(self, "Keyword catalog installed", message)
+        QMessageBox.information(self, "Keyword catalogue installed", message)
         return True
 
     def _browse_mpirun(self) -> None:

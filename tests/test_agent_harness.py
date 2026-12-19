@@ -1975,6 +1975,284 @@ def test_ui_text_follows_the_style_page() -> None:
     assert not stale, "Lower these pins in PINNED_UI_TEXT_EXCEPTIONS:\n" + "\n".join(stale)
 
 
+#: American spellings ruled out in user-facing text (``docs/ui_text.rst``).
+#: Checked case-insensitively as whole words on non-docstring string literals
+#: that contain a space, so single-token identifiers, settings keys and CASTEP
+#: keywords pass automatically.
+AMERICAN_SPELLING_RE = re.compile(
+    r"\b(?:"
+    r"optimiz\w*|analyz\w*|demagnetiz\w*|magnetiz\w*|polariz\w*|"
+    r"normaliz\w*|minimiz\w*|visualiz\w*|"
+    r"color|center|neighbor\w*|behavior\w*|canceled|gray|catalog"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_AMERICAN_SPELLING_STEMS = (
+    "optimiz",
+    "analyz",
+    "demagnetiz",
+    "magnetiz",
+    "polariz",
+    "normaliz",
+    "minimiz",
+    "visualiz",
+    "color",
+    "center",
+    "neighbor",
+    "behavior",
+    "canceled",
+    "gray",
+    "catalog",
+)
+
+_AMERICAN_SPELLING_PREFILTER_RE = re.compile(
+    r"(?:"
+    r"optimiz\w*|analyz\w*|demagnetiz\w*|magnetiz\w*|polariz\w*|"
+    r"normaliz\w*|minimiz\w*|visualiz\w*|"
+    r"color|center|neighbor\w*|behavior\w*|canceled|gray|catalog"
+    r")\b",
+    re.IGNORECASE,
+)
+
+#: HTML tags (including inline ``style="..."`` and ``align="center"`` attributes)
+#: and CSS property declarations that must keep standard CSS/HTML spellings.
+_HTML_TAG_RE = re.compile(r"<[^<>]+>")
+_CSS_DECLARATION_RE = re.compile(
+    r"text-align\s*:\s*center\b"
+    r"|[\w-]+-color\s*:[^;{}]*"
+    r"|(?:^|[;{\n])\s*color\s*:\s*[^;{}\n]+[;}]",
+    re.IGNORECASE,
+)
+
+#: Multi-word string literals that must keep an American spelling because they
+#: match CASTEP output or name an internal Python class, mapped by relative
+#: path to ``(count, reason)``. A pin only falls.
+PINNED_BRITISH_SPELLING_EXCEPTIONS: dict[str, tuple[int, str]] = {
+    "src/mufinder/castep_io/geometry_progress.py": (
+        2,
+        "Matches CASTEP's own geometry-optimisation progress lines "
+        "('Geometry optimization', 'optimization method').",
+    ),
+    "src/mufinder/castep_io/run_parameters.py": (
+        8,
+        "Matches CASTEP's own output section headers and statements "
+        "('geometry optimization', 'Geometry Optimization Parameters', "
+        "'treating system as [non-]spin-polarized').",
+    ),
+    "src/mufinder/services/magnetic_samples.py": (
+        1,
+        "Names the Python class DemagnetizingSample in a ValueError message.",
+    ),
+}
+
+
+def _is_re_compile_call(node: ast.Call) -> bool:
+    func = node.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "compile"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "re"
+    )
+
+
+def _is_stylesheet_call(node: ast.Call) -> bool:
+    return isinstance(node.func, ast.Attribute) and node.func.attr == "setStyleSheet"
+
+
+def _strip_markup_and_css(text: str) -> str:
+    cleaned = _HTML_TAG_RE.sub(" ", text)
+    return _CSS_DECLARATION_RE.sub(" ", cleaned)
+
+
+def _has_candidate_american_spelling_string(source: str) -> bool:
+    lowered = source.lower()
+    if not any(stem in lowered for stem in _AMERICAN_SPELLING_STEMS):
+        return False
+    for match in _STRING_OR_COMMENT_RE.finditer(source):
+        token = match.group(0)
+        if token[0] == "#":
+            continue
+        token_lower = token.lower()
+        if not any(stem in token_lower for stem in _AMERICAN_SPELLING_STEMS):
+            continue
+        if _is_probable_docstring(source, match.start(), token):
+            continue
+        if " " not in token:
+            before = source[: match.start()].rstrip()
+            after = source[match.end() :].lstrip()
+            if not (
+                before.endswith(('"', "'"))
+                or after.startswith(('"', "'", 'f"', "f'", 'F"', "F'", 'r"', "r'", 'R"', "R'"))
+            ):
+                continue
+        if _AMERICAN_SPELLING_PREFILTER_RE.search(_strip_markup_and_css(token)):
+            return True
+    return False
+
+
+def _british_spelling_violations(source: str) -> list[tuple[int, str]]:
+    """Return ``(line, word)`` for each multi-word string literal using an American spelling.
+
+    Skips docstrings, ``re.compile(...)`` pattern calls, ``setStyleSheet(...)``
+    calls, Matplotlib ``loc=`` and ``color=`` keyword arguments, HTML tag
+    attributes (``<...>``), and CSS style declarations.
+    """
+
+    if not _has_candidate_american_spelling_string(source):
+        return []
+    tree = _parse(source)
+    skipped: set[int] = set()
+    texts: list[tuple[int, str]] = []
+    stack: list[ast.AST] = [tree]
+    pop = stack.pop
+    append = stack.append
+    AST = ast.AST
+    Module = ast.Module
+    ClassDef = ast.ClassDef
+    FunctionDef = ast.FunctionDef
+    AsyncFunctionDef = ast.AsyncFunctionDef
+    Expr = ast.Expr
+    Constant = ast.Constant
+    JoinedStr = ast.JoinedStr
+    Call = ast.Call
+    keyword = ast.keyword
+    skip_types = (ast.Name, ast.Load, ast.Store, ast.Del, ast.arg)
+    while stack:
+        node = pop()
+        node_type = type(node)
+        if node_type in (Module, ClassDef, FunctionDef, AsyncFunctionDef):
+            body = node.body
+            if body:
+                first = body[0]
+                if type(first) is Expr and type(first.value) is Constant:
+                    skipped.add(id(first.value))
+        elif node_type is Call and (_is_re_compile_call(node) or _is_stylesheet_call(node)):
+            continue
+        elif node_type is keyword and node.arg in ("loc", "color"):
+            continue
+        elif node_type is JoinedStr:
+            skipped.update(id(value) for value in node.values)
+            texts.append(
+                (
+                    node.lineno,
+                    "".join(
+                        value.value if isinstance(value, Constant) else "\x00"
+                        for value in node.values
+                    ),
+                )
+            )
+            for value in node.values:
+                if type(value) is ast.FormattedValue:
+                    append(value.value)
+            continue
+        elif node_type is Constant:
+            if isinstance(node.value, str) and id(node) not in skipped:
+                texts.append((node.lineno, node.value))
+            continue
+        for value in node.__dict__.values():
+            value_type = type(value)
+            if value_type is list:
+                for item in value:
+                    if isinstance(item, AST) and type(item) not in skip_types:
+                        append(item)
+            elif isinstance(value, AST) and value_type not in skip_types:
+                append(value)
+
+    violations: list[tuple[int, str]] = []
+    for line, text in texts:
+        if " " not in text:
+            continue
+        cleaned = _strip_markup_and_css(text)
+        match = AMERICAN_SPELLING_RE.search(cleaned)
+        if match is not None:
+            violations.append((line, match.group(0)))
+    return violations
+
+
+def test_british_spelling_check_flags_american_ui_text_and_skips_markup() -> None:
+    source = (
+        '"""Docstring with optimization, catalog and color."""\n'
+        "import re\n"
+        'PATTERN = re.compile(r"Geometry optimization failed")\n'
+        'KEY = "spin_polarized"\n'
+        'SINGLE = "catalog"\n'
+        "def render(fig, label, colour, indent, prefix):\n"
+        '    """Docstring with demagnetizing behavior."""\n'
+        '    fig.legend(loc="outside lower center", color="gray")\n'
+        '    label.setStyleSheet("color: red")\n'
+        '    css = f"color: {colour}; background-color: {colour}; text-align: center;"\n'
+        '    css_block = "QLabel { color: red }"\n'
+        '    html = \'<p style="text-align: center; color: red;" align="center">Ok text</p>\'\n'
+        "    bad_html = '<p align=\"center\">Use normalized values</p>'\n"
+        '    msg = "Open the keyword catalog for geometry optimization"\n'
+        '    tip = f"Choose {item} color for nearest-neighbor behavior"\n'
+        '    status = "Job canceled in gray center"\n'
+        '    concat = ("keyword " "catalog")\n'
+        '    colon_label = "Isosurface color: red"\n'
+        '    adj_f = f"{indent}Optimization failed"\n'
+        '    single_f = f"{prefix}color"\n'
+    )
+
+    assert sorted(_british_spelling_violations(source)) == [
+        (13, "normalized"),
+        (14, "catalog"),
+        (15, "color"),
+        (16, "canceled"),
+        (17, "catalog"),
+        (18, "color"),
+        (19, "Optimization"),
+    ]
+    # Escaped newlines before an American word alone must still pass the raw-source prefilter.
+    assert _british_spelling_violations('msg = "Failed.\\nOptimization failed"\n') == [
+        (1, "Optimization")
+    ]
+    assert _british_spelling_violations('tip = f"{indent}Optimization failed"\n') == [
+        (1, "Optimization")
+    ]
+    assert _british_spelling_violations('label.setStyleSheet("color: red")\n') == []
+
+
+def test_ui_text_is_in_british_spelling() -> None:
+    """User-facing strings under ``src/mufinder`` use British spelling (``docs/ui_text.rst``).
+
+    Checks multi-word non-docstring string literals against ``AMERICAN_SPELLING_RE``,
+    skipping CSS declarations, HTML tags, ``re.compile`` patterns and Matplotlib
+    ``loc=``/``color=`` keyword arguments. ``PINNED_BRITISH_SPELLING_EXCEPTIONS``
+    holds the CASTEP output and internal-name literals that must keep their spelling.
+    """
+
+    for relative, (_count, reason) in PINNED_BRITISH_SPELLING_EXCEPTIONS.items():
+        assert reason.strip(), (
+            f"PINNED_BRITISH_SPELLING_EXCEPTIONS[{relative!r}] must document a reason."
+        )
+
+    found: dict[str, list[tuple[int, str]]] = {}
+    for path in _all_source_files():
+        relative = path.relative_to(PROJECT_ROOT).as_posix()
+        hits = _british_spelling_violations(_read_text(path))
+        if hits:
+            found[relative] = hits
+
+    violations = [
+        f"{relative}:{line}: '{word}'"
+        for relative, hits in sorted(found.items())
+        if len(hits) > PINNED_BRITISH_SPELLING_EXCEPTIONS.get(relative, (0, ""))[0]
+        for line, word in hits
+    ]
+    stale = [
+        f"{relative}: pinned {count}, found {len(found.get(relative, ()))}"
+        for relative, (count, _reason) in sorted(PINNED_BRITISH_SPELLING_EXCEPTIONS.items())
+        if len(found.get(relative, ())) < count
+    ]
+    assert not violations, (
+        "American spelling in UI text; use British spelling (-ise / keyword catalogue, "
+        "see docs/ui_text.rst):\n" + "\n".join(violations)
+    )
+    assert not stale, "Lower these pins in PINNED_BRITISH_SPELLING_EXCEPTIONS:\n" + "\n".join(stale)
+
+
 #: Qt calls that put text on screen, for the raw-unit check below.
 UNIT_TEXT_SINKS = frozenset(
     {"QLabel", "QTableWidgetItem", "QTreeWidgetItem", "setText", "setToolTip", "addItem"}

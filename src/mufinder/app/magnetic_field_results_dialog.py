@@ -133,7 +133,7 @@ _COMMENSURATE_TERMS = (
     ("Dipolar", "dipolar_T"),
     ("Lorentz", "lorentz_T"),
     ("Contact", "contact_T"),
-    ("Demagnetizing", "demag_T"),
+    ("Demagnetising", "demag_T"),
     ("Distortion correction", "distortion_T"),
     ("Applied", "applied_T"),
 )

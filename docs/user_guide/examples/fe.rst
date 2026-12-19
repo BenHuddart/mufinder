@@ -5,7 +5,7 @@ Iron is the classic host for a ferromagnetic local field. The positive muon
 stops in an interstitial site of the body-centred cubic lattice, and the field it
 feels there is the sum of four terms that are each easy to state: a dipolar
 field from the Fe moments, the Lorentz field, a contact field, and the
-demagnetizing field of the sample. This page follows the
+demagnetising field of the sample. This page follows the
 :doc:`/user_guide/magnetic_fields` workflow through that sum for the two
 interstitial sites that have been proposed for the muon, the octahedral and the
 tetrahedral site, and shows why the two terms that depend on the lattice
@@ -79,7 +79,7 @@ The field at the muon is
 
 as described in :doc:`/user_guide/magnetic_fields_theory`. With 2.2 μB per Fe,
 :math:`\mu_0 M = 2.17` T. The Lorentz field, :math:`\mu_0 M / 3`, is +0.72 T. A
-sample that is a sphere has a demagnetizing field of
+sample that is a sphere has a demagnetising field of
 :math:`-\mu_0 M / 3 = -0.72` T, which cancels it. The dipolar field is the sum
 over the Fe moments around the site, and the contact field comes from the
 coupling of the muon to the spin density at its position.
@@ -94,7 +94,7 @@ coupling of the muon to the spin density at its position.
    reports ``0.8473 (×8), 1.6350 (×4)`` T.
 
 Opening a row's results window shows the four field terms for each group. The
-Lorentz and demagnetizing terms cancel within 0.0001 T for the 100 Å Lorentz
+Lorentz and demagnetising terms cancel within 0.0001 T for the 100 Å Lorentz
 sphere, leaving the dipolar and contact fields.
 
 The dipolar field and the equivalent sites
@@ -107,10 +107,10 @@ gives depends on the angle between that axis and the moment.
 
 .. figure:: ../../_generated/screenshots/fe_equivalent_sites.webp
    :alt: The non-modal Results window for the octahedral site of bcc iron with
-         no demagnetizing sample, showing the two grouped |B| values, per-image
+         no demagnetising sample, showing the two grouped |B| values, per-image
          vectors, and dipolar term breakdown.
 
-   The six octahedral sites without a demagnetizing sample in the row's results
+   The six octahedral sites without a demagnetising sample in the row's results
    window. The two whose Fe-Fe axis lies along the moment have a dipolar field
    of +1.85 T; the other four, -0.93 T.
 
@@ -139,7 +139,7 @@ sublattice values. A muon that hops between the equivalent sites faster than
 the dipolar field can dephase it sees only their average, and the average
 dipolar field is zero. Grynszpan *et al.* (1979) measured the diffusion of the
 muon in iron. What is left is the
-contact field plus the Lorentz and demagnetizing terms, and the latter two
+contact field plus the Lorentz and demagnetising terms, and the latter two
 cancel for a spherical sample:
 
 .. list-table::
@@ -154,7 +154,7 @@ cancel for a spherical sample:
    * - Lorentz
      - +0.7245
      - +0.7247
-   * - Demagnetizing (sphere)
+   * - Demagnetising (sphere)
      - -0.7246
      - -0.7246
    * - Contact
@@ -167,26 +167,26 @@ cancel for a spherical sample:
 The two sites give the same mean field, so a field that is averaged over the
 sites cannot tell them apart.
 
-The demagnetizing field
+The demagnetising field
 -----------------------
 
 The cancellation is a property of a spherical sample. A thin plate magnetised
 along its normal has :math:`N = 1` instead of :math:`\tfrac{1}{3}`, and the
-demagnetizing field is the full :math:`-\mu_0 M`, so the field at the muon shifts.
+demagnetising field is the full :math:`-\mu_0 M`, so the field at the muon shifts.
 ``Infinite plate`` defaults to ``Cartesian z``, which is along the cubic ``c``
 axis and the moment in this example.
 
 .. figure:: ../../_generated/screenshots/fe_demagnetizing_shapes.webp
    :alt: The Sample editor for bcc iron with an Infinite plate sample whose
-         plate normal is Cartesian z and its demagnetizing tensor.
+         plate normal is Cartesian z and its demagnetising tensor.
 
    An infinite plate normal to ``z`` (the cubic ``c`` axis) saved in
-   ``Samples…``. The demagnetizing term is -2.1737 T, so the first octahedral
+   ``Samples…``. The demagnetising term is -2.1737 T, so the first octahedral
    group's total is -3.4851 T instead of the sphere's -2.0360 T.
 
 The model's moment assumes a single-domain sample. Iron in zero field is
 multidomain, with a smaller bulk magnetisation, and for a real sample the
-demagnetizing field depends on the measured value. Ticking ``Measured bulk
+demagnetising field depends on the measured value. Ticking ``Measured bulk
 magnetisation`` in the row's ``Configure…`` dialog takes it from magnetometry
 instead.
 
@@ -195,7 +195,7 @@ instead.
          magnetisation of 2.0 muB per Fe along z enabled.
 
    Configuring a measured magnetisation of 2.0 μB per Fe along z, an
-   illustrative value rather than a measurement. The sphere's demagnetizing
+   illustrative value rather than a measurement. The sphere's demagnetising
    term becomes -0.6587 T and the first octahedral group's total -1.9702 T.
 
 The contact field

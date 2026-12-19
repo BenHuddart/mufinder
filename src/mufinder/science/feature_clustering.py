@@ -581,7 +581,7 @@ def cluster_prepared_features(
 
     cluster_count = int(active.clustering_kmeans_k)
     if cluster_count > len(prepared.optimizations):
-        raise UepError("clustering_kmeans_k must not exceed the number of optimized sites.")
+        raise UepError("clustering_kmeans_k must not exceed the number of optimised sites.")
     normalized_vectors = np.asarray(prepared.normalized_genome_vectors, dtype=float)
     points = (
         normalized_vectors

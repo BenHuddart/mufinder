@@ -22,7 +22,7 @@ generates, but not to read everything CASTEP writes back:
   such as ``QUANTISATION_AXIS`` or ``EXTERNAL_PRESSURE``, never block a
   workflow.
 - Parameter dialogs offer only the starter subset of CASTEP parameters.
-  ``Spin polarized`` is in that subset for every workflow. ``SPIN`` (``Initial
+  ``Spin polarised`` is in that subset for every workflow. ``SPIN`` (``Initial
   spin``, the net spin of the whole cell) is not offered: MuFinder sets spins
   per atom with ``SPIN=`` tokens, CASTEP derives the net spin from them, and an
   explicit ``SPIN`` that disagrees with their sum stops the run. With a catalog
@@ -125,10 +125,10 @@ Installing a catalog
 
 .. figure:: _generated/screenshots/castep_setup_dialog.webp
    :alt: The Setup > CASTEP dialog: the optional local CASTEP paths at the top,
-         then the keyword catalog with a warning that none is loaded and the
+         then the keyword catalogue with a warning that none is loaded and the
          controls to generate one or use an existing file.
 
-   ``Setup > CASTEP`` before a keyword catalog is installed.
+   ``Setup > CASTEP`` before a keyword catalogue is installed.
 
 ``Setup > CASTEP`` offers two routes, and both end the same way:
 
@@ -138,7 +138,7 @@ Installing a catalog
   has.
 
 The optional ``CASTEP on this computer`` paths sit above the ``Keyword
-catalog`` group, since generating from ``This computer`` uses them; the dialog
+catalogue`` group, since generating from ``This computer`` uses them; the dialog
 states that the local executable and MPI launcher are used only for local runs
 and local keyword generation. Each path is saved when its editing finishes, and
 the MPI launcher is saved only when it is empty or an executable file, with an

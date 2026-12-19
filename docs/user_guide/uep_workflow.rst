@@ -26,7 +26,7 @@ The UEP stage needs:
   does not integrate to a neutral cell, is rejected. See `When the method is
   trustworthy`_ before relying on the results.
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
-  under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
+  under ``Setup``, and load a keyword catalogue (:doc:`/castep_keyword_catalog`).
   Submission and monitoring are described in :doc:`/getting_started/running_jobs`.
 
 Converged settings are optional but recommended: new rows use the project
@@ -201,7 +201,7 @@ The window offers:
   ``Random starts`` (default 12), ``Min muon-muon distance (Å)`` (default 0.8) and
   ``Min muon-atom distance (Å)`` (default 1.0). ``Advanced`` shows ``Max attempts``
   (default 5000), ``Force tolerance (eV/Å)`` (default 1e-5), the gradient norm at
-  which a start counts as converged, and ``Optimizer max steps`` (default 300).
+  which a start counts as converged, and ``Optimiser max steps`` (default 300).
   ``Advanced`` is open when a saved window holds other values for these, and a
   saved window keeps its values. ``Run batch search`` relaxes the starts, with one progress bar, and fills the
   table when they finish. Over sites already listed it asks first, and ``Cancel``, the
@@ -279,7 +279,7 @@ Repeated random starts estimate which minima have the largest attraction basins.
 The starts of one site end on different symmetry images of it, so MuFinder groups
 the results as soon as the search ends:
 
-- **Only converged minima are grouped.** A failed optimization or a result on a
+- **Only converged minima are grouped.** A failed optimisation or a result on a
   saddle point, maximum or flat point is left out, and the ``Search log`` counts
   them.
 - **Symmetry.** The distance between two minima is the shortest minimum-image
@@ -337,7 +337,7 @@ field, and a blank field goes back to the tolerance in use. Other number fields 
 what you typed for their form to refuse.
 
 The ``UEP sites`` source of the Magnetic Fields page takes each site's
-lowest-energy start as the optimizer found it, not the image in the asymmetric unit:
+lowest-energy start as the optimiser found it, not the image in the asymmetric unit:
 in a magnetic host, symmetry images need not have the same field.
 
 A project saved with an earlier clustering of a search is regrouped this way from
@@ -439,7 +439,7 @@ The physical picture follows these assumptions:
 - Because the host is periodic and neutral, the potential is evaluated in
   reciprocal space rather than by a slowly convergent real-space Coulomb sum.
 - The electronic contribution comes from a single CASTEP formatted density,
-  normalized so its cell integral balances the total ionic charge. Its Fourier
+  normalised so its cell integral balances the total ionic charge. Its Fourier
   components :math:`\rho(\mathbf{G})` give the reciprocal-space electronic
   potential
 
@@ -480,7 +480,7 @@ uses symmetry-orbit distance clustering (see `How sites are grouped`_).
 Zero-point energy model
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-For a locally stable optimized muon site, MuFinder estimates the muon
+For a locally stable optimised muon site, MuFinder estimates the muon
 zero-point energy in the harmonic approximation:
 
 .. math::
@@ -490,9 +490,9 @@ zero-point energy in the harmonic approximation:
    \omega_i = \sqrt{\lambda_i / m_\mu}.
 
 Here :math:`\lambda_i` are the eigenvalues of the total-potential Hessian at the
-optimized site after converting from eV/Å² into SI units, and :math:`m_\mu` is
+optimised site after converting from eV/Å² into SI units, and :math:`m_\mu` is
 the muon mass. This is only reported for stable minima. If any Hessian
-eigenvalue is negative, the optimized point is a saddle or otherwise unstable
+eigenvalue is negative, the optimised point is a saddle or otherwise unstable
 extremum, so MuFinder stores the classical energy and reports the ZPE as
 unavailable.
 
@@ -509,9 +509,9 @@ muon stopping sites:
   candidates;
 - symmetry alone does *not* guarantee that a stationary point is a minimum, so
   MuFinder complements symmetry intuition with gradients, Hessians, and direct
-  optimization of candidate positions.
+  optimisation of candidate positions.
 
-MuFinder therefore uses random-start batch searches, which optimize each start
+MuFinder therefore uses random-start batch searches, which optimise each start
 and classify the resulting stationary point from its Hessian, so you can
 inspect local stability rather than relying on symmetry arguments alone.
 

@@ -1822,7 +1822,7 @@ class MagneticComponentDialog(QDialog):
             shift and 0.5 reverses a cosine component.
           </p>
           <p>
-            Directions are chosen along crystal axes or entered as Cartesian x, y, z components and normalized
+            Directions are chosen along crystal axes or entered as Cartesian x, y, z components and normalised
             before the moment is applied. For helical, cycloidal, and conical components, MuFinder constrains
             these directions using the propagation-vector geometry before storing the Cartesian moment vector
             in μ<sub>B</sub>.

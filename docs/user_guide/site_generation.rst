@@ -28,7 +28,7 @@ Generation needs:
 - **For UEP sites, a finished UEP batch search.** See
   :doc:`/user_guide/uep_workflow`.
 - **For running the relaxations, a working CASTEP setup.** Configure a local
-  CASTEP executable or a cluster under ``Setup``, and load a keyword catalog
+  CASTEP executable or a cluster under ``Setup``, and load a keyword catalogue
   (:doc:`/castep_keyword_catalog`). Converged defaults from
   :doc:`/user_guide/convergence_testing` are inherited by the relaxation rows.
 
@@ -303,14 +303,14 @@ Tidying generated rows
 Clustering initial positions around an anchor
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-After one or more generated rows exist, selected rows can be normalized with
+After one or more generated rows exist, selected rows can be normalised with
 ``Cluster positions…``. This action does not create or delete rows. Instead,
 it rewrites the selected rows so that each selected muon is represented by the
 symmetry-equivalent fractional coordinate closest to an anchor you choose.
 
 In a symmetric host cell, two initial muon coordinates may be different
 fractional representatives of the same physical site. If those representatives
-are launched as separate geometry optimizations, they can relax to different
+are launched as separate geometry optimisations, they can relax to different
 realizations of the same symmetry-equivalent final site, which is awkward when
 comparing relaxed structures, assigning final-site labels, or preparing a
 compact relaxation campaign. Clustering the initial positions around one anchor
@@ -363,7 +363,7 @@ The staging button follows the selection in the generated-site table:
 
 The ``Choose charge state`` dialog asks which charge state to create:
 ``Positive muon`` (the default), ``Muonium``, or ``Both charge states``.
-Staging creates fixed-cell geometry-optimization rows in the matching
+Staging creates fixed-cell geometry-optimisation rows in the matching
 charge-state tab under ``Muon Sites > Relaxations`` and updates the site's
 ``State`` column to ``Staged (μ⁺)``, ``Staged (Mu)``, or ``Staged (μ⁺, Mu)``.
 The initial position is carried forward as fractional coordinates in the single
@@ -417,7 +417,7 @@ Muon Relaxations
    :doc:`/user_guide/examples/cof2`).
 
 The ``Muon Sites > Relaxations`` page is
-where you configure and run the full CASTEP geometry optimizations, one muon or
+where you configure and run the full CASTEP geometry optimisations, one muon or
 muonium start per row. Before any rows are staged, an empty-state hint directs
 you to generate starting positions under ``Muon Sites > Generation`` and choose
 ``Create relaxation jobs…``.
@@ -473,7 +473,7 @@ Running the relaxations
    selected parameters…`` for several (see
    :doc:`/user_guide/parameter_dialog`). The ``task``, ``charge``,
    ``fix_all_cell``, and ``write_cell_structure`` settings are locked by
-   MuFinder: the tab always writes geometry-optimization jobs, keeps the host
+   MuFinder: the tab always writes geometry-optimisation jobs, keeps the host
    cell fixed, writes the relaxed ``-out.cell`` file needed for result
    ingestion, and derives the CASTEP total charge from the row's charge-state
    tab. Project-default XC functional, cutoff energy and k-point settings are
@@ -484,7 +484,7 @@ Running the relaxations
    Supercell rows automatically receive an equivalent-density
    ``KPOINT_MP_GRID`` suggestion when a project default grid is available.
    Muonium is open-shell, so muonium rows run spin-polarised by default and
-   their dialog opens with ``Spin polarized`` set to ``True``; setting it to
+   their dialog opens with ``Spin polarised`` set to ``True``; setting it to
    ``False`` turns spin polarisation off for that row. Positive-muon rows
    default to ``Unspecified`` (omitted from the ``.param`` file so CASTEP's
    default applies). You can also choose a ``Muon constraint`` mode in the same
@@ -591,10 +591,10 @@ What MuFinder writes
 
 Input files are written when you submit, not when rows are first staged. The
 seed name is the charge prefix plus a filesystem-safe version of the row label,
-so spaces and punctuation are normalized to underscores. For example,
+so spaces and punctuation are normalised to underscores. For example,
 ``Random Site 1`` becomes ``positivemuon_Random_Site_1`` for a positive-muon
 row and ``muonium_Random_Site_1`` for a muonium row. MuFinder rejects
-configurations whose normalized seed names would collide within the same
+configurations whose normalised seed names would collide within the same
 charge-state directory.
 
 Saving

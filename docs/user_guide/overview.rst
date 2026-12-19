@@ -19,7 +19,7 @@ short tutorial on the first of them.
   clustering and zero-point motion to the local field. Its outputs are
   synthetic, tuned to published values.
 - :doc:`/user_guide/examples/fe`: bcc iron, a ferromagnet for the Magnetic
-  Fields page, with its octahedral and tetrahedral sites, demagnetizing shapes
+  Fields page, with its octahedral and tetrahedral sites, demagnetising shapes
   and a measured magnetisation.
 - :doc:`/user_guide/examples/mnsi`: the MnSi helimagnet, an incommensurate
   structure whose field distribution and polarisation spectrum are calculated.
@@ -51,7 +51,7 @@ Application shell
   project that can no longer be opened is taken off the list when chosen, with
   a warning saying so.
 - The ``Setup`` menu configures the local CASTEP installation and keyword
-  catalog (``CASTEP…``, see :doc:`/getting_started/castep_setup`) and the
+  catalogue (``CASTEP…``, see :doc:`/getting_started/castep_setup`) and the
   cluster profiles (``HPC clusters…``, see
   :doc:`/getting_started/running_jobs`).
 - ``View > Project navigator`` (Ctrl+B, Cmd+B on macOS) hides the project
@@ -271,7 +271,7 @@ The optional ``Pristine Relaxation`` stage relaxes the host without a muon. Each
 labelled row chooses its own unit cell or saved supercell, whether the cell is
 fixed (``FIX_ALL_CELL``), and its CASTEP parameters. Completed rows show the
 relaxed ``a``, ``b`` and ``c``, each with its change against the host; a run
-whose geometry optimization did not converge is marked failed, and each
+whose geometry optimisation did not converge is marked failed, and each
 successful run adds a relaxed structure to the project.
 
 ``Generate comparison table…`` compares one or more relaxed structures with
@@ -330,7 +330,7 @@ as custom coordinates.
 Muon Sites: Relaxations
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``Muon Sites > Relaxations`` holds one fixed-cell CASTEP geometry optimization
+``Muon Sites > Relaxations`` holds one fixed-cell CASTEP geometry optimisation
 per staged position, in separate ``Positive muon`` and ``Muonium`` tabs. MuFinder
 sets the CASTEP charge from the tab, writes muonium rows spin-polarised by
 default, defaults newly staged rows to the last supercell used on the active
@@ -389,7 +389,7 @@ Magnetic Fields
 The ``Magnetic Fields`` workflow hosts two tabs under a shared header with
 ``Magnetic structures…`` and ``Samples…``: ``Local fields`` (a unified
 ``Field calculations`` table pairing candidate muon sites with saved magnetic
-structures and optional demagnetizing samples) and ``Polarisation`` (a
+structures and optional demagnetising samples) and ``Polarisation`` (a
 ``Polarisation simulations`` table simulating :math:`P(t)` and Fourier spectra
 from completed local field rows). Magnetic structures use the propagation-vector
 formalism, including host-spin conversion and skyrmion or custom Fourier
@@ -406,8 +406,8 @@ Each calculation row computes:
   ones and of longer periods, with automatic exact-phase grid or scrambled
   Sobol sampling and convergence checks for samples and histogram bins;
   commensurate results list their dipolar, Lorentz, contact,
-  demagnetizing, distortion and applied terms;
-- demagnetizing-field corrections for spherical, plate, ellipsoidal and
+  demagnetising, distortion and applied terms;
+- demagnetising-field corrections for spherical, plate, ellipsoidal and
   rectangular-prism samples and for plates outlined in a photograph, from the
   model's bulk magnetisation or a measured one in μB per formula unit;
 - muon-induced distortion corrections of the dipolar and contact fields, from
@@ -564,7 +564,7 @@ dialog: job-type-aware basic and advanced parameters, typed controls, help
 from the keyword metadata, a search filter, and one dialog for several rows in
 which values that differ are marked ``mixed`` and kept unless edited (see
 :doc:`/user_guide/parameter_dialog`). The keyword metadata comes
-from a CASTEP keyword catalog generated from a local or cluster CASTEP, or
+from a CASTEP keyword catalogue generated from a local or cluster CASTEP, or
 imported (see :doc:`/getting_started/castep_setup`). Workflows expand into
 resolved job specifications that are rendered into deterministic ``.cell`` and
 ``.param`` files.

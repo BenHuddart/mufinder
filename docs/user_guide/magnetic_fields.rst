@@ -5,7 +5,7 @@ The ``Magnetic Fields`` workflow builds magnetic structures, calculates local
 fields at candidate muon stopping sites, and simulates μSR polarisation spectra
 across two tabs: ``Local fields`` and ``Polarisation``. Use ``Local fields`` to
 define the magnetic order of the host, pick a muon site, and read off the
-dipolar, Lorentz, contact and demagnetizing fields there, and ``Polarisation``
+dipolar, Lorentz, contact and demagnetising fields there, and ``Polarisation``
 (:doc:`polarisation`) to simulate :math:`P(t)` and its Fourier spectrum from
 completed rows. The physics behind the numbers, with worked examples, is on
 :doc:`/user_guide/magnetic_fields_theory`.
@@ -48,8 +48,8 @@ button). A typical pass through the page is:
 1. Click ``Magnetic structures…`` in the page header to open the magnetic
    structure manager and build or import one or more named magnetic models for
    the host (see `Define magnetic structures`_). Optionally click ``Samples…``
-   to create reusable demagnetizing sample geometries (see `Set the
-   demagnetizing field`_).
+   to create reusable demagnetising sample geometries (see `Set the
+   demagnetising field`_).
 2. Add calculation rows to the ``Field calculations`` table:
 
    - Click ``Add sites…`` to pick one or more sites from the shared Site
@@ -790,12 +790,12 @@ wavevectors, or a distribution, which samples each component on its own), the
 shell is taken once over every magnetic ion and each component is averaged over
 it, so every path gives the same contact field for the same order.
 
-Set the demagnetizing field
+Set the demagnetising field
 ---------------------------
 
 Reusable sample geometries live in the ``Samples…`` manager (opened from the
 page header or from any row's ``Sample`` combo via ``Manage samples…``). Leave
-a row's ``Sample`` column set to ``None`` for no demagnetizing correction, or
+a row's ``Sample`` column set to ``None`` for no demagnetising correction, or
 assign any saved sample:
 
 ``Sphere``
@@ -803,7 +803,7 @@ assign any saved sample:
    orientation.
 
 ``Infinite plate``
-   Uses the exact plate limit with demagnetizing factor 1 along the plate normal
+   Uses the exact plate limit with demagnetising factor 1 along the plate normal
    and 0 along the in-plane directions. Choose ``Plate normal`` along
    ``Cartesian z`` (default), ``Cartesian x``, ``Cartesian y``, or perpendicular
    to a ``Crystal plane (h k l)``; in-plane orientation does not affect
@@ -815,7 +815,7 @@ assign any saved sample:
    ratios affect :math:`N`), set ``Sample axes`` (see `Orient the sample`_),
    and click ``Save``. A ``Plate from photo`` traces the sample outline from a
    photograph (see `Outline a plate in a photograph`_). The editor reports the
-   demagnetizing tensor live beside a 3D preview showing the sample mesh and
+   demagnetising tensor live beside a 3D preview showing the sample mesh and
    crystal axes ``a``, ``b`` and ``c`` (or Cartesian ``x``, ``y`` and ``z``
    without a host lattice). ``Save`` saves a new draft directly or updates the
    selected sample in place when it has unsaved changes; ``Save as`` saves a
@@ -823,10 +823,10 @@ assign any saved sample:
 
 .. figure:: ../_generated/screenshots/fe_demagnetizing_shapes.webp
    :alt: The Samples editor for bcc iron showing an Infinite plate sample with
-         its demagnetizing tensor and 3D preview.
+         its demagnetising tensor and 3D preview.
 
    An ``Infinite plate`` sample for bcc iron: the plate normal is the ``c``
-   axis, along the moment, so the demagnetizing term is
+   axis, along the moment, so the demagnetising term is
    :math:`-\mu_0 M = -2.1737` T instead of the sphere's -0.7246 T.
 
 The ellipsoid factors are exact. For semi-axes :math:`a`, :math:`b` and
@@ -953,7 +953,7 @@ to the chosen shape:
 With crystal directions the tensor in the crystal frame is
 :math:`R\,\mathrm{diag}(N_a, N_b, N_c)\,R^\mathsf{T}`, where the columns of the
 rotation :math:`R` are the sample axes, so it has off-diagonal elements and the
-demagnetizing field is no longer parallel to the magnetisation. The preview
+demagnetising field is no longer parallel to the magnetisation. The preview
 shows the shape rotated against the crystal axes.
 
 When ``[u v w]`` is not perpendicular to the normal, MuFinder keeps the normal
@@ -994,10 +994,10 @@ Use a measured bulk magnetisation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default MuFinder takes the bulk magnetisation from the magnetic model (see
-`How the demagnetizing field is calculated`_). To use a measured value instead,
+`How the demagnetising field is calculated`_). To use a measured value instead,
 for example from magnetometry on the same sample under the same conditions:
 
-1. Tick ``Measured bulk magnetisation`` in the row below the ``Demagnetizing
+1. Tick ``Measured bulk magnetisation`` in the row below the ``Demagnetising
    field`` row.
 2. Enter the three Cartesian components, ``x``, ``y`` and ``z`` in the frame of
    the host lattice vectors, in Bohr magnetons per formula unit (μB/f.u.). The
@@ -1007,12 +1007,12 @@ for example from magnetometry on the same sample under the same conditions:
 
 .. figure:: ../_generated/screenshots/fe_measured_magnetisation.webp
    :alt: The Calculation card for bcc iron with a measured bulk magnetisation of
-         2 muB per Fe along z ticked, a sphere, and a demagnetizing field of
+         2 muB per Fe along z ticked, a sphere, and a demagnetising field of
          -0.659 T.
 
    A measured magnetisation of 2.0 μB per Fe along ``z`` (an illustrative
    value for a sample short of saturation) replaces the model's 2.2 μB, so the
-   sphere's demagnetizing term is -0.6587 T.
+   sphere's demagnetising term is -0.6587 T.
 
 MuFinder then uses
 
@@ -1026,7 +1026,7 @@ number of magnetic ions in the formula unit. An empty component counts as zero,
 and a component that is not a finite decimal number stops the calculation with
 an error. The measured value replaces the model value on both the commensurate
 and incommensurate paths, and has no effect when
-the demagnetizing field is ``None``. Unticking the box returns to the model value
+the demagnetising field is ``None``. Unticking the box returns to the model value
 and keeps the entered components. An incommensurate distribution records the
 value it used with its calculation parameters, or none when it used the model
 value.
@@ -1035,7 +1035,7 @@ Internal fields only
 ~~~~~~~~~~~~~~~~~~~~
 
 Magnetic Fields calculates internal fields only (``Dipolar``, ``Lorentz``,
-``Contact``, ``Demagnetizing``, and ``Distortion correction`` when a relaxed
+``Contact``, ``Demagnetising``, and ``Distortion correction`` when a relaxed
 supercell is used). External applied fields are purely additive and are
 configured on the :doc:`/user_guide/polarisation` page so one internal-field
 calculation serves arbitrary applied-field scans and multi-site combinations.
@@ -1043,7 +1043,7 @@ Legacy saved field results that carry a non-zero ``applied_T`` vector still
 display their ``Applied`` row in the breakdown and simulate identically on
 ``Polarisation``.
 
-How the demagnetizing field is calculated
+How the demagnetising field is calculated
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 MuFinder follows the ``muesr`` convention
@@ -1065,7 +1065,7 @@ at the muon comes from two surfaces:
   sphere divided by its volume. For order modulated at ``q != 0`` the continuum
   also gives a field along ``q``, which MuFinder adds to the ``Lorentz`` term
   (see :ref:`magnetic-fields-continuum`);
-- the surface of the sample gives the ``Demagnetizing`` field,
+- the surface of the sample gives the ``Demagnetising`` field,
 
   .. math::
 
@@ -1080,14 +1080,14 @@ depends on the sample and the experiment. By default MuFinder takes it from the
 magnetic model: it is the moment per unit cell of the uniform part of the order,
 the Fourier components whose wavevector is a reciprocal lattice vector, divided
 by the cell volume. Every other component averages to zero over the sample, so
-an antiferromagnet or a helix has no demagnetizing field, whatever Lorentz field
+an antiferromagnet or a helix has no demagnetising field, whatever Lorentz field
 the finite sphere leaves. This assumes the sample is a single magnetic domain,
 or is saturated by an applied field. A multidomain ferromagnet in zero field has
 a smaller bulk magnetisation, and the model value overestimates its
-demagnetizing field.
+demagnetising field.
 
 For a sphere, :math:`N = \tfrac{1}{3}`, so a single-domain sample's Lorentz and
-demagnetizing fields cancel up to the difference between
+demagnetising fields cancel up to the difference between
 :math:`\mathbf{M}_\mathrm{Lor}` and :math:`\mathbf{M}_\mathrm{meas}`. That
 difference comes from counting the ions inside a finite sphere and shrinks as the
 sphere grows; it is under 0.1 % of the Lorentz field in the
@@ -1097,7 +1097,7 @@ plate magnetised along its normal, :math:`N = 1` and the two terms sum to about
 
 This correction is a field-level contribution only. It does not simulate spectra
 or time-dependent polarisation. The bulk magnetisation does not depend on the
-muon site or on the magnetic phase, so the demagnetizing field is the same for
+muon site or on the magnetic phase, so the demagnetising field is the same for
 every site of a commensurate calculation and for every sampled phase point of an
 incommensurate distribution; it is added before applied fields and histograms
 are formed.
@@ -1281,7 +1281,7 @@ incommensurate distribution. A distribution has no separate distortion term: its
 included in the ``Dipolar`` and ``Contact`` terms of the breakdown, and its row
 reads ``distribution mean (distortion-corrected)`` in the ``Result`` column, also
 after the project is reopened. Dipolar
-tensors always use the pristine host. The Lorentz and demagnetizing terms depend
+tensors always use the pristine host. The Lorentz and demagnetising terms depend
 on the bulk magnetisation, so they keep their pristine values.
 
 MuFinder corrects the converged pristine lattice sum with the finite-cell change
@@ -1425,7 +1425,7 @@ coupling that would give the same field rather than ``muesr``'s raw lattice sum.
 
 Only tensor-relevant numerical settings are shown in this workflow. The tensor
 dialog reports the lattice-summation supercell used for the calculation, but it
-does not expose incommensurate phase sampling, histogram bins, demagnetizing
+does not expose incommensurate phase sampling, histogram bins, demagnetising
 field shape, or hyperfine coupling because those settings do not affect a
 dipolar tensor. This keeps tensor coupling analysis separate from finite
 dipolar-field and incommensurate field-distribution calculations while still
@@ -1451,7 +1451,7 @@ element, from bundled isotope data.
    zero-field polycrystal, transverse-field single crystal and
    transverse-field polycrystal.
 3. For a single crystal, enter the ``Crystal-axis direction`` as ``x``, ``y``
-   and ``z`` components (default ``0, 0, 1``). They are normalized before
+   and ``z`` components (default ``0, 0, 1``). They are normalised before
    calculation. In TF this direction is the applied-field axis. In ZF it is the
    initial muon-polarisation axis. Polycrystal modes use analytical
    orientational averages and ignore the direction inputs.
@@ -1494,7 +1494,7 @@ the longitudinal width is
 average of both single-crystal widths therefore equals the ZF polycrystal
 width of R. S. Hayano *et al.*, Phys. Rev. B **20**, 850 (1979), DOI:
 ``10.1103/PhysRevB.20.850``, so single-crystal and
-polycrystal results share one normalization.
+polycrystal results share one normalisation.
 
 The sum over nuclei has no radius or tolerance to set. MuFinder sums every
 nucleus within :math:`R` of the muon explicitly, with the cells to visit found
@@ -1629,7 +1629,7 @@ Current scope
 The implemented workflow covers the propagation-vector data model, the
 magnetic-structure builder and multi-q texture dialogs, commensurate local
 fields with optional muon-induced distortion corrections, incommensurate field
-distributions with convergence checks, dipolar tensors, demagnetizing
+distributions with convergence checks, dipolar tensors, demagnetising
 corrections, applied fields, and nuclear dipolar linewidths. The
 :doc:`polarisation` page simulates the muon polarisation and its spectrum from
 these results; the library also provides the reference relaxation functions (see

@@ -622,7 +622,7 @@ def principal_demagnetizing_tensor(
         return np.diag(demagnetizing_factors_rectangular_prism(sample.prism_lengths))
     if shape in _FOURIER_SHAPES:
         return fourier_demagnetizing_result(sample, should_cancel=should_cancel).tensor.copy()
-    raise DemagnetizationError(f"unknown demagnetizing sample shape '{sample.shape}'")
+    raise DemagnetizationError(f"unknown demagnetising sample shape '{sample.shape}'")
 
 
 def demagnetizing_factors_ellipsoid(a: float, b: float, c: float) -> tuple[float, float, float]:
@@ -902,7 +902,7 @@ def _checked_result(
     # Written so that a NaN trace is refused too.
     if not abs(trace - 1.0) <= _TRACE_TOLERANCE:
         raise DemagnetizationError(
-            f"the demagnetizing tensor has trace {trace:.4f} rather than 1, so it is not used"
+            f"the demagnetising tensor has trace {trace:.4f} rather than 1, so it is not used"
         )
     return FourierDemagnetizingResult(tensor=tensor, trace=trace, box_shape=box, voxel_count=count)
 

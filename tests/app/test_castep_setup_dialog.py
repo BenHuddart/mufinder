@@ -412,8 +412,8 @@ def test_castep_setup_dialog_installs_generated_catalog_immediately(
     managed = managed_keywords_json_path()
     assert infos == [
         (
-            "Keyword catalog installed",
-            "Keyword catalog generated: CASTEP 26.11: 48 cell and 163 param keywords.",
+            "Keyword catalogue installed",
+            "Keyword catalogue generated: CASTEP 26.11: 48 cell and 163 param keywords.",
         )
     ]
     assert scratch_paths[0].parent != managed.parent
@@ -456,8 +456,8 @@ def test_castep_setup_dialog_rejects_incomplete_generated_catalog(
     dialog._executable_edit.setText("/opt/castep/bin/castep")
     dialog._generate_keywords()
 
-    assert [title for title, _message in warnings] == ["Keyword catalog not usable"]
-    assert "the current keyword catalog is unchanged" in warnings[0][1]
+    assert [title for title, _message in warnings] == ["Keyword catalogue not usable"]
+    assert "the current keyword catalogue is unchanged" in warnings[0][1]
     assert "no 'cell' keyword section" in warnings[0][1]
     assert settings.value(CASTEP_KEYWORDS_JSON_KEY, "", str) == ""
     assert keyword_catalog_status().is_starter is True
@@ -487,7 +487,7 @@ def test_castep_setup_dialog_imports_an_existing_catalog(
 
     dialog._import_button.click()
 
-    assert infos == ["Keyword catalog imported: CASTEP 24.1: 48 cell and 163 param keywords."]
+    assert infos == ["Keyword catalogue imported: CASTEP 24.1: 48 cell and 163 param keywords."]
     assert settings.value(CASTEP_KEYWORDS_JSON_KEY, "", str) == str(managed_keywords_json_path())
     assert "CASTEP 24.1" in dialog._catalog_status_label.text()
 
@@ -554,7 +554,7 @@ def test_castep_setup_dialog_reports_unwritable_data_directory(
     monkeypatch.setattr(dialog_module, "install_keyword_catalog", refuse)
 
     assert dialog._install_catalog(tmp_path / "any.json", action="imported") is False
-    assert warnings == ["Keyword catalog not saved"]
+    assert warnings == ["Keyword catalogue not saved"]
     dialog.close()
 
 
@@ -669,7 +669,7 @@ def test_castep_setup_dialog_explains_a_missing_catalog(qapp, no_catalog_env) ->
 
     # The starter state is the warning line; there is no file to show.
     assert dialog._catalog_warning_label.text() == (
-        "No keyword catalog is loaded; MuFinder is using its limited built-in keyword set."
+        "No keyword catalogue is loaded; MuFinder is using its limited built-in keyword set."
     )
     assert dialog._catalog_warning_label.objectName() == "warningText"
     assert dialog.findChild(QLabel, "catalogStatusLabel").isVisible() is False
@@ -897,14 +897,14 @@ def test_castep_setup_dialog_puts_local_paths_before_the_catalog(qapp) -> None:
     dialog = CastepSetupDialog(settings=_FakeSettings())
 
     titles = [group.title() for group in dialog.findChildren(QGroupBox)]
-    assert titles == ["CASTEP on this computer (optional)", "Keyword catalog"]
+    assert titles == ["CASTEP on this computer (optional)", "Keyword catalogue"]
     layout = dialog.layout()
     indices = {
         layout.itemAt(index).widget().title(): index
         for index in range(layout.count())
         if isinstance(layout.itemAt(index).widget(), QGroupBox)
     }
-    assert indices["CASTEP on this computer (optional)"] < indices["Keyword catalog"]
+    assert indices["CASTEP on this computer (optional)"] < indices["Keyword catalogue"]
     dialog.close()
 
 
@@ -958,8 +958,8 @@ def test_castep_setup_dialog_reports_a_configured_catalog_that_went_missing(
     dialog = CastepSetupDialog(settings=settings)
 
     text = dialog._catalog_warning_label.text()
-    assert f"The configured keyword catalog '{missing}' no longer exists." in text
-    assert "No keyword catalog is loaded" in text
+    assert f"The configured keyword catalogue '{missing}' no longer exists." in text
+    assert "No keyword catalogue is loaded" in text
     dialog.close()
 
 

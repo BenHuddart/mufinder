@@ -1665,7 +1665,7 @@ def test_convergence_details_give_shared_parameters_and_the_sweep() -> None:
     )
 
     assert entry_details(entry).lines == (
-        "Unit cell · not spin polarized · PBE",
+        "Unit cell · not spin polarised · PBE",
         "3 cutoff values: 300 eV to 800 eV",
     )
     assert entry.route == "convergence_cutoff"
@@ -1717,7 +1717,7 @@ def test_configuration_details_collapse_a_long_row_list_and_keep_only_shared_val
     )
 
     assert entry_details(entry).lines == (
-        "Supercell 2×2×2 · spin polarized · PBE · 600 eV · 4×4×6",
+        "Supercell 2×2×2 · spin polarised · PBE · 600 eV · 4×4×6",
         "5 rows: Site 0, Site 1, Site 2, and 2 more",
     )
 
@@ -2000,7 +2000,7 @@ def test_batch_details_give_shared_parameters_and_energies_relative_to_the_minim
     assert entry.card_summary == "2 sites on this computer, 8 processes each · 2 of 2 completed"
     details = entry_details(entry)
     # The muonium row of Site 1 is not in this positive-muon batch.
-    assert details.lines == ("Supercell 2×2×2 · spin polarized",)
+    assert details.lines == ("Supercell 2×2×2 · spin polarised",)
     assert details.job_table.headers == (
         "Site",
         "Status",

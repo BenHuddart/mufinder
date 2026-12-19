@@ -103,7 +103,7 @@ path is saved as soon as you finish editing it (see
 :doc:`/getting_started/castep_setup`). ``mpirun`` is also discovered on ``PATH`` and in common
 install prefixes. Multi-core local runs need a configured or discovered
 ``mpirun``; without one, cores per job are limited to 1. Installing the CASTEP
-keyword catalog from the same dialog is described in
+keyword catalogue from the same dialog is described in
 :doc:`/castep_keyword_catalog`.
 
 The heading names the page the jobs come from and how many there are (``Run 6
@@ -1279,7 +1279,7 @@ CASTEP executable: without one, ``CASTEP executable missing`` offers ``Open
 Setup > CASTEP…``, and the resubmission goes on once an executable is set
 there. Cluster jobs need a configured cluster: without one, ``No configured
 clusters`` offers ``Open Setup > HPC clusters…`` in the same way. Cancelling
-either leaves those jobs out and resubmits the rest. The keyword-catalog
+either leaves those jobs out and resubmits the rest. The keyword-catalogue
 warning (see :doc:`/castep_keyword_catalog`) also comes first; cancelling it
 resubmits nothing. The same prompts guard every local and cluster submission.
 
@@ -1451,7 +1451,7 @@ stored globally, including built-in SCARF and Redwood presets.
   templates`_.
 - ``Generate keywords using`` and ``Keyword shell init (optional)`` on the
   ``Scheduler`` tab set how MuFinder runs CASTEP on this cluster to build the
-  keyword catalog (see :doc:`/getting_started/castep_setup`).
+  keyword catalogue (see :doc:`/getting_started/castep_setup`).
 - A profile lists its queues (SLURM partitions or ``addqueue`` queues); see
   `Cluster queues`_.
 - A SLURM profile may tick ``Request default memory per CPU (GB)``, which

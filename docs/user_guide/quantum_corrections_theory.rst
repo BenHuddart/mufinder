@@ -416,7 +416,7 @@ atom) in the row's configuration dialog.
 
    The α-N₂ row configured as Gomilšek *et al.* ran it, apart from the
    dispersion correction and the pressure on the cell, which MuFinder's
-   starter keyword catalog does not include.
+   starter keyword catalogue does not include.
 
 Where the numbers appear
 ~~~~~~~~~~~~~~~~~~~~~~~~
