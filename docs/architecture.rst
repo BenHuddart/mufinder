@@ -4369,11 +4369,13 @@ Configuring several rows at once (``Configure selected parameters…`` or
   as it was on each row.
 
 This applies in the cutoff and k-point convergence, pristine and muon
-relaxation, UEP, Energy Barriers and Quantum Corrections tables. The farm count
-in the Energy Barriers and Quantum Corrections dialogs, and the pseudopotential
-family in the Quantum Corrections dialog, are not parameters in this sense: for
-a mixed selection they open at a single value (the family at ``unknown``),
-which is written to every selected row on ``OK``.
+relaxation, UEP, Energy Barriers and Quantum Corrections tables. The Energy
+Barriers ``Farms`` count follows the same contract (``num_farms_mixed`` on
+``SourceConfigureRequest`` and ``NudgedElasticBandConfigDialog``): when
+selected paths disagree it opens blank with a ``mixed`` marker and leaves each
+path's own count untouched unless edited; editing it (including to ``1``)
+applies the new count to every selected path. In Quantum Corrections, ``Mode``
+shows ``Mixed`` when sites differ and ``Farms`` is written only when edited.
 
 Domain model and persistence
 ----------------------------

@@ -1152,7 +1152,10 @@ independent farms and gives each a contiguous block of images. A sweep then
 costs ``ceil(images / farms)`` SCFs instead of ``images``.
 
 Task farming is configured **per path**, in the ``Farms`` control of the
-NEB configuration dialog, and defaults to 1 (disabled). It is a per-path
+NEB configuration dialog, and defaults to 1 (disabled). When several paths
+whose farm counts differ are configured together, ``Farms`` opens blank with a
+``mixed`` mark and each path keeps its own count unless you change it here;
+setting a count (including 1) applies it to every selected path. It is a per-path
 setting rather than a submission-time one because ``NUM_FARMS`` is written into
 the job's ``.param`` when the job directory is generated, before any runtime is
 chosen. Only NEB supports it: CASTEP resets ``NUM_FARMS`` to 1 for any other
