@@ -728,7 +728,9 @@ closing began (``ClusterController.jobs_sent_when_closing``), and of their runs
 once ``closeEvent`` has returned, writes the records of the jobs it submitted
 the same way, which covers a batch that finished while the save question was
 open. So a job with a scheduler job ID keeps it and can be checked and
-cancelled, and a cut-off job keeps its note and can be checked; every other
+cancelled, a cut-off job keeps its note and can be checked, and a removed row's
+waiting removal whose cancellation was confirmed is removed from disk together
+with its runs rather than reopening as a stale active record; every other
 unsaved change is dropped. A job never written before, or a project that
 opening upgraded and no save has written yet, gets no such record. Both saves
 run on the GUI thread inside ``closeEvent`` and write atomically

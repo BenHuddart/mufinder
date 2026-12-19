@@ -3287,6 +3287,17 @@ def test_closing_the_window_while_a_cancel_waits_for_the_job_id_opens_nothing(
             EndReason.SUBMISSION,
             CLOSED_BEFORE_SUBMITTING,
         )
+    b_id = jobs["b"].id
+    b_events = [
+        record.action
+        for record in reopened.provenance
+        if record.job_id == b_id or str(b_id) in str(record.parameters)
+    ]
+    assert b_events == ["submit_jobs", "job_cancelled"]
+    submit_records = [r for r in reopened.provenance if r.action == "submit_jobs"]
+    assert len(submit_records) == 1
+    submitted_by_id = {entry["job_id"]: entry for entry in submit_records[0].parameters["jobs"]}
+    assert submitted_by_id[str(b_id)]["remote_job_id"] == "4242"
 
 
 def _release_once_closing_waits(monkeypatch, window, release: threading.Event) -> None:

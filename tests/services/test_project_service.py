@@ -5900,6 +5900,83 @@ def test_saving_job_records_writes_those_jobs_and_their_runs_and_nothing_else(
     assert service.unsaved_changes(doc) is UnsavedChanges.UI_STATE
 
 
+@pytest.mark.parametrize("migration_pending", [False, True], ids=["current", "migration-pending"])
+def test_saving_job_records_deletes_settled_removed_jobs_and_runs_only(
+    tmp_path: Path, migration_pending: bool
+) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "removed_records.mufinder", "RemovedRecords")
+    removed = service.add_job(
+        doc,
+        label="removed_in_flight",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+        execution_target="alpha",
+    )
+    kept = service.add_job(
+        doc,
+        label="kept",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+        execution_target="alpha",
+    )
+    service.submit_job(removed)
+    run = CalculationRun(job_id=removed.id, status=JobStatus.ACTIVE)
+    doc.runs[run.id] = run
+    service.save_project(doc)
+
+    # Settle the waiting removal in memory alongside an unrelated UI edit that will be discarded.
+    doc.runs.pop(run.id)
+    doc.jobs.pop(removed.id)
+    doc.ui_state["unrelated_edit"] = True
+    doc.pending_migration_save = migration_pending
+
+    service.save_job_records(doc, [removed.id])
+
+    on_disk = ProjectService().load_project(doc.project_root)
+    assert "unrelated_edit" not in on_disk.ui_state
+    assert kept.id in on_disk.jobs
+    assert on_disk.integrity_warnings == []
+    if migration_pending:
+        assert removed.id in on_disk.jobs
+        assert run.id in on_disk.runs
+    else:
+        assert removed.id not in on_disk.jobs
+        assert run.id not in on_disk.runs
+        # Calling again once deleted is an idempotent no-op.
+        service.save_job_records(doc, [removed.id])
+        assert removed.id not in ProjectService().load_project(doc.project_root).jobs
+
+
+def test_saving_job_records_keeps_deleted_job_on_disk_if_result_still_references_its_run(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "referenced_run.mufinder", "ReferencedRun")
+    job = service.add_job(
+        doc,
+        label="has_result",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+        execution_target="alpha",
+    )
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    result = Result(calculation_run_id=run.id, result_type=job.calc_type, data={})
+    run.result_id = result.id
+    doc.runs[run.id] = run
+    doc.results[result.id] = result
+    service.save_project(doc)
+
+    doc.runs.pop(run.id)
+    doc.jobs.pop(job.id)
+    service.save_job_records(doc, [job.id])
+
+    on_disk = ProjectService().load_project(doc.project_root)
+    assert job.id in on_disk.jobs
+    assert run.id in on_disk.runs
+    assert on_disk.integrity_warnings == []
+
+
 def test_persisted_grid_and_supercell_names_and_castep_inputs_keep_ascii_bytes(
     tmp_path: Path,
 ) -> None:

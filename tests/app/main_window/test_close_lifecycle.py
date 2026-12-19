@@ -46,6 +46,7 @@ from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.cluster_runner import CheckTarget, ClusterJobRunner
 from mufinder.services.cluster_submission_planner import ClusterSubmissionPlan
 from mufinder.services.job_execution_controller import ClusterJobSubmission
+from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import (
     CANCEL_NOT_SENT_MESSAGE,
     CANCEL_NOT_SENT_SOURCE,
@@ -691,10 +692,12 @@ def _saved_job(window: MainWindow, label: str) -> Job:
         ("cancelling-cancel-failed", "save", False),
         ("cancelling-cancel-timed-out", "save", False),
         ("cancelling-cut-off", "save", False),
+        ("removed-in-flight-cancelling", "discard", False),
         ("at-question", "discard", False),
         ("cancelled-at-question", "save", False),
         ("cancelled-at-question", "discard", False),
         ("cancelled-at-question-cancel-failed", "save", False),
+        ("removed-in-flight-at-question", "discard", False),
         ("freed", "nothing", False),
         ("freed", "nothing", True),
         ("freed", "save", True),
@@ -741,13 +744,19 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     cluster.runner._config = ClusterConfig(name="alpha", hostname="alpha.invalid")
     cluster.runner._scheduler = SimpleNamespace(cancel=scheduler_cancel)
 
-    if ending in ("answered", "cancelling", "cancelling-cancel-failed"):
+    if ending in (
+        "answered",
+        "cancelling",
+        "cancelling-cancel-failed",
+        "removed-in-flight-cancelling",
+    ):
         monkeypatch.setattr(cluster_controller_module, "SHUTDOWN_GRACE_SECONDS", 5.0)
     if ending in (
         "answered",
         "cancelling",
         "cancelling-cancel-failed",
         "cancelling-cancel-timed-out",
+        "removed-in-flight-cancelling",
     ):
         closing_wait = window._closing_wait
 
@@ -770,13 +779,18 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         return cluster.stick("4242")
 
     monkeypatch.setattr(cluster.runner, "submit", submit)
-    labels = ["sent", "in_hand", "not_reached"] if sent_first else ["in_hand", "not_reached"]
+    removed_endings = ("removed-in-flight-cancelling", "removed-in-flight-at-question")
+    if ending in removed_endings:
+        labels = ["in_hand"]
+    else:
+        labels = ["sent", "in_hand", "not_reached"] if sent_first else ["in_hand", "not_reached"]
     items, prepared_by_job = _prepared_cluster_jobs(window, labels)
     asked: list[str] = []
     at_question_endings = (
         "at-question",
         "cancelled-at-question",
         "cancelled-at-question-cancel-failed",
+        "removed-in-flight-at-question",
     )
     cancel_endings = (
         "cancelling",
@@ -811,6 +825,22 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         if ending in cancel_endings:
             _dismiss(_visible_progress_dialog(), "cancel")
             assert _visible_progress_dialog().labelText() == "Cancelling…"
+        elif ending in removed_endings:
+            in_hand_job = next(
+                job for job in window._document.jobs.values() if job.label == "in_hand"
+            )
+            window._jobs.cancel_jobs([in_hand_job], removing_rows=1)
+            window._job_file_cleanup.execute(
+                [JobCleanupItem(label=in_hand_job.label, jobs=(in_hand_job,))],
+                choose_disposition=lambda _item: "delete",
+                stop_on_error=True,
+                wait_for={in_hand_job.id},
+            )
+            # Row removal persists the waiting removal (active/submitting) to disk
+            # before the user makes an unrelated edit and closes with Don't save.
+            window._document.ui_state.pop("unrelated_edit", None)
+            window._project_service.save_project(window._document)
+            window._document.ui_state["unrelated_edit"] = True
         assert window.close() is True
         after_close.append(ProjectService().load_project(window._document.project_root))
         if ending == "still-stuck":
@@ -835,6 +865,14 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     assert asked == ([] if answer == "nothing" else [answer])
     assert ("unrelated_edit" in after_close[0].ui_state) is (answer == "save")
     assert ("unrelated_edit" in reopened.ui_state) is (answer == "save")
+    if ending in removed_endings:
+        assert cancelled_remote_ids == ["4242"]
+        assert "in_hand" not in {job.label for job in after_close[0].jobs.values()}
+        assert "in_hand" not in on_disk
+        assert not after_close[0].runs and not reopened.runs
+        assert reopened.integrity_warnings == []
+        cluster.finish(window)
+        return
     not_reached = on_disk["not_reached"]
     if ending == "at-question":
         assert not_reached.remote_job_id == "4242"
@@ -895,6 +933,28 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.SUBMITTING)
         assert not in_hand.remote_job_id
         assert in_hand.last_status_message == _CUT_OFF_NOTE
+    if (
+        ending
+        in (
+            "cancelling",
+            "cancelling-cancel-failed",
+            "cancelling-cancel-timed-out",
+            "cancelled-at-question",
+            "cancelled-at-question-cancel-failed",
+        )
+        and answer != "discard"
+    ):
+        in_hand_events = [
+            record.action
+            for record in reopened.provenance
+            if record.job_id == in_hand.id or str(in_hand.id) in str(record.parameters)
+        ]
+        assert in_hand_events == ["submit_jobs", "job_cancelled"]
+        submit_records = [
+            record for record in reopened.provenance if record.action == "submit_jobs"
+        ]
+        assert len(submit_records) == 1
+        assert submit_records[0].parameters["jobs"][0]["remote_job_id"] == "4242"
     cluster.finish(window)
 
 

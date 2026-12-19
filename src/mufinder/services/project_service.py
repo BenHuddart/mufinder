@@ -1214,15 +1214,19 @@ class ProjectService:
             _LOG.info("Left a tidied project unwritten: %s", exc)
 
     def save_job_records(self, document: ProjectDocument, job_ids: Collection[UUID]) -> None:
-        """Write the records of the jobs ``job_ids`` and of their runs, and nothing else.
+        """Write or remove the records of ``job_ids`` and of their runs, and nothing else.
 
         For a project closed without saving while a cluster submission was
         under way: what the cluster made of a job it was sent (its scheduler
         job ID, its state) is kept, so the job can still be checked and
-        cancelled, while every other unsaved change is left unwritten. Only
-        jobs already on disk are written, so no record is written without the
-        records it refers to. A project that opening upgraded and no save has
-        written yet is left as it is, since it is written whole or not at all.
+        cancelled, while every other unsaved change is left unwritten. A job
+        already on disk that was deleted from memory while closing (a removed
+        row's waiting removal whose cancellation was confirmed) is removed from
+        disk together with its runs so reopening does not resurrect a stale
+        active record. Only jobs already on disk are written or removed, so no
+        record is written without the records it refers to. A project that
+        opening upgraded and no save has written yet is left as it is, since it
+        is written whole or not at all.
         """
 
         root_key = self._resolved_root(document.project_root)
@@ -1234,14 +1238,58 @@ class ProjectService:
             return
         store = ProjectStore(document.project_root)
         wanted = {job_id for job_id in job_ids if self.is_saved(document, "jobs", job_id)}
-        records = [("jobs", job) for job in document.jobs.values() if job.id in wanted]
-        records += [("runs", run) for run in document.runs.values() if run.job_id in wanted]
+        removed = {job_id for job_id in wanted if job_id not in document.jobs}
+        present = wanted - removed
+        records = [("jobs", job) for job in document.jobs.values() if job.id in present]
+        records += [("runs", run) for run in document.runs.values() if run.job_id in present]
         for entity_type, entity in records:
             payload = to_jsonable(entity)
             store.write_entity(entity_type, str(entity.id), payload)
             self._content_hashes[(root_key, entity_type, str(entity.id))] = self._payload_hash(
                 payload
             )
+        if removed:
+            self._delete_saved_job_records(store, root_key, removed)
+
+    def _delete_saved_job_records(
+        self, store: ProjectStore, root_key: str, job_ids: set[UUID]
+    ) -> None:
+        """Delete on-disk job and run files for jobs removed in memory, keeping integrity intact."""
+
+        removed_job_strs = {str(job_id) for job_id in job_ids}
+        runs_by_job: dict[str, list[str]] = {job_str: [] for job_str in removed_job_strs}
+        for payload in store.load_entities("runs"):
+            job_str = str(payload.get("job_id") or "")
+            run_id = str(payload.get("id") or "")
+            if job_str in runs_by_job and run_id:
+                runs_by_job[job_str].append(run_id)
+        all_run_ids = {run_id for ids in runs_by_job.values() for run_id in ids}
+        referenced_runs: set[str] = set()
+        if all_run_ids:
+            for payload in store.load_entities("results"):
+                run_id = str(payload.get("calculation_run_id") or "")
+                if run_id in all_run_ids:
+                    referenced_runs.add(run_id)
+            for payload in store.load_entities("sites"):
+                run_id = str(payload.get("relaxation_run_id") or "")
+                if run_id in all_run_ids:
+                    referenced_runs.add(run_id)
+        deleted_runs = False
+        deleted_jobs = False
+        for job_str, run_ids in runs_by_job.items():
+            if any(run_id in referenced_runs for run_id in run_ids):
+                continue
+            for run_id in run_ids:
+                (store.entities_root / "runs" / f"{run_id}.json").unlink(missing_ok=True)
+                self._content_hashes.pop((root_key, "runs", run_id), None)
+                deleted_runs = True
+            (store.entities_root / "jobs" / f"{job_str}.json").unlink(missing_ok=True)
+            self._content_hashes.pop((root_key, "jobs", job_str), None)
+            deleted_jobs = True
+        if deleted_runs:
+            store._sync_folder(store.entities_root / "runs")
+        if deleted_jobs:
+            store._sync_folder(store.entities_root / "jobs")
 
     def _upgrade_half_written(self, document: ProjectDocument) -> bool:
         root_key = self._resolved_root(document.project_root)
