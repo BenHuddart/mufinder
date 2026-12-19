@@ -593,23 +593,10 @@ class SupercellEditorDialog(StructureViewerDialog):
         # a stray key press must not replace it.
         QTimer.singleShot(0, self._name_edit.deselect)
 
-    def _selected_table_asset_id(self) -> UUID | None:
-        selected = self._asset_table.selectedItems()
-        if not selected:
-            return None
-        row = selected[0].row()
-        item = self._asset_table.item(row, self._ID_COLUMN)
-        if item is None:
-            return None
-        try:
-            return UUID(item.text())
-        except ValueError:
-            return None
-
     def _on_asset_selection_changed(self) -> None:
         if self._updating_table:
             return
-        asset_id = self._selected_table_asset_id()
+        asset_id = workflow_table_utils.selected_table_asset_id(self._asset_table, self._ID_COLUMN)
         self._current_asset_id = asset_id
         if asset_id is None:
             self._refresh_action_state()

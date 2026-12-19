@@ -987,7 +987,7 @@ def test_uep_wizard_editing_a_muon_label_keeps_its_isosurface_and_restores(
     restored.close()
 
 
-def test_uep_wizard_isosurface_muon_changes_preserve_spin_toggle(qapp) -> None:
+def test_uep_wizard_potential_viewer_muon_changes_preserve_spin_toggle(qapp) -> None:
     dialog = UepAnalysisDialog(
         source_job_label="uep_source_row1",
         source_structure_id="11111111-1111-1111-1111-111111111111",
@@ -1103,27 +1103,6 @@ def test_uep_wizard_removing_last_slice_muon_resets_dialog_horizontal_scroll(qap
 
     assert scroll.value() == scroll.minimum()
     assert header.offset() == 0
-    dialog.close()
-
-
-def test_uep_wizard_slice_muon_changes_preserve_spin_toggle(qapp) -> None:
-    dialog = UepAnalysisDialog(
-        source_job_label="uep_source_row1",
-        source_structure_id="11111111-1111-1111-1111-111111111111",
-        source_structure=_source_structure_with_spins(),
-        den_fmt_path=_fixture_path("Si2.den_fmt"),
-        castep_path=_fixture_path("Si2.castep"),
-        cell_path=_fixture_path("Si2.cell"),
-    )
-    dialog._tabs.setCurrentWidget(dialog._potential_tab)
-    dialog._potential_viewer._show_spins.setChecked(False)
-
-    dialog._add_custom_muon_to_viewer((0.125, 0.25, 0.375))
-    assert dialog._potential_viewer._show_spins.isChecked() is False
-
-    muon_key = dialog._viewer_muons[0].key
-    dialog._remove_viewer_muons([muon_key])
-    assert dialog._potential_viewer._show_spins.isChecked() is False
     dialog.close()
 
 

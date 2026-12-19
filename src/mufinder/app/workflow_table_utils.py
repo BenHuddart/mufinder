@@ -1,4 +1,4 @@
-"""Shared helpers for workflow job/result tables."""
+"""Shared helpers for workflow job, result and asset tables."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 from time import monotonic
 from typing import Callable
+from uuid import UUID
 import weakref
 
 import shiboken6
@@ -2547,6 +2548,35 @@ class KeyboardRowMenu(QObject):
         if focus is None or focus is table or not viewport.isAncestorOf(focus):
             return -1
         return table.rowAt(focus.mapTo(viewport, focus.rect().center()).y())
+
+
+def selected_table_asset_id(table: QTableWidget, id_column: int) -> UUID | None:
+    """Read the selected asset's UUID, or return None for no row or an invalid ID."""
+
+    selected = table.selectedItems()
+    if not selected:
+        return None
+    item = table.item(selected[0].row(), id_column)
+    if item is None:
+        return None
+    try:
+        return UUID(item.text())
+    except ValueError:
+        return None
+
+
+def restore_asset_selection(table: QTableWidget, id_column: int, asset_id: UUID | None) -> None:
+    """Select the saved asset or clear both selection and current item for a missing row."""
+
+    if asset_id is not None:
+        target = str(asset_id)
+        for row in range(table.rowCount()):
+            item = table.item(row, id_column)
+            if item is not None and item.text() == target:
+                table.selectRow(row)
+                return
+    table.clearSelection()
+    table.setCurrentItem(None)
 
 
 def selected_table_rows(table: QTableWidget) -> tuple[int, ...]:

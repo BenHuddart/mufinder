@@ -592,6 +592,7 @@ def test_sample_editor_protects_unsaved_edits_before_leaving_draft(
 
         dialog._asset_table.selectRow(1)
         assert dialog.current_sample_id() == first.id
+        assert workflow_table_utils.selected_table_rows(dialog._asset_table) == (0,)
 
         dialog._new_button.click()
         assert dialog.current_sample_id() == first.id

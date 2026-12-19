@@ -78,6 +78,14 @@ def si_pair_host(
     return host_structure(label=label, lattice=a, positions=positions, **overrides)
 
 
+def relaxation_import_host(lattice: Sequence[Vector]) -> Structure:
+    """The single Si atom at the origin used by the relaxation import fixtures."""
+
+    return host_structure(
+        lattice=lattice, species=("Si",), positions=((0.0, 0.0, 0.0),), origin="imported"
+    )
+
+
 def silicon_oxide_host(**overrides: Any) -> Structure:
     """Three-atom O-Si-O host in a 10 Å cube."""
 

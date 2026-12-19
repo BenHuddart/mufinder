@@ -425,49 +425,22 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
                 self._current_asset_id = select_id
                 self._asset_table.selectRow(selected_row)
             else:
-                self._clear_table_selection()
+                self._restore_table_selection(None)
                 if select_id is not None:
                     self._current_asset_id = None
         finally:
             self._updating_table = False
         self._refresh_action_state()
 
-    def _clear_table_selection(self) -> None:
+    def _restore_table_selection(self, asset_id: UUID | None) -> None:
         was_updating = self._updating_table
         self._updating_table = True
         try:
-            self._asset_table.clearSelection()
-            self._asset_table.setCurrentItem(None)
+            workflow_table_utils.restore_asset_selection(
+                self._asset_table, self._ID_COLUMN, asset_id
+            )
         finally:
             self._updating_table = was_updating
-
-    def _restore_table_selection(self, asset_id: UUID | None) -> None:
-        self._updating_table = True
-        try:
-            if asset_id is None:
-                self._clear_table_selection()
-                return
-            for row in range(self._asset_table.rowCount()):
-                item = self._asset_table.item(row, self._ID_COLUMN)
-                if item is not None and item.text() == str(asset_id):
-                    self._asset_table.selectRow(row)
-                    return
-            self._clear_table_selection()
-        finally:
-            self._updating_table = False
-
-    def _selected_table_asset_id(self) -> UUID | None:
-        selected = self._asset_table.selectedItems()
-        if not selected:
-            return None
-        row = selected[0].row()
-        item = self._asset_table.item(row, self._ID_COLUMN)
-        if item is None:
-            return None
-        try:
-            return UUID(item.text())
-        except ValueError:
-            return None
 
     def _load_entry(self, entry: SavedMagneticStructure) -> None:
         try:
@@ -480,7 +453,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._refresh_action_state()
 
     def _load_new_draft(self) -> None:
-        self._clear_table_selection()
+        self._restore_table_selection(None)
         self._current_asset_id = None
         default_name = self._default_name()
         empty_model = MagneticStructureModel()
@@ -519,7 +492,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     def _on_asset_selection_changed(self) -> None:
         if self._updating_table:
             return
-        asset_id = self._selected_table_asset_id()
+        asset_id = workflow_table_utils.selected_table_asset_id(self._asset_table, self._ID_COLUMN)
         if asset_id == self._current_asset_id:
             self._refresh_action_state()
             return

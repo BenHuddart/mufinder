@@ -13,6 +13,7 @@ k-point suggestions every supercell workflow table shares.
 from __future__ import annotations
 
 import sys
+from uuid import uuid4
 
 import pytest
 import shiboken6
@@ -151,6 +152,33 @@ def test_create_workflow_table_selection_overrides(qapp) -> None:
     )
     assert table.selectionMode() == QAbstractItemView.SelectionMode.SingleSelection
     assert table.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectItems
+
+
+def test_asset_selection_reads_the_hidden_id_and_restores_or_clears_the_row(qapp) -> None:
+    table = create_workflow_table(
+        ("Name", "ID"), selection_mode=QAbstractItemView.SelectionMode.SingleSelection
+    )
+    table.setColumnHidden(1, True)
+    table.setRowCount(3)
+    asset_id = uuid4()
+    for row, name in enumerate(("Missing ID", "Invalid ID", "Saved")):
+        table.setItem(row, 0, QTableWidgetItem(name))
+    table.setItem(1, 1, QTableWidgetItem("invalid"))
+    table.setItem(2, 1, QTableWidgetItem(str(asset_id)))
+
+    assert workflow_table_utils.selected_table_asset_id(table, 1) is None
+    for row in (0, 1):
+        table.selectRow(row)
+        assert workflow_table_utils.selected_table_asset_id(table, 1) is None
+
+    for missing in (None, uuid4()):
+        workflow_table_utils.restore_asset_selection(table, 1, asset_id)
+        assert selected_table_rows(table) == (2,)
+        assert workflow_table_utils.selected_table_asset_id(table, 1) == asset_id
+
+        workflow_table_utils.restore_asset_selection(table, 1, missing)
+        assert selected_table_rows(table) == ()
+        assert table.currentRow() == -1
 
 
 def test_create_workflow_table_editable(qapp) -> None:

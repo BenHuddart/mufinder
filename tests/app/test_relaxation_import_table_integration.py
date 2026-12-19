@@ -37,6 +37,7 @@ from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import Job, utc_now
 from tests.support.jobs import state_fields
+from tests.support.structures import relaxation_import_host
 
 
 @pytest.fixture()
@@ -289,20 +290,14 @@ class TestMergingABatch:
     and the widget, with signatures that agree."""
 
     def _import_into(self, window: MainWindow, tmp_path: Path):
-        from mufinder.domain.models import Project, Structure
+        from mufinder.domain.models import Project
         from mufinder.services.relaxation_import import scan_relaxation_folder
         from mufinder.services.relaxation_import_commit import commit_relaxation_import
         from mufinder.services.project_service import ProjectDocument
 
         from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder
 
-        host = Structure(
-            label="Host",
-            origin="imported",
-            lattice_vectors=[list(row) for row in HOST_LATTICE],
-            species=["Si"],
-            fractional_positions=[[0.0, 0.0, 0.0]],
-        )
+        host = relaxation_import_host(HOST_LATTICE)
         project = Project(name="T")
         project.host_structure_id = host.id
         document = ProjectDocument(project_root=tmp_path / "project", project=project)
