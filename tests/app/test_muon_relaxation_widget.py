@@ -2032,7 +2032,7 @@ def test_muon_relaxation_empty_state_text_and_muonium_only_visibility(qapp) -> N
         assert widget._empty_rows_label is not None
         assert widget._empty_rows_label.text() == (
             "No muon relaxations are staged yet. Generate starting positions under "
-            "Muon Sites > Generation and choose Create relaxation jobs…."
+            "Muon Sites > Generation and choose Create relaxation jobs…"
         )
         assert widget._empty_rows_label.isVisible() is True
         assert widget._charge_tabs.isVisible() is False

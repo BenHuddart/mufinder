@@ -799,6 +799,10 @@ def test_full_catalog_applies_the_hidden_flag_without_adding_keywords(
     assert get_keyword_spec("param", "phonon_sum_rule_method") is None
     assert get_keyword_spec("param", "tssearch_lst_max_iter") is None
     assert get_keyword_spec("param", "tssearch_force_tol") is None
+    assert get_keyword_spec("param", "tssearch_disp_tol") is None
+    assert get_keyword_spec("param", "tssearch_energy_tol") is None
+    assert get_keyword_spec("param", "tssearch_qst_max_iter") is None
+    assert get_keyword_spec("param", "fine_cut_off_energy") is None
 
 
 def test_starter_catalog_registers_ionic_constraints_and_phonon_sum_rule_method(
@@ -1141,6 +1145,40 @@ def test_every_override_and_starter_catalog_label_is_sentence_case(
             spec = get_keyword_spec(file_kind, canonical)
             assert spec is not None and spec.label is not None
             assert _label_sentence_case_errors(spec.label) == [], (file_kind, canonical, spec.label)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_label", "expected_visible"),
+    [
+        ("tssearch_disp_tol", "TS search displacement tolerance", True),
+        ("tssearch_energy_tol", "TS search energy tolerance", True),
+        ("tssearch_lst_max_iter", "TS search max LST iterations", False),
+        ("tssearch_qst_max_iter", "TS search max QST iterations", True),
+        ("fine_cut_off_energy", "Fine grid cutoff energy", True),
+    ],
+)
+def test_label_overrides_apply_on_starter_and_full_catalogs_and_preserve_visibility(
+    name: str,
+    expected_label: str,
+    expected_visible: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    isolate_catalog_sources(monkeypatch)
+    starter = get_keyword_spec("param", name)
+    assert starter is not None
+    assert starter.label == expected_label
+    assert starter.user_visible is expected_visible
+    assert starter.basic_workflows == ()
+    assert starter.advanced_workflows == schema_module.ALL_WORKFLOWS
+
+    refresh_from_catalog(tmp_path, monkeypatch, cell={}, param={name: catalog_entry("Real")})
+    full = get_keyword_spec("param", name)
+    assert full is not None
+    assert full.label == expected_label
+    assert full.user_visible is expected_visible
+    assert full.basic_workflows == ()
+    assert full.advanced_workflows == schema_module.ALL_WORKFLOWS
 
 
 @pytest.mark.parametrize(
