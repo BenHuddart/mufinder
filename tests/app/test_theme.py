@@ -2971,6 +2971,38 @@ QTest.keyClick(buttons["Browse…"], Qt.Key.Key_Return)
 results["browse"] = clicked
 dialog.close()
 
+# FailedJobDialog's Details toggle is a QToolButton: Enter presses Close, not the toggle.
+from uuid import uuid4
+from mufinder.app.failed_job_dialog import FailedJobDialog
+from mufinder.services.failure_diagnosis import FailedJobReport
+
+failed = FailedJobDialog(
+    [
+        FailedJobReport(
+            job_id=uuid4(),
+            label="mu_site_1",
+            status="failed",
+            headline="SCF did not converge",
+            facts=(),
+            next_steps_lead="",
+            next_steps=(),
+            details=(("Log", "line 1\\nline 2"),),
+            output_directory=None,
+        )
+    ],
+    can_resubmit=True,
+    can_continue=False,
+    open_folder=lambda _p: None,
+)
+failed.show()
+app.processEvents()
+failed.details_toggle.setFocus()
+QTest.keyClick(failed.details_toggle, Qt.Key.Key_Return)
+app.processEvents()
+results["failed_job_details_open"] = failed.details_toggle.isChecked()
+results["failed_job_closed"] = failed.result() == QDialog.DialogCode.Rejected
+failed.close()
+
 # No button box and no auto-default button: no default, so Enter is left alone.
 dialog, buttons, clicked = dialog_with("First", "Second", default=False)
 results["no_default_has_default"] = any(b.isDefault() for b in dialog.findChildren(QPushButton))
@@ -3006,6 +3038,9 @@ def test_enter_on_a_focused_button_presses_the_default_under_the_gtk_theme(tmp_p
     assert "left_open" not in results
     # Enter on a helper beside OK presses OK.
     assert results["browse"] == ["OK"]
+    # Enter on FailedJobDialog's Details QToolButton presses Close, not the toggle.
+    assert results["failed_job_details_open"] is False
+    assert results["failed_job_closed"] is True
     # A dialog with no default keeps the platform's behaviour.
     assert results["no_default_has_default"] is False
     assert results["no_default"] == ["First"]
@@ -3021,16 +3056,33 @@ class _GnomeButton(QPushButton):
         super().keyPressEvent(event)
 
 
-def _enter_dialog() -> tuple[QDialog, dict[str, QPushButton], list[str]]:
+class _GnomeToolButton(QToolButton):
+    """A tool button that, as on a GNOME desktop, presses itself on Return and Enter."""
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
+def _enter_dialog(
+    *, tool_button: bool = False
+) -> tuple[QDialog, dict[str, QPushButton | QToolButton], list[str]]:
     dialog = QDialog()
     layout = QVBoxLayout(dialog)
     clicked: list[str] = []
-    helper = _GnomeButton("Browse…", dialog)
+    if tool_button:
+        helper: QPushButton | QToolButton = _GnomeToolButton(dialog)
+        helper.setText("Details")
+        helper.setCheckable(True)
+    else:
+        helper = _GnomeButton("Browse…", dialog)
     layout.addWidget(helper)
     box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, dialog)
     ok = box.addButton("OK", QDialogButtonBox.ButtonRole.AcceptRole)
     layout.addWidget(box)
-    buttons = {"Browse…": helper, "OK": ok}
+    buttons: dict[str, QPushButton | QToolButton] = {"helper": helper, "OK": ok}
     for name, button in buttons.items():
         button.clicked.connect(lambda _c=False, n=name: clicked.append(n))
     ok.setDefault(True)
@@ -3045,23 +3097,24 @@ def _key(widget: QWidget, key: Qt.Key, *, modifiers=Qt.KeyboardModifier.NoModifi
         QApplication.sendEvent(widget, QKeyEvent(kind, key, modifiers, "", repeat))
 
 
+@pytest.mark.parametrize("tool_button", [False, True], ids=["push-button", "tool-button"])
 @pytest.mark.parametrize(
     ("case", "expected"),
     [
         ("return", ["OK"]),
         ("keypad enter", ["OK"]),
-        ("space", ["Browse…"]),
+        ("space", ["helper"]),
         ("disabled default", []),
         ("repeat", []),
-        ("with shift", ["Browse…"]),
+        ("with shift", ["helper"]),
     ],
 )
 def test_enter_on_a_focused_dialog_button_presses_the_default(
-    restore_app_theme, case: str, expected: list[str]
+    restore_app_theme, tool_button: bool, case: str, expected: list[str]
 ) -> None:
     theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
-    dialog, buttons, clicked = _enter_dialog()
-    helper = buttons["Browse…"]
+    dialog, buttons, clicked = _enter_dialog(tool_button=tool_button)
+    helper = buttons["helper"]
     try:
         if case == "return":
             _key(helper, Qt.Key.Key_Return)

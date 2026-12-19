@@ -421,8 +421,10 @@ defined by two of these modules, and a pinned count may only fall.
        (``set_message_box_details``, the only caller of ``setDetailedText``: a
        ``Show details…`` / ``Hide details`` toggle that is never the default,
        so Enter presses the box's default and Space opens the details, which
-       wrap and scroll in a bounded area, and the open box kept inside the
-       screen's available area), selection feedback
+       wrap and scroll in a bounded area; a resizable box keeps its size grip
+       clear of its buttons and preserves a user-chosen width through toggles,
+       and every box stays inside the screen's available area with long text
+       scrolling so the buttons remain reachable), selection feedback
        (``SelectionFeedback``, ``selected_table_rows``), wiring a job table
        into its page (``wire_job_table`` binds the row menu, the selection
        feedback for the page's shared count label and run and remove buttons,
@@ -4714,9 +4716,10 @@ each platform's native look:
 - In a dialog, Enter presses the default button, the filled one, and Space
   presses the focused button, on every platform. A GNOME desktop's platform
   theme makes Return and Enter press a focused button whatever its
-  auto-default, so the proxy style also gives every push button in a dialog a
-  key filter (``_DialogEnterKeys``): Enter or Return on a focused button that
-  is not the default presses the dialog's enabled default and is consumed. A
+  auto-default, so the proxy style also gives every push button and tool button
+  in a dialog a key filter (``_DialogEnterKeys``): Enter or Return on a focused
+  button that is not the default presses the dialog's enabled default and is
+  consumed. A
   dialog with no default button or no button box (the asset editors press the
   focused button on Enter themselves), Enter with a modifier other than the
   keypad's, and buttons outside dialogs are left as they are; a disabled default

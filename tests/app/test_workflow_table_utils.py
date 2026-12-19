@@ -751,6 +751,187 @@ def test_a_box_with_details_names_its_toggle_keeps_enter_and_stays_on_screen(
     assert result == after_enter
 
 
+def _button_rect_in_box(box, button) -> QRect:
+    return QRect(button.mapTo(box, button.rect().topLeft()), button.size())
+
+
+def _drive_modal_box(show_box, inspect_box):
+    """Run ``show_box()`` and invoke ``inspect_box(box)`` once the modal box is visible."""
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    seen: dict[str, object] = {}
+
+    def _step() -> None:
+        box = QApplication.activeModalWidget()
+        if not isinstance(box, QMessageBox) or not box.isVisible():
+            return
+        poll.stop()
+        try:
+            inspect_box(box, seen)
+        except Exception as error:  # an exception would leave the modal box open
+            seen["error"] = repr(error)
+        if box.isVisible():
+            box.reject()
+
+    poll = QTimer()
+    poll.setInterval(10)
+    poll.timeout.connect(_step)
+    poll.start()
+    try:
+        show_box()
+    finally:
+        poll.stop()
+    return seen
+
+
+@pytest.mark.parametrize("with_details", [True, False], ids=["with-details", "no-details"])
+def test_long_message_box_text_fits_a_short_screen_with_buttons_reachable(
+    qapp, monkeypatch, with_details: bool
+) -> None:
+    from PySide6.QtWidgets import QMessageBox, QScrollArea
+
+    from mufinder.app.cluster_ui_utils import show_detailed_warning
+    from mufinder.app.screen_utils import available_screen_area
+
+    screen = _ShortScreen(320)
+    monkeypatch.setattr(QMessageBox, "screen", lambda _box: screen)
+    long_main = "\n".join(
+        f"Main paragraph line {index} explaining what went wrong in detail." for index in range(15)
+    )
+    long_checks = [f"Check item {index} with extra guidance for the user." for index in range(15)]
+
+    def _show() -> None:
+        if with_details:
+            show_detailed_warning(None, "Jobs not started", long_main, long_checks, _long_details())
+        else:
+            _real_confirm_destructive(
+                None,
+                "Remove rows",
+                long_main,
+                "\n".join(long_checks),
+                accept_label="Remove",
+            )
+
+    def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
+        pump_until(lambda: box.frameGeometry().height() <= screen.availableGeometry().height())
+        area = available_screen_area(box.screen())
+        scroll = box.findChild(QScrollArea)
+        seen["closed_inside"] = area.contains(box.frameGeometry())
+        seen["closed_buttons_visible"] = all(
+            box.rect().contains(_button_rect_in_box(box, button)) for button in box.buttons()
+        )
+        seen["closed_scrolls"] = scroll is not None and scroll.verticalScrollBar().maximum() > 0
+        if with_details:
+            (toggle,) = [b for b in box.buttons() if b.text().startswith(("Show", "Hide"))]
+            toggle.click()
+            pump_until(
+                lambda: (
+                    toggle.text() == "Hide details"
+                    and box.frameGeometry().height() <= area.height()
+                )
+            )
+            seen["open_inside"] = area.contains(box.frameGeometry())
+            seen["open_buttons_visible"] = all(
+                box.rect().contains(_button_rect_in_box(box, button)) for button in box.buttons()
+            )
+            toggle.click()
+            pump_until(
+                lambda: (
+                    toggle.text() == "Show details…"
+                    and box.frameGeometry().height() <= area.height()
+                )
+            )
+            seen["reclosed_inside"] = area.contains(box.frameGeometry())
+            seen["reclosed_buttons_visible"] = all(
+                box.rect().contains(_button_rect_in_box(box, button)) for button in box.buttons()
+            )
+
+    seen = _drive_modal_box(_show, _inspect)
+    expected: dict[str, object] = {
+        "closed_inside": True,
+        "closed_buttons_visible": True,
+        "closed_scrolls": True,
+    }
+    if with_details:
+        expected.update(
+            {
+                "open_inside": True,
+                "open_buttons_visible": True,
+                "reclosed_inside": True,
+                "reclosed_buttons_visible": True,
+            }
+        )
+    assert seen == expected
+
+
+def test_resized_message_box_keeps_user_width_through_details_toggle(qapp) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
+        pump_until(lambda: box.maximumWidth() > box.width())
+        wider = box.width() + 200
+        box.resize(wider, box.height())
+        qapp.processEvents()
+        (toggle,) = [b for b in box.buttons() if b.text().startswith(("Show", "Hide"))]
+
+        toggle.click()
+        pump_until(lambda: toggle.text() == "Hide details" and box.width() == wider)
+        seen["open_width"] = box.width()
+
+        toggle.click()
+        pump_until(lambda: toggle.text() == "Show details…" and box.width() == wider)
+        seen["closed_width"] = box.width()
+
+        narrower = wider - 100
+        box.resize(narrower, box.height())
+        qapp.processEvents()
+        toggle.click()
+        pump_until(lambda: toggle.text() == "Hide details" and box.width() == narrower)
+        seen["resized_again_width"] = box.width()
+        seen["expected"] = (wider, wider, narrower)
+
+    seen = _drive_modal_box(_warn_with_details, _inspect)
+    assert "error" not in seen
+    assert (seen["open_width"], seen["closed_width"], seen["resized_again_width"]) == seen[
+        "expected"
+    ]
+
+
+@pytest.mark.parametrize(
+    "show_box",
+    [
+        _warn_with_details,
+        _ask_with_details,
+    ],
+    ids=["warning-with-details", "choice-with-details"],
+)
+def test_resizable_message_box_size_grip_does_not_overlap_buttons(qapp, show_box) -> None:
+    from PySide6.QtWidgets import QMessageBox, QSizeGrip
+
+    def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
+        pump_until(lambda: box.maximumWidth() > box.width())
+        grip = box.findChild(QSizeGrip)
+        assert grip is not None and grip.isVisible()
+        seen["closed_overlaps"] = [
+            button.text()
+            for button in box.buttons()
+            if grip.geometry().intersects(_button_rect_in_box(box, button))
+        ]
+        (toggle,) = [b for b in box.buttons() if b.text().startswith(("Show", "Hide"))]
+        toggle.click()
+        pump_until(lambda: toggle.text() == "Hide details" and box.maximumWidth() > box.width())
+        seen["open_overlaps"] = [
+            button.text()
+            for button in box.buttons()
+            if grip.geometry().intersects(_button_rect_in_box(box, button))
+        ]
+
+    seen = _drive_modal_box(show_box, _inspect)
+    assert seen == {"closed_overlaps": [], "open_overlaps": []}
+
+
 def test_a_confirmations_detail_shows_a_label_as_typed_beside_a_rich_subject(
     qapp, monkeypatch
 ) -> None:

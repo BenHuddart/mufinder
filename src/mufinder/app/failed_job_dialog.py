@@ -17,7 +17,8 @@ from collections.abc import Callable, Sequence
 from enum import StrEnum
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+import shiboken6
+from PySide6.QtCore import QSize, QTimer, Qt
 from PySide6.QtGui import QFontDatabase, QTextOption
 from PySide6.QtWidgets import (
     QDialog,
@@ -170,15 +171,39 @@ class FailedJobDialog(QDialog):
         layout.addWidget(buttons)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
-        """Size the dialog for its wrapped text at its real width, not the narrowest."""
+        """Size the dialog for its wrapped text at its real width, never taller than the screen."""
 
         width = max(self.minimumWidth(), super().sizeHint().width())
-        return QSize(width, self._natural_height(width))
+        return QSize(width, self._fitted_height(width))
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._fit_to_screen()
+        # A window manager may report the real frame height right after Show;
+        # settle once the event loop runs so the frame never overflows the screen.
+        QTimer.singleShot(0, self, self._fit_to_screen)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
         # A narrower dialog wraps the text onto more lines.
         self._fit_minimum_height()
+
+    def _fit_to_screen(self) -> None:
+        if not (shiboken6.isValid(self) and self.isVisible()):
+            return
+        self._fit_minimum_height()
+        clamp_to_screen(self)
+
+    def _fitted_height(self, width: int) -> int:
+        """Return the height needed at ``width``, capped at the screen's available height."""
+
+        needed = self._natural_height(width)
+        screen = self.screen()
+        if screen is not None:
+            # The title bar and frame share the screen with the dialog's contents.
+            frame = self.frameGeometry().height() - self.height()
+            needed = min(needed, max(1, available_screen_area(screen).height() - frame))
+        return needed
 
     def _fit_minimum_height(self) -> None:
         """Keep room for the wrapped text at the current width, so lines never overlap.
@@ -187,13 +212,7 @@ class FailedJobDialog(QDialog):
         buttons stay reachable on a short screen or at a large text scale.
         """
 
-        needed = self._natural_height(self.width())
-        screen = self.screen()
-        if screen is not None:
-            # The title bar and frame share the screen with the dialog's contents.
-            frame = self.frameGeometry().height() - self.height()
-            needed = min(needed, available_screen_area(screen).height() - frame)
-        self.setMinimumHeight(needed)
+        self.setMinimumHeight(self._fitted_height(self.width()))
 
     def _spare_stretch(self, *, details_shown: bool) -> int:
         """Return the stretch of the space above the buttons.
@@ -310,7 +329,7 @@ class FailedJobDialog(QDialog):
         return "\n\n".join(_job_details_text(report) for report in self._reports)
 
     def _add_details(self, layout: QVBoxLayout, text: str) -> None:
-        toggle = QToolButton()
+        toggle = QToolButton(self)
         toggle.setText(DETAILS_TEXT)
         toggle.setAccessibleName("Show details")
         toggle.setCheckable(True)
@@ -333,8 +352,14 @@ class FailedJobDialog(QDialog):
             toggle.setIcon(disclosure_icon(shown))
             view.setVisible(shown)
             layout.setStretch(self._spacer_index, self._spare_stretch(details_shown=shown))
-            self._fit_minimum_height()
-            self.adjustSize()
+            width = (
+                max(self.width(), self.minimumWidth())
+                if self.isVisible()
+                else self.sizeHint().width()
+            )
+            height = self._fitted_height(width)
+            self.setMinimumHeight(height)
+            self.resize(width, height)
             # Opening the details grows the dialog downwards; keep all of it on screen.
             if self.isVisible():
                 clamp_to_screen(self)
