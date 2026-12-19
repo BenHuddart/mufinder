@@ -718,9 +718,9 @@ def test_editing_row_on_unconfigured_source_keeps_hosts_recorded_settings_on_swi
         click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
         assert inspected[0]["cut_off_energy"] == ValueWithUnit(400.0, "eV")
 
-        # Switching back to relaxed_b keeps the edited 2x2x1 / 650 eV draft.
+        # Switching back to relaxed_b keeps the edited 2×2×1 / 650 eV draft.
         _choose_source_structure(window, relaxed_b, qapp)
-        assert combo.currentText() == "2x2x1"
+        assert combo.currentText() == "2×2×1"
         assert combo.isEnabled() is True
     finally:
         window.close()
