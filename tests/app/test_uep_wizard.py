@@ -827,7 +827,7 @@ def test_uep_wizard_site_selection_updates_viewer_without_direct_promotion(
     dialog._batch_table.setCurrentItem(site_item)
     qapp.processEvents()
 
-    assert "selected optimized muon positions" in dialog._batch_viewer_summary.text()
+    assert "selected optimised muon positions" in dialog._batch_viewer_summary.text()
     assert dialog._batch_viewer._point_overlay_specs
     assert not hasattr(dialog, "_promote_selected_cluster")
     dialog.close()
@@ -3620,7 +3620,7 @@ def test_the_tolerance_says_it_is_a_force_and_the_advanced_settings_start_hidden
 
     assert label_of(dialog._batch_force_tolerance) == "Force tolerance (eV/Å)"
     assert label_of(dialog._batch_max_attempts) == "Max attempts"
-    assert label_of(dialog._batch_max_steps) == "Optimizer max steps"
+    assert label_of(dialog._batch_max_steps) == "Optimiser max steps"
     assert "Force threshold" in dialog._batch_force_tolerance.toolTip()
     assert "pymuon" not in dialog._batch_force_tolerance.toolTip()
     assert dialog._batch_force_tolerance.value() == pytest.approx(
@@ -3685,7 +3685,7 @@ def test_the_controls_and_the_log_fit_the_minimum_window_with_advanced_open(
 
 
 def test_a_window_saved_mid_search_reopens_with_an_empty_log(qapp) -> None:
-    restored = _si2_dialog(initial_search={"results": [], "log": "Optimizing starts…"})
+    restored = _si2_dialog(initial_search={"results": [], "log": "Optimising starts…"})
 
     assert restored._batch_summary.toPlainText() == ""
     assert restored._batch_progress.format() == "Ready"
@@ -3702,7 +3702,7 @@ def test_advanced_opens_on_a_saved_value_that_is_not_the_default_and_the_log_rec
     assert old._batch_max_steps.value() == 100
     assert not old._batch_max_steps.isHidden()
     old._batch_run.click()
-    assert "Optimizer max steps: 100" in old._batch_summary.toPlainText()
+    assert "Optimiser max steps: 100" in old._batch_summary.toPlainText()
     old.close()
 
     plain = _si2_dialog(initial_state={"batch_max_steps": DEFAULT_OPTIMIZER_MAX_STEPS})
@@ -3733,7 +3733,7 @@ def test_the_log_alone_reproduces_a_search(qapp, monkeypatch) -> None:
     assert "Min muon-atom distance (Å): 1.300" in log
     assert "Max attempts: 4000" in log
     assert "Force tolerance (eV/Å): 1e-05" in log
-    assert "Optimizer max steps: 300" in log
+    assert "Optimiser max steps: 300" in log
     dialog.close()
 
 

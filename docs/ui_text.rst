@@ -150,6 +150,19 @@ Units and terms
   as ``dE/ion`` in the geometry table; their units follow the rule above.
 - Terms are spelled one way: ``k-point``, ``cutoff``, ``supercell`` and
   ``cluster`` (the menu is ``Setup > HPC clusters``).
+- **British spelling.** User-facing text uses British spelling with ``-ise``
+  endings (``optimisation``, ``optimised``, ``optimiser``, ``demagnetising``,
+  ``magnetisation``, ``polarised``, ``normalised``, ``minimisation``,
+  ``visualisation``, ``colour``, ``centre``, ``neighbour``, ``behaviour``,
+  ``cancelled``, ``grey``) and ``keyword catalogue`` (matching ``Site
+  catalogue``). CASTEP keywords and values shown verbatim
+  (``GEOMETRYOPTIMIZATION``, ``SPIN_POLARIZED``), file names
+  (``castep_keywords.json``, ``keyword_catalog.yaml``), settings keys,
+  environment variables, code identifiers, CSS/HTML attributes, Matplotlib
+  keyword arguments and CASTEP output strings matched when parsing keep their
+  existing spellings. The parameter row label ``Spin polarised`` comes from
+  ``mufinder.castep_io.catalog_overrides`` while the CASTEP keyword remains
+  ``SPIN_POLARIZED``.
 - **Grids and supercells** are written in one form: ``4×4×6`` (the
   multiplication sign ``×``, with no spaces) for k-point grids, supercell
   scalings, repeat counts and box dimensions, and ``Unit cell`` for an
@@ -200,7 +213,15 @@ How it is checked
 on ``(s)`` after a word, on three dots, on ``->``, on ``Ang`` and ``Angstrom``,
 on ``dE``, ``dF`` and ``dS``, and on `` <= `` and `` >= ``;
 ``PINNED_UI_TEXT_EXCEPTIONS`` holds the literals that are file text or CASTEP's
-own names (``dE/ion``, a CIF's ``Angstrom``). It fails, too, when a widget
+own names (``dE/ion``, a CIF's ``Angstrom``). It also checks every multi-word
+non-docstring string literal under ``src/mufinder`` for American spellings
+(``optimiz*``, ``analyz*``, ``demagnetiz*``, ``magnetiz*``, ``polariz*``,
+``normaliz*``, ``minimiz*``, ``visualiz*``, ``color``, ``center``,
+``neighbor*``, ``behavior*``, ``canceled``, ``gray`` and ``catalog``), skipping
+CSS style declarations, HTML tag attributes, ``re.compile`` patterns and
+Matplotlib ``loc=`` / ``color=`` keyword arguments;
+``PINNED_BRITISH_SPELLING_EXCEPTIONS`` holds the CASTEP-output and internal
+type-name literals that must keep their spelling. It fails, too, when a widget
 under ``src/mufinder/app`` shows a keyword spec's ``unit`` without
 ``unit_display_text``. It fails when any module outside
 ``mufinder.domain.text`` formats a three-axis grid with an f-string

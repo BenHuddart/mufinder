@@ -239,7 +239,7 @@ def _orthonormalize_constraint_normals(
     orthogonality_error = float(np.max(np.abs((basis @ basis.T) - np.eye(len(normalized_rows)))))
     subspace_residual = float(np.max(np.abs(matrix - ((matrix @ basis.T) @ basis))))
     if orthogonality_error > _CONSTRAINT_ORTHO_TOL or subspace_residual > _CONSTRAINT_ORTHO_TOL:
-        raise ValueError("Constraint normal vectors could not be orthonormalized within tolerance.")
+        raise ValueError("Constraint normal vectors could not be orthonormalised within tolerance.")
 
     return tuple(tuple(0.0 if float(item) == 0.0 else float(item) for item in row) for row in basis)
 

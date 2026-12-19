@@ -68,7 +68,7 @@ cutoff and grid set by hand.
 
 The paper's runs also used the Tkatchenko–Scheffler dispersion correction
 (``SEDC_SCHEME : TS``) and held the cell fixed under an external pressure of
-0.5 GPa (``EXTERNAL_PRESSURE``). MuFinder's starter keyword catalog has
+0.5 GPa (``EXTERNAL_PRESSURE``). MuFinder's starter keyword catalogue has
 neither keyword, so the project's rows do not set them; the relaxed cell the
 row reads back keeps them in its echo of the run's settings, which MuFinder
 skips when it reads the geometry.

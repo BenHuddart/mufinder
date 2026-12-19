@@ -739,7 +739,7 @@ def test_scheduler_mode_explains_a_castep_that_never_started(
 
     message = str(excinfo.value)
     assert message.startswith(
-        "CASTEP on SCARF did not list any keywords, so no keyword catalog was written."
+        "CASTEP on SCARF did not list any keywords, so no keyword catalogue was written."
     )
     assert "usually means CASTEP could not start" in message
     assert "0 of 0" not in message

@@ -66,7 +66,7 @@ class _DemagnetizingPyVistaCanvas(QWidget):
         self._pv, qt_interactor = _pyvista_modules()
         if self._pv is None or qt_interactor is None:
             raise RuntimeError(
-                "PyVista and pyvistaqt are required for demagnetizing-field visualisation."
+                "PyVista and pyvistaqt are required for demagnetising-field visualisation."
             )
         self._sample: DemagnetizingSample | None = None
         self._lattice_vectors: np.ndarray | None = None

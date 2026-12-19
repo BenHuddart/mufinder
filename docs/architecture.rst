@@ -4274,14 +4274,14 @@ opened through ``mufinder.app.workflow_dialogs``):
   omit the keyword and leave it to CASTEP's default, ``True``, or ``False``,
   showing a ``Mixed`` placeholder when rows edited together differ), numeric
   controls, triplets and unit-aware float inputs.
-- Always-visible advanced rows such as ``Spin polarized`` are never added to
+- Always-visible advanced rows such as ``Spin polarised`` are never added to
   ``added_advanced`` and carry no remove button.
 - ``Reset`` shows only on a row whose value differs from its default, and the
   column keeps its width while it is hidden. It puts back the value the dialog
   would show for the targeted rows with no setting of their own: the project's
   default where there is one (the inherited source relaxation setting on
   Quantum Corrections, Hyperfine Coupling and Energy Barriers, falling back to
-  ``True`` for muonium or spin-bearing rows for ``Spin polarized``), else the
+  ``True`` for muonium or spin-bearing rows for ``Spin polarised``), else the
   keyword's. A pristine, muon or UEP row reset that way stores nothing of its
   own and follows the project's defaults again. Where the targeted rows'
   defaults differ, each row goes back to its own and the parameter shows

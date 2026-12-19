@@ -1267,7 +1267,7 @@ def test_pristine_controller_validate_artifacts_messages(tmp_path: Path) -> None
         controller.validate_artifacts(
             job, CastepResult(completed=True, geom_converged=False), run, fresh
         )
-        == "Geometry optimization did not satisfy CASTEP convergence criteria."
+        == "Geometry optimisation did not satisfy CASTEP convergence criteria."
     )
     assert (
         controller.validate_artifacts(job, converged, run, ParsedJobArtifacts(cell_missing=True))

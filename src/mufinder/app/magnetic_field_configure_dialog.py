@@ -970,7 +970,7 @@ class MagneticFieldConfigureDialog(QDialog):
         if self._has_any_sample:
             self._use_measured_checkbox.setToolTip(
                 "Use a measured bulk magnetisation, for example from magnetometry, for the "
-                "demagnetizing field instead of the model's uniform moment."
+                "demagnetising field instead of the model's uniform moment."
             )
             if self._use_measured_mixed:
                 self._use_measured_checkbox.setTristate(True)
@@ -1179,8 +1179,8 @@ class MagneticFieldConfigureDialog(QDialog):
         site_form.addRow(coupling_label, coupling_widget)
         content_layout.addWidget(site_group)
 
-        # Group 2: Demagnetizing field
-        demag_group = QGroupBox("Demagnetizing field", content)
+        # Group 2: Demagnetising field
+        demag_group = QGroupBox("Demagnetising field", content)
         demag_form = QFormLayout(demag_group)
         demag_form.setContentsMargins(card_margins())
         demag_form.setSpacing(form_spacing())

@@ -50,16 +50,16 @@ Create a project and set up CASTEP
    not empty. ``Create`` makes the folder and
    opens the project home, with the project navigator on the left and the
    ``Job Dashboard`` at the bottom.
-3. Open ``Setup > CASTEP…`` and install a keyword catalog: pick the target in
+3. Open ``Setup > CASTEP…`` and install a keyword catalogue: pick the target in
    ``Generate from`` and click ``Generate``, or click ``Use existing file…`` if
    you already have a ``castep_keywords.json``.
 
    .. figure:: ../_generated/screenshots/castep_setup_dialog.webp
       :alt: The Setup > CASTEP dialog: the optional local CASTEP paths at the
-            top, then the keyword catalog with a warning that none is loaded
+            top, then the keyword catalogue with a warning that none is loaded
             and the controls to generate one or use an existing file.
 
-      ``Setup > CASTEP`` before a catalog is installed.
+      ``Setup > CASTEP`` before a catalogue is installed.
 
 4. To run on this computer, fill in ``CASTEP executable`` and ``MPI launcher``
    in the same dialog (``Auto-detect`` searches for ``mpirun``). Each path is
@@ -75,9 +75,9 @@ Create a project and set up CASTEP
 
    ``Setup > HPC clusters`` with the built-in SCARF profile selected.
 
-When the catalog is installed the status bar reads ``CASTEP keywords:``
+When the catalogue is installed the status bar reads ``CASTEP keywords:``
 followed by the CASTEP version. The details, including what happens without a
-catalog, are in :doc:`/getting_started/castep_setup`; cluster profiles are
+catalogue, are in :doc:`/getting_started/castep_setup`; cluster profiles are
 described under *Running on a cluster* in :doc:`/getting_started/running_jobs`.
 
 The project home says what the project has found and where you left off.
@@ -112,7 +112,7 @@ Import the host structure
 
 The imported structure becomes the active host, which every later stage works
 on. The spins are the starting order of every calculation that runs
-spin-polarised: set ``Spin polarized`` to ``True`` in a row's parameters for
+spin-polarised: set ``Spin polarised`` to ``True`` in a row's parameters for
 CoF₂. See :doc:`/user_guide/host_structure`.
 
 Save a supercell
@@ -215,7 +215,7 @@ experimental lattice.
 
 1. Select ``Pristine Relaxation`` and click ``Add job``.
 2. Leave the row's ``Supercell`` at ``Unit cell`` and ``Fix cell`` clear, so
-   the lattice relaxes as well as the atoms. Set ``Spin polarized`` to ``True``
+   the lattice relaxes as well as the atoms. Set ``Spin polarised`` to ``True``
    in the row's parameters.
 3. Click ``Run all locally`` or ``Run all on cluster``.
 4. When the job completes, read the relaxed ``a (Å)``, ``b (Å)`` and
@@ -256,7 +256,7 @@ calculation of the host charge density, much more cheaply than relaxing
 candidates one by one.
 
 1. Select ``UEP`` and click ``Add job``. Leave ``Supercell`` at ``Unit cell``
-   and set ``Spin polarized`` to ``True`` in the row's parameters.
+   and set ``Spin polarised`` to ``True`` in the row's parameters.
 2. Click ``Run all locally`` or ``Run all on cluster``.
 
    .. figure:: ../_generated/screenshots/uep_page.webp
@@ -320,7 +320,7 @@ per relaxation.
    asked, apply it to all the selected rows. Further starts staged on this host
    will inherit that supercell automatically.
 6. Click ``Configure selected parameters…`` to check the CASTEP settings and
-   set ``Spin polarized`` to ``True``. The rows inherit the project defaults,
+   set ``Spin polarised`` to ``True``. The rows inherit the project defaults,
    with an equivalent-density k-point grid for the supercell.
 7. Click ``Run all locally`` or ``Run all on cluster``. The ``Job Dashboard``
    shows each running relaxation's geometry-optimisation progress.
@@ -442,7 +442,7 @@ pinned site.
 
 The ``Field calculations`` table reports the ``|B| (T)`` result inline, and
 clicking ``Open results`` (or double-clicking the row) opens the results window
-with the dipolar, Lorentz, contact, demagnetizing and distortion-correction
+with the dipolar, Lorentz, contact, demagnetising and distortion-correction
 terms. :doc:`/user_guide/examples/cof2` compares both numbers with the MuFinder
 paper and with experiment. These calculations use the optional ``muesr`` and
 ``muLFC`` backends.

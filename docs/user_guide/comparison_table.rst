@@ -36,7 +36,7 @@ sizes.
 Periodic atom matching
 ----------------------
 
-After normalization, atoms are matched within each element with a Hungarian
+After normalisation, atoms are matched within each element with a Hungarian
 assignment, so an atom is only matched to an atom of the same element. The element
 is read from the species label: a CASTEP label such as ``Co:1`` or ``Co:2``, a site
 label such as ``Co1`` and the bare symbol ``Co`` all name cobalt, so a relaxed
@@ -142,6 +142,6 @@ Space group
 MuFinder uses ``spglib`` to identify the international space-group number and
 symbol for each structure; the ``Space group`` row shows both, with screw axes
 written as subscripts (``P4_2/mnm`` as ``P4₂/mnm``). The ``Same space group``
-row compares the detected group numbers of the normalized structures. The result
+row compares the detected group numbers of the normalised structures. The result
 depends on the symmetry tolerance, 0.001 Å as for every MuFinder symmetry analysis,
 and on the numerical quality of the input structure.

@@ -545,7 +545,7 @@ class UepField:
         if ionic_charge <= 0.0:
             raise UepError("Total ionic charge must be positive.")
         if np.sum(electron_density) == 0.0:
-            raise UepError("Formatted density integrates to zero and cannot be normalized for UEP.")
+            raise UepError("Formatted density integrates to zero and cannot be normalised for UEP.")
 
         electron_density *= -ionic_charge / np.sum(electron_density)
 

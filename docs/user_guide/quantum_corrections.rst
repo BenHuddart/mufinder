@@ -65,7 +65,7 @@ Quantum Corrections needs:
   and choose ``Pin to summary``. A pinned site stands for its cluster's
   representative relaxation.
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
-  under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
+  under ``Setup``, and load a keyword catalogue (:doc:`/castep_keyword_catalog`).
 
 Running the workflow
 --------------------
@@ -605,7 +605,7 @@ Each completed phonon job saves a result with:
 - warnings, when the muon mass is wrong or a selected mode has a non-positive
   frequency.
 
-The quantities are defined as follows (``e`` is the normalized phonon
+The quantities are defined as follows (``e`` is the normalised phonon
 eigenvector written in the ``.phonon`` file):
 
 - **Muon participation** of mode *n*: ``|e_mu,n|^2``, the squared norm of the
@@ -685,7 +685,7 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
    :doc:`/user_guide/structure_viewer`). Selecting a mode updates the viewer.
    When an imaginary mode (``ν < 0 cm⁻¹``) is selected, an ``Imaginary mode``
    banner reports its imaginary frequency (``<freq>i cm⁻¹``) and the viewer
-   animates smoothly along its normalized real curvature eigenvector, so you can
+   animates smoothly along its normalised real curvature eigenvector, so you can
    inspect reaction-coordinate or transverse off-ridge displacements directly.
    ``Amplitude (Å)`` (default ``1.00``) sets the largest displayed atomic
    displacement. ``Play animation`` oscillates the structure about equilibrium
@@ -728,7 +728,7 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
    the muon and nuclear displacements.
 
    Selecting a row shows that atom's zero-point displacement covariance tensor
-   ``C_ab`` (Å²) and normalized correlation tensor ``rho_ab`` with the muon, to
+   ``C_ab`` (Å²) and normalised correlation tensor ``rho_ab`` with the muon, to
    three significant figures, built from the stable Gamma-point modes at zero
    temperature (modes with imaginary frequencies are left out). The nearest atom
    is selected first. ``Other pair…`` opens a window that shows ``|c|`` and the

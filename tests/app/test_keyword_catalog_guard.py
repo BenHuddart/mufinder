@@ -83,7 +83,7 @@ def test_status_button_flags_the_limited_set_and_opens_setup(
     assert button.accessibleName() == "Warning: CASTEP keywords: limited built-in set"
     assert not button.icon().isNull()
     assert button.toolTip() == (
-        "No keyword catalog is loaded; MuFinder is using its limited built-in keyword set.\n\n"
+        "No keyword catalogue is loaded; MuFinder is using its limited built-in keyword set.\n\n"
         "Some parameters are hidden, and some results may not load.\n\n"
         "Click to open Setup > CASTEP."
     )
@@ -143,8 +143,8 @@ def test_startup_prompt_explains_and_opens_setup(qapp, monkeypatch: pytest.Monke
     harness.guard.prompt_at_startup_if_needed()
 
     prompt = harness.prompts[0]
-    assert prompt["title"] == "CASTEP keyword catalog needed"
-    assert prompt["text"] == "No CASTEP keyword catalog"
+    assert prompt["title"] == "CASTEP keyword catalogue needed"
+    assert prompt["text"] == "No CASTEP keyword catalogue"
     # Two short sentences; the longer explanation, with an example, is in the user guide.
     assert prompt["informative_text"] == (
         "Some parameters are hidden, and some results may not load. "
@@ -195,7 +195,7 @@ def test_prompts_say_why_a_configured_catalog_was_dropped(
     ask(harness.guard)
 
     reason, short = harness.prompts[0]["informative_text"].split("\n\n")
-    assert reason.startswith(f"The keyword catalog '{corrupt}' could not be used:")
+    assert reason.startswith(f"The keyword catalogue '{corrupt}' could not be used:")
     assert short.startswith(summary)
     assert harness.setup_opened == 0
 
@@ -221,10 +221,10 @@ def test_submission_warning_allows_submitting_anyway_once_per_session(
 
     assert len(harness.prompts) == 1
     prompt = harness.prompts[0]
-    assert prompt["title"] == "No CASTEP keyword catalog"
-    assert prompt["text"] == "These jobs will be submitted without a CASTEP keyword catalog."
+    assert prompt["title"] == "No CASTEP keyword catalogue"
+    assert prompt["text"] == "These jobs will be submitted without a CASTEP keyword catalogue."
     assert prompt["informative_text"] == (
-        "Some of their results may not load. Setting the catalog up first takes a minute or two."
+        "Some of their results may not load. Setting the catalogue up first takes a minute or two."
     )
     assert prompt["continue_label"] == "Submit anyway"
     assert prompt["offer_skip"] is False
@@ -293,7 +293,7 @@ def test_show_choice_maps_buttons_to_choices(
     guard = KeywordCatalogGuard(parent=parent, settings=_FakeSettings(), open_setup=lambda: None)
 
     choice = guard._show_choice(
-        title="No CASTEP keyword catalog",
+        title="No CASTEP keyword catalogue",
         text="text",
         informative_text="more",
         continue_label="Not now" if offer_skip else "Submit anyway",
@@ -323,7 +323,7 @@ def test_catalog_wording_for_each_origin() -> None:
     setup = _status("setup")
     assert catalog_short_label(setup) == "CASTEP keywords: 26.11"
     assert catalog_source_description(setup) == (
-        "Keyword catalog for CASTEP 26.11 (118 cell and 449 param keywords), "
+        "Keyword catalogue for CASTEP 26.11 (118 cell and 449 param keywords), "
         "installed through CASTEP setup:\n/data/castep_keywords.json"
     )
     assert catalog_detail_text(setup) == catalog_source_description(setup)
@@ -332,7 +332,7 @@ def test_catalog_wording_for_each_origin() -> None:
     override = _status("env_json:MUFINDER_CASTEP_KEYWORDS_JSON", version="")
     assert catalog_short_label(override) == "CASTEP keywords: loaded"
     assert catalog_source_description(override) == (
-        "Keyword catalog for an unrecorded CASTEP version (118 cell and 449 param keywords), "
+        "Keyword catalogue for an unrecorded CASTEP version (118 cell and 449 param keywords), "
         "set by the MUFINDER_CASTEP_KEYWORDS_JSON environment variable, which overrides "
         "CASTEP setup:\n/data/castep_keywords.json"
     )
@@ -342,13 +342,13 @@ def test_catalog_wording_for_each_origin() -> None:
     )
 
     starter = _status(
-        "bundled_starter_catalog", version="", issue="The configured keyword catalog is gone."
+        "bundled_starter_catalog", version="", issue="The configured keyword catalogue is gone."
     )
     assert catalog_short_label(starter) == "CASTEP keywords: limited built-in set"
     assert catalog_status_line(starter) == catalog_source_description(starter)
     detail = catalog_detail_text(starter)
-    assert detail.index("No keyword catalog is loaded") < detail.index(
-        "The configured keyword catalog is gone."
+    assert detail.index("No keyword catalogue is loaded") < detail.index(
+        "The configured keyword catalogue is gone."
     )
     assert detail.endswith("Some parameters are hidden, and some results may not load.")
 

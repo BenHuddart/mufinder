@@ -471,7 +471,7 @@ class ClusterSetupDialog(QDialog):
         self._keyword_mode_combo.addItem("Scheduler job (recommended)", "scheduler")
         self._keyword_mode_combo.addItem("Login node", "direct")
         self._keyword_mode_combo.setToolTip(
-            "Where MuFinder runs CASTEP to build the keyword catalog. A scheduler job runs on the "
+            "Where MuFinder runs CASTEP to build the keyword catalogue. A scheduler job runs on the "
             "default queue, reuses this cluster's job script and is safe where running CASTEP on "
             "the login node is forbidden or discouraged. The login node is quicker when it is "
             "permitted, because nothing waits in a queue."

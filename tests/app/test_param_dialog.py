@@ -277,7 +277,7 @@ def test_parameter_dialog_always_shows_spin_polarized_unspecified_by_default(qap
     remove_buttons = [
         button
         for button in dialog.findChildren(QAbstractButton)
-        if button.accessibleName() == "Remove Spin polarized"
+        if button.accessibleName() == "Remove Spin polarised"
     ]
     assert all(not button.isEnabled() and button.isHidden() for button in remove_buttons)
 
@@ -1828,7 +1828,7 @@ def test_neb_dialog_default_rows_in_order(qapp) -> None:
         "Force tolerance (eV/Å)",
         "Farms",
         "XC functional",
-        "Spin polarized",
+        "Spin polarised",
         "TS search method",
         "Climbing image",
     ]

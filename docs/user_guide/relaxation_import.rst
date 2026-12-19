@@ -127,7 +127,7 @@ What can be imported
 - A run also cannot be imported when its CASTEP calculation did not complete, its
   ``.cell`` or ``-out.cell`` is missing or cannot be parsed, the two do not hold
   the same atoms, or its lattice is not an integer supercell of the host. An input cell with a keyword outside the
-  loaded keyword catalog, such as ``EXTERNAL_PRESSURE``, still imports: its
+  loaded keyword catalogue, such as ``EXTERNAL_PRESSURE``, still imports: its
   geometry is read, ``Notes`` says so, and a k-point grid that only the cell
   states, and the ``.castep`` does not report, is not imported.
 - An unreadable ``.param`` is noted in ``Notes`` and does not stop the import: the

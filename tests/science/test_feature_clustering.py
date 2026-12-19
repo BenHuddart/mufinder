@@ -310,7 +310,7 @@ def test_cluster_prepared_features_kmeans_rejects_too_many_clusters() -> None:
         linkage_method="single",
         linkage_matrix=(),
     )
-    with pytest.raises(UepError, match="must not exceed the number of optimized sites"):
+    with pytest.raises(UepError, match="must not exceed the number of optimised sites"):
         cluster_prepared_features(
             prepared,
             config=FeatureClusteringConfig(clustering_method="kmeans", clustering_kmeans_k=5),

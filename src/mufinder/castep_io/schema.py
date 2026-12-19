@@ -243,12 +243,12 @@ def _load_base_catalog() -> dict[str, Any]:
     candidates = _candidate_catalog_sources()
     for candidate in candidates:
         if not candidate.path.is_file():
-            issues.append(f"The configured keyword catalog '{candidate.path}' no longer exists.")
+            issues.append(f"The configured keyword catalogue '{candidate.path}' no longer exists.")
             continue
         try:
             payload, summary = read_keyword_catalog_file(candidate.path, require_complete=False)
         except KeywordCatalogValidationError as exc:
-            issues.append(f"The keyword catalog '{candidate.path}' could not be used: {exc}")
+            issues.append(f"The keyword catalogue '{candidate.path}' could not be used: {exc}")
             continue
 
         CATALOG_SOURCE_INFO = candidate
@@ -273,9 +273,9 @@ def _load_base_catalog() -> dict[str, Any]:
     CATALOG_ISSUE = " ".join(issues) or None
     searched = "\n".join(f"  - {source.path}" for source in candidates)
     raise FileNotFoundError(
-        "No CASTEP keyword catalog (castep_keywords.json) could be loaded. "
-        "Open Setup > CASTEP to generate the catalog or import an existing one.\n"
-        f"Searched:\n{searched or '  (no catalog is configured)'}"
+        "No CASTEP keyword catalogue (castep_keywords.json) could be loaded. "
+        "Open Setup > CASTEP to generate the catalogue or import an existing one.\n"
+        f"Searched:\n{searched or '  (no catalogue is configured)'}"
     )
 
 

@@ -1435,7 +1435,7 @@ def test_demag_field_counts_order_at_a_reciprocal_lattice_vector_as_uniform(monk
 
 
 def test_demag_field_rejects_unknown_shape(monkeypatch) -> None:
-    with pytest.raises(MagneticFieldError, match="unknown demagnetizing shape"):
+    with pytest.raises(MagneticFieldError, match="unknown demagnetising shape"):
         _commensurate_demag(monkeypatch, demag_shape="cube")
 
 

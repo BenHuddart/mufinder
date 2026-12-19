@@ -95,7 +95,7 @@ FIELD_CALCULATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Sample",
-        "Optional demagnetizing sample geometry; choose None to omit demagnetizing fields.",
+        "Optional demagnetising sample geometry; choose None to omit demagnetising fields.",
     ),
     (
         "Status",
@@ -192,7 +192,7 @@ class MagneticFieldWidget(QWidget):
 
         self._samples_button = QPushButton("Samples…", self)
         self._samples_button.setToolTip(
-            "Create, edit, and manage saved demagnetizing sample shapes for the active host."
+            "Create, edit, and manage saved demagnetising sample shapes for the active host."
         )
         self._samples_button.clicked.connect(
             guard_action(

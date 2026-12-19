@@ -324,7 +324,7 @@ Beyond the dipolar sum, the field calculation includes:
   the moments of the contact shell set in ``Contact shell…`` (see
   `The Contact Term`_ and :ref:`Choose the contact shell
   <magnetic-fields-contact-shell>`);
-- the demagnetizing field for commensurate finite-field calculations and
+- the demagnetising field for commensurate finite-field calculations and
   incommensurate sampled distributions, exposed as none, sphere, infinite plate,
   advanced ellipsoid, or advanced rectangular prism;
 - the muon-induced distortion correction of the dipolar and contact terms, when
@@ -370,7 +370,7 @@ since on the lattice a mode at :math:`\mathbf{q}` is the same as one at
 wavevectors tie, their :math:`\hat{\mathbf{q}}\hat{\mathbf{q}}` are averaged; the
 Lorentz field of such a short-period mode is close to zero in any case. A
 component at :math:`\mathbf{q} = \mathbf{G}` is uniform:
-its field from outside the sphere is the demagnetizing field of the sample
+its field from outside the sphere is the demagnetising field of the sample
 shape (see :doc:`magnetic_fields`).
 
 The added term vanishes for moments perpendicular to :math:`\mathbf{q}`, so
@@ -482,7 +482,7 @@ Field Terms
 
 Selecting a commensurate result row lists, under the results table, the terms
 that sum to its field: ``Dipolar``, ``Lorentz``, ``Contact``,
-``Demagnetizing``, ``Distortion correction`` (only for corrected rows) and
+``Demagnetising``, ``Distortion correction`` (only for corrected rows) and
 ``Applied``, each as ``Bx (T)``, ``By (T)``, ``Bz (T)`` and ``|B| (T)``, followed
 by their ``Total``. A newly calculated or restored commensurate result selects
 its first row. With several rows selected, the first selected row is shown. A
@@ -504,7 +504,7 @@ its root-mean-square magnitude :math:`\sqrt{\langle |\mathbf{B}_\text{term}|^2
 \rangle}`. The means sum to the ``Total`` mean, and the ``Total`` RMS is that
 of ``|B|``. Both columns are needed: over the phases of a helix the dipolar,
 Lorentz and contact terms each average to nearly zero while every sample
-carries a large field, and only the RMS shows its size. The demagnetizing and
+carries a large field, and only the RMS shows its size. The demagnetising and
 applied terms are the same at every phase, so their mean is the vector and
 their RMS its length. The selected row's convergence checks (see `Convergence
 Checks`_) follow the table. A distribution saved without its terms shows its
@@ -537,8 +537,8 @@ and 2.2 μB per Fe along ``c``. The bulk magnetisation is
 :math:`\mu_0 M = 2.174` T, so the continuum Lorentz field :math:`\mu_0 M / 3`
 is 0.7246 T along ``c``; MuFinder reports 0.7245 T (0.724549 T) because
 ``muesr`` counts the ions inside a finite 100 Å Lorentz sphere. With
-``Demagnetizing field`` set to ``Sphere`` the demagnetizing term is -0.7246 T
-(-0.724555 T), and the Lorentz and demagnetizing terms sum to -0.000006 T
+``Demagnetising field`` set to ``Sphere`` the demagnetising term is -0.7246 T
+(-0.724555 T), and the Lorentz and demagnetising terms sum to -0.000006 T
 (cancelling to better than 0.01 mT), the finite-sphere difference. With
 ``Infinite plate`` it is -2.1737 T, and the two sum to -1.4491 T. Because the
 100 Å sphere sits strictly inside its odd plane-height cell box
@@ -578,9 +578,9 @@ A ``Hyperfine coupling`` of -0.5045455 T/μB gives a contact field of -1.11 T,
 the value measured at low temperature, because ``muesr`` takes the contact field
 from the moments of the muon's two nearest Fe. It points against the moment. At
 the octahedral site with its axis along ``a``, the dipolar (-0.9260 T), Lorentz
-(+0.7245 T) and contact (-1.1100 T) terms sum to -1.3115 T with no demagnetizing
+(+0.7245 T) and contact (-1.1100 T) terms sum to -1.3115 T with no demagnetising
 field, and to -2.0360 T with ``Sphere``. A ``Measured bulk magnetisation`` of
-2.0 μB per Fe changes the demagnetizing term of a sphere to -0.6587 T and that
+2.0 μB per Fe changes the demagnetising term of a sphere to -0.6587 T and that
 total to -1.9702 T.
 
 A-type antiferromagnet

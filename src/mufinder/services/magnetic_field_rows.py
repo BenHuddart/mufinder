@@ -397,10 +397,10 @@ def _validated_measured_magnetization(
     parsed = (
         None
         if measured is None
-        else _validated_fractional_triplet(measured, "Measured magnetization")
+        else _validated_fractional_triplet(measured, "Measured magnetisation")
     )
     if use_measured and parsed is None:
-        raise ValueError("Enter a measured magnetization vector when using measured magnetization.")
+        raise ValueError("Enter a measured magnetisation vector when using measured magnetisation.")
     return parsed
 
 
@@ -801,9 +801,9 @@ def _prepare_row_update(
     elif measured_magnetization is None:
         new_meas = None
     else:
-        new_meas = _validated_fractional_triplet(measured_magnetization, "Measured magnetization")
+        new_meas = _validated_fractional_triplet(measured_magnetization, "Measured magnetisation")
     if new_use_meas and new_meas is None:
-        raise ValueError("Enter a measured magnetization vector when using measured magnetization.")
+        raise ValueError("Enter a measured magnetisation vector when using measured magnetisation.")
 
     inputs_changed = (
         new_stopping_site_id != row.stopping_site_id
@@ -992,7 +992,7 @@ class MagneticFieldRowPatch:
                         kwargs["measured_magnetization"] = merged
                     elif will_use:
                         raise ValueError(
-                            "Enter all three measured magnetization components (Mx, My, Mz)."
+                            "Enter all three measured magnetisation components (Mx, My, Mz)."
                         )
                     else:
                         skipped_measured = True
@@ -1303,7 +1303,7 @@ def magnetic_field_row_status_detail(
     if row.use_measured_magnetization and row.measured_magnetization is None:
         return MagneticFieldRowStatusInfo(
             MagneticFieldRowStatus.INCOMPLETE,
-            "Enter a measured magnetization vector.",
+            "Enter a measured magnetisation vector.",
         )
 
     if row.last_error.strip():
@@ -1625,7 +1625,7 @@ def row_field_options(
             float(row.contact_coupling), row.contact_coupling_unit
         )
     if row.use_measured_magnetization and row.measured_magnetization is None:
-        raise MagneticFieldError("measured magnetization is enabled without a magnetization vector")
+        raise MagneticFieldError("measured magnetisation is enabled without a magnetisation vector")
     measured = row.measured_magnetization if row.use_measured_magnetization else None
     return MagneticFieldOptions(
         demag_shape=demag_shape,

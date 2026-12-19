@@ -181,7 +181,7 @@ _SAVED_TAB_TO_VISIBLE = {0: 0, 1: 1, 2: 1, 3: 0, 4: 1, 5: 1, 6: 0}
 _POTENTIAL_CONTROLS_WIDTH = 372
 _DEFAULT_MAX_START_ATTEMPTS = 5000
 _BATCH_FORCE_TOLERANCE_TOOLTIP = (
-    "Force threshold for each start, in eV/Å: the optimizer stops when the norm of the "
+    "Force threshold for each start, in eV/Å: the optimiser stops when the norm of the "
     "potential's gradient falls below this value."
 )
 _LOG = logging.getLogger(__name__)
@@ -1701,7 +1701,7 @@ class _BatchSearchThread(QThread):
                 f"Min muon-atom distance (Å): {self._min_muon_atom:.3f}",
                 f"Max attempts: {self._max_attempts}",
                 f"Force tolerance (eV/Å): {self._force_tolerance_ev_per_ang:.4g}",
-                f"Optimizer max steps: {self._max_steps}",
+                f"Optimiser max steps: {self._max_steps}",
             ]
             if len(starts) < self._requested_starts:
                 generation_lines.append(
@@ -1710,7 +1710,7 @@ class _BatchSearchThread(QThread):
             generation_lines.append(f"Generation attempts used: {attempts_used}")
             if self.isInterruptionRequested():
                 return
-            self.prepared.emit(len(starts), "\n".join(generation_lines + ["Optimizing starts…"]))
+            self.prepared.emit(len(starts), "\n".join(generation_lines + ["Optimising starts…"]))
 
             results: list[UepOptimizationResult] = []
             total = len(starts)
@@ -2181,8 +2181,8 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_level_input.editingFinished.connect(self._request_isosurface_from_editor)
         self._isosurface_color_button = QPushButton(card)
         self._isosurface_color_button.clicked.connect(self._choose_isosurface_color)
-        self._isosurface_color_button.setToolTip("Choose the isosurface color.")
-        self._isosurface_color_button.setAccessibleName("Isosurface color")
+        self._isosurface_color_button.setToolTip("Choose the isosurface colour.")
+        self._isosurface_color_button.setAccessibleName("Isosurface colour")
         self._isosurface_color_button.setFixedSize(52, 32)
         value_row = QHBoxLayout()
         value_row.setContentsMargins(0, 0, 0, 0)
@@ -2392,7 +2392,7 @@ class UepAnalysisDialog(QDialog):
         self._batch_max_steps.setValue(DEFAULT_OPTIMIZER_MAX_STEPS)
         search_form.addRow("Max attempts", self._batch_max_attempts)
         search_form.addRow("Force tolerance (eV/Å)", self._batch_force_tolerance)
-        search_form.addRow("Optimizer max steps", self._batch_max_steps)
+        search_form.addRow("Optimiser max steps", self._batch_max_steps)
         search_form.labelForField(self._batch_force_tolerance).setToolTip(
             _BATCH_FORCE_TOLERANCE_TOOLTIP
         )
@@ -3271,11 +3271,11 @@ class UepAnalysisDialog(QDialog):
         ):
             cluster_index = next(iter(cluster_indexes))
             self._batch_viewer_summary.setText(
-                f"Showing all {muon_count} optimized muon positions from site {cluster_index} overlaid on the host structure."
+                f"Showing all {muon_count} optimised muon positions from site {cluster_index} overlaid on the host structure."
             )
             return
         self._batch_viewer_summary.setText(
-            f"Showing {muon_count} selected optimized muon positions from {selection_count} selected table entr"
+            f"Showing {muon_count} selected optimised muon positions from {selection_count} selected table entr"
             f"{'y' if selection_count == 1 else 'ies'} across {len(cluster_indexes)} site"
             f"{'' if len(cluster_indexes) == 1 else 's'}."
         )
@@ -4361,7 +4361,7 @@ class UepAnalysisDialog(QDialog):
 
     def _choose_isosurface_color(self) -> None:
         selected = QColorDialog.getColor(
-            QColor(self._active_isosurface_layer().color), self, "Choose isosurface color"
+            QColor(self._active_isosurface_layer().color), self, "Choose isosurface colour"
         )
         if not selected.isValid():
             return
@@ -5595,7 +5595,7 @@ class UepAnalysisDialog(QDialog):
         self._apply_batch_progress_style(completed=False)
         self._batch_progress.setRange(0, max(int(total), 1))
         self._batch_progress.setValue(0)
-        self._batch_progress.setFormat("Optimizing %v/%m starts")
+        self._batch_progress.setFormat("Optimising %v/%m starts")
 
     def _on_batch_progress_changed(self, completed: int, total: int) -> None:
         if self._shutting_down:
@@ -5603,7 +5603,7 @@ class UepAnalysisDialog(QDialog):
         bounded_total = max(int(total), 1)
         if self._batch_progress.maximum() != bounded_total or self._batch_progress.minimum() != 0:
             self._batch_progress.setRange(0, bounded_total)
-            self._batch_progress.setFormat("Optimizing %v/%m starts")
+            self._batch_progress.setFormat("Optimising %v/%m starts")
         self._batch_progress.setValue(min(max(int(completed), 0), bounded_total))
 
     def _on_batch_search_ready(self, results: object, distances: object, summary_text: str) -> None:
@@ -5724,7 +5724,7 @@ class UepAnalysisDialog(QDialog):
         self._apply_batch_progress_style(completed=False)
         self._batch_progress.setRange(0, 0)
         self._batch_progress.setFormat("Packing starts…")
-        self._set_batch_log("Packing admissible starts and launching the optimization batch…")
+        self._set_batch_log("Packing admissible starts and launching the optimisation batch…")
         thread.start()
 
     def done(self, result: int) -> None:  # noqa: D401 - Qt API.

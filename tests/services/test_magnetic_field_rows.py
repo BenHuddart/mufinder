@@ -863,7 +863,7 @@ def test_measured_magnetization_requires_vector_in_crud_status_and_options(tmp_p
     mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
     stop, _ = _make_relaxed_stopping_site(doc, host)
 
-    with pytest.raises(ValueError, match="measured magnetization vector"):
+    with pytest.raises(ValueError, match="measured magnetisation vector"):
         add_manual_row(
             doc,
             (0.5, 0.0, 0.0),
@@ -871,7 +871,7 @@ def test_measured_magnetization_requires_vector_in_crud_status_and_options(tmp_p
             use_measured_magnetization=True,
             measured_magnetization=None,
         )
-    with pytest.raises(ValueError, match="measured magnetization vector"):
+    with pytest.raises(ValueError, match="measured magnetisation vector"):
         add_row_from_stopping_site(
             doc,
             stop.id,
@@ -887,7 +887,7 @@ def test_measured_magnetization_requires_vector_in_crud_status_and_options(tmp_p
         use_measured_magnetization=True,
         measured_magnetization=(0.0, 0.0, 1.5),
     )
-    with pytest.raises(ValueError, match="measured magnetization vector"):
+    with pytest.raises(ValueError, match="measured magnetisation vector"):
         update_row(doc, row.id, measured_magnetization=None)
 
     # A row loaded from disk with use_measured_magnetization=True and no vector projects INCOMPLETE.
@@ -901,7 +901,7 @@ def test_measured_magnetization_requires_vector_in_crud_status_and_options(tmp_p
     )
     doc.magnetic_field_rows[corrupt_row.id] = corrupt_row
     assert magnetic_field_row_status(doc, corrupt_row) == MagneticFieldRowStatus.INCOMPLETE
-    with pytest.raises(MagneticFieldError, match="without a magnetization vector"):
+    with pytest.raises(MagneticFieldError, match="without a magnetisation vector"):
         row_field_options(doc, corrupt_row)
 
 

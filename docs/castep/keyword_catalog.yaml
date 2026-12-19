@@ -1,9 +1,9 @@
 version: 0.1
 notes:
-  - This is a conservative starter catalog for the keywords implemented in `mufinder.castep_io`.
+  - This is a conservative starter catalogue for the keywords implemented in `mufinder.castep_io`.
   - Entries follow CASTEP's public documentation and the behaviour of a CASTEP run.
   - Do not vendor or commit `castep_keywords.json` or generated copies of it into this repository.
-  - If support is unclear, extend this catalog conservatively and avoid inventing syntax.
+  - If support is unclear, extend this catalogue conservatively and avoid inventing syntax.
   - Optional `gui` metadata is used to drive workflow-aware parameter presentation in the PySide UI.
   - The electronic minimiser keyword `ELEC_METHOD` is not implemented; the GdRu2Si2 worked example's real inputs set it to `EDFT`.
 
@@ -57,7 +57,7 @@ keywords:
       Fe 0 0 0 SPIN=2
       Fe 0.5 0.5 0.5 SPIN=-2
       %ENDBLOCK POSITIONS_FRAC
-    notes: CASTEP accepts species labels or atomic numbers; MuFinder stores them as strings. For spin-polarized jobs, MuFinder can append inline `SPIN=<value>` tokens on `POSITIONS_FRAC` rows using per-atom spins in units of hbar/2. MuFinder treats this as structure-controlled and does not expose it in parameter dialogs.
+    notes: CASTEP accepts species labels or atomic numbers; MuFinder stores them as strings. For spin-polarised jobs, MuFinder can append inline `SPIN=<value>` tokens on `POSITIONS_FRAC` rows using per-atom spins in units of hbar/2. MuFinder treats this as structure-controlled and does not expose it in parameter dialogs.
 
   - name: POSITIONS_ABS
     canonical_name: positions_abs
@@ -293,7 +293,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: FIX_ALL_CELL : TRUE
-    notes: Keep unit-cell vectors fixed during geometry optimization when TRUE.
+    notes: Keep unit-cell vectors fixed during geometry optimisation when TRUE.
     gui:
       label: Fix all cell
       category: constraints
@@ -311,7 +311,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: 'FIX_COM : FALSE'
-    notes: Fix the centre of mass during geometry optimization when TRUE. Energy-barrier workflows emit FALSE so the centre of mass stays free.
+    notes: Fix the centre of mass during geometry optimisation when TRUE. Energy-barrier workflows emit FALSE so the centre of mass stays free.
 
   - name: UNIT_CELL
     canonical_name: unit_cell
@@ -581,7 +581,7 @@ keywords:
     example: SPIN_POLARIZED : TRUE
     notes: American spelling. Left Unspecified in MuFinder, the keyword is omitted so CASTEP's default applies.
     gui:
-      label: Spin polarized
+      label: Spin polarised
       category: electronic
       widget_hint: optional_bool
       advanced_workflows: [convergence_cutoff, convergence_kpoint, pristine_relaxation, uep, muon_generation, muon_relaxation, site_analysis, magnetic_field, quantum_corrections, energy_barriers]
@@ -608,7 +608,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: SPIN : 2
-    notes: Net spin of the whole cell, in units of hbar/2. MuFinder sets spins per atom with inline `SPIN=<value>` tokens on `POSITIONS_FRAC` rows, from which CASTEP derives the net spin, and CASTEP stops with an error when an explicit `SPIN` disagrees with their sum. It is therefore not offered in any workflow's parameter dialog from the starter catalog; with a local `castep_keywords.json` it can still be added like any other CASTEP keyword.
+    notes: Net spin of the whole cell, in units of hbar/2. MuFinder sets spins per atom with inline `SPIN=<value>` tokens on `POSITIONS_FRAC` rows, from which CASTEP derives the net spin, and CASTEP stops with an error when an explicit `SPIN` disagrees with their sum. It is therefore not offered in any workflow's parameter dialog from the starter catalogue; with a local `castep_keywords.json` it can still be added like any other CASTEP keyword.
     gui:
       label: Initial spin
       category: electronic
@@ -770,7 +770,7 @@ keywords:
     mutually_exclusive_with: []
     requires: [TASK=GEOMETRYOPTIMIZATION]
     example: GEOM_DISP_TOL : 0.001 ang
-    notes: Ionic displacement convergence threshold for geometry optimization.
+    notes: Ionic displacement convergence threshold for geometry optimisation.
     gui:
       label: Geometry displacement tolerance
       category: geometry
@@ -988,7 +988,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: TSSEARCH_QST_MAX_ITER : 20
-    notes: Maximum QST optimization cycles for transition-state searches.
+    notes: Maximum QST optimisation cycles for transition-state searches.
 
   - name: TSSEARCH_NEB_MAX_ITER
     canonical_name: tssearch_neb_max_iter
@@ -1000,7 +1000,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: TSSEARCH_NEB_MAX_ITER : 20
-    notes: Maximum NEB optimization cycles for transition-state searches.
+    notes: Maximum NEB optimisation cycles for transition-state searches.
 
   - name: TSSEARCH_MAX_PATH_POINTS
     canonical_name: tssearch_max_path_points
@@ -1039,7 +1039,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: TSSEARCH_NEB_METHOD : ODE12R
-    notes: Optimizer used to relax the NEB band.
+    notes: Optimiser used to relax the NEB band.
 
   - name: TSSEARCH_NEB_TANGENT_MODE
     canonical_name: tssearch_neb_tangent_mode
@@ -1079,7 +1079,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: TSSEARCH_NEB_NORMED : TRUE
-    notes: When TRUE the NEB spring forces are normalized.
+    notes: When TRUE the NEB spring forces are normalised.
 
   - name: NUM_FARMS
     canonical_name: num_farms
@@ -1162,7 +1162,7 @@ keywords:
       2 Si 1 0 1 0
       3 Si 1 0 0 1
       %ENDBLOCK IONIC_CONSTRAINTS
-    notes: Explicit linear constraints on ionic displacements during geometry optimization and finite-displacement phonon runs. Each row specifies a positive integer constraint ID, a species label, a positive 1-based ion index within that species, and three Cartesian components. Rows sharing a constraint ID combine into one multi-atom linear constraint.
+    notes: Explicit linear constraints on ionic displacements during geometry optimisation and finite-displacement phonon runs. Each row specifies a positive integer constraint ID, a species label, a positive 1-based ion index within that species, and three Cartesian components. Rows sharing a constraint ID combine into one multi-atom linear constraint.
 
   - name: PHONON_SUM_RULE_METHOD
     canonical_name: phonon_sum_rule_method

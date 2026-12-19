@@ -3,7 +3,7 @@ Setting up CASTEP
 
 MuFinder drives a CASTEP installation you supply; it does not include CASTEP
 or MPI. ``Setup > CASTEP`` is where you tell MuFinder about it. The dialog has
-two jobs: installing the *keyword catalog* that tells MuFinder which keywords
+two jobs: installing the *keyword catalogue* that tells MuFinder which keywords
 your CASTEP version understands, which every installation needs, and, only if
 you run calculations on this computer, recording the local CASTEP executable
 and MPI launcher. Cluster runs are configured separately under
@@ -27,13 +27,13 @@ The dialog
 
 .. figure:: ../_generated/screenshots/castep_setup_dialog.webp
    :alt: The Setup > CASTEP dialog: the optional local CASTEP paths at the top,
-         then the keyword catalog with a warning that none is loaded and the
+         then the keyword catalogue with a warning that none is loaded and the
          controls to generate one or use an existing file.
 
-   ``Setup > CASTEP`` before a keyword catalog is installed.
+   ``Setup > CASTEP`` before a keyword catalogue is installed.
 
 Everything in the dialog applies at once: a path is saved as soon as you finish
-editing it, and a catalog is installed as soon as it is generated or imported.
+editing it, and a catalogue is installed as soon as it is generated or imported.
 The dialog has only ``Close``.
 
 Local executable and MPI launcher
@@ -41,7 +41,7 @@ Local executable and MPI launcher
 
 The top group, ``CASTEP on this computer (optional)``, holds two paths. They
 are used only for calculations run on this computer and for generating the
-catalog from ``This computer``; cluster jobs and cluster generation never use
+catalogue from ``This computer``; cluster jobs and cluster generation never use
 them, so skip this group if you only run on clusters.
 
 - ``CASTEP executable``: type the path or click ``Browse…``.
@@ -58,25 +58,25 @@ previous launcher.
 
 The launcher matters for two reasons. MPI-built binaries such as
 ``castep.mpi`` hang when asked for their keyword help directly, so local
-catalog generation wraps CASTEP in ``mpirun -np 1`` when a launcher is set;
+catalogue generation wraps CASTEP in ``mpirun -np 1`` when a launcher is set;
 without it, progress stalls at 0%. And multi-core local runs need a configured
 or discovered ``mpirun``: without one, cores per job are limited to 1.
 
-Installing a keyword catalog
-----------------------------
+Installing a keyword catalogue
+------------------------------
 
-The ``Keyword catalog`` group starts with one status line. An installed catalog
+The ``Keyword catalogue`` group starts with one status line. An installed catalogue
 reads like ``CASTEP 26.11 · 118 cell, 449 param keywords``; hover it for the
 file's location, and click ``Show file`` to open its folder in the file
-manager. Without a catalog, a warning says MuFinder is using its limited
-built-in keyword set, and ``Show file`` is unavailable. A configured catalog
+manager. Without a catalogue, a warning says MuFinder is using its limited
+built-in keyword set, and ``Show file`` is unavailable. A configured catalogue
 that was skipped is reported the same way, with the reason.
 
 There are two ways to install one. Both end the same way: MuFinder checks the
 file, keeps its own copy, and uses it straight away.
 
-Generating the catalog
-~~~~~~~~~~~~~~~~~~~~~~
+Generating the catalogue
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 1. **Choose the target.** In ``Generate from``, pick ``This computer`` or a
    cluster. A cluster that is set up is preselected when no local CASTEP
@@ -100,7 +100,7 @@ A local run uses the CASTEP executable and MPI launcher set above; it does not
 start while the launcher field holds a path that was not saved. A cluster run
 uses that cluster's own settings from ``Setup > HPC clusters`` rather than the
 local paths. Generation always works in a scratch folder first, so a failed or
-partial run never replaces a working catalog. Closing the dialog during a run
+partial run never replaces a working catalogue. Closing the dialog during a run
 cancels the run first; close it again once the cancellation has finished.
 
 Importing a file
@@ -108,7 +108,7 @@ Importing a file
 
 Click ``Use existing file…`` and choose a ``castep_keywords.json`` you already
 have, for example one generated on another machine. MuFinder checks that it is
-a usable catalog; if not, it says why and leaves the catalog in use untouched.
+a usable catalogue; if not, it says why and leaves the catalogue in use untouched.
 
 The installed copy does not track later changes to the original file. After a
 CASTEP upgrade, generate or import again.
@@ -119,17 +119,17 @@ When you close the dialog after changing anything, the status bar says
 What the status bar shows
 -------------------------
 
-A permanent indicator in the status bar shows the keyword catalog in use:
-``CASTEP keywords: <version>`` for an installed catalog, or ``CASTEP
+A permanent indicator in the status bar shows the keyword catalogue in use:
+``CASTEP keywords: <version>`` for an installed catalogue, or ``CASTEP
 keywords: limited built-in set`` with a warning icon when none is loaded. The
-warning icon also flags a configured catalog that was skipped. Click it to open ``Setup > CASTEP``;
-hover it for the catalog's path and counts.
+warning icon also flags a configured catalogue that was skipped. Click it to open ``Setup > CASTEP``;
+hover it for the catalogue's path and counts.
 
-Without a catalog
------------------
+Without a catalogue
+-------------------
 
-The catalog is generated from your own CASTEP, so MuFinder does not include
-one. Running without a catalog is allowed, never blocked, but MuFinder makes it
+The catalogue is generated from your own CASTEP, so MuFinder does not include
+one. Running without a catalogue is allowed, never blocked, but MuFinder makes it
 visible. Until one is installed, MuFinder uses a small built-in keyword set:
 
 - Parameter dialogs offer only that subset of CASTEP parameters, and say so.
@@ -141,17 +141,17 @@ visible. Until one is installed, MuFinder uses a small built-in keyword set:
 - Recovering parameters from imported relaxations is less complete (see
   :doc:`/user_guide/relaxation_import`).
 
-MuFinder says so in three places, each briefly. When a configured catalog was
+MuFinder says so in three places, each briefly. When a configured catalogue was
 skipped, each also gives the reason.
 
-- At startup, a prompt headed ``No CASTEP keyword catalog`` says that some
+- At startup, a prompt headed ``No CASTEP keyword catalogue`` says that some
   parameters are hidden, that some results may not load, and that setting the
-  catalog up takes a minute or two. It offers ``Open Setup > CASTEP…`` or ``Not
+  catalogue up takes a minute or two. It offers ``Open Setup > CASTEP…`` or ``Not
   now``; tick ``Don't show this again`` to stop it appearing at later
   launches.
-- Before a local or cluster submission, a ``No CASTEP keyword catalog``
+- Before a local or cluster submission, a ``No CASTEP keyword catalogue``
   question says that some of the jobs' results may not load and that setting
-  the catalog up first takes a minute or two. It offers ``Open CASTEP
+  the catalogue up first takes a minute or two. It offers ``Open CASTEP
   setup…``, ``Submit anyway`` or ``Cancel``. ``Submit anyway`` silences it for
   the rest of the session.
 - The status-bar indicator's tooltip says that some parameters are hidden and
@@ -160,7 +160,7 @@ skipped, each also gives the reason.
 Limitations
 -----------
 
-- A catalog is generated for one CASTEP version; generate or import again
+- A catalogue is generated for one CASTEP version; generate or import again
   after upgrading CASTEP.
 - Generation needs CASTEP to be runnable: a local executable (with a launcher
   for MPI builds), or a cluster whose scheduler or login node can run it.
@@ -168,7 +168,7 @@ Limitations
 For developers
 --------------
 
-The order in which MuFinder looks for a catalog (including the
+The order in which MuFinder looks for a catalogue (including the
 ``MUFINDER_CASTEP_KEYWORDS_JSON`` environment variable, which overrides a
-catalog installed here), the validation rules, and how cluster generation works
+catalogue installed here), the validation rules, and how cluster generation works
 are described in :doc:`/castep_keyword_catalog`.

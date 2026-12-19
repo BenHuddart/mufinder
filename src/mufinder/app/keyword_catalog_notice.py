@@ -16,15 +16,15 @@ from mufinder.castep_io.schema import (
 )
 
 
-NO_CATALOG_HEADLINE = "No CASTEP keyword catalog"
+NO_CATALOG_HEADLINE = "No CASTEP keyword catalogue"
 LIMITED_CATALOG_EFFECT = "Some parameters are hidden, and some results may not load."
 STARTUP_PROMPT_SUMMARY = f"{LIMITED_CATALOG_EFFECT} Setting it up takes a minute or two."
-SUBMISSION_PROMPT_TEXT = "These jobs will be submitted without a CASTEP keyword catalog."
+SUBMISSION_PROMPT_TEXT = "These jobs will be submitted without a CASTEP keyword catalogue."
 SUBMISSION_PROMPT_SUMMARY = (
-    "Some of their results may not load. Setting the catalog up first takes a minute or two."
+    "Some of their results may not load. Setting the catalogue up first takes a minute or two."
 )
 CATALOG_SETUP_HINT = (
-    "Open Setup > CASTEP to generate the catalog from your cluster or a local CASTEP, "
+    "Open Setup > CASTEP to generate the catalogue from your cluster or a local CASTEP, "
     "or to import an existing castep_keywords.json."
 )
 
@@ -49,7 +49,7 @@ def catalog_source_description(status: KeywordCatalogStatus) -> str:
     """Return a sentence saying where the active catalog came from."""
 
     if status.is_starter:
-        return "No keyword catalog is loaded; MuFinder is using its limited built-in keyword set."
+        return "No keyword catalogue is loaded; MuFinder is using its limited built-in keyword set."
 
     version = _version_text(status, unrecorded="an unrecorded CASTEP version")
     counts = f"{status.cell_count} cell and {status.param_count} param keywords"
@@ -60,7 +60,7 @@ def catalog_source_description(status: KeywordCatalogStatus) -> str:
             f"set by the {OVERRIDE_KEYWORDS_JSON_ENV_VAR} environment variable, "
             "which overrides CASTEP setup"
         )
-    return f"Keyword catalog for {version} ({counts}), {source}:\n{status.path}"
+    return f"Keyword catalogue for {version} ({counts}), {source}:\n{status.path}"
 
 
 def catalog_status_line(status: KeywordCatalogStatus) -> str:

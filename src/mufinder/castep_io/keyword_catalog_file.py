@@ -82,7 +82,7 @@ def validate_keyword_catalog_payload(
         entries = payload.get(section)
         if not isinstance(entries, dict):
             raise KeywordCatalogValidationError(
-                f"The file has no '{section}' keyword section, so it is not a CASTEP keyword catalog."
+                f"The file has no '{section}' keyword section, so it is not a CASTEP keyword catalogue."
             )
         for name, entry in entries.items():
             if not isinstance(entry, dict):
@@ -104,15 +104,15 @@ def validate_keyword_catalog_payload(
             if absent:
                 raise KeywordCatalogValidationError(
                     f"The '{section}' section does not describe {', '.join(absent)}, "
-                    "which every CASTEP keyword catalog contains."
+                    "which every CASTEP keyword catalogue contains."
                 )
         if (
             counts["cell"] < MIN_COMPLETE_CELL_KEYWORDS
             or counts["param"] < MIN_COMPLETE_PARAM_KEYWORDS
         ):
             raise KeywordCatalogValidationError(
-                f"The catalog is incomplete: it describes {counts['cell']} cell and {counts['param']} param "
-                f"keywords, but a full CASTEP catalog has at least {MIN_COMPLETE_CELL_KEYWORDS} and "
+                f"The catalogue is incomplete: it describes {counts['cell']} cell and {counts['param']} param "
+                f"keywords, but a full CASTEP catalogue has at least {MIN_COMPLETE_CELL_KEYWORDS} and "
                 f"{MIN_COMPLETE_PARAM_KEYWORDS}."
             )
 

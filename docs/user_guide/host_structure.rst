@@ -3,7 +3,7 @@ Host Structure
 
 Every project starts from a host crystal structure. The ``Host Structure``
 panel loads it, shows it in a 3D viewer, and holds the per-atom spins and
-propagation vector that the magnetic and spin-polarized workflows use. Every
+propagation vector that the magnetic and spin-polarised workflows use. Every
 other stage works on the active host chosen here.
 
 Before you start
@@ -117,7 +117,7 @@ Setting spins and the propagation vector
 
 Spins are in units of ``ħ/2`` and are stored on the host structure; the
 propagation vector ``k`` is in reciprocal-lattice units, each component between
-−1 and 1. The magnetic and spin-polarized workflows use them (see
+−1 and 1. The magnetic and spin-polarised workflows use them (see
 :doc:`/user_guide/magnetic_fields`).
 
 - Type a number into an atom's ``Spin (ħ/2)`` cell to set its spin. Text
@@ -139,7 +139,7 @@ This page owns the host's spins and propagation vector. Until a magnetic
 structure is accepted in the ``Magnetic structure builder``, the
 :doc:`/user_guide/magnetic_fields` page builds its model from them. Once one
 is accepted, that page owns the model: a spin or propagation-vector edit here
-changes only the host's spins and propagation vector, which the spin-polarized
+changes only the host's spins and propagation vector, which the spin-polarised
 CASTEP workflows still use, and leaves the accepted model as it is, even when
 every spin and the vector are set to zero.
 
@@ -180,7 +180,7 @@ no such work the change is made at once.
 The project's magnetic structure follows the new host: it becomes the magnetic
 metadata that host carries, if any. The atom table shows the new host's own
 spins. A relaxed pristine structure keeps the ``SPIN=`` values its relaxation
-ran with, so a spin-polarized relaxation brings its spins along. The
+ran with, so a spin-polarised relaxation brings its spins along. The
 change is recorded in the project provenance. While muon sites are being
 generated for the current host the change is refused, before any question:
 wait for the generation to finish, or cancel it, first.
@@ -243,7 +243,7 @@ in ``mufinder.domain.magnetic_properties`` reads it) is never replaced or
 cleared by this. The host's ``magnetic_structure`` is left alone when it holds
 one. The project's is left alone when it holds one, or when it is unset beside
 a host's builder model, which is then the model in use. A spin record beside a
-builder model still follows the spins: on the host, so the spin-polarized
+builder model still follows the spins: on the host, so the spin-polarised
 workflows never fall back to spins the user has changed; on the project, as an
 empty ``moments`` list when everything is zero, so the host's builder model
 does not take the place of the spins on Magnetic Fields.

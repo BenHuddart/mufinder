@@ -4606,7 +4606,7 @@ def _demag_tensor(
                 plate_normal_axis=axis if axis in _PLATE_NORMAL_AXES else "c",
             )
         )
-    raise MagneticFieldError(f"unknown demagnetizing shape '{options.demag_shape}'")
+    raise MagneticFieldError(f"unknown demagnetising shape '{options.demag_shape}'")
 
 
 def _field_vector(local_field: object, primary: str, fallback: str) -> np.ndarray:

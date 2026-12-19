@@ -88,7 +88,7 @@ def test_a_missing_legacy_catalog_is_left_configured_and_reported(
     assert not managed_keywords_json_path().exists()
     status = keyword_catalog_status()
     assert status.is_starter is True
-    assert status.issue == f"The configured keyword catalog '{legacy}' no longer exists."
+    assert status.issue == f"The configured keyword catalogue '{legacy}' no longer exists."
 
 
 def test_an_invalid_legacy_catalog_is_left_configured_and_reported(
@@ -106,7 +106,7 @@ def test_an_invalid_legacy_catalog_is_left_configured_and_reported(
     status = keyword_catalog_status()
     assert status.is_starter is True
     assert status.issue is not None
-    assert status.issue.startswith(f"The keyword catalog '{legacy}' could not be used:")
+    assert status.issue.startswith(f"The keyword catalogue '{legacy}' could not be used:")
 
 
 def test_an_unwritable_data_directory_keeps_reading_the_legacy_catalog(

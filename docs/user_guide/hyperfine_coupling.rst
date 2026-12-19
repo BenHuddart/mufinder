@@ -43,7 +43,7 @@ Hyperfine Coupling needs:
   the moments come from its Mulliken populations (see
   `Using the coupling in Magnetic Fields`_).
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
-  under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
+  under ``Setup``, and load a keyword catalogue (:doc:`/castep_keyword_catalog`).
 
 Running the workflow
 --------------------
@@ -206,7 +206,7 @@ Configuration dialog
 
 The dialog shows the shared parameters first, ``basis_precision``,
 ``cut_off_energy``, ``elec_energy_tol`` and ``kpoint_mp_grid``, then the rest
-of the CASTEP keywords the catalog allows for a ``MAGRES`` task. The defaults
+of the CASTEP keywords the catalogue allows for a ``MAGRES`` task. The defaults
 come from the source relaxation, with ``elec_energy_tol`` tightened to
 ``1e-9 eV``: the spin density at the muon is a small difference of two large
 densities and needs a well-converged ground state. The dialog is titled

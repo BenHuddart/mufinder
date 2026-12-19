@@ -487,7 +487,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._create_analysis_button = QPushButton("Create analysis workspace from selection")
         self._build_layout(
             title=stage_spec(WorkflowStage.MUON_RELAXATION).title,
-            subtitle="Configure and run geometry optimization calculations from staged initial muon positions.",
+            subtitle="Configure and run geometry optimisation calculations from staged initial muon positions.",
             table_group_title="Relaxation jobs",
             table_view=self._charge_tabs,
             control_leading=self._create_analysis_button,

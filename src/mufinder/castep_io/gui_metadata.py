@@ -324,7 +324,7 @@ def make_block_section(spec: KeywordSpec, value: object) -> BlockSection | None:
         raise ValueError(f"{spec.name} is not a block keyword.")
     normalized = normalize_gui_value(spec, value)
     if not isinstance(normalized, BlockSection):
-        raise ValueError(f"{spec.name} block normalization did not return a BlockSection.")
+        raise ValueError(f"{spec.name} block normalisation did not return a BlockSection.")
     return normalized
 
 

@@ -71,7 +71,7 @@ Energy Barriers needs:
   overridden by the settings of the reactant endpoint's relaxation (see
   `Configuration UI`_).
 - **A working CASTEP setup.** Configure a local CASTEP executable or a cluster
-  under ``Setup``, and load a keyword catalog (:doc:`/castep_keyword_catalog`).
+  under ``Setup``, and load a keyword catalogue (:doc:`/castep_keyword_catalog`).
 
 Running the workflow
 --------------------

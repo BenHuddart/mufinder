@@ -257,13 +257,13 @@ def _checked_payload(
     except KeywordCatalogValidationError as exc:
         if dump.requested == 0:
             message = (
-                f"CASTEP on {config.name} did not list any keywords, so no keyword catalog was written. "
+                f"CASTEP on {config.name} did not list any keywords, so no keyword catalogue was written. "
                 "`castep -help all` produced no keyword names, which usually means CASTEP could not start."
             )
         else:
             message = (
                 f"CASTEP on {config.name} described only {dump.described} of {dump.requested} keywords, "
-                f"so no keyword catalog was written. {exc}"
+                f"so no keyword catalogue was written. {exc}"
             )
         if dump.first_failure:
             message = f"{message}\n\nFirst failing query:\n{dump.first_failure}"

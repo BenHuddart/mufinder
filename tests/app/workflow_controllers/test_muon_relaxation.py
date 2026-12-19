@@ -1518,7 +1518,7 @@ def test_muon_controller_validate_artifacts_requires_the_muon(tmp_path: Path) ->
         controller.validate_artifacts(
             job, CastepResult(completed=True, geom_converged=False), run, ParsedJobArtifacts()
         )
-        == "Geometry optimization did not satisfy CASTEP convergence criteria."
+        == "Geometry optimisation did not satisfy CASTEP convergence criteria."
     )
 
 
