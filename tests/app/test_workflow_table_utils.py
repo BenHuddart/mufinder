@@ -818,11 +818,21 @@ def test_long_message_box_text_fits_a_short_screen_with_buttons_reachable(
         pump_until(lambda: box.frameGeometry().height() <= screen.availableGeometry().height())
         area = available_screen_area(box.screen())
         scroll = box.findChild(QScrollArea)
+        vbar = scroll.verticalScrollBar() if scroll is not None else None
+        vbar_rect = (
+            QRect(vbar.mapTo(box, vbar.rect().topLeft()), vbar.size())
+            if vbar is not None
+            else QRect()
+        )
         seen["closed_inside"] = area.contains(box.frameGeometry())
         seen["closed_buttons_visible"] = all(
             box.rect().contains(_button_rect_in_box(box, button)) for button in box.buttons()
         )
         seen["closed_scrolls"] = scroll is not None and scroll.verticalScrollBar().maximum() > 0
+        seen["closed_scroll_inside"] = scroll is not None and box.rect().contains(scroll.geometry())
+        seen["closed_vbar_inside"] = (
+            vbar is not None and vbar.isVisible() and box.rect().contains(vbar_rect)
+        )
         if with_details:
             (toggle,) = [b for b in box.buttons() if b.text().startswith(("Show", "Hide"))]
             toggle.click()
@@ -853,6 +863,8 @@ def test_long_message_box_text_fits_a_short_screen_with_buttons_reachable(
         "closed_inside": True,
         "closed_buttons_visible": True,
         "closed_scrolls": True,
+        "closed_scroll_inside": True,
+        "closed_vbar_inside": True,
     }
     if with_details:
         expected.update(
@@ -951,8 +963,12 @@ def test_long_unbroken_labels_stay_readable_in_scrolled_message_box(
         viewport_w = scroll.viewport().width()
         content_w = content.sizeHint().width()
         hbar = scroll.horizontalScrollBar()
+        vbar = scroll.verticalScrollBar()
+        vbar_rect = QRect(vbar.mapTo(box, vbar.rect().topLeft()), vbar.size())
         seen["inside_height"] = box.frameGeometry().height() <= 320
         seen["inside_width"] = box.frameGeometry().width() <= screen_width
+        seen["scroll_inside"] = box.rect().contains(scroll.geometry())
+        seen["vbar_inside"] = vbar.isVisible() and box.rect().contains(vbar_rect)
         seen["policy"] = scroll.horizontalScrollBarPolicy()
         # Every character is either already visible in the viewport or reachable by a visible
         # horizontal scroll bar.
@@ -964,6 +980,8 @@ def test_long_unbroken_labels_stay_readable_in_scrolled_message_box(
     assert seen == {
         "inside_height": True,
         "inside_width": True,
+        "scroll_inside": True,
+        "vbar_inside": True,
         "policy": Qt.ScrollBarPolicy.ScrollBarAsNeeded,
         "reachable": True,
     }

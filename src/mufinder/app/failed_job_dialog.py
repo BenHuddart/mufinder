@@ -188,6 +188,18 @@ class FailedJobDialog(QDialog):
         # A narrower dialog wraps the text onto more lines.
         self._fit_minimum_height()
 
+    def moveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().moveEvent(event)
+        # On X11/GNOME the window manager may attach the title-bar frame after Show
+        # and deliver a Move event; re-fit if the frame now exceeds the screen.
+        screen = self.screen()
+        if (
+            self.isVisible()
+            and screen is not None
+            and self.frameGeometry().height() > available_screen_area(screen).height()
+        ):
+            self._fit_to_screen()
+
     def _fit_to_screen(self) -> None:
         if not (shiboken6.isValid(self) and self.isVisible()):
             return

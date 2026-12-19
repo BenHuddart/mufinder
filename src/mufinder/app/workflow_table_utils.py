@@ -356,6 +356,10 @@ class _ResizableMessageBoxFilter(QObject):
         area.setWidget(content)
         grid.addWidget(area, top_row, col, bottom_row - top_row, col_span)
         grid.setRowStretch(top_row, 1)
+        # Show the newly added scroll area immediately so layout.minimumSize() includes
+        # its minimum width on the very first pass instead of ignoring a hidden child.
+        if box.isVisible():
+            area.show()
         return area
 
     def _fit_screen_height(self, box: QMessageBox) -> None:
@@ -430,6 +434,7 @@ class _ResizableMessageBoxFilter(QObject):
             if isinstance(layout, QGridLayout) and area is not None and layout.rowCount() > 3:
                 layout.setRowStretch(3, 1 if details_open else 0)
             if layout is not None:
+                layout.invalidate()
                 layout.activate()
                 min_size = layout.minimumSize()
                 needed = min_size.height()
@@ -507,6 +512,14 @@ class _ResizableMessageBoxFilter(QObject):
                 return True
             if self._resizable:
                 self._schedule_settle()
+        elif kind in (QEvent.Type.Move, QEvent.Type.WindowActivate):
+            if self._settled and not self._settling and watched.isVisible():
+                screen = watched.screen()
+                if (
+                    screen is not None
+                    and watched.frameGeometry().height() > available_screen_area(screen).height()
+                ):
+                    self._schedule_settle()
         return False
 
 
