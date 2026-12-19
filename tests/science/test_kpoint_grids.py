@@ -169,6 +169,13 @@ def test_grid_from_spacing_uses_reciprocal_magnitudes_formula() -> None:
     assert grid == (3, 2, 2)
 
 
+@pytest.mark.parametrize(
+    "spacing, n", [(0.049999999, 5), (0.05, 5), (0.0500000000001, 4), (0.050000001, 4)]
+)
+def test_grid_from_spacing_includes_the_exact_breakpoint_only(spacing, n) -> None:
+    assert grid_from_spacing(np.eye(3) * 5, spacing) == (n, n, n)
+
+
 def test_grid_from_spacing_clamps_to_gamma_for_huge_spacing() -> None:
     # A spacing far larger than |b_i|/(2*pi) drives floor(...) to 0, so each
     # axis count clamps up to 1 via max(1, count).
@@ -255,13 +262,16 @@ def test_kpoint_helpers_format_and_count() -> None:
 # Grid to spacing and the round-trip contract
 
 
-def test_spacing_from_grid_returns_round_trip_upper_bound() -> None:
-    # Return value is min_i( |b_i| / (2*pi * (N_i - 1)) ) so feeding it to
-    # CASTEP's floor+1 formula reproduces the grid exactly.
-    # For orthorhombic a=4, b=6, c=8 with grid (3, 2, 2):
-    #   min( 1/(4*2), 1/(6*1), 1/(8*1) ) = min(0.125, 0.1667, 0.125) = 0.125.
+def test_spacing_from_grid_respects_the_upper_bound_on_both_lattices() -> None:
+    # On 4×6×8 Å the first and last axes share a breakpoint at 0.125.
     lattice = [[4.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 8.0]]
-    assert spacing_from_grid(lattice, (3, 2, 2)) == pytest.approx(0.125)
+    assert spacing_from_grid(lattice, (3, 2, 2)) == 0.124999999999
+
+    # 0.320158102881 fits the original lattice but rounds out of range
+    # when the writer rounds the lattice vectors to 12 significant figures.
+    lattice = np.eye(3) * 3.123456789006
+    assert 1 / 3.12345678901 < 0.320158102881 < 1 / 3.123456789006
+    assert spacing_from_grid(lattice, (2, 2, 2)) < 1 / 3.12345678901
 
 
 def test_spacing_from_grid_round_trips_through_castep_formula() -> None:
@@ -279,13 +289,13 @@ def test_spacing_from_grid_round_trips_through_castep_formula() -> None:
 
 def test_grid_from_spacing_round_trips_lif_high_n() -> None:
     # LiF cubic (a=4.0834 Ang) with fine spacings reaching N=8 through N=12.
-    # Previously, two-step floating-point division made |b|/(2π·s) evaluate to
-    # N-1-ε (e.g. 6.9999…9991 instead of 7.0), causing floor to snap down by
-    # one and the recovered grid component to be N-1 instead of N.
+    # Test the exact breakpoint as well as the interior suggestion.
+    # Two-step floating-point division can leave the ratio just below N-1.
     a = 4.0834
     lattice = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]]
     for n in range(2, 14):
         grid = (n, n, n)
+        assert grid_from_spacing(lattice, 1 / (a * (n - 1))) == grid
         spacing = spacing_from_grid(lattice, grid)
         assert grid_from_spacing(lattice, spacing) == grid, (
             f"round-trip failed for ({n},{n},{n}): spacing={spacing}"
@@ -299,25 +309,18 @@ def test_spacing_from_grid_cubic_lif_5x5x5() -> None:
     assert spacing_from_grid(lattice, (5, 5, 5)) == pytest.approx(1.0 / (a * 4.0))
 
 
-def test_spacing_from_grid_hexagonal_alf3_3x3x3() -> None:
-    # Hexagonal AlF3 (a=4.872, c=12.466 Ang), 3x3x3 grid.
-    # Smallest |b|/(2*pi*(N-1)) is along c with N-1 = 2: spacing = 1/(2*c).
-    import math as _math
-
-    a, c = 4.872, 12.466
-    lattice = [[a, 0.0, 0.0], [-a / 2.0, a * _math.sqrt(3) / 2.0, 0.0], [0.0, 0.0, c]]
-    expected = 1.0 / (2.0 * c)  # ≈ 0.0401 Å⁻¹
-    assert spacing_from_grid(lattice, (3, 3, 3)) == pytest.approx(expected, rel=1e-4)
+def test_spacing_from_grid_rejects_unreachable_and_unrepresentable_grids() -> None:
+    # The requested x and y counts require 1/(4b) < s <= 1/(4a).
+    # With b just above a, the interval fits between two editor decimals.
+    for b in (5.43, 5.43000000001):
+        with pytest.raises(ValueError, match="spacing"):
+            spacing_from_grid(np.diag([5.43, b, 5.43]), (5, 4, 5))
 
 
 def test_spacing_from_grid_strictly_decreasing_along_castep_reachable_sweep() -> None:
     # For the CASTEP-reachable grids produced by generate_kpoint_grids, the
     # spacing annotation must be strictly decreasing so users can read
-    # convergence progress from the labels. Previously this was tested with
-    # the old isotropic-ramp grids (6x6x5, 7x7x5, 12x12x5) on hexagonal
-    # AlF3, but those grids are NOT CASTEP-reachable (no single
-    # KPOINT_MP_SPACING reproduces them) and all return the same spacing
-    # under min/(N-1). The new test uses the actual new-convention sweep.
+    # convergence progress from the labels.
     import math as _math
 
     a, c = 4.872, 12.466

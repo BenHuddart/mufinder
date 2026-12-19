@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from mufinder.castep_io import CellFile, ValueWithUnit, write_cell
+from mufinder.science.kpoint_grids import spacing_from_grid
 from mufinder.services.kpoint_parallelism import (
     InitialKpoints,
     JobKpoints,
@@ -17,6 +19,8 @@ from mufinder.services.kpoint_parallelism import (
     initial_scf_kpoints,
     is_balanced,
 )
+from mufinder.workflow.bridge import structure_to_spec
+from tests.support.structures import si_pair_host
 
 Atom = tuple  # (label, x, y, z) or (label, x, y, z, spin)
 
@@ -252,6 +256,41 @@ def test_count_matches_castep(name, kpoints, symmetry, extra, expected) -> None:
 
     assert result.count == expected, result.reason
     assert result.reason == ""
+
+
+@pytest.mark.parametrize(
+    "n, supplied, observed, target",
+    [
+        (3, 0.0920810313076, 4, 14),
+        (4, 0.061387354205, 32, 32),
+        (5, 0.0460405156538, 32, 63),
+        (5, 0.0460405156537, 63, 63),
+        (8, 0.0263088660879, 172, 256),
+    ],
+)
+def test_initial_count_for_supplied_and_suggested_spacings(n, supplied, observed, target):
+    # CASTEP 26.11 dry runs on this cell without symmetry generation. The
+    # target is the reduced count for the explicit grid, observed is for the
+    # supplied spacing. The writer must leave that supplied spacing alone.
+    structure = structure_to_spec(si_pair_host(5.43))
+    cell = CellFile(
+        lattice_cart=structure.lattice_cart,
+        positions_frac=structure.positions_frac,
+        kpoint_mp_spacing=ValueWithUnit(supplied, "1/ang"),
+    )
+    rendered = write_cell(cell)
+    assert f"KPOINT_MP_SPACING {supplied} 1/ang" in rendered
+    assert initial_scf_kpoints(rendered, param_text()).count == observed
+
+    # Both the Configure and compact examiner values gave the explicit
+    # grid's count in CASTEP 26.11 dry runs.
+    for compact in (False, True):
+        suggestion = spacing_from_grid(structure.lattice_cart.vectors, (n, n, n), compact=compact)
+        cell.kpoint_mp_spacing = ValueWithUnit(suggestion, "1/ang")
+        rendered = write_cell(cell)
+        written = float(rendered.split("KPOINT_MP_SPACING ")[1].split()[0])
+        assert 1 / (5.43 * n) < written <= 1 / (5.43 * (n - 1))
+        assert initial_scf_kpoints(rendered, param_text()).count == target
 
 
 def test_a_kpoints_list_counts_its_points_without_reduction() -> None:

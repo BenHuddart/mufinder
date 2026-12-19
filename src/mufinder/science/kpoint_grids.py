@@ -75,12 +75,10 @@ def grid_from_spacing(
     grid: list[int] = []
     for vector in reciprocal:
         magnitude = _norm(vector)
-        # 1e-9 corrects ULP-level rounding errors when the ratio is the
-        # result of spacing_from_grid's exact boundary formula (|b|/(2π·(N-1))),
-        # where two-step floating-point division can yield N-1 - ε instead of
-        # exactly N-1, causing floor to snap down by one.  The epsilon is well
-        # below 1 so it never advances a genuinely non-integer ratio.
-        count = int(math.floor(magnitude / denominator + 1e-9)) + 1
+        # Allow a few binary rounding steps at an exact breakpoint. A fixed
+        # tolerance also promotes genuinely coarser spacings in .cell text.
+        ratio = magnitude / denominator
+        count = math.floor(ratio + 4 * math.ulp(ratio)) + 1
         grid.append(max(1, count))
 
     return (grid[0], grid[1], grid[2])
@@ -90,12 +88,11 @@ def kpoint_count_for_spacing(
     lattice_vectors: Sequence[Sequence[float]],
     spacing: float,
 ) -> float:
-    """Continuous interpolation of CASTEP's spacing -> n_kpoints relation.
+    """Return the continuous k-point count used to position spacing ticks.
 
-    Drops the ``floor`` from :func:`grid_from_spacing` so the mapping is
-    smooth, letting us position spacing-labelled tick marks on a convergence
-    plot whose primary x-axis is the integer number of k-points. At integer
-    grids the continuous value agrees with the discrete CASTEP grid.
+    Omitting the ``floor`` from :func:`grid_from_spacing` gives a smooth curve.
+    It matches the discrete count only when ``|b_i| / (2π · s)`` is an integer
+    on every axis.
     """
 
     spacing_value = float(spacing)
@@ -341,40 +338,58 @@ def lattice_parameters(
     return (a, b, c, alpha, beta, gamma)
 
 
+def _spacing_bounds(
+    lattice_vectors: Sequence[Sequence[float]],
+    counts: tuple[int, int, int],
+) -> tuple[float, float]:
+    """Intersect the three axes' (exclusive lower, inclusive upper] intervals."""
+
+    reciprocal = reciprocal_lattice_vectors(lattice_vectors)
+    lengths = [_norm(vector) / math.tau for vector in reciprocal]
+    lower = max(b / n for b, n in zip(lengths, counts, strict=True))
+    upper = min(b / (n - 1) for b, n in zip(lengths, counts, strict=True) if n > 1)
+    return lower, upper
+
+
 def spacing_from_grid(
     lattice_vectors: Sequence[Sequence[float]],
     grid: tuple[int, int, int],
+    *,
+    compact: bool = False,
 ) -> float:
-    """Return a ``KPOINT_MP_SPACING`` that CASTEP rounds back to this grid.
+    """Suggest a spacing in Å⁻¹ that survives the editor and .cell writer.
 
-    Returns ``min_i( |b_i| / (2*pi * (N_i - 1)) )`` over axes with ``N_i >= 2``
-    — the inclusive upper boundary of CASTEP's valid input range for ``grid``.
-    Any value at or just below this boundary reproduces ``grid`` exactly via
-    CASTEP's ``n_i = floor(|b_i|/(2*pi*s)) + 1`` formula.
-
-    Raises ``ValueError`` for ``(1, 1, 1)`` — Gamma-only sampling is reached
-    by any spacing above the coarsest reciprocal-space transition, so no
-    single value characterises the grid.
+    Prefer the coarsest interior value. For a compact label start at four
+    significant figures and add digits only as needed. Raise ValueError for
+    Gamma-only sampling or if no safe spacing represents the grid.
     """
 
-    n1 = int(grid[0])
-    n2 = int(grid[1])
-    n3 = int(grid[2])
-    if n1 <= 0 or n2 <= 0 or n3 <= 0:
+    counts = (int(grid[0]), int(grid[1]), int(grid[2]))
+    if min(counts) <= 0:
         raise ValueError("grid values must be positive integers.")
-
-    reciprocal = reciprocal_lattice_vectors(lattice_vectors)
-    magnitudes = (_norm(reciprocal[0]), _norm(reciprocal[1]), _norm(reciprocal[2]))
-    counts = (n1, n2, n3)
-
-    candidates = [
-        magnitude / (2.0 * math.pi * float(count - 1))
-        for magnitude, count in zip(magnitudes, counts, strict=True)
-        if count >= 2
-    ]
-    if not candidates:
+    if counts == (1, 1, 1):
         raise ValueError("No spacing represents the (1, 1, 1) Gamma-only grid.")
-    return min(candidates)
+
+    # The .cell writer uses 12 significant figures for both LATTICE_CART
+    # and KPOINT_MP_SPACING. A rounded vector can move either breakpoint.
+    lower, upper = _spacing_bounds(lattice_vectors, counts)
+    written = [[float(f"{v:.12g}") for v in row] for row in lattice_vectors]
+    written_lower, written_upper = _spacing_bounds(written, counts)
+    lower = max(lower, written_lower)
+    upper = min(upper, written_upper)
+
+    # Stay clear of binary roundoff at both ends. The parameter editor
+    # accepts 12 decimal places, which for s < 0.1 is stricter than .12g.
+    lower += 8 * math.ulp(lower)
+    upper -= 8 * math.ulp(upper)
+    if lower < upper:
+        exponent = math.floor(math.log10(upper))
+        for digits in range(4 if compact else 12, 13):
+            scale = 10.0 ** min(12, digits - 1 - exponent)
+            spacing = math.floor(upper * scale) / scale
+            if lower < spacing <= upper:
+                return spacing
+    raise ValueError("No safe spacing represents this grid at the available precision.")
 
 
 def distinct_grid_spacings(
@@ -392,22 +407,11 @@ def distinct_grid_spacings(
     last_spacing: float | None = None
     for x_value in sorted(grids):
         grid = grids[x_value]
-        # (1,1,1) is Gamma-only sampling; no single spacing characterises
-        # it (every spacing above the cell's coarsest reciprocal transition
-        # produces it) so spacing_from_grid raises. Skip explicitly so the
-        # annotation machinery never exposes it to the UI.
-        if grid == (1, 1, 1):
-            continue
         try:
-            spacing = spacing_from_grid(lattice_vectors, grid)
+            spacing = spacing_from_grid(lattice_vectors, grid, compact=True)
         except ValueError:
             continue
-        # Skip duplicate spacings: when one axis dominates the round-trip
-        # bound, successive grids can report the same value even as other
-        # axes grow. Once a plateau starts, every subsequent repeat is
-        # suppressed so the annotation series stays strictly decreasing
-        # and does not mislead the user about convergence status.
-        if last_spacing is not None and math.isclose(spacing, last_spacing, rel_tol=1e-9):
+        if last_spacing is not None and spacing >= last_spacing:
             continue
         spacings[float(x_value)] = spacing
         last_spacing = spacing
