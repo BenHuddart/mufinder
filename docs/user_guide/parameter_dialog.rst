@@ -182,8 +182,8 @@ Continuing a relaxation
 values the run used, titled ``Continue relaxation``. Below the parameters,
 lines say whether the run's checkpoint was found and where the job will run,
 and a ``Parameter changes`` table lists what continuing will write
-differently. When the checkpoint was found, only the settings a continuation
-applies can be changed: the others are locked and ``+ Add parameter`` does not
-offer them. ``Reset`` puts
-a setting back to the run's value, and ``Continue`` takes the place of ``OK``.
+differently. When a checkpoint is present or cannot be verified, MuFinder
+locks settings that require a fresh run and leaves them out of ``+ Add
+parameter``. ``Reset`` puts a setting back to the run's value, and ``Continue``
+takes the place of ``OK``.
 See :ref:`continue-relaxation`.

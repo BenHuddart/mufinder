@@ -33,28 +33,23 @@ from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate
 PhononScope = Literal["full_cell", "muon_only"]
 _VALID_PHONON_SCOPES: tuple[PhononScope, ...] = ("full_cell", "muon_only")
 QUANTUM_DEFAULT_NONSCF_EIGENVALUE_TOL = ValueWithUnit(1e-9, "eV")
-#: The only phonon method Quantum Corrections runs. Finite displacement works
-#: with ultrasoft pseudopotentials and with every setting CASTEP's DFPT does not
-#: support, so every phonon job writes it explicitly.
+#: MuFinder writes finite displacement explicitly for every Quantum Corrections job.
 QUANTUM_PHONON_METHOD = "FINITEDISPLACEMENT"
 QUANTUM_MUON_ONLY_PHONON_SUM_RULE_METHOD = "NONE"
 
 
 def seed_muonium_spin(structure: StructureSpec, muon_species: str) -> StructureSpec:
-    """Seed +1 on the muon so a muonium job stays open-shell.
+    """Set the initial spin on the muon species (``H:mu`` by default) to +1.
 
-    Mirrors the muon-relaxation adapter: neutral muonium binds one unpaired electron
-    (S = 1/2, ~1 muB). Host moments are preserved, and this is idempotent if the relaxed
-    source structure already carried the seed.
+    Host spin seeds are preserved. The seed does not determine the final
+    electronic state.
     """
 
     positions = structure.positions_frac.positions
     muon_indices = [
         index for index, position in enumerate(positions) if position.species == muon_species
     ]
-    # Fail loudly rather than emit a spin-polarised muonium job with no seeded moment: a
-    # zero net moment on an odd-electron cell silently converges to the wrong (closed-shell)
-    # solution. This catches a species-label mismatch between the structure and muon_species.
+    # A species-label mismatch would leave the muon without its spin seed.
     if not muon_indices:
         raise ValueError(
             f"Muonium structure has no atom matching muon species {muon_species!r}; "
@@ -225,11 +220,13 @@ def expand_quantum_phonon_jobs(
 ) -> list[JobSpec]:
     """Expand quantum-corrections configurations into one CASTEP phonon job each.
 
-    Each job is a fresh ``TASK : PHONON`` run: CASTEP converges the ground state
-    and then computes the phonons in the same job, with the muon mass and
-    gyromagnetic ratio written in its own ``.cell``. ``CONTINUATION : DEFAULT``
-    makes a rerun in a directory that still holds the job's ``.check`` resume
-    from it, and is a new run otherwise. Every job runs finite-displacement
+    A fresh ``TASK : PHONON`` run converges the ground state and computes the
+    phonons in the same job, with the muon mass and gyromagnetic ratio written
+    in its own ``.cell``. With ``CONTINUATION : DEFAULT``, a rerun can resume
+    from the job's ``.check`` and reuse completed phonon matrices even when
+    CASTEP reports new SCF settings. MuFinder requires a fresh run for changes
+    outside :data:`mufinder.castep_io.continuation.PHONON_CONTINUATION_SETTINGS`
+    or for removed settings. Every job runs finite-displacement
     phonons (:data:`QUANTUM_PHONON_METHOD`); a ``PHONON_METHOD`` in a layer
     applied after it (a config's ``param_overrides`` or ``user_overrides``) is
     refused. The defaults layers sit below the workflow's own value, so theirs
@@ -391,7 +388,7 @@ def _param_base_template(config: QuantumPhononJobConfig) -> ParamTemplate:
         charge = 0 if is_muonium(config.source.charge_state) else 1
         keywords.append(KeywordAssignment("charge", charge))
     if is_muonium(config.source.charge_state):
-        # Muonium is open-shell: default to spin-polarised (overridable via param_overrides).
+        # Muonium defaults to spin-polarised unless overridden in param_overrides.
         keywords.append(KeywordAssignment("spin_polarized", True))
     return ParamTemplate(keywords=tuple(keywords))
 

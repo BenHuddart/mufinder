@@ -2366,12 +2366,11 @@ defined by two of these modules, and a pinned count may only fall.
        saved calculation parameters keep CASTEP's token; a comparison table
        saves its parameter differences as displayed.
    * - ``mufinder.castep_io.continuation``
-     - What a job continued from its checkpoint applies: the settings runs
-       showed to apply, by the run's task (``RELAXATION_CONTINUATION_SETTINGS``,
-       ``PHONON_CONTINUATION_SETTINGS``), and the comparison of a run's inputs
-       with a continuation's that names, in the user's words, every difference
-       it would not apply (``settings_kept_from_checkpoint``). Every route that
-       continues a job uses it; see :ref:`continuation-changes`.
+     - The changes MuFinder permits on continuation by task
+       (``RELAXATION_CONTINUATION_SETTINGS``, ``PHONON_CONTINUATION_SETTINGS``).
+       ``settings_kept_from_checkpoint`` compares the original and proposed
+       inputs and names changes that require a fresh run. Every route that
+       continues a job uses it (see :ref:`continuation-changes`).
    * - ``mufinder.persistence.project_codec``
      - Decoding each persisted project entity into its domain record
        (``*_from_dict``, ``ENTITY_DECODERS``, ``jobs_in_creation_order``) and

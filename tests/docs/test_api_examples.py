@@ -39,7 +39,8 @@ def _run_example(name: str) -> list[str]:
 def test_parse_castep_output_example_prints_the_final_energy() -> None:
     lines = _run_example("parse_castep_output.py")
 
-    assert "Final energy: -340.682656 eV" in lines
+    assert "Final energy: -340.953754 eV" in lines
+    assert "Final enthalpy: -340.953487 eV" in lines
     assert "Geometry converged: True" in lines
 
 

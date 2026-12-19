@@ -17,6 +17,7 @@ from mufinder.app.param_dialog import REMOVE_BUTTON_NAME, ParameterDialog
 from mufinder.app.workflow_parameters import kpoint_exclusive_hint, reorder_workflow_parameter_specs
 from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.castep_io.schema import KeywordSpec
+from mufinder.domain.text import quote_control
 from mufinder.services.cluster_runner import CheckpointProbeResult
 from tests.support.parameter_dialogs import (
     add_parameter_offers,
@@ -113,7 +114,7 @@ def _continue_specs() -> list[KeywordSpec]:
             default_value=5,
             # basic_workflows left empty -> advanced-only for this stage.
         ),
-        # Advanced too, but a continuation keeps the checkpoint's value, so it is locked.
+        # Advanced too, but changing it requires a fresh run.
         KeywordSpec(
             name="num_dump_cycles",
             file="param",
@@ -416,7 +417,9 @@ def test_diff_says_when_the_new_inputs_could_not_be_rendered(qapp) -> None:
 def test_checkpoint_status_line_found(qapp) -> None:
     dialog = _make_dialog(checkpoint_probe=CheckpointProbeResult.found())
 
-    assert "resume" in dialog._checkpoint_label.text().lower()
+    assert dialog._checkpoint_label.text() == (
+        "Checkpoint found. 'Continue' resumes the relaxation from it."
+    )
 
 
 def test_checkpoint_status_line_absent(qapp) -> None:
@@ -682,7 +685,7 @@ def test_every_wrapped_line_is_shown_in_full_at_the_least_size(qapp) -> None:
         dialog.show()
         QApplication.processEvents()
         shown = [label.text() for label in wrapped_lines(dialog)]
-        assert "Checkpoint found — the relaxation will resume from it." in shown, shown
+        assert "Checkpoint found. 'Continue' resumes the relaxation from it." in shown, shown
         assert any(text.startswith("Will resubmit to local") for text in shown), shown
 
         assert cut_lines_at_the_shortest(dialog) == []
@@ -988,7 +991,7 @@ def _label_text(label) -> str:
     return label.text().replace(ZERO_WIDTH_SPACE, "")
 
 
-def test_only_the_settings_a_continuation_applies_can_be_edited(qapp, monkeypatch) -> None:
+def test_only_settings_allowed_on_continuation_can_be_edited(qapp, monkeypatch) -> None:
     dialog = _make_dialog(parameter_values={"basis_precision": "FINE", "geom_max_iter": 120})
     try:
         enabled = {
@@ -1000,8 +1003,8 @@ def test_only_the_settings_a_continuation_applies_can_be_edited(qapp, monkeypatc
         # + Add parameter offers none of the locked settings.
         assert add_parameter_offers(dialog, monkeypatch) == ["mix_history_length"]
         assert _label_text(dialog._locked_label) == (
-            "Locked settings keep the previous run's values: CASTEP takes them from the "
-            "checkpoint. Changing one needs 'Start again'."
+            "CASTEP may reuse settings from the checkpoint. "
+            "MuFinder requires a fresh run to change locked settings."
         )
         assert dialog._blocked_label.isHidden()
         assert _continue_button(dialog).isEnabled()
@@ -1009,12 +1012,21 @@ def test_only_the_settings_a_continuation_applies_can_be_edited(qapp, monkeypatc
         dialog.close()
 
 
-@pytest.mark.parametrize("checkpoint", ["found", "absent"])
+@pytest.mark.parametrize(
+    ("checkpoint", "keyword", "old", "new", "named"),
+    [
+        ("absent", "cut_off_energy", 340.0, 500.0, "cutoff energy"),
+        ("found", "cut_off_energy", 340.0, 500.0, "cutoff energy"),
+        ("found", "kpoint_mp_grid", (2, 2, 2), (1, 1, 1), "k-point grid"),
+        ("found", "xc_functional", "PBE", "LDA", "functional"),
+        ("found", "iprint", 1, 2, "iprint"),
+    ],
+)
 def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(
-    qapp, checkpoint: str
+    qapp, checkpoint: str, keyword: str, old: object, new: object, named: str
 ) -> None:
-    run = _render_inputs({"basis_precision": "FINE", "cut_off_energy": 340.0}, ())
-    edited = {"basis_precision": "FINE", "cut_off_energy": 500.0}
+    run = _render_inputs({"basis_precision": "FINE", keyword: old}, ())
+    edited = {"basis_precision": "FINE", keyword: new}
     dialog = _make_dialog(
         parameter_values=edited,
         old_inputs=run,
@@ -1024,7 +1036,7 @@ def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(
     )
     try:
         if checkpoint == "absent":
-            # With no checkpoint the run starts afresh: every setting applies.
+            # With no checkpoint the run starts afresh and the cutoff is editable.
             assert _continue_button(dialog).isEnabled()
             assert dialog._blocked_label.isHidden()
             assert dialog._rows["cut_off_energy"].editor.isEnabled()
@@ -1034,10 +1046,11 @@ def test_a_setting_changed_on_the_row_since_the_run_stops_the_continuation(
         assert not _continue_button(dialog).isEnabled()
         assert not dialog._blocked_label.isHidden()
         assert _label_text(dialog._blocked_label) == (
-            "Cannot continue: CASTEP would keep the checkpoint's cutoff energy instead of the "
-            "new value. To use the new value, run the row and choose 'Start again'."
+            f"MuFinder requires a fresh run for changes to the {named}. "
+            f"Run the row and choose {quote_control('Start again')}."
         )
-        assert not dialog._rows["cut_off_energy"].editor.isEnabled()
+        if keyword in dialog._rows:
+            assert not dialog._rows[keyword].editor.isEnabled()
     finally:
         dialog.close()
 
@@ -1059,17 +1072,15 @@ def test_removing_a_setting_the_run_used_stops_the_continuation(
         assert not _continue_button(dialog).isEnabled()
         # The removal is the dialog's, not the row's, so the advice says to make it there.
         advice = (
-            " To make this change, cancel, make it on the row, then run the row and choose "
-            "'Start again'."
+            f" Cancel, make the change on the row, then run it and choose {quote_control('Start again')}."
             if can_start_again
             else ""
         )
         assert _label_text(dialog._blocked_label) == (
-            "Cannot continue: CASTEP would keep the checkpoint's mixing history length instead "
-            "of the new value." + advice
+            "MuFinder requires a fresh run for changes to the mixing history length." + advice
         )
 
-        # Given a value again, the continuation applies it.
+        # Giving an allowed setting a value again re-enables continuation.
         dialog.set_advanced_names(("mix_history_length",))
 
         assert _continue_button(dialog).isEnabled()

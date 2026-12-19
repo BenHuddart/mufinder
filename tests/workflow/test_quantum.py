@@ -64,7 +64,7 @@ def test_expand_quantum_phonon_jobs_seeds_muonium_spin_polarized() -> None:
     job = jobs[0]
     param_text = write_param(job.param_file)
     cell_text = write_cell(job.cell_file)
-    # Open-shell muonium: neutral, spin-polarised, with +1 seeded on the muon.
+    # The default muonium input is neutral and spin-polarised with a +1 seed.
     assert "CHARGE : 0" in param_text
     assert "SPIN_POLARIZED : TRUE" in param_text
     assert "SPIN=1" in cell_text
@@ -76,7 +76,7 @@ def test_expand_quantum_phonon_jobs_positive_muon_has_no_spin() -> None:
         name_prefix="quantum_phonon",
     )
     job = jobs[0]
-    # Diamagnetic mu+ binds no electron: not spin-polarised, no per-atom spin.
+    # The positive muon adds no spin seed to this non-magnetic host.
     assert "SPIN_POLARIZED" not in write_param(job.param_file)
     assert "SPIN=" not in write_cell(job.cell_file)
 
