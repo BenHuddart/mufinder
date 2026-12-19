@@ -41,19 +41,21 @@ rather than padding them.
 
 ## Verification
 
-<!-- What the new tests pin, not just that tests exist. Call out end-to-end
-     checks, invariants under test, and anything verified against real CASTEP
-     output rather than fixtures. -->
+<!-- What the new tests pin, not just that tests exist. Call out:
+     - the lowest owning layer chosen (science, services, workflow, controller, or standalone widget before MainWindow)
+     - which existing parametrised or subtest case was extended (or why a new test was needed)
+     - any superseded point-fix or retired-shim tests deleted
+     - end-to-end checks, invariants under test, and anything verified against real CASTEP output rather than fixtures -->
 
 ## Gates
 
 - Focused tests — <files and outcome>
-- Local `make test` — <outcome or omitted for approved autonomous batch>
+- `make test-unit` — <outcome> (required local test tier for pure non-`app` changes; fast feedback for all changes)
+- Local `make test` — <outcome for `src/mufinder/app/`, `tests/conftest.py`, or `tests/support/` changes; N/A for pure non-`app` changes; or omitted for approved autonomous batch>
 - CI on current head — <pending or outcome>
 - Coverage — <local or CI result, or pending on CI> (≥ 85%)
-- `make harness` — clean
+- `make harness` — clean (layer boundaries, `MainWindow` size/submit handlers, test-pyramid / `MainWindow` / mirroring / factory / slow / `time.sleep` ratchets)
 - `make docs` — clean
 - `make lint` — clean (ruff check and ruff format --check)
 - Docs updated alongside behaviour (the change is incomplete otherwise)
-- No new `_on_submit_*` / `_materialize_*` handlers on `MainWindow` (harness ratchet)
 - `docs/compatibility_policy.rst` checked for any renamed/removed persisted name

@@ -1309,6 +1309,7 @@ def _check_page_walk_and_exit(subtests, window, case: str) -> None:
             _check(f"page:{case}", _exit_faults(f"page:{case}", window, page))
 
 
+@pytest.mark.slow
 def test_pages_and_job_dashboard_meet_the_keyboard_baseline(staged_window, subtests) -> None:
     """Share one staged window across the job dashboard and all non-mutating page checks."""
 

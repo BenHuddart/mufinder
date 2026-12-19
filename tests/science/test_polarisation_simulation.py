@@ -674,6 +674,7 @@ def test_tf_single_crystal_uses_lab_x_spin_and_responds_to_along_spin_uvw() -> N
         assert sim.static.detector_direction == (1.0, 0.0, 0.0)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("geometry", ["zero_field", "longitudinal", "transverse"])
 def test_polycrystal_ignores_crystal_orientation_axes(geometry: str) -> None:
     site = _field((0.05, 0.02, 0.12))
@@ -711,6 +712,7 @@ def test_polycrystal_ignores_crystal_orientation_axes(geometry: str) -> None:
     )
 
 
+@pytest.mark.slow
 def test_scalar_applied_field_matches_legacy_stored_applied_field() -> None:
     internal = _field((0.03, 0.01, 0.08))
     legacy = _field((0.03, 0.01, 0.13), applied=(0.0, 0.0, 0.05))
@@ -1383,6 +1385,7 @@ def test_default_10us_bcc_fe_has_zero_aliasing_warnings(real_muesr) -> None:
     assert sim.dynamics_method == DEFAULT_DYNAMICS_METHOD
 
 
+@pytest.mark.slow
 def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
     monkeypatch,
 ) -> None:

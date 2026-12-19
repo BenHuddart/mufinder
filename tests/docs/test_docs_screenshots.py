@@ -75,6 +75,7 @@ def listings() -> dict[str, list[str]]:
     return json.loads(completed.stdout)
 
 
+@pytest.mark.slow
 def test_the_pages_reference_exactly_the_screenshots_the_registry_renders(listings) -> None:
     referenced = _referenced_screenshots()
     rendered = set(listings["all"])

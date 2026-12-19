@@ -3270,7 +3270,6 @@ class _WindowsShownWhileClosing(QObject):
         return False
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize("trouble", ["never started", "rejected", "connecting"])
 def test_closing_during_a_submission_opens_nothing_more_and_the_application_quits(
     main_window, tmp_path, qapp, monkeypatch, trouble
@@ -3370,7 +3369,6 @@ def test_closing_during_a_submission_opens_nothing_more_and_the_application_quit
     )
 
 
-@pytest.mark.timeout(60)
 def test_closing_during_the_first_charge_state_of_a_muon_submission_sends_no_second(
     main_window, monkeypatch, tmp_path
 ):

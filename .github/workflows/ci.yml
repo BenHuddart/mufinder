@@ -19,6 +19,9 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    outputs:
+      durations-key: ${{ steps.lookup.outputs.cache-matched-key }}
+      durations-ref: ${{ steps.durations-ref.outputs.slug }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -37,38 +40,46 @@ jobs:
       - name: Run ruff
         run: make lint
 
-  # The suite is split into eight groups that run on separate runners. Each
-  # shard uploads its coverage data; the `tests` job below combines them and
-  # enforces the coverage gate. Keep `--splits` (SHARDS), the matrix and the job
-  # name in step. The screenshot shards below are a separate count.
-  # The split balances the groups by the per-test durations main last recorded
-  # (restored from the Actions cache); each shard records its own tests'
-  # durations and uploads them with its coverage data, and on main the `tests`
-  # job merges them and saves them to the cache for the next run.
-  # Every shard of a run, re-runs included, must split from the same file or
-  # tests would run twice or not at all, so this job picks the cache entry once.
-  test-durations:
-    runs-on: ubuntu-latest
-    outputs:
-      key: ${{ steps.lookup.outputs.cache-matched-key }}
-    steps:
+      - name: Run agent harness
+        run: make harness
+
+      - name: Compute durations cache prefix
+        id: durations-ref
+        env:
+          RAW_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          slug=$(printf '%s' "$RAW_REF" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^-*//; s/-*$//')
+          echo "slug=${slug:-detached}" >> "$GITHUB_OUTPUT"
+
+      # Every shard of a run, re-runs included, must split from the same
+      # durations file or tests would run twice or not at all, so `lint` picks
+      # the newest branch-scoped (then main, then legacy) cache entry once.
       - name: Find the newest recorded test durations
         id: lookup
         uses: actions/cache/restore@v4
         with:
           path: .test_durations
-          key: test-durations-${{ github.run_id }}
-          restore-keys: test-durations-
+          key: test-durations-${{ steps.durations-ref.outputs.slug }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            test-durations-${{ steps.durations-ref.outputs.slug }}-
+            test-durations-main-
+            test-durations-
           lookup-only: true
 
+  # The suite is split into four contiguous duration-balanced chunks that run on
+  # separate runners after `lint` passes. Each shard uploads its coverage data
+  # and per-test durations; the `tests` job combines them, enforces coverage and
+  # duration budgets, writes a summary, and refreshes the cache when needed.
+  # Keep `--splits` (SHARDS), the matrix and the job name in step. The
+  # screenshot shards below are a separate count.
   test-shard:
-    name: tests (shard ${{ matrix.shard }}/8)
+    name: tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    needs: test-durations
+    needs: lint
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -93,8 +104,17 @@ jobs:
 
       - name: Install system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+          packages=(libegl1 libgl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0)
+          missing=()
+          for pkg in "${packages[@]}"; do
+            if ! dpkg -s "$pkg" 2>/dev/null | grep -qx 'Status: install ok installed'; then
+              missing+=("$pkg")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
 
       - name: Install Python dependencies
         run: |
@@ -103,16 +123,16 @@ jobs:
 
       # With no cache entry, as on the first run, the split goes by test count.
       - name: Restore the recorded test durations
-        if: needs.test-durations.outputs.key != ''
+        if: needs.lint.outputs.durations-key != ''
         uses: actions/cache/restore@v4
         with:
           path: .test_durations
-          key: ${{ needs.test-durations.outputs.key }}
+          key: ${{ needs.lint.outputs.durations-key }}
           fail-on-cache-miss: true
 
       - name: Run test shard
         run: |
-          make test-shard SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=auto PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
+          make test-shard SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
           mv .test_durations .test_durations.shard-${{ matrix.shard }}
 
       - name: Upload coverage data and test durations
@@ -127,21 +147,21 @@ jobs:
           retention-days: 1
 
   # Branch protection requires the `tests` check, so this job keeps that name.
-  # It runs even when a shard fails (a skipped required check would count as
-  # passing) and fails unless every shard passed.
+  # It runs even when lint or a shard fails (a skipped required check would
+  # count as passing) and fails unless lint and every shard passed.
   tests:
     runs-on: ubuntu-latest
-    needs: test-shard
+    needs: [lint, test-shard]
     if: always()
     # Deleting this run's artifacts once they are consumed needs `actions: write`.
     permissions:
       actions: write
       contents: read
     steps:
-      - name: Require every shard to pass
-        if: needs.test-shard.result != 'success'
+      - name: Require lint and every shard to pass
+        if: needs.lint.result != 'success' || needs.test-shard.result != 'success'
         run: |
-          echo "A test shard finished with '${{ needs.test-shard.result }}'."
+          echo "lint finished with '${{ needs.lint.result }}'; test-shard finished with '${{ needs.test-shard.result }}'."
           exit 1
 
       - name: Checkout
@@ -167,17 +187,38 @@ jobs:
       - name: Combine coverage and enforce the gate
         run: make coverage
 
+      - name: Restore previous test durations for staleness check
+        if: needs.lint.outputs.durations-key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .test_durations
+          key: ${{ needs.lint.outputs.durations-key }}
+
+      - name: Snapshot restored test durations
+        run: |
+          if [ -f .test_durations ]; then
+            mv .test_durations .test_durations.restored
+          fi
+
       # Each shard recorded only the tests it ran, so the union covers the suite.
       - name: Merge the recorded test durations
-        if: github.ref == 'refs/heads/main'
         run: jq -s add .test_durations.shard-* > .test_durations
 
+      - name: Check test durations and summarize slowest tests
+        id: check-durations
+        run: |
+          python scripts/check_test_durations.py \
+            --durations .test_durations \
+            --restored .test_durations.restored
+
       - name: Save the recorded test durations
-        if: github.ref == 'refs/heads/main'
+        if: >-
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || steps.check-durations.outputs.should_save_cache == 'true')
         uses: actions/cache/save@v4
         with:
           path: .test_durations
-          key: test-durations-${{ github.run_id }}-${{ github.run_attempt }}
+          key: test-durations-${{ needs.lint.outputs.durations-ref }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Kept on failure so "Re-run failed jobs" can download them again. Pull
       # requests from forks and from Dependabot get a read-only token and leave
@@ -239,8 +280,17 @@ jobs:
       - name: Install system libraries
         if: steps.screenshots-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+          packages=(libegl1 libgl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0)
+          missing=()
+          for pkg in "${packages[@]}"; do
+            if ! dpkg -s "$pkg" 2>/dev/null | grep -qx 'Status: install ok installed'; then
+              missing+=("$pkg")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
 
       # The screenshots run real field calculations, so they need the
       # scientific backends as well.
@@ -300,8 +350,17 @@ jobs:
       # autodoc imports the application, Qt widgets included.
       - name: Install system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+          packages=(libegl1 libgl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0)
+          missing=()
+          for pkg in "${packages[@]}"; do
+            if ! dpkg -s "$pkg" 2>/dev/null | grep -qx 'Status: install ok installed'; then
+              missing+=("$pkg")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
 
       # Sphinx renders nothing, so the scientific backends are not needed.
       - name: Install Python dependencies

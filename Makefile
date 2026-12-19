@@ -6,11 +6,12 @@ PYTHON ?= python
 
 # The full suite runs in the foreground with at most 4 workers locally: each
 # xdist worker loads Qt, and more workers can exhaust the machine. CI overrides
-# this with PYTEST_WORKERS=auto. Workers steal queued tests from each other,
-# so one slow test file does not leave a single worker finishing alone.
+# this with PYTEST_WORKERS=auto. `--dist loadscope` keeps each test module (or
+# `Test*` class) on one worker so module-scoped fixtures and AST caches are not
+# rebuilt across workers.
 PYTEST_WORKERS ?= 4
 PYTEST_ARGS ?=
-PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist worksteal
+PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope
 
 # CI splits the suite into SHARDS groups that run on separate runners.
 # test-shard runs group SHARD and writes its coverage data to
@@ -18,9 +19,10 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist worksteal
 # every shard's data and enforces the threshold from [tool.coverage.report].
 # The split balances the groups by the per-test durations in .test_durations
 # (pytest-split's default path) when that file exists, and by test count when
-# it does not. CI restores the file from its cache and passes
+# it does not, using contiguous `duration_based_chunks` to preserve module/class
+# locality for `--dist loadscope`. CI restores the file from its cache and passes
 # --store-durations --clean-durations, which rewrite it with this group's tests.
-# CI always passes SHARDS (eight test shards, four screenshot shares); this
+# CI always passes SHARDS (four test shards, four screenshot shares); this
 # default serves local runs of test-shard and screenshots-shard alike.
 SHARDS ?= 4
 SHARD ?= 1
@@ -59,7 +61,7 @@ test-unit:
 # docs-screenshots jobs render every one of them (see screenshots-shard).
 test-shard:
 	COVERAGE_FILE=.coverage.shard-$(SHARD) $(PYTHON) -m pytest $(PYTEST_XDIST) \
-		--splits $(SHARDS) --group $(SHARD) --splitting-algorithm least_duration \
+		--splits $(SHARDS) --group $(SHARD) --splitting-algorithm duration_based_chunks \
 		-m "not screenshots" --cov-report= --cov-fail-under=0 $(PYTEST_ARGS)
 
 coverage:

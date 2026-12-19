@@ -15,12 +15,21 @@ from typing import TYPE_CHECKING
 import pytest
 
 import mufinder.castep_io.schema as _schema_module
-from mufinder.settings import use_temporary_settings
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
 
     from mufinder.app.gui_garbage_collector import GuiGarbageCollector
+
+
+def _qt_core_available() -> bool:
+    """Return whether ``PySide6.QtCore`` can be imported in this environment."""
+
+    try:
+        import PySide6.QtCore  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _is_pure_unit_item(request: pytest.FixtureRequest) -> bool:
@@ -98,20 +107,23 @@ def _isolate_keyword_catalog_side_effects(
     Tests of the prompts themselves re-patch ``_show_choice``.
     """
 
-    import mufinder.castep_setup as castep_setup_module
+    if _qt_core_available():
+        import mufinder.castep_setup as castep_setup_module
 
-    # Allocate a fresh per-test directory lazily only when a test actually asks
-    # for the application-data directory, avoiding extra mkdirs on pure tests
-    # while keeping it outside tmp_path (which file tests inspect).
-    data_dir: Path | None = None
+        # Allocate a fresh per-test directory lazily only when a test actually asks
+        # for the application-data directory, avoiding extra mkdirs on pure tests
+        # while keeping it outside tmp_path (which file tests inspect).
+        data_dir: Path | None = None
 
-    def _isolated_app_data_directory() -> Path:
-        nonlocal data_dir
-        if data_dir is None:
-            data_dir = Path(mkdtemp(dir=_catalog_root))
-        return data_dir
+        def _isolated_app_data_directory() -> Path:
+            nonlocal data_dir
+            if data_dir is None:
+                data_dir = Path(mkdtemp(dir=_catalog_root))
+            return data_dir
 
-    monkeypatch.setattr(castep_setup_module, "_app_data_directory", _isolated_app_data_directory)
+        monkeypatch.setattr(
+            castep_setup_module, "_app_data_directory", _isolated_app_data_directory
+        )
     if _is_pure_unit_item(request):
         return
 
@@ -472,7 +484,7 @@ def _cleanup_qt_state_per_test(
 
     yield
 
-    if _is_pure_unit_item(request) or "PySide6.QtWidgets" not in sys.modules:
+    if _is_pure_unit_item(request) or sys.modules.get("PySide6.QtWidgets") is None:
         return
 
     from PySide6.QtWidgets import QApplication
@@ -667,7 +679,10 @@ def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path
     """Redirect QSettings for the whole session, so wider-scoped fixtures are covered."""
 
     root = tmp_path_factory.mktemp("qsettings-session")
-    use_temporary_settings(root)
+    if _qt_core_available():
+        from mufinder.settings import use_temporary_settings
+
+        use_temporary_settings(root)
     return root
 
 
@@ -677,9 +692,11 @@ def _isolate_qsettings(
 ) -> Iterator[None]:
     """Give each GUI test its own QSettings store; unit tests share the worker's session temp store."""
 
-    if _is_pure_unit_item(request):
+    if _is_pure_unit_item(request) or not _qt_core_available():
         yield
         return
+
+    from mufinder.settings import use_temporary_settings
 
     tmp_path = request.getfixturevalue("tmp_path")
     use_temporary_settings(tmp_path)
@@ -719,7 +736,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     global _PYTEST_EXITSTATUS
     _PYTEST_EXITSTATUS = int(exitstatus)
 
-    if "PySide6.QtWidgets" in sys.modules:
+    if sys.modules.get("PySide6.QtWidgets") is not None:
         from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance()
