@@ -58,6 +58,9 @@ Punctuation
 - **Names** of projects, structures, workspaces and other things the user
   named, and of buttons or options the text refers to, go in single quotes:
   ``Delete analysis 'Fe sites'?``, ``Use 'Go to Analysis' to cluster…``.
+  Write referenced UI control and field names through
+  ``mufinder.domain.text.quote_control`` so multi-word names use non-breaking
+  spaces (``'Check\u00a0now'``) and never wrap in the middle of the name.
 
 Counts
 ------

@@ -44,7 +44,7 @@ from mufinder.app.theme import (
     style_hint_text,
     style_section_title,
 )
-from mufinder.domain.text import plural
+from mufinder.domain.text import plural, quote_control
 from mufinder.services.failure_diagnosis import FailedJobReport, group_reports_by_headline
 
 #: Job lines listed under one cause before the rest are counted.
@@ -326,7 +326,8 @@ class FailedJobDialog(QDialog):
         others = sum(len(reports) for _headline, reports in groups[shown_groups:])
         if others:
             rest = _plain_label(
-                f"…and {plural(others, 'more job')} with other causes, listed under Details"
+                f"…and {plural(others, 'more job')} with other causes, "
+                f"listed under {quote_control(DETAILS_TEXT)}"
             )
             style_hint_text(rest)
             layout.addSpacing(SPACING.xs)

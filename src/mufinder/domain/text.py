@@ -11,6 +11,7 @@ from collections.abc import Sequence
 import errno
 import math
 import re
+import textwrap
 from typing import NamedTuple
 
 from mufinder.domain.constants import MEV_PER_EV
@@ -19,7 +20,82 @@ from mufinder.domain.constants import MEV_PER_EV
 #: The one wording for a 1×1×1 / identity supercell in UI text.
 UNIT_CELL_TEXT = "Unit cell"
 
+#: Non-breaking space, keeping multi-word quoted control names on one line.
+NBSP = "\N{NO-BREAK SPACE}"
+
 _IDENTITY_SUPERCELL = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?]) (?=[A-Z'\"])")
+_CLAUSE_BOUNDARY = re.compile(r"[;:,] ")
+_CONJUNCTION_BOUNDARY = re.compile(r" (?:and|or) ")
+
+
+def quote_control(name: str) -> str:
+    """Return a UI control name in single quotes with non-breaking spaces.
+
+    Multi-word button, menu or field names such as ``'Check\\u00a0now'`` or
+    ``'Refresh\\u00a0queue'`` then never wrap in the middle of the name.
+    """
+
+    return f"'{name.replace(' ', NBSP)}'"
+
+
+def _wrap_tooltip_clause(text: str, max_width: int) -> list[str]:
+    if len(text) <= max_width:
+        return [text]
+    mid = len(text) / 2
+    for pattern, keep_delimiter_left in ((_CLAUSE_BOUNDARY, True), (_CONJUNCTION_BOUNDARY, False)):
+        best: tuple[float, str, str] | None = None
+        for match in pattern.finditer(text):
+            pos = match.end() if keep_delimiter_left else match.start()
+            # Never split inside a single-quoted name or phrase.
+            if text[:pos].count("'") % 2 != 0:
+                continue
+            left = text[:pos].rstrip()
+            right = text[pos:].lstrip()
+            if left and right and len(left) <= max_width and len(right) <= max_width:
+                score = abs(len(left) - mid)
+                if best is None or score < best[0]:
+                    best = (score, left, right)
+        if best is not None:
+            return [best[1], best[2]]
+
+    line_count = math.ceil(len(text) / max_width)
+    target = min(max_width, math.ceil(len(text) / line_count) + 4)
+    for width in (target, max_width):
+        wrapped = textwrap.wrap(
+            text,
+            width=width,
+            break_long_words=False,
+            break_on_hyphens=False,
+            replace_whitespace=False,
+            drop_whitespace=True,
+        )
+        if len(wrapped) <= line_count or width == max_width:
+            return wrapped
+    return [text]
+
+
+def wrap_tooltip_text(text: str, *, max_width: int = 72) -> str:
+    """Wrap long plain-text tooltip lines cleanly without breaking mid-phrase.
+
+    Paragraph breaks (``\\n\\n``) and explicit line breaks (``\\n``) are
+    preserved, lines already within ``max_width`` are untouched, and non-breaking
+    spaces inside quoted control names (:func:`quote_control`) stay intact.
+    """
+
+    if not text:
+        return ""
+    paragraphs: list[str] = []
+    for paragraph in text.split("\n\n"):
+        lines: list[str] = []
+        for line in paragraph.split("\n"):
+            if len(line) <= max_width:
+                lines.append(line)
+                continue
+            for sentence in _SENTENCE_SPLIT.split(line):
+                lines.extend(_wrap_tooltip_clause(sentence, max_width))
+        paragraphs.append("\n".join(lines))
+    return "\n\n".join(paragraphs)
 
 
 def grid_text(values: Sequence[int]) -> str:

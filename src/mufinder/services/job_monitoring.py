@@ -24,7 +24,7 @@ from enum import StrEnum
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job
-from mufinder.domain.text import plural
+from mufinder.domain.text import plural, quote_control
 from mufinder.domain.workflows import calc_type_spec, stage_spec
 
 STALENESS_THRESHOLD_SECONDS = 180
@@ -360,28 +360,64 @@ def cancellation_confirmed(job: Job) -> bool:
     return job.status != JobStatus.ACTIVE and not awaits_cluster_answer(job)
 
 
+def active_submission_cut_off(job: Job) -> bool:
+    """Return whether active cluster ``job``'s submission was cut off while closing."""
+
+    return (
+        job.status == JobStatus.ACTIVE
+        and is_cluster_job(job)
+        and job.last_status_source == SUBMISSION_CUT_OFF_SOURCE
+        and (job.last_status_message or "").startswith(SUBMISSION_CUT_OFF_NOTE)
+        and bool((job.remote_directory or "").strip())
+    )
+
+
+def offers_check_now(job: Job) -> bool:
+    """Return whether ``job``'s dashboard row offers ``Check now``.
+
+    True for ended cluster jobs with state left to fetch
+    (:func:`has_unretrieved_cluster_output`), for an active cluster job stuck
+    retrieving its output, and for an active cluster job whose submission
+    closing MuFinder cut off (:func:`active_submission_cut_off`), whenever the
+    job has a remote folder.
+    """
+
+    if has_unretrieved_cluster_output(job):
+        return True
+    if job.status != JobStatus.ACTIVE or not is_cluster_job(job):
+        return False
+    if not (job.remote_directory or "").strip():
+        return False
+    return job.activity == JobActivity.RETRIEVING or active_submission_cut_off(job)
+
+
 def check_now_reason(job: Job) -> str:
     """Return why ``job``'s row offers ``Check now``, in the words the status tooltip uses.
 
-    Empty unless :func:`has_unretrieved_cluster_output` holds through one of
-    the cases a failure reason does not explain: a cut-off submission, a
-    cancel the scheduler was not told about, or a result that could not be
-    recorded.
+    Empty unless :func:`offers_check_now` holds through one of the cases a
+    failure reason does not explain: an active job retrieving output, a cut-off
+    submission (active or cancelled), a cancel the scheduler was not told
+    about, or a result that could not be recorded.
     """
 
-    if not has_unretrieved_cluster_output(job):
+    if not offers_check_now(job):
         return ""
     cluster = job.execution_target.strip()
+    check_now = quote_control("Check now")
+    if job.status == JobStatus.ACTIVE and job.activity == JobActivity.RETRIEVING:
+        return f"Retrieving output from {cluster}. Use {check_now} to check again."
+    if active_submission_cut_off(job):
+        return f"{submission_cut_off_message(job)} Use {check_now} to find out."
     if cancel_not_sent_to_cluster(job):
         return (
             f"Cancelled in the project only: {cluster} was not told, so the job may still be "
-            "running there. Use 'Check now' to find out."
+            f"running there. Use {check_now} to find out."
         )
     if cut_off_submission_unanswered(job):
-        return f"{submission_cut_off_message(job)} Use 'Check now' to find out."
+        return f"{submission_cut_off_message(job)} Use {check_now} to find out."
     if result_not_recorded(job):
         return (
-            "The job finished, but MuFinder could not record its result. Use 'Check now' to "
+            f"The job finished, but MuFinder could not record its result. Use {check_now} to "
             f"record it from the output on {cluster}."
         )
     return ""
@@ -437,10 +473,12 @@ def _results_not_in_project(whose: str, count: int, action: str, where: str) -> 
 
     one = count == 1
     them = "it" if one else "them"
+    check_now = quote_control("Check now")
+    refresh_queue = quote_control("Refresh queue")
     return (
         f"The {'result' if one else 'results'} of {whose} {'is' if one else 'are'} not in the "
-        f"project yet. {action} does not fetch {them} from {where}; use 'Check now' or "
-        f"'Refresh queue' first to keep {them}."
+        f"project yet. {action} does not fetch {them} from {where}; use {check_now} or "
+        f"{refresh_queue} first to keep {them}."
     )
 
 
@@ -464,9 +502,11 @@ def unretrieved_output_note(
     if not unretrieved:
         return ""
     if (len(jobs) if prompt_job_count is None else prompt_job_count) == 1:
+        check_now = quote_control("Check now")
+        refresh_queue = quote_control("Refresh queue")
         return (
             f"Its result is not in the project yet. {action} does not fetch it from {where}; "
-            "use 'Check now' or 'Refresh queue' first to keep it."
+            f"use {check_now} or {refresh_queue} first to keep it."
         )
     count = len(unretrieved)
     return _results_not_in_project(f"{count} of these jobs", count, action, where)
@@ -503,6 +543,98 @@ _LAST_CHECK_SOURCE_TEXT = {
 #: A scheduler's answer as a monitor message records it (``scheduler reports QUEUED``).
 _SCHEDULER_REPORT = re.compile(r"\bscheduler( accounting)? reports (.+)$")
 
+#: A recorded scheduler-state error message (``Scheduler reported the job as NODE_FAIL.``).
+_RECORDED_SCHEDULER_REPORT = re.compile(
+    r"^Scheduler reported the job as ([A-Za-z0-9_]+)\.?$", re.IGNORECASE
+)
+
+#: Natural-English predicate after ``the scheduler`` / ``the scheduler's accounting``
+#: for every scheduler state token MuFinder records.
+_SCHEDULER_STATE_PHRASES: dict[str, str] = {
+    "PENDING": "reported the job as pending",
+    "PD": "reported the job as pending",
+    "QUEUED": "reported the job as queued",
+    "RUNNING": "reported the job as running",
+    "R": "reported the job as running",
+    "COMPLETING": "reported the job as completing",
+    "CG": "reported the job as completing",
+    "COMPLETED": "reported the job as completed",
+    "CD": "reported the job as completed",
+    "CANCELLED": "reported the job as cancelled",
+    "CANCELED": "reported the job as cancelled",
+    "CA": "reported the job as cancelled",
+    "FAILED": "reported the job as failed",
+    "F": "reported the job as failed",
+    "TIMEOUT": "reported that the job timed out",
+    "TIMED_OUT": "reported that the job timed out",
+    "TO": "reported that the job timed out",
+    "NODE_FAIL": "reported a node failure",
+    "NF": "reported a node failure",
+    "BOOT_FAIL": "reported a node boot failure",
+    "BF": "reported a node boot failure",
+    "OUT_OF_MEMORY": "reported the job as out of memory",
+    "OOM": "reported the job as out of memory",
+    "DEADLINE": "reported that the job missed its deadline",
+    "DL": "reported that the job missed its deadline",
+    "PREEMPTED": "reported the job as preempted",
+    "PR": "reported the job as preempted",
+    "CONFIGURING": "reported the job as configuring",
+    "CF": "reported the job as configuring",
+    "RESIZING": "reported the job as resizing",
+    "RS": "reported the job as resizing",
+    "REVOKED": "reported the job as revoked",
+    "RV": "reported the job as revoked",
+    "SIGNALING": "reported the job as signalling",
+    "SI": "reported the job as signalling",
+    "STAGE_OUT": "reported the job as staging out",
+    "SO": "reported the job as staging out",
+    "STOPPED": "reported the job as stopped",
+    "ST": "reported the job as stopped",
+    "SUSPENDED": "reported the job as suspended",
+    "S": "reported the job as suspended",
+    "REQUEUED": "reported the job as requeued",
+    "RQ": "reported the job as requeued",
+    "REQUEUE_FED": "reported the job as requeued",
+    "RF": "reported the job as requeued",
+    "REQUEUE_HOLD": "reported the job as requeued and held",
+    "RH": "reported the job as requeued and held",
+    "RESV_DEL_HOLD": "reported the job as held after its reservation was deleted",
+    "RD": "reported the job as held after its reservation was deleted",
+    "SPECIAL_EXIT": "reported a special exit",
+    "SE": "reported a special exit",
+    "NOT_LISTED": "did not list the job",
+}
+
+
+def format_scheduler_report(who: str, raw_state: str) -> str:
+    """Return ``who`` followed by a natural-English clause for scheduler ``raw_state``."""
+
+    cleaned = raw_state.strip().rstrip(".")
+    suffix = ""
+    if cleaned.casefold().endswith(" again"):
+        cleaned = cleaned[:-6].rstrip()
+        suffix = " again"
+    key = cleaned.upper().replace(" ", "_")
+    phrase = _SCHEDULER_STATE_PHRASES.get(key)
+    if phrase is not None:
+        return f"{who} {phrase}{suffix}"
+    words = cleaned.replace("_", " ").lower()
+    return f"{who} reported the job as {words}{suffix}"
+
+
+def scheduler_report_sentence(text: str) -> str:
+    """Turn a raw ``Scheduler reported the job as <STATE>.`` line into natural English.
+
+    Returns ``text`` unchanged when it is not in that form.
+    """
+
+    stripped = text.strip()
+    match = _RECORDED_SCHEDULER_REPORT.match(stripped)
+    if match is None:
+        return text
+    sentence = format_scheduler_report("The scheduler", match[1])
+    return f"{sentence}."
+
 
 def last_check_source_text(job: Job) -> str:
     """Return which check wrote ``job``'s monitor stamp, in words, or ``""``."""
@@ -513,13 +645,13 @@ def last_check_source_text(job: Job) -> str:
 def last_check_message_text(message: str) -> str:
     """Return a job's monitor ``message`` as a sentence for its status tooltip.
 
-    A scheduler's state is given in lower-case words, not as the scheduler's
-    identifier (``The scheduler reported the job as queued.``).
+    A scheduler's state is phrased in natural English, not as the scheduler's
+    identifier (``The scheduler reported that the job timed out.``).
     """
 
     def reported(match: re.Match[str]) -> str:
         who = "the scheduler's accounting" if match[1] else "the scheduler"
-        return f"{who} reported the job as {match[2].replace('_', ' ').lower()}"
+        return format_scheduler_report(who, match[2])
 
     text = _SCHEDULER_REPORT.sub(reported, message.strip())
     if not text:

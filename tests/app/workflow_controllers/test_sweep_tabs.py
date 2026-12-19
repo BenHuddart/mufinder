@@ -27,6 +27,7 @@ from mufinder.app.workflow_config_codecs import deserialize_convergence_config
 from mufinder.app.workflow_dialogs import RowParameterResult
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.domain.text import quote_control
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.convergence_defaults import convergence_overview_snapshots
 from mufinder.services.convergence_sweeps import convergence_sweep_ids
@@ -344,15 +345,15 @@ def test_renaming_the_unstored_sweep_names_its_first_run(
             "cutoff",
             1,
             "It holds 3 jobs. The result of 1 job being removed is not in the project yet. "
-            "Removing does not fetch it from SCARF; use 'Check now' or 'Refresh queue' first to "
-            "keep it.",
+            f"Removing does not fetch it from SCARF; use {quote_control('Check now')} or "
+            f"{quote_control('Refresh queue')} first to keep it.",
         ),
         (
             "kpoint",
             2,
             "It holds 3 jobs. The results of 2 jobs being removed are not in the project yet. "
-            "Removing does not fetch them from SCARF; use 'Check now' or 'Refresh queue' first "
-            "to keep them.",
+            f"Removing does not fetch them from SCARF; use {quote_control('Check now')} or "
+            f"{quote_control('Refresh queue')} first to keep them.",
         ),
     ],
 )

@@ -34,6 +34,7 @@ from mufinder.domain.cluster import ClusterConfig
 from mufinder.app.convergence_types import ConvergenceConfig
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, ProvenanceRecord
+from mufinder.domain.text import quote_control
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState
 from mufinder.services.project_service import ProjectService
 from mufinder.services.project_summary import job_stage_key, job_stage_name
@@ -1786,9 +1787,9 @@ def test_dismissing_a_job_with_unretrieved_output_says_so(jobs_harness, tmp_path
         (
             "Dismiss job",
             "Dismiss job 'o0' from the dashboard?",
-            "The job stays in the project. Show it again with 'Show dismissed'.\n\n"
+            f"The job stays in the project. Show it again with {quote_control('Show dismissed')}.\n\n"
             "Its result is not in the project yet. Dismissing does not fetch it from SCARF; "
-            "use 'Check now' or 'Refresh queue' first to keep it.",
+            f"use {quote_control('Check now')} or {quote_control('Refresh queue')} first to keep it.",
             "Dismiss job",
         )
     ]

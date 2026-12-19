@@ -770,9 +770,17 @@ offer stays blank.
      - First slot
      - Second slot
      - Third slot
-   * - ``submitting``, ``queued``, ``retrieving``
+   * - ``queued``
      - ``Cancel``
      -
+     -
+   * - ``submitting``
+     - ``Cancel``
+     - ``Check now`` when closing cut off a cluster submission
+     -
+   * - ``retrieving``
+     - ``Cancel``
+     - ``Check now`` on a cluster job
      -
    * - ``running``
      - ``Cancel``
@@ -897,9 +905,10 @@ for the current row.
    Offered in place of ``Inspect…`` on a failed or stopped cluster job whose
    output may still be on the cluster: it could not be retrieved, its result
    could not be recorded, or MuFinder lost track of the job. It is also
-   offered on a cluster job cancelled in the project only, or whose
-   submission was cut off when MuFinder closed, which may still be running
-   there. The status tooltip says why the row offers it. MuFinder asks the scheduler about the job and, when
+   offered on a cluster job stuck ``retrieving``, cancelled in the project
+   only, or whose submission was cut off when MuFinder closed (whether active
+   or cancelled), which may still be running there. The status tooltip says why
+   the row offers it. MuFinder asks the scheduler about the job and, when
    the scheduler no longer runs it, fetches its output. When the job's cluster
    is not connected, it connects first, as ``Refresh queue`` does, asking for
    your password if the cluster profile needs one, or for a key passphrase when

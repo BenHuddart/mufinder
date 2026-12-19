@@ -971,11 +971,13 @@ Every route that continues a job applies it:
   default, or the reverse, is compared. The earlier job keeps its record.
 - A job whose row's earlier job, in the same folder, awaits its cluster's
   answer or may have output on its cluster still to retrieve into the folder,
-  is left out before any
+  or finished with a result that could not be recorded, is left out before any
   question (``without_jobs_in_another_jobs_folder``, ``Jobs not started``),
-  naming the job and the earlier job's cluster and saying to use ``Check now``
-  on the Job Dashboard, or ``Dismiss`` when its cluster can no longer be
-  checked; the rest of the selection runs. Behind it, such an earlier job
+  naming the job and the earlier job's cluster, stating accurately whether its
+  output has not been retrieved or its result has not been recorded yet, and
+  saying to use ``Check now`` on the Job Dashboard, or ``Dismiss`` when its
+  cluster can no longer be checked or the result is not wanted; the rest of the
+  selection runs. Behind it, such an earlier job
   counts as another job using the folder, so the accept step refuses to clear
   it (``Previous output not cleared``). A dismissed earlier job holds nothing
   back (``_may_still_write``): its ``Dismiss`` confirmation says its output
@@ -1175,9 +1177,17 @@ the same place down the table (``JobDashboard.slot_actions``):
      - Slot 1 (run)
      - Slot 2 (look)
      - Slot 3
-   * - submitting, queued, retrieving
+   * - queued
      - ``Cancel``
      -
+     -
+   * - submitting
+     - ``Cancel``
+     - ``Check now`` when closing cut off a cluster submission
+     -
+   * - retrieving
+     - ``Cancel``
+     - ``Check now`` on a cluster job with a remote folder
      -
    * - running
      - ``Cancel``
@@ -1297,21 +1307,23 @@ actions:
        :ref:`job-failure-reasons`), and running pristine and muon relaxations
        (their geometry progress, see :ref:`geometry-optimisation-progress`).
    * - ``Check now``
-     - ``services.job_monitoring.has_unretrieved_cluster_output``: an ended
-       cluster job with a remote folder whose reason is ``output_unavailable``
-       or ``interrupted``, that awaits a check's answer (a cut-off submission
-       or a cancel its scheduler was not told about, see :ref:`awaiting-answer`),
-       or whose result could not be recorded (``result_not_recorded``), whether
-       or not its cluster is connected. The status tooltip says which
-       (``check_now_reason``). It takes
-       ``Inspect…``'s slot. ``JobsController`` first connects to each cluster
-       ``JobExecutionController.check_now_waits_for_connection`` names, through
-       the connect path ``Refresh queue`` uses (asking for credentials when the
-       profile needs them or a sign-in failed in a way a passphrase or password
-       can change), then checks; a cluster it cannot reach is named in a
-       warning and its jobs are left as they were. Active jobs and settled ended
-       jobs are not offered it: the automatic checks and ``Refresh queue`` cover
-       them.
+     - ``services.job_monitoring.offers_check_now``: every ended cluster job
+       ``has_unretrieved_cluster_output`` accepts (a remote folder with reason
+       ``output_unavailable`` or ``interrupted``, awaiting a check's answer for
+       a cut-off submission or a cancel its scheduler was not told about, see
+       :ref:`awaiting-answer`, or whose result could not be recorded,
+       ``result_not_recorded``), plus an active cluster job with a remote
+       folder that is stuck ``retrieving`` or whose submission closing MuFinder
+       cut off (``active_submission_cut_off``), whether or not its cluster is
+       connected. The status tooltip says which (``check_now_reason``). It
+       takes ``Inspect…``'s slot. ``JobsController`` first connects to each
+       cluster ``JobExecutionController.check_now_waits_for_connection`` names,
+       through the connect path ``Refresh queue`` uses (asking for credentials
+       when the profile needs them or a sign-in failed in a way a passphrase or
+       password can change), then checks; a cluster it cannot reach is named in
+       a warning and its jobs are left as they were. Other active jobs and
+       settled ended jobs are not offered it: the automatic checks and
+       ``Refresh queue`` cover them.
    * - ``Resubmit…``
      - ``ended``, MuFinder's own, and still held by a workflow row
        (``JobsController.can_resubmit``, through

@@ -11,6 +11,7 @@ from mufinder.cluster_setup import save_cluster_configs
 from mufinder.domain.models import Job
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.cluster import SLURM_MEMORY_FIELD
+from mufinder.domain.text import quote_control
 from mufinder.services.failure_diagnosis import out_of_memory_steps
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
@@ -91,8 +92,8 @@ def test_dashboard_tooltip_names_resubmit_only_where_the_row_offers_it(
 @pytest.mark.parametrize(
     ("cluster", "memory"),
     [
-        ("SCARF", "more 'Memory per CPU (GB)'"),
-        ("Redwood", "more 'Memory per core (GB)'"),
+        ("SCARF", f"more {quote_control('Memory per CPU (GB)')}"),
+        ("Redwood", f"more {quote_control('Memory per core (GB)')}"),
         # A profile removed in cluster setup names no field, built-in name or not.
         ("SCARF-removed", "more memory for each process"),
     ],
@@ -112,8 +113,8 @@ def test_dashboard_memory_advice_names_the_field_of_the_jobs_profile(
     item = _status_item(window)
 
     assert item.toolTip() == (
-        f"Ran out of memory\n\nTo run it again, request either {memory} or more cores per "
-        "job, so each process holds less"
+        f"Ran out of memory\n\nTo run it again, request either {memory}\n"
+        "or more cores per job, so each process holds less"
     )
     window.close()
 
@@ -125,7 +126,7 @@ def test_dashboard_undiagnosed_failure_shows_its_message(qapp, tmp_path: Path) -
     item = _status_item(window)
 
     assert item.text() == "failed · process exited with code 1"
-    assert item.toolTip() == "process exited with code 1\n\nUse Inspect to see the job's logs."
+    assert item.toolTip() == "process exited with code 1\n\nUse 'Inspect…' to see the job's logs."
     window.close()
 
 

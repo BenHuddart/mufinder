@@ -18,6 +18,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.main_window import MainWindow
 from mufinder.castep_setup import CastepSetup
 from mufinder.domain.models import Structure
+from mufinder.domain.text import quote_control
 from mufinder.services.project_service import ProjectService, UnsavedChanges
 from tests.support.muon_sites import choose_page_sites
 from tests.support.main_window import answer_new_project, select_route
@@ -626,12 +627,15 @@ def test_main_window_file_helpers_cover_file_prompt_and_unique_archive(
     assert asked[-1] == ["delete", "archive", "delete_all", "archive_all", "cancel"]
     # The detail names every button shown, then what Cancel keeps.
     assert details[0] == (
-        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        f"Choose {quote_control('Delete files')} to delete those files, "
+        f"{quote_control('Move files')} to move them into a "
         "separate 'removed_from_workflow' subfolder, or 'Cancel' to keep the cutoff entry."
     )
     assert details[-1] == (
-        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
-        "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
+        f"Choose {quote_control('Delete files')} to delete those files, "
+        f"{quote_control('Move files')} to move them into a "
+        f"separate 'removed_from_workflow' subfolder, {quote_control('Delete all')} or "
+        f"{quote_control('Move all')} to do the "
         "same with these files and with all the files still to be asked about, or 'Cancel' "
         "to keep the cutoff entry."
     )

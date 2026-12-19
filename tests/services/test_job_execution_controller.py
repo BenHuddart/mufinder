@@ -10,7 +10,7 @@ from mufinder.services.job_monitoring import (
     job_status_word,
 )
 import os
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -805,6 +805,54 @@ def test_cancel_job_closes_the_active_run(tmp_path: Path) -> None:
     assert run.completed_at is not None
     assert controller.active_run_by_job == {}
     assert document.provenance[-1].action == "job_cancelled"
+    assert job.last_status_source == "local_runner"
+    assert job.last_status_message == "process cancelled"
+    assert job.last_checked_at is not None
+
+
+def test_cancel_job_replaces_stale_scheduler_poll_stamp(tmp_path: Path) -> None:
+    controller, _runner, _document_, job, _run = _cluster_setup(tmp_path, "queued")
+    earlier = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    job.last_checked_at = earlier
+    job.last_status_source = "scheduler_poll"
+    job.last_status_message = "scheduler reports PENDING"
+
+    controller.cancel_job(job.id)
+
+    assert job_status_word(job) == "cancelled"
+    assert job.last_status_source == "cancel"
+    assert job.last_status_message == "cancelled on the cluster"
+    assert job.last_checked_at is not None and job.last_checked_at > earlier
+
+
+def test_cancel_job_before_submission_records_unsubmitted_message(tmp_path: Path) -> None:
+    controller, _runner, _document_, job, _run = _cluster_setup(tmp_path, "submitting")
+    job.remote_job_id = None
+
+    controller.cancel_job(job.id)
+
+    assert job.last_status_source == "cancel"
+    assert job.last_status_message == "cancelled before submission"
+
+
+def test_check_now_waits_for_connection_includes_active_retrieving_and_cut_off_jobs(
+    tmp_path: Path,
+) -> None:
+    controller, runner, document, retrieving, _run = _cluster_setup(
+        tmp_path, "retrieving", connected=None
+    )
+    service = controller._project_service
+    cut_off = make_job("cut-off", service=service, document=document, execution_target="scarf")
+    set_job_state(cut_off, "submitting")
+    cut_off.remote_directory = _REMOTE_DIR
+    in_flight = make_job("in-flight", service=service, document=document, execution_target="scarf")
+    set_job_state(in_flight, "submitting")
+    in_flight.remote_directory = _REMOTE_DIR
+    runner.submitting.add(in_flight.id)
+
+    waiting = controller.check_now_waits_for_connection([retrieving.id, cut_off.id, in_flight.id])
+
+    assert waiting == {"scarf": [retrieving.id, cut_off.id]}
 
 
 def test_fail_job_diagnoses_castep_error_files(tmp_path: Path) -> None:
@@ -2029,7 +2077,7 @@ def test_cluster_replies_share_seed_index_but_recheck_current_folders(tmp_path: 
 def _cancelled_unsent(tmp_path: Path, *, remote_job_id: str | None = _REMOTE_ID):
     controller, runner, document, job, run = _cluster_setup(tmp_path, "running", connected=None)
     job.remote_job_id = remote_job_id
-    controller.cancel_job(job.id)
+    controller.cancel_job(job.id, stamp=False)
     assert controller.mark_cancel_not_sent(job.id) is True
     return controller, runner, document, job, run
 

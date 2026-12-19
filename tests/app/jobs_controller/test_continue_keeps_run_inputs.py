@@ -43,6 +43,7 @@ from mufinder.app.workflow_parameters import structure_species_options
 from mufinder.castep_io.input_diff import JobInputTexts, diff_job_inputs, read_job_inputs
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import muon_relaxation_calc_type
+from mufinder.domain.text import quote_control
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure, utc_now
 from mufinder.services.job_monitoring import CANCEL_NOT_SENT_SOURCE
@@ -995,8 +996,8 @@ def test_run_does_not_offer_continue_when_the_jobs_inputs_are_missing(
     assert prompt[2].startswith(
         "'pristine_relax_row_1' cannot continue: the input files of its run could not be read "
         "or its new ones built, so they cannot be compared.\n\n"
-        "Start again deletes the previous output, including the checkpoint, and rebuilds the "
-        "inputs from the row."
+        f"{quote_control('Start again')} deletes the previous output, including the checkpoint, "
+        "and rebuilds the inputs from the row."
     )
     assert submitted == []
     assert ran.job.status is JobStatus.ENDED
@@ -1067,8 +1068,8 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
         f"Start '{subject}' again?",
         f"'{label}' cannot continue: its {named} changed since its run, and CASTEP would keep "
         "the checkpoint's values.\n\n"
-        "Start again deletes the previous output, including the checkpoint, and rebuilds the "
-        "inputs from the row.",
+        f"{quote_control('Start again')} deletes the previous output, including the checkpoint, "
+        "and rebuilds the inputs from the row.",
         "Start again",
     )
     assert kwargs == {"detailed_text": ""}
@@ -1350,7 +1351,7 @@ def test_a_cluster_job_run_locally_without_a_local_checkpoint_asks_before_cleari
     assert prompt == (
         "Run again",
         "Start 'pristine_relax_row_1' again?",
-        "Start again deletes the previous output and rebuilds the inputs from the row.",
+        f"{quote_control('Start again')} deletes the previous output and rebuilds the inputs from the row.",
         "Start again",
     )
     if start_again:
@@ -1494,8 +1495,8 @@ def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_name
             "output on Cluster A that has not been retrieved into its folder. No files were "
             "changed.",
             (
-                "On the Job Dashboard, select the earlier job and choose 'Check now', then run the "
-                "row again.",
+                f"On the Job Dashboard, select the earlier job and choose "
+                f"{quote_control('Check now')}, then run the row again.",
                 "If its cluster can no longer be checked, select the earlier job and choose "
                 "'Dismiss', then run the row again.",
             ),
@@ -1504,6 +1505,51 @@ def test_a_row_whose_earlier_job_may_still_write_its_folder_is_left_out_and_name
     ]
     assert submitted == [[muonium.job]]
     assert (positive.job_dir / f"{positive.seed}.check").is_file()
+    positive.window.close()
+
+
+def test_a_row_whose_earlier_job_result_was_not_recorded_says_result_not_recorded(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Distinguish retrieved-but-unrecorded output from output not yet retrieved."""
+
+    from mufinder.services.job_monitoring import RESULT_NOT_RECORDED_PREFIX
+
+    ran = _run_rows(tmp_path, "muon")
+    positive, muonium = ran["positivemuon:Site 1"], ran["muonium:Site 1"]
+    _configure_on_page(monkeypatch, positive, {"cut_off_energy": ValueWithUnit(700.0, "eV")})
+    positive.job.execution_target = "Cluster A"
+    positive.job.remote_directory = "/remote/site_1"
+    positive.job.status = JobStatus.ENDED
+    positive.job.end_reason = EndReason.UNKNOWN
+    positive.job.error_message = f"{RESULT_NOT_RECORDED_PREFIX}: disk full"
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "continue")
+    shown: list[tuple] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, *warning, **kwargs: shown.append((*warning, kwargs.get("details"))),
+    )
+    submitted = fake_local_submission(positive.window, monkeypatch)
+
+    _run_on_page(positive, muonium)
+
+    assert shown == [
+        (
+            "Jobs not started",
+            "'Site 1 (positive muon)' was not started: an earlier job of its row finished on "
+            "Cluster A, and its result has not been recorded yet. No files were changed.",
+            (
+                f"On the Job Dashboard, select the earlier job and choose "
+                f"{quote_control('Check now')} to record its result, then run the row again.",
+                "If you do not want to keep that result, or its cluster can no longer be "
+                "checked, select the earlier job and choose 'Dismiss', then run the row again.",
+            ),
+            "Site 1 (positive muon): earlier job on Cluster A (result not recorded)",
+        )
+    ]
+    assert "has not been retrieved into its folder" not in shown[0][1]
+    assert submitted == [[muonium.job]]
     positive.window.close()
 
 
@@ -1662,7 +1708,8 @@ def test_a_row_bound_again_to_a_local_job_asks_before_clearing_a_later_cluster_r
 
     ((prompt, _kwargs),) = asked
     assert (
-        prompt[2] == "Start again deletes the previous output and rebuilds the inputs from the row."
+        prompt[2]
+        == f"{quote_control('Start again')} deletes the previous output and rebuilds the inputs from the row."
     )
     assert (ran.job_dir / f"{ran.seed}.castep").is_file() is not start_again
     ran.window.close()
@@ -1741,8 +1788,8 @@ def test_run_continues_the_jobs_that_can_and_says_which_start_again(
     assert (
         "'Site 1 (muonium)' cannot continue: its functional changed since its run, and CASTEP "
         "would keep "
-        "the checkpoint's values. Continue and Start again both start it again, deleting its "
-        "checkpoint."
+        f"the checkpoint's values. 'Continue' and {quote_control('Start again')} both start it "
+        "again, deleting its checkpoint."
     ) in str(question["detail"])
     # A checkpoint would be deleted, so Cancel is the default.
     assert question["default"] == "cancel"
@@ -1845,7 +1892,8 @@ def test_the_run_again_question_counts_each_groups_charge_states(
     assert detail[0] == "1 μ⁺, 1 Mu"
     assert detail[3] == (
         "2 jobs cannot continue: settings changed since their runs (cutoff energy and functional), "
-        "and CASTEP would keep the checkpoints' values. Continue and Start again both start them "
+        f"and CASTEP would keep the checkpoints' values. 'Continue' and "
+        f"{quote_control('Start again')} both start them "
         "again, deleting their checkpoints. 1 μ⁺, 1 Mu"
     )
     assert detail[4] == "2 other jobs have no checkpoint and start again. 1 Mu, 1 other"
@@ -1870,7 +1918,7 @@ def test_the_run_again_question_says_a_continued_relaxation_keeps_its_inputs(
     ran.controller().submit([ran.key], target="local")
 
     (detail,) = details
-    assert "Continue keeps the previous run's files and inputs" in detail
+    assert "'Continue' keeps the previous run's files and inputs" in detail
     assert "a changed project default does not" in detail
     ran.window.close()
 

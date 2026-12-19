@@ -988,16 +988,46 @@ class JobExecutionController:
             job.error_message = message
         return LifecycleUpdate(job=job, changed=True)
 
-    def cancel_job(self, job_id: UUID) -> LifecycleUpdate:
-        """End a defined or active job as cancelled and record a terminal provenance event."""
+    def cancel_job(
+        self,
+        job_id: UUID,
+        *,
+        source: str | None = None,
+        status_message: str | None = None,
+        stamp: bool = True,
+    ) -> LifecycleUpdate:
+        """End a defined or active job as cancelled and record a terminal provenance event.
+
+        When ``stamp`` is true (the default), replaces any earlier monitor
+        metadata with this cancellation's own stamp so a cancelled job does not
+        keep a stale scheduler poll or runner message in its tooltip. Callers
+        that already recorded a check's observation or that are about to stamp
+        :meth:`mark_cancel_not_sent` pass ``stamp=False``.
+        """
 
         job = self._job_for_id(job_id)
         if job is None:
             return LifecycleUpdate()
 
+        was_unsubmitted = job.status == JobStatus.DEFINED or (
+            job.activity == JobActivity.SUBMITTING and not (job.remote_job_id or "").strip()
+        )
         if job.status in {JobStatus.DEFINED, JobStatus.ACTIVE}:
             self._project_service.end_job(job, EndReason.CANCELLED)
 
+        if stamp:
+            if is_cluster_job(job):
+                resolved_source = source or "cancel"
+                default_message = (
+                    "cancelled before submission" if was_unsubmitted else "cancelled on the cluster"
+                )
+                resolved_message = status_message or default_message
+            else:
+                resolved_source = source or "local_runner"
+                resolved_message = status_message or "process cancelled"
+            self._stamp_monitor_metadata(job, source=resolved_source, message=resolved_message)
+
+        self._markers.pop(job.id, None)
         self._close_active_run(job, self.run_for_job(job_id), JobStatus.ENDED, "job_cancelled")
         return LifecycleUpdate(job=job, changed=True, journal_changed=True)
 
@@ -1207,7 +1237,7 @@ class JobExecutionController:
             )
         if target == JobStatus.ENDED:
             if decision.end_reason == EndReason.CANCELLED:
-                return self.cancel_job(job.id)
+                return self.cancel_job(job.id, stamp=False)
             if decision.end_reason in STOPPED_END_REASONS:
                 return self._stop_job(job, decision, source=source, mark_started=not cluster)
             return self.fail_job(
@@ -1612,11 +1642,11 @@ class JobExecutionController:
         return job.status == JobStatus.ENDED and self._job_output_directory(job) is not None
 
     def check_now_waits_for_connection(self, job_ids: Sequence[UUID]) -> dict[str, list[UUID]]:
-        """Return the ended cluster jobs ``Check now`` can look at once their cluster is connected.
+        """Return the cluster jobs ``Check now`` can look at once their cluster is connected.
 
-        They are the jobs in ``job_ids`` with a remote folder whose cluster is
-        not the connected one, grouped by cluster name (as the job records it,
-        first seen first).
+        They are the active (not currently submitting) or ended cluster jobs in
+        ``job_ids`` with a remote folder whose cluster is not the connected
+        one, grouped by cluster name (as the job records it, first seen first).
         """
 
         document = self._document_getter()
@@ -1629,7 +1659,8 @@ class JobExecutionController:
             if (
                 job is None
                 or not is_cluster_job(job)
-                or job.status != JobStatus.ENDED
+                or job.status not in {JobStatus.ACTIVE, JobStatus.ENDED}
+                or self._is_submitting(job.id)
                 or not (job.remote_directory or "").strip()
                 or self._connected_to_cluster_of(job)
             ):

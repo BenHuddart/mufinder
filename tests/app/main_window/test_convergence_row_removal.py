@@ -32,6 +32,7 @@ import mufinder.app.main_window as main_window_module
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.domain.text import quote_control
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.convergence_sweeps import drop_convergence_sweep
 from mufinder.services.job_file_cleanup import JobFileCleanup
@@ -879,7 +880,8 @@ def test_scope_question_combines_cancelled_and_kept_jobs_without_reconfirming(
 #: The warning a removal gives for a job whose output may still be on its cluster.
 UNRETRIEVED = (
     "The result of 1 job being removed is not in the project yet. Removing does not fetch it "
-    "from SCARF; use 'Check now' or 'Refresh queue' first to keep it."
+    f"from SCARF; use {quote_control('Check now')} or {quote_control('Refresh queue')} "
+    "first to keep it."
 )
 
 
@@ -1385,7 +1387,8 @@ def test_a_removal_with_a_repeated_and_an_unreadable_row_counts_every_row(
     # One folder to ask about: no 'Delete all' or 'Move all'.
     assert [key for key, _label in asked[0]["choices"]] == ["delete", "archive", "cancel"]
     assert asked[0]["detail"] == (
-        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        f"Choose {quote_control('Delete files')} to delete those files, "
+        f"{quote_control('Move files')} to move them into a "
         f"separate 'removed_from_workflow' subfolder, {_several_rows_keep(kind)}"
     )
     assert page.view._table.rowCount() == rows_before - 3
@@ -1441,8 +1444,10 @@ def test_the_file_questions_name_every_button_and_say_which_row_of_how_many(
     assert all(
         prompt["detail"]
         == (
-            "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
-            "separate 'removed_from_workflow' subfolder, 'Delete all' or 'Move all' to do the "
+            f"Choose {quote_control('Delete files')} to delete those files, "
+            f"{quote_control('Move files')} to move them into a "
+            f"separate 'removed_from_workflow' subfolder, {quote_control('Delete all')} or "
+            f"{quote_control('Move all')} to do the "
             "same with these files and with all the files still to be asked about, "
             f"{_several_rows_keep(kind)}"
         )
@@ -1465,7 +1470,8 @@ def test_the_file_question_for_one_row_names_its_buttons_and_no_position(
     wording = WORDING[kind]
     assert [prompt["text"] for prompt in asked] == [wording["text"].format(folder=folder.name)]
     assert asked[0]["detail"] == (
-        "Choose 'Delete files' to delete those files, 'Move files' to move them into a "
+        f"Choose {quote_control('Delete files')} to delete those files, "
+        f"{quote_control('Move files')} to move them into a "
         f"separate 'removed_from_workflow' subfolder, {wording['keep']}"
     )
 

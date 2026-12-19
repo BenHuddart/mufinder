@@ -25,6 +25,7 @@ from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.models import Job, utc_now
+from mufinder.domain.text import quote_control
 from mufinder.services.cluster_runner import ClusterJobRunner, QueueCheckSnapshot
 from mufinder.services.job_reconcile import (
     NO_JOB_ID_MARKER,
@@ -655,8 +656,9 @@ def test_a_cancel_the_cluster_never_received_offers_check_now(simulated, tmp_pat
     assert job_status_word(job) == "cancelled"
     assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "Check now", "✕")
     assert (
-        "Cancelled in the project only: SCARF was not told, so the job may still be "
-        "running there. Use 'Check now' to find out."
+        "Cancelled in the project only: SCARF was not told,\n"
+        "so the job may still be running there.\n"
+        f"Use {quote_control('Check now')} to find out."
     ) in _status_tooltip(window, job)
     # The project has nothing else on a cluster, yet Refresh Queue stays.
     assert _refresh_queue_shown(window)
@@ -864,8 +866,9 @@ def _cut_off(document, service, tmp_path: Path, window: MainWindow, *, remote_jo
 
 
 _CUT_OFF_REASON = (
-    "Its submission was cut off while MuFinder was closing; it may be running on SCARF. "
-    "Use 'Check now' to find out."
+    "Its submission was cut off while MuFinder was closing;\n"
+    "it may be running on SCARF.\n"
+    f"Use {quote_control('Check now')} to find out."
 )
 
 
@@ -901,7 +904,7 @@ def test_a_cut_off_submission_the_scheduler_answers_for_is_settled(
 
     assert job_status_word(job) == "cancelled"
     assert row_actions(window, job_row(window, job.id)) == ("Resubmit…", "", "✕")
-    assert "Use 'Check now'" not in _status_tooltip(window, job)
+    assert f"Use {quote_control('Check now')}" not in _status_tooltip(window, job)
     assert not _refresh_queue_shown(window)
 
 
@@ -915,7 +918,7 @@ def test_a_job_whose_result_was_not_recorded_says_why_it_offers_check_now(
     tooltip = _status_tooltip(window, job)
 
     assert (
-        "The job finished, but MuFinder could not record its result. Use 'Check now' to "
-        "record it from the output on SCARF."
+        "The job finished, but MuFinder could not record its result.\n"
+        f"Use {quote_control('Check now')} to record it from the output on SCARF."
     ) in tooltip
-    assert "Use Inspect" not in tooltip
+    assert f"Use {quote_control('Inspect…')}" not in tooltip

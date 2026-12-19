@@ -10,6 +10,7 @@ from mufinder.castep_io.output_parser import CastepMemoryReport
 from mufinder.domain.cluster import ADDQUEUE_MEMORY_FIELD, SLURM_MEMORY_FIELD
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import Job
+from mufinder.domain.text import quote_control
 from mufinder.services.failure_diagnosis import (
     failure_log_excerpt,
     EXCERPT_TAIL_BYTES,
@@ -22,9 +23,11 @@ from mufinder.services.failure_diagnosis import (
     NO_STATED_CAUSE,
     NO_RECORDED_CAUSE_HEADLINE,
     NO_STATED_CAUSE_HEADLINE,
+    PARTIAL_UNREADABLE_LOGS_HEADLINE,
     RETRIEVAL_FAILURE_PREFIX,
     UNDIAGNOSED_HEADLINE,
     UNDIAGNOSED_SUMMARY,
+    UNREADABLE_LOGS_HEADLINE,
     failure_status_reason,
     FailureDiagnosis,
     diagnose_failure,
@@ -806,14 +809,14 @@ _NEITHER = {"can_resubmit": False, "can_continue": False}
             True,
             {**_RESUBMIT_ONLY, "memory_field": SLURM_MEMORY_FIELD},
             _OUT_OF_MEMORY_LEAD,
-            ("more 'Memory per CPU (GB)'", _MORE_CORES),
+            (f"more {quote_control(SLURM_MEMORY_FIELD)}", _MORE_CORES),
         ),
         (
             EndReason.OUT_OF_MEMORY,
             True,
             {**_RESUBMIT_ONLY, "memory_field": ADDQUEUE_MEMORY_FIELD},
             _OUT_OF_MEMORY_LEAD,
-            ("more 'Memory per core (GB)'", _MORE_CORES),
+            (f"more {quote_control(ADDQUEUE_MEMORY_FIELD)}", _MORE_CORES),
         ),
         # A profile that is gone names no field.
         (
@@ -831,7 +834,7 @@ _NEITHER = {"can_resubmit": False, "can_continue": False}
             True,
             _RESUBMIT_ONLY,
             "To run it again:",
-            ("'Resubmit…' with a longer 'Maximum runtime'",),
+            (f"{quote_control('Resubmit…')} with a longer {quote_control('Maximum runtime')}",),
         ),
         (
             EndReason.WALLTIME,
@@ -839,8 +842,8 @@ _NEITHER = {"can_resubmit": False, "can_continue": False}
             _BOTH,
             "To run it again, either:",
             (
-                "'Resubmit…' with a longer 'Maximum runtime'",
-                "'Continue relaxation…' to change its parameters as well",
+                f"{quote_control('Resubmit…')} with a longer {quote_control('Maximum runtime')}",
+                f"{quote_control('Continue relaxation…')} to change its parameters as well",
             ),
         ),
         (EndReason.WALLTIME, True, _NEITHER, "", ()),
@@ -887,7 +890,10 @@ def test_next_steps_name_only_what_applies_to_the_job(
 #: The most words the cause and next step of a Status tooltip may take.
 _TOOLTIP_WORD_LIMIT = 25
 
-_RESUBMIT_FOR_LONGER = "To run it again: 'Resubmit…' with a longer 'Maximum runtime'"
+_RESUBMIT_FOR_LONGER = (
+    f"To run it again: {quote_control('Resubmit…')} with a longer "
+    f"{quote_control('Maximum runtime')}"
+)
 _RESULT_NOT_RECORDED = f"{RESULT_NOT_RECORDED_PREFIX}: disk full"
 
 
@@ -901,8 +907,8 @@ _TOOLTIP_CASES = [
         True,
         "Scheduler reported the job as OUT_OF_MEMORY.",
         "Ran out of memory",
-        "To run it again, request either more 'Memory per CPU (GB)' or more cores per job, "
-        "so each process holds less",
+        f"To run it again, request either more {quote_control(SLURM_MEMORY_FIELD)} or more "
+        "cores per job, so each process holds less",
     ),
     (EndReason.OUT_OF_MEMORY, False, True, None, "Ran out of memory", ""),
     (
@@ -1070,3 +1076,114 @@ def test_details_never_show_nul_characters(tmp_path: Path) -> None:
     assert report.headline == "Error in parameters file"
     assert all("\0" not in text for _label, text in report.details)
     assert report.details[0] == ("Recorded message", OPEN_MPI_ABORT_NOTICE.strip())
+
+
+@pytest.mark.parametrize(
+    "incidental",
+    [
+        "Loading castep/24.1\n",
+        "Lmod is automatically replacing 'gcc/11' with 'gcc/12'.\n",
+        "Warning: permanently added 'node01' to the list of known hosts.\n",
+        "Note: The following floating-point exceptions are signalling: IEEE_UNDERFLOW_FLAG\n",
+        "srun: Job step aborted: Waiting up to 32 seconds for job step to finish.\n",
+        f"{OPEN_MPI_ABORT_NOTICE}\n",
+        "Running on host node01\n",
+    ],
+    ids=[
+        "module-load",
+        "lmod-replace",
+        "warning",
+        "fortran-note",
+        "srun-aborted",
+        "openmpi-abort-boilerplate",
+        "plain-info",
+    ],
+)
+def test_incidental_err_lines_are_not_promoted_to_headline(tmp_path: Path, incidental: str) -> None:
+    job = _job()
+    err = _write(tmp_path / f"{job.label}.err", incidental)
+
+    diagnosis = diagnose_failure(None, [err])
+    report = failed_job_report(job, diagnosis, tmp_path, job.label)
+
+    assert diagnosis.reason is None
+    assert report.headline == UNDIAGNOSED_HEADLINE
+    assert any(label == "Log excerpt" and f"[{err.name}]" in text for label, text in report.details)
+
+
+def test_real_error_line_after_incidental_chatter_and_numbered_err_priority(tmp_path: Path) -> None:
+    stderr = _write(
+        tmp_path / "seed.err",
+        "Loading castep/24.1\nWarning: old module\nfatal error in setup\n",
+    )
+    diagnosis = diagnose_failure(None, [stderr])
+    assert diagnosis == FailureDiagnosis(
+        reason=EndReason.CASTEP_ERROR,
+        evidence="fatal error in setup",
+        evidence_source="seed.err",
+    )
+
+    # Numbered CASTEP rank error files outrank generic job stderr.
+    rank_err = _write(tmp_path / "seed.0001.err", "Error in parameters: bad keyword\n")
+    ranked = diagnose_failure(None, [stderr, rank_err])
+    assert ranked == FailureDiagnosis(
+        reason=EndReason.CASTEP_ERROR,
+        evidence="Error in parameters: bad keyword",
+        evidence_source="seed.0001.err",
+    )
+
+
+def test_unreadable_log_surfaces_in_headline_and_facts_instead_of_no_cause_found(
+    tmp_path: Path,
+) -> None:
+    job = _job()
+    job.submitted_at = _SUBMITTED
+    log = _write(tmp_path / "slurm-2222.out", "text\n")
+    modified = (_SUBMITTED + timedelta(hours=1)).timestamp()
+    os.utime(log, (modified, modified))
+    log.chmod(0)
+    try:
+        if os.access(log, os.R_OK):
+            pytest.skip("this user can read a file with no read permission")
+        report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
+    finally:
+        log.chmod(0o644)
+
+    assert report.headline == UNREADABLE_LOGS_HEADLINE
+    assert report.headline != UNDIAGNOSED_HEADLINE
+    assert ("Log", "Could not read slurm-2222.out: permission denied") in report.facts
+    assert any(
+        label == "Log excerpt" and text.startswith("[slurm-2222.out]\nCould not read file")
+        for label, text in report.details
+    )
+
+
+def test_partially_unreadable_logs_report_partial_headline_and_fact(tmp_path: Path) -> None:
+    job = _job()
+    job.submitted_at = _SUBMITTED
+    readable = _write(tmp_path / f"{job.label}.err", "Loading castep/24.1\n")
+    blocked = _write(tmp_path / "slurm-2222.out", "oom\n")
+    job.remote_job_id = "2222"
+    modified = (_SUBMITTED + timedelta(hours=1)).timestamp()
+    os.utime(readable, (modified, modified))
+    os.utime(blocked, (modified, modified))
+    blocked.chmod(0)
+    try:
+        if os.access(blocked, os.R_OK):
+            pytest.skip("this user can read a file with no read permission")
+        report = failed_job_report(job, FailureDiagnosis(), tmp_path, job.label)
+    finally:
+        blocked.chmod(0o644)
+
+    assert report.headline == PARTIAL_UNREADABLE_LOGS_HEADLINE
+    assert ("Log", "Could not read slurm-2222.out: permission denied") in report.facts
+
+
+def test_inspect_logs_step_quotes_control_name_and_scheduler_headline_is_english() -> None:
+    assert INSPECT_LOGS_STEP == "Use 'Inspect…' to see the job's logs."
+    assert failure_headline(FailureDiagnosis(), "Scheduler reported the job as BOOT_FAIL.") == (
+        "The scheduler reported a node boot failure."
+    )
+    assert failure_headline(FailureDiagnosis(), "Scheduler reported the job as DEADLINE.") == (
+        "The scheduler reported that the job missed its deadline."
+    )

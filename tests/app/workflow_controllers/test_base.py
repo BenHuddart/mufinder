@@ -20,6 +20,7 @@ import pytest
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
+from mufinder.domain.text import quote_control
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -1326,7 +1327,8 @@ def test_a_row_whose_files_cannot_be_updated_stays_and_the_others_go(
 
 _STRANDED_NOTE = (
     "The {result} of {count} being removed {verb} not in the project yet. Removing does not "
-    "fetch {them} from SCARF; use 'Check now' or 'Refresh queue' first to keep {them}."
+    f"fetch {{them}} from SCARF; use {quote_control('Check now')} or "
+    f"{quote_control('Refresh queue')} first to keep {{them}}."
 )
 
 

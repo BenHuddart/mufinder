@@ -9,11 +9,13 @@ import pytest
 
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
+from mufinder.domain.text import quote_control
 from mufinder.services.job_monitoring import (
     CANCEL_NOT_SENT_SOURCE,
     RESULT_NOT_RECORDED_PREFIX,
     STALENESS_THRESHOLD_SECONDS,
     SUBMISSION_CUT_OFF_SOURCE,
+    active_submission_cut_off,
     awaits_cluster_answer,
     check_now_reason,
     cancel_not_sent_to_cluster,
@@ -29,8 +31,10 @@ from mufinder.services.job_monitoring import (
     jobs_in_states,
     last_check_message_text,
     last_check_source_text,
+    offers_check_now,
     parse_scheduler_elapsed_seconds,
     removal_unretrieved_note,
+    scheduler_report_sentence,
     submission_cut_off_message,
     unretrieved_output_note,
 )
@@ -173,7 +177,7 @@ def test_unretrieved_note_says_its_only_when_the_prompt_is_about_one_job() -> No
     job = _orphaned("a")
     assert unretrieved_output_note([job]) == (
         "Its result is not in the project yet. Dismissing does not fetch it from scarf; use "
-        "'Check now' or 'Refresh queue' first to keep it."
+        f"{quote_control('Check now')} or {quote_control('Refresh queue')} first to keep it."
     )
     # The same job dismissed in a prompt that also cancels others.
     note = unretrieved_output_note([job], prompt_job_count=3)
@@ -258,7 +262,7 @@ def test_a_cancel_the_scheduler_never_received_leaves_state_to_fetch() -> None:
     assert awaits_cluster_answer(job) is True
     assert check_now_reason(job) == (
         "Cancelled in the project only: scarf was not told, so the job may still be "
-        "running there. Use 'Check now' to find out."
+        f"running there. Use {quote_control('Check now')} to find out."
     )
     assert unretrieved_output_note([job]).startswith("Its result is not in the project yet.")
 
@@ -297,7 +301,9 @@ def test_an_unsent_cancel_needs_a_folder_to_check() -> None:
 def test_unretrieved_note_points_to_check_now_and_refresh_queue() -> None:
     note = unretrieved_output_note([_orphaned("a")])
 
-    assert note.endswith("use 'Check now' or 'Refresh queue' first to keep it.")
+    assert note.endswith(
+        f"use {quote_control('Check now')} or {quote_control('Refresh queue')} first to keep it."
+    )
 
 
 def test_unretrieved_note_names_the_action_it_warns_about() -> None:
@@ -305,7 +311,8 @@ def test_unretrieved_note_names_the_action_it_warns_about() -> None:
 
     assert unretrieved_output_note(jobs) == (
         "The results of 2 of these jobs are not in the project yet. Dismissing does not fetch "
-        "them from scarf; use 'Check now' or 'Refresh queue' first to keep them."
+        f"them from scarf; use {quote_control('Check now')} or {quote_control('Refresh queue')} "
+        "first to keep them."
     )
     assert "Resetting does not fetch them" in unretrieved_output_note(jobs, action="Resetting")
 
@@ -339,7 +346,10 @@ def test_a_removal_warns_of_output_left_on_a_cluster(words, expected) -> None:
     assert note.startswith(expected)
     assert ("Removing does not fetch" in note) is bool(expected)
     if expected:
-        assert "from SCARF; use 'Check now' or 'Refresh queue' first" in note
+        assert (
+            f"from SCARF; use {quote_control('Check now')} or "
+            f"{quote_control('Refresh queue')} first"
+        ) in note
 
 
 @pytest.mark.parametrize(
@@ -426,7 +436,7 @@ def test_a_job_whose_submission_closing_cut_off_may_have_output_on_its_cluster()
     assert awaits_cluster_answer(job)
     assert check_now_reason(job) == (
         "Its submission was cut off while MuFinder was closing; it may be running on scarf. "
-        "Use 'Check now' to find out."
+        f"Use {quote_control('Check now')} to find out."
     )
     job.remote_directory = None
     assert not has_unretrieved_cluster_output(job)
@@ -454,8 +464,8 @@ def test_a_result_not_recorded_names_check_now_as_the_way_to_record_it() -> None
 
     assert not awaits_cluster_answer(job)
     assert check_now_reason(job) == (
-        "The job finished, but MuFinder could not record its result. Use 'Check now' to "
-        "record it from the output on scarf."
+        f"The job finished, but MuFinder could not record its result. Use "
+        f"{quote_control('Check now')} to record it from the output on scarf."
     )
     assert check_now_reason(_orphaned("lost")) == ""
 
@@ -581,6 +591,30 @@ def test_last_check_source_is_said_in_words(source, words) -> None:
     ("message", "sentence"),
     [
         ("scheduler reports QUEUED", "The scheduler reported the job as queued."),
+        ("scheduler reports QUEUED again", "The scheduler reported the job as queued again."),
+        ("scheduler reports RUNNING again", "The scheduler reported the job as running again."),
+        ("scheduler reports TIMEOUT", "The scheduler reported that the job timed out."),
+        ("scheduler reports TIMED_OUT", "The scheduler reported that the job timed out."),
+        (
+            "missing from scheduler queue; scheduler accounting reports TIMEOUT",
+            "Missing from scheduler queue; the scheduler's accounting reported that the job timed out.",
+        ),
+        ("scheduler reports NODE_FAIL", "The scheduler reported a node failure."),
+        ("scheduler reports BOOT_FAIL", "The scheduler reported a node boot failure."),
+        ("scheduler reports DEADLINE", "The scheduler reported that the job missed its deadline."),
+        ("scheduler reports PREEMPTED", "The scheduler reported the job as preempted."),
+        ("scheduler reports CANCELLED", "The scheduler reported the job as cancelled."),
+        ("scheduler reports CANCELED", "The scheduler reported the job as cancelled."),
+        ("scheduler reports FAILED", "The scheduler reported the job as failed."),
+        ("scheduler reports STAGE_OUT", "The scheduler reported the job as staging out."),
+        ("scheduler reports SIGNALING", "The scheduler reported the job as signalling."),
+        ("scheduler reports REQUEUE_HOLD", "The scheduler reported the job as requeued and held."),
+        (
+            "scheduler reports RESV_DEL_HOLD",
+            "The scheduler reported the job as held after its reservation was deleted.",
+        ),
+        ("scheduler reports SPECIAL_EXIT", "The scheduler reported a special exit."),
+        ("scheduler reports NOT_LISTED", "The scheduler did not list the job."),
         (
             "missing from scheduler queue; scheduler accounting reports OUT_OF_MEMORY",
             "Missing from scheduler queue; the scheduler's accounting reported the job as "
@@ -592,3 +626,59 @@ def test_last_check_source_is_said_in_words(source, words) -> None:
 )
 def test_last_check_message_is_a_sentence_without_raw_states(message, sentence) -> None:
     assert last_check_message_text(message) == sentence
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "Scheduler reported the job as TIMEOUT.",
+            "The scheduler reported that the job timed out.",
+        ),
+        ("Scheduler reported the job as NODE_FAIL.", "The scheduler reported a node failure."),
+        ("Scheduler reported the job as BOOT_FAIL.", "The scheduler reported a node boot failure."),
+        (
+            "Scheduler reported the job as DEADLINE.",
+            "The scheduler reported that the job missed its deadline.",
+        ),
+        (
+            "Scheduler reported the job as PREEMPTED.",
+            "The scheduler reported the job as preempted.",
+        ),
+        ("SCF did not converge", "SCF did not converge"),
+    ],
+)
+def test_scheduler_report_sentence_rewrites_raw_scheduler_states(raw: str, expected: str) -> None:
+    assert scheduler_report_sentence(raw) == expected
+
+
+def test_offers_check_now_covers_retrieving_and_active_cut_off_cluster_jobs() -> None:
+    retrieving = _job(status="retrieving", remote_directory="/remote/a")
+    assert offers_check_now(retrieving) is True
+    assert check_now_reason(retrieving) == (
+        f"Retrieving output from scarf. Use {quote_control('Check now')} to check again."
+    )
+    assert offers_check_now(_job(status="retrieving", remote_directory=None)) is False
+    assert (
+        offers_check_now(_job(status="retrieving", execution_target="local", remote_directory="/r"))
+        is False
+    )
+
+    cut_off = _job(
+        status="submitting",
+        remote_directory="/remote/a",
+        remote_job_id=None,
+        last_status_source=SUBMISSION_CUT_OFF_SOURCE,
+    )
+    cut_off.last_status_message = submission_cut_off_message(cut_off)
+    assert active_submission_cut_off(cut_off) is True
+    assert offers_check_now(cut_off) is True
+    assert check_now_reason(cut_off) == (
+        "Its submission was cut off while MuFinder was closing; it may be running on scarf. "
+        f"Use {quote_control('Check now')} to find out."
+    )
+
+    # An ordinary submitting, queued or running job does not offer Check now.
+    assert offers_check_now(_job(status="submitting", remote_directory="/remote/a")) is False
+    assert offers_check_now(_job(status="queued", remote_directory="/remote/a")) is False
+    assert offers_check_now(_job(status="running", remote_directory="/remote/a")) is False

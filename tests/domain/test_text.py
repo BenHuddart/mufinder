@@ -14,9 +14,11 @@ from mufinder.domain.text import (
     listed,
     natural_sort_key,
     plural,
+    quote_control,
     space_group_text,
     submission_failures_summary,
     supercell_text,
+    wrap_tooltip_text,
 )
 
 
@@ -245,3 +247,38 @@ def test_supercell_text_formats_unit_diagonal_and_custom_matrices(
     matrix, kwargs: dict[str, object], expected: str
 ) -> None:
     assert supercell_text(matrix, **kwargs) == expected
+
+
+def test_quote_control_uses_non_breaking_spaces_inside_single_quotes() -> None:
+    assert quote_control("Inspect…") == "'Inspect…'"
+    assert quote_control("Check now") == "'Check\u00a0now'"
+    assert quote_control("Memory per CPU (GB)") == "'Memory\u00a0per\u00a0CPU\u00a0(GB)'"
+
+
+def test_wrap_tooltip_text_keeps_short_lines_and_wraps_long_ones_cleanly() -> None:
+    assert wrap_tooltip_text("") == ""
+    short = "Last checked: 2 min ago, from the cluster's queue\nThe scheduler reported the job as running."
+    assert wrap_tooltip_text(short) == short
+
+    # Multi-sentence lines split cleanly between sentences and never break NBSP control names.
+    check_now = quote_control("Check now")
+    multi = (
+        f"The job finished, but MuFinder could not record its result. "
+        f"Use {check_now} to record it from the output on SCARF."
+    )
+    assert wrap_tooltip_text(multi) == (
+        "The job finished, but MuFinder could not record its result.\n"
+        f"Use {check_now} to record it from the output on SCARF."
+    )
+
+    # Long single sentences prefer clause or conjunction breaks and keep quoted controls intact.
+    mem = quote_control("Memory per CPU (GB)")
+    oom = f"Ran out of memory\n\nTo run it again, request either more {mem} or more cores per job, so each process holds less"
+    wrapped_oom = wrap_tooltip_text(oom)
+    assert wrapped_oom == (
+        "Ran out of memory\n\n"
+        f"To run it again, request either more {mem}\n"
+        "or more cores per job, so each process holds less"
+    )
+    assert all(len(line) <= 72 for line in wrapped_oom.splitlines())
+    assert mem in wrapped_oom

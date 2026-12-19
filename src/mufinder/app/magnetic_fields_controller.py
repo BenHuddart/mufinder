@@ -47,7 +47,7 @@ from mufinder.domain.models import (
     MagneticFieldRow,
     magnetic_field_row_owner,
 )
-from mufinder.domain.text import plural
+from mufinder.domain.text import plural, quote_control
 from mufinder.science.ase_bridge import host_elements
 from mufinder.science.magnetic_fields import MagneticFieldError
 from mufinder.science.magnetic_structure import MagneticStructureError, MagneticStructureModel
@@ -919,7 +919,7 @@ class MagneticFieldsController(QObject):
         elif failed_count:
             self._deps.show_status(
                 f"Magnetic field calculation failed for {plural(failed_count, 'row')}. "
-                "Use Inspect failure to see details."
+                f"Use {quote_control('Inspect failure')} to see details."
             )
         elif succeeded_count:
             self._deps.show_status(
