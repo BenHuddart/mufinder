@@ -66,7 +66,7 @@ class _PinnedPlotWidget(QWidget):
         )
         layout_engine = self._figure.get_layout_engine()
         if layout_engine is not None:
-            layout_engine.set(w_pad=0.02, h_pad=0.02, hspace=0.04, wspace=0.03)
+            layout_engine.set(w_pad=0.06, h_pad=0.04, hspace=0.04, wspace=0.03)
         self.setMinimumHeight(280)
 
         layout = QVBoxLayout(self)

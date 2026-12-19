@@ -29,7 +29,7 @@ def _norm(v: Sequence[float]) -> float:
 def reciprocal_lattice_vectors(
     lattice_vectors: Sequence[Sequence[float]],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
-    """Return reciprocal vectors in 1/Ang using b_i = 2*pi * (a_j x a_k) / V."""
+    """Return reciprocal vectors in Å⁻¹ using b_i = 2*pi * (a_j x a_k) / V."""
 
     if len(lattice_vectors) != 3:
         raise ValueError("lattice_vectors must contain three vectors.")
@@ -59,7 +59,7 @@ def grid_from_spacing(
     lattice_vectors: Sequence[Sequence[float]],
     spacing: float,
 ) -> tuple[int, int, int]:
-    """Return CASTEP-equivalent KPOINT_MP_GRID for a spacing in 1/Ang.
+    """Return CASTEP-equivalent KPOINT_MP_GRID for a spacing in Å⁻¹.
 
     CASTEP uses reciprocal-vector magnitudes with:
     ``n_i = floor(|b_i| / (2*pi*spacing)) + 1``

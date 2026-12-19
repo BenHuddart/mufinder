@@ -510,6 +510,60 @@ def test_catalog_docstrings_set_typed_defaults_and_units(
     assert _param("test_workflow_text").default_value is None
 
 
+@pytest.mark.parametrize(
+    ("docstring", "expected_unit"),
+    [
+        # Keyword names and stray descriptive prose must never become units.
+        (
+            "Tolerance inherited from another setting.\nDefault value: Determined from OTHER_TOL",
+            None,
+        ),
+        ("Set automatically.\nDefault value: Same as GEOM_ENERGY_TOL", None),
+        ("Limit value.\nDefault value: 0.0 (no limit)", None),
+        ("Dimensionless control.\nDefault value: 0.5 dimensionless", None),
+        ("Unitless scaling factor.\nDefault value: 1.0 (unitless)", None),
+        ("No default unit.\nDefault value: 1.0 none", None),
+        ("Prose starting with indefinite article.\nDefault value: 1.0 a small step", None),
+        ("Count in prose.\nDefault value: 4 steps", None),
+        ("Plain number without unit.\nDefault value: 0.25", None),
+        # When Default value names another keyword, a recognised Example unit still applies.
+        (
+            "Tolerance for pathway forces.\n"
+            "Default value: Determined from OTHER_FORCE_TOL\n"
+            "Example: PATH_FORCE_TOL : 0.05 eV/ang",
+            "eV/ang",
+        ),
+        # Recognised physical forms including inverse-length, energy-per-area,
+        # scientific/Fortran exponents and surrounding punctuation.
+        ("Reciprocal spacing.\nDefault value: 0.04 ang**-1", "ang**-1"),
+        ("Reciprocal spacing.\nDefault value: 0.04 ang^-1.", "ang^-1"),
+        ("Spring constant.\nDefault value: 5.0 eV/ang**2 (default)", "eV/ang**2"),
+        ("Surface energy.\nDefault value: 0.1 Ha/bohr^2;", "Ha/bohr^2"),
+        ("Length in parens.\nDefault value: 0.001 (ang)", "ang"),
+        ("Length with trailing paren.\nDefault value: 0.001 ang)", "ang"),
+        ("Capital A symbol.\nDefault value: 0.5 A", "A"),
+        ("Fortran exponent.\nDefault value: 1.0d-5 eV", "eV"),
+        ("Power of ten notation.\nDefault value: 1.0 x 10^-5 eV", "eV"),
+        ("Compact assignment example.\nExample: MY_TOL:0.02 1/bohr", "1/bohr"),
+        ("Multiline example.\nExample:\nMY_KEY = 2.5 fs\n", "fs"),
+    ],
+)
+def test_infer_unit_accepts_only_recognised_physical_unit_tokens(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    docstring: str,
+    expected_unit: str | None,
+) -> None:
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={"test_phys_param": catalog_entry("Physical", docstring)},
+    )
+
+    assert _param("test_phys_param").unit == expected_unit
+
+
 def test_catalog_keyword_names_set_value_types_categories_and_tasks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

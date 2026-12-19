@@ -118,7 +118,10 @@ A keyword added through the picker starts at its default, from the override or
 from the ``Default value`` in its help text, and the dialog's validation accepts
 that starting value untouched. A default written as a tuple, such as
 ``(0, 0, 0)`` for ``SUPERCELL_KPOINTS_MP_OFFSET``, gives a text keyword no
-starting value, so a row added and left untouched writes nothing.
+starting value, so a row added and left untouched writes nothing. A physical
+keyword takes an inferred unit from its ``Default value`` or ``Example`` only
+when a numeric value is followed by a recognised CASTEP unit token; descriptive
+words, keyword names and dimensionless markers leave the unit unset.
 
 Installing a catalog
 --------------------

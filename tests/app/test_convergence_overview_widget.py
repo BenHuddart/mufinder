@@ -467,6 +467,38 @@ def test_convergence_overview_fits_the_default_window_with_both_plots_pinned(qap
     widget.close()
 
 
+@pytest.mark.parametrize(
+    "page_size",
+    [
+        # Page dimensions inside a 1160 x 776 MainWindow (with navigator and status bar),
+        # and at the narrower page minimum width.
+        QSize(936, 674),
+        QSize(780, 580),
+    ],
+    ids=["minimum-window-1160x776", "minimum-page-780x580"],
+)
+def test_convergence_overview_keeps_ylabels_clear_of_canvas_edge_at_minimum_size(
+    qapp, page_size: QSize
+) -> None:
+    widget = _pinned_page(qapp, size=page_size)
+    try:
+        for card in (widget._cutoff_card, widget._kpoint_card):
+            canvas = card._plot._canvas
+            canvas.draw()
+            renderer = canvas.get_renderer()
+            figure_box = canvas.figure.bbox
+            min_margin_px = 4.0 * canvas.devicePixelRatioF()
+            for axis in canvas.figure.axes[:2]:
+                label_box = axis.yaxis.label.get_window_extent(renderer)
+                assert label_box.x0 >= figure_box.x0 + min_margin_px, (
+                    f"y-label {axis.get_ylabel()!r} too close to left edge: "
+                    f"x0={label_box.x0:.1f} < {min_margin_px:.1f}"
+                )
+                assert label_box.y0 >= figure_box.y0 and label_box.y1 <= figure_box.y1
+    finally:
+        widget.close()
+
+
 def test_convergence_overview_fits_the_main_window_at_its_default_size(qapp) -> None:
     window = MainWindow()
     window.show()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from .schema import (
+    CASTEP_UNIT_DISPLAY_TEXT,
     FileKind,
     KeywordSpec,
     canonical_keyword_name,
@@ -133,28 +134,7 @@ def exclusive_partner_labels(spec: KeywordSpec) -> tuple[str, ...]:
 #: or CASTEP's output tables write it (``A`` and ``eV/A`` in the geometry
 #: table), following ``docs/ui_text.rst``. Display only: inputs, parsed values
 #: and saved projects keep the unit as CASTEP writes it.
-_UNIT_DISPLAY_TEXT: dict[str, str] = {
-    "ang": "Å",
-    "a": "Å",
-    "1/ang": "Å⁻¹",
-    "ang**3": "Å³",
-    "bohr": "bohr",
-    "1/bohr": "bohr⁻¹",
-    "ev": "eV",
-    "mev": "meV",
-    "ha": "Ha",
-    "hartree": "Ha",
-    "ry": "Ry",
-    "ev/ang": "eV/Å",
-    "ev/a": "eV/Å",
-    "ev/ang**2": "eV/Å²",
-    "ev/ang**3": "eV/Å³",
-    "ha/bohr": "Ha/bohr",
-    "hartree/bohr": "Ha/bohr",
-    "cm-1": "cm⁻¹",
-    "gpa": "GPa",
-    "k": "K",
-}
+_UNIT_DISPLAY_TEXT: dict[str, str] = CASTEP_UNIT_DISPLAY_TEXT
 
 
 def unit_display_text(unit: str) -> str:
