@@ -9,9 +9,11 @@ builds and the app displays follows them too.
 Capitalisation
 --------------
 
-- **Sentence case everywhere**: buttons, menu items, tabs, window and dialog
-  titles, message boxes and labels. Capitalise the first word and proper
-  nouns only (``Delete supercell``, ``Start again``).
+- **Sentence case everywhere**: buttons, menu items, tabs, group boxes, table
+  headers, plot labels, file-dialog filters, window and dialog titles, message
+  boxes and labels. Capitalise the first word, proper nouns and mathematical or
+  physical symbols only (``Delete supercell``, ``Start again``, ``Total energy
+  (eV)``, ``Mean Bx (T)``, ``All files (*)``).
 - Proper nouns keep their capitals: product and program names (MuFinder,
   CASTEP, SLURM), abbreviations (UEP, NEB, DFT, MPI, SSH) and the names of
   workflow pages when the text refers to the page (Magnetic Fields, Quantum
@@ -193,13 +195,18 @@ pins the persisted names that must keep their ASCII form, each citing
 ``docs/compatibility_policy.rst``. It also reads every
 literal dialog title under ``src/mufinder/app`` (window titles, message boxes,
 Qt's file, input and colour dialogs, and the app's helpers that pass a
-``title`` on to them) and every literal menu entry, button and tab label
-(menus, actions, push and tool buttons, confirmation buttons and tabs,
-including module-level and class-body constants passed to them) and fails on a
+``title`` on to them) and every literal menu entry, button, tab, group-box
+title, table header, non-mathtext plot label and file-dialog / export filter
+(including module-level and class-body constants passed to them; CSV export
+headers are file text and stay outside this check) and fails on a
 word after the first that starts with a capital and a small letter, apart from
-proper nouns (and their plurals), page and panel names and menu paths. ``PINNED_TITLE_CASE_DIALOG_TITLES``
+proper nouns (and their plurals), mathematical/physical symbols
+(``TITLE_SYMBOLS``), single-quoted option or control names, page and panel
+names and menu paths. ``PINNED_TITLE_CASE_DIALOG_TITLES``
 is empty.
 ``tests/app/test_parameter_dialog_baseline.py`` checks the parameter dialogs'
-titles, which are put together from parts, with no page-name exception. The
+titles, which are put together from parts, with no page-name exception, and
+``tests/app/test_job_table_baseline.py`` checks every visible header of every
+registered job table at runtime. The
 other rules are kept in review; :doc:`/quality_and_automation` lists the
 harness checks.

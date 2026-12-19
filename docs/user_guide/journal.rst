@@ -258,7 +258,7 @@ entries ``Findings only`` shows.
      - A Hyperfine Coupling magres job completes with a coupling
      - ``Hyperfine coupling at 24d · site 1: A_iso 512.34 MHz, contact field
        0.4712 T``. The charge state and the dipolar principal values. The numbers
-       are rounded as the ``Hyperfine Jobs`` table rounds them.
+       are rounded as the ``Hyperfine jobs`` table rounds them.
    * - ``Energy barrier calculated``
      - An Energy Barriers NEB job completes
      - ``Barrier 8g · site 1 → 16m · site 2: 495 meV``. The charge state, reverse barrier, endpoint

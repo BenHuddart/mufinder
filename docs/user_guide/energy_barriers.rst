@@ -208,7 +208,7 @@ The ``Hops`` table
   longer generated listed after them (see `Path generation and assumptions`_
   for the columns). ``Add hops…``, ``Configure…`` and ``Remove selected`` sit
   below it, with ``Run all locally`` and ``Run all on cluster`` at the right
-  of the same row. This page has no ``Run Jobs`` box: one under the table
+  of the same row. This page has no ``Run jobs`` box: one under the table
   would take height from the viewer whenever the Job Dashboard lists jobs.
 
 The viewer
@@ -412,7 +412,7 @@ The step card
     ``Seed``, ``Linked saddle (relaxed)`` or ``Linked saddle (unrelaxed)`` when
     the band starts from the linked transition state, ``Linked saddle (stale)``
     when that link is stale, or ``Auto (IDPP)``, with ``Choose saddle / seed…``
-    and ``Reset to Auto``; a band submitted with a seed that reads differently,
+    and ``Reset to 'Auto'``; a band submitted with a seed that reads differently,
     another saddle or the same one in another relaxation state, adds
     ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB
     job's status, the active configuration's job or else the hop's finished

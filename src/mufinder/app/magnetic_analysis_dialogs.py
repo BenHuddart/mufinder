@@ -204,7 +204,7 @@ class NuclearRelaxationDialog(QDialog):
         style_section_title(title)
         layout.addWidget(title)
 
-        site_group = QGroupBox("Muon Site", self)
+        site_group = QGroupBox("Muon site", self)
         site_layout = QVBoxLayout(site_group)
         site_layout.addWidget(QLabel(_muon_site_summary(self._muon_site), site_group))
         layout.addWidget(site_group)
@@ -513,7 +513,7 @@ class DipolarTensorDialog(QDialog):
         style_section_title(title)
         layout.addWidget(title)
 
-        site_group = QGroupBox("Muon Site")
+        site_group = QGroupBox("Muon site")
         site_layout = QVBoxLayout(site_group)
         site_summary = QLabel(_muon_site_summary(self._muon_site))
         site_summary.setWordWrap(True)
@@ -522,7 +522,7 @@ class DipolarTensorDialog(QDialog):
         site_layout.addWidget(self._include_equivalent_sites)
         layout.addWidget(site_group)
 
-        target_group = QGroupBox("Magnetic Ions")
+        target_group = QGroupBox("Magnetic ions")
         form = QFormLayout(target_group)
         assigned_text = (
             f"{plural(len(self._assigned_indices), 'atom')} targeted by enabled magnetic components"
@@ -550,7 +550,7 @@ class DipolarTensorDialog(QDialog):
         action_row.addStretch(1)
         layout.addLayout(action_row)
 
-        result_group = QGroupBox("Most Recent Result")
+        result_group = QGroupBox("Most recent result")
         result_layout = QVBoxLayout(result_group)
         unit_row = QHBoxLayout()
         unit_row.addWidget(QLabel("Units"))

@@ -70,7 +70,7 @@ def test_no_demo_action_exists(main_window: MainWindow) -> None:
         for label in main_window._home_page.welcome_page.findChildren(QLabel, "cardTitle")
     ]
 
-    assert card_titles == ["New Project", "Open Project", "Recent Projects"]
+    assert card_titles == ["New project", "Open project", "Recent projects"]
     assert not [text for text in button_texts + action_texts if "demo" in text.lower()]
 
 

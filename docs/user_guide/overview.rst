@@ -34,7 +34,7 @@ Application shell
 
 - With no project open, the welcome page fills the window: create a project
   (``Create new project``), open one (``Open existing project``) or reopen one of the last five
-  (``Recent Projects``, each shown by name and parent folder, with the full path
+  (``Recent projects``, each shown by name and parent folder, with the full path
   in its tooltip). The project navigator and the ``Job Dashboard`` appear once a
   project is open, and keyboard focus starts in the navigator (in the page
   while the navigator is hidden).
@@ -388,9 +388,9 @@ Magnetic Fields
 
 The ``Magnetic Fields`` workflow hosts two tabs under a shared header with
 ``Magnetic structures…`` and ``Samples…``: ``Local fields`` (a unified
-``Field Calculations`` table pairing candidate muon sites with saved magnetic
+``Field calculations`` table pairing candidate muon sites with saved magnetic
 structures and optional demagnetizing samples) and ``Polarisation`` (a
-``Polarisation Simulations`` table simulating :math:`P(t)` and Fourier spectra
+``Polarisation simulations`` table simulating :math:`P(t)` and Fourier spectra
 from completed local field rows). Magnetic structures use the propagation-vector
 formalism, including host-spin conversion and skyrmion or custom Fourier
 textures that report their topological charge per magnetic cell and

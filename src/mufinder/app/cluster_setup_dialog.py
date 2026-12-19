@@ -1615,14 +1615,14 @@ class ClusterSetupDialog(QDialog):
 
     def _browse_key_path(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select SSH private key", str(Path.home()), "All Files (*)"
+            self, "Select SSH private key", str(Path.home()), "All files (*)"
         )
         if path:
             self._key_path_edit.setText(path)
 
     def _browse_jump_key_path(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select jump-host SSH private key", str(Path.home()), "All Files (*)"
+            self, "Select jump-host SSH private key", str(Path.home()), "All files (*)"
         )
         if path:
             self._jump_key_path_edit.setText(path)
@@ -1634,7 +1634,7 @@ class ClusterSetupDialog(QDialog):
             self,
             "Select submission template",
             str(Path.home()),
-            "Shell Scripts (*.sh);;All Files (*)",
+            "Shell scripts (*.sh);;All files (*)",
         )
         if path:
             # A file is the template only without template text, which wins.

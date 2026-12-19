@@ -52,7 +52,7 @@ Running the workflow
    workflow navigator; it sits before ``Magnetic Fields``. Click ``Add sites…``
    in the controls bar below the table: the Site catalogue opens to choose sites
    (see :ref:`choosing-sites`), with every pinned site the page can use already
-   ticked. Click ``Add N sites``; the ``Hyperfine Jobs`` table lists them with
+   ticked. Click ``Add N sites``; the ``Hyperfine jobs`` table lists them with
    ``Status`` = ``ready`` and dashes (``–``) in the result columns.
 2. **Configure before submitting.** Click a row's ``Configure…`` button, or
    select several rows and click ``Configure selected parameters…``. The
@@ -60,7 +60,7 @@ Running the workflow
    :doc:`/user_guide/parameter_dialog`) and
    are locked only while the row's job is queued or running.
 3. **Submit.** Select the rows and click ``Run selected locally`` or
-   ``Run selected on cluster`` in ``Run Jobs``; with nothing selected the
+   ``Run selected on cluster`` in ``Run jobs``; with nothing selected the
    buttons submit every ready row. The row's ``Status`` then follows the job.
 4. **Review the result.** When the job completes and its ``.magres`` file
    parses, its ``A_iso (MHz)``, ``B_c (T)`` and ``Dipolar (MHz)`` columns fill
@@ -128,7 +128,7 @@ The workflow page
    :doc:`/user_guide/hyperfine_coupling_theory`; selecting it enables
    ``Use in Magnetic Fields``.
 
-``Hyperfine Jobs`` lists the sites chosen for the page with ``Add sites…``,
+``Hyperfine jobs`` lists the sites chosen for the page with ``Add sites…``,
 every site the page has a job for, and any completed hyperfine result whose
 source relaxation is no longer eligible (as a read-only row). With no rows the
 table gives way to ``No sites yet. Choose Add sites… to pick relaxed sites.``
@@ -172,10 +172,10 @@ Fields`` on the left, and the selection count, ``Remove selected`` and
 enabled when exactly one completed row is selected and that result has
 contact-shell moments; otherwise its tooltip says why. Following a
 ``Site catalogue`` ``Used in`` link to a completed row selects that row in
-``Hyperfine Jobs`` and enables ``Use in Magnetic Fields`` directly. Right-click
+``Hyperfine jobs`` and enables ``Use in Magnetic Fields`` directly. Right-click
 selected rows to run, cancel, inspect a failure, configure or remove them. A
 row whose job failed, stopped or was cancelled runs again from the same menu or
-the buttons in ``Run Jobs`` at the bottom of the page.
+the buttons in ``Run jobs`` at the bottom of the page.
 
 Clicking a row's remove control, ``Remove selected``, ``Remove`` in the row
 menu, Delete or Backspace removes any selected row from the page after
@@ -284,7 +284,7 @@ DFT moments, taken from the Mulliken spin populations of the site's source
 relaxation. An ion counts as magnetic when its Mulliken moment is at least
 0.1 μB.
 
-Each row in the ``Field Calculations`` table on :doc:`magnetic_fields` has its
+Each row in the ``Field calculations`` table on :doc:`magnetic_fields` has its
 own muon site and its own contact shell. ``Use in Magnetic Fields`` fills the
 ``Hyperfine coupling`` of every active-host calculation row whose stopping site
 is this result's site, in ``Å⁻³``, computed with that row's

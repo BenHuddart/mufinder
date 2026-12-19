@@ -91,6 +91,7 @@ from tests.support.keyboard import address
 from tests.support.qt import select_table_rows
 from tests.support.qt import shown_alignment
 from tests.support.row_menu import FakeMenu, trigger
+from tests.support.ui_text import title_case_words
 
 SWEEPS = ("convergence_cutoff", "convergence_kpoint")
 RELAXATIONS = (
@@ -146,6 +147,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "accessible_names": (),
     "blank_row_controls_named": (),
     "status_colors_follow_theme": (),
+    "headers_are_in_sentence_case": (),
     "columns_follow_the_rule": ("fit_contents", "short_columns_stay_near_contents", "aligned"),
 }
 
@@ -496,6 +498,26 @@ class TestJobTableRemovalClauses:
             _reset_and_assert_unchanged(scene, initial, when="accessible_names")
 
         _run_clause(subtests, "accessible_names", name, check_accessible_names)
+
+        # 7b. headers_are_in_sentence_case
+        def check_headers_sentence_case() -> None:
+            bad: dict[str, list[str]] = {}
+            for column in range(scene.table.columnCount()):
+                if scene.table.isColumnHidden(column):
+                    continue
+                header_item = scene.table.horizontalHeaderItem(column)
+                if header_item is None:
+                    continue
+                text = header_item.text().strip()
+                if not text:
+                    continue
+                words = title_case_words(text, controls=True)
+                if words:
+                    bad[text] = words
+            assert not bad, f"{name}: non-sentence-case headers {bad}"
+            _reset_and_assert_unchanged(scene, initial, when="headers_are_in_sentence_case")
+
+        _run_clause(subtests, "headers_are_in_sentence_case", name, check_headers_sentence_case)
 
         # 8. columns_follow_the_rule
         table = scene.table

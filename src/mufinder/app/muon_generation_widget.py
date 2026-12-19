@@ -383,7 +383,7 @@ class MuonGenerationWidget(QWidget):
         viewer_panel = QWidget(splitter)
         viewer_layout = QVBoxLayout(viewer_panel)
         viewer_layout.setContentsMargins(0, 0, 0, 0)
-        viewer_label = QLabel("Preview Muon Sites", viewer_panel)
+        viewer_label = QLabel("Preview muon sites", viewer_panel)
         style_section_subtitle(viewer_label)
         viewer_layout.addWidget(viewer_label)
         self._viewer = AtomicStructureViewer(viewer_panel)
@@ -395,7 +395,7 @@ class MuonGenerationWidget(QWidget):
         layout.addWidget(splitter, 1)
 
     def _build_form(self, left_panel: QWidget) -> None:
-        form_box = QGroupBox("Generation Setup", left_panel)
+        form_box = QGroupBox("Generation setup", left_panel)
         form_box.setObjectName("muonGenerationSetupCard")
         form_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._form_box = form_box

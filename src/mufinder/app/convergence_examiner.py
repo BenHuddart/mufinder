@@ -257,7 +257,7 @@ class ConvergenceExaminerDialog(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
-        self._criteria_group = QGroupBox("Convergence Criteria", self)
+        self._criteria_group = QGroupBox("Convergence criteria", self)
         criteria_row = QHBoxLayout(self._criteria_group)
         criteria_row.setSpacing(6)
         for index, (caption, field, unit, accessible_name) in enumerate(

@@ -100,7 +100,7 @@ def test_ask_save_path_suggests_the_name_in_the_directory(
     _patch_save_dialog(monkeypatch, "", "", seen)
 
     assert ask_save_path(None, "Export", "x.cif", STRUCTURE_FORMATS, directory=tmp_path) is None
-    assert seen == [(str(tmp_path / "x.cif"), "CIF Files (*.cif);;CASTEP Cell Files (*.cell)")]
+    assert seen == [(str(tmp_path / "x.cif"), "CIF files (*.cif);;CASTEP cell files (*.cell)")]
 
 
 @pytest.mark.parametrize("fmt", [CIF_FORMAT, CASTEP_CELL_FORMAT])

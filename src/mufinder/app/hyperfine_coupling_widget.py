@@ -113,7 +113,7 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
                 "Compute the Fermi-contact field and hyperfine tensor of relaxed muon sites "
                 "with CASTEP magres."
             ),
-            jobs_group_title="Hyperfine Jobs",
+            jobs_group_title="Hyperfine jobs",
             columns=HYPERFINE_COLUMNS,
             number_columns=(3, 4),
             primary_action_factory=self._make_use_in_magnetic_fields_button,

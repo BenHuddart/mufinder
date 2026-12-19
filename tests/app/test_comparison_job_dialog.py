@@ -150,7 +150,7 @@ def test_comparison_job_dialog_shows_cell_constraint_percent_changes_and_readonl
             "Label",
             "Supercell",
             "Cell",
-            "Total Energy (eV)",
+            "Total energy (eV)",
             "a (Å)",
             "b (Å)",
             "c (Å)",

@@ -1301,17 +1301,26 @@ The harness tests currently verify:
   ``show_info`` and ``confirm_choice``; a ``PlotFrame`` or configure request's
   ``title``; and each app function or class that passes its ``title`` on to one
   of these, directly or through an attribute it stores it in) and every literal
-  menu entry, button and tab label (``addMenu``, ``QMenu`` and subclasses,
-  ``setTitle`` on menus, ``addAction``, ``QAction``, ``RowMenuAction``,
+  menu entry, button, tab, group-box title, table header, non-mathtext plot
+  label and file-dialog / export filter (``addMenu``, ``QMenu`` and subclasses,
+  ``setTitle`` on menus and group boxes, ``QGroupBox`` and subclasses,
+  ``jobs_group_title`` / ``table_group_title`` keywords, ``*_GROUP_TITLE`` and
+  ``RUN_JOBS_TITLE``, ``addAction``, ``QAction``, ``RowMenuAction``,
   ``QPushButton`` / ``QToolButton`` and subclasses, ``addButton``, ``setText``
   on button/action receivers, ``confirm_destructive`` / ``confirm_choice``
   buttons including bound receiver calls, ``addTab``, ``insertTab``,
-  ``setTabText``, ``_add_lazy_tab``, ``add_table``, plus in-scope module
-  constants, class-hierarchy attributes and simple ``self.<method>()`` returns
-  passed to them) is in sentence case: no word after the first starts with a
-  capital and a small letter, apart from proper nouns, page and panel names,
-  and menu paths :doc:`/ui_text` lists. Strings built dynamically or passed
-  through loops or untracked variables are not read.
+  ``setTabText``, ``_add_lazy_tab``, ``add_table``, ``create_workflow_table``,
+  ``setHorizontalHeaderLabels``, ``setHeaderLabels``, UI header constants
+  ``*_HEADERS`` / ``*_COLUMNS`` / ``_KEY_COLUMN_LABEL`` excluding CSV export
+  headers, ``set_xlabel``, ``set_ylabel``, ``set_title``, ``suptitle`` skipping
+  mathtext containing ``$`` or ``\mathrm``, Qt and ``file_dialogs`` file-dialog
+  filters and ``ExportFormat`` descriptions, plus in-scope module constants,
+  class-hierarchy attributes and simple ``self.<method>()`` returns passed to
+  them) is in sentence case: no word after the first starts with a capital and
+  a small letter, apart from proper nouns, mathematical/physical symbols
+  (``TITLE_SYMBOLS``), single-quoted option or control names, page and panel
+  names, and menu paths :doc:`/ui_text` lists. Strings built dynamically or
+  passed through loops or untracked variables are not read.
   ``PINNED_TITLE_CASE_DIALOG_TITLES`` is empty.
 - The private methods that two or more workflow widget modules define match
   a pinned name-to-count table; a count may only fall and no new shared name

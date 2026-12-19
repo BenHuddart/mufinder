@@ -135,7 +135,7 @@ with its own periodic images.
 3. Highlight a cell and click ``Use this supercell``. The preview and the
    facts card above it show the result: the matrix, the atom count, the image
    distance and the cell lengths.
-4. Name it and click ``Save``. It appears in ``Saved Supercells``.
+4. Name it and click ``Save``. It appears in ``Saved supercells``.
 
 .. figure:: ../_generated/screenshots/supercell_editor.webp
    :alt: The Supercell Editor with the saved CoF2 2x2x2 supercell of 48 atoms
@@ -287,13 +287,13 @@ Generate candidate sites and relax them
 Candidate sites are starting positions for full CASTEP relaxations, one muon
 per relaxation.
 
-1. Select ``Generation`` under ``Muon Sites``. In ``Generation Setup`` choose
+1. Select ``Generation`` under ``Muon Sites``. In ``Generation setup`` choose
    ``Attach muon to element``, pick ``F`` as the ``Element``, set ``Muons per
    atom`` to ``1`` and click ``Generate sites``. Each of the four F gets one
    start 1.0 Å away.
 2. Choose ``Random generation``, select ``Number of initial positions``, enter
    ``6`` and click ``Generate sites`` again. The rows are added to the table.
-3. Select all the rows to see them in ``Preview Muon Sites``.
+3. Select all the rows to see them in ``Preview muon sites``.
 
    .. figure:: ../_generated/screenshots/site_generation_page.webp
       :alt: The Generation page listing four Attached-F sites and six random
@@ -324,7 +324,7 @@ per relaxation.
 7. Click ``Run all locally`` or ``Run all on cluster``. The ``Job Dashboard``
    shows each running relaxation's geometry-optimisation progress.
 8. When the rows complete, compare the ``Initial`` and ``Final`` positions and
-   the ``Total Energy (eV)``.
+   the ``Total energy (eV)``.
 
 .. figure:: ../_generated/screenshots/muon_relaxations_page.webp
    :alt: The Relaxations page, Positive muon tab, with ten completed CoF2
@@ -417,7 +417,7 @@ pinned site.
       The antiferromagnet as two collinear components.
 
 3. Click ``Add sites…`` to open the ``Site catalogue``, choose the lowest-energy
-   pinned site (the 4c cluster), and add it to the ``Field Calculations`` table.
+   pinned site (the 4c cluster), and add it to the ``Field calculations`` table.
 
    .. figure:: ../_generated/screenshots/magnetic_muon_site_dialog.webp
       :alt: The Site catalogue opened from Magnetic Fields listing the pinned
@@ -429,7 +429,7 @@ pinned site.
    leave ``Sample`` at ``None`` (the antiferromagnet has no net moment). Click
    ``Configure…`` on the row, tick ``Correct local field for muon-induced
    displacements``, and click ``OK``.
-5. Click ``Calculate all`` in ``Run Calculations`` (or select the row and click
+5. Click ``Calculate all`` in ``Run calculations`` (or select the row and click
    ``Calculate selected``).
 
 .. figure:: ../_generated/screenshots/cof2_magnetic_fields_page.webp
@@ -439,7 +439,7 @@ pinned site.
    The distortion-corrected 4c calculation row on ``Magnetic Fields``: 0.27 T
    from the rigid lattice, 0.20 T with the distortion correction.
 
-The ``Field Calculations`` table reports the ``|B| (T)`` result inline, and
+The ``Field calculations`` table reports the ``|B| (T)`` result inline, and
 clicking ``Open results`` (or double-clicking the row) opens the results window
 with the dipolar, Lorentz, contact, demagnetizing and distortion-correction
 terms. :doc:`/user_guide/examples/cof2` compares both numbers with the MuFinder

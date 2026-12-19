@@ -149,7 +149,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
                 "Compute Gamma-point muon zero-point energies, widths, and host-mode coupling "
                 "with CASTEP phonons."
             ),
-            jobs_group_title="Phonon Jobs",
+            jobs_group_title="Phonon jobs",
             columns=SITE_COLUMNS,
             number_columns=(4, 5, 6, 8, 10),
             primary_action_factory=self._make_open_analysis_button,

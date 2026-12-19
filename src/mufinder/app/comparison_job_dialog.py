@@ -69,7 +69,7 @@ class ComparisonJobDialog(QDialog):
                 "Label",
                 "Supercell",
                 "Cell",
-                "Total Energy (eV)",
+                "Total energy (eV)",
                 "a (Å)",
                 "b (Å)",
                 "c (Å)",

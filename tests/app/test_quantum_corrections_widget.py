@@ -1,4 +1,4 @@
-"""The Quantum Corrections page: unified Phonon Jobs table and Run Jobs bar."""
+"""The Quantum Corrections page: unified Phonon jobs table and Run jobs bar."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ def test_unified_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> 
         "–",
         "1",
     ]
-    assert table.accessibleName() == "Phonon Jobs"
+    assert table.accessibleName() == "Phonon jobs"
     assert isinstance(table.itemDelegate(), PaddedCellDelegate)
     assert table.verticalHeader().defaultSectionSize() == PADDED_TABLE_ROW_HEIGHT
 
@@ -188,8 +188,8 @@ def test_page_uses_standard_header_and_phonon_and_run_jobs_groupboxes(qapp) -> N
         "with CASTEP phonons."
     ) in labels
     assert [group.title() for group in widget.findChildren(QGroupBox)] == [
-        "Phonon Jobs",
-        "Run Jobs",
+        "Phonon jobs",
+        "Run jobs",
     ]
     assert not hasattr(widget, "_results_table")
     assert not hasattr(widget, "_next_button")

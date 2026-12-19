@@ -9,7 +9,7 @@ page (its editable name) are left out on purpose; a saved analysis workspace's
 row opens a tab of the Analysis page, whose title stays ``Analysis``.
 
 Every page that runs jobs holds its run buttons, right-aligned, in one
-``Run Jobs`` box at the foot of the page. Energy Barriers is the exception
+``Run jobs`` box at the foot of the page. Energy Barriers is the exception
 (``RUN_BOX_EXCEPTIONS``): its run buttons end the ``Hops`` row.
 """
 
@@ -114,7 +114,7 @@ def test_a_header_grows_to_show_a_subtitle_that_wraps(qapp) -> None:
     page.close()
 
 
-#: Every page that runs jobs with a Run Jobs box at its foot.
+#: Every page that runs jobs with a Run jobs box at its foot.
 JOB_PAGES = (
     "convergence_cutoff",
     "convergence_kpoint",
@@ -125,7 +125,7 @@ JOB_PAGES = (
     "quantum_corrections",
 )
 
-#: Job pages with no Run Jobs box, the group their run buttons end, and why.
+#: Job pages with no Run jobs box, the group their run buttons end, and why.
 RUN_BOX_EXCEPTIONS = {
     "energy_barriers": (
         "Hops",

@@ -74,7 +74,7 @@ Each relaxed site runs as **one CASTEP phonon job**: a fresh ``TASK : PHONON``
 run converges the ground state and then computes the Gamma-point phonons, so a
 row is submitted once.
 
-The page holds one ``Phonon Jobs`` table above a ``Run Jobs`` bar.
+The page holds one ``Phonon jobs`` table above a ``Run jobs`` bar.
 
 1. **Add sites.** Select ``Quantum Corrections`` in the workflow navigator and
    click ``Add sites…`` below the table. The Site catalogue opens to choose
@@ -92,7 +92,7 @@ The page holds one ``Phonon Jobs`` table above a ``Run Jobs`` bar.
      `Configuration dialog`_), and set ``Farms`` if you want task farming; sites
      with different farm counts keep theirs unless you change it. The settings
      stay editable until the site's job is submitted.
-   - Under ``Run Jobs``, ``Run selected locally`` and ``Run selected on cluster``
+   - Under ``Run jobs``, ``Run selected locally`` and ``Run selected on cluster``
      submit the selected sites. With nothing selected the buttons read
      ``Run all locally`` / ``Run all on cluster`` and submit every ready site.
      Submitting an unrelaxed transition state asks for confirmation first,
@@ -118,7 +118,7 @@ The page holds one ``Phonon Jobs`` table above a ``Run Jobs`` bar.
    CASTEP's error and advises relaxing the structure before re-running.
 
    .. figure:: ../_generated/screenshots/n2_quantum_corrections_page.webp
-      :alt: The Quantum Corrections page with its Phonon Jobs table and Run Jobs
+      :alt: The Quantum Corrections page with its Phonon jobs table and Run jobs
             bar showing the pinned alpha-N2 site with its phonon job completed:
             ZPE 0.576 eV, widths 0.23, 0.21 and 0.21 Angstrom, and w1 -0.138.
 
@@ -213,7 +213,7 @@ The workflow page
 The figure under `Running the workflow`_ shows the page with one site and its
 completed result.
 
-The ``Phonon Jobs`` table lists the sites chosen for the page with
+The ``Phonon jobs`` table lists the sites chosen for the page with
 ``Add sites…``, and every site the page has a job for, so a submitted row never
 drops out of the table. The choice is saved with the project. With no site the
 table gives way to ``No sites yet. Choose Add sites… to pick relaxed sites.``
@@ -381,7 +381,7 @@ and a row for what the table has no column for:
 
 Right-click selected rows to run, cancel, inspect a failure, configure, or
 remove them; a row whose job failed, stopped or was cancelled runs again from
-the same menu or the ``Run Jobs`` buttons. ``Open analysis`` below the table
+the same menu or the ``Run jobs`` buttons. ``Open analysis`` below the table
 acts on one selected row with a result.
 
 Ranking sites with zero-point energy

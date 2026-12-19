@@ -11,7 +11,7 @@ Grid`` sweeps unless a section says otherwise.
 Thresholds
 ----------
 
-The ``Convergence Criteria`` box of the examiner holds one threshold per
+The ``Convergence criteria`` box of the examiner holds one threshold per
 quantity:
 
 .. list-table::

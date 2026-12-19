@@ -722,8 +722,8 @@ class MuonRelaxationController(RelaxationController):
         )
         if row.muon_constraint != "free" or row.workflow_owns_ionic_constraints:
             locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
-            locked["fix_com"] = "FALSE (managed by Muon constraint)"
-            locked["ionic_constraints"] = "Managed by Muon constraint"
+            locked["fix_com"] = "FALSE (managed by 'Muon constraint')"
+            locked["ionic_constraints"] = "Managed by 'Muon constraint'"
             raw_params = enriched.get("parameter_values")
             cleaned_params: dict[str, object] | None = (
                 {
@@ -748,14 +748,16 @@ class MuonRelaxationController(RelaxationController):
                         else row.parameter_values.get("spin_polarized")
                     )
                     spin_label = "FALSE" if spin_val is False else "TRUE"
-                    locked["spin_polarized"] = f"{spin_label} (locked by Muon constraint)"
+                    locked["spin_polarized"] = f"{spin_label} (locked by 'Muon constraint')"
                     if (
                         cleaned_params is not None
                         and "spin_polarized" not in cleaned_params
                         and spin_val is False
                     ):
                         cleaned_params["spin_polarized"] = False
-                elif str(locked.get("spin_polarized", "")).endswith("(locked by Muon constraint)"):
+                elif str(locked.get("spin_polarized", "")).endswith(
+                    "(locked by 'Muon constraint')"
+                ):
                     locked.pop("spin_polarized", None)
             enriched["locked_values"] = locked
             if cleaned_params is not None:

@@ -231,7 +231,7 @@ class MagneticFieldWidget(QWidget):
         # Action bar controls.
         self._add_sites_button = QPushButton("Add sites…", self)
         self._add_sites_button.setToolTip(
-            "Choose relaxed or UEP sites from the Site catalogue to add to Field Calculations."
+            "Choose relaxed or UEP sites from the Site catalogue to add to Field calculations."
         )
         self._add_sites_button.clicked.connect(
             guard_action("adding sites", self.add_sites_requested.emit, parent=self)
@@ -326,7 +326,7 @@ class MagneticFieldWidget(QWidget):
         local_layout.setContentsMargins(card_margins())
         local_layout.setSpacing(form_spacing())
 
-        calc_group = QGroupBox("Field Calculations", self._local_fields_tab)
+        calc_group = QGroupBox("Field calculations", self._local_fields_tab)
         calc_layout = QVBoxLayout(calc_group)
         calc_layout.setContentsMargins(card_margins())
         calc_layout.setSpacing(form_spacing())
@@ -356,7 +356,7 @@ class MagneticFieldWidget(QWidget):
         calc_layout.addWidget(action_bar)
         local_layout.addWidget(calc_group, 1)
 
-        run_group = QGroupBox("Run Calculations", self._local_fields_tab)
+        run_group = QGroupBox("Run calculations", self._local_fields_tab)
         run_layout = QVBoxLayout(run_group)
         run_layout.setContentsMargins(card_margins())
         run_row = QHBoxLayout()

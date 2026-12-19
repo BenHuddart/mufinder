@@ -292,7 +292,7 @@ def _align_spins_to_fractional_structure_order(
 _BATCH_VIEWER_IDLE_TEXT = "Showing the host structure. Select one or more sites or starts to overlay their muon positions."
 _BATCH_TABLE_INDENTATION = 10
 _BATCH_TABLE_HEADERS = [
-    "Site / Start",
+    "Site / start",
     "Size",
     "fX",
     "fY",
@@ -302,7 +302,7 @@ _BATCH_TABLE_HEADERS = [
     "Total energy\n(eV)",
 ]
 _VIEWER_MUON_CANDIDATE_HEADERS = [
-    "Site / Start",
+    "Site / start",
     "fX",
     "fY",
     "fZ",
@@ -817,7 +817,7 @@ class _AddSlicePlaneDialog(QDialog):
         summary_layout.addWidget(self._summary_label)
         layout.addWidget(summary_card)
 
-        methods_group = QGroupBox("Plane Construction Method", self)
+        methods_group = QGroupBox("Plane construction method", self)
         methods_layout = QVBoxLayout(methods_group)
         methods_layout.setContentsMargins(14, 12, 14, 12)
         methods_layout.setSpacing(10)
@@ -848,7 +848,7 @@ class _AddSlicePlaneDialog(QDialog):
         keep_tab_on_chosen_option(self._method_group)
         layout.addWidget(methods_group)
 
-        geometry_group = QGroupBox("Point + Normal", self)
+        geometry_group = QGroupBox("Point + normal", self)
         geometry_layout = QVBoxLayout(geometry_group)
         geometry_layout.setContentsMargins(14, 12, 14, 12)
         geometry_layout.setSpacing(12)
@@ -1081,7 +1081,7 @@ class _EditSlicePlaneDialog(QDialog):
         style_section_subtitle(subtitle)
         layout.addWidget(subtitle)
 
-        geometry_group = QGroupBox("Point + Normal", self)
+        geometry_group = QGroupBox("Point + normal", self)
         geometry_layout = QVBoxLayout(geometry_group)
         geometry_layout.setContentsMargins(14, 12, 14, 12)
         geometry_layout.setSpacing(12)
@@ -1215,7 +1215,7 @@ class _ManageViewerMuonsDialog(QDialog):
         style_section_subtitle(subtitle_label)
         layout.addWidget(subtitle_label)
 
-        custom_group = QGroupBox("Add Custom Muon", self)
+        custom_group = QGroupBox("Add custom muon", self)
         custom_layout = QHBoxLayout(custom_group)
         custom_layout.setContentsMargins(14, 12, 14, 12)
         custom_layout.setSpacing(10)
@@ -1261,7 +1261,7 @@ class _ManageViewerMuonsDialog(QDialog):
         candidate_layout.addLayout(candidate_actions_row)
         tables_row.addWidget(candidate_group, 1)
 
-        current_group = QGroupBox("Muons In Viewer", self)
+        current_group = QGroupBox("Muons in viewer", self)
         current_layout = QVBoxLayout(current_group)
         current_layout.setContentsMargins(12, 12, 12, 12)
         current_layout.setSpacing(8)
@@ -2422,7 +2422,7 @@ class UepAnalysisDialog(QDialog):
         log_layout = QVBoxLayout(log_card)
         log_layout.setContentsMargins(card_margins())
         log_layout.setSpacing(form_spacing())
-        log_title = QLabel("Search Log", log_card)
+        log_title = QLabel("Search log", log_card)
         log_title.setObjectName("uepIsosurfaceLegendTitle")
         self._batch_summary = QTextEdit(log_card)
         self._batch_summary.setAccessibleName("Search log")

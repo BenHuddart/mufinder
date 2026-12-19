@@ -365,7 +365,7 @@ defined by two of these modules, and a pinned count may only fall.
        of each. Project Home, titled with the project's name, and a comparison
        table, titled by its editable name, keep their own layouts. A page that
        runs jobs puts its run buttons, and its job-name prefix when it has one,
-       in ``run_jobs_box``: one ``Run Jobs`` box at the bottom of the page.
+       in ``run_jobs_box``: one ``Run jobs`` box at the bottom of the page.
        Energy Barriers is the exception (``RUN_BOX_EXCEPTIONS`` in the same
        test): its run buttons end the ``Hops`` row, because a box under the
        table would take height from the hop viewer whenever the Job Dashboard
@@ -659,10 +659,10 @@ defined by two of these modules, and a pinned count may only fall.
      - The Magnetic Fields page (``MagneticFieldWidget``), presenting a shared
        header with launchers for the magnetic structure and sample managers
        above a two-tab workspace: ``Local fields`` (a unified 8-column
-       ``Field Calculations`` table with ``Label``, ``Site``,
+       ``Field calculations`` table with ``Label``, ``Site``,
        ``Magnetic structure``, ``Sample``, ``Status``, ``|B| (T)``,
        ``Parameters`` and per-row remove, row selection and context actions,
-       ``Simulate polarisation…`` hand-off, and a bottom ``Run Calculations``
+       ``Simulate polarisation…`` hand-off, and a bottom ``Run calculations``
        card) and ``Polarisation`` (an embedded ``PolarisationTabWidget``). The
        page delegates ``Local fields`` orchestration to
        ``mufinder.app.magnetic_fields_controller``, ``Polarisation``
@@ -702,7 +702,7 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.polarisation_tab_widget``
      - The ``Polarisation`` tab widget (``PolarisationTabWidget``) embedded in
        ``MagneticFieldWidget``: presents the 7-column
-       ``Polarisation Simulations`` table (``Label``, ``Sources``,
+       ``Polarisation simulations`` table (``Label``, ``Sources``,
        ``Experiment``, ``Relaxation``, ``Status``, ``Parameters`` and per-row
        delete) with inline label editing, theme-aware status colouring,
        double-click to open plots, row context actions, Delete/Backspace
@@ -2682,7 +2682,7 @@ through ``set_row_remover`` and ``confirm_removal_with_jobs`` with a per-row
 remove control, as well as unsubmitted-only removal when
 ``_ALLOWS_JOB_REMOVAL`` is false). Both quantum corrections and hyperfine
 coupling show one Convergence/Relaxation-style table with inline results,
-per-row Configure and remove controls, and a bottom ``Run Jobs`` group
+per-row Configure and remove controls, and a bottom ``Run jobs`` group
 (quantum corrections adds ``Open analysis`` and hyperfine coupling adds
 ``Use in Magnetic Fields``); energy barriers adds the endpoint pair that
 generates paths, path removal and the NEB inspector, and its view is created

@@ -175,9 +175,9 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
 
     _TITLE = stage_spec(WorkflowStage.CONVERGENCE_CUTOFF).title
     _SUBTITLE = "Check whether cutoff settings are accurate enough before production runs."
-    _SWEEP_GROUP_TITLE = "Cutoff Sweeps"
+    _SWEEP_GROUP_TITLE = "Cutoff sweeps"
     _TABLE_NOUN = "Cutoffs"
-    _KEY_COLUMN_LABEL = "Cutoff Energy (eV)"
+    _KEY_COLUMN_LABEL = "Cutoff energy (eV)"
     _ADD_BUTTON_TEXT = "Add cutoff"
     _GENERATE_BUTTON_TEXT = "Generate from range…"
     _EXAMINE_BUTTON_TEXT = "Examine cutoff convergence"

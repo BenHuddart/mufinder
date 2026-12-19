@@ -70,7 +70,7 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
 4. **Run the sweep.** Click ``Run all locally`` or ``Run all on cluster``. With
    rows selected the buttons read ``Run selected locally`` / ``Run selected on
    cluster`` and submit only those rows. The ``Status`` column then follows
-   each job, and ``Total Energy (eV)`` and ``Max |Force| (eV/Å)`` fill in as
+   each job, and ``Total energy (eV)`` and ``Max force (eV/Å)`` fill in as
    jobs complete.
 5. **Examine the results.** When at least two rows have completed with both an
    energy and a force, click ``Examine cutoff convergence``. Set the
@@ -180,7 +180,7 @@ The sweep pages
    refuses with a box that says the same. Nothing is stored or submitted. To
    run its values on the current cell, use ``New sweep…``, which copies them;
    the sweep keeps its jobs and results, and runs again if its host comes back.
-Sweep tabs (``Cutoff Sweeps`` / ``K-Point Grid Sweeps``)
+Sweep tabs (``Cutoff sweeps`` / ``K-point grid sweeps``)
    One tab per sweep, named after it (a long name is cut short on the tab and
    its tooltip gives it whole), with ``New sweep…`` at the right of the
    tab bar (see `Several sweeps on a page`_). A page starts with one sweep,
@@ -190,7 +190,7 @@ Sweep table
    One row per sweep point, in order of sweep value after each ``Add`` or
    generator run that adds a row:
 
-   ``Cutoff Energy (eV)`` / ``K-Point Grid``
+   ``Cutoff energy (eV)`` / ``K-point grid``
       The swept value. Double-click to edit it while the row has no job
       (see below). A cutoff is a number from 1 to 10000 eV, the range
       ``Generate from range…`` allows, to twelve significant figures, the
@@ -218,9 +218,9 @@ Sweep table
       parameters with it, and the repeat keeps sharing them.
    ``Status``
       The row's job status, starting at ``ready``.
-   ``Total Energy (eV)``
+   ``Total energy (eV)``
       The final total energy of the completed job.
-   ``Max |Force| (eV/Å)``
+   ``Max force (eV/Å)``
       The largest force on any atom in the completed job.
    ``Parameters``
       ``Configure…``, or ``Configured…`` once the row has its own values
@@ -235,7 +235,7 @@ Row controls
    Right-click selected rows to run, cancel, inspect a failure, configure, or
    remove them. ``Delete`` (``Backspace`` on macOS)
    removes the selected rows.
-``Run Jobs``
+``Run jobs``
    The run buttons, for the sweep on show. Only rows that have not been
    submitted yet are run. The sweep's name names its jobs (see `What
    MuFinder writes`_).
@@ -575,7 +575,7 @@ examiner dialog. It uses only rows with ``completed`` status, and opens with a
 summary of how many completed points have energy, force, and stress values and
 how many atoms are used for per-atom normalization.
 
-``Convergence Criteria``
+``Convergence criteria``
    One row with the energy threshold, the force threshold, and an optional
    stress threshold.
 ``Analyse convergence``

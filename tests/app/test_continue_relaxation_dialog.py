@@ -901,8 +901,8 @@ def test_constraint_note_shows_locked_summary_above_checkpoint_and_wraps_cleanly
 def test_locked_constraint_keywords_are_excluded_from_edited_parameters(qapp) -> None:
     locked = {
         "task": "GEOMETRYOPTIMIZATION",
-        "fix_com": "FALSE (managed by Muon constraint)",
-        "ionic_constraints": "Managed by Muon constraint",
+        "fix_com": "FALSE (managed by 'Muon constraint')",
+        "ionic_constraints": "Managed by 'Muon constraint'",
     }
     dialog = _make_dialog(
         locked_values=locked,
@@ -948,7 +948,7 @@ def test_locked_spin_polarized_preserves_seeded_false_value_in_edits_and_render(
             "task": "GEOMETRYOPTIMIZATION",
             "fix_com": "FALSE (managed by Muon constraint)",
             "ionic_constraints": "Managed by Muon constraint",
-            "spin_polarized": "FALSE (locked by Muon constraint)",
+            "spin_polarized": "FALSE (locked by 'Muon constraint')",
         },
         parameter_values={
             "basis_precision": "FINE",
@@ -965,7 +965,7 @@ def test_locked_spin_polarized_preserves_seeded_false_value_in_edits_and_render(
     )
     try:
         assert "spin_polarized" not in dialog._rows
-        assert dialog._locked_values["spin_polarized"] == "FALSE (locked by Muon constraint)"
+        assert dialog._locked_values["spin_polarized"] == "FALSE (locked by 'Muon constraint')"
         dialog._rows["geom_max_iter"].editor.set_value(500)
 
         values, _advanced = dialog.edited_parameters()

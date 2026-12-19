@@ -5644,7 +5644,7 @@ class TestEnergyBarriersControllerCatalogueAndProjections:
         )
         assert asked[0][1]["accept_label"] == "Unlink"
         assert asked[1][0][0] == "Reset NEB seed"
-        assert asked[1][1]["accept_label"] == "Reset to Auto"
+        assert asked[1][1]["accept_label"] == "Reset to 'Auto'"
 
         # Cancel asks with the row menu's words and keeps the job when the answer is no.
         neb = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)

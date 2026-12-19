@@ -368,7 +368,7 @@ def test_cluster_setup_dialog_template_row_names_the_template(
     monkeypatch.setattr(
         dialog_module.QFileDialog,
         "getOpenFileName",
-        lambda *_a, **_k: ("/templates/site.sh", "Shell Scripts (*.sh)"),
+        lambda *_a, **_k: ("/templates/site.sh", "Shell scripts (*.sh)"),
     )
     dialog._template_custom_button.click()
     assert dialog._template_name_label.text() == "site.sh"
