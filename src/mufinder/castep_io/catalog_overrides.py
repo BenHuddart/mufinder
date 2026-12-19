@@ -711,8 +711,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         },
         # Developer control block, passed through verbatim.
         "devel_code": {"user_visible": False},
-        # Obsolete in CASTEP; the starter catalog keeps it so older stored
-        # configurations still parse, without CASTEP's OBSOLETE marker.
+        # Keep older stored configurations readable without offering this keyword.
         "tssearch_lst_max_iter": {
             "label": "TS search max LST iterations",
             "user_visible": False,

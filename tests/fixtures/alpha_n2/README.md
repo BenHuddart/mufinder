@@ -24,7 +24,7 @@ The seed of every file in the data set is
 | `aN2_mu_phonon.cell` | `Fig 2c/DFT/<seed>.cell` | none |
 | `aN2_mu_phonon.param` | `Fig 2c/DFT/<seed>.param` | none |
 | `aN2_mu_phonon-out.cell` | `Fig 2c/DFT/<seed>-out.cell` | none |
-| `aN2_mu_phonon.castep` | `Fig 2c/DFT/<seed>.castep` | none |
+| `aN2_mu_phonon.castep` | `Fig 2c/DFT/<seed>.castep` | Replaced only the name after `Warning in` with `[redacted]` on lines 938, 951 and 1157. Original file MD5 `5e8bc7ed145a58775768be408cc52b84`. |
 | `aN2_mu_phonon.phonon` | `Fig 2c/DFT/<seed>.phonon` | none |
 
 The data set holds no log of the relaxation that produced the cell, so the

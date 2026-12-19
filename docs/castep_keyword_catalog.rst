@@ -33,24 +33,21 @@ generates, but not to read everything CASTEP writes back:
 Which catalog is used
 ---------------------
 
-``mufinder.castep_io.schema`` picks the first usable file from this list:
+``mufinder.castep_io.schema`` checks only the configured locations, in order.
 
-1. The file named by the ``MUFINDER_CASTEP_KEYWORDS_JSON`` environment
-   variable. It is the one override, intended for developers, and always wins;
-   the catalog status says the catalog was set by this variable.
-2. The catalog installed through ``Setup > CASTEP`` (see below).
-3. The bundled starter catalog.
+1. The ``MUFINDER_CASTEP_KEYWORDS_JSON`` environment variable names an optional
+   override for developers.
+2. ``Setup > CASTEP`` installs a catalog for the current user.
 
-MuFinder does not search any other location for a
-catalog: only these three sources are used. A candidate that is missing,
-unreadable, not JSON, or not a keyword catalog is skipped rather than fatal, so
-a deleted or corrupted file can never stop the application starting. When the
-override or the installed catalog is skipped, the reason is kept and shown to
-the user. When the starter catalog
-is used, ``mufinder.castep_io.starter_catalog`` translates its YAML entries,
-merged with ``catalog_overrides``, into the same keyword specs a full catalog
-produces. ``keyword_catalog_status()`` reports the origin, path, CASTEP version, keyword
-counts, whether the starter catalog is active, and any such reason.
+MuFinder loads the first valid file it can read. The catalog status
+explains why MuFinder skipped a missing, unreadable or invalid file. MuFinder
+never scans the home directory for catalogs.
+
+If neither location supplies a usable file, the application falls back to the
+bundled starter catalog. ``mufinder.castep_io.starter_catalog`` translates its
+YAML entries into keyword specs and applies ``catalog_overrides`` as for a full
+catalog. ``keyword_catalog_status()`` reports the origin, path, CASTEP version,
+keyword counts, whether the starter catalog is active and why a file was skipped.
 
 Keywords kept out of Add Parameter
 ----------------------------------
@@ -61,32 +58,12 @@ writers render it, but the parameter dialog's ``Add parameter`` picker never
 offers it. A value already stored for it still shows as a row, so it can be
 inspected and removed.
 
-With a full catalog, ``user_visible`` follows CASTEP's own markers. Three kinds
-of keyword that CASTEP keeps so older input files still run are hidden by rule:
-
-- **Obsolete keywords**, whose CASTEP help text calls the keyword itself
-  obsolete: it opens with ``OBSOLETE:`` or says ``This is an OBSOLETE form``,
-  usually naming the keyword that replaced it, such as ``MD_NOSE_T`` (now
-  ``MD_ION_T``) or ``PPD_SIZE_X`` (now ``NLXC_PPD_SIZE_X``). A help text that
-  only mentions another keyword as obsolete does not hide its own keyword.
-  CASTEP 26.11 has 17, all in ``.param``.
-- **Removed keywords**, whose CASTEP help text says ``has been removed``, at an
-  ordinary help level and without the ``OBSOLETE`` marker. CASTEP 26.11 has 7,
-  all in ``.param``: ``PPD_INTEGRAL``, ``NLXC_PPD_INTEGRAL``,
-  ``K_SCRN_DEN_FUNCTION``, ``NLXC_K_SCRN_DEN_FUNCTION``,
-  ``NLXC_EXCHANGE_SCREENING``, ``NLXC_EXCHANGE_FRACTION`` and
-  ``NLXC_DIV_CORR_ON``. The phrase counts wherever it appears in the help text.
-- **Dummy-level keywords**, which CASTEP lists at its ``Dummy`` help level: the
-  settings of withdrawn tasks (``BANDSTRUCTURE``, ``OPTICS``, ``ELNES`` and
-  ``WANNIER``, such as ``BS_MAX_ITER`` or ``BS_KPOINT_PATH``) and ``ATOMIC_INIT``,
-  which has no effect. CASTEP 26.11 lists 59 entries at this level. MuFinder
-  folds some of their alternative spellings into one keyword (``BS_KPOINTS_LIST``
-  into ``BS_KPOINT_LIST``, for example), which leaves 52 keywords, 18 in
-  ``.cell`` and 34 in ``.param``.
-
-Help text with other wording does not hide its keyword: ``CML_FILENAME`` and
-``PHONON_CONST_BASIS`` (``Withdrawn``) and ``SECONDD_METHOD`` and
-``PHONON_SUM_RULE`` (``Deprecated``) stay in the picker.
+MuFinder checks the catalog metadata to decide which keywords to hide.
+It hides entries with a ``level`` of ``Dummy`` and entries whose ``docstring``
+matches one of the patterns in ``mufinder.castep_io.schema._RETIRED_HELP_RE``.
+The patterns look for an obsolescence label at the start of a line, a statement
+that the current form is obsolete, or a removal notice. A reference to an
+obsolete alternative alone leaves the keyword visible.
 
 An entry in ``KEYWORD_OVERRIDES`` (``mufinder.castep_io.catalog_overrides``)
 may also set ``user_visible``, which takes precedence over the rule. The
@@ -97,8 +74,7 @@ of entry:
 
 - **Parser compatibility.** ``UNIT_CELL``, because MuFinder writes the lattice
   from the project structure, and ``TSSEARCH_LST_MAX_ITER``, which the starter
-  catalog lists so older stored configurations still parse but which carries
-  none of CASTEP's markers there.
+  catalog lists so older stored configurations still parse.
 - **Developer blocks.** ``DEVEL_CODE``, passed through verbatim.
 - **Keywords MuFinder sets itself.** ``NUM_FARMS``, which Quantum Corrections
   and Energy Barriers set from their own farm count, and ``MAGRES_TASK``, which
@@ -114,13 +90,13 @@ A keyword's value type follows its CASTEP type, except where an override gives
 it a vector editor (``widget_hint`` ``int_triplet`` or ``real_vector``): that
 sets the value type too. CASTEP types ``KPOINT_MP_OFFSET`` as a string because
 it also takes ``INCLUDE_GAMMA``; MuFinder supports its three-number form only.
-A keyword added through the picker starts at its default, from the override or
-from the ``Default value`` in its help text, and the dialog's validation accepts
-that starting value untouched. A default written as a tuple, such as
+A keyword added through the picker starts at its default, taken from the
+override or inferred from the catalog entry. The dialog accepts that starting
+value unchanged. A default written as a tuple, such as
 ``(0, 0, 0)`` for ``SUPERCELL_KPOINTS_MP_OFFSET``, gives a text keyword no
 starting value, so a row added and left untouched writes nothing. A physical
-keyword takes an inferred unit from its ``Default value`` or ``Example`` only
-when a numeric value is followed by a recognised CASTEP unit token; descriptive
+keyword takes an inferred unit from the catalog's default or example only
+when a recognised CASTEP unit token follows a numeric value. Descriptive
 words, keyword names and dimensionless markers leave the unit unset.
 
 Installing a catalog
@@ -172,12 +148,12 @@ configuration…`` step.
 
 Validation (``mufinder.castep_io.keyword_catalog_file``) requires ``cell`` and
 ``param`` sections whose entries carry ``option_type``, ``level`` and
-``docstring``, the sentinel keywords every CASTEP catalog documents
+``docstring``, the six sentinel keywords
 (``LATTICE_CART``, ``POSITIONS_FRAC``, ``SPECIES_POT``, ``TASK``,
 ``CUT_OFF_ENERGY``, ``XC_FUNCTIONAL``), and at least 40 ``cell`` and 150
-``param`` keywords (CASTEP 26.11 has 118 and 449). A file that fails is rejected
-with the reason and the catalog in use is left untouched. Catalogs are written
-atomically, to a temporary file that is then moved into place.
+``param`` keywords. If validation fails, MuFinder reports the reason and keeps
+the active catalog. It writes a valid catalog to a temporary file and moves
+it into place atomically.
 
 Generation always writes to a scratch directory first, so a failed or partial
 run cannot replace a working catalog.
@@ -190,12 +166,11 @@ progress stalls at 0%.
 Cluster generation
 ------------------
 
-CASTEP documents keywords one at a time: ``castep -help all`` lists the names
-and ``castep -help <NAME>`` describes one, so a catalog needs several hundred
-calls (567 for CASTEP 26.11). ``mufinder.services.cluster_keyword_generator``
-issues them from a shell loop on the cluster that prints each description
-between marker lines, and parses that output locally. The cluster needs only
-``bash`` and CASTEP.
+``mufinder.services.cluster_keyword_generator`` runs a shell loop on the
+cluster. It requests the list of keyword names, then queries each keyword
+individually. The loop prints each description between marker lines so
+MuFinder can parse the output locally. The cluster needs only ``bash`` and
+CASTEP.
 
 The scripts sent to the cluster are shell templates in
 ``mufinder/assets/shell/``: ``login_command.sh`` wraps each login-node command,
@@ -221,10 +196,9 @@ remembered for that cluster) and as ``Generate keywords using`` in
   (a job that hit its walltime, say) is reported as a failure rather than
   parsed.
 - **Login node** lists the keywords, then describes them in batches of 50 per
-  SSH command: about fourteen round trips for CASTEP 26.11, where one command
-  per keyword needed 569, each paying for a login shell and the cluster's shell
-  initialisation. Nothing waits in a queue, so it is quicker where it is
-  permitted. Progress is reported and cancellation honoured between batches.
+  SSH command. Batching shares the cost of shell initialisation across the
+  queries. MuFinder reports progress and checks for cancellation between
+  batches.
 
 ``addqueue`` clusters always use a scheduler job. Clusters saved before the
 default changed keep the mode they were saved with.

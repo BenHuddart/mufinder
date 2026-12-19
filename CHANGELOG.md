@@ -609,7 +609,7 @@
 
 - Read mCIF magnetic symmetry from the data block ASE imports
 
-- Read one keyword-catalog override and retire the CASTEP-tree sources
+- Limit keyword catalog discovery to the configured locations
 
 - Read only geometry and spins when backfilling from a job's cells
 

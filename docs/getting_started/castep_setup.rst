@@ -65,9 +65,9 @@ or discovered ``mpirun``: without one, cores per job are limited to 1.
 Installing a keyword catalogue
 ------------------------------
 
-The ``Keyword catalogue`` group starts with one status line. An installed catalogue
-reads like ``CASTEP 26.11 · 118 cell, 449 param keywords``; hover it for the
-file's location, and click ``Show file`` to open its folder in the file
+The status line in ``Keyword catalogue`` shows the CASTEP version and the
+counts of cell and param keywords for an installed catalogue. Hover over the
+line for the file's location or click ``Show file`` to open its folder in the file
 manager. Without a catalogue, a warning says MuFinder is using its limited
 built-in keyword set, and ``Show file`` is unavailable. A configured catalogue
 that was skipped is reported the same way, with the reason.
