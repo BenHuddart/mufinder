@@ -33,9 +33,13 @@ from mufinder.services.relaxation_import_commit import (
     stage_relaxation_import,
 )
 from mufinder.services.project_service import ProjectDocument, ProjectService
+from mufinder.services.source_candidates import (
+    eligible_energy_barrier_endpoint_candidates,
+    eligible_quantum_source_candidates,
+)
 from mufinder.workflow.quantum import quantum_source_eligibility
 
-from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder
+from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder, write_run
 
 
 @pytest.fixture()
@@ -156,17 +160,172 @@ class TestEligibility:
         structure = document.structures[outcome.imported[0].structure_id]
         assert "H:mu" in structure.species
 
+    @pytest.mark.parametrize(
+        ("input_label", "out_label"),
+        [
+            ("H", "H"),
+            ("H:mu", "H"),
+            ("H:mu", "h"),
+            ("H:mu", "h:mu"),
+            ("H", "H:mu"),
+        ],
+    )
     def test_a_bare_hydrogen_muon_is_relabelled(
-        self, tmp_path: Path, document: ProjectDocument, host_structure: Structure
+        self,
+        tmp_path: Path,
+        document: ProjectDocument,
+        host_structure: Structure,
+        input_label: str,
+        out_label: str,
     ) -> None:
-        """The gate hard-requires ``H:mu``; a run may have used a bare ``H``."""
+        """The gate hard-requires ``H:mu``; bare ``H`` and case variants are normalised."""
 
-        folder = build_folder(tmp_path / "runs", sites=(1,), muon_label="H")
+        from mufinder.castep_io.cell_parser import parse_cell_file
+
+        folder = build_folder(
+            tmp_path / "runs", sites=(1,), muon_label=input_label, out_muon_label=out_label
+        )
         _scan, outcome = _commit(document, folder, host_structure)
 
-        structure = document.structures[outcome.imported[0].structure_id]
-        assert "H:mu" in structure.species
-        assert "H" not in structure.species
+        assert len(outcome.imported) == 1
+        item = outcome.imported[0]
+        structure = document.structures[item.structure_id]
+        assert structure.species == ["Si"] * 8 + ["H:mu"]
+        assert structure.fractional_positions[-1] == pytest.approx([0.11, 0.21, 0.31])
+
+        rendered = parse_cell_file(item.job_directory / f"{item.seed_name}.cell")
+        assert list(rendered.species) == ["Si"] * 8 + ["H:mu"]
+        assert rendered.fractional_positions[-1] == pytest.approx((0.1, 0.2, 0.3))
+
+        site = document.sites[item.site_id]
+        run = document.runs[item.run_id]
+        job = document.jobs[item.job_id]
+        verdict = quantum_source_eligibility(
+            site=site, run=run, job=job, relaxed_structure=structure
+        )
+        assert verdict.eligible, verdict.reason
+        assert [c.site.id for c in eligible_quantum_source_candidates(document)] == [item.site_id]
+        assert [c.site.id for c in eligible_energy_barrier_endpoint_candidates(document)] == [
+            item.site_id
+        ]
+
+    def test_reordered_input_and_relaxed_species_keep_their_own_muon_coordinates(
+        self, tmp_path: Path, document: ProjectDocument, host_structure: Structure
+    ) -> None:
+        """Relabelling targets the muon atom in each cell rather than assuming matching order."""
+
+        from mufinder.castep_io.cell_parser import parse_cell_file
+        from tests.services.test_relaxation_import_scan import _input_cell, _out_cell
+
+        input_lines = _input_cell(muon_label="H:mu").splitlines()
+        muon_line = [line for line in input_lines if line.startswith("H:mu")][0]
+        si_lines = [line for line in input_lines if line.startswith("Si ")]
+        reordered_input = "\n".join(
+            [
+                "%BLOCK LATTICE_CART",
+                "ang",
+                "8.0 0.0 0.0",
+                "0.0 8.0 0.0",
+                "0.0 0.0 8.0",
+                "%ENDBLOCK LATTICE_CART",
+                "",
+                "%BLOCK POSITIONS_FRAC",
+                muon_line,
+                *si_lines,
+                "%ENDBLOCK POSITIONS_FRAC",
+                "",
+                "FIX_ALL_CELL: TRUE",
+                "",
+            ]
+        )
+        folder = write_run(
+            tmp_path / "runs",
+            input_text=reordered_input,
+            out_text=_out_cell(muon_label="H"),
+        )
+        _scan, outcome = _commit(document, folder, host_structure)
+
+        item = outcome.imported[0]
+        structure = document.structures[item.structure_id]
+        assert structure.species == ["Si"] * 8 + ["H:mu"]
+        assert structure.fractional_positions[-1] == pytest.approx([0.11, 0.21, 0.31])
+
+        rendered = parse_cell_file(item.job_directory / f"{item.seed_name}.cell")
+        assert list(rendered.species) == ["H:mu"] + ["Si"] * 8
+        assert rendered.fractional_positions[0] == pytest.approx((0.1, 0.2, 0.3))
+        assert [c.site.id for c in eligible_quantum_source_candidates(document)] == [item.site_id]
+        assert [c.site.id for c in eligible_energy_barrier_endpoint_candidates(document)] == [
+            item.site_id
+        ]
+
+    def test_hydrogen_bearing_host_keeps_real_host_hydrogens_untouched(
+        self, tmp_path: Path
+    ) -> None:
+        """Only the muon species is normalised to ``H:mu``; host ``H`` atoms stay ``H``."""
+
+        from mufinder.castep_io.cell_parser import parse_cell_file
+
+        host = Structure(
+            label="SiH",
+            origin="imported",
+            lattice_vectors=[list(row) for row in HOST_LATTICE],
+            species=["Si", "H"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        )
+        project = Project(name="Hydride")
+        project.host_structure_id = host.id
+        doc = ProjectDocument(project_root=tmp_path / "project", project=project)
+        doc.structures[host.id] = host
+
+        input_text = """%BLOCK LATTICE_CART
+ang
+4.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.0 0.0 0.0
+H:mu 0.1 0.2 0.3
+H 0.5 0.5 0.5
+%ENDBLOCK POSITIONS_FRAC
+"""
+        out_text = """%BLOCK LATTICE_CART
+ang
+4.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.01 0.0 0.0
+h:mu 0.11 0.21 0.31
+H 0.51 0.5 0.5
+%ENDBLOCK POSITIONS_FRAC
+"""
+        folder = write_run(tmp_path / "runs", input_text=input_text, out_text=out_text)
+        scan = scan_relaxation_folder(folder, host_lattice=HOST_LATTICE, host_species=host.species)
+        outcome = commit_relaxation_import(
+            doc,
+            scan=scan,
+            runs=scan.importable_runs,
+            host_structure=host,
+            output_root=doc.project_root / "files" / "muon_relaxation",
+        )
+
+        assert len(outcome.imported) == 1
+        item = outcome.imported[0]
+        structure = doc.structures[item.structure_id]
+        assert structure.species == ["Si", "H:mu", "H"]
+        assert structure.fractional_positions[1] == pytest.approx([0.11, 0.21, 0.31])
+        assert structure.fractional_positions[2] == pytest.approx([0.51, 0.5, 0.5])
+
+        rendered = parse_cell_file(item.job_directory / f"{item.seed_name}.cell")
+        assert list(rendered.species) == ["Si", "H:mu", "H"]
+        assert [c.site.id for c in eligible_quantum_source_candidates(doc)] == [item.site_id]
+        assert [c.site.id for c in eligible_energy_barrier_endpoint_candidates(doc)] == [
+            item.site_id
+        ]
 
 
 class TestEntities:
