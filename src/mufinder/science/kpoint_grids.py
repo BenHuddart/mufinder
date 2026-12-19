@@ -88,12 +88,11 @@ def kpoint_count_for_spacing(
     lattice_vectors: Sequence[Sequence[float]],
     spacing: float,
 ) -> float:
-    """Continuous interpolation of CASTEP's spacing -> n_kpoints relation.
+    """Return the continuous k-point count used to position spacing ticks.
 
-    Drops the ``floor`` from :func:`grid_from_spacing` so the mapping is
-    smooth, letting us position spacing-labelled tick marks on a convergence
-    plot whose primary x-axis is the integer number of k-points. At integer
-    grids the continuous value agrees with the discrete CASTEP grid.
+    Omitting the ``floor`` from :func:`grid_from_spacing` gives a smooth curve.
+    It matches the discrete count only when ``|b_i| / (2π · s)`` is an integer
+    on every axis.
     """
 
     spacing_value = float(spacing)

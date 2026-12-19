@@ -65,10 +65,12 @@ interior value raises ``ValueError``. Gamma-only sampling also raises
 ``ValueError`` because it has no finite upper bound. These checks apply
 to suggestions. User-supplied values follow the ordinary writer formatting.
 
-``kpoint_count_for_spacing(lattice_vectors, spacing)`` drops the ``floor`` to
-give a smooth k-point count, ``∏_i (|b_i| / (2π · s) + 1)``, which agrees with
-the grid's k-point count at the breakpoints. It is used only to place spacing
-ticks on an axis of k-point counts.
+``kpoint_count_for_spacing(lattice_vectors, spacing)`` omits the ``floor`` to
+place spacing ticks on the k-point count axis. Its continuous value,
+``∏_i (|b_i| / (2π · s) + 1)``, equals the grid count only when all three
+ratios ``|b_i| / (2π · s)`` are integers. For example, on a 4×6×8 Å
+orthorhombic cell at 0.125 Å⁻¹, the tick lies at 14 while the 3×2×2 grid
+has 12 points.
 
 Sweep grids
 -----------
