@@ -102,6 +102,7 @@ from mufinder.app.workflow_parameters import (
     drop_default_conflicts,
     drop_explicit_conflicts,
     geometry_relaxation_parameter_specs,
+    has_kpoint_sampling,
     sanitize_parameter_mapping,
     seed_cutoff_energy_default,
     seed_xc_functional_default,
@@ -1353,8 +1354,7 @@ class RowTableWidget(QWidget):
         if (
             self._row_is_read_only(row_id)
             or self._row_uses_recorded_settings(row_id, runtime=runtime)
-            or "kpoint_mp_grid" in row_values
-            or "kpoint_mp_spacing" in row_values
+            or has_kpoint_sampling(row_values)
         ):
             return ""
         return self._supercells.kpoint_adjustment_text(row_id)
@@ -1914,18 +1914,20 @@ class RowTableWidget(QWidget):
             # reference, not from what the row's run used, and the read-only
             # dialog reports only what the run did use.
             return common
-        # Configure-dialog seeding only: pre-fill the inactive half of the
-        # kpoint_mp_grid / kpoint_mp_spacing pair so the editor for whichever
-        # radio the user toggles to shows a value derived from the project
-        # default. The dialog drops the inactive choice in collect_values(),
-        # so this never reaches the rendered .cell or validation.
-        has_grid = "kpoint_mp_grid" in common
-        has_spacing = "kpoint_mp_spacing" in common
-        if has_grid and not has_spacing:
+        # Configure-dialog seeding only: pre-fill inactive members of the
+        # kpoint_mp_grid / kpoint_mp_spacing / kpoints_list group so the editor
+        # for whichever radio the user toggles to shows a value derived from
+        # the project default. The dialog drops inactive choices in
+        # collect_values(), so this never reaches the rendered .cell or
+        # validation.
+        has_grid = common.get("kpoint_mp_grid") is not None
+        has_spacing = common.get("kpoint_mp_spacing") is not None
+        has_list = common.get("kpoints_list") is not None
+        if (has_grid or has_list) and not has_spacing:
             suggested_spacing = self._supercells.suggested_spacing()
             if suggested_spacing is not None:
                 common["kpoint_mp_spacing"] = suggested_spacing
-        elif has_spacing and not has_grid:
+        if (has_spacing or has_list) and not has_grid:
             suggested_grid = self._supercells.suggested_grid(row_ids[0])
             if suggested_grid is not None:
                 common["kpoint_mp_grid"] = suggested_grid
@@ -2389,8 +2391,8 @@ class RelaxationRowTableWidget(RowTableWidget):
     A row's effective parameters are the defaults, then
     :meth:`_row_default_overrides`, then the row's own values (which win over
     a mutually exclusive default), the pinned task, and the row's suggested
-    k-point grid when it chose neither grid nor spacing. A read-only row shows
-    its stored values only.
+    k-point grid when it chose no k-point sampling of its own. A read-only row
+    shows its stored values only.
     """
 
     #: Emits the row's submission key when "Continue relaxation…" is chosen
@@ -2614,12 +2616,13 @@ class RelaxationRowTableWidget(RowTableWidget):
             values.update(self._pinned_params())
             return values
 
-        # The effective values are what would land in the rendered .cell: only
-        # ONE of kpoint_mp_grid / kpoint_mp_spacing, never both, since they are
-        # mutually exclusive in CASTEP. The configure dialog renders both with
-        # a radio toggle and drops the inactive choice in collect_values(), so
-        # a row's stored values are single-choice too. With neither set the
-        # row gets its suggested grid (matching the radio default).
+        # The effective values are what would land in the rendered .cell: at
+        # most ONE of kpoint_mp_grid / kpoint_mp_spacing / kpoints_list, never
+        # more than one, since they are mutually exclusive in CASTEP. The
+        # configure dialog renders active choices with a radio toggle and drops
+        # inactive choices in collect_values(), so a row's stored values are
+        # single-choice too. With none set the row gets its suggested grid
+        # (matching the radio default).
         values = dict(self._default_params)
         values.update(self._row_default_overrides(row_id))
         row_values = self._row_parameter_values.get(row_id, {}) if own is None else own
@@ -2627,7 +2630,7 @@ class RelaxationRowTableWidget(RowTableWidget):
         values = without_unset_optional_bools(values, self._specs_by_name)
         drop_explicit_conflicts(values, self._specs_by_name, explicit_names=set(row_values))
         values.update(self._pinned_params())
-        if "kpoint_mp_grid" not in values and "kpoint_mp_spacing" not in values:
+        if not has_kpoint_sampling(values):
             suggested = self._supercells.suggested_grid(row_id)
             if suggested is not None:
                 values["kpoint_mp_grid"] = suggested

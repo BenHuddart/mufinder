@@ -141,6 +141,11 @@ def _parse_cell_input_file(
         values["kpoint_mp_grid"] = tuple(int(c) for c in cell.kpoint_mp_grid)
     if cell.kpoint_mp_spacing is not None:
         values["kpoint_mp_spacing"] = cell.kpoint_mp_spacing
+    if cell.kpoints_list:
+        values["kpoints_list"] = BlockSection(
+            "kpoints_list",
+            tuple((*kp.coordinates, kp.weight) for kp in cell.kpoints_list),
+        )
     values["symmetry_generate"] = bool(cell.symmetry_generate)
     for scalar in cell.scalars:
         canonical = canonical_keyword_name("cell", scalar.name)

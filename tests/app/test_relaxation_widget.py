@@ -42,7 +42,7 @@ from mufinder.app.workflow_config_codecs import (
 )
 from mufinder.app.workflow_table_utils import EXPORT_RELAXED_STRUCTURE_ACTION_TEXT
 from mufinder.castep_io import write_cell
-from mufinder.castep_io.types import ValueWithUnit
+from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.models import Structure
 from mufinder.services.structure_export import (
     NO_STRUCTURE_REASON,
@@ -3219,3 +3219,496 @@ def test_batch_updates_restores_table_signals_and_clears_pending_flags_on_refres
     assert widget._pending_row_refresh is False
     assert widget._pending_batch_button_refresh is False
     widget.close()
+
+
+def _gamma_kpoints_list() -> BlockSection:
+    return BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+
+
+def _two_point_kpoints_list() -> BlockSection:
+    return BlockSection(
+        "kpoints_list",
+        ((0.0, 0.0, 0.0, 0.5), (0.5, 0.5, 0.5, 0.5)),
+    )
+
+
+def _render_pristine_cells(
+    widget: PristineRelaxationWidget,
+    *,
+    project_kpoint_grid: tuple[int, int, int] | None,
+    lattice: list[list[float]],
+) -> dict[str, str]:
+    host = Structure(
+        label="Si",
+        lattice_vectors=lattice,
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+    )
+    config = widget.config_for_rows(tuple(widget._row_entries()))
+    expansion = expand_pristine_relaxation_jobs(
+        host_structure=host,
+        config=config,
+        project_cutoff_energy=600.0,
+        project_kpoint_grid=project_kpoint_grid,
+        project_kpoint_reference_lattice=lattice if project_kpoint_grid is not None else None,
+        project_xc_functional="PBE",
+    )
+    return {str(job.provenance["label"]): write_cell(job.cell_file) for job in expansion.jobs}
+
+
+@pytest.mark.parametrize(
+    ("initial_params", "added_advanced", "expected_radio", "expected_cell_token", "absent_tokens"),
+    [
+        (
+            {"kpoints_list": _gamma_kpoints_list()},
+            {"kpoints_list"},
+            "kpoints_list",
+            "%BLOCK KPOINTS_LIST",
+            ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+        ),
+        (
+            {"kpoint_mp_spacing": ValueWithUnit(0.07, "1/ang")},
+            set(),
+            "kpoint_mp_spacing",
+            "KPOINT_MP_SPACING",
+            ("KPOINT_MP_GRID", "%BLOCK KPOINTS_LIST"),
+        ),
+        (
+            {"kpoint_mp_grid": (3, 3, 3)},
+            set(),
+            "kpoint_mp_grid",
+            "KPOINT_MP_GRID 3 3 3",
+            ("KPOINT_MP_SPACING", "%BLOCK KPOINTS_LIST"),
+        ),
+    ],
+    ids=["kpoints_list", "kpoint_mp_spacing", "kpoint_mp_grid"],
+)
+def test_relaxation_row_keeps_explicit_kpoint_choice_through_unchanged_dialog_accept(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    initial_params: dict[str, object],
+    added_advanced: set[str],
+    expected_radio: str,
+    expected_cell_token: str,
+    absent_tokens: tuple[str, ...],
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget._add_row()
+        row_id = widget._row_id_at(0)
+        assert row_id is not None
+        widget._supercells.matrices[row_id] = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+        widget._row_parameter_values[row_id] = dict(initial_params)
+        widget._row_added_advanced[row_id] = set(added_advanced)
+        widget._refresh_all_rows()
+
+        # Supercell tooltip does not claim project-grid rescaling when the row pins k-points.
+        combo = widget._table.cellWidget(0, widget._SUPERCELL_COLUMN)
+        assert isinstance(combo, QComboBox)
+        assert "K-point grid adjusted" not in combo.toolTip()
+
+        before_cells = _render_pristine_cells(
+            widget, project_kpoint_grid=(4, 4, 4), lattice=lattice
+        )
+        seen: dict[str, bool] = {}
+
+        def _inspect_and_accept(dialog: ParameterDialog) -> int:
+            for key in ("kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"):
+                row = dialog._rows.get(key)
+                seen[key] = bool(
+                    row is not None and row.radio is not None and row.radio.isChecked()
+                )
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _inspect_and_accept)
+        configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+        assert isinstance(configure_button, QPushButton)
+        click_button(configure_button)
+
+        assert seen[expected_radio] is True
+        for other in ("kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"):
+            if other != expected_radio:
+                assert seen[other] is False
+
+        stored = widget._row_parameter_values[row_id]
+        assert stored[expected_radio] == initial_params[expected_radio]
+        for other in ("kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"):
+            if other != expected_radio:
+                assert other not in stored
+
+        after_cells = _render_pristine_cells(widget, project_kpoint_grid=(4, 4, 4), lattice=lattice)
+        cell_text = after_cells["relax_1"]
+        assert expected_cell_token in cell_text
+        for token in absent_tokens:
+            assert token not in cell_text
+        assert cell_text == before_cells["relax_1"]
+
+        warnings = record_warnings(monkeypatch)
+        assert widget._build_config_or_warn() is not None
+        assert warnings == []
+    finally:
+        widget.close()
+
+
+@pytest.mark.parametrize(
+    ("row_specs", "edit_geom_max_iter"),
+    [
+        (
+            [
+                (
+                    {"kpoints_list": _gamma_kpoints_list()},
+                    {"kpoints_list"},
+                    "%BLOCK KPOINTS_LIST",
+                    ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+                ),
+                (
+                    {"kpoints_list": _gamma_kpoints_list()},
+                    {"kpoints_list"},
+                    "%BLOCK KPOINTS_LIST",
+                    ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+                ),
+            ],
+            False,
+        ),
+        (
+            [
+                (
+                    {"kpoints_list": _gamma_kpoints_list()},
+                    {"kpoints_list"},
+                    "0 0 0 1",
+                    ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+                ),
+                (
+                    {"kpoints_list": _two_point_kpoints_list()},
+                    {"kpoints_list"},
+                    "0.5 0.5 0.5 0.5",
+                    ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+                ),
+            ],
+            False,
+        ),
+        (
+            [
+                (
+                    {"kpoints_list": _gamma_kpoints_list()},
+                    {"kpoints_list"},
+                    "%BLOCK KPOINTS_LIST",
+                    ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+                ),
+                ({}, set(), "KPOINT_MP_GRID 4 4 4", ("%BLOCK KPOINTS_LIST", "KPOINT_MP_SPACING")),
+                (
+                    {"kpoint_mp_spacing": ValueWithUnit(0.07, "1/ang")},
+                    set(),
+                    "KPOINT_MP_SPACING",
+                    ("KPOINT_MP_GRID", "%BLOCK KPOINTS_LIST"),
+                ),
+            ],
+            True,
+        ),
+        (
+            [
+                (
+                    {"kpoints_list": _gamma_kpoints_list()},
+                    set(),
+                    "%BLOCK KPOINTS_LIST",
+                    ("KPOINT_MP_GRID", "KPOINT_MP_SPACING"),
+                ),
+                ({}, set(), "KPOINT_MP_GRID 4 4 4", ("%BLOCK KPOINTS_LIST", "KPOINT_MP_SPACING")),
+            ],
+            False,
+        ),
+    ],
+    ids=[
+        "uniform_kpoints_list",
+        "distinct_kpoints_lists",
+        "mixed_list_grid_spacing_with_unrelated_edit",
+        "mixed_list_without_added_advanced_and_project_grid",
+    ],
+)
+def test_relaxation_multi_row_configure_preserves_each_rows_kpoint_choice(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    row_specs: list[tuple[dict[str, object], set[str], str, tuple[str, ...]]],
+    edit_geom_max_iter: bool,
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        row_ids: list[int] = []
+        for index, (params, advanced, _expected, _absent) in enumerate(row_specs):
+            widget._add_row()
+            row_id = widget._row_id_at(index)
+            assert row_id is not None
+            row_ids.append(row_id)
+            widget._row_parameter_values[row_id] = dict(params)
+            widget._row_added_advanced[row_id] = set(advanced)
+
+        before_cells = _render_pristine_cells(
+            widget, project_kpoint_grid=(4, 4, 4), lattice=lattice
+        )
+        select_table_rows(widget._table, list(range(len(row_specs))))
+
+        def _accept(dialog: ParameterDialog) -> int:
+            if edit_geom_max_iter:
+                editor = dialog._rows["geom_max_iter"].editor
+                if editor is not None:
+                    editor.set_value(450)
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _accept)
+        widget._batch_configure_button.click()
+
+        after_cells = _render_pristine_cells(widget, project_kpoint_grid=(4, 4, 4), lattice=lattice)
+        for index, (row_id, (params, _advanced, expected_token, absent_tokens)) in enumerate(
+            zip(row_ids, row_specs, strict=True)
+        ):
+            stored = widget._row_parameter_values[row_id]
+            for key, value in params.items():
+                assert stored[key] == value
+            if edit_geom_max_iter:
+                assert stored["geom_max_iter"] == 450
+            label = f"relax_{index + 1}"
+            cell_text = after_cells[label]
+            assert expected_token in cell_text
+            for token in absent_tokens:
+                assert token not in cell_text
+            assert cell_text == before_cells[label]
+    finally:
+        widget.close()
+
+
+@pytest.mark.parametrize(
+    ("supercell_matrix", "target_choice", "target_value", "expected_cell_token", "absent_tokens"),
+    [
+        (
+            None,
+            "kpoint_mp_grid",
+            None,
+            "KPOINT_MP_GRID 4 4 4",
+            ("%BLOCK KPOINTS_LIST", "KPOINT_MP_SPACING"),
+        ),
+        (
+            ((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+            "kpoint_mp_grid",
+            None,
+            "KPOINT_MP_GRID 2 2 2",
+            ("%BLOCK KPOINTS_LIST", "KPOINT_MP_SPACING"),
+        ),
+        (
+            None,
+            "kpoint_mp_grid",
+            (6, 6, 6),
+            "KPOINT_MP_GRID 6 6 6",
+            ("%BLOCK KPOINTS_LIST", "KPOINT_MP_SPACING"),
+        ),
+        (
+            None,
+            "kpoint_mp_spacing",
+            ValueWithUnit(0.06, "1/ang"),
+            "KPOINT_MP_SPACING",
+            ("%BLOCK KPOINTS_LIST", "KPOINT_MP_GRID"),
+        ),
+    ],
+    ids=[
+        "switch_to_project_grid",
+        "switch_to_supercell_rescaled_project_grid",
+        "switch_to_custom_grid",
+        "switch_to_spacing",
+    ],
+)
+def test_relaxation_row_explicitly_switching_from_kpoints_list_drops_list_cleanly(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    supercell_matrix,
+    target_choice: str,
+    target_value: object,
+    expected_cell_token: str,
+    absent_tokens: tuple[str, ...],
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget._add_row()
+        row_id = widget._row_id_at(0)
+        assert row_id is not None
+        if supercell_matrix is not None:
+            widget._supercells.matrices[row_id] = supercell_matrix
+        widget._row_parameter_values[row_id] = {"kpoints_list": _gamma_kpoints_list()}
+        widget._row_added_advanced[row_id] = {"kpoints_list"}
+
+        seen: dict[str, bool] = {}
+
+        def _switch(dialog: ParameterDialog) -> int:
+            list_row = dialog._rows.get("kpoints_list")
+            seen["list_checked"] = bool(
+                list_row is not None and list_row.radio is not None and list_row.radio.isChecked()
+            )
+            target_row = dialog._rows.get(target_choice)
+            if (
+                target_row is not None
+                and target_row.radio is not None
+                and target_row.editor is not None
+            ):
+                target_row.radio.setChecked(True)
+                if target_value is not None:
+                    target_row.editor.set_value(target_value)
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _switch)
+        configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+        assert isinstance(configure_button, QPushButton)
+        click_button(configure_button)
+
+        assert seen == {"list_checked": True}
+
+        stored = widget._row_parameter_values[row_id]
+        assert "kpoints_list" not in stored
+        if target_value is None:
+            # Switching back to the adopted project grid strips it to implicit default.
+            assert "kpoint_mp_grid" not in stored
+        else:
+            assert stored[target_choice] == target_value
+
+        cell_text = _render_pristine_cells(widget, project_kpoint_grid=(4, 4, 4), lattice=lattice)[
+            "relax_1"
+        ]
+        assert expected_cell_token in cell_text
+        for token in absent_tokens:
+            assert token not in cell_text
+
+        # Re-opening and accepting unchanged keeps the new choice.
+        monkeypatch.setattr(
+            ParameterDialog, "exec", lambda _dialog: int(QDialog.DialogCode.Accepted)
+        )
+        click_button(configure_button)
+        cell_after_reopen = _render_pristine_cells(
+            widget, project_kpoint_grid=(4, 4, 4), lattice=lattice
+        )["relax_1"]
+        assert cell_after_reopen == cell_text
+    finally:
+        widget.close()
+
+
+@pytest.mark.parametrize("action", ["reset", "remove"], ids=["reset_row", "remove_advanced"])
+def test_relaxation_row_reset_or_remove_kpoints_list_restores_project_grid(
+    qapp, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from PySide6.QtWidgets import QAbstractButton
+    from tests.support.qt import find_control
+
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget._add_row()
+        row_id = widget._row_id_at(0)
+        assert row_id is not None
+        widget._row_parameter_values[row_id] = {"kpoints_list": _gamma_kpoints_list()}
+        widget._row_added_advanced[row_id] = {"kpoints_list"}
+
+        def _act(dialog: ParameterDialog) -> int:
+            if action == "reset":
+                dialog._reset_buttons["kpoint_mp_grid"].click()
+            else:
+                find_control(dialog, "Remove K-points list", QAbstractButton).click()
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _act)
+        configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+        assert isinstance(configure_button, QPushButton)
+        click_button(configure_button)
+
+        stored = widget._row_parameter_values[row_id]
+        assert "kpoints_list" not in stored
+        assert "kpoint_mp_grid" not in stored
+        if action == "remove":
+            assert "kpoints_list" not in widget._row_added_advanced[row_id]
+
+        cell_text = _render_pristine_cells(widget, project_kpoint_grid=(4, 4, 4), lattice=lattice)[
+            "relax_1"
+        ]
+        assert "KPOINT_MP_GRID 4 4 4" in cell_text
+        assert "%BLOCK KPOINTS_LIST" not in cell_text
+        assert "KPOINT_MP_SPACING" not in cell_text
+    finally:
+        widget.close()
+
+
+def test_relaxation_multi_row_explicitly_switching_mixed_kpoints_replaces_kpoints_list(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    widget = PristineRelaxationWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget._add_row()
+        widget._add_row()
+        row1 = widget._row_id_at(0)
+        row2 = widget._row_id_at(1)
+        assert row1 is not None and row2 is not None
+        widget._row_parameter_values[row1] = {"kpoints_list": _gamma_kpoints_list()}
+        widget._row_added_advanced[row1] = {"kpoints_list"}
+        widget._row_parameter_values[row2] = {}
+        select_table_rows(widget._table, [0, 1])
+
+        def _switch_to_spacing(dialog: ParameterDialog) -> int:
+            spacing_row = dialog._rows.get("kpoint_mp_spacing")
+            if (
+                spacing_row is not None
+                and spacing_row.radio is not None
+                and spacing_row.editor is not None
+            ):
+                spacing_row.radio.setChecked(True)
+                spacing_row.editor.set_value(ValueWithUnit(0.05, "1/ang"))
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _switch_to_spacing)
+        widget._batch_configure_button.click()
+
+        for row_id in (row1, row2):
+            stored = widget._row_parameter_values[row_id]
+            assert "kpoints_list" not in stored
+            assert "kpoint_mp_grid" not in stored
+            assert stored["kpoint_mp_spacing"] == ValueWithUnit(0.05, "1/ang")
+
+        cells = _render_pristine_cells(widget, project_kpoint_grid=(4, 4, 4), lattice=lattice)
+        for label in ("relax_1", "relax_2"):
+            assert "KPOINT_MP_SPACING" in cells[label]
+            assert "%BLOCK KPOINTS_LIST" not in cells[label]
+            assert "KPOINT_MP_GRID" not in cells[label]
+    finally:
+        widget.close()

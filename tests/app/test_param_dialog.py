@@ -3409,3 +3409,42 @@ def test_parameter_dialog_unseeded_group_reset_restores_every_member_editor_defa
     rebuilt_grid.radio.setChecked(True)
     assert rebuilt_grid.editor.value() == (4, 4, 4)
     assert dialog.collect_values()["kpoint_mp_grid"] == (4, 4, 4)
+
+
+def test_parameter_dialog_honours_kpoints_list_preferred_exclusive_over_prefilled_grid_and_spacing(
+    qapp,
+) -> None:
+    kpoints_list = BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+    dialog = ParameterDialog(
+        specs=_kpoint_exclusive_specs(),
+        workflow_stage="convergence_kpoint",
+        values={
+            "xc_functional": "PBE",
+            "kpoint_mp_grid": (2, 2, 2),
+            "kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang"),
+            "kpoints_list": kpoints_list,
+        },
+        preferred_exclusive="kpoints_list",
+    )
+
+    list_row = dialog._rows["kpoints_list"]
+    grid_row = dialog._rows["kpoint_mp_grid"]
+    spacing_row = dialog._rows["kpoint_mp_spacing"]
+    assert list_row.radio is not None and list_row.editor is not None
+    assert grid_row.radio is not None and grid_row.editor is not None
+    assert spacing_row.radio is not None and spacing_row.editor is not None
+
+    assert list_row.radio.isChecked()
+    assert not grid_row.radio.isChecked()
+    assert not spacing_row.radio.isChecked()
+    collected = dialog.collect_values()
+    assert collected["kpoints_list"] == kpoints_list
+    assert "kpoint_mp_grid" not in collected
+    assert "kpoint_mp_spacing" not in collected
+
+    # Toggling to grid selects the pre-filled grid and drops kpoints_list.
+    grid_row.radio.setChecked(True)
+    collected_grid = dialog.collect_values()
+    assert collected_grid["kpoint_mp_grid"] == (2, 2, 2)
+    assert "kpoints_list" not in collected_grid
+    assert "kpoint_mp_spacing" not in collected_grid

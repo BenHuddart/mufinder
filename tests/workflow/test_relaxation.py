@@ -597,3 +597,29 @@ def test_expand_relaxation_jobs_allows_fix_all_ions_false_overriding_lower_true(
         item.name.lower(): item.value for item in unconstrained_job.cell_file.scalars
     }
     assert unconstrained_scalars["fix_all_ions"] is True
+
+
+def test_expand_relaxation_jobs_keeps_explicit_kpoints_list_without_conflicting_grid() -> None:
+    from mufinder.castep_io import KPoint
+
+    kpoints = (KPoint((0.0, 0.0, 0.0), 0.5), KPoint((0.5, 0.5, 0.5), 0.5))
+    (job,) = expand_relaxation_jobs(
+        jobs=(
+            RelaxationJobConfig(
+                label="row1",
+                structure=_base_structure_spec(),
+                kpoint_grid=(4, 4, 4),
+                cell_overrides=CellTemplate(kpoints_list=kpoints),
+            ),
+        ),
+        name_prefix="pristine",
+        workflow_defaults=InputTemplate(cell=CellTemplate(kpoint_mp_grid=(3, 3, 3))),
+    )
+
+    assert job.cell_file.kpoints_list == kpoints
+    assert job.cell_file.kpoint_mp_grid is None
+    assert job.cell_file.kpoint_mp_spacing is None
+    cell_text = write_cell(job.cell_file)
+    assert "%BLOCK KPOINTS_LIST" in cell_text
+    assert "KPOINT_MP_GRID" not in cell_text
+    assert "KPOINT_MP_SPACING" not in cell_text

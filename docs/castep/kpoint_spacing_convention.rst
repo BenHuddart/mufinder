@@ -106,11 +106,13 @@ Where spacings appear
 - **Examiner spacing axis.** The secondary axis carries round spacing values
   placed with ``kpoint_count_for_spacing``, not per-grid spacings.
 - **Configure-dialog defaults.** In the pristine relaxation, muon relaxation
-  and UEP configure dialogs, rows set by grid have their spacing editor seeded
-  from the project grid and its reference lattice through
-  ``spacing_from_grid``, so switching the k-point choice to a spacing starts
-  from a value that reproduces the grid. A ``1×1×1`` grid, one with no
-  reference lattice, or a read-only row seeds nothing.
+  and UEP configure dialogs, rows set by grid or an explicit k-point list have
+  their inactive spacing editor seeded from the project grid and its reference
+  lattice through ``spacing_from_grid`` (and rows set by spacing or an explicit
+  k-point list have their inactive grid editor seeded from the row's rescaled
+  project grid), so switching the k-point choice starts from a value that
+  reproduces the project grid. A ``1×1×1`` grid, one with no reference lattice,
+  or a read-only row seeds no spacing.
 
 Supercells
 ----------

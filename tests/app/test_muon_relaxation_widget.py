@@ -26,7 +26,8 @@ from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, status_brush
 from mufinder.castep_io.gui_metadata import keyword_visible_in_workflow
 from mufinder.app.workflow_table_utils import EXPORT_RELAXED_STRUCTURE_ACTION_TEXT
-from mufinder.castep_io.types import ValueWithUnit
+from mufinder.castep_io import write_cell
+from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.services.structure_export import NO_STRUCTURE_REASON, RelaxedStructureExport
 from tests.support.controllers import StubRowRemover
@@ -3333,5 +3334,111 @@ def test_constraint_row_tooltips_never_duplicate_and_clear_on_revert_to_free(
         assert label_item.data(CONSTRAINT_INDICATOR_ROLE) == ""
         assert label_item.toolTip() == ""
         assert status_item.toolTip() == ""
+    finally:
+        widget.close()
+
+
+def test_muon_relaxation_row_keeps_explicit_kpoints_list_through_unchanged_dialog_accept(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.relaxation_adapter import expand_muon_relaxation_jobs
+    from tests.support.structures import si_pair_host
+
+    host = si_pair_host()
+    lattice = [list(vec) for vec in host.lattice_vectors]
+    kpoints_list = BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))
+    spacing = ValueWithUnit(0.07, "1/ang")
+    widget = MuonRelaxationWidget()
+    try:
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=600.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(uuid4()),
+                    "label": "Site 1",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "parameter_values": {"kpoints_list": kpoints_list},
+                    "added_advanced": ["kpoints_list"],
+                },
+                {
+                    "id": str(uuid4()),
+                    "label": "Site 2",
+                    "fractional_position": [0.4, 0.5, 0.6],
+                    "parameter_values": {},
+                    "added_advanced": [],
+                },
+                {
+                    "id": str(uuid4()),
+                    "label": "Site 3",
+                    "fractional_position": [0.2, 0.3, 0.4],
+                    "parameter_values": {"kpoint_mp_spacing": spacing},
+                    "added_advanced": [],
+                },
+            ]
+        )
+        row1 = widget._row_id_at(0)
+        row2 = widget._row_id_at(1)
+        row3 = widget._row_id_at(2)
+        assert row1 is not None and row2 is not None and row3 is not None
+
+        # Single-row open and accept unchanged keeps explicit kpoints_list.
+        checked_list: list[bool] = []
+
+        def _accept_single(dialog: ParameterDialog) -> int:
+            list_row = dialog._rows.get("kpoints_list")
+            checked_list.append(
+                bool(
+                    list_row is not None
+                    and list_row.radio is not None
+                    and list_row.radio.isChecked()
+                )
+            )
+            return int(QDialog.DialogCode.Accepted)
+
+        monkeypatch.setattr(ParameterDialog, "exec", _accept_single)
+        configure_button = widget._table.cellWidget(0, widget._CONFIGURE_COLUMN)
+        assert isinstance(configure_button, QPushButton)
+        click_button(configure_button)
+
+        assert checked_list == [True]
+        assert widget._row_parameter_values[row1]["kpoints_list"] == kpoints_list
+        assert "kpoint_mp_grid" not in widget._row_parameter_values[row1]
+
+        # Multi-row mixed open and accept unchanged preserves every row's k-point choice.
+        select_table_rows(widget._table, [0, 1, 2])
+        monkeypatch.setattr(
+            ParameterDialog, "exec", lambda _dialog: int(QDialog.DialogCode.Accepted)
+        )
+        widget._batch_configure_button.click()
+
+        assert widget._row_parameter_values[row1]["kpoints_list"] == kpoints_list
+        assert "kpoint_mp_grid" not in widget._row_parameter_values[row1]
+        assert "kpoints_list" not in widget._row_parameter_values[row2]
+        assert widget._row_parameter_values[row3]["kpoint_mp_spacing"] == spacing
+
+        config = widget.config_for_rows(tuple(widget._row_entries()))
+        expansion = expand_muon_relaxation_jobs(
+            host_structure=host,
+            config=config,
+            project_cutoff_energy=600.0,
+            project_kpoint_grid=(4, 4, 4),
+            project_kpoint_reference_lattice=lattice,
+            project_xc_functional="PBE",
+        )
+        cells = {str(job.provenance["label"]): write_cell(job.cell_file) for job in expansion.jobs}
+        assert "%BLOCK KPOINTS_LIST" in cells["Site 1"]
+        assert "KPOINT_MP_GRID" not in cells["Site 1"]
+        assert "KPOINT_MP_SPACING" not in cells["Site 1"]
+        assert "KPOINT_MP_GRID 4 4 4" in cells["Site 2"]
+        assert "%BLOCK KPOINTS_LIST" not in cells["Site 2"]
+        assert "KPOINT_MP_SPACING" in cells["Site 3"]
+        assert "KPOINT_MP_GRID" not in cells["Site 3"]
+        assert "%BLOCK KPOINTS_LIST" not in cells["Site 3"]
     finally:
         widget.close()
