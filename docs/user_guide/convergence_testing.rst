@@ -443,8 +443,8 @@ CASTEP's own spacing-to-grid rule, ``n_i = floor(|b_i| / (2 pi s)) + 1``, from
 large spacings down to ``Minimum spacing (Å⁻¹)``, using the reciprocal
 lattice of the selected simulation cell, and adds every distinct grid it passes
 through, from ``1×1×1`` up to the grid CASTEP would use at the minimum
-spacing. Every generated grid is therefore one CASTEP can produce from some
-``KPOINT_MP_SPACING``. In an anisotropic cell each axis steps up at its own
+spacing. Jobs use explicit grids even when the spacing interval is too
+narrow to display a safe value. In an anisotropic cell each axis steps up at its own
 spacing, so the list can be longer than a simple ``n×n×n`` ramp. Only the
 grids not listed yet are added, and a line under the field says how many that
 is and how many are already listed, following the spacing as you type.

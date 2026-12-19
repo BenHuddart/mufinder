@@ -4,8 +4,9 @@ K-point Spacing Convention
 CASTEP accepts a Monkhorst-Pack sampling either as an explicit
 ``KPOINT_MP_GRID`` or as a ``KPOINT_MP_SPACING`` in Å⁻¹ from which it derives
 the grid. MuFinder converts in both directions in
-``mufinder.science.kpoint_grids`` and guarantees that every spacing it reports
-for a grid reproduces that grid when written to a ``.cell`` file.
+``mufinder.science.kpoint_grids``. A suggested spacing must reproduce the
+grid on its reference cell at the precision available in the input file
+and the parameter editor.
 
 Throughout, ``|b_i|`` is the length of reciprocal lattice vector ``i``
 including the factor of 2π, ``s`` is a spacing in Å⁻¹ and ``N_i`` is the grid
@@ -14,22 +15,25 @@ count along axis ``i``.
 Spacing to grid
 ---------------
 
-CASTEP derives the grid as the minimum grid that meets the spacing, plus one:
+MuFinder models CASTEP's spacing rule as
 
 .. code-block:: text
 
    N_i = floor( |b_i| / (2π · s) ) + 1
 
-``grid_from_spacing(lattice_vectors, spacing)`` uses the same formula, so its
-result matches CASTEP exactly. When ``s`` comes from ``spacing_from_grid`` the
-ratio ``|b_i| / (2π · s)`` is mathematically an integer, but two-step IEEE 754
-division can land just below it (6.999…9991 instead of 7) and ``floor`` would
-then drop a k-point. ``grid_from_spacing`` adds ``1e-9`` inside the ``floor``:
-large enough to absorb rounding error, far too small to advance a genuinely
-non-integer ratio. A non-positive or non-finite spacing raises ``ValueError``.
+``grid_from_spacing(lattice_vectors, spacing)`` allows four units in the
+last place of the ratio for floating-point roundoff at an integer. The
+initial SCF k-point estimate uses this rule on the actual input text.
+A non-positive or non-finite spacing raises ``ValueError``.
+
+For example, in CASTEP 26.11 dry runs on a cubic 5.43 Å cell with Si at
+(0, 0, 0) and (¼, ¼, ¼), PBE, 300 eV and no symmetry generation,
+0.0460405156537 Å⁻¹ gave a 5×5×5 grid with 63 reduced points.
+0.0460405156538 Å⁻¹ gave 4×4×4 with 32. On a cubic 5 Å cell the
+exact breakpoint 0.05 Å⁻¹ gave 5×5×5.
 
 The formula is piecewise constant in ``s``. Axis ``i`` changes its count only at
-the breakpoints ``s = |b_i| / (2π · n)`` for integer ``n``, so CASTEP reproduces
+the breakpoints ``s = |b_i| / (2π · n)`` for integer ``n``, so the formula gives
 a grid ``(N_1, N_2, N_3)`` exactly for every spacing in the half-open range
 
 .. code-block:: text
@@ -43,21 +47,23 @@ bound gives one more k-point on the axis that attains it.
 Grid to spacing
 ---------------
 
-CASTEP has no grid-to-spacing conversion: ``KPOINT_MP_SPACING`` is only ever
-user input. The spacing MuFinder shows for a grid is therefore its own
-convention, chosen so that it can be copied into a ``.cell`` file.
+The mathematical upper bound can round up across a breakpoint.
+``spacing_from_grid(lattice_vectors, grid)`` therefore intersects the bounds
+for the original cell with those for the Cartesian lattice vectors written
+to the ``.cell`` file. The writer uses 12 significant figures for both
+the vectors and the spacing. The parameter editor uses 12 decimal places.
 
-``spacing_from_grid(lattice_vectors, grid)`` returns the inclusive upper bound
-of the range above,
+MuFinder rounds down to the coarsest value inside this intersection at
+the available precision. It leaves a margin of eight units in the last
+place at each end to avoid floating-point ambiguity. With ``compact=True``,
+it starts at four significant figures and adds digits until a value fits.
+For example, on the 5.43 Å cell the 5×5×5 grid has an editor suggestion
+of 0.046040515653 Å⁻¹ and a compact label of 0.04604 Å⁻¹.
 
-.. code-block:: text
-
-   s = min_i |b_i| / (2π · (N_i − 1))   over axes with N_i ≥ 2
-
-which is the largest ``KPOINT_MP_SPACING`` for which CASTEP reproduces the
-grid. It raises ``ValueError`` for ``(1, 1, 1)``, which every spacing above the
-cell's coarsest breakpoint produces, so no single value characterises
-Gamma-only sampling, and for a grid with a non-positive count.
+A non-positive grid count, empty intersection or lack of a representable
+interior value raises ``ValueError``. Gamma-only sampling also raises
+``ValueError`` because it has no finite upper bound. These checks apply
+to suggestions. User-supplied values follow the ordinary writer formatting.
 
 ``kpoint_count_for_spacing(lattice_vectors, spacing)`` drops the ``floor`` to
 give a smooth k-point count, ``∏_i (|b_i| / (2π · s) + 1)``, which agrees with
@@ -75,29 +81,18 @@ that cap. Each axis therefore steps independently, following CASTEP's own
 spacing curve; for a cubic cell the sweep is the isotropic ramp ``(1, 1, 1)``,
 ``(2, 2, 2)``, ….
 
-The convention's guarantee is that, for every grid ``g`` other than
-``(1, 1, 1)`` returned by ``generate_kpoint_grids``,
-
-.. code-block:: text
-
-   grid_from_spacing(lattice, spacing_from_grid(lattice, g)) == g
-
-A grid that is not on CASTEP's curve, such as one entered by hand, still gets
-a spacing from ``spacing_from_grid``, but CASTEP turns that spacing into a
-different grid. Running the k-point sweep through ``Generate from spacing…``
-keeps every grid on the curve.
+Sweep jobs use explicit grids. In an anisotropic cell, two breakpoints
+can be so close that even a generated grid has no safe decimal spacing.
+A hand-entered grid can also fall outside the spacing curve entirely.
+Both remain usable as explicit grids.
 
 Where spacings appear
 ---------------------
 
-- **Convergence examiner results.** A k-point recommendation reads
-  ``Recommended k-point grid: ... (spacing s Å⁻¹)``, with ``s`` from
-  ``spacing_from_grid`` on the swept cell (see :doc:`/user_guide/convergence_criteria`).
-- **Per-grid annotations.** The examiner and the convergence overview label
-  each grid with its spacing. ``(1, 1, 1)`` is never labelled, and a grid whose
-  spacing equals the previous label (``math.isclose``, ``rel_tol=1e-9``) is
-  skipped, so the labels decrease strictly. A run of equal spacings happens
-  when one axis sets the upper bound while the others keep growing.
+- **Convergence examiner results.** The per-quantity results and the
+  recommendation use the same compact spacing for each grid on the swept
+  cell (see :doc:`/user_guide/convergence_criteria`). Only grids with a safe
+  suggestion receive a spacing. The series decreases strictly.
 - **Overview snapshots.** The adopted k-point snapshot stored in the project
   carries per-point spacings. Before the overview displays it, the spacings are
   recomputed from the cell the sweep ran on (the host when the snapshot does
@@ -112,13 +107,13 @@ Where spacings appear
   k-point list have their inactive grid editor seeded from the rescaled project
   grid when every selected row shares the same default grid), so switching the
   k-point choice starts from a value that reproduces the project grid. A
-  ``1×1×1`` grid, one with no reference lattice, or a read-only row seeds no
-  spacing.
+  grid with no representable suggestion, one with no reference lattice,
+  or a read-only row seeds no spacing.
 
 Supercells
 ----------
 
-A spacing is never carried from one cell to another. Supercell grids come from
+The suggestion applies to the reference lattice. Supercell grids come from
 ``equivalent_grid_for_supercell(reference_lattice, reference_grid,
 supercell_lattice)``, which scales each axis count by
 ``|b_i(supercell)| / |b_i(reference)|`` and rounds up, so the supercell is never

@@ -64,6 +64,8 @@ from mufinder.app.workflow_table_utils import (
     style_workflow_configure_button,
     workflow_row_status_text,
 )
+from mufinder.app.param_widgets import create_param_editor
+from mufinder.castep_io.schema import get_keyword_spec
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.science.kpoint_grids import spacing_from_grid
 from tests.support.qt import (
@@ -2498,6 +2500,15 @@ def test_supercell_column_suggests_grid_and_spacing_from_the_project_reference(q
     )
     assert column.kpoint_adjustment_text(12) == ""
 
+    lattice = ((5.43, 0.0, 0.0), (0.0, 5.43, 0.0), (0.0, 0.0, 5.43))
+    column.set_kpoint_reference((5, 5, 5), lattice)
+    editor = create_param_editor(get_keyword_spec("cell", "kpoint_mp_spacing"))
+    editor.set_value(column.suggested_spacing())
+    assert 1 / (5 * 5.43) < editor.value().value <= 1 / (4 * 5.43)
+
+    column.set_kpoint_reference((5, 4, 5), lattice)
+    assert column.suggested_grid(12) is not None
+    assert column.suggested_spacing() is None
     column.set_kpoint_reference((1, 1, 1), _CUBIC_4)
     assert column.suggested_spacing() is None
     column.set_kpoint_reference((4, 4, 4), None)

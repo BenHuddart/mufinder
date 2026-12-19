@@ -1080,7 +1080,7 @@ class ConvergenceExaminerDialog(QDialog):
                 grid = self._point_grids.get(float(self._recommended_value))
                 spacing = self._point_spacings.get(float(self._recommended_value))
                 if spacing is not None and grid is not None and grid != (1, 1, 1):
-                    value += f" (spacing {spacing:.4g} Å⁻¹)"
+                    value += f" (spacing {spacing:.12g} Å⁻¹)"
             groups.append([(label, (value,))])
         else:
             unconverged = analysis.unconverged
