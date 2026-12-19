@@ -367,13 +367,16 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     This parser is intentionally conservative. Unknown lines are ignored.
 
     **Multi-restart files.** CASTEP appends to an existing ``.castep``, so a
-    continued calculation's output holds every restart end to end. The fields
-    divide into two groups, and the split is deliberate:
+    continued calculation's output holds every restart end to end.
 
-    - ``completed``, ``geom_converged``, ``error_message``, ``total_energy`` and
-      ``enthalpy`` describe **the most recent restart only**. The energy comes from the final
-      SCF summary of the last finished geometry iteration, or the final SCF
-      summary when no geometry steps are marked. Enthalpy is read separately.
+    - ``completed``, ``geom_converged`` and ``error_message`` use the segment
+      from the last ``Run started:`` line, or the whole file if it has none.
+    - ``total_energy`` and ``enthalpy`` also reset at the earlier
+      ``Welcome to … CASTEP version`` line. If a restart stops between these
+      lines, both readings are ``None`` while the status fields still describe
+      the preceding run. The energy comes from the final SCF summary of the
+      last finished geometry iteration, or the final SCF summary when no
+      geometry steps are marked. Enthalpy is read separately.
     - ``num_scf_cycles`` is the ``max()`` over the whole file and ``warnings``
       accumulates every ``WARNING`` line in it, so both span all restarts. A
       continued job therefore reports its highest SCF count and its warnings

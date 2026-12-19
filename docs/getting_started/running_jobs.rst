@@ -2048,6 +2048,9 @@ as the job's result. The parser extracts:
 - the SCF cycle count and wall time;
 - warnings, error markers and geometry-convergence markers.
 
+If a restart stops between the welcome banner and ``Run started:``, energy
+and enthalpy are unavailable. The status still describes the preceding run.
+
 For a geometry optimisation, MuFinder takes the last ``finished iteration``
 line to accept the most recent trial. It uses that trial's last SCF summary,
 ignoring unfinished later trials. If the optimiser returns to an earlier
