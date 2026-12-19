@@ -81,8 +81,8 @@ README, the pull-request template and CI refer to its targets. Pass
   FILES="tests/science/test_supercell.py"`` to select specific files.
 - ``make harness`` runs the AST- and filesystem-only agent-harness structural
   and test-policy checks (``tests/test_agent_harness.py``, completing in under
-  1.5 s without importing ``PySide6``, ``mufinder.app`` or
-  ``scientific-backends``).
+  1.5 s without importing ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
+  ``mufinder`` modules at runtime).
 - ``make screenshots`` renders the documentation screenshots into
   ``docs/_generated/screenshots`` (see `Documentation screenshots`_), and
   ``make screenshots-shard SHARD=n SHARDS=m`` renders share ``n`` of ``m``.
@@ -195,14 +195,15 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   and teardown once. The parent call already includes its subtests, whose
   individual times remain in pytest's reports but do not add to the shard
   estimate. The ``tests`` job always merges all four shard duration files into
-  one ``.test_durations`` file, runs ``scripts/check_test_durations.py`` to
-  write a Top-20 slowest-tests and Top-10 slowest-scopes Markdown table to
-  ``$GITHUB_STEP_SUMMARY`` and fail CI if any unlisted test exceeds ``6.0 s``
-  or any unlisted ``loadscope`` scope exceeds ``60.0 s``, and saves a
-  branch-scoped cache entry on ``main``, on ``workflow_dispatch``, or whenever
-  at least 20 percent of collected nodeids were missing from the restored
-  cache. With no file, as for ``make test-shard`` run locally or when the cache
-  is empty, the split goes by test count.
+  one ``.test_durations`` file and runs ``scripts/check_test_durations.py``
+  even if the combined coverage gate fails, writing a Top-20 slowest-tests and
+  Top-10 slowest-scopes Markdown table to ``$GITHUB_STEP_SUMMARY`` and failing
+  CI if either coverage falls below the gate or any unlisted test exceeds
+  ``6.0 s`` (or unlisted ``loadscope`` scope exceeds ``60.0 s``). When both
+  gates pass, it saves a branch-scoped cache entry on ``main``, on
+  ``workflow_dispatch``, or whenever at least 20 percent of collected nodeids
+  were missing from the restored cache. With no file, as for ``make test-shard``
+  run locally or when the cache is empty, the split goes by test count.
 - **Scope-local workers.** ``make test``, ``make test-unit`` and
   ``make test-shard`` run ``pytest-xdist`` with ``--dist loadscope``, keeping
   each test module (and each ``Test*`` class inside a module) on one worker so
@@ -244,8 +245,9 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``_app_data_directory()`` is called. ``tests/test_agent_harness.py`` carries
   ``pytest.mark.xdist_group("harness")``, caches file text and read-only syntax
   trees by ``Path`` across checks, scopes literal Qt style AST walks to
-  ``src/mufinder/app``, avoids importing ``PySide6`` or ``mufinder.app``, and
-  releases its caches on module exit.
+  ``src/mufinder/app``, skips Qt/schema/settings fixture imports during
+  standalone harness runs (zero ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
+  ``mufinder`` runtime imports), and releases its caches on module exit.
 - **Theme restoration.** Tests that use ``restore_app_theme`` save the
   application's style before changing it. The per-test Qt cleanup deletes
   the test's windows before restoring that style, so Qt does not restyle

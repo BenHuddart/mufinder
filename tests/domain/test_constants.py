@@ -70,9 +70,24 @@ def test_derived_constants_keep_their_units() -> None:
 def test_constants_are_codata_2022() -> None:
     # Raises on a SciPy older than the 1.15 floor, which ships CODATA 2018 and would
     # render a different muon mass into CASTEP SPECIES_MASS.
-    assert constants.MUON_MASS_AMU == codata.MUON_MASS_AMU
-    assert constants.BOHR_MAGNETON_J_PER_T == codata.BOHR_MAGNETON_J_PER_T
-    assert constants.MU0_T_M_PER_A == codata.MU0_T_M_PER_A
+    for name in (
+        "PLANCK_CONSTANT_J_S",
+        "HBAR_J_S",
+        "LIGHT_SPEED_M_S",
+        "ELEMENTARY_CHARGE_C",
+        "BOLTZMANN_J_K",
+        "MU0_T_M_PER_A",
+        "VACUUM_PERMITTIVITY_F_PER_M",
+        "BOHR_MAGNETON_J_PER_T",
+        "NUCLEAR_MAGNETON_J_PER_T",
+        "ATOMIC_MASS_KG",
+        "METRES_PER_ANGSTROM",
+        "BOHR_RADIUS_ANGSTROM",
+        "HARTREE_EV",
+        "MUON_MASS_AMU",
+        "MUON_MASS_KG",
+    ):
+        assert getattr(constants, name) == pytest.approx(getattr(codata, name), rel=1e-12), name
 
 
 def test_modules_derive_their_factors_from_the_home() -> None:

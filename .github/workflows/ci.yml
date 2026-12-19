@@ -184,7 +184,12 @@ jobs:
           pattern: coverage-shard-*
           merge-multiple: true
 
+      # Continue on coverage failure so duration merging and summary reporting
+      # still run; the gate below fails the `tests` job before cache save or
+      # artifact cleanup if coverage did not pass.
       - name: Combine coverage and enforce the gate
+        id: coverage
+        continue-on-error: true
         run: make coverage
 
       - name: Restore previous test durations for staleness check
@@ -211,9 +216,16 @@ jobs:
             --durations .test_durations \
             --restored .test_durations.restored
 
+      - name: Require coverage gate to pass
+        if: steps.coverage.outcome != 'success'
+        run: |
+          echo "Combined coverage gate failed (see 'Combine coverage and enforce the gate' above)."
+          exit 1
+
       - name: Save the recorded test durations
         if: >-
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          success()
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
           && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || steps.check-durations.outputs.should_save_cache == 'true')
         uses: actions/cache/save@v4
         with:

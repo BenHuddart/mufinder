@@ -12,10 +12,12 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from scripts.check_test_durations import PINNED_SLOW_SCOPES, PINNED_SLOW_TESTS
+from tests.support import codata
 from tests.support.ui_text import title_case_words
 
 pytestmark = pytest.mark.xdist_group("harness")
@@ -313,6 +315,7 @@ def teardown_module() -> None:
         _app_module_trees,
         _scan_app_tree,
         _tree_calls,
+        _static_workflow_registry,
     ):
         cached.cache_clear()
 
@@ -989,35 +992,36 @@ def test_no_coverage_companion_test_files_exist() -> None:
 
 
 def _physical_constant_references() -> list[tuple[float, str]]:
-    """Each physical constant MuFinder uses, with the home name to import instead."""
+    """Each physical constant MuFinder uses, with the home name to import instead.
 
-    from scipy.constants import angstrom, c, e, epsilon_0, h, hbar, k, mu_0, physical_constants
+    Values come from ``tests.support.codata`` (pure stdlib CODATA 2022 reference
+    table pinned against ``scipy.constants`` by ``tests/domain/test_constants.py``)
+    so the harness never imports ``scipy`` or ``numpy`` at runtime.
+    """
 
-    def codata(name: str) -> float:
-        return physical_constants[name][0]
-
-    muon_gamma = abs(2.0 * codata("muon mag. mom.") / hbar)
-    cm_inv_to_ev = h * c * 100.0 / e
+    cm_inv_to_ev = (
+        codata.PLANCK_CONSTANT_J_S * codata.LIGHT_SPEED_M_S * 100.0 / codata.ELEMENTARY_CHARGE_C
+    )
     return [
-        (h, "PLANCK_CONSTANT_J_S"),
-        (hbar, "HBAR_J_S"),
-        (c, "LIGHT_SPEED_M_S"),
-        (e, "ELEMENTARY_CHARGE_C"),
-        (k, "BOLTZMANN_J_K"),
-        (k / e, "BOLTZMANN_J_K / ELEMENTARY_CHARGE_C"),
-        (mu_0, "MU0_T_M_PER_A"),
-        (epsilon_0, "VACUUM_PERMITTIVITY_F_PER_M"),
-        (codata("Bohr magneton"), "BOHR_MAGNETON_J_PER_T"),
-        (codata("nuclear magneton"), "NUCLEAR_MAGNETON_J_PER_T"),
-        (codata("atomic mass constant"), "ATOMIC_MASS_KG"),
-        (codata("Bohr radius"), "BOHR_RADIUS_ANGSTROM * METRES_PER_ANGSTROM"),
-        (codata("Bohr radius") / angstrom, "BOHR_RADIUS_ANGSTROM"),
-        (angstrom / codata("Bohr radius"), "1 / BOHR_RADIUS_ANGSTROM"),
-        (codata("Hartree energy in eV"), "HARTREE_EV"),
-        (codata("muon mass in u"), "MUON_MASS_AMU"),
-        (codata("muon mass"), "MUON_MASS_KG"),
-        (muon_gamma, "MUON_GAMMA_RAD_S_T"),
-        (muon_gamma / (2.0 * math.pi) / 1e6, "MUON_GAMMA_OVER_2PI_MHZ_T"),
+        (codata.PLANCK_CONSTANT_J_S, "PLANCK_CONSTANT_J_S"),
+        (codata.HBAR_J_S, "HBAR_J_S"),
+        (codata.LIGHT_SPEED_M_S, "LIGHT_SPEED_M_S"),
+        (codata.ELEMENTARY_CHARGE_C, "ELEMENTARY_CHARGE_C"),
+        (codata.BOLTZMANN_J_K, "BOLTZMANN_J_K"),
+        (codata.BOLTZMANN_J_K / codata.ELEMENTARY_CHARGE_C, "BOLTZMANN_J_K / ELEMENTARY_CHARGE_C"),
+        (codata.MU0_T_M_PER_A, "MU0_T_M_PER_A"),
+        (codata.VACUUM_PERMITTIVITY_F_PER_M, "VACUUM_PERMITTIVITY_F_PER_M"),
+        (codata.BOHR_MAGNETON_J_PER_T, "BOHR_MAGNETON_J_PER_T"),
+        (codata.NUCLEAR_MAGNETON_J_PER_T, "NUCLEAR_MAGNETON_J_PER_T"),
+        (codata.ATOMIC_MASS_KG, "ATOMIC_MASS_KG"),
+        (codata.BOHR_RADIUS_M, "BOHR_RADIUS_ANGSTROM * METRES_PER_ANGSTROM"),
+        (codata.BOHR_RADIUS_ANGSTROM, "BOHR_RADIUS_ANGSTROM"),
+        (1.0 / codata.BOHR_RADIUS_ANGSTROM, "1 / BOHR_RADIUS_ANGSTROM"),
+        (codata.HARTREE_EV, "HARTREE_EV"),
+        (codata.MUON_MASS_AMU, "MUON_MASS_AMU"),
+        (codata.MUON_MASS_KG, "MUON_MASS_KG"),
+        (codata.MUON_GAMMA_RAD_S_T, "MUON_GAMMA_RAD_S_T"),
+        (codata.MUON_GAMMA_OVER_2PI_MHZ_T, "MUON_GAMMA_OVER_2PI_MHZ_T"),
         (cm_inv_to_ev, "PLANCK_CONSTANT_J_S * LIGHT_SPEED_M_S * 100 / ELEMENTARY_CHARGE_C"),
         (1.0 / cm_inv_to_ev, "ELEMENTARY_CHARGE_C / (PLANCK_CONSTANT_J_S * LIGHT_SPEED_M_S * 100)"),
     ]
@@ -1256,7 +1260,7 @@ PINNED_UI_TEXT_EXCEPTIONS: dict[tuple[str, str], int] = {
 EINSUM_SUBSCRIPTS = re.compile(r"^[a-z.,]+->[a-z.]*$")
 
 
-_UI_TEXT_PREFILTER = re.compile(r"\w\(s\)|\.\.\.|->|\bAng(?:stroms?)?\b|\bd[EFS]\b| [<>]= ")
+_UI_TEXT_PREFILTER = re.compile(r"\(s\)|\.\.\.|->|\bAng(?:stroms?)?\b|\bd[EFS]\b| [<>]= ")
 _STRING_OR_COMMENT_RE = re.compile(
     r"#[^\n]*"
     r'|"""[^"\\]*(?:(?:\\.|"(?!""))[^"\\]*)*"""'
@@ -1449,6 +1453,10 @@ def test_ui_text_check_flags_text_and_skips_docstrings_and_einsum() -> None:
             (11, UI_TEXT_FORBIDDEN[5][1]),
         ]
     )
+    # An f-string plural alone (no other forbidden token in the file) must still pass the prefilter.
+    assert _ui_text_violations('deleted = f"Deleted {n} {noun}(s)"\n') == [
+        (1, UI_TEXT_FORBIDDEN[0][1])
+    ]
 
 
 def test_ui_text_follows_the_style_page() -> None:
@@ -3519,10 +3527,7 @@ class _RowRemovalUses(ast.NodeVisitor):
                     if (
                         ".jobs" not in snippet
                         and ".execute" not in snippet
-                        and not any(name in snippet for name in ROW_REMOVAL_NAMES)
-                        and not any(
-                            alias in snippet for frame in self._aliases[1:] for alias in frame
-                        )
+                        and not any(alias in snippet for frame in self._aliases for alias in frame)
                     ):
                         return
                 for outer in (*node.decorator_list, node.args, node.returns):
@@ -3677,6 +3682,9 @@ class SelfRemovingPage(QWidget):
         if ask_to_remove(self, len(keys)):
             self._controller.clean_up_removed_rows(self._controller.removal_items(keys))
 
+    def _ask_aliased_only(self):
+        return ask_to_remove(self, 2)
+
     def _forget(self, document, job):
         self._cleanup.delete_job_records(job.id)
         document.jobs.pop(job.id, None)
@@ -3743,10 +3751,9 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
         ),
     }
 
-    offenders, stale = _row_removal_findings(trees, allowed)
-
-    assert offenders == {
+    expected_offenders = {
         "app/self_removing_page.py": [
+            "SelfRemovingPage._ask_aliased_only: confirm_row_removal",
             "SelfRemovingPage._ask_locally: confirm_row_removal",
             "SelfRemovingPage._context: prompt_job_file_disposition",
             "SelfRemovingPage._forget: del jobs",
@@ -3766,46 +3773,253 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
         ],
         "app/allowed_page.py": ["AllowedPage._remove_components: confirm_row_removal"],
     }
-    assert stale == {}
+
+    for sources_arg in (None, _ROW_REMOVAL_RULE_FIXTURES):
+        offenders, stale = _row_removal_findings(trees, allowed, sources=sources_arg)
+        assert offenders == expected_offenders
+        assert stale == {}
 
     # An allowance that is no longer needed is reported.
     _offenders, stale = _row_removal_findings(
-        trees, {**allowed, "app/questions.py": (frozenset({"<module>: jobs.pop"}), "")}
+        trees,
+        {**allowed, "app/questions.py": (frozenset({"<module>: jobs.pop"}), "")},
+        sources=_ROW_REMOVAL_RULE_FIXTURES,
     )
     assert stale == {"app/questions.py": ["<module>: jobs.pop"]}
 
 
+@dataclass(frozen=True, slots=True)
+class _StaticStageSpec:
+    stage: str
+    definition_calc_type: str | None = None
+    legacy_definition_calc_types: tuple[str, ...] = ()
+    job_calc_types: tuple[str, ...] = ()
+    reports_geometry_progress: bool = False
+
+    @property
+    def all_definition_calc_types(self) -> tuple[str, ...]:
+        if self.definition_calc_type is None:
+            return self.legacy_definition_calc_types
+        return (self.definition_calc_type, *self.legacy_definition_calc_types)
+
+
+@dataclass(frozen=True, slots=True)
+class _StaticCalcTypeSpec:
+    calc_type: str
+    workflow_stage: str
+
+
+@dataclass(frozen=True, slots=True)
+class _StaticWorkflowRegistry:
+    workflow_stages: Mapping[str, str]
+    workflow_task_map: Mapping[str, str]
+    stage_specs: Mapping[str, _StaticStageSpec]
+    calc_type_specs: Mapping[str, _StaticCalcTypeSpec]
+    domain_symbols: Mapping[str, Mapping[str, object]]
+
+
+def _eval_static_domain_expr(node: ast.AST, env: Mapping[str, object]) -> object:
+    """Evaluate a pure literal/constant/dataclass expression from domain metadata modules."""
+
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return env[node.id]
+        raise KeyError(node.id)
+    if isinstance(node, ast.Attribute):
+        owner = _eval_static_domain_expr(node.value, env)
+        return getattr(owner, node.attr)
+    if isinstance(node, ast.Subscript):
+        container = _eval_static_domain_expr(node.value, env)
+        key = _eval_static_domain_expr(node.slice, env)
+        return container[key]  # type: ignore[index]
+    if isinstance(node, ast.Tuple):
+        items: list[object] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Starred):
+                items.extend(_eval_static_domain_expr(elt.value, env))  # type: ignore[arg-type]
+            else:
+                items.append(_eval_static_domain_expr(elt, env))
+        return tuple(items)
+    if isinstance(node, ast.List):
+        return [_eval_static_domain_expr(elt, env) for elt in node.elts]
+    if isinstance(node, ast.Set):
+        return {_eval_static_domain_expr(elt, env) for elt in node.elts}
+    if isinstance(node, ast.Dict):
+        return {
+            _eval_static_domain_expr(k, env): _eval_static_domain_expr(v, env)
+            for k, v in zip(node.keys, node.values, strict=True)
+            if k is not None
+        }
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -_eval_static_domain_expr(node.operand, env)  # type: ignore[operator]
+    if isinstance(node, ast.Call):
+        callee = _eval_static_domain_expr(node.func, env)
+        if not callable(callee):
+            raise TypeError(f"Non-callable static domain expr: {ast.unparse(node)}")
+        args = [_eval_static_domain_expr(arg, env) for arg in node.args]
+        kwargs = {
+            kw.arg: _eval_static_domain_expr(kw.value, env)
+            for kw in node.keywords
+            if kw.arg is not None
+        }
+        return callee(*args, **kwargs)
+    raise ValueError(f"Unsupported static domain expression: {ast.unparse(node)}")
+
+
+def _eval_module_top_level_bindings(
+    tree: ast.Module, seed_env: Mapping[str, object]
+) -> dict[str, object]:
+    """Evaluate top-level constant assignments in ``tree`` in source order, skipping complex code."""
+
+    env: dict[str, object] = dict(seed_env)
+    for stmt in tree.body:
+        targets: list[ast.Name] = []
+        value: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            targets = [t for t in stmt.targets if isinstance(t, ast.Name)]
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            targets = [stmt.target]
+            value = stmt.value
+        if value is None or not targets:
+            continue
+        try:
+            evaluated = _eval_static_domain_expr(value, env)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            continue
+        for target in targets:
+            env[target.id] = evaluated
+    return env
+
+
+@cache
+def _static_workflow_registry() -> _StaticWorkflowRegistry:
+    """Read workflow stages, specs, calc types and CASTEP task map purely via AST."""
+
+    enums_tree = _parse_file(SOURCE_ROOT / "domain" / "enums.py")
+    stage_cls = next(
+        node
+        for node in enums_tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "WorkflowStage"
+    )
+    workflow_stages: dict[str, str] = {}
+    for stmt in stage_cls.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    workflow_stages[target.id] = stmt.value.value
+    stage_ns = SimpleNamespace(**workflow_stages)
+
+    gui_meta_tree = _parse_file(SOURCE_ROOT / "castep_io" / "gui_metadata.py")
+    gui_meta_env = _eval_module_top_level_bindings(gui_meta_tree, {})
+    workflow_task_map = gui_meta_env["WORKFLOW_TASK_MAP"]
+    assert isinstance(workflow_task_map, dict)
+
+    charge_states_tree = _parse_file(SOURCE_ROOT / "domain" / "charge_states.py")
+    charge_state_env = _eval_module_top_level_bindings(charge_states_tree, {"frozenset": frozenset})
+
+    def _make_section(key: str, title: str) -> SimpleNamespace:
+        return SimpleNamespace(key=key, title=title)
+
+    def _make_stage_spec(
+        *,
+        stage: str,
+        definition_calc_type: str | None = None,
+        legacy_definition_calc_types: tuple[str, ...] = (),
+        job_calc_types: tuple[str, ...] = (),
+        reports_geometry_progress: bool = False,
+        **_ignored: object,
+    ) -> _StaticStageSpec:
+        return _StaticStageSpec(
+            stage=stage,
+            definition_calc_type=definition_calc_type,
+            legacy_definition_calc_types=tuple(legacy_definition_calc_types),
+            job_calc_types=tuple(job_calc_types),
+            reports_geometry_progress=bool(reports_geometry_progress),
+        )
+
+    def _make_calc_type_spec(
+        *,
+        calc_type: str,
+        workflow_stage: str,
+        **_ignored: object,
+    ) -> _StaticCalcTypeSpec:
+        return _StaticCalcTypeSpec(calc_type=calc_type, workflow_stage=workflow_stage)
+
+    workflows_seed: dict[str, object] = {
+        **charge_state_env,
+        "WorkflowStage": stage_ns,
+        "NavigatorSection": _make_section,
+        "StageSpec": _make_stage_spec,
+        "CalcTypeSpec": _make_calc_type_spec,
+        "frozenset": frozenset,
+        "tuple": tuple,
+    }
+    workflows_tree = _parse_file(SOURCE_ROOT / "domain" / "workflows.py")
+    workflows_env = _eval_module_top_level_bindings(workflows_tree, workflows_seed)
+
+    stage_spec_list = workflows_env["_STAGE_SPEC_LIST"]
+    calc_type_spec_list = workflows_env["_CALC_TYPE_SPEC_LIST"]
+    assert isinstance(stage_spec_list, tuple) and stage_spec_list
+    assert isinstance(calc_type_spec_list, tuple) and calc_type_spec_list
+
+    stage_specs = {spec.stage: spec for spec in stage_spec_list}
+    calc_type_specs = {spec.calc_type: spec for spec in calc_type_spec_list}
+    workflows_env["STAGE_SPECS"] = stage_specs
+    workflows_env["CALC_TYPE_SPECS"] = calc_type_specs
+
+    return _StaticWorkflowRegistry(
+        workflow_stages=workflow_stages,
+        workflow_task_map=workflow_task_map,
+        stage_specs=stage_specs,
+        calc_type_specs=calc_type_specs,
+        domain_symbols={
+            "mufinder.domain.enums": {"WorkflowStage": stage_ns},
+            "mufinder.domain.charge_states": charge_state_env,
+            "mufinder.domain.workflows": workflows_env,
+        },
+    )
+
+
 def test_workflow_stage_registry_covers_every_stage() -> None:
-    """Every ``WorkflowStage`` has a ``StageSpec`` and consistent ``CalcTypeSpec`` entries."""
+    """Every ``WorkflowStage`` has a ``StageSpec`` and consistent ``CalcTypeSpec`` entries (AST-only)."""
 
-    from mufinder.castep_io.gui_metadata import WORKFLOW_TASK_MAP
-    from mufinder.domain.enums import WorkflowStage
-    from mufinder.domain.workflows import CALC_TYPE_SPECS, STAGE_SPECS, stage_spec
+    registry = _static_workflow_registry()
+    all_stages = set(registry.workflow_stages.values())
+    stage_specs = registry.stage_specs
+    calc_type_specs = registry.calc_type_specs
+    workflow_task_map = registry.workflow_task_map
 
-    missing = set(WorkflowStage) - set(STAGE_SPECS)
-    extra = set(STAGE_SPECS) - set(WorkflowStage)
+    missing = all_stages - set(stage_specs)
+    extra = set(stage_specs) - all_stages
     assert not missing, (
         f"WorkflowStage members missing from domain.workflows.STAGE_SPECS: {missing}"
     )
     assert not extra, f"Unexpected keys in domain.workflows.STAGE_SPECS: {extra}"
 
-    for stage, spec in STAGE_SPECS.items():
+    for stage, spec in stage_specs.items():
         assert spec.stage == stage
         assert spec.reports_geometry_progress == (
-            WORKFLOW_TASK_MAP.get(stage.value) == "GEOMETRYOPTIMIZATION"
+            workflow_task_map.get(stage) == "GEOMETRYOPTIMIZATION"
         ), (
             f"STAGE_SPECS[{stage!r}].reports_geometry_progress drifted from "
-            f"WORKFLOW_TASK_MAP[{stage.value!r}]={WORKFLOW_TASK_MAP.get(stage.value)!r}."
+            f"WORKFLOW_TASK_MAP[{stage!r}]={workflow_task_map.get(stage)!r}."
         )
         for calc_type in spec.job_calc_types:
-            assert calc_type in CALC_TYPE_SPECS, (
+            assert calc_type in calc_type_specs, (
                 f"{stage!r} lists job_calc_type {calc_type!r} missing from CALC_TYPE_SPECS."
             )
-            assert CALC_TYPE_SPECS[calc_type].workflow_stage == stage
+            assert calc_type_specs[calc_type].workflow_stage == stage
 
-    for calc_type, calc_spec in CALC_TYPE_SPECS.items():
+    for calc_type, calc_spec in calc_type_specs.items():
         assert calc_spec.calc_type == calc_type
-        assert calc_type in stage_spec(calc_spec.workflow_stage).job_calc_types, (
+        assert calc_type in stage_specs[calc_spec.workflow_stage].job_calc_types, (
             f"CALC_TYPE_SPECS[{calc_type!r}] is not listed in "
             f"STAGE_SPECS[{calc_spec.workflow_stage!r}].job_calc_types."
         )
@@ -3972,13 +4186,7 @@ def _extract_workflow_controller_declarations(
 ) -> list[tuple[str, dict[str, object]]]:
     """Extract ``WorkflowJobController`` subclass calc_type declarations purely via AST."""
 
-    from mufinder.domain import charge_states, enums, workflows
-
-    domain_symbols: dict[str, dict[str, object]] = {
-        "mufinder.domain.enums": {"WorkflowStage": enums.WorkflowStage},
-        "mufinder.domain.charge_states": vars(charge_states),
-        "mufinder.domain.workflows": vars(workflows),
-    }
+    domain_symbols = _static_workflow_registry().domain_symbols
 
     definitions: list[tuple[str, set[str | None]]] = []
     class_nodes: dict[str, tuple[str, ast.Module, ast.ClassDef]] = {}
@@ -4053,7 +4261,9 @@ def _extract_workflow_controller_declarations(
 def _validate_controller_declarations(
     declarations: Sequence[tuple[str, Mapping[str, object]]],
 ) -> int:
-    from mufinder.domain.workflows import CALC_TYPE_SPECS, stage_spec
+    registry = _static_workflow_registry()
+    calc_type_specs = registry.calc_type_specs
+    stage_specs = registry.stage_specs
 
     checked = 0
     for controller_name, attrs in declarations:
@@ -4073,27 +4283,29 @@ def _validate_controller_declarations(
             continue
 
         checked += 1
-        assert stage is not None, f"{controller_name} declares calc_types without a stage."
-        spec = stage_spec(stage)  # type: ignore[arg-type]
+        assert isinstance(stage, str) and stage in stage_specs, (
+            f"{controller_name} declares calc_types without a registered stage ({stage!r})."
+        )
+        spec = stage_specs[stage]
 
         for calc_type in calc_types:  # type: ignore[union-attr]
-            assert calc_type in CALC_TYPE_SPECS, (
+            assert calc_type in calc_type_specs, (
                 f"{controller_name}.calc_types contains unregistered {calc_type!r}."
             )
-            assert CALC_TYPE_SPECS[calc_type].workflow_stage == stage
+            assert calc_type_specs[calc_type].workflow_stage == stage
             assert calc_type in spec.job_calc_types
 
         if isinstance(planned, str) and planned:
-            assert planned in CALC_TYPE_SPECS, (
+            assert planned in calc_type_specs, (
                 f"{controller_name}.planned_calc_type {planned!r} is unregistered."
             )
-            assert CALC_TYPE_SPECS[planned].workflow_stage == stage
+            assert calc_type_specs[planned].workflow_stage == stage
 
         if isinstance(job_calc_type, str) and job_calc_type:
-            assert job_calc_type in CALC_TYPE_SPECS, (
+            assert job_calc_type in calc_type_specs, (
                 f"{controller_name}.job_calc_type {job_calc_type!r} is unregistered."
             )
-            assert CALC_TYPE_SPECS[job_calc_type].workflow_stage == stage
+            assert calc_type_specs[job_calc_type].workflow_stage == stage
 
         if definition_calc_type is not None:
             assert definition_calc_type in spec.all_definition_calc_types, (
@@ -4163,7 +4375,7 @@ def _jobs_controller_calc_type_violations(source: str) -> list[str]:
     ``job.calc_type`` directly.
     """
 
-    from mufinder.domain.workflows import CALC_TYPE_SPECS
+    registered_calc_types = frozenset(_static_workflow_registry().calc_type_specs)
 
     tree = _parse(source)
     docstrings: set[int] = set()
@@ -4177,7 +4389,6 @@ def _jobs_controller_calc_type_violations(source: str) -> list[str]:
             ):
                 docstrings.add(id(first.value))
 
-    registered_calc_types = frozenset(CALC_TYPE_SPECS)
     violations: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -5172,8 +5383,13 @@ def test_slow_and_timeout_marked_tests_are_pinned_with_reasons() -> None:
 
 def _has_time_sleep_call(tree: ast.Module) -> bool:
     imported_sleep: set[str] = set()
+    time_aliases: set[str] = {"time"}
     for stmt in _iter_statements(tree):
-        if isinstance(stmt, ast.ImportFrom) and stmt.module == "time":
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name == "time":
+                    time_aliases.add(alias.asname or alias.name)
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module == "time":
             for alias in stmt.names:
                 if alias.name == "sleep":
                     imported_sleep.add(alias.asname or alias.name)
@@ -5182,7 +5398,7 @@ def _has_time_sleep_call(tree: ast.Module) -> bool:
             isinstance(call.func, ast.Attribute)
             and call.func.attr == "sleep"
             and isinstance(call.func.value, ast.Name)
-            and call.func.value.id == "time"
+            and call.func.value.id in time_aliases
         ):
             return True
         if isinstance(call.func, ast.Name) and call.func.id in imported_sleep:
@@ -5190,23 +5406,35 @@ def _has_time_sleep_call(tree: ast.Module) -> bool:
     return False
 
 
-def test_time_sleep_scanner_flags_direct_and_imported_sleep_and_ignores_strings() -> None:
-    assert _has_time_sleep_call(_parse("import time\ntime.sleep(0.01)\n")) is True
-    assert _has_time_sleep_call(_parse("from time import sleep as snooze\nsnooze(0.01)\n")) is True
-    assert _has_time_sleep_call(_parse('script = "import time; time.sleep(10)"\n')) is False
-
-
 _TIME_SLEEP_CALL_RE = re.compile(r"\btime\s*\.\s*sleep\s*\(")
 _FROM_TIME_IMPORT_RE = re.compile(r"\bfrom\s+time\s+import\b")
+_IMPORT_TIME_AS_RE = re.compile(r"\bimport\s+time\s+as\b")
 
 
-def _has_time_sleep_call_in_stripped(stripped: str, path: Path | None = None) -> bool:
-    if _TIME_SLEEP_CALL_RE.search(stripped):
+def _source_calls_time_sleep(
+    source: str, *, stripped: str | None = None, path: Path | None = None
+) -> bool:
+    """Return whether ``source`` invokes ``time.sleep`` directly or via an import alias."""
+
+    if "sleep" not in source:
+        return False
+    cleaned = _strip_strings_and_comments(source) if stripped is None else stripped
+    if "sleep" not in cleaned:
+        return False
+    if _TIME_SLEEP_CALL_RE.search(cleaned):
         return True
-    if _FROM_TIME_IMPORT_RE.search(stripped):
-        tree = _parse_file(path) if path is not None else _parse(stripped)
+    if _FROM_TIME_IMPORT_RE.search(cleaned) or _IMPORT_TIME_AS_RE.search(cleaned):
+        tree = _parse_file(path) if path is not None else _parse(source)
         return _has_time_sleep_call(tree)
     return False
+
+
+def test_time_sleep_scanner_flags_direct_and_imported_sleep_and_ignores_strings() -> None:
+    assert _source_calls_time_sleep("import time\ntime.sleep(0.01)\n") is True
+    assert _source_calls_time_sleep("from time import sleep as snooze\nsnooze(0.1)\n") is True
+    assert _source_calls_time_sleep("import time as clock\nclock.sleep(0.1)\n") is True
+    assert _source_calls_time_sleep('script = "import time; time.sleep(10)"\n') is False
+    assert _source_calls_time_sleep("from time import sleep as snooze\n# snooze(0.1)\n") is False
 
 
 def test_tests_do_not_add_new_time_sleep_calls() -> None:
@@ -5218,12 +5446,9 @@ def test_tests_do_not_add_new_time_sleep_calls() -> None:
         if rel == "tests/test_agent_harness.py":
             continue
         text = _read_text(path)
-        if "sleep(" not in text:
+        if "sleep" not in text:
             continue
-        stripped = _read_stripped(path)
-        if "sleep(" not in stripped:
-            continue
-        if _has_time_sleep_call_in_stripped(stripped, path):
+        if _source_calls_time_sleep(text, stripped=_read_stripped(path), path=path):
             actual.add(rel)
 
     new_files = sorted(actual - PINNED_TEST_SLEEP_FILES)
@@ -5235,4 +5460,26 @@ def test_tests_do_not_add_new_time_sleep_calls() -> None:
     assert not stale, (
         f"time.sleep() removed from {stale}. Shrink PINNED_TEST_SLEEP_FILES so the ratchet "
         "keeps its bite."
+    )
+
+
+def test_harness_module_has_no_runtime_qt_or_scientific_imports() -> None:
+    """``tests/test_agent_harness.py`` stays AST/filesystem-only without Qt/scientific/mufinder imports."""
+
+    forbidden_roots = frozenset({"PySide6", "numpy", "scipy", "ase", "mufinder"})
+    tree = _parse_file(Path(__file__).resolve())
+    offenders: list[str] = []
+    for node in _iter_statements(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in forbidden_roots:
+                    offenders.append(f"line {node.lineno}: import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in forbidden_roots:
+                offenders.append(f"line {node.lineno}: from {node.module} import ...")
+    assert not offenders, (
+        "tests/test_agent_harness.py must not import Qt, scientific or mufinder modules at runtime:\n"
+        + "\n".join(offenders)
     )
