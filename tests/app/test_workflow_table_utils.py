@@ -815,7 +815,13 @@ def test_long_message_box_text_fits_a_short_screen_with_buttons_reachable(
             )
 
     def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
-        pump_until(lambda: box.frameGeometry().height() <= screen.availableGeometry().height())
+        pump_until(
+            lambda: (
+                box.frameGeometry().height() <= screen.availableGeometry().height()
+                and (s := box.findChild(QScrollArea)) is not None
+                and s.verticalScrollBar().isVisible()
+            )
+        )
         area = available_screen_area(box.screen())
         scroll = box.findChild(QScrollArea)
         vbar = scroll.verticalScrollBar() if scroll is not None else None
@@ -955,7 +961,13 @@ def test_long_unbroken_labels_stay_readable_in_scrolled_message_box(
         )
 
     def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
-        pump_until(lambda: box.frameGeometry().height() <= 320)
+        pump_until(
+            lambda: (
+                box.frameGeometry().height() <= 320
+                and (s := box.findChild(QScrollArea)) is not None
+                and s.verticalScrollBar().isVisible()
+            )
+        )
         scroll = box.findChild(QScrollArea)
         assert scroll is not None
         content = scroll.widget()
