@@ -10,13 +10,17 @@ from mufinder.app.adapter_common import (
     build_input_template,
 )
 from mufinder.app.convergence_types import ConvergenceConfig, KPointGrid, SweepValue
+from mufinder.castep_io.input_diff import with_exclusive_partners
 from mufinder.castep_io.types import (
     KeywordAssignment,
     ValueWithUnit,
 )
 from mufinder.domain.enums import WorkflowStage
 from mufinder.workflow._common import format_value_token
-from mufinder.workflow.convergence import expand_convergence_sweep_jobs
+from mufinder.workflow.convergence import (
+    expand_convergence_sweep_jobs,
+    refuse_sweep_override_conflicts,
+)
 from mufinder.workflow.merge import merge_templates, resolve_job
 from mufinder.workflow.naming import job_name
 from mufinder.workflow.types import (
@@ -94,14 +98,15 @@ def _template_from_values(
         name: f"{name} is controlled by the selected structure and cannot be overridden here."
         for name in STRUCTURE_CONTROLLED_CELL_KEYWORDS
     }
-    if sweep_parameter == "cut_off_energy":
-        forbidden["cut_off_energy"] = (
-            "cut_off_energy is controlled by the sweep list and cannot be overridden here."
+    if sweep_parameter in {"cut_off_energy", "kpoint_mp_grid"}:
+        forbidden[sweep_parameter] = (
+            f"{sweep_parameter} is controlled by the sweep list and cannot be overridden here."
         )
-    elif sweep_parameter == "kpoint_mp_grid":
-        forbidden["kpoint_mp_grid"] = (
-            "kpoint_mp_grid is controlled by the sweep list and cannot be overridden here."
-        )
+        for partner in sorted(with_exclusive_partners({sweep_parameter}) - {sweep_parameter}):
+            forbidden[partner] = (
+                f"{partner} conflicts with {sweep_parameter}, which is controlled by the "
+                "sweep list."
+            )
 
     return build_input_template(
         values,
@@ -160,6 +165,7 @@ def expand_convergence_jobs(
             override_values,
             sweep_parameter=config.sweep_parameter,
         )
+        refuse_sweep_override_conflicts(config.sweep_parameter, override_template)
         for raw_value in value_set:
             value: SweepValue
             if config.sweep_parameter == "cut_off_energy":

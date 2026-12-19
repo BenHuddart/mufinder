@@ -14,7 +14,7 @@ from mufinder.castep_io.gui_metadata import (
     keyword_visible_in_workflow,
     normalize_gui_value,
 )
-from mufinder.castep_io.schema import KeywordSpec, get_keyword_spec
+from mufinder.castep_io.schema import KeywordSpec, canonical_keyword_name, get_keyword_spec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.models import Structure
 
@@ -658,9 +658,56 @@ def geometry_relaxation_parameter_specs(
     return reorder_workflow_parameter_specs(specs)
 
 
+def _resolve_keyword_spec(
+    name: str, specs_by_name: Mapping[str, KeywordSpec] | None
+) -> tuple[str, KeywordSpec | None]:
+    if specs_by_name is not None:
+        spec = specs_by_name.get(name)
+        return (spec.name if spec is not None else name, spec)
+    spec = get_keyword_spec("param", name) or get_keyword_spec("cell", name)
+    if spec is None:
+        return name.strip().lower(), None
+    return canonical_keyword_name(spec.file, spec.name), spec
+
+
+def _specs_are_mutually_exclusive(
+    left_canonical: str,
+    left_spec: KeywordSpec | None,
+    right_canonical: str,
+    right_spec: KeywordSpec | None,
+) -> bool:
+    if left_canonical == right_canonical:
+        return False
+    if (
+        left_spec is not None
+        and right_spec is not None
+        and left_spec.file == right_spec.file
+        and left_spec.exclusive_group
+        and left_spec.exclusive_group == right_spec.exclusive_group
+    ):
+        return True
+    if (
+        left_spec is not None
+        and (right_spec is None or left_spec.file == right_spec.file)
+        and any(
+            canonical_keyword_name(left_spec.file, partner) == right_canonical
+            for partner in left_spec.mutually_exclusive_with
+        )
+    ):
+        return True
+    return (
+        right_spec is not None
+        and (left_spec is None or right_spec.file == left_spec.file)
+        and any(
+            canonical_keyword_name(right_spec.file, partner) == left_canonical
+            for partner in right_spec.mutually_exclusive_with
+        )
+    )
+
+
 def drop_explicit_conflicts(
     values: dict[str, Any],
-    specs_by_name: Mapping[str, KeywordSpec],
+    specs_by_name: Mapping[str, KeywordSpec] | None = None,
     *,
     explicit_names: Collection[str],
 ) -> dict[str, Any]:
@@ -668,16 +715,24 @@ def drop_explicit_conflicts(
 
     A row's explicit value (one of ``explicit_names``) wins over an inherited
     default that is mutually exclusive with it, so a row that chose
-    ``kpoint_mp_spacing`` does not also carry the default ``kpoint_mp_grid``.
-    Returns ``values``.
+    ``basis_precision`` or ``kpoint_mp_spacing`` does not also carry an
+    inherited ``cut_off_energy`` or ``kpoint_mp_grid`` (and vice versa).
+    When ``specs_by_name`` is ``None``, specs are looked up from the active
+    CASTEP keyword schema. Returns ``values``.
     """
 
-    explicit = set(explicit_names)
-    for name in tuple(explicit):
-        spec = specs_by_name.get(name)
-        if name not in values or spec is None:
+    explicit = {name for name in explicit_names if name in values and values[name] is not None}
+    if not explicit:
+        return values
+    explicit_entries = [_resolve_keyword_spec(name, specs_by_name) for name in explicit]
+    explicit_canonical = {canonical for canonical, _spec in explicit_entries}
+    for key in tuple(values):
+        if key in explicit:
             continue
-        for conflict in spec.mutually_exclusive_with:
-            if conflict in values and conflict not in explicit:
-                values.pop(conflict, None)
+        key_canonical, key_spec = _resolve_keyword_spec(key, specs_by_name)
+        if key_canonical in explicit_canonical or any(
+            _specs_are_mutually_exclusive(key_canonical, key_spec, exp_canonical, exp_spec)
+            for exp_canonical, exp_spec in explicit_entries
+        ):
+            values.pop(key, None)
     return values

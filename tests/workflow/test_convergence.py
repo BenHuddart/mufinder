@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from mufinder.castep_io.types import KeywordAssignment, ValueWithUnit
+import pytest
+
+from mufinder.castep_io.types import KPoint, KeywordAssignment, ValueWithUnit
 from mufinder.domain.models import Structure
 from mufinder.workflow.bridge import structure_to_spec
 from mufinder.workflow.convergence import expand_convergence_sweep_jobs
-from mufinder.workflow.types import InputTemplate, ParamTemplate
+from mufinder.workflow.types import CellTemplate, InputTemplate, ParamTemplate
 
 
 def _base_structure_spec() -> object:
@@ -65,3 +67,65 @@ def test_expand_convergence_sweep_jobs_rejects_empty_sweep() -> None:
         assert str(exc) == "At least one convergence sweep value must be configured."
     else:
         raise AssertionError("Expected ValueError for empty sweep")
+
+
+@pytest.mark.parametrize(
+    ("sweep_parameter", "sweep_values", "user_overrides", "match"),
+    [
+        pytest.param(
+            "cut_off_energy",
+            [300.0, 360.0],
+            InputTemplate(
+                param=ParamTemplate(keywords=(KeywordAssignment("basis_precision", "FINE"),))
+            ),
+            "basis_precision conflicts with cut_off_energy",
+            id="cutoff_sweep_rejects_basis_precision",
+        ),
+        pytest.param(
+            "cut_off_energy",
+            [300.0, 360.0],
+            InputTemplate(
+                param=ParamTemplate(
+                    keywords=(KeywordAssignment("cut_off_energy", ValueWithUnit(500.0, "eV")),)
+                )
+            ),
+            "cut_off_energy is controlled by the sweep list",
+            id="cutoff_sweep_rejects_cut_off_energy",
+        ),
+        pytest.param(
+            "kpoint_mp_grid",
+            [(2, 2, 2), (4, 4, 4)],
+            InputTemplate(cell=CellTemplate(kpoint_mp_spacing=ValueWithUnit(0.05, "1/ang"))),
+            "kpoint_mp_spacing conflicts with kpoint_mp_grid",
+            id="kpoint_sweep_rejects_spacing",
+        ),
+        pytest.param(
+            "kpoint_mp_grid",
+            [(2, 2, 2), (4, 4, 4)],
+            InputTemplate(cell=CellTemplate(kpoints_list=(KPoint((0.0, 0.0, 0.0), 1.0),))),
+            "kpoints_list conflicts with kpoint_mp_grid",
+            id="kpoint_sweep_rejects_kpoints_list",
+        ),
+        pytest.param(
+            "kpoint_mp_grid",
+            [(2, 2, 2), (4, 4, 4)],
+            InputTemplate(cell=CellTemplate(kpoint_mp_grid=(3, 3, 3))),
+            "kpoint_mp_grid is controlled by the sweep list",
+            id="kpoint_sweep_rejects_kpoint_mp_grid",
+        ),
+    ],
+)
+def test_expand_convergence_sweep_jobs_rejects_conflicting_user_overrides(
+    sweep_parameter: str,
+    sweep_values: list[float] | list[tuple[int, int, int]],
+    user_overrides: InputTemplate,
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        expand_convergence_sweep_jobs(
+            structure=_base_structure_spec(),
+            sweep_parameter=sweep_parameter,
+            sweep_values=sweep_values,
+            workflow_defaults=_workflow_defaults(),
+            user_overrides=user_overrides,
+        )

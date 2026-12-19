@@ -558,6 +558,56 @@ def test_source_row_parameter_values_layers_the_row_over_its_source() -> None:
     assert source_row_parameter_values(None, "site", {}) == {}
 
 
+@pytest.mark.parametrize(
+    ("inherited", "row_params", "expected"),
+    [
+        pytest.param(
+            {"cut_off_energy": ValueWithUnit(500.0, "eV"), "xc_functional": "PBE"},
+            {"basis_precision": "FINE"},
+            {"xc_functional": "PBE", "basis_precision": "FINE"},
+            id="basis_precision_replaces_inherited_cutoff",
+        ),
+        pytest.param(
+            {"basis_precision": "FINE", "xc_functional": "PBE"},
+            {"cut_off_energy": ValueWithUnit(500.0, "eV")},
+            {"xc_functional": "PBE", "cut_off_energy": ValueWithUnit(500.0, "eV")},
+            id="cutoff_replaces_inherited_basis_precision",
+        ),
+        pytest.param(
+            {"kpoint_mp_grid": (4, 4, 4)},
+            {"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")},
+            {"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")},
+            id="spacing_replaces_inherited_grid",
+        ),
+        pytest.param(
+            {"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")},
+            {"kpoint_mp_grid": (4, 4, 4)},
+            {"kpoint_mp_grid": (4, 4, 4)},
+            id="grid_replaces_inherited_spacing",
+        ),
+        pytest.param(
+            {"kpoint_mp_grid": (4, 4, 4)},
+            {"kpoints_list": BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))},
+            {"kpoints_list": BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))},
+            id="kpoints_list_replaces_inherited_grid",
+        ),
+    ],
+)
+def test_source_row_parameter_values_drops_mutually_exclusive_inherited_settings(
+    inherited: dict[str, object],
+    row_params: dict[str, object],
+    expected: dict[str, object],
+) -> None:
+    definition = _definition_with_rows([])
+    store_workflow_row_configuration(
+        definition,
+        "site",
+        {"parameter_values": row_params},
+    )
+
+    assert source_row_parameter_values(definition, "site", inherited) == expected
+
+
 def test_pristine_row_signature_tells_rows_apart_by_their_stored_settings() -> None:
     row = PristineRelaxationRow(label="a", parameter_values={"geom_max_iter": 100})
 

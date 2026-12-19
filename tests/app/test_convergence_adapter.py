@@ -268,3 +268,50 @@ def test_template_from_values_still_supports_non_structural_cell_blocks() -> Non
     assert template.cell.extra_blocks == (
         BlockSection(name="hubbard_u", rows=(("Ni", "d:", 2.4),), unit="eV"),
     )
+
+
+@pytest.mark.parametrize(
+    ("sweep_parameter", "sweep_values", "override_key", "override_params", "match"),
+    [
+        pytest.param(
+            "cut_off_energy",
+            (300.0, 360.0),
+            360.0,
+            {"basis_precision": "FINE"},
+            "basis_precision conflicts with cut_off_energy",
+            id="cutoff_sweep_rejects_basis_precision_override",
+        ),
+        pytest.param(
+            "kpoint_mp_grid",
+            ((2, 2, 2), (4, 4, 4)),
+            (4, 4, 4),
+            {"kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang")},
+            "kpoint_mp_spacing conflicts with kpoint_mp_grid",
+            id="kpoint_sweep_rejects_spacing_override",
+        ),
+        pytest.param(
+            "kpoint_mp_grid",
+            ((2, 2, 2), (4, 4, 4)),
+            (4, 4, 4),
+            {"kpoints_list": BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),))},
+            "kpoints_list conflicts with kpoint_mp_grid",
+            id="kpoint_sweep_rejects_kpoints_list_override",
+        ),
+    ],
+)
+def test_expand_convergence_jobs_rejects_per_point_override_conflicting_with_sweep(
+    sweep_parameter: str,
+    sweep_values: tuple[object, ...],
+    override_key: object,
+    override_params: dict[str, object],
+    match: str,
+) -> None:
+    config = ConvergenceConfig(
+        sweep_parameter=sweep_parameter,
+        sweep_values=sweep_values,  # type: ignore[arg-type]
+        shared_params={"task": "SINGLEPOINT"},
+        overrides={frozenset({override_key}): override_params},
+    )
+
+    with pytest.raises(ValueError, match=match):
+        expand_convergence_jobs(structure=_base_structure_spec(), config=config)
