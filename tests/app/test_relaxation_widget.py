@@ -3058,3 +3058,114 @@ def test_locked_row_with_invalid_ran_parameters_does_not_block_sibling_submissio
     assert warnings == []
     assert submitted == [["relax_2"]]
     widget.close()
+
+
+def test_pristine_relaxation_batch_restore_refreshes_rows_once(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Restoring many rows inside batch_updates refreshes each row and selection feedback once."""
+
+    n_rows = 25
+    widget = PristineRelaxationWidget()
+    locked_calls: list[set[str]] = []
+
+    class _BatchRemover:
+        def locked_job_keys(self, keys: object) -> set[str]:
+            key_set = set(keys)  # type: ignore[arg-type]
+            locked_calls.append(key_set)
+            return {"relax_1"} & key_set
+
+    widget.set_row_remover(_BatchRemover())  # type: ignore[arg-type]
+
+    counts = {
+        "refresh_row": 0,
+        "batch_button": 0,
+        "prefix_warning": 0,
+        "row_location_for_id": 0,
+        "fix_toggled": 0,
+    }
+    orig_refresh_row = widget._refresh_row
+    orig_batch_button = widget._refresh_batch_button_state
+    orig_prefix_warning = widget._refresh_name_prefix_warning
+    orig_row_location = widget._row_location_for_id
+    orig_fix_toggled = widget._on_fix_cell_toggled
+
+    def counted_refresh_row(*args, **kwargs):
+        counts["refresh_row"] += 1
+        return orig_refresh_row(*args, **kwargs)
+
+    def counted_batch_button(*args, **kwargs):
+        if widget._batch_depth == 0:
+            counts["batch_button"] += 1
+        return orig_batch_button(*args, **kwargs)
+
+    def counted_prefix_warning(*args, **kwargs):
+        counts["prefix_warning"] += 1
+        return orig_prefix_warning(*args, **kwargs)
+
+    def counted_row_location(*args, **kwargs):
+        counts["row_location_for_id"] += 1
+        return orig_row_location(*args, **kwargs)
+
+    def counted_fix_toggled(*args, **kwargs):
+        counts["fix_toggled"] += 1
+        return orig_fix_toggled(*args, **kwargs)
+
+    monkeypatch.setattr(widget, "_refresh_row", counted_refresh_row)
+    monkeypatch.setattr(widget, "_refresh_batch_button_state", counted_batch_button)
+    monkeypatch.setattr(widget, "_refresh_name_prefix_warning", counted_prefix_warning)
+    monkeypatch.setattr(widget, "_row_location_for_id", counted_row_location)
+    monkeypatch.setattr(widget, "_on_fix_cell_toggled", counted_fix_toggled)
+
+    emitted: list[dict[str, object]] = []
+    widget.form_state_changed.connect(emitted.append)
+
+    lattice = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
+    rows = [
+        {
+            "label": f"relax_{i}",
+            "fix_all_cell": (i % 2 == 0),
+            "supercell_matrix": None,
+            # Row 1 and row 2 carry custom values so normalisation actually exercises locked_job_keys.
+            "params": {"cut_off_energy": ValueWithUnit(500.0, "eV")} if i <= 2 else {},
+            "added_advanced": [],
+        }
+        for i in range(1, n_rows + 1)
+    ]
+
+    with widget.batch_updates():
+        widget.set_host_lattice(lattice)
+        widget.set_project_defaults(
+            cutoff_energy=500.0,
+            kpoint_grid=(2, 2, 2),
+            kpoint_reference_lattice=lattice,
+            xc_functional="PBE",
+        )
+        widget.set_supercell_options(
+            [{"label": "2x2x2", "matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]]}]
+        )
+        widget.set_form_state({"name_prefix": "pristine_relax", "rows": rows})
+        widget.set_runtime_states(
+            {
+                "relax_1": RelaxationRunState(status="completed"),
+                **{f"relax_{i}": RelaxationRunState(status="failed") for i in range(2, n_rows + 1)},
+            }
+        )
+
+    assert widget._table.rowCount() == n_rows
+    assert counts["refresh_row"] == n_rows
+    assert counts["batch_button"] == 1
+    assert counts["prefix_warning"] == 1
+    assert counts["row_location_for_id"] == 0
+    assert counts["fix_toggled"] == 0
+    assert len(locked_calls) == 1
+    assert locked_calls[0] == {"relax_1", "relax_2"}
+    assert len(emitted) == 1
+    # Row 1 was locked, so its explicit cutoff survived; row 2 was unlocked and matched the project default.
+    assert widget._row_parameter_values[widget._row_id_at(0)] == {
+        "cut_off_energy": ValueWithUnit(500.0, "eV")
+    }
+    assert widget._row_parameter_values[widget._row_id_at(1)] == {}
+    assert widget._fix_all_cell_at_row(0) is False
+    assert widget._fix_all_cell_at_row(1) is True
+    widget.close()

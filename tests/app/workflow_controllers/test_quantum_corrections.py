@@ -5968,3 +5968,93 @@ def test_quantum_controller_repairs_stale_phonon_job_label_and_output_folder(
     output_dir = resolve_dir(stale_job)
     assert output_dir is not None
     assert output_dir.name == "quantum_siteA"
+
+
+def test_answering_rows_once_reads_quantum_listed_rows_and_orphans_once_per_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside answering_rows_once, Quantum key_for_job reads listed rows, results and orphans once."""
+
+    from mufinder.services.source_candidates import job_row_key, result_row_key
+
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+    listed_keys = [eq_key, relaxed_ts_key]
+    listed_jobs = controller.materialize(listed_keys)
+    for job in listed_jobs:
+        set_job_state(job, "failed")
+
+    # Add a completed orphan phonon result and an ended orphan phonon job bound to an ineligible key.
+    orphan_done = service.add_job(
+        document,
+        label="quantum_orphan_done",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    orphan_done.status = JobStatus.COMPLETED
+    orphan_run = CalculationRun(job_id=orphan_done.id, status=JobStatus.COMPLETED)
+    document.runs[orphan_run.id] = orphan_run
+    orphan_result = Result(
+        calculation_run_id=orphan_run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"zpe_eV": 0.4},
+    )
+    document.results[orphan_result.id] = orphan_result
+    orphan_run.result_id = orphan_result.id
+
+    orphan_failed = service.add_job(
+        document,
+        label="quantum_orphan_failed",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    set_job_state(orphan_failed, "failed")
+    definition = controller.active_definition()
+    assert definition is not None
+    definition.parameters["phonon_job_ids_by_label"]["missing_site_key"] = str(orphan_failed.id)
+
+    counts = {"listed_rows": 0, "candidates": 0, "newest_results": 0, "definitions": 0}
+    orig_listed = controller.listed_rows
+    orig_candidates = controller.candidates
+    orig_newest = controller.newest_results
+    orig_definitions = controller.definitions
+
+    def counted_listed(*args, **kwargs):
+        counts["listed_rows"] += 1
+        return orig_listed(*args, **kwargs)
+
+    def counted_candidates(*args, **kwargs):
+        counts["candidates"] += 1
+        return orig_candidates(*args, **kwargs)
+
+    def counted_newest(*args, **kwargs):
+        counts["newest_results"] += 1
+        return orig_newest(*args, **kwargs)
+
+    def counted_definitions(*args, **kwargs):
+        counts["definitions"] += 1
+        return orig_definitions(*args, **kwargs)
+
+    monkeypatch.setattr(controller, "listed_rows", counted_listed)
+    monkeypatch.setattr(controller, "candidates", counted_candidates)
+    monkeypatch.setattr(controller, "newest_results", counted_newest)
+    monkeypatch.setattr(controller, "definitions", counted_definitions)
+
+    with controller.answering_rows_once():
+        for _pass in range(2):
+            assert [controller.key_for_job(job.id) for job in listed_jobs] == listed_keys
+            assert controller.key_for_job(orphan_done.id) == result_row_key(orphan_result.id)
+            assert controller.key_for_job(orphan_failed.id) == job_row_key(orphan_failed.id)
+
+    assert counts["listed_rows"] == 1
+    assert counts["candidates"] == 1
+    assert counts["newest_results"] == 1
+    # active_definition() once during index build + definitions() once for def_and_key_by_job.
+    assert counts["definitions"] <= 2
+
+    # Outside the block the index is cleared.
+    assert controller.key_for_job(listed_jobs[0].id) == listed_keys[0]
+    assert counts["listed_rows"] == 2

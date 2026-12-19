@@ -1318,8 +1318,11 @@ actions:
        ``WorkflowJobController.key_for_job``). It is the row's Run: each job
        goes to its owning controller's ``submit`` for its row, on its own
        target, with the job's cluster preselected in the cluster submission
-       dialog; a selection is submitted once per workflow and target. Inputs
-       are rebuilt from the row (see :ref:`ended-rows-are-submittable`).
+       dialog; a selection is submitted once per workflow and target. If a later
+       group's row is removed or its job already ran while an earlier group's
+       dialog is open, a ``Jobs not resubmitted`` notice states plainly what
+       changed and leaves that job out. Inputs are rebuilt from the row
+       (see :ref:`ended-rows-are-submittable`).
    * - Dismiss (``✕``, accessible name ``Dismiss <label>``)
      - ``ended`` without a ``dismissed_at`` stamp, confirmed first. When
        ``has_unretrieved_cluster_output`` holds, the confirmation adds

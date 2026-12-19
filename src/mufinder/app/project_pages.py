@@ -9,7 +9,8 @@ form-edit signals so visiting a page never marks a clean project dirty.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar, overload
 from uuid import UUID
@@ -276,10 +277,11 @@ class ProjectPages:
         view.set_relaxed_structure_export_provider(controller.relaxed_structure_export)
         document = self.context.document()
         # Restore before connecting form edits so visiting a clean project never dirties it.
-        if document is not None:
-            view.set_form_state(document.ui_state.get("pristine_relaxation_form", {}))
-        controller.refresh_view()
-        self.refresh_workflow_defaults(view)
+        with view.batch_updates():
+            self.refresh_workflow_defaults(view)
+            if document is not None:
+                view.set_form_state(document.ui_state.get("pristine_relaxation_form", {}))
+            controller.refresh_view()
         view.row_supercell_edit_requested.connect(self.on_pristine_supercell_edit_requested)
         view.configure_requested.connect(controller.configure)
         view.form_state_changed.connect(controller.store_form_state)
@@ -304,9 +306,10 @@ class ProjectPages:
         view.set_row_remover(controller)
         document = self.context.document()
         # Restore before connecting form edits so visiting a clean project never dirties it.
-        if document is not None:
-            view.set_form_state(document.ui_state.get("uep_form", {}))
-        controller.sync_to_source_structures()
+        with view.batch_updates():
+            if document is not None:
+                view.set_form_state(document.ui_state.get("uep_form", {}))
+            controller.sync_to_source_structures()
         view.row_supercell_edit_requested.connect(self.on_uep_supercell_edit_requested)
         view.configure_requested.connect(controller.configure)
         view.form_state_changed.connect(controller.store_form_state)
@@ -347,10 +350,11 @@ class ProjectPages:
         view.set_relaxed_structure_export_provider(controller.relaxed_structure_export)
         document = self.context.document()
         # Restore before connecting form edits so visiting a clean project never dirties it.
-        if document is not None:
-            view.set_form_state(document.ui_state.get("muon_relaxation_form", {}))
-        self.refresh_workflow_defaults(view)
-        controller.refresh_view()
+        with view.batch_updates():
+            self.refresh_workflow_defaults(view)
+            if document is not None:
+                view.set_form_state(document.ui_state.get("muon_relaxation_form", {}))
+            controller.refresh_view()
         view.row_supercell_edit_requested.connect(self.on_muon_supercell_edit_requested)
         view.configure_requested.connect(controller.configure)
         view.form_state_changed.connect(controller.store_form_state)
@@ -425,6 +429,48 @@ class ProjectPages:
 
     def polarisation_controller(self) -> PolarisationController:
         return self.magnetic_page().polarisation
+
+    @contextmanager
+    def batch_row_tables(self) -> Iterator[None]:
+        """Hold ``batch_updates`` open on every built row-table page."""
+
+        with ExitStack() as stack:
+            for view in (self.pristine_relaxation, self.uep, self.muon_relaxation):
+                if view is not None:
+                    stack.enter_context(view.batch_updates())
+            yield
+
+    def restore_convergence_views(self) -> None:
+        """Restore both convergence sweeps and keep built sweep pages ordered before the dashboard."""
+
+        for controller, view in (
+            (self.cutoff_controller(), self.cutoff),
+            (self.kpoint_controller(), self.kpoint),
+        ):
+            controller.restore_view()
+            controller.refresh_simulation_cell()
+            controller.refresh_view()
+            if view is not None:
+                self.order_before_dashboard(view)
+
+    def restore_built_workflow_forms(self, document: ProjectDocument) -> None:
+        """Restore form state and defaults on already-built workflow pages for ``document``."""
+
+        if self.pristine_relaxation is not None:
+            self.pristine_relaxation.set_runtime_states({})
+            self.refresh_workflow_defaults(self.pristine_relaxation)
+            self.pristine_relaxation.set_form_state(
+                document.ui_state.get("pristine_relaxation_form", {})
+            )
+        if self.uep is not None:
+            self.uep.set_runtime_states({})
+            self.uep.set_form_state(document.ui_state.get("uep_form", {}))
+        self.uep_controller().sync_to_source_structures(refresh_rows=False)
+        self.restore_generation_form(document)
+        if self.muon_relaxation is not None:
+            self.muon_relaxation.set_runtime_states({})
+            self.refresh_workflow_defaults(self.muon_relaxation)
+            self.muon_relaxation.set_form_state(document.ui_state.get("muon_relaxation_form", {}))
 
     def restore_generation_form(self, document: ProjectDocument) -> None:
         if self.generation is None:

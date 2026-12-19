@@ -48,7 +48,11 @@ from mufinder.services.cluster_status import (
     cluster_status,
     refreshable_cluster_names,
 )
-from mufinder.services.source_candidates import job_charge_states
+from mufinder.services.source_candidates import (
+    JOB_ROW_PREFIX,
+    RESULT_ROW_PREFIX,
+    job_charge_states,
+)
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_paths import job_output_files
 from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
@@ -114,6 +118,8 @@ from mufinder.app.workflow_submission import (
     RUN_AGAIN_STATES,
     OnAccepted,
     RunAgainPlan,
+    changed_job_refusal,
+    changed_jobs_refusal_message,
     job_charge_summary,
     job_confirmation_label,
     job_display_label,
@@ -633,7 +639,9 @@ class JobsController(QObject):
             )
             return
 
-        groups: dict[tuple[int, str], tuple[WorkflowJobController, str, list[object]]] = {}
+        groups: dict[
+            tuple[int, str], tuple[WorkflowJobController, str, list[tuple[Job, object]]]
+        ] = {}
         rowless: list[Job] = []
         with self.answering_rows_once():
             for job in dedupe_jobs(selected):
@@ -645,11 +653,11 @@ class JobsController(QObject):
                 target = (job.execution_target or "").strip() or "local"
                 if target.casefold() == "local":
                     target = "local"
-                _controller, _target, keys = groups.setdefault(
+                _controller, _target, entries = groups.setdefault(
                     (id(controller), target.casefold()), (controller, target, [])
                 )
-                if key not in keys:
-                    keys.append(key)
+                if not any(existing_key == key for _existing_job, existing_key in entries):
+                    entries.append((job, key))
         if rowless:
             charges = job_charge_states(self._document, rowless)
             QMessageBox.information(
@@ -668,24 +676,105 @@ class JobsController(QObject):
         # Check what the submission needs before the row asks how to run the
         # jobs again, so a missing executable or cluster is never reported after
         # the question.
-        if any(target == "local" for _c, target, _k in groups.values()) and (
+        if any(target == "local" for _c, target, _e in groups.values()) and (
             not self._castep_executable_ready()
         ):
             groups = {key: group for key, group in groups.items() if group[1] != "local"}
-        if any(target != "local" for _c, target, _k in groups.values()) and (
+        if any(target != "local" for _c, target, _e in groups.values()) and (
             not self._clusters_configured()
         ):
             groups = {key: group for key, group in groups.items() if group[1] == "local"}
         if not groups or not self._deps.keyword_catalog_guard().confirm_submission():
             return
 
-        for controller, target, keys in groups.values():
-            if self._cluster_runner.closing:
-                return  # The window began closing during an earlier group.
+        started_document = self._document
+        for group_index, (controller, target, entries) in enumerate(groups.values()):
+            if self._cluster_runner.closing or self._document is not started_document:
+                return  # The window began closing or the project changed during an earlier group.
+            if group_index > 0 or any(
+                (current := self._document.jobs.get(job.id)) is None
+                or current.status not in RESUBMITTABLE_JOB_STATES
+                for job, _key in entries
+            ):
+                keys = self._remaining_resubmit_keys(controller, entries)
+                if not keys:
+                    continue
+            else:
+                keys = [key for _job, key in entries]
             if target == "local":
                 controller.run_rows(keys, target="local")
             else:
                 controller.run_rows(keys, target="cluster", default_cluster_name=target)
+
+    def _remaining_resubmit_keys(
+        self,
+        controller: WorkflowJobController,
+        entries: Sequence[tuple[Job, object]],
+    ) -> list[object]:
+        """Re-check ``entries`` before a later ``Resubmit…`` group and report any that changed."""
+
+        if self._document is None:
+            return []
+        states: Mapping[object, object] | None = None
+
+        def row_states() -> Mapping[object, object]:
+            nonlocal states
+            if states is None:
+                states = controller.build_states()
+            return states
+
+        remaining: list[object] = []
+        skipped: list[tuple[Job, Job | None, bool, object | None, bool]] = []
+        with controller.answering_rows_once():
+            for job, key in entries:
+                current = self._document.jobs.get(job.id)
+                if current is None:
+                    current_states = row_states()
+                    skipped.append(
+                        (job, None, key in current_states, current_states.get(key), False)
+                    )
+                    continue
+                if current.status in (JobStatus.ACTIVE, JobStatus.COMPLETED):
+                    skipped.append((current, current, False, None, False))
+                    continue
+                current_key = controller.key_for_job(current.id)
+                if current_key is None:
+                    current_key = controller.earlier_row_for_job(current)
+                orphan_row = current_key is not None and str(current_key).startswith(
+                    (RESULT_ROW_PREFIX, JOB_ROW_PREFIX)
+                )
+                if current_key is None or orphan_row:
+                    current_states = row_states()
+                    skipped.append(
+                        (
+                            current,
+                            current,
+                            key in current_states,
+                            current_states.get(key),
+                            orphan_row,
+                        )
+                    )
+                    continue
+                if current_key not in remaining:
+                    remaining.append(current_key)
+        if skipped:
+            charges = job_charge_states(self._document, [item[0] for item in skipped])
+            refusals = [
+                changed_job_refusal(
+                    job_display_label(item_job, charges),
+                    job=current,
+                    row_state=row_state,
+                    row_present=row_present,
+                    site_ineligible=orphan_row,
+                )
+                for item_job, current, row_present, row_state, orphan_row in skipped
+            ]
+            QMessageBox.information(
+                self._parent(),
+                "Jobs not resubmitted",
+                changed_jobs_refusal_message(refusals, action_verb="resubmitted"),
+            )
+        return remaining
 
     def _row_for_job(self, job: Job) -> tuple[WorkflowJobController, object] | None:
         """Return ``job``'s owning controller and its row key, or ``None`` without a row.
@@ -727,7 +816,7 @@ class JobsController(QObject):
         is open for the block, so a Job Dashboard redraw, its context menu or a
         row button's multi-row prompt asking :meth:`can_resubmit` about every
         job, or ``Resubmit…`` finding every selected job's row, reads each page's
-        rows once rather than once per job (on pages using the shared lookup).
+        rows once rather than once per job.
         """
 
         with contextlib.ExitStack() as stack:
@@ -1149,9 +1238,15 @@ class JobsController(QObject):
         decides what happens to the job.
         """
 
+        sharer_cache: dict[UUID, set[UUID]] = {}
+
         def sharers(job: Job) -> set[UUID]:
-            controller = owning_controller(self._deps.workflow_controllers(), job)
-            return controller.folder_sharers(job) if controller is not None else set()
+            cached = sharer_cache.get(job.id)
+            if cached is None:
+                controller = owning_controller(self._deps.workflow_controllers(), job)
+                cached = controller.folder_sharers(job) if controller is not None else set()
+                sharer_cache[job.id] = cached
+            return cached
 
         refused = self._job_file_cleanup.jobs_in_another_jobs_folder(jobs, together=sharers)
         jobs = self._without_jobs_an_earlier_job_may_write(
@@ -1190,16 +1285,15 @@ class JobsController(QObject):
         """
 
         recorded = self._document.jobs if self._document is not None else {}
+        may_write_ids = {job_id for job_id, other in recorded.items() if _may_still_write(other)}
+        if not may_write_ids:
+            return jobs
         waiting: dict[UUID, Job] = {}
         for job in jobs:
             folder = self._deps.job_output_directory(job)
-            for other_id in sharers(job) - {job.id}:
-                other = recorded.get(other_id)
-                if (
-                    other is not None
-                    and _may_still_write(other)
-                    and self._deps.job_output_directory(other) == folder
-                ):
+            for other_id in (sharers(job) - {job.id}) & may_write_ids:
+                other = recorded[other_id]
+                if self._deps.job_output_directory(other) == folder:
                     waiting[job.id] = other
         if not waiting:
             return jobs

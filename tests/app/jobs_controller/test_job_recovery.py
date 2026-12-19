@@ -3409,3 +3409,183 @@ def test_continue_relaxation_preserves_grouping_when_write_job_inputs_fails(
     assert has_applied_grouping(reloaded_ws["clustering"])
     assert muon_sites_summary_snapshots(reloaded) != {}
     window.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "expected_text", "expected_second_keys"),
+    [
+        (
+            "row_removed",
+            "'conv_ecut_300' was not resubmitted because its row was removed.",
+            [],
+        ),
+        (
+            "job_deleted",
+            "'conv_ecut_300' was not resubmitted because it was deleted.",
+            [],
+        ),
+        (
+            "job_running",
+            "'conv_ecut_300' was not resubmitted because it is already running.",
+            [],
+        ),
+        (
+            "job_completed",
+            "'conv_ecut_300' was not resubmitted because it has already completed.",
+            [],
+        ),
+        (
+            "row_replaced_by_running_job",
+            "'conv_ecut_300' was not resubmitted because its row is already running.",
+            [],
+        ),
+        (
+            "partial_group_row_removed",
+            "'conv_ecut_300' was not resubmitted because its row was removed.",
+            [[360.0]],
+        ),
+    ],
+)
+def test_dashboard_resubmit_reports_plain_refusal_when_later_group_row_changed(
+    main_window,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    expected_text: str,
+    expected_second_keys: list[list[float]],
+) -> None:
+    """When a later Resubmit group's row changes during group 0, state plainly what happened."""
+
+    from tests.support.jobs import set_job_state
+
+    window = main_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / f"resubmit_{change}.mufinder", "ResubmitChanged")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+
+    pristine_job = service.add_job(
+        doc,
+        label="pristine_relax_row_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_pristine_relaxation",
+        execution_target="local",
+    )
+    set_job_state(pristine_job, "failed")
+    pristine_def = service.register_pristine_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": "row_1",
+                    "fix_all_cell": False,
+                    "supercell_matrix": None,
+                    "parameter_values": {},
+                    "added_advanced": [],
+                }
+            ],
+        },
+        output_directory=doc.project_root / "files" / "pristine_relaxation",
+    )
+    pristine_def.parameters["job_ids_by_label"] = {"row_1": str(pristine_job.id)}
+    doc.ui_state["active_pristine_relaxation_definition_id"] = str(pristine_def.id)
+
+    cutoff_300 = service.add_job(
+        doc,
+        label="conv_ecut_300",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+        execution_target="local",
+    )
+    set_job_state(cutoff_300, "failed")
+    cutoff_360 = service.add_job(
+        doc,
+        label="conv_ecut_360",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+        execution_target="local",
+    )
+    set_job_state(cutoff_360, "failed")
+    key_300 = main_window_module.MainWindow._cutoff_key(300.0)
+    key_360 = main_window_module.MainWindow._cutoff_key(360.0)
+    cutoff_def = service.register_convergence_cutoff_definition(
+        doc,
+        host_structure_id=host.id,
+        parameters={
+            "name_prefix": "conv",
+            "sweep_values": [300.0, 360.0],
+            "shared_params": {"task": "SINGLEPOINT"},
+            "overrides": [],
+        },
+        output_directory=doc.project_root / "files" / "convergence_cutoff",
+        job_ids_by_cutoff={key_300: str(cutoff_300.id), key_360: str(cutoff_360.id)},
+    )
+    window._document = doc
+    window._refresh_ui_after_project_change()
+
+    monkeypatch.setattr(window._jobs, "_castep_executable_ready", lambda: True)
+    monkeypatch.setattr(window._keyword_catalog_guard, "confirm_submission", lambda: True)
+
+    infos: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        jobs_controller_module.QMessageBox,
+        "information",
+        lambda _parent, title, text, *_args, **_kwargs: (
+            infos.append((title, text)),
+            jobs_controller_module.QMessageBox.StandardButton.Ok,
+        )[1],
+    )
+
+    group_1_calls: list[list[float]] = []
+    group_0_calls: list[list[object]] = []
+
+    def mutate_during_group_0(keys, **_kwargs):
+        group_0_calls.append(list(keys))
+        if change in ("row_removed", "partial_group_row_removed"):
+            _ = window._convergence_view
+            window._convergence_controller.remove_keys([300.0])
+        elif change == "job_deleted":
+            cutoff_def.parameters["job_ids_by_cutoff"].pop(key_300, None)
+            doc.jobs.pop(cutoff_300.id, None)
+        elif change == "job_running":
+            set_job_state(cutoff_300, "running")
+        elif change == "job_completed":
+            set_job_state(cutoff_300, "completed")
+        elif change == "row_replaced_by_running_job":
+            replacement = service.add_job(
+                doc,
+                label="conv_ecut_300_new",
+                workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+                calc_type="castep_convergence_cutoff",
+                execution_target="local",
+            )
+            set_job_state(replacement, "running")
+            cutoff_def.parameters["job_ids_by_cutoff"][key_300] = str(replacement.id)
+        return True
+
+    monkeypatch.setattr(window._pristine_relaxation_controller, "run_rows", mutate_during_group_0)
+    monkeypatch.setattr(
+        window._convergence_controller,
+        "run_rows",
+        lambda keys, **_kwargs: (group_1_calls.append(list(keys)), True)[1],
+    )
+
+    selected_ids = (
+        [pristine_job.id, cutoff_300.id, cutoff_360.id]
+        if change == "partial_group_row_removed"
+        else [pristine_job.id, cutoff_300.id]
+    )
+    window._jobs._on_resubmit_from_dashboard(selected_ids)
+
+    assert group_0_calls == [["row_1"]]
+    assert group_1_calls == expected_second_keys
+    assert infos == [("Jobs not resubmitted", expected_text)]
+    window.close()

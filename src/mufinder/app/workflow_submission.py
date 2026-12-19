@@ -12,8 +12,13 @@ from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.domain.charge_states import CHARGE_STATE_BADGES, muon_charge_state_label
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.domain.text import plural
 from uuid import UUID
-from mufinder.services.job_monitoring import ACTIVE_JOB_STATUS_WORDS, row_status_word
+from mufinder.services.job_monitoring import (
+    ACTIVE_JOB_STATUS_WORDS,
+    job_status_word,
+    row_status_word,
+)
 
 _WorkflowKey = TypeVar("_WorkflowKey")
 
@@ -49,6 +54,84 @@ def job_charge_summary(jobs: Sequence[Job], charges: Mapping[UUID, str]) -> str:
     if counts and None in states:
         counts.append(f"{states.count(None)} other")
     return ", ".join(counts)
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedJobRefusal:
+    """One job skipped because its row or job changed while another group was asked about."""
+
+    label: str
+    singular_reason: str
+    plural_reason: str
+
+
+def changed_job_refusal(
+    label: str,
+    *,
+    job: Job | None = None,
+    row_state: object | None = None,
+    row_present: bool = False,
+    site_ineligible: bool = False,
+) -> ChangedJobRefusal:
+    """Describe why ``label`` was skipped after its row or job changed during another group."""
+
+    if job is not None:
+        if job.status == JobStatus.ACTIVE:
+            word = job_status_word(job)
+            return ChangedJobRefusal(label, f"it is already {word}", f"they are already {word}")
+        if job.status == JobStatus.COMPLETED:
+            return ChangedJobRefusal(
+                label, "it has already completed", "they have already completed"
+            )
+    if site_ineligible:
+        return ChangedJobRefusal(
+            label,
+            "its site is no longer eligible",
+            "their sites are no longer eligible",
+        )
+    if row_present:
+        status = str(getattr(row_state, "status", "")).strip().casefold()
+        if status in ACTIVE_WORKFLOW_ROW_STATUSES:
+            return ChangedJobRefusal(
+                label, f"its row is already {status}", f"their rows are already {status}"
+            )
+        if status == "completed":
+            return ChangedJobRefusal(
+                label, "its row has already completed", "their rows have already completed"
+            )
+        if status == "stale":
+            return ChangedJobRefusal(
+                label,
+                "its site is no longer eligible",
+                "their sites are no longer eligible",
+            )
+        if job is None:
+            return ChangedJobRefusal(label, "it was deleted", "they were deleted")
+    return ChangedJobRefusal(label, "its row was removed", "their rows were removed")
+
+
+def changed_jobs_refusal_message(
+    refusals: Sequence[ChangedJobRefusal],
+    *,
+    action_verb: str = "resubmitted",
+) -> str:
+    """Format a plain refusal message for jobs whose rows or states changed during another group."""
+
+    if len(refusals) == 1:
+        entry = refusals[0]
+        return f"'{entry.label}' was not {action_verb} because {entry.singular_reason}."
+    plural_reasons = {entry.plural_reason for entry in refusals}
+    if len(plural_reasons) == 1:
+        reason = next(iter(plural_reasons))
+        return (
+            f"{plural(len(refusals), 'job was', 'jobs were')} not {action_verb} "
+            f"because {reason}:\n\n" + "\n".join(f"- {entry.label}" for entry in refusals)
+        )
+    return (
+        f"{plural(len(refusals), 'job was', 'jobs were')} not {action_verb} "
+        "because their rows or jobs changed:\n\n"
+        + "\n".join(f"- {entry.label}: {entry.singular_reason}" for entry in refusals)
+    )
 
 
 #: Runtime/display statuses a workflow row may be in and still be submittable.

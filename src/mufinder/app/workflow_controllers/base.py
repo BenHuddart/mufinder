@@ -78,6 +78,11 @@ from mufinder.services.job_monitoring import (
 )
 from mufinder.services.job_paths import free_job_seed, job_output_directory, job_seed_name
 from mufinder.services.job_results import find_job_derived_structure
+from mufinder.services.source_candidates import (
+    JOB_ROW_PREFIX,
+    RESULT_ROW_PREFIX,
+    job_charge_states,
+)
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
 from mufinder.services.structure_export import (
     RelaxedStructureExport,
@@ -103,6 +108,7 @@ from mufinder.workflow.types import JobSpec
 from mufinder.app.blocking_call import BlockingCallCancelled
 from mufinder.app.workflow_config_codecs import num_farms_from_extras, workflow_row_configuration
 from mufinder.app.workflow_submission import (
+    ACTIVE_WORKFLOW_ROW_STATUSES,
     WorkflowSubmissionCoordinator,
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
     AcceptedJobs,
@@ -110,6 +116,9 @@ from mufinder.app.workflow_submission import (
     RUN_AGAIN_STATES,
     RunAgainPlan,
     WorkflowSubmissionPlan,
+    changed_job_refusal,
+    changed_jobs_refusal_message,
+    job_display_label,
     workflow_row_state_is_ready,
 )
 
@@ -388,6 +397,8 @@ class WorkflowJobController:
         self._configure_refused = False
         #: Whether the most recent :meth:`accept_submission` call kept at least one job.
         self._last_accept_kept_jobs = False
+        #: Whether the submission in progress was initiated via :meth:`run_rows` (Resubmit…).
+        self._resubmitting = False
         #: How many :meth:`answering_rows_once` blocks are open, and the row index they share.
         self._row_lookup_depth = 0
         self._row_index: _RowIndex | None = None
@@ -1909,7 +1920,12 @@ class WorkflowJobController:
         finally:
             self._row_lookup_depth -= 1
             if self._row_lookup_depth == 0:
-                self._row_index = None
+                self._clear_row_index()
+
+    def _clear_row_index(self) -> None:
+        """Drop any row index built for the just-closed :meth:`answering_rows_once` block."""
+
+        self._row_index = None
 
     def _open_row_index(self) -> _RowIndex | None:
         """Return the open :meth:`answering_rows_once` block's row index, or ``None`` outside one."""
@@ -2005,7 +2021,11 @@ class WorkflowJobController:
         if not self.store_shown_configuration(keys):
             self._configure_refused = False
             return False
-        self.submit(list(keys), target=target, default_cluster_name=default_cluster_name)
+        self._resubmitting = True
+        try:
+            self.submit(list(keys), target=target, default_cluster_name=default_cluster_name)
+        finally:
+            self._resubmitting = False
         return self._last_submit_dispatched
 
     def completed_jobs_to_run_again(self, plan: WorkflowSubmissionPlan) -> list[Job]:
@@ -2123,6 +2143,16 @@ class WorkflowJobController:
             if not plan.has_jobs:
                 return
 
+        startable_before = {
+            job.id: (job.status, job.id in replacing) for job in startable if job.id in free
+        }
+        started_document = self._context.document()
+        known_in_document = (
+            {job.id for job in plan.jobs if job.id in started_document.jobs}
+            if started_document is not None
+            else set()
+        )
+
         ended_jobs = [
             job
             for job in plan.jobs
@@ -2150,6 +2180,11 @@ class WorkflowJobController:
             else self._context.submit_jobs_on_cluster
         )
         groups = self.submission_groups(list(plan.jobs))
+        initial_keys: dict[UUID, object] | None = None
+        if len(groups) > 1:
+            initial_keys = self._snapshot_group_keys(
+                [job for later_group, _extras in groups[1:] for job in later_group]
+            )
         if target == "cluster" and default_cluster_name:
             groups = [
                 (group, {"default_cluster_name": default_cluster_name, **extras})
@@ -2170,6 +2205,25 @@ class WorkflowJobController:
         self._context.set_submitted_rows(plan.ready_values)
         try:
             for index, (group, extras) in enumerate(groups):
+                if index > 0 or run_again is not None:
+                    checked = self._remaining_group_jobs(
+                        group,
+                        started_document=started_document,
+                        startable_before=startable_before,
+                        known_in_document=known_in_document,
+                        initial_keys=initial_keys if index > 0 else None,
+                    )
+                    if checked is None:
+                        return
+                    if not checked:
+                        continue
+                    group = checked
+                    if (
+                        "run_again" in extras
+                        and run_again is not None
+                        and not any(job.id in run_again.job_ids for job in group)
+                    ):
+                        extras = {k: v for k, v in extras.items() if k != "run_again"}
                 # The backends report what they submitted in the status bar. When
                 # the selection also held rows that were not ready, the last
                 # group's message says how many were left out, so a "Run All" or a
@@ -2188,6 +2242,135 @@ class WorkflowJobController:
                     self._last_submit_dispatched = True
         finally:
             self._context.set_submitted_rows(())
+
+    def _snapshot_group_keys(self, jobs: Sequence[Job]) -> dict[UUID, object]:
+        """Record each later-group job's row key before group 0 opens a dialog."""
+
+        keys: dict[UUID, object] = {}
+        existing: list[Job] = []
+        for job in jobs:
+            if (planned := self._planned.get(job.id)) is not None:
+                keys[job.id] = planned.key
+            else:
+                existing.append(job)
+        if existing:
+            with self.answering_rows_once():
+                for job in existing:
+                    key = self.key_for_job(job.id)
+                    if key is None:
+                        key = self.earlier_row_for_job(job)
+                    if key is not None:
+                        keys[job.id] = key
+        return keys
+
+    def _remaining_group_jobs(
+        self,
+        group: Sequence[Job],
+        *,
+        started_document: ProjectDocument | None,
+        startable_before: Mapping[UUID, tuple[JobStatus, bool]],
+        known_in_document: Collection[UUID],
+        initial_keys: Mapping[UUID, object] | None,
+    ) -> list[Job] | None:
+        """Filter out jobs whose row or state changed since ``_submit`` began; report any skipped."""
+
+        current_doc = self._context.document()
+        if started_document is not None and current_doc is not started_document:
+            return None
+        states: Mapping[object, object] | None = None
+
+        def row_states() -> Mapping[object, object]:
+            nonlocal states
+            if states is None:
+                states = self.build_states()
+            return states
+
+        remaining: list[Job] = []
+        skipped: list[tuple[Job, Job | None, bool, object | None, bool]] = []
+        with self.answering_rows_once():
+            for job in group:
+                before = startable_before.get(job.id)
+                if before is None:
+                    remaining.append(job)
+                    continue
+                _initial_status, was_replacing = before
+                initial_key = initial_keys.get(job.id) if initial_keys is not None else None
+                if (
+                    job.id in known_in_document
+                    and current_doc is not None
+                    and job.id not in current_doc.jobs
+                ):
+                    if initial_key is not None:
+                        current_states = row_states()
+                        skipped.append(
+                            (
+                                job,
+                                None,
+                                initial_key in current_states,
+                                current_states.get(initial_key),
+                                False,
+                            )
+                        )
+                    else:
+                        skipped.append((job, None, True, None, False))
+                    continue
+                if job.status == JobStatus.ACTIVE or (
+                    job.status == JobStatus.COMPLETED and not was_replacing
+                ):
+                    skipped.append((job, job, False, None, False))
+                    continue
+                if initial_key is not None:
+                    if job.id in self._planned:
+                        current_states = row_states()
+                        row_present = initial_key in current_states
+                        state = current_states.get(initial_key)
+                        status = str(getattr(state, "status", "")).strip().casefold()
+                        if (
+                            not row_present
+                            or status in ACTIVE_WORKFLOW_ROW_STATUSES
+                            or status in {"completed", "stale"}
+                        ):
+                            skipped.append((job, job, row_present, state, False))
+                            continue
+                    else:
+                        current_key = self.key_for_job(job.id)
+                        if current_key is None:
+                            current_key = self.earlier_row_for_job(job)
+                        orphan_row = current_key is not None and str(current_key).startswith(
+                            (RESULT_ROW_PREFIX, JOB_ROW_PREFIX)
+                        )
+                        if current_key is None or orphan_row:
+                            current_states = row_states()
+                            skipped.append(
+                                (
+                                    job,
+                                    job,
+                                    initial_key in current_states,
+                                    current_states.get(initial_key),
+                                    orphan_row,
+                                )
+                            )
+                            continue
+                remaining.append(job)
+        if skipped:
+            charges = job_charge_states(current_doc, [item[0] for item in skipped])
+            refusals = [
+                changed_job_refusal(
+                    job_display_label(item_job, charges),
+                    job=current,
+                    row_state=row_state,
+                    row_present=row_present,
+                    site_ineligible=orphan_row,
+                )
+                for item_job, current, row_present, row_state, orphan_row in skipped
+            ]
+            title = "Jobs not resubmitted" if self._resubmitting else "Jobs not started"
+            verb = "resubmitted" if self._resubmitting else "started"
+            self._context.show_info(
+                title,
+                changed_jobs_refusal_message(refusals, action_verb=verb),
+            )
+        return remaining
 
     def _resumes_from_checkpoint(self, job: Job, target: Literal["local", "cluster"]) -> bool:
         """Return whether ready ``job``, run on ``target``, would resume from a checkpoint.

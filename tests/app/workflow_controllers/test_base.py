@@ -1867,3 +1867,132 @@ def test_concrete_controllers_expose_lifecycle_hooks(main_window) -> None:
     for controller in window._workflow_controllers:
         controller.close_dialogs()
     assert closed == ["uep", "quantum"]
+
+
+@pytest.mark.parametrize(
+    ("change", "via_run_rows", "expected_title", "expected_text"),
+    [
+        (
+            "row_removed",
+            True,
+            "Jobs not resubmitted",
+            "'job_2' was not resubmitted because its row was removed.",
+        ),
+        (
+            "row_removed",
+            False,
+            "Jobs not started",
+            "'job_2' was not started because its row was removed.",
+        ),
+        (
+            "job_running",
+            True,
+            "Jobs not resubmitted",
+            "'job_2' was not resubmitted because it is already running.",
+        ),
+        (
+            "job_completed",
+            True,
+            "Jobs not resubmitted",
+            "'job_2' was not resubmitted because it has already completed.",
+        ),
+        (
+            "mixed",
+            True,
+            "Jobs not resubmitted",
+            "2 jobs were not resubmitted because their rows or jobs changed:\n\n"
+            "- job_2: its row was removed\n"
+            "- job_3: it is already queued",
+        ),
+    ],
+)
+def test_multi_group_submit_reports_plain_refusal_when_later_group_row_changed(
+    tmp_path: Path,
+    change: str,
+    via_run_rows: bool,
+    expected_title: str,
+    expected_text: str,
+) -> None:
+    """When a later submission group's row changes during group 0, state plainly what happened."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"changed_{change}.mufinder", "Changed")
+    j1 = service.add_job(
+        document, label="job_1", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c1"
+    )
+    j2 = service.add_job(
+        document, label="job_2", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c2"
+    )
+    j3 = service.add_job(
+        document, label="job_3", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c2"
+    )
+    for job in (j1, j2, j3):
+        set_job_state(job, "failed")
+
+    rows: dict[str, Job] = {"r1": j1, "r2": j2}
+    if change == "mixed":
+        rows["r3"] = j3
+    submitted_groups: list[list[str]] = []
+    infos: list[tuple[str, str]] = []
+
+    def mutate_during_group_0(jobs: list[Job], **_kwargs: object) -> int:
+        submitted_groups.append([job.label for job in jobs])
+        if len(submitted_groups) == 1:
+            if change == "row_removed":
+                rows.pop("r2", None)
+                document.jobs.pop(j2.id, None)
+            elif change == "job_running":
+                set_job_state(j2, "running")
+            elif change == "job_completed":
+                set_job_state(j2, "completed")
+            elif change == "mixed":
+                rows.pop("r2", None)
+                document.jobs.pop(j2.id, None)
+                set_job_state(j3, "queued")
+        return len(jobs)
+
+    class _TwoGroupController(WorkflowJobController):
+        calc_types = frozenset({"c1", "c2"})
+
+        def normalize(self, value: object) -> str:
+            return str(value)
+
+        def build_states(self) -> dict[str, FakeRowState]:
+            return {key: FakeRowState("failed", job_id=job.id) for key, job in rows.items()}
+
+        def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+            return [rows[str(key)] for key in keys if str(key) in rows]
+
+        def plan_jobs(self, keys: list[object]) -> list[Job]:
+            del keys
+            return []
+
+        def store_shown_configuration(self, keys: object) -> bool:
+            del keys
+            return True
+
+        def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
+            first = [job for job in jobs if job.calc_type == "c1"]
+            second = [job for job in jobs if job.calc_type == "c2"]
+            return [(g, {}) for g in (first, second) if g]
+
+    context = make_context(
+        document=document,
+        project_service=service,
+        local_backend=mutate_during_group_0,
+        infos=infos,
+        prepare_jobs_for_resubmission=lambda jobs, **_where: RunAgainPlan(
+            start_again_job_ids=frozenset(job.id for job in jobs)
+        ),
+    )
+    controller = _TwoGroupController(context)
+    keys = list(rows)
+    if via_run_rows:
+        controller.run_rows(keys, target="local")
+    else:
+        controller.submit(keys, target="local")
+
+    assert submitted_groups == [["job_1"]]
+    assert infos == [(expected_title, expected_text)]
+    if change == "job_completed":
+        assert j2.status == JobStatus.COMPLETED

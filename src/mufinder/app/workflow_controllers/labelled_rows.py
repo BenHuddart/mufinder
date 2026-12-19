@@ -46,7 +46,7 @@ from mufinder.services.definition_mappings import (
     rename_row_in_definition,
 )
 from mufinder.services.job_file_cleanup import JobCleanupItem
-from mufinder.workflow.naming import labels_share_seed_name
+from mufinder.workflow.naming import labels_share_seed_name, normalized_seed_label
 
 from mufinder.app.workflow_config_codecs import stored_row_keys
 from mufinder.app.workflow_controllers.base import (
@@ -143,6 +143,44 @@ class LabelledRowController(WorkflowJobController):
             for job in self.jobs_for_removed_rows({key})
         )
 
+    def locked_job_keys(self, keys: Collection[str]) -> set[str]:
+        """Return the subset of ``keys`` bound to an active or completed job in any row definition.
+
+        Scans :meth:`row_definitions` once for the whole batch, matching
+        :meth:`has_locked_job` per key.
+        """
+
+        key_set = set(keys)
+        if not key_set or self._context.document() is None:
+            return set()
+        matches = self.row_key_matcher(key_set)
+        locked_bindings: list[tuple[object, object]] = []
+        for definition in self.row_definitions():
+            mapping = definition.parameters.get(self.mapping_name, {})
+            if not isinstance(mapping, dict):
+                continue
+            for bound_key, raw_job_id in mapping.items():
+                if not matches(bound_key):
+                    continue
+                job = self._bound_job(raw_job_id)
+                if job is not None and job.status in (JobStatus.ACTIVE, JobStatus.COMPLETED):
+                    locked_bindings.append((bound_key, raw_job_id))
+        if not locked_bindings:
+            return set()
+        by_label: dict[str, list[str]] = {}
+        for key in key_set:
+            by_label.setdefault(self.label_for_key(key), []).append(key)
+        locked: set[str] = set()
+        for bound_key, raw_job_id in locked_bindings:
+            for candidate in by_label.get(self.label_for_key(str(bound_key)), ()):
+                if (
+                    candidate not in locked
+                    and self.row_key_matcher({candidate})(bound_key)
+                    and self.binding_fits(candidate, raw_job_id)
+                ):
+                    locked.add(candidate)
+        return locked
+
     def key_shares_scope(self, key: str, other_key: str) -> bool:
         """Return whether ``key`` and ``other_key`` share one CASTEP seed-name space.
 
@@ -231,6 +269,49 @@ class LabelledRowController(WorkflowJobController):
                 if normalized_match is None and labels_share_seed_name(target_label, bound_label):
                     normalized_match = bound_label
         return normalized_match
+
+    def first_colliding_bound_label(self, keys: Sequence[str]) -> tuple[str, str] | None:
+        """Return ``(key, bound_label)`` for the first key in ``keys`` colliding with another bound job.
+
+        Walks :meth:`row_definitions` once for the whole batch and matches
+        calling :meth:`colliding_bound_label` per key with ``ignore_key=key``.
+        """
+
+        if not keys:
+            return None
+        by_seed: dict[str, list[tuple[str, str, object]]] = {}
+        for definition in self.row_definitions():
+            mapping = definition.parameters.get(self.mapping_name, {})
+            if not isinstance(mapping, dict):
+                continue
+            for bound_key, raw_job_id in mapping.items():
+                if not isinstance(bound_key, str):
+                    continue
+                bound_label = self.label_for_key(bound_key)
+                if not bound_label.strip():
+                    continue
+                by_seed.setdefault(normalized_seed_label(bound_label), []).append(
+                    (bound_key, bound_label, raw_job_id)
+                )
+        if not by_seed:
+            return None
+        for key in keys:
+            target_label = self.label_for_key(key)
+            if not target_label.strip():
+                continue
+            candidates = by_seed.get(normalized_seed_label(target_label))
+            if not candidates:
+                continue
+            ignore_matches = self.row_key_matcher({key})
+            for bound_key, bound_label, raw_job_id in candidates:
+                if ignore_matches(bound_key):
+                    continue
+                if not self.key_shares_scope(key, bound_key):
+                    continue
+                if not self.binding_fits(key, raw_job_id):
+                    continue
+                return key, bound_label
+        return None
 
     def config_row_key(self, row: Any) -> str:
         """Return the row key of a configuration row: its label."""

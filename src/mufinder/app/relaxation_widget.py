@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QCheckBox, QPushButton, QTableWidget, QWidget
 
 from mufinder.app.relaxation_types import PristineRelaxationConfig, PristineRelaxationRow
@@ -223,15 +223,32 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
         with self._restoring_form():
             self._set_name_prefix(str(state.get("name_prefix", self._NAME_PREFIX_DEFAULT)))
             raw_rows = state.get("rows", [])
-            for entry in raw_rows if isinstance(raw_rows, list) else []:
-                if not isinstance(entry, dict):
-                    continue
+            entries = (
+                [entry for entry in raw_rows if isinstance(entry, dict)]
+                if isinstance(raw_rows, list)
+                else []
+            )
+            # Resolve missing labels before sizing the table once, keeping the
+            # same numbering and exact-repeat avoidance as _new_row_label.
+            resolved_labels: list[str] = []
+            taken: set[str] = set()
+            for index, entry in enumerate(entries):
+                raw_label = entry.get("label")
+                if raw_label is not None:
+                    label = str(raw_label).strip()
+                else:
+                    number = index + 1
+                    while (label := self._ROW_LABEL_TEMPLATE.format(number=number)) in taken:
+                        number += 1
+                taken.add(label)
+                resolved_labels.append(label)
+            if entries:
+                self._table.setRowCount(len(entries))
+            for row_index, (entry, label) in enumerate(zip(entries, resolved_labels, strict=True)):
                 row_id = self._allocate_row_id()
                 self._restore_row_fields(row_id, entry, params_key="params")
-                label = entry.get("label")
-                row = self._insert_row(
-                    row_id, str(label).strip() if label is not None else self._new_row_label()
-                )
+                row = self._insert_row(row_id, label, row=row_index)
                 fix_check = self._table.cellWidget(row, self._FIX_CELL_COLUMN)
                 if isinstance(fix_check, QCheckBox):
-                    fix_check.setChecked(bool(entry.get("fix_all_cell", False)))
+                    with QSignalBlocker(fix_check):
+                        fix_check.setChecked(bool(entry.get("fix_all_cell", False)))
