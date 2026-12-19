@@ -1988,6 +1988,15 @@ AMERICAN_SPELLING_RE = re.compile(
     re.IGNORECASE,
 )
 
+_AMERICAN_SPELLING_PREFILTER_RE = re.compile(
+    r"(?:"
+    r"optimiz\w*|analyz\w*|demagnetiz\w*|magnetiz\w*|polariz\w*|"
+    r"normaliz\w*|minimiz\w*|visualiz\w*|"
+    r"color|center|neighbor\w*|behavior\w*|canceled|gray|catalog"
+    r")\b",
+    re.IGNORECASE,
+)
+
 #: HTML tags (including inline ``style="..."`` and ``align="center"`` attributes)
 #: and CSS property declarations that must keep standard CSS/HTML spellings.
 _HTML_TAG_RE = re.compile(r"<[^<>]+>")
@@ -2030,17 +2039,21 @@ def _is_re_compile_call(node: ast.Call) -> bool:
     )
 
 
+def _is_stylesheet_call(node: ast.Call) -> bool:
+    return isinstance(node.func, ast.Attribute) and node.func.attr == "setStyleSheet"
+
+
 def _strip_markup_and_css(text: str) -> str:
     cleaned = _HTML_TAG_RE.sub(" ", text)
     return _CSS_DECLARATION_RE.sub(" ", cleaned)
 
 
 def _has_candidate_american_spelling_string(source: str) -> bool:
-    if not AMERICAN_SPELLING_RE.search(source):
+    if not _AMERICAN_SPELLING_PREFILTER_RE.search(source):
         return False
     for match in _STRING_OR_COMMENT_RE.finditer(source):
         token = match.group(0)
-        if token[0] == "#" or not AMERICAN_SPELLING_RE.search(token):
+        if token[0] == "#" or not _AMERICAN_SPELLING_PREFILTER_RE.search(token):
             continue
         if _is_probable_docstring(source, match.start(), token):
             continue
@@ -2052,7 +2065,7 @@ def _has_candidate_american_spelling_string(source: str) -> bool:
                 or after.startswith(('"', "'", 'f"', "f'", 'F"', "F'", 'r"', "r'", 'R"', "R'"))
             ):
                 continue
-        if AMERICAN_SPELLING_RE.search(_strip_markup_and_css(token)):
+        if _AMERICAN_SPELLING_PREFILTER_RE.search(_strip_markup_and_css(token)):
             return True
     return False
 
@@ -2060,9 +2073,9 @@ def _has_candidate_american_spelling_string(source: str) -> bool:
 def _british_spelling_violations(source: str) -> list[tuple[int, str]]:
     """Return ``(line, word)`` for each multi-word string literal using an American spelling.
 
-    Skips docstrings, ``re.compile(...)`` pattern calls, Matplotlib ``loc=`` and
-    ``color=`` keyword arguments, HTML tag attributes (``<...>``), and CSS style
-    declarations.
+    Skips docstrings, ``re.compile(...)`` pattern calls, ``setStyleSheet(...)``
+    calls, Matplotlib ``loc=`` and ``color=`` keyword arguments, HTML tag
+    attributes (``<...>``), and CSS style declarations.
     """
 
     if not _has_candidate_american_spelling_string(source):
@@ -2093,7 +2106,7 @@ def _british_spelling_violations(source: str) -> list[tuple[int, str]]:
                 first = body[0]
                 if type(first) is Expr and type(first.value) is Constant:
                     skipped.add(id(first.value))
-        elif node_type is Call and _is_re_compile_call(node):
+        elif node_type is Call and (_is_re_compile_call(node) or _is_stylesheet_call(node)):
             continue
         elif node_type is keyword and node.arg in ("loc", "color"):
             continue
@@ -2103,7 +2116,8 @@ def _british_spelling_violations(source: str) -> list[tuple[int, str]]:
                 (
                     node.lineno,
                     "".join(
-                        value.value if isinstance(value, Constant) else "x" for value in node.values
+                        value.value if isinstance(value, Constant) else "\x00"
+                        for value in node.values
                     ),
                 )
             )
@@ -2142,9 +2156,10 @@ def test_british_spelling_check_flags_american_ui_text_and_skips_markup() -> Non
         'PATTERN = re.compile(r"Geometry optimization failed")\n'
         'KEY = "spin_polarized"\n'
         'SINGLE = "catalog"\n'
-        "def render(fig, colour):\n"
+        "def render(fig, label, colour, indent, prefix):\n"
         '    """Docstring with demagnetizing behavior."""\n'
         '    fig.legend(loc="outside lower center", color="gray")\n'
+        '    label.setStyleSheet("color: red")\n'
         '    css = f"color: {colour}; background-color: {colour}; text-align: center;"\n'
         '    css_block = "QLabel { color: red }"\n'
         '    html = \'<p style="text-align: center; color: red;" align="center">Ok text</p>\'\n'
@@ -2154,16 +2169,27 @@ def test_british_spelling_check_flags_american_ui_text_and_skips_markup() -> Non
         '    status = "Job canceled in gray center"\n'
         '    concat = ("keyword " "catalog")\n'
         '    colon_label = "Isosurface color: red"\n'
+        '    adj_f = f"{indent}Optimization failed"\n'
+        '    single_f = f"{prefix}color"\n'
     )
 
     assert sorted(_british_spelling_violations(source)) == [
-        (12, "normalized"),
-        (13, "catalog"),
-        (14, "color"),
-        (15, "canceled"),
-        (16, "catalog"),
-        (17, "color"),
+        (13, "normalized"),
+        (14, "catalog"),
+        (15, "color"),
+        (16, "canceled"),
+        (17, "catalog"),
+        (18, "color"),
+        (19, "Optimization"),
     ]
+    # Escaped newlines before an American word alone must still pass the raw-source prefilter.
+    assert _british_spelling_violations('msg = "Failed.\\nOptimization failed"\n') == [
+        (1, "Optimization")
+    ]
+    assert _british_spelling_violations('tip = f"{indent}Optimization failed"\n') == [
+        (1, "Optimization")
+    ]
+    assert _british_spelling_violations('label.setStyleSheet("color: red")\n') == []
 
 
 def test_ui_text_is_in_british_spelling() -> None:
