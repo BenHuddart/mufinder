@@ -14,13 +14,36 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-import mufinder.castep_io.schema as _schema_module
-from mufinder.settings import use_temporary_settings
-
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
 
     from mufinder.app.gui_garbage_collector import GuiGarbageCollector
+
+
+_HARNESS_TEST_PATH = Path(__file__).resolve().with_name("test_agent_harness.py")
+
+
+def _is_harness_item(item: pytest.Item) -> bool:
+    """Return whether ``item`` belongs to the read-only AST/filesystem agent harness."""
+
+    path = getattr(item, "path", None)
+    return path is not None and path.resolve() == _HARNESS_TEST_PATH
+
+
+def _is_harness_only_session(session: pytest.Session) -> bool:
+    """Return whether every collected item in ``session`` is an agent-harness check."""
+
+    return bool(session.items) and all(_is_harness_item(item) for item in session.items)
+
+
+def _qt_core_available() -> bool:
+    """Return whether ``PySide6.QtCore`` can be imported in this environment."""
+
+    try:
+        import PySide6.QtCore  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _is_pure_unit_item(request: pytest.FixtureRequest) -> bool:
@@ -57,20 +80,26 @@ _SCHEMA_ENV_VARS = (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_castep_keyword_catalog() -> Iterator[None]:
+def _isolate_castep_keyword_catalog(request: pytest.FixtureRequest) -> Iterator[None]:
     """Snapshot and restore the global CASTEP keyword schema around every test."""
 
+    if _is_harness_item(request.node):
+        yield
+        return
+
+    import mufinder.castep_io.schema as schema_module
+
     saved_globals = {
-        name: getattr(_schema_module, name)
+        name: getattr(schema_module, name)
         for name in _SCHEMA_GLOBAL_NAMES
-        if hasattr(_schema_module, name)
+        if hasattr(schema_module, name)
     }
     saved_env = {name: os.environ.get(name) for name in _SCHEMA_ENV_VARS}
     try:
         yield
     finally:
         for name, value in saved_globals.items():
-            setattr(_schema_module, name, value)
+            setattr(schema_module, name, value)
         for name, value in saved_env.items():
             if value is None:
                 os.environ.pop(name, None)
@@ -98,20 +127,26 @@ def _isolate_keyword_catalog_side_effects(
     Tests of the prompts themselves re-patch ``_show_choice``.
     """
 
-    import mufinder.castep_setup as castep_setup_module
+    if _is_harness_item(request.node):
+        return
 
-    # Allocate a fresh per-test directory lazily only when a test actually asks
-    # for the application-data directory, avoiding extra mkdirs on pure tests
-    # while keeping it outside tmp_path (which file tests inspect).
-    data_dir: Path | None = None
+    if _qt_core_available():
+        import mufinder.castep_setup as castep_setup_module
 
-    def _isolated_app_data_directory() -> Path:
-        nonlocal data_dir
-        if data_dir is None:
-            data_dir = Path(mkdtemp(dir=_catalog_root))
-        return data_dir
+        # Allocate a fresh per-test directory lazily only when a test actually asks
+        # for the application-data directory, avoiding extra mkdirs on pure tests
+        # while keeping it outside tmp_path (which file tests inspect).
+        data_dir: Path | None = None
 
-    monkeypatch.setattr(castep_setup_module, "_app_data_directory", _isolated_app_data_directory)
+        def _isolated_app_data_directory() -> Path:
+            nonlocal data_dir
+            if data_dir is None:
+                data_dir = Path(mkdtemp(dir=_catalog_root))
+            return data_dir
+
+        monkeypatch.setattr(
+            castep_setup_module, "_app_data_directory", _isolated_app_data_directory
+        )
     if _is_pure_unit_item(request):
         return
 
@@ -472,7 +507,7 @@ def _cleanup_qt_state_per_test(
 
     yield
 
-    if _is_pure_unit_item(request) or "PySide6.QtWidgets" not in sys.modules:
+    if _is_pure_unit_item(request) or sys.modules.get("PySide6.QtWidgets") is None:
         return
 
     from PySide6.QtWidgets import QApplication
@@ -663,11 +698,16 @@ def _record_mac_message_title(
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _isolate_qsettings_session(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def _isolate_qsettings_session(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
     """Redirect QSettings for the whole session, so wider-scoped fixtures are covered."""
 
     root = tmp_path_factory.mktemp("qsettings-session")
-    use_temporary_settings(root)
+    if not _is_harness_only_session(request.session) and _qt_core_available():
+        from mufinder.settings import use_temporary_settings
+
+        use_temporary_settings(root)
     return root
 
 
@@ -677,9 +717,11 @@ def _isolate_qsettings(
 ) -> Iterator[None]:
     """Give each GUI test its own QSettings store; unit tests share the worker's session temp store."""
 
-    if _is_pure_unit_item(request):
+    if _is_pure_unit_item(request) or not _qt_core_available():
         yield
         return
+
+    from mufinder.settings import use_temporary_settings
 
     tmp_path = request.getfixturevalue("tmp_path")
     use_temporary_settings(tmp_path)
@@ -719,7 +761,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     global _PYTEST_EXITSTATUS
     _PYTEST_EXITSTATUS = int(exitstatus)
 
-    if "PySide6.QtWidgets" in sys.modules:
+    if sys.modules.get("PySide6.QtWidgets") is not None:
         from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance()

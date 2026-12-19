@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import ast
+from bisect import bisect_left
+import gc
 import math
 import re
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from scripts.check_test_durations import PINNED_SLOW_SCOPES, PINNED_SLOW_TESTS
+from tests.support import codata
 from tests.support.ui_text import title_case_words
+
+pytestmark = pytest.mark.xdist_group("harness")
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -135,10 +143,18 @@ FORBIDDEN_QT_MODULES_OUTSIDE_APP = ("PySide6.QtWidgets", "PySide6.QtGui")
 NON_APP_LAYER_PACKAGES = ("domain", "castep_io", "persistence", "science", "workflow", "services")
 
 
-# Coverage-companion test files that exist today. Coverage gaps are closed by
-# behaviour tests in the module's own test file (AGENTS.md, Tests), so this
-# list may only shrink as the files are merged into their siblings.
-PINNED_COVERAGE_TEST_FILES = frozenset({})
+# Cross-workflow baseline test modules that intentionally exercise every page,
+# table, dialog or plot rather than mirroring one ``src/mufinder`` module.
+REGISTERED_BASELINE_MODULES: frozenset[str] = frozenset(
+    {
+        "tests/app/test_accessible_names.py",
+        "tests/app/test_job_table_baseline.py",
+        "tests/app/test_keyboard_baseline.py",
+        "tests/app/test_page_header_baseline.py",
+        "tests/app/test_parameter_dialog_baseline.py",
+        "tests/app/test_plot_canvas_layout.py",
+    }
+)
 
 
 # Physical constants have one home, ``mufinder.domain.constants``, which takes
@@ -167,26 +183,141 @@ RETIRED_CONSTANT_NAMES = frozenset(
 
 
 @cache
+def _read_text(path: Path) -> str:
+    """Cache UTF-8 file text by ``Path`` across harness checks."""
+    return path.read_text(encoding="utf-8")
+
+
+@cache
 def _parse(source: str) -> ast.Module:
     """Share read-only trees between checks, keyed by the exact source text."""
     return ast.parse(source)
 
 
+@cache
 def _parse_file(path: Path) -> ast.Module:
     try:
-        return _parse(path.read_text(encoding="utf-8"))
+        return _parse(_read_text(path))
     except SyntaxError as error:
         error.filename = str(path)
         raise
 
 
+@cache
+def _all_source_files() -> tuple[Path, ...]:
+    return tuple(sorted(SOURCE_ROOT.rglob("*.py")))
+
+
+@cache
+def _app_source_files() -> tuple[Path, ...]:
+    return tuple(sorted((SOURCE_ROOT / "app").rglob("*.py")))
+
+
+@cache
+def _script_files() -> tuple[Path, ...]:
+    return tuple(sorted((PROJECT_ROOT / "scripts").rglob("*.py")))
+
+
+@cache
+def _all_test_files() -> tuple[Path, ...]:
+    return tuple(sorted((PROJECT_ROOT / "tests").rglob("*.py")))
+
+
+def _iter_statements(root: ast.AST) -> Iterator[ast.stmt]:
+    """Yield every statement in ``root`` without descending into expressions."""
+
+    stack: list[ast.stmt] = list(getattr(root, "body", ()))
+    while stack:
+        stmt = stack.pop()
+        yield stmt
+        body = getattr(stmt, "body", None)
+        if body:
+            stack.extend(body)
+        orelse = getattr(stmt, "orelse", None)
+        if orelse:
+            stack.extend(orelse)
+        finalbody = getattr(stmt, "finalbody", None)
+        if finalbody:
+            stack.extend(finalbody)
+        handlers = getattr(stmt, "handlers", None)
+        if handlers:
+            for handler in handlers:
+                stack.extend(handler.body)
+        cases = getattr(stmt, "cases", None)
+        if cases:
+            for case in cases:
+                stack.extend(case.body)
+
+
+@cache
+def _python_files(package: str) -> tuple[Path, ...]:
+    return tuple(sorted((SOURCE_ROOT / package).rglob("*.py")))
+
+
+@cache
+def _read_stripped(path: Path) -> str:
+    """Cache string-and-comment-stripped file text by ``Path`` across harness checks."""
+    return _strip_strings_and_comments(_read_text(path))
+
+
+@dataclass(frozen=True, slots=True)
+class _AppTreeScan:
+    """Single-pass AST summary shared across ``src/mufinder/app`` harness checks."""
+
+    calls: tuple[ast.Call, ...]
+    scoped_calls: tuple[
+        tuple[
+            ast.Call,
+            ast.ClassDef | None,
+            tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...],
+            str,
+            bool,
+        ],
+        ...,
+    ]
+    class_nodes: tuple[ast.ClassDef, ...]
+    class_defs: tuple[tuple[str, str, tuple[str | None, ...]], ...]
+    wiring_self_uses: tuple[tuple[str, str], ...]
+    has_entry_point: bool
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _harness_module_lifecycle() -> Iterator[None]:
+    """Pause cyclic GC across the read-only AST checks and clear all caches on exit.
+
+    Every cached AST is strictly acyclic, so pausing cyclic GC avoids repeated
+    gen-2 sweeps over ~2M live AST nodes while reference counting still frees
+    temporaries immediately; caches are cleared before GC is re-enabled.
+    """
+
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        teardown_module()
+        if was_enabled:
+            gc.enable()
+
+
 def teardown_module() -> None:
-    """Release the trees before this worker moves on to other tests."""
-    _parse.cache_clear()
-
-
-def _python_files(package: str) -> list[Path]:
-    return sorted((SOURCE_ROOT / package).rglob("*.py"))
+    """Release cached file text and syntax trees before this worker moves on."""
+    for cached in (
+        _read_text,
+        _read_stripped,
+        _parse,
+        _parse_file,
+        _all_source_files,
+        _app_source_files,
+        _script_files,
+        _all_test_files,
+        _python_files,
+        _app_module_trees,
+        _scan_app_tree,
+        _tree_calls,
+        _static_workflow_registry,
+    ):
+        cached.cache_clear()
 
 
 MAIN_WINDOW_PATH = SOURCE_ROOT / "app" / "main_window.py"
@@ -213,7 +344,7 @@ def _class_method_names(source: str, class_name: str) -> list[str]:
 def _main_window_submit_handler_methods() -> set[str]:
     """Return ``MainWindow`` method names matching the submit/materialize patterns."""
 
-    source = MAIN_WINDOW_PATH.read_text(encoding="utf-8")
+    source = _read_text(MAIN_WINDOW_PATH)
     return {
         name
         for name in _class_method_names(source, "MainWindow")
@@ -222,19 +353,21 @@ def _main_window_submit_handler_methods() -> set[str]:
 
 
 def _imports_figure_canvas(path: Path) -> bool:
+    if "FigureCanvasQTAgg" not in _read_text(path):
+        return False
     tree = _parse_file(path)
     return any(
         isinstance(node, ast.ImportFrom)
         and (node.module or "").startswith("matplotlib.backends.backend_qt")
         and any(alias.name == "FigureCanvasQTAgg" for alias in node.names)
-        for node in ast.walk(tree)
+        for node in _iter_statements(tree)
     )
 
 
 def _mufinder_import_layers(path: Path) -> set[str]:
     tree = _parse_file(path)
     layers: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _iter_statements(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 parts = alias.name.split(".")
@@ -328,7 +461,11 @@ def test_shared_homes_table_names_existing_modules() -> None:
 def test_package_layers_do_not_import_forbidden_higher_layers() -> None:
     violations: list[str] = []
     for package, forbidden_layers in FORBIDDEN_LAYER_IMPORTS.items():
+        needles = tuple(f"mufinder.{layer}" for layer in sorted(forbidden_layers))
         for path in _python_files(package):
+            text = _read_text(path)
+            if "mufinder." not in text or not any(needle in text for needle in needles):
+                continue
             imported_layers = _mufinder_import_layers(path)
             illegal_layers = sorted(imported_layers & forbidden_layers)
             if illegal_layers:
@@ -421,8 +558,8 @@ def test_a_submission_creates_no_job_before_it_is_accepted() -> None:
     )
     switch = [
         path.relative_to(SOURCE_ROOT).as_posix()
-        for path in SOURCE_ROOT.rglob("*.py")
-        if "defers_job_creation" in path.read_text(encoding="utf-8")
+        for path in _all_source_files()
+        if "defers_job_creation" in _read_text(path)
     ]
     assert not switch, f"A switch for creating jobs before the dialog is defined in: {switch}"
 
@@ -457,7 +594,7 @@ def test_main_window_size_only_falls() -> None:
     shrinks, lower the pins to the new values.
     """
 
-    source = MAIN_WINDOW_PATH.read_text(encoding="utf-8")
+    source = _read_text(MAIN_WINDOW_PATH)
     actual = {
         "PINNED_MAIN_WINDOW_LINES": len(source.splitlines()),
         "PINNED_MAIN_WINDOW_METHODS": len(_class_method_names(source, "MainWindow")),
@@ -493,7 +630,7 @@ def test_app_figures_do_not_use_fractional_subplot_margins() -> None:
     offenders = sorted(
         str(path.relative_to(PROJECT_ROOT))
         for path in _python_files("app")
-        if "subplots_adjust(" in path.read_text(encoding="utf-8")
+        if "subplots_adjust(" in _read_text(path)
     )
     assert not offenders, (
         f"subplots_adjust() margins found in {offenders}. Build the figure with "
@@ -527,18 +664,18 @@ def test_styling_stays_in_the_theme_module() -> None:
     hex_seen: dict[str, set[str]] = {}
     transparent_offenders: list[str] = []
     transparent_seen: set[str] = set()
-    for path in sorted(SOURCE_ROOT.rglob("*.py")):
+    for path in _all_source_files():
         module = path.relative_to(SOURCE_ROOT).as_posix()
         if module in THEME_STYLING_HOMES:
             continue
-        text = path.read_text(encoding="utf-8")
-        literals = set(HEX_COLOUR_LITERAL.findall(text))
+        text = _read_text(path)
+        literals = set(HEX_COLOUR_LITERAL.findall(text)) if "#" in text else set()
         allowed = PINNED_HEX_COLOUR_LITERALS.get(module, (frozenset(), ""))[0]
         if literals - allowed:
             hex_offenders[module] = literals - allowed
         if literals:
             hex_seen[module] = literals
-        if TRANSPARENT_STYLESHEET.search(text):
+        if "transparent" in text and TRANSPARENT_STYLESHEET.search(text):
             transparent_seen.add(module)
             if module not in PINNED_TRANSPARENT_STYLESHEETS:
                 transparent_offenders.append(module)
@@ -578,16 +715,16 @@ PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
 
 def _literal_style_calls() -> dict[str, int]:
     counts = dict.fromkeys(LITERAL_STYLE_CALLS, 0)
-    for path in sorted(SOURCE_ROOT.rglob("*.py")):
-        if path.relative_to(SOURCE_ROOT).as_posix() == "app/theme.py":
+    app_trees = _app_module_trees()
+    for path in _app_source_files():
+        rel = path.relative_to(SOURCE_ROOT).as_posix()
+        if rel == "app/theme.py":
             continue
-        tree = _parse_file(path)
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in counts
-            ):
+        text = _read_text(path)
+        if not any(name in text for name in LITERAL_STYLE_CALLS):
+            continue
+        for node in _tree_calls(app_trees[rel]):
+            if not (isinstance(node.func, ast.Attribute) and node.func.attr in counts):
                 continue
             literals = [
                 inner.value
@@ -649,7 +786,8 @@ def test_app_confirmations_name_their_actions() -> None:
     offenders = sorted(
         f"{path.relative_to(PROJECT_ROOT)}:{number}"
         for path in _python_files("app")
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if YES_NO_PROMPT_PATTERN.search(_read_text(path))
+        for number, line in enumerate(_read_text(path).splitlines(), start=1)
         if YES_NO_PROMPT_PATTERN.search(line)
     )
     assert not offenders, (
@@ -671,8 +809,8 @@ def test_message_box_details_go_through_the_shared_home() -> None:
     offenders = sorted(
         f"{path.relative_to(PROJECT_ROOT)}:{number}"
         for path in _python_files("app")
-        if path != home
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if path != home and ".setDetailedText(" in _read_text(path)
+        for number, line in enumerate(_read_text(path).splitlines(), start=1)
         if ".setDetailedText(" in line
     )
     assert not offenders, (
@@ -749,7 +887,7 @@ def _private_method_names(path: Path) -> set[str]:
 
     tree = _parse_file(path)
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _iter_statements(tree):
         if not isinstance(node, ast.ClassDef):
             continue
         for member in node.body:
@@ -807,9 +945,11 @@ def test_workflow_widgets_do_not_grow_duplicated_private_methods() -> None:
 
 
 def _qt_modules_imported(path: Path) -> set[str]:
+    if "PySide6" not in _read_text(path):
+        return set()
     tree = _parse_file(path)
     modules: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _iter_statements(tree):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -837,52 +977,51 @@ def test_qt_widgets_are_only_imported_by_the_app_layer() -> None:
     assert not violations, "Qt widget/GUI imports outside mufinder.app:\n" + "\n".join(violations)
 
 
-def test_coverage_companion_test_files_do_not_grow() -> None:
-    """Pin the ``*_coverage.py`` test files; the set may only shrink."""
+def test_no_coverage_companion_test_files_exist() -> None:
+    """Forbid ``*coverage*.py`` test files under ``tests/`` with zero tolerance."""
 
-    actual = {
-        str(path.relative_to(PROJECT_ROOT))
-        for path in (PROJECT_ROOT / "tests").rglob("*_coverage.py")
-    }
-    new_files = sorted(actual - PINNED_COVERAGE_TEST_FILES)
-    assert not new_files, (
-        f"New coverage-companion test file(s) {new_files}. Close coverage gaps with "
-        "behaviour tests in the module's own test file instead."
+    offenders = sorted(
+        path.relative_to(PROJECT_ROOT).as_posix()
+        for path in _all_test_files()
+        if "coverage" in path.name.lower()
     )
-    merged_files = sorted(PINNED_COVERAGE_TEST_FILES - actual)
-    assert not merged_files, f"{merged_files} no longer exist. Shrink PINNED_COVERAGE_TEST_FILES."
+    assert not offenders, (
+        f"Coverage-companion test file(s) are forbidden under tests/: {offenders}. "
+        "Close coverage gaps with behaviour tests in the owning module's test file instead."
+    )
 
 
 def _physical_constant_references() -> list[tuple[float, str]]:
-    """Each physical constant MuFinder uses, with the home name to import instead."""
+    """Each physical constant MuFinder uses, with the home name to import instead.
 
-    from scipy.constants import angstrom, c, e, epsilon_0, h, hbar, k, mu_0, physical_constants
+    Values come from ``tests.support.codata`` (pure stdlib CODATA 2022 reference
+    table pinned against ``scipy.constants`` by ``tests/domain/test_constants.py``)
+    so the harness never imports ``scipy`` or ``numpy`` at runtime.
+    """
 
-    def codata(name: str) -> float:
-        return physical_constants[name][0]
-
-    muon_gamma = abs(2.0 * codata("muon mag. mom.") / hbar)
-    cm_inv_to_ev = h * c * 100.0 / e
+    cm_inv_to_ev = (
+        codata.PLANCK_CONSTANT_J_S * codata.LIGHT_SPEED_M_S * 100.0 / codata.ELEMENTARY_CHARGE_C
+    )
     return [
-        (h, "PLANCK_CONSTANT_J_S"),
-        (hbar, "HBAR_J_S"),
-        (c, "LIGHT_SPEED_M_S"),
-        (e, "ELEMENTARY_CHARGE_C"),
-        (k, "BOLTZMANN_J_K"),
-        (k / e, "BOLTZMANN_J_K / ELEMENTARY_CHARGE_C"),
-        (mu_0, "MU0_T_M_PER_A"),
-        (epsilon_0, "VACUUM_PERMITTIVITY_F_PER_M"),
-        (codata("Bohr magneton"), "BOHR_MAGNETON_J_PER_T"),
-        (codata("nuclear magneton"), "NUCLEAR_MAGNETON_J_PER_T"),
-        (codata("atomic mass constant"), "ATOMIC_MASS_KG"),
-        (codata("Bohr radius"), "BOHR_RADIUS_ANGSTROM * METRES_PER_ANGSTROM"),
-        (codata("Bohr radius") / angstrom, "BOHR_RADIUS_ANGSTROM"),
-        (angstrom / codata("Bohr radius"), "1 / BOHR_RADIUS_ANGSTROM"),
-        (codata("Hartree energy in eV"), "HARTREE_EV"),
-        (codata("muon mass in u"), "MUON_MASS_AMU"),
-        (codata("muon mass"), "MUON_MASS_KG"),
-        (muon_gamma, "MUON_GAMMA_RAD_S_T"),
-        (muon_gamma / (2.0 * math.pi) / 1e6, "MUON_GAMMA_OVER_2PI_MHZ_T"),
+        (codata.PLANCK_CONSTANT_J_S, "PLANCK_CONSTANT_J_S"),
+        (codata.HBAR_J_S, "HBAR_J_S"),
+        (codata.LIGHT_SPEED_M_S, "LIGHT_SPEED_M_S"),
+        (codata.ELEMENTARY_CHARGE_C, "ELEMENTARY_CHARGE_C"),
+        (codata.BOLTZMANN_J_K, "BOLTZMANN_J_K"),
+        (codata.BOLTZMANN_J_K / codata.ELEMENTARY_CHARGE_C, "BOLTZMANN_J_K / ELEMENTARY_CHARGE_C"),
+        (codata.MU0_T_M_PER_A, "MU0_T_M_PER_A"),
+        (codata.VACUUM_PERMITTIVITY_F_PER_M, "VACUUM_PERMITTIVITY_F_PER_M"),
+        (codata.BOHR_MAGNETON_J_PER_T, "BOHR_MAGNETON_J_PER_T"),
+        (codata.NUCLEAR_MAGNETON_J_PER_T, "NUCLEAR_MAGNETON_J_PER_T"),
+        (codata.ATOMIC_MASS_KG, "ATOMIC_MASS_KG"),
+        (codata.BOHR_RADIUS_M, "BOHR_RADIUS_ANGSTROM * METRES_PER_ANGSTROM"),
+        (codata.BOHR_RADIUS_ANGSTROM, "BOHR_RADIUS_ANGSTROM"),
+        (1.0 / codata.BOHR_RADIUS_ANGSTROM, "1 / BOHR_RADIUS_ANGSTROM"),
+        (codata.HARTREE_EV, "HARTREE_EV"),
+        (codata.MUON_MASS_AMU, "MUON_MASS_AMU"),
+        (codata.MUON_MASS_KG, "MUON_MASS_KG"),
+        (codata.MUON_GAMMA_RAD_S_T, "MUON_GAMMA_RAD_S_T"),
+        (codata.MUON_GAMMA_OVER_2PI_MHZ_T, "MUON_GAMMA_OVER_2PI_MHZ_T"),
         (cm_inv_to_ev, "PLANCK_CONSTANT_J_S * LIGHT_SPEED_M_S * 100 / ELEMENTARY_CHARGE_C"),
         (1.0 / cm_inv_to_ev, "ELEMENTARY_CHARGE_C / (PLANCK_CONSTANT_J_S * LIGHT_SPEED_M_S * 100)"),
     ]
@@ -893,40 +1032,116 @@ def _is_power_of_ten(value: float) -> bool:
     return math.isclose(exponent, round(exponent), abs_tol=1e-12)
 
 
-def _typed_out_constants(path: Path, references: list[tuple[float, str]]) -> list[str]:
+# Every reference physical constant has at least 4 significant figures (or an
+# exponent), so a single digit-anchored regex with no alternation skips almost
+# all source text in C. Leading dots (``.529177``) and adjacent arithmetic
+# operators (``27.211+1``) are recovered on matched tokens.
+_NUMERIC_LITERAL_RE = re.compile(r"[0-9][0-9_.eExXoObB+-]{3,}")
+_NON_EXP_SIGN_RE = re.compile(r"(?<![eE])[+-]")
+
+
+def _match_constant_reference(
+    value: float, sorted_values: Sequence[float], sorted_refs: Sequence[tuple[float, str]]
+) -> str | None:
+    if value <= 0.0 or not math.isfinite(value):
+        return None
+    idx = bisect_left(sorted_values, value)
+    for pos in (idx - 1, idx):
+        if 0 <= pos < len(sorted_refs):
+            reference, home_name = sorted_refs[pos]
+            if math.isclose(value, reference, rel_tol=CONSTANT_LITERAL_RTOL):
+                if _is_power_of_ten(value):
+                    return None
+                return home_name
+    return None
+
+
+def _text_may_contain_typed_constant(
+    text: str,
+    ref_ranges: Sequence[tuple[float, float]],
+) -> bool:
+    for match in _NUMERIC_LITERAL_RE.finditer(text):
+        raw = match.group(0)
+        start = match.start()
+        parts = _NON_EXP_SIGN_RE.split(raw) if ("+" in raw or "-" in raw) else (raw,)
+        for idx, token in enumerate(parts):
+            if not token:
+                continue
+            if idx == 0 and start > 0 and text[start - 1] == ".":
+                token = "." + token
+            try:
+                value = (
+                    float(int(token, 0))
+                    if len(token) > 2 and token[0] == "0" and token[1] in "xXoObB"
+                    else float(token)
+                )
+            except ValueError:
+                continue
+            if value <= 0.0:
+                continue
+            for lo, hi in ref_ranges:
+                if lo <= value <= hi:
+                    return True
+    return False
+
+
+def _typed_out_constants(
+    path: Path,
+    sorted_values: Sequence[float],
+    sorted_refs: Sequence[tuple[float, str]],
+    ref_ranges: Sequence[tuple[float, float]],
+) -> list[str]:
+    if not _text_may_contain_typed_constant(_read_text(path), ref_ranges):
+        return []
     tree = _parse_file(path)
     found: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or type(node.value) not in (int, float):
             continue
-        value = float(node.value)
-        # Powers of ten (1e-7, 1e-10) double as tolerances and SI prefixes.
-        if value == 0.0 or _is_power_of_ten(value):
-            continue
-        for reference, home_name in references:
-            if math.isclose(value, reference, rel_tol=CONSTANT_LITERAL_RTOL):
-                found.append(f"line {node.lineno}: {node.value!r} is {home_name}")
-                break
+        home_name = _match_constant_reference(float(node.value), sorted_values, sorted_refs)
+        if home_name is not None:
+            found.append(f"line {node.lineno}: {node.value!r} is {home_name}")
     return found
 
 
-def _constant_scan_files() -> list[Path]:
+def _constant_scan_files() -> tuple[Path, ...]:
     """The application source and the scripts that build its documentation data."""
 
-    return sorted(SOURCE_ROOT.rglob("*.py")) + sorted((PROJECT_ROOT / "scripts").rglob("*.py"))
+    return _all_source_files() + _script_files()
+
+
+def test_physical_constants_prefilter_catches_edge_literals() -> None:
+    """Fast numeric prefilter preserves leading-dot and operator-adjacent constant literals."""
+
+    sorted_refs = sorted(_physical_constant_references(), key=lambda item: item[0])
+    ref_ranges = tuple(
+        (ref * (1.0 - CONSTANT_LITERAL_RTOL), ref * (1.0 + CONSTANT_LITERAL_RTOL))
+        for ref, _name in sorted_refs
+    )
+    assert _text_may_contain_typed_constant("x = 27.211+1", ref_ranges) is True
+    assert _text_may_contain_typed_constant("x = 1.6022e-19+y", ref_ranges) is True
+    assert _text_may_contain_typed_constant("x = .529177", ref_ranges) is True
+    assert _text_may_contain_typed_constant("x = 8066", ref_ranges) is True
+    assert _text_may_contain_typed_constant("x = 1.0 + 2.5 + 1000", ref_ranges) is False
 
 
 def test_physical_constants_are_not_typed_out_outside_their_home() -> None:
     """No module but ``mufinder.domain.constants`` types out a physical constant."""
 
-    references = _physical_constant_references()
+    sorted_refs = sorted(_physical_constant_references(), key=lambda item: item[0])
+    sorted_values = [ref for ref, _name in sorted_refs]
+    ref_ranges = tuple(
+        (ref * (1.0 - CONSTANT_LITERAL_RTOL), ref * (1.0 + CONSTANT_LITERAL_RTOL))
+        for ref, _name in sorted_refs
+    )
     violations: list[str] = []
     for path in _constant_scan_files():
         if path == CONSTANTS_HOME or path in CONSTANT_LITERAL_ALLOWLIST:
             continue
         rel_path = path.relative_to(PROJECT_ROOT)
         violations.extend(
-            f"{rel_path} {finding}" for finding in _typed_out_constants(path, references)
+            f"{rel_path} {finding}"
+            for finding in _typed_out_constants(path, sorted_values, sorted_refs, ref_ranges)
         )
     assert not violations, (
         "Physical constants typed out outside mufinder.domain.constants. Import the "
@@ -936,9 +1151,17 @@ def test_physical_constants_are_not_typed_out_outside_their_home() -> None:
 
 
 def _constant_source_imports(path: Path) -> list[str]:
+    text = _read_text(path)
+    if not (
+        "scipy.constants" in text
+        or "ase.units" in text
+        or ("from scipy import" in text and "constants" in text)
+        or ("from ase import" in text and "units" in text)
+    ):
+        return []
     tree = _parse_file(path)
     found: list[str] = []
-    for node in ast.walk(tree):
+    for node in _iter_statements(tree):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -977,6 +1200,9 @@ def _module_level_names(path: Path) -> list[tuple[str, int]]:
     return names
 
 
+_TOP_UPPER_ASSIGN_RE = re.compile(r"^_*([A-Z][A-Z0-9_]*)[ \t]*[=:]", re.MULTILINE)
+
+
 def test_constant_names_are_only_defined_in_their_home() -> None:
     """No module redefines a constant the home holds, whatever value it writes.
 
@@ -989,7 +1215,11 @@ def test_constant_names_are_only_defined_in_their_home() -> None:
     violations = [
         f"{path.relative_to(PROJECT_ROOT)} line {lineno}: {name}"
         for path in _constant_scan_files()
-        if path != CONSTANTS_HOME and path not in CONSTANT_LITERAL_ALLOWLIST
+        if path != CONSTANTS_HOME
+        and path not in CONSTANT_LITERAL_ALLOWLIST
+        and any(
+            candidate in forbidden for candidate in _TOP_UPPER_ASSIGN_RE.findall(_read_text(path))
+        )
         for name, lineno in _module_level_names(path)
         if name.lstrip("_") in forbidden
     ]
@@ -1030,6 +1260,100 @@ PINNED_UI_TEXT_EXCEPTIONS: dict[tuple[str, str], int] = {
 EINSUM_SUBSCRIPTS = re.compile(r"^[a-z.,]+->[a-z.]*$")
 
 
+_UI_TEXT_PREFILTER = re.compile(r"\(s\)|\.\.\.|->|\bAng(?:stroms?)?\b|\bd[EFS]\b| [<>]= ")
+_STRING_OR_COMMENT_RE = re.compile(
+    r"#[^\n]*"
+    r'|"""[^"\\]*(?:(?:\\.|"(?!""))[^"\\]*)*"""'
+    r"|'''[^'\\]*(?:(?:\\.|'(?!''))[^'\\]*)*'''"
+    r'|"[^"\\\n]*(?:\\.[^"\\\n]*)*"'
+    r"|'[^'\\\n]*(?:\\.[^'\\\n]*)*'",
+)
+
+
+_CONTROL_FLOW_HEADER_PREFIXES = (
+    "if ",
+    "if(",
+    "elif ",
+    "elif(",
+    "else:",
+    "else ",
+    "for ",
+    "async for ",
+    "while ",
+    "while(",
+    "try:",
+    "try ",
+    "except:",
+    "except ",
+    "except*",
+    "finally:",
+    "finally ",
+    "with ",
+    "async with ",
+    "match ",
+    "case ",
+)
+
+
+def _strip_strings_and_comments(source: str) -> str:
+    """Replace string literals and comments with matching newlines, preserving line structure."""
+
+    return _STRING_OR_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), source)
+
+
+def _is_probable_docstring(source: str, start: int, token: str) -> bool:
+    if not (token.startswith('"""') or token.startswith("'''")):
+        return False
+    line_start = source.rfind("\n", 0, start) + 1
+    if source[line_start:start].strip():
+        return False
+    # Walk back to the previous non-blank, non-comment line.
+    cursor = line_start - 1
+    while cursor > 0:
+        prev_start = source.rfind("\n", 0, cursor) + 1
+        prev_line = source[prev_start:cursor]
+        stripped = prev_line.strip()
+        if stripped and not stripped.startswith("#"):
+            code = stripped.split("#", 1)[0].rstrip()
+            return code.endswith(":") and not code.startswith(_CONTROL_FLOW_HEADER_PREFIXES)
+        cursor = prev_start - 1
+    return True
+
+
+def _has_candidate_ui_text_string(source: str) -> bool:
+    tokens = _STRING_OR_COMMENT_RE.findall(source)
+    candidate_tokens = [tok for tok in tokens if tok[0] != "#" and len(tok) >= 4]
+    if not candidate_tokens:
+        return False
+    joined = "\n".join(candidate_tokens)
+    if (
+        "(s)" not in joined
+        and "..." not in joined
+        and "->" not in joined
+        and "Ang" not in joined
+        and "dE" not in joined
+        and "dF" not in joined
+        and "dS" not in joined
+        and " <= " not in joined
+        and " >= " not in joined
+    ):
+        return False
+    if not _UI_TEXT_PREFILTER.search(joined):
+        return False
+    for match in _STRING_OR_COMMENT_RE.finditer(source):
+        token = match.group(0)
+        if token[0] == "#" or len(token) < 4:
+            continue
+        if _UI_TEXT_PREFILTER.search(token) and not _is_probable_docstring(
+            source, match.start(), token
+        ):
+            inner = token[3:-3] if token.startswith(('"""', "'''")) else token[1:-1]
+            if EINSUM_SUBSCRIPTS.match(inner):
+                continue
+            return True
+    return False
+
+
 def _ui_text_violations(source: str) -> list[tuple[int, str]]:
     """Return ``(line, problem)`` for each string literal that breaks the UI style.
 
@@ -1039,33 +1363,58 @@ def _ui_text_violations(source: str) -> list[tuple[int, str]]:
     replacement field standing in as a word, so ``f"{noun}(s)"`` is caught.
     """
 
+    if not _has_candidate_ui_text_string(source):
+        return []
     tree = _parse(source)
     skipped: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            first = node.body[0] if node.body else None
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-                skipped.add(id(first.value))
-        elif isinstance(node, ast.JoinedStr):
-            skipped.update(id(value) for value in node.values)
     texts: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
+    stack: list[ast.AST] = [tree]
+    pop = stack.pop
+    append = stack.append
+    AST = ast.AST
+    Module = ast.Module
+    ClassDef = ast.ClassDef
+    FunctionDef = ast.FunctionDef
+    AsyncFunctionDef = ast.AsyncFunctionDef
+    Expr = ast.Expr
+    Constant = ast.Constant
+    JoinedStr = ast.JoinedStr
+    skip_types = (ast.Name, ast.Load, ast.Store, ast.Del, ast.arg)
+    while stack:
+        node = pop()
+        node_type = type(node)
+        if node_type in (Module, ClassDef, FunctionDef, AsyncFunctionDef):
+            body = node.body
+            if body:
+                first = body[0]
+                if type(first) is Expr and type(first.value) is Constant:
+                    skipped.add(id(first.value))
+        elif node_type is JoinedStr:
+            skipped.update(id(value) for value in node.values)
             texts.append(
                 (
                     node.lineno,
                     "".join(
-                        value.value if isinstance(value, ast.Constant) else "x"
-                        for value in node.values
+                        value.value if isinstance(value, Constant) else "x" for value in node.values
                     ),
                 )
             )
-        elif (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in skipped
-        ):
-            texts.append((node.lineno, node.value))
+            for value in node.values:
+                if type(value) is ast.FormattedValue:
+                    append(value.value)
+            continue
+        elif node_type is Constant:
+            if isinstance(node.value, str) and id(node) not in skipped:
+                texts.append((node.lineno, node.value))
+            continue
+        for value in node.__dict__.values():
+            value_type = type(value)
+            if value_type is list:
+                for item in value:
+                    if isinstance(item, AST) and type(item) not in skip_types:
+                        append(item)
+            elif isinstance(value, AST) and value_type not in skip_types:
+                append(value)
     return [
         (line, problem)
         for line, text in texts
@@ -1104,6 +1453,10 @@ def test_ui_text_check_flags_text_and_skips_docstrings_and_einsum() -> None:
             (11, UI_TEXT_FORBIDDEN[5][1]),
         ]
     )
+    # An f-string plural alone (no other forbidden token in the file) must still pass the prefilter.
+    assert _ui_text_violations('deleted = f"Deleted {n} {noun}(s)"\n') == [
+        (1, UI_TEXT_FORBIDDEN[0][1])
+    ]
 
 
 def test_ui_text_follows_the_style_page() -> None:
@@ -1114,9 +1467,9 @@ def test_ui_text_follows_the_style_page() -> None:
     """
 
     found: dict[tuple[str, str], list[int]] = {}
-    for path in sorted(SOURCE_ROOT.rglob("*.py")):
+    for path in _all_source_files():
         relative = path.relative_to(PROJECT_ROOT).as_posix()
-        for line, problem in _ui_text_violations(path.read_text(encoding="utf-8")):
+        for line, problem in _ui_text_violations(_read_text(path)):
             found.setdefault((relative, problem), []).append(line)
     violations = [
         f"{relative}:{line}: {problem}"
@@ -1146,6 +1499,49 @@ def _names_a_spec(node: ast.expr) -> bool:
     return isinstance(name, str) and (name.lstrip("_") == "spec" or name.endswith("_spec"))
 
 
+def _raw_keyword_units_from_tree(tree: ast.Module) -> list[int]:
+    lines: list[int] = []
+    stack: list[ast.AST] = [tree]
+    pop = stack.pop
+    append = stack.append
+    FormattedValue = ast.FormattedValue
+    Call = ast.Call
+    Attribute = ast.Attribute
+    AST = ast.AST
+    skip_types = (ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg)
+    while stack:
+        node = pop()
+        node_type = type(node)
+        if node_type is FormattedValue:
+            candidate = node.value
+            if (
+                isinstance(candidate, Attribute)
+                and candidate.attr == "unit"
+                and _names_a_spec(candidate.value)
+            ):
+                lines.append(candidate.lineno)
+        elif node_type is Call:
+            func = node.func
+            name = func.attr if isinstance(func, Attribute) else getattr(func, "id", None)
+            if name in UNIT_TEXT_SINKS:
+                for candidate in node.args:
+                    if (
+                        isinstance(candidate, Attribute)
+                        and candidate.attr == "unit"
+                        and _names_a_spec(candidate.value)
+                    ):
+                        lines.append(candidate.lineno)
+        for value in node.__dict__.values():
+            value_type = type(value)
+            if value_type is list:
+                for item in value:
+                    if isinstance(item, AST) and type(item) not in skip_types:
+                        append(item)
+            elif isinstance(value, AST) and value_type not in skip_types:
+                append(value)
+    return lines
+
+
 def _raw_keyword_units(source: str) -> list[int]:
     """Lines where a keyword spec's CASTEP unit token reaches the screen as written.
 
@@ -1154,24 +1550,7 @@ def _raw_keyword_units(source: str) -> list[int]:
     shows it through ``unit_display_text`` (``Å⁻¹``).
     """
 
-    lines: list[int] = []
-    for node in ast.walk(_parse(source)):
-        candidates: list[ast.expr] = []
-        if isinstance(node, ast.FormattedValue):
-            candidates = [node.value]
-        elif isinstance(node, ast.Call):
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-            if name in UNIT_TEXT_SINKS:
-                candidates = list(node.args)
-        lines.extend(
-            candidate.lineno
-            for candidate in candidates
-            if isinstance(candidate, ast.Attribute)
-            and candidate.attr == "unit"
-            and _names_a_spec(candidate.value)
-        )
-    return lines
+    return _raw_keyword_units_from_tree(_parse(source))
 
 
 def test_raw_keyword_unit_check_flags_spec_units() -> None:
@@ -1193,8 +1572,9 @@ def test_keyword_units_are_shown_through_the_display_map() -> None:
 
     violations = [
         f"{path.relative_to(PROJECT_ROOT)}:{line}"
-        for path in sorted((SOURCE_ROOT / "app").rglob("*.py"))
-        for line in _raw_keyword_units(path.read_text(encoding="utf-8"))
+        for path in _app_source_files()
+        if "spec.unit" in _read_text(path)
+        for line in _raw_keyword_units_from_tree(_parse_file(path))
     ]
     assert not violations, (
         "A keyword's unit token is shown as CASTEP writes it; pass it through "
@@ -1336,6 +1716,254 @@ def _title_attributes(function: ast.FunctionDef) -> set[str]:
     }
 
 
+_SCAN_POP_CLASS = object()
+_SCAN_POP_FN = object()
+_SCAN_RESTORE_WIRING = object()
+
+
+@cache
+def _scan_app_tree(tree: ast.Module) -> _AppTreeScan:
+    """Walk ``tree`` once iteratively to feed style, title, control-label and wiring checks."""
+
+    calls: list[ast.Call] = []
+    scoped_calls: list[
+        tuple[
+            ast.Call,
+            ast.ClassDef | None,
+            tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...],
+            str,
+            bool,
+        ]
+    ] = []
+    class_nodes: list[ast.ClassDef] = []
+    class_defs: list[tuple[str, str, tuple[str | None, ...]]] = []
+    wiring_self_uses: list[tuple[str, str]] = []
+    has_entry_point = False
+
+    classes: list[ast.ClassDef] = []
+    fn_stack: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    # Track whether the current direct container is a ClassDef (where local-name
+    # resolution returns frozenset()) vs a FunctionDef or Module.
+    scope_kinds: list[bool] = [False]
+    scope_names: list[str] = []
+    scope_str = "<module>"
+    fn_tuple: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...] = ()
+    in_wiring_body = True
+    wiring_stack: list[bool] = []
+
+    ClassDef = ast.ClassDef
+    FunctionDef = ast.FunctionDef
+    AsyncFunctionDef = ast.AsyncFunctionDef
+    Name = ast.Name
+    Attribute = ast.Attribute
+    Call = ast.Call
+    AST = ast.AST
+    self_wiring = SELF_WIRING_NAMES
+    entry_points = JOB_TABLE_ENTRY_POINTS
+    skip_types = frozenset(
+        (
+            int,
+            str,
+            bytes,
+            bool,
+            float,
+            type(None),
+            ast.Constant,
+            ast.Load,
+            ast.Store,
+            ast.Del,
+            ast.arg,
+        )
+    )
+
+    stack: list[object] = list(reversed(tree.body))
+    pop = stack.pop
+    append = stack.append
+
+    while stack:
+        item = pop()
+        if item is _SCAN_POP_CLASS:
+            classes.pop()
+            scope_kinds.pop()
+            scope_names.pop()
+            scope_str = ".".join(scope_names) if scope_names else "<module>"
+            fn_tuple = () if scope_kinds[-1] else tuple(fn_stack)
+            continue
+        if item is _SCAN_POP_FN:
+            fn_stack.pop()
+            scope_kinds.pop()
+            scope_names.pop()
+            scope_str = ".".join(scope_names) if scope_names else "<module>"
+            fn_tuple = () if scope_kinds[-1] else tuple(fn_stack)
+            continue
+        if item is _SCAN_RESTORE_WIRING:
+            in_wiring_body = wiring_stack.pop()
+            continue
+
+        node_type = type(item)
+        if node_type in skip_types:
+            continue
+        if node_type is Name:
+            if in_wiring_body:
+                nid = item.id  # type: ignore[attr-defined]
+                if nid in self_wiring:
+                    wiring_self_uses.append((scope_str, nid))
+                if nid in entry_points:
+                    has_entry_point = True
+            continue
+        if node_type is Attribute:
+            if in_wiring_body:
+                attr = item.attr  # type: ignore[attr-defined]
+                if attr in self_wiring:
+                    wiring_self_uses.append((scope_str, attr))
+                if attr in entry_points:
+                    has_entry_point = True
+            val = item.value  # type: ignore[attr-defined]
+            if type(val) not in skip_types:
+                append(val)
+            continue
+        if node_type is ClassDef:
+            cls_node: ast.ClassDef = item  # type: ignore[assignment]
+            # Body runs after class push, decorators/bases/keywords run in outer scope.
+            append(_SCAN_POP_CLASS)
+            for stmt in reversed(cls_node.body):
+                append(stmt)
+            # Push class-enter sentinel as a tuple to transition between signature and body.
+            append((_SCAN_POP_CLASS, cls_node))
+            if cls_node.decorator_list or cls_node.bases or cls_node.keywords:
+                wiring_stack.append(in_wiring_body)
+                append(_SCAN_RESTORE_WIRING)
+                in_wiring_body = False
+                for outer in reversed(cls_node.keywords):
+                    append(outer)
+                for outer in reversed(cls_node.bases):
+                    append(outer)
+                for outer in reversed(cls_node.decorator_list):
+                    append(outer)
+            continue
+        if node_type is FunctionDef or node_type is AsyncFunctionDef:
+            fn_node: ast.FunctionDef | ast.AsyncFunctionDef = item  # type: ignore[assignment]
+            append(_SCAN_POP_FN)
+            for stmt in reversed(fn_node.body):
+                append(stmt)
+            append((_SCAN_POP_FN, fn_node))
+            fn_args = fn_node.args
+            has_arg_exprs = bool(
+                fn_args.defaults or any(d is not None for d in fn_args.kw_defaults)
+            )
+            if fn_node.decorator_list or fn_node.returns is not None or has_arg_exprs:
+                wiring_stack.append(in_wiring_body)
+                append(_SCAN_RESTORE_WIRING)
+                in_wiring_body = False
+                if fn_node.returns is not None:
+                    append(fn_node.returns)
+                if has_arg_exprs:
+                    for default in reversed(fn_args.kw_defaults):
+                        if default is not None and type(default) not in skip_types:
+                            append(default)
+                    for default in reversed(fn_args.defaults):
+                        if type(default) not in skip_types:
+                            append(default)
+                for outer in reversed(fn_node.decorator_list):
+                    append(outer)
+            continue
+        if node_type is tuple:
+            marker, target = item  # type: ignore[misc]
+            if marker is _SCAN_POP_CLASS:
+                classes.append(target)
+                class_nodes.append(target)
+                scope_kinds.append(True)
+                scope_names.append(target.name)
+                scope_str = ".".join(scope_names)
+                fn_tuple = ()
+                if in_wiring_body:
+                    bases = tuple(_simple_name(base) for base in target.bases)
+                    class_defs.append((scope_str, target.name, bases))
+            else:
+                fn_stack.append(target)
+                scope_kinds.append(False)
+                scope_names.append(target.name)
+                scope_str = ".".join(scope_names)
+                fn_tuple = tuple(fn_stack)
+                if in_wiring_body:
+                    fn_name = target.name
+                    if fn_name in self_wiring:
+                        wiring_self_uses.append((scope_str, fn_name))
+                    if fn_name in entry_points:
+                        has_entry_point = True
+            continue
+        if node_type is Call:
+            call_node: ast.Call = item  # type: ignore[assignment]
+            calls.append(call_node)
+            scoped_calls.append(
+                (call_node, classes[-1] if classes else None, fn_tuple, scope_str, in_wiring_body)
+            )
+            for kw in reversed(call_node.keywords):
+                if type(kw.value) not in skip_types:
+                    append(kw.value)
+            for arg in reversed(call_node.args):
+                if type(arg) not in skip_types:
+                    append(arg)
+            if type(call_node.func) not in skip_types:
+                append(call_node.func)
+            continue
+        for value in item.__dict__.values():
+            value_type = type(value)
+            if value_type in skip_types:
+                continue
+            if value_type is list:
+                for child in reversed(value):
+                    child_type = type(child)
+                    if child_type not in skip_types and isinstance(child, AST):
+                        append(child)
+            elif isinstance(value, AST):
+                append(value)
+
+    return _AppTreeScan(
+        calls=tuple(calls),
+        scoped_calls=tuple(scoped_calls),
+        class_nodes=tuple(class_nodes),
+        class_defs=tuple(class_defs),
+        wiring_self_uses=tuple(wiring_self_uses),
+        has_entry_point=has_entry_point,
+    )
+
+
+@cache
+def _tree_calls(tree: ast.Module) -> tuple[ast.Call, ...]:
+    """Cache every ``ast.Call`` inside ``tree`` across harness checks."""
+
+    return _scan_app_tree(tree).calls
+
+
+def _fast_calls(root: ast.AST) -> list[ast.Call]:
+    """Return every ``ast.Call`` inside ``root`` without ``ast.walk`` generator overhead."""
+
+    calls: list[ast.Call] = []
+    stack: list[ast.AST] = [root]
+    pop = stack.pop
+    append = stack.append
+    Call = ast.Call
+    AST = ast.AST
+    skip_types = (ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg)
+    while stack:
+        node = pop()
+        node_type = type(node)
+        if node_type in skip_types:
+            continue
+        if node_type is Call:
+            calls.append(node)
+        for value in node.__dict__.values():
+            value_type = type(value)
+            if value_type is list:
+                for item in value:
+                    if isinstance(item, AST) and type(item) not in skip_types:
+                        append(item)
+            elif isinstance(value, AST) and value_type not in skip_types:
+                append(value)
+    return calls
+
+
 def _dialog_title_sinks(trees: Sequence[ast.Module]) -> dict[str, int]:
     """Name -> title argument index of every app function that shows its ``title``.
 
@@ -1346,12 +1974,12 @@ def _dialog_title_sinks(trees: Sequence[ast.Module]) -> dict[str, int]:
     sink. Methods are counted without ``self``.
     """
 
-    # (name, title index, the body that passes it on, what stands for the title there)
-    functions: list[tuple[str, int, ast.AST, set[str]]] = []
+    # (name, title index, pre-extracted calls in body, what stands for the title there)
+    functions: list[tuple[str, int, list[ast.Call], set[str]]] = []
+    class_calls_cache: dict[int, list[ast.Call]] = {}
     for tree in trees:
-        for owner in ast.walk(tree):
-            if not isinstance(owner, ast.ClassDef | ast.Module):
-                continue
+        owners: list[ast.AST] = [tree, *_scan_app_tree(tree).class_nodes]
+        for owner in owners:
             for node in owner.body:
                 if not isinstance(node, ast.FunctionDef):
                     continue
@@ -1359,13 +1987,18 @@ def _dialog_title_sinks(trees: Sequence[ast.Module]) -> dict[str, int]:
                 if index is None:
                     continue
                 if isinstance(owner, ast.Module):
-                    functions.append((node.name, index, node, set()))
+                    functions.append((node.name, index, _fast_calls(node), set()))
                     continue
                 name = owner.name if node.name == "__init__" else node.name
-                functions.append((name, index, node, set()))
+                functions.append((name, index, _fast_calls(node), set()))
                 attributes = _title_attributes(node)
                 if attributes:
-                    functions.append((name, index, owner, attributes))
+                    owner_id = id(owner)
+                    owner_calls = class_calls_cache.get(owner_id)
+                    if owner_calls is None:
+                        owner_calls = _fast_calls(owner)
+                        class_calls_cache[owner_id] = owner_calls
+                    functions.append((name, index, owner_calls, attributes))
 
     def passes_title(argument: ast.AST | None, attributes: set[str]) -> bool:
         if not attributes:
@@ -1381,30 +2014,46 @@ def _dialog_title_sinks(trees: Sequence[ast.Module]) -> dict[str, int]:
     found = True
     while found:
         found = False
-        for name, index, body, attributes in functions:
+        for name, index, calls, attributes in functions:
             if name in sinks:
                 continue
-            if any(
-                isinstance(call, ast.Call) and passes_title(_title_node(call, sinks), attributes)
-                for call in ast.walk(body)
-            ):
+            if any(passes_title(_title_node(call, sinks), attributes) for call in calls):
                 sinks[name] = index
                 found = True
     return sinks
 
 
-def _dialog_titles(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
-    """``(where, title)`` for every literal dialog title in ``(name, source)`` modules."""
+def _dialog_titles_from_trees(trees: Sequence[tuple[str, ast.Module]]) -> list[tuple[str, str]]:
+    """``(where, title)`` for every literal dialog title in ``(name, tree)`` modules."""
 
-    trees = [(where, _parse(source)) for where, source in sources]
     sinks = _dialog_title_sinks([tree for _where, tree in trees])
+    candidate_names = (
+        set(sinks)
+        | set(TITLE_FIELD_CALLS)
+        | set(BOUND_TITLE_CALLS)
+        | set(QT_TITLE_CALLS)
+        | {method for methods in QT_TITLE_CALLS.values() for method in methods}
+    )
+    Attribute = ast.Attribute
+    Name = ast.Name
     titles: list[tuple[str, str]] = []
     for where, tree in trees:
-        for call in ast.walk(tree):
-            argument = _title_node(call, sinks) if isinstance(call, ast.Call) else None
+        for call in _tree_calls(tree):
+            func = call.func
+            func_type = type(func)
+            name = func.attr if func_type is Attribute else func.id if func_type is Name else None
+            if name not in candidate_names:
+                continue
+            argument = _title_node(call, sinks)
             for title in _literal_title(argument) if argument is not None else ():
                 titles.append((f"{where}:{call.lineno}", title))
     return titles
+
+
+def _dialog_titles(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``(where, title)`` for every literal dialog title in ``(name, source)`` modules."""
+
+    return _dialog_titles_from_trees([(where, _parse(source)) for where, source in sources])
 
 
 def test_dialog_title_check_follows_titles_through_helpers() -> None:
@@ -1477,10 +2126,7 @@ def test_dialog_titles_are_in_sentence_case() -> None:
     ``tests/app/test_parameter_dialog_baseline.py``.
     """
 
-    paths = sorted((SOURCE_ROOT / "app").rglob("*.py"))
-    titles = _dialog_titles(
-        [(path.relative_to(SOURCE_ROOT).as_posix(), path.read_text("utf-8")) for path in paths]
-    )
+    titles = _dialog_titles_from_trees(list(_app_module_trees().items()))
     breaking: dict[str, list[str]] = {}
     for where, title in titles:
         if title_case_words(title):
@@ -1626,14 +2272,13 @@ def _scoped_constant_bindings(
         dotted_to_where[_module_dotted_name(where)] = where
         module_constants[where] = _assigned_string_literals(tree.body)
         module_aliases[where] = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                cls_slot = class_attributes.setdefault(node.name, {})
-                for attr, vals in _assigned_string_literals(node.body).items():
-                    attr_slot = cls_slot.setdefault(attr, [])
-                    for text in vals:
-                        if text not in attr_slot:
-                            attr_slot.append(text)
+        for node in _scan_app_tree(tree).class_nodes:
+            cls_slot = class_attributes.setdefault(node.name, {})
+            for attr, vals in _assigned_string_literals(node.body).items():
+                attr_slot = cls_slot.setdefault(attr, [])
+                for text in vals:
+                    if text not in attr_slot:
+                        attr_slot.append(text)
 
     from_imports: list[tuple[str, str, str, str]] = []
     for where, tree in trees:
@@ -1678,7 +2323,7 @@ def _ordered_class_bases(trees: Sequence[tuple[str, ast.Module]]) -> dict[str, l
 
     bases_by_name: dict[str, list[str]] = {}
     for _where, tree in trees:
-        for node in ast.walk(tree):
+        for node in _iter_statements(tree):
             if isinstance(node, ast.ClassDef):
                 slot = bases_by_name.setdefault(node.name, [])
                 for base in node.bases:
@@ -1742,60 +2387,77 @@ def _function_local_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> s
         names.add(function.args.kwarg.arg)
 
     def _collect_target(target: ast.AST) -> None:
-        if isinstance(target, ast.Name):
-            names.add(target.id)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            for elt in target.elts:
+        t_type = type(target)
+        if t_type is ast.Name:
+            names.add(target.id)  # type: ignore[attr-defined]
+        elif t_type is ast.Tuple or t_type is ast.List:
+            for elt in target.elts:  # type: ignore[attr-defined]
                 _collect_target(elt)
-        elif isinstance(target, ast.Starred):
-            _collect_target(target.value)
+        elif t_type is ast.Starred:
+            _collect_target(target.value)  # type: ignore[attr-defined]
 
-    def _walk_scope(node: ast.AST) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names.add(child.name)
-                continue
-            if isinstance(child, ast.Lambda):
-                continue
-            if isinstance(child, ast.Assign):
-                for target in child.targets:
-                    _collect_target(target)
-            elif isinstance(child, ast.AnnAssign):
-                _collect_target(child.target)
-            elif isinstance(child, (ast.For, ast.AsyncFor)):
-                _collect_target(child.target)
-            elif isinstance(child, (ast.With, ast.AsyncWith)):
-                for item in child.items:
-                    if item.optional_vars is not None:
-                        _collect_target(item.optional_vars)
-            elif isinstance(child, ast.ExceptHandler) and child.name:
-                names.add(child.name)
-            elif isinstance(child, ast.NamedExpr):
-                _collect_target(child.target)
-            elif isinstance(child, (ast.Import, ast.ImportFrom)):
-                for alias in child.names:
-                    names.add(alias.asname or alias.name.split(".")[0])
-            _walk_scope(child)
+    # Walk only statements in this function's own scope (not nested defs/classes)
+    # plus NamedExpr expressions if any appear.
+    stmt_stack: list[ast.stmt] = list(function.body)
+    Assign = ast.Assign
+    AnnAssign = ast.AnnAssign
+    For = ast.For
+    AsyncFor = ast.AsyncFor
+    With = ast.With
+    AsyncWith = ast.AsyncWith
+    Import = ast.Import
+    ImportFrom = ast.ImportFrom
+    FunctionDef = ast.FunctionDef
+    AsyncFunctionDef = ast.AsyncFunctionDef
+    ClassDef = ast.ClassDef
+    If = ast.If
+    While = ast.While
+    Try = ast.Try
+    TryStar = getattr(ast, "TryStar", Try)
+    Match = ast.Match
+    NamedExpr = ast.NamedExpr
 
-    for stmt in function.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(stmt.name)
+    while stmt_stack:
+        stmt = stmt_stack.pop()
+        st = type(stmt)
+        if st is FunctionDef or st is AsyncFunctionDef or st is ClassDef:
+            names.add(stmt.name)  # type: ignore[attr-defined]
             continue
-        _walk_scope(stmt)
-        if isinstance(stmt, ast.Assign):
-            for target in stmt.targets:
+        if st is Assign:
+            for target in stmt.targets:  # type: ignore[attr-defined]
                 _collect_target(target)
-        elif isinstance(stmt, ast.AnnAssign):
-            _collect_target(stmt.target)
-        elif isinstance(stmt, (ast.For, ast.AsyncFor)):
-            _collect_target(stmt.target)
-        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-            for item in stmt.items:
+        elif st is AnnAssign:
+            _collect_target(stmt.target)  # type: ignore[attr-defined]
+        elif st is For or st is AsyncFor:
+            _collect_target(stmt.target)  # type: ignore[attr-defined]
+            stmt_stack.extend(stmt.body)  # type: ignore[attr-defined]
+            stmt_stack.extend(stmt.orelse)  # type: ignore[attr-defined]
+        elif st is With or st is AsyncWith:
+            for item in stmt.items:  # type: ignore[attr-defined]
                 if item.optional_vars is not None:
                     _collect_target(item.optional_vars)
-        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            for alias in stmt.names:
+            stmt_stack.extend(stmt.body)  # type: ignore[attr-defined]
+        elif st is Import or st is ImportFrom:
+            for alias in stmt.names:  # type: ignore[attr-defined]
                 names.add(alias.asname or alias.name.split(".")[0])
+        elif st is If or st is While:
+            stmt_stack.extend(stmt.body)  # type: ignore[attr-defined]
+            stmt_stack.extend(stmt.orelse)  # type: ignore[attr-defined]
+            # Catch walrus targets in conditions (e.g. ``if (x := ...):``).
+            test = stmt.test  # type: ignore[attr-defined]
+            if type(test) is NamedExpr:
+                _collect_target(test.target)
+        elif st is Try or st is TryStar:
+            stmt_stack.extend(stmt.body)  # type: ignore[attr-defined]
+            stmt_stack.extend(stmt.orelse)  # type: ignore[attr-defined]
+            stmt_stack.extend(stmt.finalbody)  # type: ignore[attr-defined]
+            for handler in stmt.handlers:  # type: ignore[attr-defined]
+                if handler.name:
+                    names.add(handler.name)
+                stmt_stack.extend(handler.body)
+        elif st is Match:
+            for case in stmt.cases:  # type: ignore[attr-defined]
+                stmt_stack.extend(case.body)
     return names
 
 
@@ -1919,171 +2581,188 @@ def _positional_arg(call: ast.Call, index: int) -> ast.AST | None:
     return None
 
 
-def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str, str]]:
-    """``(where, kind, label)`` for every menu entry, button and tab label in ``sources``."""
+def _ui_control_labels_from_trees(
+    trees: Sequence[tuple[str, ast.Module]],
+) -> list[tuple[str, str, str]]:
+    """``(where, kind, label)`` for every menu entry, button and tab label in ``trees``."""
 
-    trees = [(where, _parse(source)) for where, source in sources]
-    definitions = [entry for _where, tree in trees for entry in _class_definitions(tree)]
-    bases_by_name = _ordered_class_bases(trees)
+    scans = [(where, tree, _scan_app_tree(tree)) for where, tree in trees]
+    definitions: list[tuple[str, set[str | None]]] = []
+    bases_by_name: dict[str, list[str]] = {}
+    for _where, _tree, scan in scans:
+        for _scope, cls_name, bases in scan.class_defs:
+            definitions.append((cls_name, set(bases)))
+            slot = bases_by_name.setdefault(cls_name, [])
+            for base_name in bases:
+                if base_name and base_name not in slot:
+                    slot.append(base_name)
     button_classes = frozenset(_subclasses(definitions, {"QPushButton", "QToolButton"}))
     menu_classes = frozenset(_subclasses(definitions, {"QMenu"}))
     action_classes = frozenset(_subclasses(definitions, {"QAction"}))
     module_constants, module_aliases, class_attributes = _scoped_constant_bindings(trees)
     labels: list[tuple[str, str, str]] = []
 
-    class _Visitor(ast.NodeVisitor):
-        def __init__(self, where: str) -> None:
-            self._where = where
-            self._classes: list[ast.ClassDef] = []
-            self._locals: list[frozenset[str]] = [frozenset()]
+    interesting_calls = (
+        {"addMenu", "setTitle", "__init__", "addAction", "RowMenuAction", "addButton", "setText"}
+        | {"addTab", "insertTab", "setTabText", "_add_lazy_tab", "add_table"}
+        | {"confirm_destructive", "confirm_choice"}
+        | button_classes
+        | menu_classes
+        | action_classes
+    )
 
-        @property
-        def _enclosing(self) -> ast.ClassDef | None:
-            return self._classes[-1] if self._classes else None
+    Attribute = ast.Attribute
+    Name = ast.Name
+    for where, _tree, scan in scans:
+        fn_locals_cache: dict[ast.FunctionDef | ast.AsyncFunctionDef, set[str]] = {}
+        tuple_locals_cache: dict[
+            tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], frozenset[str]
+        ] = {(): frozenset()}
+        enclosing: ast.ClassDef | None = None
+        current_fn_tuple: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...] = ()
 
-        @property
-        def _current_locals(self) -> frozenset[str]:
-            return self._locals[-1]
+        def _current_locals() -> frozenset[str]:
+            cached = tuple_locals_cache.get(current_fn_tuple)
+            if cached is not None:
+                return cached
+            computed: set[str] = set()
+            for fn_node in current_fn_tuple:
+                local_set = fn_locals_cache.get(fn_node)
+                if local_set is None:
+                    local_set = _function_local_names(fn_node)
+                    fn_locals_cache[fn_node] = local_set
+                computed.update(local_set)
+            result = frozenset(computed)
+            tuple_locals_cache[current_fn_tuple] = result
+            return result
 
-        def _resolve(self, node: ast.AST | None) -> list[str]:
+        def _resolve(node: ast.AST | None) -> list[str]:
+            if node is None:
+                return []
+            if type(node) is ast.Constant:
+                return [node.value] if isinstance(node.value, str) else []
             return _resolve_control_strings(
                 node,
-                where=self._where,
+                where=where,
                 module_constants=module_constants,
                 module_aliases=module_aliases,
                 class_attributes=class_attributes,
                 definitions=definitions,
                 bases_by_name=bases_by_name,
-                enclosing_class=self._enclosing,
-                local_names=self._current_locals,
+                enclosing_class=enclosing,
+                local_names=_current_locals(),
             )
 
-        def _record(self, lineno: int, kind: str, node: ast.AST | None) -> None:
-            for text in self._resolve(node):
+        def _record(lineno: int, kind: str, node: ast.AST | None) -> None:
+            for text in _resolve(node):
                 if text:
-                    labels.append((f"{self._where}:{lineno}", kind, text))
+                    labels.append((f"{where}:{lineno}", kind, text))
 
         def _first_string_arg(
-            self, call: ast.Call, indices: Sequence[int], keyword: str = "text"
+            call: ast.Call, indices: Sequence[int], keyword: str = "text"
         ) -> list[str]:
             for index in indices:
                 arg = _positional_arg(call, index)
                 if arg is not None:
-                    found = self._resolve(arg)
+                    found = _resolve(arg)
                     if found:
                         return found
             kw_node = next((kw.value for kw in call.keywords if kw.arg == keyword), None)
-            return self._resolve(kw_node)
+            return _resolve(kw_node)
 
-        def visit_ClassDef(self, node: ast.ClassDef) -> None:
-            for outer in (*node.decorator_list, *node.bases, *node.keywords):
-                self.visit(outer)
-            self._classes.append(node)
-            self._locals.append(frozenset())
-            for stmt in node.body:
-                self.visit(stmt)
-            self._locals.pop()
-            self._classes.pop()
-
-        def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-            for outer in (*node.decorator_list, node.args, node.returns):
-                if outer is not None:
-                    self.visit(outer)
-            self._locals.append(self._current_locals | _function_local_names(node))
-            for stmt in node.body:
-                self.visit(stmt)
-            self._locals.pop()
-
-        visit_AsyncFunctionDef = visit_FunctionDef
-
-        def visit_Call(self, node: ast.Call) -> None:
-            name = _called_name(node)
+        for node, call_class, call_fns, _scope_str, _in_wiring in scan.scoped_calls:
+            func = node.func
+            func_type = type(func)
+            name = func.attr if func_type is Attribute else func.id if func_type is Name else None
+            has_interesting_name = name in interesting_calls
+            kws = node.keywords
+            has_button_kw = bool(kws) and any(kw.arg in UI_BUTTON_LABEL_KEYWORDS for kw in kws)
+            if not has_interesting_name and not has_button_kw:
+                continue
+            enclosing = call_class
+            current_fn_tuple = call_fns
             line = node.lineno
-            # Menus and menu sub-classes.
-            if name == "addMenu" or name in menu_classes:
-                for text in self._first_string_arg(node, (0, 1), keyword="title"):
-                    labels.append((f"{self._where}:{line}", "menu", text))
-            elif (
-                name == "setTitle"
-                and isinstance(node.func, ast.Attribute)
-                and _is_menu_receiver(node.func.value, self._enclosing, menu_classes)
-                and node.args
-            ):
-                self._record(line, "menu", node.args[0])
-            elif (
-                name == "__init__"
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Call)
-                and _called_name(node.func.value) == "super"
-                and self._enclosing is not None
-            ):
-                enclosing_name = self._enclosing.name
-                if enclosing_name in menu_classes:
-                    for text in self._first_string_arg(node, (0,), keyword="title"):
-                        labels.append((f"{self._where}:{line}", "menu", text))
-                elif enclosing_name in action_classes:
-                    for text in self._first_string_arg(node, (0, 1)):
-                        labels.append((f"{self._where}:{line}", "menu action", text))
-                elif enclosing_name in button_classes:
-                    for text in self._first_string_arg(node, (0, 1)):
-                        labels.append((f"{self._where}:{line}", "button", text))
-            # Menu actions.
-            elif name == "addAction" or name in action_classes:
-                for text in self._first_string_arg(node, (0, 1)):
-                    labels.append((f"{self._where}:{line}", "menu action", text))
-            elif name == "RowMenuAction":
-                for text in self._first_string_arg(node, (0,)):
-                    labels.append((f"{self._where}:{line}", "menu action", text))
-            # Buttons and their subclasses.
-            elif name in button_classes:
-                for text in self._first_string_arg(node, (0, 1)):
-                    labels.append((f"{self._where}:{line}", "button", text))
-            elif name == "addButton":
-                for text in self._first_string_arg(node, (0,)):
-                    labels.append((f"{self._where}:{line}", "button", text))
-            elif (
-                name == "setText"
-                and isinstance(node.func, ast.Attribute)
-                and _is_control_set_text_receiver(node.func.value)
-                and node.args
-            ):
-                self._record(line, "button", node.args[0])
-            # Tabs.
-            elif name in ("addTab", "insertTab"):
-                # addTab(widget, label) / addTab(widget, icon, label) / QTabBar.addTab(label);
-                # insertTab(index, widget, label) / insertTab(index, widget, icon, label) /
-                # QTabBar.insertTab(index, label).
-                indices = (2, 1, 0) if name == "addTab" else (3, 2, 1)
-                for text in self._first_string_arg(node, indices, keyword="label"):
-                    labels.append((f"{self._where}:{line}", "tab", text))
-            elif name in ("setTabText", "_add_lazy_tab", "add_table"):
-                kw = "title" if name == "_add_lazy_tab" else "label"
-                for text in self._first_string_arg(node, (1,), keyword=kw):
-                    labels.append((f"{self._where}:{line}", "tab", text))
-            # Confirmation buttons (accounting for bound context/deps receivers).
-            elif name == "confirm_destructive":
-                bound = _is_bound_receiver_call(node)
-                accept_idx, reject_idx = (3, 4) if bound else (4, 5)
-                self._record(line, "button", _positional_arg(node, accept_idx))
-                self._record(line, "button", _positional_arg(node, reject_idx))
-            elif name == "confirm_choice":
-                choices_idx = 2 if _is_bound_receiver_call(node) else 3
-                choices_node = _positional_arg(node, choices_idx) or next(
-                    (kw.value for kw in node.keywords if kw.arg == "choices"), None
-                )
-                if isinstance(choices_node, (ast.List, ast.Tuple)):
-                    for item in choices_node.elts:
-                        if isinstance(item, (ast.List, ast.Tuple)) and len(item.elts) >= 2:
-                            self._record(line, "button", item.elts[1])
-            # Button-label keywords on shared helpers (e.g. _OverviewCard, KeywordCatalogGuard).
-            for kw in node.keywords:
-                if kw.arg in UI_BUTTON_LABEL_KEYWORDS:
-                    self._record(line, "button", kw.value)
-            self.generic_visit(node)
+            if has_interesting_name:
+                if name == "addMenu" or name in menu_classes:
+                    for text in _first_string_arg(node, (0, 1), keyword="title"):
+                        labels.append((f"{where}:{line}", "menu", text))
+                elif (
+                    name == "setTitle"
+                    and isinstance(node.func, ast.Attribute)
+                    and _is_menu_receiver(node.func.value, enclosing, menu_classes)
+                    and node.args
+                ):
+                    _record(line, "menu", node.args[0])
+                elif (
+                    name == "__init__"
+                    and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Call)
+                    and _called_name(node.func.value) == "super"
+                    and enclosing is not None
+                ):
+                    enclosing_name = enclosing.name
+                    if enclosing_name in menu_classes:
+                        for text in _first_string_arg(node, (0,), keyword="title"):
+                            labels.append((f"{where}:{line}", "menu", text))
+                    elif enclosing_name in action_classes:
+                        for text in _first_string_arg(node, (0, 1)):
+                            labels.append((f"{where}:{line}", "menu action", text))
+                    elif enclosing_name in button_classes:
+                        for text in _first_string_arg(node, (0, 1)):
+                            labels.append((f"{where}:{line}", "button", text))
+                elif name == "addAction" or name in action_classes:
+                    for text in _first_string_arg(node, (0, 1)):
+                        labels.append((f"{where}:{line}", "menu action", text))
+                elif name == "RowMenuAction":
+                    for text in _first_string_arg(node, (0,)):
+                        labels.append((f"{where}:{line}", "menu action", text))
+                elif name in button_classes:
+                    for text in _first_string_arg(node, (0, 1)):
+                        labels.append((f"{where}:{line}", "button", text))
+                elif name == "addButton":
+                    for text in _first_string_arg(node, (0,)):
+                        labels.append((f"{where}:{line}", "button", text))
+                elif (
+                    name == "setText"
+                    and isinstance(node.func, ast.Attribute)
+                    and _is_control_set_text_receiver(node.func.value)
+                    and node.args
+                ):
+                    _record(line, "button", node.args[0])
+                elif name in ("addTab", "insertTab"):
+                    indices = (2, 1, 0) if name == "addTab" else (3, 2, 1)
+                    for text in _first_string_arg(node, indices, keyword="label"):
+                        labels.append((f"{where}:{line}", "tab", text))
+                elif name in ("setTabText", "_add_lazy_tab", "add_table"):
+                    kw = "title" if name == "_add_lazy_tab" else "label"
+                    for text in _first_string_arg(node, (1,), keyword=kw):
+                        labels.append((f"{where}:{line}", "tab", text))
+                elif name == "confirm_destructive":
+                    bound = _is_bound_receiver_call(node)
+                    accept_idx, reject_idx = (3, 4) if bound else (4, 5)
+                    _record(line, "button", _positional_arg(node, accept_idx))
+                    _record(line, "button", _positional_arg(node, reject_idx))
+                elif name == "confirm_choice":
+                    choices_idx = 2 if _is_bound_receiver_call(node) else 3
+                    choices_node = _positional_arg(node, choices_idx) or next(
+                        (kw.value for kw in node.keywords if kw.arg == "choices"), None
+                    )
+                    if isinstance(choices_node, (ast.List, ast.Tuple)):
+                        for item in choices_node.elts:
+                            if isinstance(item, (ast.List, ast.Tuple)) and len(item.elts) >= 2:
+                                _record(line, "button", item.elts[1])
+            if has_button_kw:
+                for kw in node.keywords:
+                    if kw.arg in UI_BUTTON_LABEL_KEYWORDS:
+                        _record(line, "button", kw.value)
 
-    for where, tree in trees:
-        _Visitor(where).visit(tree)
     return labels
+
+
+def _ui_control_labels(sources: Sequence[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """``(where, kind, label)`` for every menu entry, button and tab label in ``sources``."""
+
+    return _ui_control_labels_from_trees([(where, _parse(source)) for where, source in sources])
 
 
 def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
@@ -2210,10 +2889,7 @@ def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
 def test_menus_buttons_and_tabs_are_in_sentence_case() -> None:
     """Menu entries, buttons and tabs follow sentence case (``docs/ui_text.rst``)."""
 
-    paths = sorted((SOURCE_ROOT / "app").rglob("*.py"))
-    labels = _ui_control_labels(
-        [(path.relative_to(SOURCE_ROOT).as_posix(), path.read_text("utf-8")) for path in paths]
-    )
+    labels = _ui_control_labels_from_trees(list(_app_module_trees().items()))
     breaking: dict[tuple[str, str], list[str]] = {}
     for where, kind, text in labels:
         if title_case_words(text, controls=True):
@@ -2239,8 +2915,10 @@ def test_scroll_areas_come_from_the_shared_helpers() -> None:
     pattern = re.compile(r"\bQScrollArea\(")
     offenders = [
         path.relative_to(SOURCE_ROOT).as_posix()
-        for path in sorted((SOURCE_ROOT / "app").rglob("*.py"))
-        if path.name != "theme.py" and pattern.search(path.read_text(encoding="utf-8"))
+        for path in _app_source_files()
+        if path.name != "theme.py"
+        and "QScrollArea(" in _read_text(path)
+        and pattern.search(_read_text(path))
     ]
     assert not offenders, f"Use theme.controls_scroll_area or reading_scroll_area: {offenders}"
 
@@ -2258,8 +2936,10 @@ def test_save_dialogs_come_from_the_shared_helpers() -> None:
     homes = {SOURCE_ROOT / "app" / "export_dialogs.py", SOURCE_ROOT / "app" / "file_dialogs.py"}
     offenders = [
         path.relative_to(SOURCE_ROOT).as_posix()
-        for path in sorted(SOURCE_ROOT.rglob("*.py"))
-        if path not in homes and pattern.search(path.read_text(encoding="utf-8"))
+        for path in _all_source_files()
+        if path not in homes
+        and "getSaveFileName" in _read_text(path)
+        and pattern.search(_read_text(path))
     ]
     assert not offenders, f"Ask through export_dialogs.ask_save_path: {offenders}"
 
@@ -2442,80 +3122,47 @@ def _subclasses(definitions: list[tuple[str, set[str | None]]], roots: set[str])
 def _class_definitions(tree: ast.AST) -> list[tuple[str, set[str | None]]]:
     return [
         (node.name, {_simple_name(base) for base in node.bases})
-        for node in ast.walk(tree)
+        for node in _iter_statements(tree)
         if isinstance(node, ast.ClassDef)
     ]
 
 
-class _WiringUses(ast.NodeVisitor):
-    """Each use in one module, as ``<scope>: <use>``, ``<scope>`` the enclosing class and function.
+def _wiring_uses_from_scan(
+    scan: _AppTreeScan,
+    table_classes: frozenset[str],
+    menu_classes: frozenset[str],
+) -> tuple[set[str], set[str]]:
+    """Extract ``(uses, tables)`` for one module from a cached ``_AppTreeScan``."""
 
-    A use is a name in ``SELF_WIRING_NAMES``, ``<Menu>(`` for a menu built or subclassed
-    from one of ``menu_classes`` (``QMenu`` and its subclasses), ``<control>.<setter>`` for
-    a run button's state set, and ``<Class>(`` for a table built or subclassed from one of
-    ``table_classes`` (kept apart in ``tables``).
-    """
-
-    def __init__(self, table_classes: frozenset[str], menu_classes: frozenset[str]) -> None:
-        self._table_classes = table_classes
-        self._menu_classes = menu_classes
-        self._scope: list[str] = []
-        self.uses: set[str] = set()
-        self.tables: set[str] = set()
-        self.names: set[str] = set()
-
-    def _add(self, found: set[str], use: str) -> None:
-        found.add(f"{'.'.join(self._scope) or '<module>'}: {use}")
-
-    def _note(self, name: str | None) -> None:
-        if name is None:
-            return
-        self.names.add(name)
-        if name in SELF_WIRING_NAMES:
-            self._add(self.uses, name)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scope.append(node.name)
-        bases = {_simple_name(base) for base in node.bases}
-        for base in sorted(name for name in bases & self._menu_classes if name):
-            self._add(self.uses, f"{base}(")
-        for base in sorted(name for name in bases & self._table_classes if name):
-            self._add(self.tables, f"{base}(")
-        self.generic_visit(node)
-        self._scope.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope.append(node.name)
-        self._note(node.name)
-        self.generic_visit(node)
-        self._scope.pop()
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._note(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._note(node.attr)
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = _simple_name(node.func)
-        if callee in self._menu_classes:
-            self._add(self.uses, f"{callee}(")
-        elif isinstance(node.func, ast.Attribute) and _simple_name(node.func.value) == "QMenu":
-            self._add(self.uses, "QMenu(")
-        if callee in self._table_classes:
-            self._add(self.tables, f"{callee}(")
-        if isinstance(node.func, ast.Attribute) and node.func.attr in RUN_BUTTON_SETTERS:
-            receiver = _simple_name(node.func.value)
+    uses: set[str] = {f"{scope}: {name}" for scope, name in scan.wiring_self_uses}
+    tables: set[str] = set()
+    Attribute = ast.Attribute
+    for scope, _cls_name, bases in scan.class_defs:
+        for base in bases:
+            if base in menu_classes:
+                uses.add(f"{scope}: {base}(")
+            if base in table_classes:
+                tables.add(f"{scope}: {base}(")
+    for call, _cls, _fns, scope, in_wiring in scan.scoped_calls:
+        if not in_wiring:
+            continue
+        func = call.func
+        callee = _simple_name(func)
+        if callee in menu_classes:
+            uses.add(f"{scope}: {callee}(")
+        elif isinstance(func, Attribute) and _simple_name(func.value) == "QMenu":
+            uses.add(f"{scope}: QMenu(")
+        if callee in table_classes:
+            tables.add(f"{scope}: {callee}(")
+        if isinstance(func, Attribute) and func.attr in RUN_BUTTON_SETTERS:
+            receiver = _simple_name(func.value)
             if receiver and _is_run_button(receiver):
-                self._add(self.uses, f"{receiver}.{node.func.attr}")
-        self.generic_visit(node)
+                uses.add(f"{scope}: {receiver}.{func.attr}")
+    return uses, tables
 
 
 def _job_table_wiring_findings(
-    trees: dict[str, ast.AST],
+    trees: dict[str, ast.Module],
     exceptions: dict[str, tuple[frozenset[str], str]],
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """``(offenders, stale)``: uses outside the home not excused, and excuses not used.
@@ -2526,18 +3173,18 @@ def _job_table_wiring_findings(
     wiring). Classes are matched by their bare names across ``mufinder.app``.
     """
 
-    definitions = {module: _class_definitions(tree) for module, tree in trees.items()}
+    scans = {module: _scan_app_tree(tree) for module, tree in trees.items()}
+    definitions = {
+        module: [(cls_name, set(bases)) for _scope, cls_name, bases in scan.class_defs]
+        for module, scan in scans.items()
+    }
     every_definition = [entry for entries in definitions.values() for entry in entries]
     table_classes = frozenset(_subclasses(every_definition, set(TABLE_CLASSES)))
     menu_classes = frozenset(_subclasses(every_definition, {"QMenu"}))
-    found: dict[str, _WiringUses] = {}
-    for module, tree in trees.items():
-        found[module] = _WiringUses(table_classes, menu_classes)
-        found[module].visit(tree)
     entry_modules = {
         module
-        for module, uses in found.items()
-        if module != JOB_TABLE_WIRING_HOME and uses.names & JOB_TABLE_ENTRY_POINTS
+        for module, scan in scans.items()
+        if module != JOB_TABLE_WIRING_HOME and scan.has_entry_point
     }
     wiring_classes = _subclasses(
         every_definition,
@@ -2546,13 +3193,14 @@ def _job_table_wiring_findings(
     )
     offenders: dict[str, list[str]] = {}
     seen: dict[str, set[str]] = {}
-    for module, uses in found.items():
+    for module, scan in scans.items():
         if module == JOB_TABLE_WIRING_HOME:
             continue
+        uses, tables = _wiring_uses_from_scan(scan, table_classes, menu_classes)
         wires_a_job_table = module in entry_modules or any(
             name in wiring_classes for name, _bases in definitions[module]
         )
-        seen[module] = uses.uses | uses.tables if wires_a_job_table else uses.uses
+        seen[module] = uses | tables if wires_a_job_table else uses
         allowed = exceptions.get(module, (frozenset(), ""))[0]
         if seen[module] - allowed:
             offenders[module] = sorted(seen[module] - allowed)
@@ -2564,10 +3212,10 @@ def _job_table_wiring_findings(
     return offenders, stale
 
 
-def _app_module_trees() -> dict[str, ast.AST]:
+@cache
+def _app_module_trees() -> dict[str, ast.Module]:
     return {
-        path.relative_to(SOURCE_ROOT).as_posix(): _parse_file(path)
-        for path in sorted((SOURCE_ROOT / "app").rglob("*.py"))
+        path.relative_to(SOURCE_ROOT).as_posix(): _parse_file(path) for path in _app_source_files()
     }
 
 
@@ -2816,93 +3464,158 @@ class _RowRemovalUses(ast.NodeVisitor):
     defaults and annotations belong to the scope it is defined in.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, source_lines: Sequence[str] | None = None) -> None:
         self._scope: list[str] = []
         self._aliases: list[dict[str, str]] = [{name: name for name in ROW_REMOVAL_NAMES}]
+        self._source_lines = source_lines
         self.uses: set[str] = set()
 
     def _add(self, use: str) -> None:
         self.uses.add(f"{'.'.join(self._scope) or '<module>'}: {use}")
 
-    def _visit_body(self, name: str, body: list[ast.stmt]) -> None:
-        self._scope.append(name)
-        self._aliases.append({})
-        for statement in body:
-            self.visit(statement)
-        self._aliases.pop()
-        self._scope.pop()
+    def visit(self, root: ast.AST) -> None:
+        ClassDef = ast.ClassDef
+        FunctionDef = ast.FunctionDef
+        AsyncFunctionDef = ast.AsyncFunctionDef
+        ImportFrom = ast.ImportFrom
+        Name = ast.Name
+        Load = ast.Load
+        Store = ast.Store
+        Del = ast.Del
+        keyword = ast.keyword
+        Attribute = ast.Attribute
+        Delete = ast.Delete
+        AST = ast.AST
+        skip_types = frozenset(
+            (
+                int,
+                str,
+                bytes,
+                bool,
+                float,
+                type(None),
+                ast.Constant,
+                ast.Load,
+                ast.Store,
+                ast.Del,
+                ast.arg,
+            )
+        )
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for outer in (*node.decorator_list, *node.bases, *node.keywords):
-            self.visit(outer)
-        self._visit_body(node.name, node.body)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for outer in (*node.decorator_list, node.args, node.returns):
-            if outer is not None:
-                self.visit(outer)
-        self._visit_body(node.name, node.body)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            if alias.asname and alias.name in ROW_REMOVAL_NAMES:
-                self._aliases[-1][alias.asname] = alias.name
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if not isinstance(node.ctx, ast.Load):
-            return
-        for frame in reversed(self._aliases):
-            if node.id in frame:
-                self._add(frame[node.id])
+        def _walk(node: ast.AST) -> None:
+            node_type = type(node)
+            if node_type in skip_types:
                 return
+            if node_type is ClassDef:
+                for outer in (*node.decorator_list, *node.bases, *node.keywords):
+                    _walk(outer)
+                self._scope.append(node.name)
+                self._aliases.append({})
+                for statement in node.body:
+                    _walk(statement)
+                self._aliases.pop()
+                self._scope.pop()
+                return
+            if node_type is FunctionDef or node_type is AsyncFunctionDef:
+                source_lines = self._source_lines
+                if source_lines is not None and node.end_lineno is not None:
+                    start_line = min(
+                        (d.lineno for d in node.decorator_list),
+                        default=node.lineno,
+                    )
+                    snippet = "\n".join(source_lines[start_line - 1 : node.end_lineno])
+                    if (
+                        ".jobs" not in snippet
+                        and ".execute" not in snippet
+                        and not any(alias in snippet for frame in self._aliases for alias in frame)
+                    ):
+                        return
+                for outer in (*node.decorator_list, node.args, node.returns):
+                    if outer is not None:
+                        _walk(outer)
+                self._scope.append(node.name)
+                self._aliases.append({})
+                for statement in node.body:
+                    _walk(statement)
+                self._aliases.pop()
+                self._scope.pop()
+                return
+            if node_type is ImportFrom:
+                for alias in node.names:
+                    if alias.asname and alias.name in ROW_REMOVAL_NAMES:
+                        self._aliases[-1][alias.asname] = alias.name
+                return
+            if node_type is Name:
+                if type(node.ctx) is Load:
+                    name_id = node.id
+                    for frame in reversed(self._aliases):
+                        if name_id in frame:
+                            self._add(frame[name_id])
+                            return
+                return
+            if node_type is keyword:
+                if node.arg in ROW_REMOVAL_NAMES:
+                    self._add(node.arg)
+                _walk(node.value)
+                return
+            if node_type is Attribute:
+                ctx_type = type(node.ctx)
+                attr = node.attr
+                if ctx_type is Store:
+                    if _is_project_jobs(node):
+                        self._add("jobs =")
+                elif ctx_type is Del:
+                    if _is_project_jobs(node):
+                        self._add("del jobs")
+                elif attr in ROW_REMOVAL_NAMES:
+                    self._add(attr)
+                elif attr == "execute":
+                    receiver = _simple_name(node.value)
+                    if receiver and ROW_REMOVAL_CLEANUP_WORD in receiver.lower().replace("_", ""):
+                        self._add(f"{receiver}.execute")
+                elif attr in ROW_REMOVAL_JOB_DELETIONS and _is_project_jobs(node.value):
+                    self._add(f"jobs.{attr}")
+                _walk(node.value)
+                return
+            if node_type is Delete:
+                targets = list(node.targets)
+                while targets:
+                    target = targets.pop()
+                    if isinstance(target, (ast.Tuple, ast.List)):
+                        targets.extend(target.elts)
+                    elif isinstance(target, ast.Subscript) and _is_project_jobs(target.value):
+                        self._add("del jobs[")
+            for value in node.__dict__.values():
+                value_type = type(value)
+                if value_type in skip_types:
+                    continue
+                if value_type is list:
+                    for item in value:
+                        if type(item) not in skip_types and isinstance(item, AST):
+                            _walk(item)
+                elif isinstance(value, AST):
+                    _walk(value)
 
-    def visit_keyword(self, node: ast.keyword) -> None:
-        if node.arg in ROW_REMOVAL_NAMES:
-            self._add(node.arg)
-        self.generic_visit(node)
+        _walk(root)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        receiver = _simple_name(node.value)
-        if isinstance(node.ctx, ast.Store):
-            if _is_project_jobs(node):
-                self._add("jobs =")
-        elif isinstance(node.ctx, ast.Del):
-            if _is_project_jobs(node):
-                self._add("del jobs")
-        elif node.attr in ROW_REMOVAL_NAMES:
-            self._add(node.attr)
-        elif (
-            node.attr == "execute"
-            and receiver
-            and ROW_REMOVAL_CLEANUP_WORD in receiver.lower().replace("_", "")
-        ):
-            self._add(f"{receiver}.execute")
-        elif node.attr in ROW_REMOVAL_JOB_DELETIONS and _is_project_jobs(node.value):
-            self._add(f"jobs.{node.attr}")
-        self.generic_visit(node)
 
-    def visit_Delete(self, node: ast.Delete) -> None:
-        targets = list(node.targets)
-        while targets:
-            target = targets.pop()
-            if isinstance(target, (ast.Tuple, ast.List)):
-                targets.extend(target.elts)
-            elif isinstance(target, ast.Subscript) and _is_project_jobs(target.value):
-                self._add("del jobs[")
-        self.generic_visit(node)
+_CLEANUP_WORD_RE = re.compile(r"clean_?up", re.IGNORECASE)
+_JOBS_MUT_RE = re.compile(r"\.jobs\s*(?:\.\s*(?:pop|popitem|clear)\b|=)")
+_JOBS_DEL_RE = re.compile(r"\bdel\b[^\n]*\.jobs\b")
 
 
 def _row_removal_findings(
     trees: dict[str, ast.AST],
     allowed: dict[str, tuple[frozenset[str], str]],
+    *,
+    sources: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """``(offenders, stale)``: uses not allowed, and allowances not used."""
 
     seen: dict[str, set[str]] = {}
     for module, tree in trees.items():
-        visitor = _RowRemovalUses()
+        source_text = sources.get(module) if sources is not None else None
+        visitor = _RowRemovalUses(source_text.splitlines() if source_text is not None else None)
         visitor.visit(tree)
         seen[module] = visitor.uses
     offenders = {
@@ -2929,11 +3642,22 @@ def test_rows_are_removed_only_through_the_shared_procedure() -> None:
     """
 
     assert not ROW_REMOVAL_HOMES.keys() & ROW_REMOVAL_EXCEPTIONS.keys()
-    trees = {
-        path.relative_to(SOURCE_ROOT).as_posix(): _parse_file(path)
-        for path in sorted(SOURCE_ROOT.rglob("*.py"))
-    }
-    offenders, stale = _row_removal_findings(trees, {**ROW_REMOVAL_HOMES, **ROW_REMOVAL_EXCEPTIONS})
+    trees: dict[str, ast.AST] = {}
+    sources: dict[str, str] = {}
+    for path in _all_source_files():
+        text = _read_text(path)
+        has_name = any(name in text for name in ROW_REMOVAL_NAMES)
+        has_cleanup_exec = ".execute" in text and bool(_CLEANUP_WORD_RE.search(text))
+        has_jobs_mut = ".jobs" in text and (
+            bool(_JOBS_MUT_RE.search(text)) or ("del " in text and bool(_JOBS_DEL_RE.search(text)))
+        )
+        if has_name or has_cleanup_exec or has_jobs_mut:
+            rel = path.relative_to(SOURCE_ROOT).as_posix()
+            trees[rel] = _parse_file(path)
+            sources[rel] = text
+    offenders, stale = _row_removal_findings(
+        trees, {**ROW_REMOVAL_HOMES, **ROW_REMOVAL_EXCEPTIONS}, sources=sources
+    )
     assert not offenders, (
         "Remove rows through WorkflowJobController.remove_keys (docs/architecture.rst, Row "
         "removal), or name another caller in ROW_REMOVAL_EXCEPTIONS with the reason: "
@@ -2957,6 +3681,9 @@ class SelfRemovingPage(QWidget):
     def _remove_quietly(self, keys):
         if ask_to_remove(self, len(keys)):
             self._controller.clean_up_removed_rows(self._controller.removal_items(keys))
+
+    def _ask_aliased_only(self):
+        return ask_to_remove(self, 2)
 
     def _forget(self, document, job):
         self._cleanup.delete_job_records(job.id)
@@ -3024,10 +3751,9 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
         ),
     }
 
-    offenders, stale = _row_removal_findings(trees, allowed)
-
-    assert offenders == {
+    expected_offenders = {
         "app/self_removing_page.py": [
+            "SelfRemovingPage._ask_aliased_only: confirm_row_removal",
             "SelfRemovingPage._ask_locally: confirm_row_removal",
             "SelfRemovingPage._context: prompt_job_file_disposition",
             "SelfRemovingPage._forget: del jobs",
@@ -3047,84 +3773,505 @@ def test_row_removal_rule_fails_on_a_page_that_removes_rows_itself() -> None:
         ],
         "app/allowed_page.py": ["AllowedPage._remove_components: confirm_row_removal"],
     }
-    assert stale == {}
+
+    for sources_arg in (None, _ROW_REMOVAL_RULE_FIXTURES):
+        offenders, stale = _row_removal_findings(trees, allowed, sources=sources_arg)
+        assert offenders == expected_offenders
+        assert stale == {}
 
     # An allowance that is no longer needed is reported.
     _offenders, stale = _row_removal_findings(
-        trees, {**allowed, "app/questions.py": (frozenset({"<module>: jobs.pop"}), "")}
+        trees,
+        {**allowed, "app/questions.py": (frozenset({"<module>: jobs.pop"}), "")},
+        sources=_ROW_REMOVAL_RULE_FIXTURES,
     )
     assert stale == {"app/questions.py": ["<module>: jobs.pop"]}
 
 
+@dataclass(frozen=True, slots=True)
+class _StaticStageSpec:
+    stage: str
+    definition_calc_type: str | None = None
+    legacy_definition_calc_types: tuple[str, ...] = ()
+    job_calc_types: tuple[str, ...] = ()
+    reports_geometry_progress: bool = False
+
+    @property
+    def all_definition_calc_types(self) -> tuple[str, ...]:
+        if self.definition_calc_type is None:
+            return self.legacy_definition_calc_types
+        return (self.definition_calc_type, *self.legacy_definition_calc_types)
+
+
+@dataclass(frozen=True, slots=True)
+class _StaticCalcTypeSpec:
+    calc_type: str
+    workflow_stage: str
+
+
+@dataclass(frozen=True, slots=True)
+class _StaticWorkflowRegistry:
+    workflow_stages: Mapping[str, str]
+    workflow_task_map: Mapping[str, str]
+    stage_specs: Mapping[str, _StaticStageSpec]
+    calc_type_specs: Mapping[str, _StaticCalcTypeSpec]
+    domain_symbols: Mapping[str, Mapping[str, object]]
+
+
+def _eval_static_domain_expr(node: ast.AST, env: Mapping[str, object]) -> object:
+    """Evaluate a pure literal/constant/dataclass expression from domain metadata modules."""
+
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return env[node.id]
+        raise KeyError(node.id)
+    if isinstance(node, ast.Attribute):
+        owner = _eval_static_domain_expr(node.value, env)
+        return getattr(owner, node.attr)
+    if isinstance(node, ast.Subscript):
+        container = _eval_static_domain_expr(node.value, env)
+        key = _eval_static_domain_expr(node.slice, env)
+        return container[key]  # type: ignore[index]
+    if isinstance(node, ast.Tuple):
+        items: list[object] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Starred):
+                items.extend(_eval_static_domain_expr(elt.value, env))  # type: ignore[arg-type]
+            else:
+                items.append(_eval_static_domain_expr(elt, env))
+        return tuple(items)
+    if isinstance(node, ast.List):
+        return [_eval_static_domain_expr(elt, env) for elt in node.elts]
+    if isinstance(node, ast.Set):
+        return {_eval_static_domain_expr(elt, env) for elt in node.elts}
+    if isinstance(node, ast.Dict):
+        return {
+            _eval_static_domain_expr(k, env): _eval_static_domain_expr(v, env)
+            for k, v in zip(node.keys, node.values, strict=True)
+            if k is not None
+        }
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -_eval_static_domain_expr(node.operand, env)  # type: ignore[operator]
+    if isinstance(node, ast.Call):
+        callee = _eval_static_domain_expr(node.func, env)
+        if not callable(callee):
+            raise TypeError(f"Non-callable static domain expr: {ast.unparse(node)}")
+        args = [_eval_static_domain_expr(arg, env) for arg in node.args]
+        kwargs = {
+            kw.arg: _eval_static_domain_expr(kw.value, env)
+            for kw in node.keywords
+            if kw.arg is not None
+        }
+        return callee(*args, **kwargs)
+    raise ValueError(f"Unsupported static domain expression: {ast.unparse(node)}")
+
+
+def _eval_module_top_level_bindings(
+    tree: ast.Module, seed_env: Mapping[str, object]
+) -> dict[str, object]:
+    """Evaluate top-level constant assignments in ``tree`` in source order, skipping complex code."""
+
+    env: dict[str, object] = dict(seed_env)
+    for stmt in tree.body:
+        targets: list[ast.Name] = []
+        value: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            targets = [t for t in stmt.targets if isinstance(t, ast.Name)]
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            targets = [stmt.target]
+            value = stmt.value
+        if value is None or not targets:
+            continue
+        try:
+            evaluated = _eval_static_domain_expr(value, env)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            continue
+        for target in targets:
+            env[target.id] = evaluated
+    return env
+
+
+@cache
+def _static_workflow_registry() -> _StaticWorkflowRegistry:
+    """Read workflow stages, specs, calc types and CASTEP task map purely via AST."""
+
+    enums_tree = _parse_file(SOURCE_ROOT / "domain" / "enums.py")
+    stage_cls = next(
+        node
+        for node in enums_tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "WorkflowStage"
+    )
+    workflow_stages: dict[str, str] = {}
+    for stmt in stage_cls.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    workflow_stages[target.id] = stmt.value.value
+    stage_ns = SimpleNamespace(**workflow_stages)
+
+    gui_meta_tree = _parse_file(SOURCE_ROOT / "castep_io" / "gui_metadata.py")
+    gui_meta_env = _eval_module_top_level_bindings(gui_meta_tree, {})
+    workflow_task_map = gui_meta_env["WORKFLOW_TASK_MAP"]
+    assert isinstance(workflow_task_map, dict)
+
+    charge_states_tree = _parse_file(SOURCE_ROOT / "domain" / "charge_states.py")
+    charge_state_env = _eval_module_top_level_bindings(charge_states_tree, {"frozenset": frozenset})
+
+    def _make_section(key: str, title: str) -> SimpleNamespace:
+        return SimpleNamespace(key=key, title=title)
+
+    def _make_stage_spec(
+        *,
+        stage: str,
+        definition_calc_type: str | None = None,
+        legacy_definition_calc_types: tuple[str, ...] = (),
+        job_calc_types: tuple[str, ...] = (),
+        reports_geometry_progress: bool = False,
+        **_ignored: object,
+    ) -> _StaticStageSpec:
+        return _StaticStageSpec(
+            stage=stage,
+            definition_calc_type=definition_calc_type,
+            legacy_definition_calc_types=tuple(legacy_definition_calc_types),
+            job_calc_types=tuple(job_calc_types),
+            reports_geometry_progress=bool(reports_geometry_progress),
+        )
+
+    def _make_calc_type_spec(
+        *,
+        calc_type: str,
+        workflow_stage: str,
+        **_ignored: object,
+    ) -> _StaticCalcTypeSpec:
+        return _StaticCalcTypeSpec(calc_type=calc_type, workflow_stage=workflow_stage)
+
+    workflows_seed: dict[str, object] = {
+        **charge_state_env,
+        "WorkflowStage": stage_ns,
+        "NavigatorSection": _make_section,
+        "StageSpec": _make_stage_spec,
+        "CalcTypeSpec": _make_calc_type_spec,
+        "frozenset": frozenset,
+        "tuple": tuple,
+    }
+    workflows_tree = _parse_file(SOURCE_ROOT / "domain" / "workflows.py")
+    workflows_env = _eval_module_top_level_bindings(workflows_tree, workflows_seed)
+
+    stage_spec_list = workflows_env["_STAGE_SPEC_LIST"]
+    calc_type_spec_list = workflows_env["_CALC_TYPE_SPEC_LIST"]
+    assert isinstance(stage_spec_list, tuple) and stage_spec_list
+    assert isinstance(calc_type_spec_list, tuple) and calc_type_spec_list
+
+    stage_specs = {spec.stage: spec for spec in stage_spec_list}
+    calc_type_specs = {spec.calc_type: spec for spec in calc_type_spec_list}
+    workflows_env["STAGE_SPECS"] = stage_specs
+    workflows_env["CALC_TYPE_SPECS"] = calc_type_specs
+
+    return _StaticWorkflowRegistry(
+        workflow_stages=workflow_stages,
+        workflow_task_map=workflow_task_map,
+        stage_specs=stage_specs,
+        calc_type_specs=calc_type_specs,
+        domain_symbols={
+            "mufinder.domain.enums": {"WorkflowStage": stage_ns},
+            "mufinder.domain.charge_states": charge_state_env,
+            "mufinder.domain.workflows": workflows_env,
+        },
+    )
+
+
 def test_workflow_stage_registry_covers_every_stage() -> None:
-    """Every ``WorkflowStage`` has a ``StageSpec`` and consistent ``CalcTypeSpec`` entries."""
+    """Every ``WorkflowStage`` has a ``StageSpec`` and consistent ``CalcTypeSpec`` entries (AST-only)."""
 
-    from mufinder.castep_io.gui_metadata import WORKFLOW_TASK_MAP
-    from mufinder.domain.enums import WorkflowStage
-    from mufinder.domain.workflows import CALC_TYPE_SPECS, STAGE_SPECS, stage_spec
+    registry = _static_workflow_registry()
+    all_stages = set(registry.workflow_stages.values())
+    stage_specs = registry.stage_specs
+    calc_type_specs = registry.calc_type_specs
+    workflow_task_map = registry.workflow_task_map
 
-    missing = set(WorkflowStage) - set(STAGE_SPECS)
-    extra = set(STAGE_SPECS) - set(WorkflowStage)
+    missing = all_stages - set(stage_specs)
+    extra = set(stage_specs) - all_stages
     assert not missing, (
         f"WorkflowStage members missing from domain.workflows.STAGE_SPECS: {missing}"
     )
     assert not extra, f"Unexpected keys in domain.workflows.STAGE_SPECS: {extra}"
 
-    for stage, spec in STAGE_SPECS.items():
+    for stage, spec in stage_specs.items():
         assert spec.stage == stage
         assert spec.reports_geometry_progress == (
-            WORKFLOW_TASK_MAP.get(stage.value) == "GEOMETRYOPTIMIZATION"
+            workflow_task_map.get(stage) == "GEOMETRYOPTIMIZATION"
         ), (
             f"STAGE_SPECS[{stage!r}].reports_geometry_progress drifted from "
-            f"WORKFLOW_TASK_MAP[{stage.value!r}]={WORKFLOW_TASK_MAP.get(stage.value)!r}."
+            f"WORKFLOW_TASK_MAP[{stage!r}]={workflow_task_map.get(stage)!r}."
         )
         for calc_type in spec.job_calc_types:
-            assert calc_type in CALC_TYPE_SPECS, (
+            assert calc_type in calc_type_specs, (
                 f"{stage!r} lists job_calc_type {calc_type!r} missing from CALC_TYPE_SPECS."
             )
-            assert CALC_TYPE_SPECS[calc_type].workflow_stage == stage
+            assert calc_type_specs[calc_type].workflow_stage == stage
 
-    for calc_type, calc_spec in CALC_TYPE_SPECS.items():
+    for calc_type, calc_spec in calc_type_specs.items():
         assert calc_spec.calc_type == calc_type
-        assert calc_type in stage_spec(calc_spec.workflow_stage).job_calc_types, (
+        assert calc_type in stage_specs[calc_spec.workflow_stage].job_calc_types, (
             f"CALC_TYPE_SPECS[{calc_type!r}] is not listed in "
             f"STAGE_SPECS[{calc_spec.workflow_stage!r}].job_calc_types."
         )
 
 
-@pytest.mark.gui
-def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> None:
-    """Every ``calc_type`` declared on a ``WorkflowJobController`` subclass is registered."""
+_CONTROLLER_CALC_ATTRS = frozenset(
+    {"stage", "calc_types", "planned_calc_type", "job_calc_type", "definition_calc_type"}
+)
 
-    import importlib
 
-    from mufinder.app.workflow_controllers.base import WorkflowJobController
-    from mufinder.domain.workflows import CALC_TYPE_SPECS, stage_spec
+def _source_path_for_dotted_module(dotted: str) -> Path | None:
+    if not dotted.startswith("mufinder."):
+        return None
+    parts = dotted.split(".")[1:]
+    candidate = SOURCE_ROOT.joinpath(*parts)
+    if candidate.with_suffix(".py").is_file():
+        return candidate.with_suffix(".py")
+    if (candidate / "__init__.py").is_file():
+        return candidate / "__init__.py"
+    return None
 
-    controllers_dir = SOURCE_ROOT / "app" / "workflow_controllers"
-    for path in sorted(controllers_dir.glob("*.py")):
-        if path.stem != "__init__":
-            importlib.import_module(f"mufinder.app.workflow_controllers.{path.stem}")
 
-    def _all_subclasses(cls: type) -> list[type]:
-        found: list[type] = []
-        for sub in cls.__subclasses__():
-            found.append(sub)
-            found.extend(_all_subclasses(sub))
-        return found
+def _resolve_static_symbol(
+    dotted_module: str,
+    symbol: str,
+    *,
+    domain_symbols: Mapping[str, Mapping[str, object]],
+    trees_by_module: Mapping[str, ast.Module],
+    seen: frozenset[tuple[str, str]] = frozenset(),
+) -> object:
+    if (dotted_module, symbol) in seen:
+        raise AssertionError(f"Cyclic constant resolution for {dotted_module}.{symbol}")
+    if dotted_module in domain_symbols and symbol in domain_symbols[dotted_module]:
+        return domain_symbols[dotted_module][symbol]
+    tree = trees_by_module.get(dotted_module)
+    if tree is None:
+        path = _source_path_for_dotted_module(dotted_module)
+        if path is None:
+            raise AssertionError(f"Cannot resolve {dotted_module}.{symbol} statically.")
+        tree = _parse_file(path)
+    next_seen = seen | {(dotted_module, symbol)}
+    # Look for a top-level constant assignment in the module first.
+    for stmt in tree.body:
+        targets: list[ast.Name] = []
+        value: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            targets = [t for t in stmt.targets if isinstance(t, ast.Name)]
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            targets = [stmt.target]
+            value = stmt.value
+        if value is not None and any(t.id == symbol for t in targets):
+            return _eval_controller_expr(
+                value,
+                dotted_module=dotted_module,
+                tree=tree,
+                domain_symbols=domain_symbols,
+                trees_by_module=trees_by_module,
+                seen=next_seen,
+            )
+    # Otherwise follow top-level ImportFrom re-exports.
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.ImportFrom):
+            continue
+        resolved_mod = _resolve_import_module(
+            dotted_module.removeprefix("mufinder.").replace(".", "/") + ".py",
+            stmt.module,
+            stmt.level,
+        )
+        if not resolved_mod:
+            continue
+        for alias in stmt.names:
+            local = alias.asname or alias.name
+            if local == symbol:
+                return _resolve_static_symbol(
+                    resolved_mod,
+                    alias.name,
+                    domain_symbols=domain_symbols,
+                    trees_by_module=trees_by_module,
+                    seen=next_seen,
+                )
+    raise AssertionError(f"Cannot resolve {dotted_module}.{symbol} statically.")
 
-    subclasses = [
-        controller_cls
-        for controller_cls in _all_subclasses(WorkflowJobController)
-        if controller_cls.__module__.startswith("mufinder.app.")
-    ]
+
+def _eval_controller_expr(
+    node: ast.AST,
+    *,
+    dotted_module: str,
+    tree: ast.Module,
+    domain_symbols: Mapping[str, Mapping[str, object]],
+    trees_by_module: Mapping[str, ast.Module],
+    seen: frozenset[tuple[str, str]] = frozenset(),
+) -> object:
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return _resolve_static_symbol(
+            dotted_module,
+            node.id,
+            domain_symbols=domain_symbols,
+            trees_by_module=trees_by_module,
+            seen=seen,
+        )
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        owner = _resolve_static_symbol(
+            dotted_module,
+            node.value.id,
+            domain_symbols=domain_symbols,
+            trees_by_module=trees_by_module,
+            seen=seen,
+        )
+        if hasattr(owner, node.attr):
+            return getattr(owner, node.attr)
+        raise AssertionError(f"Cannot resolve attribute {node.value.id}.{node.attr} statically.")
+    if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+        return tuple(
+            _eval_controller_expr(
+                elt,
+                dotted_module=dotted_module,
+                tree=tree,
+                domain_symbols=domain_symbols,
+                trees_by_module=trees_by_module,
+                seen=seen,
+            )
+            for elt in node.elts
+        )
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id == "frozenset":
+            if not node.args:
+                return frozenset()
+            if len(node.args) == 1:
+                items = _eval_controller_expr(
+                    node.args[0],
+                    dotted_module=dotted_module,
+                    tree=tree,
+                    domain_symbols=domain_symbols,
+                    trees_by_module=trees_by_module,
+                    seen=seen,
+                )
+                return frozenset(items)  # type: ignore[arg-type]
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "values"
+            and not node.args
+            and not node.keywords
+        ):
+            mapping = _eval_controller_expr(
+                node.func.value,
+                dotted_module=dotted_module,
+                tree=tree,
+                domain_symbols=domain_symbols,
+                trees_by_module=trees_by_module,
+                seen=seen,
+            )
+            if isinstance(mapping, Mapping):
+                return tuple(mapping.values())
+    raise AssertionError(
+        f"Unsupported static controller calc_type expression in {dotted_module}: {ast.unparse(node)}"
+    )
+
+
+def _extract_workflow_controller_declarations(
+    trees_by_module: Mapping[str, ast.Module],
+) -> list[tuple[str, dict[str, object]]]:
+    """Extract ``WorkflowJobController`` subclass calc_type declarations purely via AST."""
+
+    domain_symbols = _static_workflow_registry().domain_symbols
+
+    definitions: list[tuple[str, set[str | None]]] = []
+    class_nodes: dict[str, tuple[str, ast.Module, ast.ClassDef]] = {}
+    bases_by_name: dict[str, list[str]] = {}
+    for dotted, tree in trees_by_module.items():
+        for node in _iter_statements(tree):
+            if isinstance(node, ast.ClassDef):
+                bases = [b for b in (_simple_name(base) for base in node.bases) if b]
+                definitions.append((node.name, set(bases)))
+                class_nodes[node.name] = (dotted, tree, node)
+                bases_by_name[node.name] = bases
+
+    subclass_names = sorted(
+        _subclasses(definitions, {"WorkflowJobController"}) - {"WorkflowJobController"}
+    )
+    declared_per_class: dict[str, dict[str, object]] = {}
+    for cls_name in ("WorkflowJobController", *subclass_names):
+        entry = class_nodes.get(cls_name)
+        if entry is None:
+            continue
+        dotted, tree, cls_node = entry
+        attrs: dict[str, object] = {}
+        for stmt in cls_node.body:
+            targets: list[ast.Name] = []
+            value: ast.expr | None = None
+            if isinstance(stmt, ast.Assign):
+                targets = [t for t in stmt.targets if isinstance(t, ast.Name)]
+                value = stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                targets = [stmt.target]
+                value = stmt.value
+            if value is None:
+                continue
+            for target in targets:
+                if target.id in _CONTROLLER_CALC_ATTRS:
+                    attrs[target.id] = _eval_controller_expr(
+                        value,
+                        dotted_module=dotted,
+                        tree=tree,
+                        domain_symbols=domain_symbols,
+                        trees_by_module=trees_by_module,
+                    )
+        declared_per_class[cls_name] = attrs
+
+    results: list[tuple[str, dict[str, object]]] = []
+    for cls_name in subclass_names:
+        resolved: dict[str, object] = {
+            "stage": None,
+            "calc_types": frozenset(),
+            "planned_calc_type": "",
+            "job_calc_type": "",
+            "definition_calc_type": None,
+        }
+        # Walk MRO-like base order (BFS from subclass to base; first declaration wins).
+        seen_attrs: set[str] = set()
+        queue = [cls_name]
+        visited: set[str] = set()
+        while queue:
+            current = queue.pop(0)
+            if current in visited:
+                continue
+            visited.add(current)
+            for key, val in declared_per_class.get(current, {}).items():
+                if key not in seen_attrs:
+                    resolved[key] = val
+                    seen_attrs.add(key)
+            queue.extend(bases_by_name.get(current, ()))
+        results.append((cls_name, resolved))
+    return results
+
+
+def _validate_controller_declarations(
+    declarations: Sequence[tuple[str, Mapping[str, object]]],
+) -> int:
+    registry = _static_workflow_registry()
+    calc_type_specs = registry.calc_type_specs
+    stage_specs = registry.stage_specs
+
     checked = 0
-    for controller_cls in subclasses:
-        stage = getattr(controller_cls, "stage", None)
-        calc_types = getattr(controller_cls, "calc_types", frozenset())
-        planned = getattr(controller_cls, "planned_calc_type", "")
-        job_calc_type = getattr(controller_cls, "job_calc_type", "")
-        definition_calc_type = getattr(controller_cls, "definition_calc_type", None)
+    for controller_name, attrs in declarations:
+        stage = attrs["stage"]
+        calc_types = attrs["calc_types"]
+        planned = attrs["planned_calc_type"]
+        job_calc_type = attrs["job_calc_type"]
+        definition_calc_type = attrs["definition_calc_type"]
 
         has_declarations = bool(
             calc_types
@@ -3136,34 +4283,72 @@ def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> 
             continue
 
         checked += 1
-        assert stage is not None, f"{controller_cls.__name__} declares calc_types without a stage."
-        spec = stage_spec(stage)
+        assert isinstance(stage, str) and stage in stage_specs, (
+            f"{controller_name} declares calc_types without a registered stage ({stage!r})."
+        )
+        spec = stage_specs[stage]
 
-        for calc_type in calc_types:
-            assert calc_type in CALC_TYPE_SPECS, (
-                f"{controller_cls.__name__}.calc_types contains unregistered {calc_type!r}."
+        for calc_type in calc_types:  # type: ignore[union-attr]
+            assert calc_type in calc_type_specs, (
+                f"{controller_name}.calc_types contains unregistered {calc_type!r}."
             )
-            assert CALC_TYPE_SPECS[calc_type].workflow_stage == stage
+            assert calc_type_specs[calc_type].workflow_stage == stage
             assert calc_type in spec.job_calc_types
 
         if isinstance(planned, str) and planned:
-            assert planned in CALC_TYPE_SPECS, (
-                f"{controller_cls.__name__}.planned_calc_type {planned!r} is unregistered."
+            assert planned in calc_type_specs, (
+                f"{controller_name}.planned_calc_type {planned!r} is unregistered."
             )
-            assert CALC_TYPE_SPECS[planned].workflow_stage == stage
+            assert calc_type_specs[planned].workflow_stage == stage
 
         if isinstance(job_calc_type, str) and job_calc_type:
-            assert job_calc_type in CALC_TYPE_SPECS, (
-                f"{controller_cls.__name__}.job_calc_type {job_calc_type!r} is unregistered."
+            assert job_calc_type in calc_type_specs, (
+                f"{controller_name}.job_calc_type {job_calc_type!r} is unregistered."
             )
-            assert CALC_TYPE_SPECS[job_calc_type].workflow_stage == stage
+            assert calc_type_specs[job_calc_type].workflow_stage == stage
 
         if definition_calc_type is not None:
             assert definition_calc_type in spec.all_definition_calc_types, (
-                f"{controller_cls.__name__}.definition_calc_type {definition_calc_type!r} "
+                f"{controller_name}.definition_calc_type {definition_calc_type!r} "
                 f"is not registered for {stage!r}."
             )
+    return checked
 
+
+def test_workflow_controller_ast_extractor_catches_unregistered_calc_types() -> None:
+    """AST controller validator resolves inherited calc_types and rejects unregistered ones."""
+
+    synthetic = {
+        "mufinder.app.workflow_controllers.base": _parse(
+            "class WorkflowJobController:\n"
+            "    calc_types = frozenset()\n"
+            "    stage = None\n"
+            "    planned_calc_type = ''\n"
+            "    job_calc_type = ''\n"
+            "    definition_calc_type = None\n"
+        ),
+        "mufinder.app.workflow_controllers.bad": _parse(
+            "from mufinder.domain.enums import WorkflowStage\n"
+            "class BadController(WorkflowJobController):\n"
+            "    stage = WorkflowStage.UEP\n"
+            "    calc_types = frozenset({'castep_unregistered_magic'})\n"
+        ),
+    }
+    declarations = _extract_workflow_controller_declarations(synthetic)
+    with pytest.raises(AssertionError, match="unregistered 'castep_unregistered_magic'"):
+        _validate_controller_declarations(declarations)
+
+
+def test_workflow_controller_calc_types_are_registered_in_domain_workflows() -> None:
+    """Every ``calc_type`` declared on a ``WorkflowJobController`` subclass is registered (AST-only)."""
+
+    controllers_dir = SOURCE_ROOT / "app" / "workflow_controllers"
+    trees_by_module = {
+        _module_dotted_name(path.relative_to(SOURCE_ROOT).as_posix()): _parse_file(path)
+        for path in sorted(controllers_dir.glob("*.py"))
+    }
+    declarations = _extract_workflow_controller_declarations(trees_by_module)
+    checked = _validate_controller_declarations(declarations)
     assert checked >= 8, f"Expected at least 8 workflow job controllers, found {checked}."
 
 
@@ -3190,7 +4375,7 @@ def _jobs_controller_calc_type_violations(source: str) -> list[str]:
     ``job.calc_type`` directly.
     """
 
-    from mufinder.domain.workflows import CALC_TYPE_SPECS
+    registered_calc_types = frozenset(_static_workflow_registry().calc_type_specs)
 
     tree = _parse(source)
     docstrings: set[int] = set()
@@ -3204,7 +4389,6 @@ def _jobs_controller_calc_type_violations(source: str) -> list[str]:
             ):
                 docstrings.add(id(first.value))
 
-    registered_calc_types = frozenset(CALC_TYPE_SPECS)
     violations: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -3258,9 +4442,7 @@ def test_jobs_controller_calc_type_guard_catches_switches_and_allows_forwarding(
 def test_jobs_controller_does_not_branch_on_workflow_calc_types() -> None:
     """``app/jobs_controller.py`` dispatches through ``WorkflowJobController`` hooks, not ``calc_type`` switches."""
 
-    violations = _jobs_controller_calc_type_violations(
-        JOBS_CONTROLLER_PATH.read_text(encoding="utf-8")
-    )
+    violations = _jobs_controller_calc_type_violations(_read_text(JOBS_CONTROLLER_PATH))
     assert not violations, (
         "Hardcoded workflow calc_type switch/literal/constant found in app/jobs_controller.py. "
         "Dispatch through a WorkflowJobController hook instead:\n" + "\n".join(violations)
@@ -3351,6 +4533,8 @@ def _extract_ui_state_writes_from_tree(
     module_constants: dict[str, str],
     imported_constants: dict[str, str],
     class_attr_values: dict[str, set[str]],
+    *,
+    scan_calls: bool = True,
 ) -> dict[str, list[str]]:
     """Extract statically known keys written to ``ui_state`` in ``tree``.
 
@@ -3361,7 +4545,7 @@ def _extract_ui_state_writes_from_tree(
     """
 
     written: dict[str, list[str]] = {}
-    for node in ast.walk(tree):
+    for node in _iter_statements(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Subscript) and _is_ui_state_expr(target.value):
@@ -3369,11 +4553,15 @@ def _extract_ui_state_writes_from_tree(
                         target.slice, module_constants, imported_constants, class_attr_values
                     ):
                         written.setdefault(key, []).append(f"{rel_posix}:{node.lineno}")
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and _is_ui_state_expr(node.func.value)
-        ):
+    if not scan_calls:
+        return written
+    calls = (
+        _tree_calls(tree)
+        if isinstance(tree, ast.Module) and rel_posix.startswith("app/")
+        else _fast_calls(tree)
+    )
+    for node in calls:
+        if isinstance(node.func, ast.Attribute) and _is_ui_state_expr(node.func.value):
             if node.func.attr == "setdefault" and node.args:
                 for key in _resolve_ui_state_key(
                     node.args[0], module_constants, imported_constants, class_attr_values
@@ -3397,19 +4585,51 @@ def _extract_ui_state_writes_from_tree(
 def _written_ui_state_keys() -> dict[str, list[str]]:
     """Return ``{key: [relpath:lineno, ...]}`` for top-level ``ui_state`` writes outside migrations."""
 
-    parsed: dict[Path, ast.Module] = {}
+    ui_state_write_re = re.compile(
+        r"\bui_state\s*(?:\[[^\]]*\]\s*=(?!=)|\.\s*(?:setdefault|update)\s*\()"
+    )
+    ui_state_paths: list[Path] = []
+    relevant_paths: set[Path] = set()
+    for path in _all_source_files():
+        rel_posix = path.relative_to(SOURCE_ROOT).as_posix()
+        if rel_posix == "persistence/migrations.py":
+            continue
+        text = _read_text(path)
+        if "ui_state" in text and ui_state_write_re.search(text):
+            ui_state_paths.append(path)
+            relevant_paths.add(path)
+        elif rel_posix.startswith("app/workflow_controllers/"):
+            relevant_paths.add(path)
+
+    # Only follow 1-hop ImportFrom targets from ui_state/controller files for string constants.
+    parsed: dict[Path, ast.Module] = {path: _parse_file(path) for path in relevant_paths}
+    imported_modules: set[Path] = set()
+    for tree in parsed.values():
+        for stmt in tree.body:
+            if isinstance(stmt, ast.ImportFrom) and stmt.module:
+                target = _source_path_for_dotted_module(stmt.module)
+                if target is not None and target not in parsed:
+                    imported_modules.add(target)
     all_constants: dict[str, dict[str, str]] = {}
-    imported_by_path: dict[Path, dict[str, str]] = {}
-    for path in sorted(SOURCE_ROOT.rglob("*.py")):
-        tree = _parse_file(path)
-        parsed[path] = tree
+    for path, tree in parsed.items():
         rel = path.relative_to(SOURCE_ROOT).with_suffix("")
         dotted = "mufinder." + ".".join(rel.parts)
         all_constants[dotted] = _module_string_constants(tree)
+    _top_str_assign_re = re.compile(
+        r'^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(["\'])(.*?)\2\s*(?:#.*)?$',
+        re.MULTILINE,
+    )
+    for path in imported_modules:
+        rel = path.relative_to(SOURCE_ROOT).with_suffix("")
+        dotted = "mufinder." + ".".join(rel.parts)
+        all_constants[dotted] = {
+            match.group(1): match.group(3)
+            for match in _top_str_assign_re.finditer(_read_text(path))
+        }
 
+    imported_by_path: dict[Path, dict[str, str]] = {}
     class_attr_values: dict[str, set[str]] = {}
     for path, tree in parsed.items():
-        rel_posix = path.relative_to(SOURCE_ROOT).as_posix()
         rel = path.relative_to(SOURCE_ROOT).with_suffix("")
         dotted = "mufinder." + ".".join(rel.parts)
         module_constants = all_constants[dotted]
@@ -3421,8 +4641,6 @@ def _written_ui_state_keys() -> dict[str, list[str]]:
                     if alias.name in source_consts:
                         imported_constants[alias.asname or alias.name] = source_consts[alias.name]
         imported_by_path[path] = imported_constants
-        if rel_posix == "persistence/migrations.py":
-            continue
         for stmt in tree.body:
             if not isinstance(stmt, ast.ClassDef):
                 continue
@@ -3449,10 +4667,10 @@ def _written_ui_state_keys() -> dict[str, list[str]]:
                         class_attr_values.setdefault(target.id, set()).add(resolved)
 
     written: dict[str, list[str]] = {}
-    for path, tree in parsed.items():
+    for path in ui_state_paths:
+        tree = parsed[path]
+        text = _read_text(path)
         rel_posix = path.relative_to(SOURCE_ROOT).as_posix()
-        if rel_posix == "persistence/migrations.py":
-            continue
         rel = path.relative_to(SOURCE_ROOT).with_suffix("")
         dotted = "mufinder." + ".".join(rel.parts)
         for key, locs in _extract_ui_state_writes_from_tree(
@@ -3461,6 +4679,7 @@ def _written_ui_state_keys() -> dict[str, list[str]]:
             all_constants[dotted],
             imported_by_path[path],
             class_attr_values,
+            scan_calls=("setdefault" in text or "update(" in text),
         ).items():
             written.setdefault(key, []).extend(locs)
     return written
@@ -3482,12 +4701,28 @@ def f(document):
     assert set(found) == {"direct_key", "default_key", "dict_update_key", "kw_update_key"}
 
 
+def _retired_ui_state_keys_from_ast() -> frozenset[str]:
+    """Read ``RETIRED_UI_STATE_KEYS`` from ``persistence/migrations.py`` without importing it."""
+
+    migrations_path = SOURCE_ROOT / "persistence" / "migrations.py"
+    text = _read_text(migrations_path)
+    match = re.search(
+        r"^RETIRED_UI_STATE_KEYS\b.*?=\s*frozenset\(\s*(\{.*?\})\s*\)",
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "Could not locate RETIRED_UI_STATE_KEYS in persistence/migrations.py"
+    keys = ast.literal_eval(match.group(1))
+    assert isinstance(keys, set) and all(isinstance(k, str) for k in keys)
+    return frozenset(keys)
+
+
 def test_ui_state_keys_stay_within_allowed_set() -> None:
     """Every written ``ui_state`` key is pinned in ``ALLOWED_UI_STATE_KEYS`` and disjoint from retired keys."""
 
-    from mufinder.persistence.migrations import RETIRED_UI_STATE_KEYS
+    retired_keys = _retired_ui_state_keys_from_ast()
 
-    overlap = sorted(ALLOWED_UI_STATE_KEYS & RETIRED_UI_STATE_KEYS)
+    overlap = sorted(ALLOWED_UI_STATE_KEYS & retired_keys)
     assert not overlap, f"ALLOWED_UI_STATE_KEYS overlaps RETIRED_UI_STATE_KEYS: {overlap}"
 
     written = _written_ui_state_keys()
@@ -3502,4 +4737,749 @@ def test_ui_state_keys_stay_within_allowed_set() -> None:
     assert not stale, (
         f"ALLOWED_UI_STATE_KEYS lists keys no longer written by production code: {stale}. "
         "Remove them from ALLOWED_UI_STATE_KEYS so the ratchet keeps its bite."
+    )
+
+
+# --- Test-pyramid and repository test-policy ratchets -----------------------
+
+TESTS_ROOT = PROJECT_ROOT / "tests"
+LAYER_TEST_PACKAGES = (
+    "domain",
+    "castep_io",
+    "persistence",
+    "science",
+    "workflow",
+    "services",
+    "app",
+)
+
+#: Total ``def test_*`` count inside ``tests/app/main_window/``. New behaviour
+#: tests belong at the lowest owning layer (``science``, ``services``,
+#: ``workflow``, controller or standalone widget) rather than growing full-window
+#: tests; lower this pin as tests consolidate or move downward.
+PINNED_MAIN_WINDOW_DIR_TESTS = 597
+
+#: Per-file count of tests constructing or requesting ``MainWindow`` outside
+#: ``tests/app/main_window/``, ``tests/app/jobs_controller/`` and
+#: ``REGISTERED_BASELINE_MODULES``. No new file may appear and counts may only fall.
+PINNED_OUTSIDE_MAIN_WINDOW_TESTS: dict[str, int] = {
+    "tests/app/test_action_errors.py": 2,
+    "tests/app/test_castep_setup_dialog.py": 2,
+    "tests/app/test_cluster_job_checks.py": 29,
+    "tests/app/test_comparison_tree_integration.py": 8,
+    "tests/app/test_convergence_overview_widget.py": 1,
+    "tests/app/test_energy_barriers_widget.py": 3,
+    "tests/app/test_failure_reason_display.py": 10,
+    "tests/app/test_geometry_progress_dialog.py": 6,
+    "tests/app/test_host_structure_widget.py": 4,
+    "tests/app/test_icons.py": 1,
+    "tests/app/test_job_check_wiring.py": 6,
+    "tests/app/test_job_dashboard.py": 17,
+    "tests/app/test_job_dashboard_tray.py": 73,
+    "tests/app/test_job_folder_removal_guards.py": 2,
+    "tests/app/test_journal_findings.py": 2,
+    "tests/app/test_journal_widget.py": 1,
+    "tests/app/test_main_window_keyword_catalog.py": 7,
+    "tests/app/test_main_window_project_defaults.py": 8,
+    "tests/app/test_muon_relaxation_imported_rows.py": 11,
+    "tests/app/test_muon_sites_dialog.py": 8,
+    "tests/app/test_muon_sites_summary.py": 15,
+    "tests/app/test_orphaned_local_job_load_path.py": 5,
+    "tests/app/test_project_home.py": 1,
+    "tests/app/test_relaxation_analysis_delete.py": 10,
+    "tests/app/test_relaxation_import_table_integration.py": 32,
+    "tests/app/test_relaxation_import_wizard.py": 43,
+    "tests/app/test_start_again_cleanup_scope.py": 4,
+    "tests/app/workflow_controllers/test_base.py": 1,
+    "tests/app/workflow_controllers/test_sweep_tabs.py": 13,
+}
+
+#: Existing layer test files that do not mirror one ``src/mufinder/<layer>/<module>.py``
+#: (or package) outside ``REGISTERED_BASELINE_MODULES``. New test modules under a
+#: layer package must mirror their source module 1:1; shrink this set as legacy
+#: split files consolidate.
+PINNED_NON_MIRRORING_TEST_FILES: frozenset[str] = frozenset(
+    {
+        "tests/app/jobs_controller/test_cluster_submission_flow.py",
+        "tests/app/jobs_controller/test_continue_keeps_run_inputs.py",
+        "tests/app/jobs_controller/test_dashboard_actions.py",
+        "tests/app/jobs_controller/test_job_recovery.py",
+        "tests/app/jobs_controller/test_local_submission_flow.py",
+        "tests/app/main_window/test_close_lifecycle.py",
+        "tests/app/main_window/test_cluster_kpoint_hint.py",
+        "tests/app/main_window/test_confirmations.py",
+        "tests/app/main_window/test_convergence_actions.py",
+        "tests/app/main_window/test_convergence_invalid_values.py",
+        "tests/app/main_window/test_convergence_row_removal.py",
+        "tests/app/main_window/test_energy_barriers_card_hessians.py",
+        "tests/app/main_window/test_energy_barriers_card_relaxation.py",
+        "tests/app/main_window/test_file_view_menus.py",
+        "tests/app/main_window/test_generation_host_spins.py",
+        "tests/app/main_window/test_help_menu.py",
+        "tests/app/main_window/test_hidden_viewer_renders.py",
+        "tests/app/main_window/test_hyperfine_actions.py",
+        "tests/app/main_window/test_kpoint_convergence_actions.py",
+        "tests/app/main_window/test_menu_bar_mnemonics.py",
+        "tests/app/main_window/test_muon_relaxation_actions.py",
+        "tests/app/main_window/test_planned_jobs_submission.py",
+        "tests/app/main_window/test_polarisation_actions.py",
+        "tests/app/main_window/test_project_actions.py",
+        "tests/app/main_window/test_project_navigator_toggle.py",
+        "tests/app/main_window/test_project_navigator_width.py",
+        "tests/app/main_window/test_quantum_actions.py",
+        "tests/app/main_window/test_relaxation_actions.py",
+        "tests/app/main_window/test_relaxation_analysis_actions.py",
+        "tests/app/main_window/test_relaxation_analysis_refresh.py",
+        "tests/app/main_window/test_removed_row_job_record.py",
+        "tests/app/main_window/test_row_table_labels.py",
+        "tests/app/main_window/test_site_generation_actions.py",
+        "tests/app/main_window/test_structure_actions.py",
+        "tests/app/main_window/test_uep_actions.py",
+        "tests/app/main_window/test_uep_analysis_integration.py",
+        "tests/app/main_window/test_unchanged_configuration_on_run.py",
+        "tests/app/main_window/test_unchanged_refresh_renders.py",
+        "tests/app/main_window/test_welcome_page.py",
+        "tests/app/test_app_package_exports.py",
+        "tests/app/test_atomic_structure_viewer_controls.py",
+        "tests/app/test_atomic_structure_viewer_scene.py",
+        "tests/app/test_cluster_job_checks.py",
+        "tests/app/test_comparison_tree_integration.py",
+        "tests/app/test_failure_reason_display.py",
+        "tests/app/test_fresh_start_safety.py",
+        "tests/app/test_job_check_wiring.py",
+        "tests/app/test_job_folder_removal_guards.py",
+        "tests/app/test_journal_findings.py",
+        "tests/app/test_main_window_keyword_catalog.py",
+        "tests/app/test_main_window_project_defaults.py",
+        "tests/app/test_muon_relaxation_imported_rows.py",
+        "tests/app/test_muon_sites_summary.py",
+        "tests/app/test_orphaned_local_job_load_path.py",
+        "tests/app/test_plot_frame.py",
+        "tests/app/test_relaxation_analysis_delete.py",
+        "tests/app/test_relaxation_import_table_integration.py",
+        "tests/app/test_relaxation_import_wizard.py",
+        "tests/app/test_start_again_cleanup_scope.py",
+        "tests/app/test_submit_keeps_other_jobs_folders.py",
+        "tests/app/workflow_controllers/test_sweep_tabs.py",
+        "tests/domain/test_muon_site_positions.py",
+        "tests/persistence/test_codec_json_store.py",
+        "tests/science/test_energy_barriers_candidates.py",
+        "tests/science/test_energy_barriers_copies.py",
+        "tests/science/test_energy_barriers_drift.py",
+        "tests/science/test_random_site_generation_golden.py",
+        "tests/science/test_symmetry_equivalents_golden.py",
+        "tests/services/test_comparison_persistence.py",
+        "tests/services/test_job_continuation.py",
+        "tests/services/test_job_dismissal.py",
+        "tests/services/test_muon_sites_summary_service.py",
+        "tests/services/test_project_service_dirty_tracking.py",
+        "tests/services/test_project_service_job_order.py",
+        "tests/services/test_project_service_transitions.py",
+        "tests/services/test_relaxation_import_scan.py",
+        "tests/services/test_structure_comparison_service.py",
+        "tests/services/test_submission_harness.py",
+        "tests/workflow/test_energy_barriers_expansion.py",
+        "tests/workflow/test_expand_precedence.py",
+        "tests/workflow/test_hyperfine_expansion.py",
+        "tests/workflow/test_merge_precedence.py",
+    }
+)
+
+LOCAL_TEST_FACTORY_NAMES: frozenset[str] = frozenset(
+    {"_host", "_cubic_host", "_structure", "_make_job"}
+)
+
+#: Test modules outside ``tests/support/`` that still define local host,
+#: structure or job factory helpers instead of importing from ``tests/support/``.
+PINNED_LOCAL_TEST_FACTORIES: dict[str, tuple[str, ...]] = {
+    "tests/app/jobs_controller/test_continue_keeps_run_inputs.py": ("_host",),
+    "tests/app/main_window/test_generation_host_spins.py": ("_host",),
+    "tests/app/test_adapter_common.py": ("_structure",),
+    "tests/app/test_plot_canvas_layout.py": ("_cubic_host",),
+    "tests/app/test_structure_render_guard.py": ("_host",),
+    "tests/app/test_transition_state_explorer_widget.py": ("_cubic_host",),
+    "tests/app/workflow_controllers/test_imported_relaxations.py": ("_host",),
+    "tests/app/workflow_controllers/test_site_generation.py": ("_cubic_host",),
+    "tests/domain/test_magnetic_properties.py": ("_structure",),
+    "tests/science/test_ase_bridge.py": ("_structure",),
+    "tests/services/test_hyperfine_results.py": ("_structure",),
+    "tests/services/test_source_candidates.py": ("_host",),
+    "tests/workflow/test_expand_precedence.py": ("_structure",),
+    "tests/workflow/test_merge_precedence.py": ("_structure",),
+}
+
+#: Files under ``tests/`` that still call ``time.sleep(`` directly. Prefer
+#: deterministic synchronisation (events, ``pump_until``) instead of wall-clock
+#: sleeps; this set may only shrink.
+PINNED_TEST_SLEEP_FILES: frozenset[str] = frozenset(
+    {
+        "tests/app/test_cluster_connection_check.py",
+        "tests/app/test_energy_barriers_widget.py",
+        "tests/app/test_gui_garbage_collector.py",
+        "tests/services/test_cluster_keyword_generator.py",
+        "tests/services/test_perf_trace.py",
+        "tests/services/test_ssh_client.py",
+        "tests/support/qt.py",
+        "tests/support/site_generation.py",
+    }
+)
+
+_MAIN_WINDOW_SEED_FIXTURES = frozenset({"main_window", "shown_main_window", "project_with_host"})
+_MAIN_WINDOW_SEED_CALLS = frozenset({"MainWindow", "window_with_host", "open_project_with_host"})
+_TEST_DEF_RE = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+test_\w+\(", re.MULTILINE)
+
+
+def _count_test_defs(path: Path) -> int:
+    text = _read_text(path)
+    if "def test_" not in text:
+        return 0
+    return len(_TEST_DEF_RE.findall(_read_stripped(path)))
+
+
+def test_main_window_dir_test_count_does_not_grow() -> None:
+    """Ratchet the ``def test_*`` count in ``tests/app/main_window/`` downward."""
+
+    mw_dir = TESTS_ROOT / "app" / "main_window"
+    actual = sum(_count_test_defs(path) for path in sorted(mw_dir.rglob("*.py")))
+    assert actual <= PINNED_MAIN_WINDOW_DIR_TESTS, (
+        f"tests/app/main_window/ grew from {PINNED_MAIN_WINDOW_DIR_TESTS} to {actual} tests. "
+        "Test new behaviour at the lowest owning layer (science, services, workflow, controller "
+        "or standalone widget) or extend an existing parametrised/subtest case."
+    )
+    assert actual == PINNED_MAIN_WINDOW_DIR_TESTS, (
+        f"tests/app/main_window/ shrank to {actual} tests. Lower PINNED_MAIN_WINDOW_DIR_TESTS = "
+        f"{actual} in tests/test_agent_harness.py so the ratchet keeps its bite."
+    )
+
+
+_TOP_ASSIGN_RE = re.compile(r"^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(.+)$")
+_DEF_HEADER_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:async[ \t]+)?def[ \t]+(?P<name>[A-Za-z_]\w*)\s*\("
+)
+_CALL_NAME_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+_PARAM_NAME_RE = re.compile(r"\b([A-Za-z_]\w*)\b")
+
+
+def _extract_param_names(lines: Sequence[str], start_idx: int) -> set[str]:
+    """Extract parameter names from a ``def ...(...):`` header starting at ``start_idx``."""
+
+    buf = lines[start_idx]
+    open_pos = buf.find("(")
+    # Fast path for single-line signatures (the vast majority of test definitions).
+    close_pos = buf.find(")", open_pos + 1)
+    if close_pos != -1 and buf.count("(", open_pos + 1, close_pos) == 0:
+        params_text = buf[open_pos + 1 : close_pos]
+        if "[" not in params_text and "{" not in params_text and "(" not in params_text:
+            names: set[str] = set()
+            for raw in params_text.split(","):
+                part = raw.split(":", 1)[0].split("=", 1)[0].strip().lstrip("*")
+                if part and part != "/":
+                    m = _PARAM_NAME_RE.match(part)
+                    if m:
+                        names.add(m.group(1))
+            return names
+    depth = 0
+    chunks: list[str] = []
+    idx = start_idx
+    pos = open_pos
+    while idx < len(lines):
+        line = lines[idx]
+        for ch in line[pos:]:
+            if ch == "(":
+                depth += 1
+                if depth == 1:
+                    continue
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            if depth >= 1:
+                chunks.append(ch)
+        if depth == 0:
+            break
+        idx += 1
+        pos = 0
+    params_text = "".join(chunks)
+    # Strip top-level annotations and default values by splitting on depth-0 commas.
+    names = set()
+    nest = 0
+    current: list[str] = []
+    for ch in params_text + ",":
+        if ch in "([{":
+            nest += 1
+        elif ch in ")]}":
+            nest -= 1
+        if ch == "," and nest == 0:
+            part = "".join(current).split(":", 1)[0].split("=", 1)[0].strip().lstrip("*")
+            if part and part != "/":
+                m = _PARAM_NAME_RE.match(part)
+                if m:
+                    names.add(m.group(1))
+            current.clear()
+        else:
+            current.append(ch)
+    return names
+
+
+def _count_main_window_tests_in_stripped(stripped: str) -> int:
+    """Count ``test_*`` functions using ``MainWindow`` in already-stripped Python source."""
+
+    lines = stripped.splitlines()
+    mw_callables: set[str] = set(_MAIN_WINDOW_SEED_CALLS)
+
+    # 1. Collect module-level alias assignments (e.g. ``_win = partial(window_with_host, ...)``).
+    top_assigns: list[tuple[str, set[str]]] = []
+    for line in lines:
+        if line and not line[0].isspace():
+            match = _TOP_ASSIGN_RE.match(line)
+            if match:
+                top_assigns.append((match.group(1), set(_PARAM_NAME_RE.findall(match.group(2)))))
+    changed = True
+    while changed:
+        changed = False
+        for target, rhs_names in top_assigns:
+            if target not in mw_callables and (rhs_names & mw_callables):
+                mw_callables.add(target)
+                changed = True
+
+    # 2. Split top-level functions and class methods with their decorators, params and called names.
+    def_positions: list[tuple[int, int, str, bool]] = []
+    pending_fixture_indent: int | None = None
+    in_class = False
+    for idx, line in enumerate(lines):
+        lstripped = line.lstrip(" \t")
+        if not lstripped:
+            continue
+        indent = len(line) - len(lstripped)
+        if indent == 0 and lstripped[0] != "@":
+            in_class = lstripped.startswith("class ")
+            if not lstripped.startswith(("def ", "async def ")):
+                pending_fixture_indent = None
+        if lstripped[0] == "@":
+            if "fixture" in lstripped and re.match(r"@\s*(?:\w+\.)?fixture\b", lstripped):
+                pending_fixture_indent = indent
+            continue
+        if (indent == 0 or (in_class and indent == 4)) and lstripped.startswith(
+            ("def ", "async def ")
+        ):
+            match = _DEF_HEADER_RE.match(line)
+            if match:
+                is_fixture = pending_fixture_indent == indent
+                def_positions.append((idx, indent, match.group("name"), is_fixture))
+                pending_fixture_indent = None
+        elif indent == 0:
+            pending_fixture_indent = None
+
+    num_defs = len(def_positions)
+    helper_funcs: list[tuple[str, bool, set[str], set[str]]] = []
+    test_defs: list[tuple[set[str], str]] = []
+    for pos_idx, (start_idx, indent, name, is_fixture) in enumerate(def_positions):
+        limit = def_positions[pos_idx + 1][0] if pos_idx + 1 < num_defs else len(lines)
+        end_idx = limit
+        for j in range(start_idx + 1, limit):
+            line = lines[j]
+            if not line or line.isspace():
+                continue
+            lstripped = line.lstrip(" \t")
+            cur_indent = len(line) - len(lstripped)
+            if cur_indent <= indent and lstripped[0] not in ")]}":
+                end_idx = j
+                break
+        arg_names = _extract_param_names(lines, start_idx)
+        body_text = "\n".join(lines[start_idx + 1 : end_idx])
+        if name.startswith("test_"):
+            test_defs.append((arg_names, body_text))
+        else:
+            called_names = set(_CALL_NAME_RE.findall(body_text)) if "(" in body_text else set()
+            helper_funcs.append((name, is_fixture, arg_names, called_names))
+
+    mw_fixtures: set[str] = set(_MAIN_WINDOW_SEED_FIXTURES)
+    changed = True
+    while changed:
+        changed = False
+        for name, is_fixture, arg_names, called_names in helper_funcs:
+            if (arg_names & mw_fixtures) or (called_names & mw_callables):
+                if is_fixture and name not in mw_fixtures:
+                    mw_fixtures.add(name)
+                    changed = True
+                if not is_fixture and name not in mw_callables:
+                    mw_callables.add(name)
+                    changed = True
+
+    count = 0
+    for arg_names, body_text in test_defs:
+        if arg_names & mw_fixtures:
+            count += 1
+        elif "(" in body_text and any(c in body_text for c in mw_callables):
+            if set(_CALL_NAME_RE.findall(body_text)) & mw_callables:
+                count += 1
+    return count
+
+
+def _count_main_window_tests_in_source(source: str) -> int:
+    """Count ``test_*`` functions using ``MainWindow`` directly or via local fixtures/helpers."""
+
+    return _count_main_window_tests_in_stripped(_strip_strings_and_comments(source))
+
+
+def test_outside_main_window_test_scanner_tracks_direct_and_fixture_usage() -> None:
+    sample = (
+        "from functools import partial\n"
+        "_win = partial(window_with_host, name='Demo')\n"
+        "@pytest.fixture\n"
+        "def local_window(main_window):\n"
+        "    return main_window\n"
+        "def test_direct(main_window):\n"
+        "    pass\n"
+        "def test_via_fixture(local_window):\n"
+        "    pass\n"
+        "def test_via_alias(tmp_path):\n"
+        "    _win(tmp_path)\n"
+        "def test_comment_only():\n"
+        "    '''Mentions MainWindow and main_window only in a docstring.'''\n"
+        "    assert True\n"
+    )
+    assert _count_main_window_tests_in_source(sample) == 3
+
+
+def test_outside_main_window_tests_do_not_grow() -> None:
+    """Ratchet ``MainWindow`` usage outside ``main_window/``, ``jobs_controller/`` and baselines."""
+
+    seed_tokens = (*_MAIN_WINDOW_SEED_FIXTURES, *_MAIN_WINDOW_SEED_CALLS)
+    actual: dict[str, int] = {}
+    for path in _all_test_files():
+        if not path.name.startswith("test_"):
+            continue
+        rel = path.relative_to(PROJECT_ROOT).as_posix()
+        if (
+            rel.startswith(("tests/app/main_window/", "tests/app/jobs_controller/"))
+            or rel in REGISTERED_BASELINE_MODULES
+            or rel == "tests/test_agent_harness.py"
+        ):
+            continue
+        text = _read_text(path)
+        if not any(token in text for token in seed_tokens):
+            continue
+        stripped = _read_stripped(path)
+        if not any(token in stripped for token in seed_tokens):
+            continue
+        count = _count_main_window_tests_in_stripped(stripped)
+        if count:
+            actual[rel] = count
+
+    new_files = sorted(set(actual) - set(PINNED_OUTSIDE_MAIN_WINDOW_TESTS))
+    assert not new_files, (
+        f"New test file(s) outside main_window/, jobs_controller/ and baselines use MainWindow: "
+        f"{new_files}. Test behaviour through standalone harnesses, controllers or lower layers."
+    )
+    grown = {
+        rel: f"{PINNED_OUTSIDE_MAIN_WINDOW_TESTS[rel]} -> {count}"
+        for rel, count in sorted(actual.items())
+        if count > PINNED_OUTSIDE_MAIN_WINDOW_TESTS[rel]
+    }
+    assert not grown, (
+        f"Outside MainWindow test counts grew: {grown}. Prefer standalone widget/controller "
+        "harnesses or move full-window tests to tests/app/main_window/."
+    )
+    stale = {
+        rel: f"pinned {pinned}, actual {actual.get(rel, 0)}"
+        for rel, pinned in sorted(PINNED_OUTSIDE_MAIN_WINDOW_TESTS.items())
+        if actual.get(rel, 0) < pinned
+    }
+    assert not stale, (
+        f"Outside MainWindow test counts shrank: {stale}. Lower or remove pins in "
+        "PINNED_OUTSIDE_MAIN_WINDOW_TESTS so the ratchet keeps its bite."
+    )
+
+
+def test_layer_test_files_mirror_source_modules_one_to_one() -> None:
+    """Enforce 1:1 ``tests/<layer>/test_<module>.py`` mirroring outside baselines and pins."""
+
+    for baseline in sorted(REGISTERED_BASELINE_MODULES):
+        assert (PROJECT_ROOT / baseline).is_file(), f"Missing baseline module: {baseline}"
+
+    actual: set[str] = set()
+    for layer in LAYER_TEST_PACKAGES:
+        layer_test_dir = TESTS_ROOT / layer
+        layer_src_dir = SOURCE_ROOT / layer
+        for path in sorted(layer_test_dir.rglob("test_*.py")):
+            rel_repo = path.relative_to(PROJECT_ROOT).as_posix()
+            if rel_repo in REGISTERED_BASELINE_MODULES:
+                continue
+            rel = path.relative_to(layer_test_dir)
+            stem = rel.stem.removeprefix("test_")
+            if (
+                not (layer_src_dir / rel.parent / f"{stem}.py").is_file()
+                and not (layer_src_dir / rel.parent / stem / "__init__.py").is_file()
+            ):
+                actual.add(rel_repo)
+
+    new_files = sorted(actual - PINNED_NON_MIRRORING_TEST_FILES)
+    assert not new_files, (
+        f"New non-mirroring test file(s): {new_files}. Place tests in "
+        "tests/<layer>/test_<source_module>.py (or register a cross-workflow baseline in "
+        "REGISTERED_BASELINE_MODULES)."
+    )
+    stale = sorted(PINNED_NON_MIRRORING_TEST_FILES - actual)
+    assert not stale, (
+        f"Non-mirroring test file(s) retired or now mirrored: {stale}. Shrink "
+        "PINNED_NON_MIRRORING_TEST_FILES so the ratchet keeps its bite."
+    )
+
+
+_LOCAL_TEST_FACTORY_FAST_RE = re.compile(
+    r"def[ \t]+(?:"
+    + "|".join(re.escape(name) for name in sorted(LOCAL_TEST_FACTORY_NAMES))
+    + r")\s*\("
+)
+_LOCAL_TEST_FACTORY_RE = re.compile(
+    r"^[ \t]*(?:async[ \t]+)?def[ \t]+("
+    + "|".join(re.escape(name) for name in sorted(LOCAL_TEST_FACTORY_NAMES))
+    + r")\s*\(",
+    re.MULTILINE,
+)
+
+
+def test_local_test_factories_do_not_grow() -> None:
+    """Ratchet local ``_host`` / ``_cubic_host`` / ``_structure`` / ``_make_job`` test helpers."""
+
+    actual: dict[str, tuple[str, ...]] = {}
+    for path in _all_test_files():
+        rel = path.relative_to(PROJECT_ROOT).as_posix()
+        if rel.startswith("tests/support/") or rel == "tests/test_agent_harness.py":
+            continue
+        text = _read_text(path)
+        if not _LOCAL_TEST_FACTORY_FAST_RE.search(text):
+            continue
+        found = tuple(sorted(set(_LOCAL_TEST_FACTORY_RE.findall(_read_stripped(path)))))
+        if found:
+            actual[rel] = found
+
+    new_or_grown = {
+        rel: sorted(set(names) - set(PINNED_LOCAL_TEST_FACTORIES.get(rel, ())))
+        for rel, names in sorted(actual.items())
+        if set(names) - set(PINNED_LOCAL_TEST_FACTORIES.get(rel, ()))
+    }
+    assert not new_or_grown, (
+        f"New local test factory helper(s) duplicating tests/support/: {new_or_grown}. "
+        "Reuse tests/support/structures.py (host_structure) and tests/support/jobs.py (make_job)."
+    )
+    stale = {
+        rel: sorted(set(pinned) - set(actual.get(rel, ())))
+        for rel, pinned in sorted(PINNED_LOCAL_TEST_FACTORIES.items())
+        if set(pinned) - set(actual.get(rel, ()))
+    }
+    assert not stale, (
+        f"Local test factory helper(s) removed: {stale}. Shrink PINNED_LOCAL_TEST_FACTORIES "
+        "so the ratchet keeps its bite."
+    )
+
+
+_SLOW_OR_TIMEOUT_DECORATOR_RE = re.compile(
+    r"^(?P<indent>[ \t]*)@\s*(?:\w+\.)?mark\.(?:slow|timeout)\b"
+)
+_CLASS_DEF_RE = re.compile(r"^(?P<indent>[ \t]*)class[ \t]+(?P<name>Test\w*)\b")
+_TEST_FN_DEF_RE = re.compile(r"^(?P<indent>[ \t]*)(?:async[ \t]+)?def[ \t]+(?P<name>test_\w+)\s*\(")
+
+
+def _marked_slow_or_timeout_nodeids_from_stripped(stripped: str, rel_posix: str) -> set[str]:
+    """Scan stripped Python source for ``@pytest.mark.slow`` / ``@pytest.mark.timeout`` targets."""
+
+    found: set[str] = set()
+    current_class: str | None = None
+    pending_mark_indent: int | None = None
+    for line in stripped.splitlines():
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if indent == 0 and not line.startswith("@"):
+            current_class = None
+        if _SLOW_OR_TIMEOUT_DECORATOR_RE.match(line):
+            pending_mark_indent = indent
+            continue
+        if line.lstrip(" \t").startswith("@"):
+            continue
+        cls_match = _CLASS_DEF_RE.match(line)
+        if cls_match and indent == 0:
+            current_class = cls_match.group("name")
+            if pending_mark_indent == 0:
+                found.add(f"{rel_posix}::{current_class}")
+            pending_mark_indent = None
+            continue
+        fn_match = _TEST_FN_DEF_RE.match(line)
+        if fn_match:
+            if pending_mark_indent == indent:
+                if indent == 0:
+                    found.add(f"{rel_posix}::{fn_match.group('name')}")
+                elif current_class is not None:
+                    found.add(f"{rel_posix}::{current_class}::{fn_match.group('name')}")
+            pending_mark_indent = None
+            continue
+        if pending_mark_indent is not None and indent <= pending_mark_indent:
+            # Decorator argument continuation lines are indented deeper or close with ')'.
+            if not line.lstrip(" \t").startswith((")", "]", "}")):
+                pending_mark_indent = None
+    return found
+
+
+def _marked_slow_or_timeout_nodeids_from_source(source: str, rel_posix: str) -> set[str]:
+    """Scan Python source for ``@pytest.mark.slow`` / ``@pytest.mark.timeout`` targets."""
+
+    return _marked_slow_or_timeout_nodeids_from_stripped(
+        _strip_strings_and_comments(source), rel_posix
+    )
+
+
+def test_slow_marker_scanner_finds_function_and_class_marks() -> None:
+    sample = (
+        "@pytest.mark.slow\n"
+        "def test_top(): pass\n"
+        "class TestGroup:\n"
+        "    @pytest.mark.timeout(0)\n"
+        "    def test_in_class(self): pass\n"
+        "@pytest.mark.slow\n"
+        "class TestWholeSlow:\n"
+        "    def test_member(self): pass\n"
+        'text = "@pytest.mark.slow\\ndef test_fake(): pass"\n'
+    )
+    assert _marked_slow_or_timeout_nodeids_from_source(sample, "tests/sample.py") == {
+        "tests/sample.py::test_top",
+        "tests/sample.py::TestGroup::test_in_class",
+        "tests/sample.py::TestWholeSlow",
+    }
+
+
+def test_slow_and_timeout_marked_tests_are_pinned_with_reasons() -> None:
+    """Every ``@pytest.mark.slow`` / ``@pytest.mark.timeout`` test is documented in ``PINNED_SLOW_TESTS``."""
+
+    empty_reasons = sorted(k for k, v in PINNED_SLOW_TESTS.items() if not v or not v.strip())
+    assert not empty_reasons, f"PINNED_SLOW_TESTS entries require a reason: {empty_reasons}"
+    empty_scope_reasons = sorted(k for k, v in PINNED_SLOW_SCOPES.items() if not v or not v.strip())
+    assert not empty_scope_reasons, (
+        f"PINNED_SLOW_SCOPES entries require a reason: {empty_scope_reasons}"
+    )
+
+    marked: set[str] = set()
+    for path in _all_test_files():
+        rel = path.relative_to(PROJECT_ROOT).as_posix()
+        if rel == "tests/test_agent_harness.py":
+            continue
+        text = _read_text(path)
+        if "mark.slow" not in text and "mark.timeout" not in text:
+            continue
+        marked.update(_marked_slow_or_timeout_nodeids_from_stripped(_read_stripped(path), rel))
+
+    unpinned = sorted(marked - set(PINNED_SLOW_TESTS))
+    assert not unpinned, (
+        f"Unpinned @pytest.mark.slow / @pytest.mark.timeout test(s): {unpinned}. "
+        "Speed them up or document a reason in PINNED_SLOW_TESTS (scripts/check_test_durations.py)."
+    )
+    stale = sorted(set(PINNED_SLOW_TESTS) - marked)
+    assert not stale, (
+        f"PINNED_SLOW_TESTS lists test(s) no longer marked @pytest.mark.slow / timeout: {stale}. "
+        "Remove them from PINNED_SLOW_TESTS so the ratchet keeps its bite."
+    )
+
+
+def _has_time_sleep_call(tree: ast.Module) -> bool:
+    imported_sleep: set[str] = set()
+    time_aliases: set[str] = {"time"}
+    for stmt in _iter_statements(tree):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name == "time":
+                    time_aliases.add(alias.asname or alias.name)
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module == "time":
+            for alias in stmt.names:
+                if alias.name == "sleep":
+                    imported_sleep.add(alias.asname or alias.name)
+    for call in _fast_calls(tree):
+        if (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr == "sleep"
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id in time_aliases
+        ):
+            return True
+        if isinstance(call.func, ast.Name) and call.func.id in imported_sleep:
+            return True
+    return False
+
+
+_TIME_SLEEP_CALL_RE = re.compile(r"\btime\s*\.\s*sleep\s*\(")
+_TIME_IDENT_RE = re.compile(r"\btime\b")
+
+
+def _source_calls_time_sleep(
+    source: str, *, stripped: str | None = None, path: Path | None = None
+) -> bool:
+    """Return whether ``source`` invokes ``time.sleep`` directly or via an import alias."""
+
+    if "sleep" not in source:
+        return False
+    cleaned = _strip_strings_and_comments(source) if stripped is None else stripped
+    if "sleep" not in cleaned:
+        return False
+    if _TIME_SLEEP_CALL_RE.search(cleaned):
+        return True
+    if _TIME_IDENT_RE.search(cleaned):
+        tree = _parse_file(path) if path is not None else _parse(source)
+        return _has_time_sleep_call(tree)
+    return False
+
+
+def test_time_sleep_scanner_flags_direct_and_imported_sleep_and_ignores_strings() -> None:
+    assert _source_calls_time_sleep("import time\ntime.sleep(0.01)\n") is True
+    assert _source_calls_time_sleep("from time import sleep as snooze\nsnooze(0.1)\n") is True
+    assert _source_calls_time_sleep("import time as clock\nclock.sleep(0.1)\n") is True
+    assert _source_calls_time_sleep("import os, time as clock\nclock.sleep(0.1)\n") is True
+    assert _source_calls_time_sleep('script = "import time; time.sleep(10)"\n') is False
+    assert _source_calls_time_sleep("from time import sleep as snooze\n# snooze(0.1)\n") is False
+
+
+def test_tests_do_not_add_new_time_sleep_calls() -> None:
+    """Forbid new ``time.sleep(`` calls under ``tests/`` outside ``PINNED_TEST_SLEEP_FILES``."""
+
+    actual: set[str] = set()
+    for path in _all_test_files():
+        rel = path.relative_to(PROJECT_ROOT).as_posix()
+        if rel == "tests/test_agent_harness.py":
+            continue
+        text = _read_text(path)
+        if "sleep" not in text:
+            continue
+        if _source_calls_time_sleep(text, stripped=_read_stripped(path), path=path):
+            actual.add(rel)
+
+    new_files = sorted(actual - PINNED_TEST_SLEEP_FILES)
+    assert not new_files, (
+        f"New time.sleep() call(s) in tests/: {new_files}. Synchronise deterministically with "
+        "events or tests/support/qt.py:pump_until instead of wall-clock sleeps."
+    )
+    stale = sorted(PINNED_TEST_SLEEP_FILES - actual)
+    assert not stale, (
+        f"time.sleep() removed from {stale}. Shrink PINNED_TEST_SLEEP_FILES so the ratchet "
+        "keeps its bite."
+    )
+
+
+def test_harness_module_has_no_runtime_qt_or_scientific_imports() -> None:
+    """``tests/test_agent_harness.py`` stays AST/filesystem-only without Qt/scientific/mufinder imports."""
+
+    forbidden_roots = frozenset({"PySide6", "numpy", "scipy", "ase", "mufinder"})
+    tree = _parse_file(Path(__file__).resolve())
+    offenders: list[str] = []
+    for node in _iter_statements(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in forbidden_roots:
+                    offenders.append(f"line {node.lineno}: import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in forbidden_roots:
+                offenders.append(f"line {node.lineno}: from {node.module} import ...")
+    assert not offenders, (
+        "tests/test_agent_harness.py must not import Qt, scientific or mufinder modules at runtime:\n"
+        + "\n".join(offenders)
     )

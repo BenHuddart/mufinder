@@ -1158,7 +1158,6 @@ def _start_stuck(ctrl: ClusterController, fake: _FakeRunner, operation: str) -> 
 _STUCK_OPERATIONS = ["connect", "submit", "check", "progress", "exists"]
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize("operation", _STUCK_OPERATIONS)
 def test_shutdown_returns_when_closing_the_connection_frees_a_stuck_worker(
     controller, monkeypatch, operation: str
@@ -1178,7 +1177,6 @@ def test_shutdown_returns_when_closing_the_connection_frees_a_stuck_worker(
     assert ctrl._thread.isFinished()
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize("operation", _STUCK_OPERATIONS)
 def test_shutdown_returns_when_nothing_frees_a_stuck_worker(
     controller, monkeypatch, operation: str
@@ -1217,7 +1215,6 @@ def _items(*job_ids: str) -> list[dict]:
 _NOT_SUBMITTED = cluster_controller.CLOSED_BEFORE_SUBMITTING
 
 
-@pytest.mark.timeout(60)
 def test_closing_reports_the_jobs_a_batch_never_reached(controller, monkeypatch) -> None:
     ctrl, fake = controller
     _quick_shutdown(monkeypatch)
@@ -1235,7 +1232,6 @@ def test_closing_reports_the_jobs_a_batch_never_reached(controller, monkeypatch)
     assert [call for call in fake.calls if call[0] == "submit"] == [("submit", "a")]
 
 
-@pytest.mark.timeout(60)
 def test_a_submit_answered_while_closing_reports_its_scheduler_job(controller, monkeypatch) -> None:
     ctrl, fake = controller
     results = _collect_submit_results(ctrl)
@@ -1254,7 +1250,6 @@ def test_a_submit_answered_while_closing_reports_its_scheduler_job(controller, m
     assert ctrl.results_arrived_while_closing
 
 
-@pytest.mark.timeout(60)
 def test_a_submit_ended_by_closing_the_connection_is_not_reported_failed(
     controller, monkeypatch
 ) -> None:
@@ -1275,7 +1270,6 @@ def test_a_submit_ended_by_closing_the_connection_is_not_reported_failed(
     assert results == []
 
 
-@pytest.mark.timeout(60)
 def test_a_submit_closing_gives_up_on_stays_submitting(controller, monkeypatch) -> None:
     ctrl, fake = controller
     _quick_shutdown(monkeypatch)
@@ -1294,7 +1288,6 @@ def test_a_submit_closing_gives_up_on_stays_submitting(controller, monkeypatch) 
     assert not pump_until(lambda: bool(results), timeout=0.2)
 
 
-@pytest.mark.timeout(60)
 def test_a_batch_step_before_the_submit_cut_off_by_closing_reports_its_error(
     controller, monkeypatch
 ) -> None:
@@ -1315,7 +1308,6 @@ def test_a_batch_step_before_the_submit_cut_off_by_closing_reports_its_error(
     assert not any(call[0] == "submit" for call in fake.calls)
 
 
-@pytest.mark.timeout(60)
 def test_evidence_gathered_after_closing_closed_the_connection_is_dropped(
     controller, monkeypatch
 ) -> None:
@@ -1407,7 +1399,6 @@ def test_a_cancel_failure_arriving_while_closing_is_not_reported(controller, pat
     assert not pump_until(lambda: bool(failures), timeout=0.2)
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize("abort_releases", [True, False], ids=["freed", "still-stuck"])
 def test_closing_reports_the_submit_it_cut_off_and_only_that_one(
     controller, monkeypatch, abort_releases: bool
@@ -1429,7 +1420,6 @@ def test_closing_reports_the_submit_it_cut_off_and_only_that_one(
     assert ctrl.results_arrived_while_closing
 
 
-@pytest.mark.timeout(60)
 def test_a_submit_answered_while_closing_is_not_reported_cut_off(controller) -> None:
     ctrl, fake = controller
     cut_off: list[object] = []

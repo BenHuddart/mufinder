@@ -584,7 +584,6 @@ def _record_busy_dialogs(seen: list[tuple[str, str]]) -> QTimer:
     return timer
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize("frees_on_abort", [True, False], ids=["freed", "still-stuck"])
 def test_closing_while_a_cluster_check_is_stuck_closes_within_the_time_limit(
     visible_project_window: MainWindow,
@@ -674,7 +673,6 @@ def _saved_job(window: MainWindow, label: str) -> Job:
     return next(job for job in saved.jobs.values() if job.label == label)
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     ("ending", "answer", "sent_first"),
     [
@@ -860,7 +858,6 @@ def _dismiss(dialog: QProgressDialog, how: str) -> None:
     QApplication.processEvents()
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     ("wait", "how"),
     [
@@ -995,7 +992,6 @@ def _connect_simulated_cluster(window: MainWindow, monkeypatch: pytest.MonkeyPat
     return runner._ssh
 
 
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize("frees_on_abort", [True, False], ids=["freed", "still-stuck"])
 def test_closing_cuts_off_a_submission_the_dialog_gave_up_on_and_notes_it_on_the_job(
     visible_project_window: MainWindow,
@@ -1044,7 +1040,6 @@ def test_closing_cuts_off_a_submission_the_dialog_gave_up_on_and_notes_it_on_the
         reopened.close()
 
 
-@pytest.mark.timeout(60)
 def test_every_project_write_is_finished_before_a_close_that_gave_up_returns(
     visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1087,7 +1082,6 @@ def test_every_project_write_is_finished_before_a_close_that_gave_up_returns(
     assert _saved_job(window, "not_reached").end_reason == EndReason.SUBMISSION
 
 
-@pytest.mark.timeout(60)
 def test_a_cut_off_submission_keeps_its_note_through_the_next_open(
     visible_project_window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

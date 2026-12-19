@@ -160,3 +160,46 @@ def test_unit_qtwidgets_guard_fails_when_qtwidgets_is_imported() -> None:
         + completed.stderr
     )
     assert "PySide6.QtWidgets was imported" in completed.stderr
+
+
+def test_harness_run_does_not_import_qt_or_scientific_runtime_modules() -> None:
+    """Standalone ``tests/test_agent_harness.py`` runs with zero Qt/scientific/app runtime imports."""
+
+    forbidden = (
+        "PySide6",
+        "PySide6.QtCore",
+        "PySide6.QtWidgets",
+        "numpy",
+        "scipy",
+        "ase",
+        "mufinder.app",
+    )
+    script = (
+        "import os, sys, pytest\n"
+        f"FORBIDDEN = {forbidden!r}\n"
+        "class _NoRuntimeImports:\n"
+        "    @pytest.hookimpl(tryfirst=True)\n"
+        "    def pytest_sessionfinish(self, session, exitstatus):\n"
+        "        loaded = sorted(m for m in FORBIDDEN if sys.modules.get(m) is not None)\n"
+        "        if loaded:\n"
+        "            sys.stdout.flush()\n"
+        "            sys.stderr.write(f'Forbidden runtime imports in harness: {loaded}\\n')\n"
+        "            sys.stderr.flush()\n"
+        "            os._exit(1)\n"
+        "code = pytest.main(\n"
+        "    ['-q', '--no-cov', '-o', 'addopts=', 'tests/test_agent_harness.py'],\n"
+        "    plugins=[_NoRuntimeImports()],\n"
+        ")\n"
+        "if code != 0:\n"
+        "    sys.stdout.flush()\n"
+        "    sys.stderr.flush()\n"
+        "    os._exit(int(code))\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + "\n" + completed.stderr

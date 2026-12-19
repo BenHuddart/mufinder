@@ -4,9 +4,9 @@ These rules bind all coding agents. `tests/test_agent_harness.py` checks this gu
 
 ## What MuFinder is
 
-A PySide6 desktop application for muon stopping-site workflows with CASTEP. A project starts from a host crystal structure
-and moves through supercells, convergence testing, pristine relaxation, UEP screening, site generation, muon relaxation and
-analysis, magnetic fields, quantum corrections and energy barriers. Jobs run locally or on a cluster and are tracked in a job dashboard.
+A PySide6 desktop application for muon stopping-site workflows with CASTEP: host structures, supercells, convergence
+testing, pristine relaxation, UEP screening, site generation, muon relaxation/analysis, magnetic fields, quantum
+corrections and energy barriers, with local/cluster jobs tracked in a job dashboard.
 
 ## Where to read first
 
@@ -29,17 +29,17 @@ analysis, magnetic fields, quantum corrections and energy barriers. Jobs run loc
 1. Branch `feature/*` or `fix/*` off `main`; never commit to `main`.
 2. Find the owning layer and the concern's shared home in `docs/architecture.rst` first.
 3. Change implementation, tests and docs together; a change is incomplete until tests and docs match.
-4. Before review run focused tests, `make lint`, `make harness`, `make docs` and `make test` locally.
-   Only approved autonomous batches may omit local `make test`. Require full CI on the current PR head before merging.
+4. Before review run focused tests, `make lint`, `make harness`, `make docs` and tiered local tests: `make test-unit`
+   for pure non-`app` changes, or full `make test` for `src/mufinder/app/`, `tests/conftest.py` or `tests/support/`
+   changes. Only approved autonomous batches may omit local `make test`. Require full CI on the current PR head before merging.
 5. Open a PR into `main` with a Conventional Commits title (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`).
    Write the body from `.github/PULL_REQUEST_TEMPLATE.md`; `gh pr create --body` does not apply it.
 6. Before renaming or removing persisted fields, aliases or public helpers, read `docs/compatibility_policy.rst` and add a ledger entry.
 
 ## Package layers
 
-Dependencies flow inward: `app` → `services` / `workflow` / `science` → `domain` /
-`castep_io` / `persistence`. Lower layers never import higher ones, and nothing outside
-`mufinder.app` imports Qt widgets. Enforced by `tests/test_agent_harness.py`.
+Dependencies flow inward: `app` → `services` / `workflow` / `science` → `domain` / `castep_io` / `persistence`.
+Lower layers never import higher ones, and nothing outside `mufinder.app` imports Qt widgets (`tests/test_agent_harness.py`).
 
 | Layer | Owns |
 |---|---|
@@ -57,18 +57,10 @@ Every cross-workflow concern has one home under "Shared workflow infrastructure"
 Read it first, extend helpers there in the same PR rather than copying a sibling (`PINNED_DUPLICATED_WIDGET_METHODS`),
 and keep computation, validation and state mutation in `services`, `workflow` or `science` (never a widget or `MainWindow`).
 
-- Job-submitting workflows are `WorkflowJobController` subclasses plus shared-helper widgets; never add
-  `_on_submit_*` / `_materialize_*` handlers to `MainWindow`.
-- Build/wire workflow job tables via `create_workflow_table` and `workflow_table_utils` (barring documented
-  `JOB_TABLE_WIRING_EXCEPTIONS` such as the Job Dashboard); remove rows with jobs through
-  `WorkflowJobController.remove_keys` or `ROW_REMOVAL_HOMES` (e.g. `remove_sweep`); normal submissions defer
-  job creation/writes to `on_accepted` via `plan_jobs` (see `docs/architecture.rst` for continuation rewrites).
-- Shared UI dispatch points (menus, shortcuts, controller/dashboard actions) use `mufinder.app.action_errors`;
-  ordinary Qt slots rely on the `mufinder.main` `sys.excepthook` fallback.
-- Styling lives in `theme.py` (`plot_series_colours`, `page_margins()` and peers): no `#rrggbb` or
-  `background: transparent` stylesheets outside `theme.py` / `splash_screen.py`, and no nonzero literal
-  `setContentsMargins`, `setSpacing` or `setPixelSize` outside `theme.py` (barring pinned ratchets; lower pins as counts fall).
-  Use `controls_scroll_area` / `reading_scroll_area` (no bare `QScrollArea(`) and `export_dialogs.py` / `file_dialogs.py` for save dialogs.
+- Job-submitting workflows are `WorkflowJobController` subclasses plus shared-helper widgets; never add `_on_submit_*` / `_materialize_*` handlers to `MainWindow`.
+- Build/wire workflow job tables via `create_workflow_table` and `workflow_table_utils` (barring documented `JOB_TABLE_WIRING_EXCEPTIONS` such as the Job Dashboard); remove rows with jobs through `WorkflowJobController.remove_keys` or `ROW_REMOVAL_HOMES` (e.g. `remove_sweep`); normal submissions defer job creation/writes to `on_accepted` via `plan_jobs` (`docs/architecture.rst` covers continuation rewrites).
+- Shared UI dispatch points (menus, shortcuts, controller/dashboard actions) use `mufinder.app.action_errors`; ordinary Qt slots rely on the `mufinder.main` `sys.excepthook` fallback.
+- Styling lives in `theme.py` (`plot_series_colours`, `page_margins()` and peers): no `#rrggbb` or `background: transparent` stylesheets outside `theme.py` / `splash_screen.py`, and no nonzero literal `setContentsMargins`, `setSpacing` or `setPixelSize` outside `theme.py` (barring pinned ratchets; lower pins as counts fall). Use `controls_scroll_area` / `reading_scroll_area` (no bare `QScrollArea(`) and `export_dialogs.py` / `file_dialogs.py` for save dialogs.
 - Physical constants live in `mufinder.domain.constants` (from `scipy.constants`, units in names); never type one elsewhere.
 
 ## Standing rules
@@ -110,13 +102,15 @@ and keep computation, validation and state mutation in `services`, `workflow` or
 
 ## Tests
 
-- Tests mirror `src/mufinder/` (`tests/app`, `tests/services`, ...). Reuse factories and fixtures in `tests/support/` and `tests/conftest.py`; do not define local copies.
-- Write behaviour tests through public entry points at the lowest layer that shows the behaviour: `science`, `services` or
-  `workflow` before a widget, a widget before `MainWindow`. No `*_coverage.py` files (close gaps in sibling tests).
-- Every feature covers its normal path, validation and failure modes, and persistence. Add a case to an existing
-  parametrised test before writing a new test; see *Test cost* in `docs/quality_and_automation.rst`.
-- `tests/test_agent_harness.py` enforces the structural and UI rules in `docs/quality_and_automation.rst`
-  (*Agent harness checks*); run `make harness` after changing `AGENTS.md`, UI, layout, text, boundaries or docs.
+- Mirror `src/mufinder/` 1:1 (`tests/<layer>/test_<module>.py`) outside registered baselines; no `*coverage*.py` files.
+- Reuse factories/fixtures in `tests/support/` and `tests/conftest.py` (no local copies); keep fixtures minimal and avoid `time.sleep`.
+- Follow the layer pyramid: test through public entry points in `science`, `services` or `workflow` before a widget, and a standalone
+  widget/controller before `MainWindow` (ratcheted in `tests/test_agent_harness.py`).
+- Cover normal paths, validation/failure modes and persistence. Extend an existing parametrised/subtest case before adding a test;
+  delete superseded point-fix tests when promoting a rule to a baseline or harness; test active legacy read shims in one table-driven
+  `persistence` / `from_json` codec test (delete when retired; zero tests for removed/ignored fields). See *Test cost* in `docs/quality_and_automation.rst`.
+- `tests/test_agent_harness.py` enforces the rules in `docs/quality_and_automation.rst` (*Agent harness checks*); run `make harness`
+  after changing `AGENTS.md`, UI, layout, text, boundaries, tests or docs.
 
 ## Docs
 
@@ -132,7 +126,8 @@ The `Makefile` is the executable definition; run its targets, not the raw comman
 ```bash
 make install                          # dev + scientific-backends extras (or: uv sync --extra dev --extra scientific-backends)
 make test-fast FILES="tests/app/test_convergence_widget.py"   # focused tests, no coverage
-make test                             # full suite, coverage >= 85 %; foreground, at most 4 workers
+make test-unit                        # pure non-app unit suite (--ignore=tests/app -m unit, no coverage)
+make test                             # full suite (-m "not screenshots", coverage >= 85 %; foreground, at most 4 workers)
 make lint                             # ruff check and ruff format --check
 make format                           # ruff format; layout is the tool's, never hand-tuned
 make docs                             # sphinx -W

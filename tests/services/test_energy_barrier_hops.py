@@ -1016,6 +1016,7 @@ def test_a_catalogued_site_on_the_exchange_plane_is_listed_as_a_candidate(
     assert result.sites[own_match.key].name == record.name
 
 
+@pytest.mark.slow
 def test_a_catalogued_site_on_a_hop_longer_than_the_cell_is_taken_on_its_swap_plane(
     tmp_path: Path,
 ) -> None:
@@ -1252,6 +1253,7 @@ def test_no_energy_is_given_once_the_initial_site_is_relaxed_again(
     assert readout.relative_energy_eV is None
 
 
+@pytest.mark.slow
 def test_a_hop_between_images_of_one_site_matches_it_at_both_ends(tmp_path: Path) -> None:
 
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches

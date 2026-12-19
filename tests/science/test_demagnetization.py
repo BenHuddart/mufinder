@@ -875,6 +875,7 @@ def test_photo_plate_of_a_thin_square_is_within_five_thousandths_of_a_percent_of
     assert result.trace == pytest.approx(1.0, abs=1e-12)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("thickness", [0.001, 0.004, 0.02, 0.2, 10.0, 100.0], ids=str)
 def test_photo_plates_of_any_proportions_match_their_closed_forms(thickness: float) -> None:
     square = principal_demagnetizing_tensor(

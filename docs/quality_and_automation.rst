@@ -18,14 +18,21 @@ All implemented and future functionality must satisfy these gates:
 Agent verification
 ~~~~~~~~~~~~~~~~~~
 
-Before review, run focused tests for the affected files with ``make test-fast FILES="…"``
-(or ``make test-unit`` for a fast local feedback loop over pure unit tests),
-then ``make lint``, ``make harness``, ``make docs`` and ``make test`` locally.
+Before review, run focused tests for the affected files with ``make test-fast FILES="…"``,
+followed by ``make lint``, ``make harness``, ``make docs`` and the local test
+tier that matches the diff:
+
+- **Pure non-``app`` changes** (no edits under ``src/mufinder/app/``,
+  ``tests/conftest.py`` or ``tests/support/``): run ``make test-unit``.
+- **App or shared-test-infrastructure changes** (any edit under
+  ``src/mufinder/app/``, ``tests/conftest.py`` or ``tests/support/``): run the
+  full ``make test``.
 
 When the maintainer approves a batch of changes for autonomous execution, agents
 may omit local ``make test`` for each pull request in the batch. All other local
-checks still apply. This exception applies whether the agent stops at draft pull
-requests or has separate permission to merge.
+checks (focused tests, ``make test-unit``, ``make lint``, ``make harness`` and
+``make docs``) still apply. This exception applies whether the agent stops at
+draft pull requests or has separate permission to merge.
 
 Record the focused tests and any omitted local run in the pull request. Report
 CI results and combined coverage separately. Both ``make test`` and CI shards
@@ -51,26 +58,31 @@ README, the pull-request template and CI refer to its targets. Pass
   ``uv sync --extra dev --extra scientific-backends`` is equivalent.
 - ``make test`` runs the full suite (excluding tests marked ``screenshots``,
   matching ``make test-shard``) with the 85 percent coverage gate on four
-  ``pytest-xdist`` workers. Run it in the foreground and keep it at four
-  workers or fewer: each worker loads Qt, and more can exhaust the machine.
-  The gate is ``fail_under`` in ``[tool.coverage.report]``, the one place the
-  threshold is set.
+  ``pytest-xdist`` workers using ``--dist loadscope``. Run it in the foreground
+  and keep it at four workers or fewer: each worker loads Qt, and more can
+  exhaust the machine. The gate is ``fail_under`` in ``[tool.coverage.report]``,
+  the one place the threshold is set.
 - ``make test-unit`` runs the non-``app`` tests marked ``unit`` on
-  ``pytest-xdist`` workers without coverage (``--ignore=tests/app -m unit``) as
-  a fast local unit feedback loop. Because ``tests/conftest.py`` imports Qt and
-  widget helpers lazily, pure unit workers run without importing
-  ``PySide6.QtWidgets``.
-- ``make test-shard SHARD=n SHARDS=m`` runs group ``n`` of ``m`` groups of the
-  suite (``pytest-split``) and writes that group's coverage data to
-  ``.coverage.shard-n`` with no report and no gate. ``make coverage`` combines
-  every ``.coverage.shard-*`` file and enforces the gate. CI runs the suite this
-  way, as eight shards. The shards deselect the tests marked ``screenshots``,
-  which check the rendered documentation screenshots. CI renders those in
-  separate jobs.
+  ``pytest-xdist`` workers (``--dist loadscope``) without coverage
+  (``--ignore=tests/app -m unit``) as a fast local unit feedback loop and the
+  required local test tier for pure non-``app`` changes. Because
+  ``tests/conftest.py`` imports Qt and widget helpers lazily, pure unit workers
+  run without importing ``PySide6.QtWidgets``.
+- ``make test-shard SHARD=n SHARDS=m`` runs group ``n`` of ``m`` contiguous
+  duration-balanced chunks of the suite (``pytest-split`` with
+  ``--splitting-algorithm duration_based_chunks`` and ``--dist loadscope``) and
+  writes that group's coverage data to ``.coverage.shard-n`` with no report and
+  no gate. ``make coverage`` combines every ``.coverage.shard-*`` file and
+  enforces the gate. CI runs the suite this way, as four shards. The shards
+  deselect the tests marked ``screenshots``, which check the rendered
+  documentation screenshots. CI renders those in separate jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
   runs the targeted execution checks listed below. Use ``make test-fast
   FILES="tests/science/test_supercell.py"`` to select specific files.
-- ``make harness`` runs the agent-harness structural tests.
+- ``make harness`` runs the AST- and filesystem-only agent-harness structural
+  and test-policy checks (``tests/test_agent_harness.py``, completing in under
+  1.5 s without importing ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
+  ``mufinder`` modules at runtime).
 - ``make screenshots`` renders the documentation screenshots into
   ``docs/_generated/screenshots`` (see `Documentation screenshots`_), and
   ``make screenshots-shard SHARD=n SHARDS=m`` renders share ``n`` of ``m``.
@@ -154,35 +166,51 @@ Test-suite performance
 
 CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
 
-- **Sharded CI runs.** CI splits the suite into eight groups with
-  ``pytest-split`` and runs each on its own runner, so a CI run takes about an
-  eighth of the suite's run time plus one runner's setup, and waits for its
-  slowest shard. Identical tests run up to about twice as slowly on some
-  runners as on others, so smaller shards also shorten the wait for an unlucky
-  one. Coverage is measured per shard and combined before the gate, so the
+- **Fast-fail lint and four-shard CI runs.** The ``lint`` job runs
+  ``make lint``, ``make harness`` and the ``.test_durations`` cache lookup
+  before ``test-shard`` starts (``needs: lint``), so style, harness and
+  test-policy failures report immediately without booting four test runners.
+  CI splits the suite into four contiguous duration-balanced chunks with
+  ``pytest-split`` and runs each on its own runner, so a CI run takes about a
+  quarter of the suite's run time plus one runner's setup and waits for its
+  slowest shard. System library installation checks ``dpkg -s`` for each
+  package first and skips ``apt-get`` when all required libraries are already
+  present. Coverage is measured per shard and combined before the gate, so the
   threshold applies to the whole suite exactly as in ``make test``. Each shard
   uploads its ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact,
-  and the ``tests`` job deletes them once the gate passes (see `Automation policy`_).
-- **Recorded durations.** ``--splitting-algorithm least_duration`` balances
-  the groups by each test's recorded duration, read from ``.test_durations``;
-  a test with no recorded duration counts as the average. The
-  ``test-durations`` job picks the newest ``test-durations-*`` entry of the
-  GitHub Actions cache once per run, and every shard restores that entry, so
-  all eight split from the same file (a shard whose entry has gone fails rather
-  than split differently). Each shard records the durations of the tests it
-  ran (``--store-durations --clean-durations``) and uploads them in its
-  ``coverage-shard-n`` artifact. For tests with subtests the controller
-  records setup, the entire parent call and teardown once. The parent call
-  already includes its subtests, whose individual times remain in pytest's
-  reports but do not add to the shard estimate.
-  On ``main`` the ``tests`` job merges the eight parts into one file and saves
-  it to the cache, so every run on ``main`` refreshes the durations and pull
-  requests read ``main``'s. With no file, as for ``make test-shard`` run
-  locally or when the cache is empty, the split goes by test count.
-- **Work-stealing workers.** ``make test`` and ``make test-shard`` run
-  ``pytest-xdist`` with ``--dist worksteal``: an idle worker takes queued tests
-  from a busy one, so a handful of slow tests at the end does not leave one
-  worker running alone.
+  and the ``tests`` job deletes them once the gate passes (see
+  `Automation policy`_).
+- **Recorded durations and budget enforcement.**
+  ``--splitting-algorithm duration_based_chunks`` partitions the suite into
+  contiguous duration-balanced chunks read from ``.test_durations`` so
+  test-module and ``Test*``-class locality is preserved for ``--dist loadscope``;
+  a test with no recorded duration counts as the average. The ``lint`` job
+  looks up the newest duration cache once per run with branch-first fallback
+  (``test-durations-<ref>-`` → ``test-durations-main-`` → ``test-durations-``),
+  and every shard restores that exact key so all four split from the same file
+  (a shard whose entry has gone fails rather than split differently). Each
+  shard records the durations of the tests it ran (``--store-durations
+  --clean-durations``) and uploads them in its ``coverage-shard-n`` artifact.
+  For tests with subtests the controller records setup, the entire parent call
+  and teardown once. The parent call already includes its subtests, whose
+  individual times remain in pytest's reports but do not add to the shard
+  estimate. The ``tests`` job always merges all four shard duration files into
+  one ``.test_durations`` file and runs ``scripts/check_test_durations.py``
+  even if the combined coverage gate fails, writing a Top-20 slowest-tests and
+  Top-10 slowest-scopes Markdown table to ``$GITHUB_STEP_SUMMARY`` and failing
+  CI if either coverage falls below the gate or any unlisted test exceeds
+  ``6.0 s`` (or unlisted ``loadscope`` scope exceeds ``60.0 s``). When both
+  gates pass, it saves a branch-scoped cache entry on ``main``, on
+  ``workflow_dispatch``, or whenever at least 20 percent of collected nodeids
+  were missing from the restored cache. With no file, as for ``make test-shard``
+  run locally or when the cache is empty, the split goes by test count.
+- **Scope-local workers.** ``make test``, ``make test-unit`` and
+  ``make test-shard`` run ``pytest-xdist`` with ``--dist loadscope``, keeping
+  each test module (and each ``Test*`` class inside a module) on one worker so
+  module-scoped fixtures and AST caches are not rebuilt across workers. Large
+  test modules group independent tests into three or four ``Test*`` classes so
+  ``loadscope`` spreads them across all four runner vCPUs well below the
+  ``60.0 s`` per-scope CI budget.
 - **``uv`` installs.** CI installs from ``uv.lock`` with
   ``uv sync --locked`` and a cached ``uv`` download store, which takes seconds
   where ``pip`` took close to a minute per job. ``--locked`` fails the job when
@@ -214,9 +242,12 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   skip per-test ``QSettings`` switching, Qt widget teardown, and widget-module
   imports. Each test's isolated catalog directory under a worker-local
   temporary root is allocated lazily with ``mkdtemp`` only when
-  ``_app_data_directory()`` is called. The harness shares read-only syntax
-  trees keyed by source text between checks and releases them at module
-  teardown.
+  ``_app_data_directory()`` is called. ``tests/test_agent_harness.py`` carries
+  ``pytest.mark.xdist_group("harness")``, caches file text and read-only syntax
+  trees by ``Path`` across checks, scopes literal Qt style AST walks to
+  ``src/mufinder/app``, skips Qt/schema/settings fixture imports during
+  standalone harness runs (zero ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
+  ``mufinder`` runtime imports), and releases its caches on module exit.
 - **Theme restoration.** Tests that use ``restore_app_theme`` save the
   application's style before changing it. The per-test Qt cleanup deletes
   the test's windows before restoring that style, so Qt does not restyle
@@ -265,26 +296,43 @@ Test cost
   (``test_job_table_baseline.py``, ``test_parameter_dialog_baseline.py``,
   ``test_keyboard_baseline.py``, ``test_accessible_names.py`` and
   ``test_plot_canvas_layout.py``); keep per-widget and per-window suites focused
-  on workflow-specific behaviour rather than repeating baseline clauses.
+  on workflow-specific behaviour rather than repeating baseline clauses. When a
+  rule is promoted into a baseline suite or ``tests/test_agent_harness.py``,
+  delete the superseded point-fix tests in the same pull request.
+- Test active compatibility read shims in one table-driven codec test at the
+  ``persistence`` or ``from_json`` boundary and delete those cases when the
+  shim retires; do not add tests for removed or silently ignored fields (see
+  :doc:`/compatibility_policy`, Regression-test lifecycle).
+- Synchronise asynchronously with deterministic events or
+  ``tests/support/qt.py:pump_until`` rather than ``time.sleep``
+  (``PINNED_TEST_SLEEP_FILES`` forbids new ``time.sleep`` calls in ``tests/``).
 - The energy-barrier drift tests check the full direction-and-magnitude matrix
   directly against ``cell_host_drift`` and run the downstream Voronoi and IDPP
   invariance check on one generic non-axial differential drift per host, charge
   state and site pair.
 - A test that needs more than about a second locally says why in a comment,
   and uses the smallest structure and grid that still shows the behaviour.
-- ``--timeout=60`` in ``[tool.pytest.ini_options]`` is the per-test limit: a
-  test that runs longer fails with a stack dump. The screenshot-rendering test
-  turns it off and limits its renderer by the number of scenes instead. CI
-  runners are about three times slower than a typical development machine, so
-  keep a test well under that locally. The *Slow-test report* above lists the
-  slowest tests of each CI shard.
+- ``--timeout=30`` in ``[tool.pytest.ini_options]`` is the hard per-test limit:
+  a test that runs longer fails with a stack dump. The screenshot-rendering
+  test turns it off (``@pytest.mark.timeout(0)``) and limits its renderer by
+  the number of scenes instead. Tests that genuinely require more than ``3 s``
+  locally (or ``6 s`` on CI) carry ``@pytest.mark.slow`` and a documented
+  reason in ``PINNED_SLOW_TESTS`` (``scripts/check_test_durations.py``). CI
+  runs ``scripts/check_test_durations.py`` on the merged durations and fails if
+  any unlisted test exceeds ``6.0 s`` or any unlisted ``loadscope`` scope
+  exceeds ``60.0 s``. The *Slow-test report* above lists the slowest tests of
+  each CI shard, and the ``tests`` job writes the merged Top-20 tests and
+  Top-10 scopes summary to ``$GITHUB_STEP_SUMMARY``.
 
 Test layout
 -----------
 
-Tests mirror ``src/mufinder/``: each package has a test package of the same
-name (``tests/app``, ``tests/domain``, ``tests/services``, ``tests/workflow``
-and so on), and ``tests/setup`` holds the tests of the top-level modules
+Tests mirror ``src/mufinder/`` 1:1: each layer package has a test package of
+the same name (``tests/app``, ``tests/domain``, ``tests/services``,
+``tests/workflow`` and so on) with one ``test_<module>.py`` per source module
+outside ``REGISTERED_BASELINE_MODULES``, ``tests/scripts`` mirrors ``scripts/``
+(for example ``tests/scripts/test_check_test_durations.py``), and
+``tests/setup`` holds the tests of the top-level modules
 (``main``, ``cluster_setup``, ``branding`` and the version metadata). The
 structural tests in ``tests/test_agent_harness.py``, the golden-input rendering
 test, the settings-isolation guard and ``tests/conftest.py`` stay at the top
@@ -874,8 +922,10 @@ local images it renders each example with ``--example`` in its own process,
 with a timeout proportional to its
 scene count; that process shares the example's scenes between its ``--jobs``
 workers, and ``pytest-xdist`` spreads the examples across test workers. These
-render tests carry the ``screenshots`` marker, which ``make test`` runs and
-``make test-shard`` deselects. The renderer rejects a grab under 64
+render tests carry the ``screenshots`` marker, which both ``make test``
+and ``make test-shard`` deselect; run
+``make test-fast FILES="tests/docs/test_docs_screenshots.py"`` to exercise them
+locally. The renderer rejects a grab under 64
 pixels in either dimension or with a single colour in a 64 by 64 pixel sample.
 Small text dialogs can compress well, so the tests decode each saved image
 and check its dimensions independently of the WebP file size.
@@ -1134,8 +1184,9 @@ The harness tests currently verify:
   :class:`~mufinder.domain.workflows.StageSpec` in ``mufinder.domain.workflows``,
   and every ``calc_type`` declared on a ``WorkflowJobController`` subclass
   (``calc_types``, ``planned_calc_type``, ``job_calc_type``,
-  ``definition_calc_type``) is registered in ``mufinder.domain.workflows`` under
-  its stage.
+  ``definition_calc_type``) is resolved statically from the controller ASTs
+  (with zero Qt or ``mufinder.app`` runtime imports) and verified to be
+  registered in ``mufinder.domain.workflows`` under its stage.
 - ``src/mufinder/app/jobs_controller.py`` does not import or reference
   ``*_CALC_TYPE`` / ``*_CALC_TYPES`` constants, embed workflow ``castep_*``
   string literals, or compare/match on ``.calc_type`` directly; workflow-specific
@@ -1269,8 +1320,29 @@ The harness tests currently verify:
   ``MU_N``, ``HBAR``, ``ANGSTROM_TO_M``, ...). This catches a redefinition the
   value check cannot see, such as ``MU0_OVER_4PI = 1e-7``.
 - Only ``mufinder.domain.constants`` imports ``scipy.constants`` or ``ase.units``.
-- The ``*_coverage.py`` test files match a pinned list that may only shrink;
-  coverage gaps are closed in the module's own test file.
+- No ``*coverage*.py`` file may exist anywhere under ``tests/`` (zero
+  tolerance); coverage gaps are closed with behaviour tests in the owning
+  module's test file.
+- Test-pyramid and repository test-policy ratchets (each may only shrink):
+
+  - ``PINNED_MAIN_WINDOW_DIR_TESTS`` pins the exact ``def test_*`` count in
+    ``tests/app/main_window/`` so new behaviour tests go to lower layers or
+    standalone harnesses instead of growing full-window suites.
+  - ``PINNED_OUTSIDE_MAIN_WINDOW_TESTS`` pins per-file ``MainWindow`` fixture
+    or constructor usage outside ``tests/app/main_window/``,
+    ``tests/app/jobs_controller/`` and ``REGISTERED_BASELINE_MODULES``.
+  - ``PINNED_NON_MIRRORING_TEST_FILES`` enforces 1:1
+    ``tests/<layer>/test_<source_module>.py`` mirroring for every layer package
+    outside ``REGISTERED_BASELINE_MODULES``.
+  - ``PINNED_LOCAL_TEST_FACTORIES`` pins test files outside ``tests/support/``
+    that define local ``_host``, ``_cubic_host``, ``_structure`` or
+    ``_make_job`` helpers duplicating ``tests/support/``.
+  - ``PINNED_SLOW_TESTS`` and ``PINNED_SLOW_SCOPES`` (shared with
+    ``scripts/check_test_durations.py``) require a documented non-empty reason
+    for every ``@pytest.mark.slow`` or ``@pytest.mark.timeout(...)`` mark in
+    ``tests/``, and fail if any pinned entry loses its mark.
+  - ``PINNED_TEST_SLEEP_FILES`` forbids new ``time.sleep(`` calls under
+    ``tests/`` outside the pinned file set.
 - ``.github/PULL_REQUEST_TEMPLATE.md`` keeps its section headings and
   ``AGENTS.md`` still points to it.
 - Source, test, and docs trees do not track Python bytecode artifacts that can
@@ -1291,15 +1363,24 @@ The repository follows GitHub Flow, and its automation is split across
 continuous integration and tag-driven publishing:
 
 - Pull requests into ``main`` (and pushes to ``main`` after merge) run the full
-  quality gates:
+  quality gates under the required branch-protection check names ``lint``,
+  ``tests`` and ``docs``:
 
-  - ``make lint``: ``ruff check`` and ``ruff format --check`` (see `Code
-    formatting`_)
-  - ``make test-shard SHARD=n SHARDS=8 PYTEST_WORKERS=auto`` on eight runners,
-    each distributed with ``pytest-xdist`` using ``--dist worksteal``, then
-    ``make coverage`` in the required ``tests`` job, which combines the shards'
-    coverage data and enforces the threshold. ``tests`` fails if any shard
-    fails.
+  - ``lint``: runs ``make lint`` (``ruff check`` and ``ruff format --check``;
+    see `Code formatting`_), ``make harness`` (AST/filesystem structural and
+    test-policy checks), and the branch-first ``.test_durations`` cache lookup
+    before any test shard starts.
+  - ``test-shard`` (``needs: lint``): runs
+    ``make test-shard SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners
+    using ``--splitting-algorithm duration_based_chunks`` and
+    ``--dist loadscope``, then ``tests`` combines coverage with
+    ``make coverage``, merges shard durations, runs
+    ``scripts/check_test_durations.py`` (writing the Top-20 tests / Top-10
+    scopes summary to ``$GITHUB_STEP_SUMMARY`` and enforcing the ``6.0 s``
+    test and ``60.0 s`` scope budgets), and saves the branch-scoped duration
+    cache on ``main``, ``workflow_dispatch``, or when at least 20 percent of
+    collected nodeids were absent from the restored cache. ``tests`` fails if
+    ``lint`` or any shard fails.
   - ``make screenshots-shard SHARD=n SHARDS=4`` in four ``docs-screenshots``
     jobs, each skipped when its share is cached (see `When the renderer
     runs`_), then ``make docs`` in the required ``docs`` job: the ``sphinx``

@@ -165,6 +165,7 @@ def test_the_renderer_cli_refuses_an_invalid_scene_timeout_without_loading_qt() 
     )
 
 
+@pytest.mark.slow
 def test_an_empty_example_name_is_refused(tmp_path: Path) -> None:
     env = {**os.environ, "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path)}
     completed = subprocess.run(
@@ -182,6 +183,7 @@ def test_an_empty_example_name_is_refused(tmp_path: Path) -> None:
     assert list(tmp_path.glob("mufinder-screenshots-*")) == []
 
 
+@pytest.mark.slow
 def test_running_as_module_cleans_up_its_scratch_directory(tmp_path: Path) -> None:
     env = {**os.environ, "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path)}
     completed = subprocess.run(
@@ -319,6 +321,7 @@ render.remove_scratch()
 """
 
 
+@pytest.mark.slow
 def test_settling_deletes_what_the_event_loop_would_have_deleted(tmp_path: Path) -> None:
     # A widget given to ``deleteLater`` is gone before the running application
     # handles its next event. A scene that kept it alive past a settle would

@@ -43,9 +43,12 @@ Read anything you need to. Report a problem only when it is one of these:
    not do.
 5. **Not what it says.** The change does not do what its description claims.
 6. **More than was asked.** Code, options, guards or text that the stated change does not
-   need, or a new widget or main-window test for behaviour a lower-layer test already
-   decides.
-7. **Poor scaling.** See *Performance* below.
+   need; a new widget or `MainWindow` test for behaviour a lower-layer or standalone-harness
+   test already decides; per-widget or per-window tests duplicating a shared baseline or
+   harness rule; or superseded point-fix tests left behind when a rule is promoted into a
+   baseline or harness.
+7. **Poor scaling.** See *Performance* below (including oversized test fixtures or
+   `time.sleep` waits in tests).
 
 Do not report:
 
@@ -128,7 +131,10 @@ size at which it matters (number of sites, atoms in the supercell, hops, jobs):
 
 - makes the cost grow faster than the input on a project of realistic size;
 - repeats on every refresh, repaint or keystroke work that could be done once;
-- runs work that grows with the project on the GUI thread.
+- runs work that grows with the project on the GUI thread;
+- slows the test suite with oversized structures, grids or fixtures (such as building a full
+  `MainWindow` where a lower-layer or standalone harness suffices), or introduces wall-clock
+  `time.sleep` waits instead of deterministic synchronisation (`Event`, `pump_until`).
 
 Measure before fixing. An interaction that stays under about 200 ms on a realistic project
 needs no change. When a fix is needed, do less work first; add a cache or a thread only if

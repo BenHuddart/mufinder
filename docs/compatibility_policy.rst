@@ -6,6 +6,22 @@ shims so older projects, tests, and user workflows continue to load while the
 workflow model evolves. New aliases should be added only when they protect a
 saved-project migration path or a documented public import path.
 
+Regression-test lifecycle
+-------------------------
+
+Compatibility shims follow a strict test lifecycle so legacy coverage stays
+compact and retires with the code it guards:
+
+- **Active read-side shims** (payload migrations, legacy field mappings, and
+  read-only aliases retained for opening older saved projects) are tested in
+  one table-driven codec test at the ``persistence`` or ``from_json`` boundary
+  rather than through widget or ``MainWindow`` tests. Delete the corresponding
+  cases in the same pull request that retires the shim.
+- **Removed or ignored entries** — ledger entries marked *"Removed; no
+  compatibility shim needed"* or *"Retired fields, ignored"* (fields silently
+  dropped on load with no active translation) — carry zero dedicated regression
+  tests.
+
 Compatibility ledger
 --------------------
 
