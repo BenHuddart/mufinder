@@ -673,3 +673,24 @@ def test_hover_note_is_not_drawn_while_its_point_is_outside_the_panel(qapp, plai
 def test_hover_note_refuses_a_placement_of_its_own(qapp, plain_canvas, keyword) -> None:
     with pytest.raises(TypeError, match=keyword):
         add_hover_annotation(plain_canvas.figure.axes[0], "Point", xy=(1.0, 1.0), **{keyword: 5})
+
+
+def test_hover_note_flips_left_clear_of_an_outside_right_legend(qapp, plain_canvas) -> None:
+    axes = plain_canvas.figure.axes[0]
+    axes.lines[0].set_label("Series A")
+    legend = axes.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0))
+    plain_canvas.draw()
+
+    note = add_hover_annotation(
+        axes, "Cutoff: 700 eV\nEnergy: -100.1 eV", xy=(1.95, 3.8), bbox=plot_badge_box(pad=0.3)
+    )
+    plain_canvas.draw()
+    renderer = plain_canvas.get_renderer()
+    note_box = hover_note_box(note, renderer)
+    legend_box = legend.get_window_extent(renderer)
+    point_x, _point_y = axes.transData.transform((1.95, 3.8))
+
+    assert box_inside(note_box, plain_canvas.figure.bbox)
+    assert note_box.x1 < point_x
+    assert note_box.x1 < legend_box.x0
+    assert not note_box.overlaps(legend_box)

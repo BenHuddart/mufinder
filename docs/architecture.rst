@@ -4210,8 +4210,10 @@ Rules for plot widgets:
   rule: beside its point with a small fixed gap, up and right of it
   (``HOVER_NOTE_OFFSET``); on an axis where that side has no room within the
   figure it flips to the opposite side of the point, and if it still does not
-  fit it slides along until it does. The boundary is the whole figure, not the
-  note's panel; the note is a figure artist drawn above every panel and legend
+  fit it slides along until it does. The boundary is the whole figure except
+  that any visible legend placed outside the right edge of its panel caps the
+  right boundary so the note flips left instead of covering the legend; the
+  note is a figure artist drawn above every panel and legend
   (``HOVER_NOTE_ZORDER``) and takes no part in the layout, so showing it moves
   no panel. Callers style the text only. A canvas from ``create_plot_canvas``
   hides every such note while it saves an image, from any toolbar or

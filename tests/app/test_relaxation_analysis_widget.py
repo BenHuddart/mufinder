@@ -2062,3 +2062,105 @@ def test_relaxation_analysis_tree_foregrounds_follow_theme_preserving_selection_
     finally:
         widget.shutdown()
         widget.close()
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_add_dialog_checkbox_cell_shows_focus_on_indicator_without_sliver(
+    designed_text_scale, restore_app_theme, mode: str
+) -> None:
+    """Cell (0, 0) paints no focus sliver beside the checkbox while keeping indicator focus on Ctrl+Down."""
+
+    from PySide6.QtGui import QColor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+
+    qapp = designed_text_scale
+    theme_module.apply_theme(qapp, mode)
+    sources = [
+        CompletedRelaxationAnalysisSource(
+            job_id=uuid4(),
+            job_label=label,
+            charge_state="positive_muon",
+            structure_id=uuid4(),
+            site_id=None,
+            folded_fractional_position=pos,
+            total_energy_ev=energy,
+        )
+        for label, pos, energy in (
+            ("mu_site_1", (0.25, 0.25, 0.25), -100.5),
+            ("mu_site_2", (0.50, 0.50, 0.50), -100.2),
+        )
+    ]
+    dialog = RelaxationAnalysisJobDialog(
+        title="Add completed relaxations",
+        sources=sources,
+    )
+    try:
+        dialog.show()
+        qapp.processEvents()
+        table = dialog._table
+        index0 = table.model().index(0, dialog._CHECK_COLUMN)
+        cell0_rect = table.visualRect(index0)
+        image0 = table.viewport().grab(cell0_rect).toImage()
+        palette = theme_module.current_palette()
+        surface = QColor(palette.bg_surface)
+        accent = QColor(palette.accent)
+
+        # The empty strip to the right of the checkbox indicator has no focus sliver.
+        strip_left = max(0, image0.width() - 8)
+        for y in range(2, max(2, image0.height() - 2)):
+            for x in range(strip_left, image0.width() - 1):
+                color = image0.pixelColor(x, y)
+                assert abs(color.red() - surface.red()) <= 8
+                assert abs(color.green() - surface.green()) <= 8
+                assert abs(color.blue() - surface.blue()) <= 8
+
+        # Move focus with Ctrl+Down without changing selection: row 1's indicator gets focus cue.
+        table.setFocus()
+        qapp.processEvents()
+        QTest.keyClick(table, Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)
+        qapp.processEvents()
+        assert table.currentRow() == 1
+        assert table.selectedIndexes() == []
+
+        index1 = table.model().index(1, dialog._CHECK_COLUMN)
+        cell1_rect = table.visualRect(index1)
+        image1 = table.viewport().grab(cell1_rect).toImage()
+        opt = QStyleOptionViewItem()
+        opt.initFrom(table)
+        opt.rect = cell1_rect
+        opt.features |= QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
+        opt.checkState = Qt.CheckState.Unchecked
+        indicator = table.style().subElementRect(
+            QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, table
+        )
+        local_ind = indicator.translated(-cell1_rect.topLeft())
+        ring_box = local_ind.adjusted(-2, -2, 2, 2)
+        accent_pixels = 0
+        for y in range(max(0, ring_box.top()), min(image1.height(), ring_box.bottom() + 1)):
+            for x in range(max(0, ring_box.left()), min(image1.width(), ring_box.right() + 1)):
+                color = image1.pixelColor(x, y)
+                if (
+                    abs(color.red() - accent.red()) <= 25
+                    and abs(color.green() - accent.green()) <= 25
+                    and abs(color.blue() - accent.blue()) <= 25
+                ):
+                    accent_pixels += 1
+        assert accent_pixels >= 20
+
+        # Empty strip to the right of row 1's checkbox still stays clean.
+        alt_surface = QColor(palette.bg_surface_alt)
+        for y in range(2, max(2, image1.height() - 2)):
+            for x in range(strip_left, image1.width() - 1):
+                color = image1.pixelColor(x, y)
+                assert abs(color.red() - alt_surface.red()) <= 8
+                assert abs(color.green() - alt_surface.green()) <= 8
+                assert abs(color.blue() - alt_surface.blue()) <= 8
+
+        # Space toggles the focused row (row 1).
+        QTest.keyClick(table, Qt.Key.Key_Space)
+        qapp.processEvents()
+        assert table.item(1, dialog._CHECK_COLUMN).checkState() == Qt.CheckState.Checked
+        assert table.item(0, dialog._CHECK_COLUMN).checkState() == Qt.CheckState.Unchecked
+    finally:
+        dialog.close()

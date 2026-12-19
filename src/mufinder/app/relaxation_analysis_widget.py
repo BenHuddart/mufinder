@@ -7,9 +7,11 @@ from collections.abc import Callable, Mapping, Sequence
 from uuid import UUID
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -23,6 +25,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidgetItem,
     QTabWidget,
     QTreeWidget,
@@ -52,6 +57,7 @@ from mufinder.app.relaxation_clustering_dialog import (
 )
 from mufinder.app.text_editing import refresh_line_edit
 from mufinder.app.theme import (
+    RADIUS,
     cluster_color_map,
     current_palette,
     form_spacing,
@@ -60,6 +66,7 @@ from mufinder.app.theme import (
     status_brush,
     style_hint_text,
     style_warning_text,
+    text_on_accent,
     use_tabbed_table_corners,
 )
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
@@ -145,6 +152,45 @@ class _EqualInitialHorizontalSplitter(QSplitter):
         self._schedule_equal_initial_sizes()
 
 
+class _CheckboxColumnDelegate(QStyledItemDelegate):
+    """Draw the focus cue around the checkbox indicator instead of Fusion's empty-text sliver."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        had_focus = bool(opt.state & QStyle.StateFlag.State_HasFocus)
+        opt.state &= ~QStyle.StateFlag.State_HasFocus
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        if not had_focus:
+            return
+        indicator = style.subElementRect(
+            QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, widget
+        )
+        if not indicator.isValid() or indicator.isEmpty():
+            return
+        palette = current_palette()
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if selected:
+            ring = QRectF(indicator).adjusted(-1.5, -1.5, 1.5, 1.5)
+            painter.setPen(QPen(QColor(text_on_accent(palette)), 1.5))
+            painter.drawRoundedRect(ring, RADIUS.control + 1.5, RADIUS.control + 1.5)
+        else:
+            if opt.checkState != Qt.CheckState.Unchecked:
+                keyline = QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5)
+                painter.setPen(QPen(QColor(palette.bg_surface), 1.0))
+                inner_radius = max(0.0, RADIUS.control - 0.5)
+                painter.drawRoundedRect(keyline, inner_radius, inner_radius)
+            ring = QRectF(indicator).adjusted(-1.0, -1.0, 1.0, 1.0)
+            painter.setPen(QPen(QColor(palette.accent), 2.0))
+            painter.drawRoundedRect(ring, RADIUS.control + 1.0, RADIUS.control + 1.0)
+        painter.restore()
+
+
 class RelaxationAnalysisJobDialog(QDialog):
     """Select completed relaxations to add to one analysis workspace."""
 
@@ -178,6 +224,9 @@ class RelaxationAnalysisJobDialog(QDialog):
             default_resize_mode=QHeaderView.ResizeMode.Interactive,
             stretch_last_section=False,
             accessible_name=title,
+        )
+        self._table.setItemDelegateForColumn(
+            self._CHECK_COLUMN, _CheckboxColumnDelegate(self._table)
         )
         self._build_layout()
         self._populate()
