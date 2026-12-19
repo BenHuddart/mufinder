@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from matplotlib.figure import Figure
 
 from mufinder.app.atomic_structure_viewer import (
     AtomicStructureViewer,
@@ -22,11 +21,7 @@ from mufinder.app.atomic_structure_viewer import (
     _build_pyvista_spin_arrow_mesh,
     _CameraState,
     _GHOST_ATOM_ALPHA,
-    _draw_atom_spheres,
-    _draw_spin_arrows,
-    _draw_split_bond_cylinder,
-    _plot_cylinder_segment,
-    _set_equal_limits,
+    _compute_limits,
     _spin_arrow_layout,
     _ViewerIsosurfaceSpec,
     _ViewerPointOverlaySpec,
@@ -64,22 +59,6 @@ def _set_slice_planes_hiding_second_atom(viewer) -> None:
         ]
     )
     viewer.set_hide_atoms_in_front_of_planes(True)
-
-
-def test_atomic_structure_viewer_spin_arrow_geometry_is_centered() -> None:
-    figure = Figure()
-    axis = figure.add_subplot(projection="3d")
-
-    points = _draw_spin_arrows(
-        axis,
-        positions=np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], dtype=float),
-        radii=np.array([0.6, 0.45], dtype=float),
-        spins=np.array([1.2, -0.8], dtype=float),
-    )
-
-    assert points.shape == (4, 3)
-    assert np.any(points[:, 2] > 0.0)
-    assert np.any(points[:, 2] < 1.0)
 
 
 _ARROW_POSITIONS = np.array(
@@ -157,67 +136,13 @@ def test_spin_arrow_mesh_is_none_without_a_moment() -> None:
     assert _build_pyvista_spin_arrow_mesh(pv, layout) is None
 
 
-def test_split_bond_cylinder_draws_two_half_segments_with_per_atom_colors() -> None:
-    class DummyAxis:
-        def __init__(self) -> None:
-            self.calls: list[dict[str, object]] = []
+def test_compute_limits_include_atom_radii_to_avoid_clipping() -> None:
+    positions = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+    radii = np.array([0.5, 0.9])
 
-        def plot_surface(self, x, y, z, **kwargs) -> object:
-            self.calls.append({"x": x, "y": y, "z": z, "kwargs": kwargs})
-            return object()
+    limits = _compute_limits(positions, atom_radii=radii, margin=0.0)
 
-    axis = DummyAxis()
-    start_color = np.array([0.1, 0.2, 0.3], dtype=float)
-    end_color = np.array([0.8, 0.4, 0.1], dtype=float)
-
-    segments = _draw_split_bond_cylinder(
-        axis,
-        start=np.array([0.0, 0.0, 0.0], dtype=float),
-        end=np.array([1.6, 0.0, 0.0], dtype=float),
-        start_color=start_color,
-        end_color=end_color,
-        radius=0.12,
-        alpha=0.47,
-        resolution=11,
-    )
-
-    assert segments == 2
-    assert len(axis.calls) == 2
-    assert np.allclose(axis.calls[0]["kwargs"]["color"], start_color)
-    assert np.allclose(axis.calls[1]["kwargs"]["color"], end_color)
-    assert axis.calls[0]["kwargs"]["alpha"] == pytest.approx(0.47)
-    assert axis.calls[1]["kwargs"]["alpha"] == pytest.approx(0.47)
-
-
-def test_set_equal_limits_include_atom_radii_to_avoid_clipping() -> None:
-    figure = Figure()
-    axis = figure.add_subplot(projection="3d")
-
-    positions = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]], dtype=float)
-    radii = np.array([0.5, 0.9], dtype=float)
-
-    _set_equal_limits(axis, positions, atom_radii=radii, margin=0.0)
-
-    x_min, x_max = axis.get_xlim()
-    y_min, y_max = axis.get_ylim()
-    x_span = x_max - x_min
-    y_span = y_max - y_min
-    assert x_min <= -0.5
-    assert x_max >= 2.9
-    assert y_min < 0.0 < y_max
-    assert x_span > y_span
-
-
-def test_set_equal_limits_preserves_isotropic_box_aspect_in_wide_viewport() -> None:
-    figure = Figure(figsize=(11.0, 5.0))
-    axis = figure.add_axes([0.0, 0.0, 1.0, 1.0], projection="3d")
-
-    positions = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], dtype=float)
-    _set_equal_limits(axis, positions, margin=0.0)
-
-    box_aspect = axis.get_box_aspect()
-    assert float(box_aspect[0]) == pytest.approx(float(box_aspect[1]))
-    assert float(box_aspect[1]) == pytest.approx(float(box_aspect[2]))
+    np.testing.assert_allclose(limits, [(-0.5, 2.9), (-0.9, 0.9), (-0.9, 0.9)])
 
 
 def test_bond_alpha_tracks_atom_transparency_state(qapp) -> None:
@@ -1015,70 +940,6 @@ def test_build_pyvista_bond_tube_mesh_draws_nothing_for_bonds_too_short_to_tube(
         _build_pyvista_bond_tube_mesh(pv, bonds=[(start, start, start, colour, colour, 0.1)])
         is None
     )
-
-
-def test_draw_atom_spheres_plots_one_surface_per_atom() -> None:
-    class _FakeAxis:
-        def __init__(self) -> None:
-            self.calls: list[dict[str, object]] = []
-
-        def plot_surface(self, x, y, z, **kwargs):
-            self.calls.append({"x": x, "y": y, "z": z, "kwargs": kwargs})
-            return f"surface-{len(self.calls)}"
-
-    axis = _FakeAxis()
-    artists = _draw_atom_spheres(
-        axis,
-        positions=np.array([[0.0, 0.0, 0.0], [1.5, 0.5, -0.5]], dtype=float),
-        radii=np.array([0.5, 0.25], dtype=float),
-        colors=np.array([[1.0, 0.0, 0.0], [0.2, 0.4, 0.8]], dtype=float),
-        alpha=0.42,
-        resolution=5,
-    )
-
-    assert artists == ["surface-1", "surface-2"]
-    assert len(axis.calls) == 2
-    assert axis.calls[0]["x"].shape == (5, 5)
-    assert axis.calls[1]["kwargs"]["alpha"] == pytest.approx(0.42)
-
-
-def test_plot_cylinder_segment_handles_degenerate_and_vertical_segments() -> None:
-    class _FakeAxis:
-        def __init__(self) -> None:
-            self.calls: list[dict[str, object]] = []
-
-        def plot_surface(self, x, y, z, **kwargs) -> None:
-            self.calls.append({"x": x, "y": y, "z": z, "kwargs": kwargs})
-
-    axis = _FakeAxis()
-    assert (
-        _plot_cylinder_segment(
-            axis,
-            np.array([0.0, 0.0, 0.0], dtype=float),
-            np.array([0.0, 0.0, 0.0], dtype=float),
-            radius=0.15,
-            color=np.array([1.0, 0.0, 0.0], dtype=float),
-            alpha=0.3,
-            resolution=6,
-        )
-        is False
-    )
-
-    assert (
-        _plot_cylinder_segment(
-            axis,
-            np.array([0.0, 0.0, 0.0], dtype=float),
-            np.array([0.0, 0.0, 2.0], dtype=float),
-            radius=0.2,
-            color=np.array([0.1, 0.4, 0.8], dtype=float),
-            alpha=0.55,
-            resolution=6,
-        )
-        is True
-    )
-    assert len(axis.calls) == 1
-    assert axis.calls[0]["x"].shape == (6, 2)
-    assert axis.calls[0]["kwargs"]["alpha"] == pytest.approx(0.55)
 
 
 def test_atomic_structure_viewer_draws_pyvista_isosurfaces_and_tracks_primary_actor(

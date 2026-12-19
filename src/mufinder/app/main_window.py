@@ -236,32 +236,6 @@ from mufinder.science.structure_io import StructureLoadError
 _LOG = logging.getLogger(__name__)
 
 _WorkflowKey = TypeVar("_WorkflowKey")
-_STRUCTURE_CONTROLLED_CELL_KEYWORDS = {
-    "lattice_cart",
-    "lattice_abc",
-    "positions_frac",
-    "positions_abs",
-}
-
-
-def _ordered_string_list(payload: object) -> list[str]:
-    if payload is None:
-        return []
-    if isinstance(payload, str):
-        values = [payload]
-    elif isinstance(payload, (list, tuple)):
-        values = list(payload)
-    else:
-        values = [payload]
-    ordered: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        normalized = str(value).strip()
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        ordered.append(normalized)
-    return ordered
 
 
 class MainWindow(QMainWindow):

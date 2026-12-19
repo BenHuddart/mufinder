@@ -3290,7 +3290,15 @@ draws only into its interactor's current native window: closing a window
 (``close()``, a dialog's ``done()``) destroys its native windows, so each render
 window in it is finalized as Qt drops its native window and is pointed at the
 new one when the window shows again. A window may therefore keep a viewer
-without shutting it down when it closes. The pages that a dashboard
+without shutting it down when it closes.
+
+Calling ``AtomicStructureViewer.shutdown()`` permanently closes the axis triad
+and then the main scene. Both canvases use the same shutdown routine. Each
+stops its interactor's timer, finalizes the render window and closes and
+detaches the interactor. Repeated shutdown does nothing, and shutdown before
+first show leaves both interactors uncreated.
+
+The pages that a dashboard
 refresh updates check what their viewer draws with ``structure_render_guard``
 and skip the update when nothing has changed. A spin edit on Host Structure
 reaches Generation at once: the page hands its viewer the new spins

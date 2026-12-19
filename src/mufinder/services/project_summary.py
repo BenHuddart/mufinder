@@ -1056,12 +1056,6 @@ def _job_facts(
     return [", ".join(parts)] if parts else []
 
 
-def _dict_list(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, dict)]
-
-
 __all__: Iterable[str] = (
     "COMPLETION_CHECKS",
     "OTHER_RESULT_STAGES",

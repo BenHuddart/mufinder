@@ -1030,13 +1030,6 @@ def _result_row_key_for_definition(
     return result_row_key(result.id) if result is not None else ""
 
 
-def _field_site_job_ids(properties: object) -> tuple[UUID, ...]:
-    # Deferred: ``magnetic_field_sites`` imports the analysis workspaces, which import this module.
-    from mufinder.services.magnetic_field_sites import site_source_job_ids
-
-    return site_source_job_ids(properties if isinstance(properties, Mapping) else None)
-
-
 def _usage_index(
     document: ProjectDocument,
     without: tuple[UUID, Collection[str]] | None = None,
