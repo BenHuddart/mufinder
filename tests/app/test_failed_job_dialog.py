@@ -21,6 +21,7 @@ from mufinder.app.failed_job_dialog import (
 )
 from mufinder.app.theme import THEME_LIGHT, apply_theme
 from mufinder.domain.cluster import SLURM_MEMORY_FIELD
+from mufinder.domain.text import quote_control
 from mufinder.services.failure_diagnosis import FailedJobReport, out_of_memory_steps
 
 
@@ -90,7 +91,7 @@ def test_one_job_shows_headline_facts_and_next_steps_in_order(qapp) -> None:
         "Run",
         "4 k-points on 32 MPI processes",
         "To run it again, request either:",
-        "• more 'Memory per CPU (GB)'\n• more cores per job, so each process holds less",
+        f"• more {quote_control(SLURM_MEMORY_FIELD)}\n• more cores per job, so each process holds less",
     ]
     # Nothing to put under Details, so there is no Details.
     assert dialog.details_toggle is None
@@ -253,7 +254,7 @@ def test_many_jobs_with_different_causes_list_a_few_and_count_the_rest(qapp) -> 
     # A cause is cut to one short line; its whole text is in Details.
     assert all(len(cause) <= 70 and cause.endswith("…") for cause in causes)
     assert len([line for line in jobs if line.startswith("• job")]) <= JOB_LINES_IN_ALL
-    assert texts[-1] == "…and 18 more jobs with other causes, listed under Details"
+    assert texts[-1] == "…and 18 more jobs with other causes, listed under 'Details'"
     assert f"{long_error} 9" in dialog.details_view.toPlainText()
     dialog.close()
 

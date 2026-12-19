@@ -99,17 +99,18 @@ from mufinder.domain.charge_states import (
 )
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job, as_aware_utc, utc_now
-from mufinder.domain.text import plural
+from mufinder.domain.text import plural, quote_control, wrap_tooltip_text
 from mufinder.services.failure_diagnosis import failure_status_reason, failure_tooltip
 from mufinder.services.job_monitoring import (
+    active_submission_cut_off,
     awaits_cluster_answer,
     check_now_reason,
-    has_unretrieved_cluster_output,
     job_scheduler_id_text,
     job_status_counts,
     job_status_word,
     job_where_text,
     jobs_in_states,
+    offers_check_now,
     parse_scheduler_elapsed_seconds,
     last_check_message_text,
     last_check_source_text,
@@ -200,7 +201,9 @@ ROW_SLOTS: tuple[tuple[str, ...], ...] = (
     ("dismiss",),
 )
 
-DISMISS_TOOLTIP = "Dismiss this job from the dashboard. 'Show dismissed' lists it again."
+DISMISS_TOOLTIP = (
+    f"Dismiss this job from the dashboard. {quote_control('Show dismissed')} lists it again."
+)
 
 
 class RowSlotButton(SelectionSnapshotPushButton):
@@ -903,11 +906,15 @@ class JobDashboard(QWidget):
             tooltip_parts.append(reason)
         stale_reason = self._deps.staleness(job, now)
         check_lines = self._last_check_lines(
-            job, stale_reason, now=now, stamp_explained=bool(reason) and awaits_cluster_answer(job)
+            job,
+            stale_reason,
+            now=now,
+            stamp_explained=bool(reason)
+            and (awaits_cluster_answer(job) or active_submission_cut_off(job)),
         )
         if check_lines:
             tooltip_parts.append("\n".join(check_lines))
-        tooltip = "\n\n".join(tooltip_parts)
+        tooltip = wrap_tooltip_text("\n\n".join(tooltip_parts))
         if progress is not None:
             # The progress tooltip is rich text, so the plain lines join it as such.
             tooltip = "<br>".join(
@@ -1205,10 +1212,10 @@ class JobDashboard(QWidget):
         if kind == "open":
             return True
         if kind == "check_now":
-            # Only output that may still be on the cluster is worth a check from
-            # here; Refresh Queue and the automatic checks cover every other job.
+            # Offered on ended cluster jobs with state left to fetch, active
+            # cluster jobs stuck retrieving, and active cut-off submissions.
             # A cluster that is not connected is connected to first.
-            return has_unretrieved_cluster_output(job)
+            return offers_check_now(job)
         if kind == "inspect" and job.status == JobStatus.ACTIVE:
             if job.activity != JobActivity.RUNNING:
                 return False
@@ -1598,7 +1605,10 @@ class JobDashboard(QWidget):
                 parent,
                 "Dismiss job",
                 f"Dismiss {single_job_phrase(dismiss_labels[0], row)} from the dashboard?",
-                with_note("The job stays in the project. Show it again with 'Show dismissed'."),
+                with_note(
+                    f"The job stays in the project. Show it again with "
+                    f"{quote_control('Show dismissed')}."
+                ),
                 "Dismiss job",
             )
         if cancel_summary:
@@ -1607,7 +1617,10 @@ class JobDashboard(QWidget):
             dismiss_summary = f"Dismiss {dismiss_summary}."
         cancel_phrase = plural(len(cancel_labels), "job")
         dismiss_phrase = plural(len(dismiss_labels), "job")
-        dismiss_note = "Dismissed jobs stay in the project. Show them again with 'Show dismissed'."
+        dismiss_note = (
+            f"Dismissed jobs stay in the project. Show them again with "
+            f"{quote_control('Show dismissed')}."
+        )
         if not dismiss_labels:
             return workflow_table_utils.confirm_destructive(
                 parent,

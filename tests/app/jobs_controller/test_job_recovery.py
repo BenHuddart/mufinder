@@ -9,6 +9,7 @@ from mufinder.app.relaxation_types import (
     PristineRelaxationRow,
 )
 from mufinder.domain.charge_states import muon_relaxation_calc_type
+from mufinder.domain.text import quote_control
 from mufinder.services.job_monitoring import job_status_word
 import copy
 from datetime import UTC, datetime
@@ -57,6 +58,7 @@ from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointPr
 from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.project_service import ProjectService
 from tests.support.controllers import RecordingSweepWindow, stub_muon_deps, stub_relaxation_deps
+from tests.support.jobs import set_job_state
 from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 from tests.support.row_menu import install_fake_menu, open_row_menu
 from tests.support.main_window import (
@@ -223,10 +225,11 @@ def test_inspect_shows_the_failed_job_dialog_with_its_details(
 
     (dialog,) = dialogs
     (report,) = dialog._reports
-    # The CASTEP error file's line is the headline; the message is in Details.
-    assert report.headline == "line 1"
+    # The CASTEP error file's real error line is the headline (not incidental line 1);
+    # the message is in Details.
+    assert report.headline == "fatal error"
     assert ("Recorded message", "process failed") in report.details
-    assert "From job_failed.err\nline 1" in dialog.details_view.toPlainText()
+    assert "From job_failed.err\nfatal error" in dialog.details_view.toPlainText()
     assert "2: fatal error" in dialog.details_view.toPlainText()
     # Resubmit runs the job's workflow row, and this job has none.
     assert dialog.resubmit_button is None
@@ -380,6 +383,63 @@ def test_dashboard_check_now_asks_the_cluster_and_leaves_the_job_as_it_is(
     assert skip_if_busy is False
     assert [(t.job_id, t.remote_job_id, t.on_request) for t in targets] == [(job.id, "99123", True)]
     assert window.statusBar().currentMessage() == "Checking 1 cluster job"
+    window.close()
+
+
+def test_dashboard_check_now_reconnects_and_checks_retrieving_and_active_cut_off_rows(
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services.job_monitoring import (
+        SUBMISSION_CUT_OFF_SOURCE,
+        submission_cut_off_message,
+    )
+
+    window = jobs_harness
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "active_check_now.mufinder", "ActiveCheckNow")
+    retrieving = _make_failed_cluster_job(service, doc, label="stuck_ret", cluster="scarf")
+    set_job_state(retrieving, "retrieving")
+    retrieving.remote_job_id = "811"
+
+    cut_off = _make_failed_cluster_job(service, doc, label="cut_off_sub", cluster="scarf")
+    set_job_state(cut_off, "submitting")
+    cut_off.remote_job_id = None
+    cut_off.last_status_source = SUBMISSION_CUT_OFF_SOURCE
+    cut_off.last_status_message = submission_cut_off_message(cut_off)
+
+    window._document = doc
+    monkeypatch.setattr(window._job_execution, "_job_output_directory", lambda _job: tmp_path)
+    monkeypatch.setattr(window, "_request_dashboard_flush", lambda **kwargs: None)
+
+    reconnected: list[str] = []
+
+    def fake_reconnect(target: str):
+        reconnected.append(target)
+        _connect_cluster_runner(window, target)
+        return target, None
+
+    monkeypatch.setattr(window._jobs, "_reconnect_to_cluster", fake_reconnect)
+
+    checks: list[list] = []
+    monkeypatch.setattr(
+        window._cluster_runner,
+        "check_jobs",
+        lambda targets, *, skip_if_busy=False: checks.append(list(targets)),
+    )
+
+    window._refresh_jobs_table()
+    assert window._job_dashboard.action_applies("check_now", retrieving) is True
+    assert window._job_dashboard.action_applies("check_now", cut_off) is True
+
+    window._jobs._on_check_now_from_dashboard([retrieving.id, cut_off.id])
+
+    assert reconnected == ["scarf"]
+    (targets,) = checks
+    assert [(t.job_id, t.remote_job_id, t.on_request) for t in targets] == [
+        (retrieving.id, "811", True),
+        (cut_off.id, "", True),
+    ]
+    assert window.statusBar().currentMessage() == "Checking 2 cluster jobs"
     window.close()
 
 
@@ -2474,7 +2534,7 @@ def test_run_again_asks_when_the_checkpoint_cannot_be_checked_and_warns_of_unret
     ) in question["detail"]
     assert (
         "Its result is not in the project yet. Starting again does not fetch it from alpha; "
-        "use 'Check now' or 'Refresh queue' first to keep it."
+        f"use {quote_control('Check now')} or {quote_control('Refresh queue')} first to keep it."
     ) in question["detail"]
     window.close()
 
@@ -3039,7 +3099,7 @@ def test_starting_again_over_unretrieved_output_asks_first_and_cancel_changes_no
     )
     # It has no checkpoint, so what starting again deletes names none.
     assert detail.startswith(
-        "Start again deletes the previous output and rebuilds the inputs from the row.\n\n"
+        f"{quote_control('Start again')} deletes the previous output and rebuilds the inputs from the row.\n\n"
     )
     assert "checkpoint" not in detail
     assert (

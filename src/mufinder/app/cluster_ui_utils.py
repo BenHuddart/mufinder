@@ -17,7 +17,7 @@ from mufinder.app.cluster_controller import (
     CANCEL_REFUSED,
 )
 from mufinder.domain.cluster import ClusterConfig
-from mufinder.domain.text import listed, plural
+from mufinder.domain.text import listed, plural, quote_control
 from mufinder.services.keychain import (
     KeychainCredentialError,
     credential_store_for_display,
@@ -157,7 +157,10 @@ def show_keychain_credentials_missing(
         parent,
         f"Missing {store.short_name} passwords",
         f"MuFinder could not read the required {store.name} password entries.",
-        ("Store them with the setup commands under Details, then connect again.",),
+        (
+            f"Store them with the setup commands under {quote_control('Details')}, "
+            "then connect again.",
+        ),
         "\n".join(lines),
     )
 
@@ -450,7 +453,8 @@ def cancel_failures_warning(
             else f"{because}, so {len(failures)} jobs were not cancelled."
         )
         again = (
-            f"Use 'Cancel' in the Job Dashboard again: it offers to reconnect to {cluster} first."
+            f"Use {quote_control('Cancel')} in the Job Dashboard again: "
+            f"it offers to reconnect to {cluster} first."
         )
     else:
         what = (
@@ -458,13 +462,14 @@ def cancel_failures_warning(
             if one
             else f"Could not cancel {len(failures)} jobs on {cluster}."
         )
-        again = "Use 'Cancel' in the Job Dashboard to try again."
+        again = f"Use {quote_control('Cancel')} in the Job Dashboard to try again."
+    refresh_queue = quote_control("Refresh queue")
     if one:
         return WarningText(
             f"{what} If it is still queued or running, it carries on.",
             (
                 again,
-                "Use 'Refresh queue' in the status bar to see whether it is still queued or running.",
+                f"Use {refresh_queue} in the status bar to see whether it is still queued or running.",
             ),
             errors[0],
         )
@@ -475,7 +480,7 @@ def cancel_failures_warning(
         "\n".join([f"{what} Any of them still queued or running carries on.", *shown]),
         (
             again,
-            "Use 'Refresh queue' in the status bar to see which are still queued or running.",
+            f"Use {refresh_queue} in the status bar to see which are still queued or running.",
         ),
         "\n\n".join(f"{name}\n{error}" for name, error in zip(named, errors, strict=True)),
     )
@@ -504,8 +509,9 @@ def reconnect_to_cancel_question(
     else:
         on = f" on {where}"
     project_only = (
-        f"'Cancel in project only' ends {pronoun[1]} in MuFinder alone: {pronoun[0]} may keep "
-        f"running on {where}. 'Check now' can ask about {pronoun[1]} later."
+        f"{quote_control('Cancel in project only')} ends {pronoun[1]} in MuFinder alone: "
+        f"{pronoun[0]} may keep running on {where}. {quote_control('Check now')} can ask "
+        f"about {pronoun[1]} later."
     )
     if failure is None:
         verb = "is" if len(names) == 1 else "are"

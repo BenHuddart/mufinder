@@ -1171,7 +1171,7 @@ def test_closing_cuts_off_a_submission_the_dialog_gave_up_on_and_notes_it_on_the
     reopened = MainWindow()
     try:
         assert reopened.open_project(project_root)
-        assert _CUT_OFF_NOTE in _status_tooltip(reopened, "in_hand")
+        assert _CUT_OFF_NOTE in " ".join(_status_tooltip(reopened, "in_hand").split())
         assert row_actions(reopened, 0)[1] == "Check now"
         ssh = _connect_simulated_cluster(reopened, monkeypatch, tmp_path)
         ssh.remote_files["/remote/in_hand/in_hand.castep"] = _COMPLETE_OUTPUT.read_bytes()
@@ -1259,8 +1259,9 @@ def test_a_cut_off_submission_keeps_its_note_through_the_next_open(
         _connect_simulated_cluster(reopened, monkeypatch, tmp_path)
         reopened._jobs.check_jobs()
         tooltip = _status_tooltip(reopened, "in_hand")
-        assert _CUT_OFF_NOTE in tooltip
+        assert _CUT_OFF_NOTE in " ".join(tooltip.split())
         assert "no scheduler job ID was recorded" in tooltip
+        assert row_actions(reopened, 0)[1] == "Check now"
     finally:
         reopened._document = None
         reopened.close()

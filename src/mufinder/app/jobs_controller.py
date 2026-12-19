@@ -101,6 +101,7 @@ from mufinder.app.failed_job_dialog import FailedJobAction, FailedJobDialog
 from mufinder.domain.text import (
     listed,
     plural,
+    quote_control,
     submission_failures_summary,
 )
 from mufinder.app.adapter_common import inherited_project_default_names
@@ -174,6 +175,7 @@ from mufinder.services.job_monitoring import (
     is_cluster_job,
     job_is_imported,
     job_resumes_from_checkpoint,
+    result_not_recorded,
     unretrieved_output_note,
 )
 from mufinder.services.job_progress import JobProgressMonitor
@@ -209,8 +211,8 @@ _DASHBOARD_ACTION_LABELS: dict[str, str] = {
 
 #: What ``Start again`` does, as a line of the ``Run again`` question.
 START_AGAIN_LINE = (
-    "Start again deletes the previous output, including the checkpoint, and rebuilds "
-    "the inputs from the row."
+    f"{quote_control('Start again')} deletes the previous output, including the checkpoint, "
+    "and rebuilds the inputs from the row."
 )
 
 
@@ -956,8 +958,8 @@ class JobsController(QObject):
                 QMessageBox.information(
                     self._parent(),
                     "No jobs to check",
-                    "'Check now' is for failed or stopped cluster jobs whose output may still "
-                    "be on the cluster.",
+                    f"{quote_control('Check now')} is for cluster jobs whose status or output "
+                    "may still be on the cluster.",
                 )
             return
         completed = 0
@@ -1132,14 +1134,14 @@ class JobsController(QObject):
 
         choices = [("delete", "Delete files"), ("archive", "Move files")]
         explained = [
-            "'Delete files' to delete those files",
-            "'Move files' to move them into a separate 'removed_from_workflow' subfolder",
+            f"{quote_control('Delete files')} to delete those files",
+            f"{quote_control('Move files')} to move them into a separate 'removed_from_workflow' subfolder",
         ]
         if include_apply_all:
             choices += [("delete_all", "Delete all"), ("archive_all", "Move all")]
             explained.append(
-                "'Delete all' or 'Move all' to do the same with these files and with all the "
-                "files still to be asked about"
+                f"{quote_control('Delete all')} or {quote_control('Move all')} to do the same "
+                "with these files and with all the files still to be asked about"
             )
         choices.append(("cancel", "Cancel"))
         answer = workflow_table_utils.confirm_choice(
@@ -1313,10 +1315,20 @@ class JobsController(QObject):
         waiting: dict[UUID, Job] = {}
         for job in jobs:
             folder = self._deps.job_output_directory(job)
-            for other_id in (sharers(job) - {job.id}) & may_write_ids:
-                other = recorded[other_id]
-                if self._deps.job_output_directory(other) == folder:
-                    waiting[job.id] = other
+            matches = [
+                recorded[other_id]
+                for other_id in (sharers(job) - {job.id}) & may_write_ids
+                if self._deps.job_output_directory(recorded[other_id]) == folder
+            ]
+            if matches:
+                # Prefer the newest earlier job deterministically when several share a folder.
+                matches.sort(
+                    key=lambda other: (
+                        other.submitted_at or other.created_at,
+                        str(other.id),
+                    )
+                )
+                waiting[job.id] = matches[-1]
         if not waiting:
             return jobs
         left = [job for job in jobs if job.id in waiting]
@@ -1324,28 +1336,65 @@ class JobsController(QObject):
         clusters = listed(
             list(dict.fromkeys(waiting[job.id].execution_target.strip() for job in left))
         )
-        text = (
-            f"'{job_display_label(left[0], charges)}' was not started: an earlier job of its row "
-            f"may still have output on {clusters} that has not been retrieved into its folder."
-            if len(left) == 1
-            else f"{plural(len(left), 'job')} were not started: earlier jobs of their rows may "
-            f"still have output on {clusters} that has not been retrieved into their folders."
-        )
+        unrecorded_flags = [result_not_recorded(waiting[job.id]) for job in left]
+        all_unrecorded = all(unrecorded_flags)
+        any_unrecorded = any(unrecorded_flags)
+        check_now = quote_control("Check now")
+        dismiss = quote_control("Dismiss")
+        if all_unrecorded:
+            text = (
+                f"'{job_display_label(left[0], charges)}' was not started: an earlier job of its "
+                f"row finished on {clusters}, and its result has not been recorded yet."
+                if len(left) == 1
+                else f"{plural(len(left), 'job')} were not started: earlier jobs of their rows "
+                f"finished on {clusters}, and their results have not been recorded yet."
+            )
+            checks = (
+                f"On the Job Dashboard, select the earlier job and choose {check_now} to record "
+                "its result, then run the row again.",
+                f"If you do not want to keep that result, or its cluster can no longer be "
+                f"checked, select the earlier job and choose {dismiss}, then run the row again.",
+            )
+        elif any_unrecorded:
+            text = (
+                f"{plural(len(left), 'job')} were not started: earlier jobs of their rows on "
+                f"{clusters} still have unretrieved output or unrecorded results."
+            )
+            checks = (
+                f"On the Job Dashboard, select each earlier job and choose {check_now}, then run "
+                "the rows again.",
+                f"If a cluster can no longer be checked, or you do not want to keep an earlier "
+                f"result, select the earlier job and choose {dismiss}, then run the rows again.",
+            )
+        else:
+            text = (
+                f"'{job_display_label(left[0], charges)}' was not started: an earlier job of its "
+                f"row may still have output on {clusters} that has not been retrieved into its "
+                "folder."
+                if len(left) == 1
+                else f"{plural(len(left), 'job')} were not started: earlier jobs of their rows may "
+                f"still have output on {clusters} that has not been retrieved into their folders."
+            )
+            checks = (
+                f"On the Job Dashboard, select the earlier job and choose {check_now}, then run "
+                "the row again.",
+                f"If its cluster can no longer be checked, select the earlier job and choose "
+                f"{dismiss}, then run the row again.",
+            )
+        detail_lines: list[str] = []
+        for job in left:
+            earlier = waiting[job.id]
+            cluster = earlier.execution_target.strip()
+            suffix = " (result not recorded)" if result_not_recorded(earlier) else ""
+            detail_lines.append(
+                f"{job_display_label(job, charges)}: earlier job on {cluster}{suffix}"
+            )
         show_detailed_warning(
             self._parent(),
             "Jobs not started",
             f"{text} No files were changed.",
-            (
-                "On the Job Dashboard, select the earlier job and choose 'Check now', then run "
-                "the row again.",
-                "If its cluster can no longer be checked, select the earlier job and choose "
-                "'Dismiss', then run the row again.",
-            ),
-            details="\n".join(
-                f"{job_display_label(job, charges)}: earlier job on "
-                f"{waiting[job.id].execution_target.strip()}"
-                for job in left
-            ),
+            checks,
+            details="\n".join(detail_lines),
         )
         return [job for job in jobs if job.id not in waiting]
 
@@ -3042,7 +3091,10 @@ class JobsController(QObject):
             "Relaxation not continued",
             f"{text} A continued relaxation keeps the inputs its run used, so it needs the "
             "job's .cell and .param. Nothing was submitted or changed.",
-            ("Run the row and choose 'Start again' to rebuild the inputs from the row.",),
+            (
+                f"Run the row and choose {quote_control('Start again')} to rebuild the inputs "
+                "from the row.",
+            ),
             details=details or None,
         )
 
@@ -3148,16 +3200,17 @@ class JobsController(QObject):
         ]
         if relaxations:
             choices = [
-                "• Continue keeps the previous run's files and inputs and resumes from the "
-                "checkpoint. A setting changed on the row applies; a changed project default does not.",
+                f"• {quote_control('Continue')} keeps the previous run's files and inputs and "
+                "resumes from the checkpoint. A setting changed on the row applies; a changed "
+                "project default does not.",
                 f"• {START_AGAIN_LINE}",
             ]
             if len(relaxations) < count:
                 choices.append("Other jobs rebuild their inputs from the row either way.")
         else:
             choices = [
-                "• Continue keeps the previous run's files, rebuilds the inputs from the row "
-                "and resumes from the checkpoint.",
+                f"• {quote_control('Continue')} keeps the previous run's files, rebuilds the "
+                "inputs from the row and resumes from the checkpoint.",
                 f"• {START_AGAIN_LINE}",
             ]
         lines = [checkpoint_line([probes[job.id] for job in continuable]), "\n".join(choices)]
@@ -3169,7 +3222,8 @@ class JobsController(QObject):
             checkpoints = "its checkpoint" if len(blocked) == 1 else "their checkpoints"
             counted = job_charge_summary([job for job, _names in blocked], charges)
             lines.append(
-                f"{blocked_line} Continue and Start again both start {restarted} again, "
+                f"{blocked_line} {quote_control('Continue')} and {quote_control('Start again')} "
+                f"both start {restarted} again, "
                 f"deleting {checkpoints}." + (f" {counted}" if counted and len(blocked) > 1 else "")
             )
         others = len(ended_jobs) - count - len(blocked)
@@ -3234,7 +3288,8 @@ class JobsController(QObject):
         else:
             # No job has a checkpoint, so the line names none.
             lines = [
-                "Start again deletes the previous output and rebuilds the inputs from the row."
+                f"{quote_control('Start again')} deletes the previous output and rebuilds the "
+                "inputs from the row."
             ]
         if len(jobs) > 1 and (summary := job_charge_summary(jobs, charges)):
             lines.insert(0, summary)
@@ -3796,7 +3851,7 @@ class JobsController(QObject):
 
         if self._document is None:
             return None
-        update = self._job_execution.cancel_job(job_id)
+        update = self._job_execution.cancel_job(job_id, stamp=scheduler_told)
         if update.job is None:
             return None
         if not scheduler_told:

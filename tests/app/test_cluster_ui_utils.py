@@ -16,6 +16,7 @@ from mufinder.app.cluster_controller import (
     CANCEL_REFUSED,
 )
 from mufinder.domain.cluster import ClusterConfig
+from mufinder.domain.text import quote_control
 import mufinder.services.keychain as keychain_module
 from mufinder.services.keychain import KeychainCredentialError, KeychainCredentialIssue
 from mufinder.services.ssh_client import (
@@ -579,7 +580,7 @@ def test_prompt_for_cluster_credentials_reports_missing_linux_keyring_entry(monk
     title, summary, checks, details = warnings[0]
     assert title == "Missing keyring passwords"
     assert summary == "MuFinder could not read the required system keyring password entries."
-    assert checks == ("Store them with the setup commands under Details, then connect again.",)
+    assert checks == ("Store them with the setup commands under 'Details', then connect again.",)
     assert command in details
     assert "sudo apt install libsecret-tools" in details
 
@@ -674,7 +675,9 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
         if why != CANCEL_REFUSED
         else "Use 'Cancel' in the Job Dashboard to try again."
     )
-    assert warning.checks[1].startswith("Use 'Refresh queue' in the status bar to see")
+    assert warning.checks[1].startswith(
+        f"Use {quote_control('Refresh queue')} in the status bar to see"
+    )
 
 
 @pytest.mark.parametrize(
@@ -685,8 +688,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             None,
             "SCARF is not connected. Reconnect to cancel 'c0' there?",
             (
-                "'Cancel in project only' ends it in MuFinder alone: it may keep running on "
-                "SCARF. 'Check now' can ask about it later.",
+                f"{quote_control('Cancel in project only')} ends it in MuFinder alone: it may "
+                f"keep running on SCARF. {quote_control('Check now')} can ask about it later.",
             ),
             "",
             id="one-job",
@@ -696,8 +699,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             None,
             "SCARF is not connected. Reconnect to cancel 2 jobs there?",
             (
-                "'Cancel in project only' ends them in MuFinder alone: they may keep running on "
-                "SCARF. 'Check now' can ask about them later.",
+                f"{quote_control('Cancel in project only')} ends them in MuFinder alone: they "
+                f"may keep running on SCARF. {quote_control('Check now')} can ask about them later.",
             ),
             "",
             id="several-jobs",
@@ -708,8 +711,9 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             "Redwood and SCARF are not connected. Reconnect to cancel 4 jobs there "
             "(3 on Redwood and 1 on SCARF)?",
             (
-                "'Cancel in project only' ends them in MuFinder alone: they may keep running on "
-                "Redwood and SCARF. 'Check now' can ask about them later.",
+                f"{quote_control('Cancel in project only')} ends them in MuFinder alone: they "
+                f"may keep running on Redwood and SCARF. {quote_control('Check now')} can ask "
+                "about them later.",
             ),
             "",
             id="several-clusters",
@@ -725,8 +729,8 @@ def test_cancel_failures_warning_names_each_job_and_keeps_the_errors_under_detai
             "2 jobs on SCARF were not cancelled.",
             (
                 "Check VPN or network access.",
-                "'Cancel in project only' ends them in MuFinder alone: they may keep running on "
-                "SCARF. 'Check now' can ask about them later.",
+                f"{quote_control('Cancel in project only')} ends them in MuFinder alone: they "
+                f"may keep running on SCARF. {quote_control('Check now')} can ask about them later.",
             ),
             "timed out",
             id="connection-failed",

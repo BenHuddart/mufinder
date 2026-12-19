@@ -55,6 +55,7 @@ from mufinder.app.theme import (
 from mufinder.domain.charge_states import muon_relaxation_calc_type
 from mufinder.domain.constants import IMPORTED_JOB_TAG
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
+from mufinder.domain.text import quote_control
 from mufinder.services.cluster_runner import QueueCheckSnapshot
 from mufinder.services.job_progress import JobProgressMonitor
 from mufinder.services.project_service import ProjectService
@@ -512,18 +513,20 @@ def test_dashboard_row_offers_check_now_in_place_of_inspect_connected_or_not(
 _CHECK_NOW_CASES = {
     "cancel-not-sent": (
         ("Resubmit…", "Check now", "✕"),
-        "Cancelled in the project only: SCARF was not told, so the job may still be running "
-        "there. Use 'Check now' to find out.",
+        "Cancelled in the project only: SCARF was not told,\n"
+        "so the job may still be running there.\n"
+        f"Use {quote_control('Check now')} to find out.",
     ),
     "cut-off": (
         ("Resubmit…", "Check now", "✕"),
-        "Its submission was cut off while MuFinder was closing; it may be running on SCARF. "
-        "Use 'Check now' to find out.",
+        "Its submission was cut off while MuFinder was closing;\n"
+        "it may be running on SCARF.\n"
+        f"Use {quote_control('Check now')} to find out.",
     ),
     "result-not-recorded": (
         ("Resubmit…", "Check now", "✕"),
-        "The job finished, but MuFinder could not record its result. Use 'Check now' to "
-        "record it from the output on SCARF.",
+        "The job finished, but MuFinder could not record its result.\n"
+        f"Use {quote_control('Check now')} to record it from the output on SCARF.",
     ),
     "cancel-confirmed": (("Resubmit…", "", "✕"), None),
     "cut-off-settled": (("Resubmit…", "", "✕"), None),
@@ -567,10 +570,10 @@ def test_dashboard_row_offers_check_now_while_cluster_state_is_still_to_fetch(
     assert row_actions(window) == expected
     tooltip = window._job_dashboard.table.item(0, window._job_dashboard.STATUS_COLUMN).toolTip()
     if reason is None:
-        assert "Use 'Check now'" not in tooltip
+        assert f"Use {quote_control('Check now')}" not in tooltip
     else:
         assert reason in tooltip
-        assert "Use Inspect" not in tooltip
+        assert f"Use {quote_control('Inspect…')}" not in tooltip
     # A stamp still awaiting an answer is explained by the reason alone.
     explained = case in {"cancel-not-sent", "cut-off"}
     assert ("Checked; no complete output found." in tooltip) is not explained
@@ -786,7 +789,7 @@ def test_dashboard_dismiss_button_is_an_icon_with_a_name_and_a_tooltip(dashboard
     assert not button.icon().isNull()
     assert button.accessibleName() == "Dismiss j0"
     assert button.toolTip() == (
-        "Dismiss this job from the dashboard. 'Show dismissed' lists it again."
+        f"Dismiss this job from the dashboard. {quote_control('Show dismissed')} lists it again."
     )
     window.close()
 
@@ -822,7 +825,7 @@ def test_dashboard_dismiss_button_confirms_before_dismissing(
     assert asked[0] == (
         "Dismiss job",
         "Dismiss job 'j0' from the dashboard?",
-        "The job stays in the project. Show it again with 'Show dismissed'.",
+        f"The job stays in the project. Show it again with {quote_control('Show dismissed')}.",
         "Dismiss job",
     )
     window.close()
@@ -2035,7 +2038,8 @@ def test_dashboard_delete_keys_cancel_active_jobs_and_dismiss_the_rest(
         (
             "Cancel and dismiss jobs",
             "Cancel 2 jobs and dismiss 3 jobs from the dashboard?",
-            "Dismissed jobs stay in the project. Show them again with 'Show dismissed'.",
+            f"Dismissed jobs stay in the project. Show them again with "
+            f"{quote_control('Show dismissed')}.",
             "Cancel 2, dismiss 3",
             "Keep them",
         )
@@ -3071,6 +3075,74 @@ def test_status_tooltip_carries_the_last_check(qapp, tmp_path: Path) -> None:
         "The scheduler reported the job as running."
     )
     assert item.icon().isNull()
+    window.close()
+
+
+def test_dashboard_row_offers_check_now_for_retrieving_and_active_cut_off_cluster_jobs(
+    dashboard_window, tmp_path, monkeypatch
+):
+    window = dashboard_window
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "active_check_now.mufinder", "ActiveCheckNow")
+    retrieving = _add_job(service, doc, label="stuck_ret")
+    retrieving.status = JobStatus.ACTIVE
+    retrieving.activity = JobActivity.RETRIEVING
+    retrieving.execution_target = "SCARF"
+    retrieving.remote_job_id = "123"
+    retrieving.remote_directory = "/remote/stuck_ret"
+
+    cut_off = _add_job(service, doc, label="cut_off_sub")
+    cut_off.status = JobStatus.ACTIVE
+    cut_off.activity = JobActivity.SUBMITTING
+    cut_off.execution_target = "SCARF"
+    cut_off.remote_directory = "/remote/cut_off_sub"
+    cut_off.last_status_source = SUBMISSION_CUT_OFF_SOURCE
+    cut_off.last_status_message = submission_cut_off_message(cut_off)
+
+    window._document = doc
+    give_jobs_rows(window, monkeypatch)
+    window._refresh_jobs_table()
+
+    assert row_actions(window, 0) == ("Cancel", "Check now", "")
+    assert row_actions(window, 1) == ("Cancel", "Check now", "")
+    ret_tip = window._job_dashboard.table.item(0, window._job_dashboard.STATUS_COLUMN).toolTip()
+    cut_tip = window._job_dashboard.table.item(1, window._job_dashboard.STATUS_COLUMN).toolTip()
+    assert (
+        f"Retrieving output from SCARF. Use {quote_control('Check now')} to check again." in ret_tip
+    )
+    assert (
+        "Its submission was cut off while MuFinder was closing;\n"
+        "it may be running on SCARF.\n"
+        f"Use {quote_control('Check now')} to find out."
+    ) in cut_tip
+    # The cut-off note is not duplicated below the Check now reason.
+    assert cut_tip.count("Its submission was cut off") == 1
+    window.close()
+
+
+def test_cancelled_cluster_job_tooltip_shows_cancel_stamp_not_stale_poll(
+    qapp, tmp_path: Path
+) -> None:
+    window = standalone_jobs_controller(tmp_path, create_document=False)
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "cancelled_tip.mufinder", "CancelledTip")
+    job = _add_job(service, doc, label="queued_job")
+    job.status = JobStatus.ACTIVE
+    job.activity = JobActivity.QUEUED
+    job.execution_target = "SCARF"
+    job.remote_job_id = "999"
+    job.last_checked_at = datetime.now(UTC) - timedelta(minutes=10)
+    job.last_status_source = "scheduler_poll"
+    job.last_status_message = "scheduler reports PENDING"
+    window._document = doc
+
+    window._job_execution.cancel_job(job.id)
+    window._refresh_jobs_table()
+
+    tooltip = _status_item(window).toolTip()
+    assert "pending" not in tooltip.casefold()
+    assert "Cancelled on the cluster." in tooltip
+    assert "just now" in tooltip
     window.close()
 
 

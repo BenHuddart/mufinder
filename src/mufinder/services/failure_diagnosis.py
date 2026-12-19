@@ -27,7 +27,7 @@ from uuid import UUID
 from mufinder.castep_io.output_parser import CastepMemoryReport, parse_castep_memory_report
 from mufinder.domain.enums import EndReason
 from mufinder.domain.models import Job
-from mufinder.domain.text import plural
+from mufinder.domain.text import plain_error, plural, quote_control
 from mufinder.services.job_progress import castep_output_names
 from mufinder.services.job_monitoring import (
     # Compatibility alias, see the ledger in docs/compatibility_policy.rst.
@@ -36,6 +36,7 @@ from mufinder.services.job_monitoring import (
     has_unretrieved_cluster_output,
     is_cluster_job,
     job_status_word,
+    scheduler_report_sentence,
 )
 
 #: Prefix of the cluster runner's message when output download or parsing fails.
@@ -102,6 +103,12 @@ FAILURE_HEADLINES: dict[EndReason, str] = {
 #: The dialog's headline when the job's logs were read and nothing says why it failed.
 UNDIAGNOSED_HEADLINE = "No cause found in the logs"
 
+#: The dialog's headline when this run's log files exist on disk but could not be read.
+UNREADABLE_LOGS_HEADLINE = "Could not read the job's logs"
+
+#: The dialog's headline when some logs could not be read and the readable ones show no cause.
+PARTIAL_UNREADABLE_LOGS_HEADLINE = "Could not read all of the job's logs"
+
 #: The headline when nothing says why the job failed and no log was read:
 #: the Status tooltip's always, and the dialog's when the job's logs are not there.
 NO_RECORDED_CAUSE_HEADLINE = "No cause recorded"
@@ -120,7 +127,9 @@ def out_of_memory_steps(memory_field: str) -> tuple[str, tuple[str, str]]:
     quoted; empty when the profile is gone, and then no field is named.
     """
 
-    memory = f"more '{memory_field}'" if memory_field else "more memory for each process"
+    memory = (
+        f"more {quote_control(memory_field)}" if memory_field else "more memory for each process"
+    )
     return "To run it again, request either:", (
         memory,
         "more cores per job, so each process holds less",
@@ -128,10 +137,10 @@ def out_of_memory_steps(memory_field: str) -> tuple[str, tuple[str, str]]:
 
 
 #: Where a cluster job's output may still be, as a next step.
-CHECK_NOW_STEP = "'Check now' on its row in the Job Dashboard fetches its output"
+CHECK_NOW_STEP = f"{quote_control('Check now')} on its row in the Job Dashboard fetches its output"
 
 #: The Status tooltip's next step for a failure with no recognised cause.
-INSPECT_LOGS_STEP = "Use Inspect to see the job's logs."
+INSPECT_LOGS_STEP = f"Use {quote_control('Inspect…')} to see the job's logs."
 
 #: Bytes read from the end of each log. Scheduler kill messages are the last
 #: thing a log receives, and a CASTEP error file is a few lines long.
@@ -170,6 +179,24 @@ _SCHEDULER_PATTERNS: tuple[tuple[EndReason, re.Pattern[str]], ...] = (
 )
 
 _CASTEP_ERR_NOISE = re.compile(r"^current trace stack", re.IGNORECASE)
+_NUMBERED_CASTEP_ERR = re.compile(r"\.\d+\.err$")
+# Incidental stderr chatter that must never be promoted to a failure headline,
+# even when a warning or note mentions "error" or "exception".
+_INCIDENTAL_ERR_LINE = re.compile(
+    r"^(?:(?:warning|note|info)\b\s*[:\-]|lmod\b|loading\b|"
+    r"the following (?:modules )?have been\b|srun:\s+job step aborted\b)",
+    re.IGNORECASE,
+)
+# An actual error/cause marker required before promoting a plain `.err` line to
+# the failure headline.
+_CASTEP_ERR_CAUSE = re.compile(
+    r"\b(?:error|fatal|severe|failed|failure|exception|traceback|panic|"
+    r"did not converge|not converg(?:e|ed)|insufficient|unrecognised|unrecognized|invalid|"
+    r"cannot|unable to|no such file|not found|permission denied|"
+    r"segmentation fault|segfault|sigsegv|sigbus|sigfpe|sigill|sigkill|sigabrt|"
+    r"bus error|floating[- ]point exception|out of memory|allocat(?:e|ion)\s+fail)\b",
+    re.IGNORECASE,
+)
 
 # An MPI launcher frames each of its notices with ruled lines.
 _RULED_LINE = re.compile(r"^[-=*_~#]{5,}$")
@@ -266,7 +293,7 @@ def failure_message_line(message: str | None, *, fallback: str = NO_STATED_CAUSE
     aborted = any(kind == "abort" for kind, _line in parts)
     for kind, line in parts:
         if line and not (kind == "component" and aborted):
-            return line
+            return scheduler_report_sentence(line)
     return fallback
 
 
@@ -316,8 +343,8 @@ def _notice_part(lines: Sequence[str]) -> tuple[str, str]:
         topic = content[1]
         if _ABORT_HELP_TOPIC.search(topic):
             return ("abort", "")
-        return ("line", f"MPI launcher error: {topic}")
-    return ("line", _SENTENCE_BREAK.split(first, maxsplit=1)[0].rstrip(":"))
+        return ("notice", f"MPI launcher error: {topic}")
+    return ("notice", _SENTENCE_BREAK.split(first, maxsplit=1)[0].rstrip(":"))
 
 
 def failure_reason_summary(reason: EndReason | None) -> str:
@@ -352,10 +379,13 @@ def diagnose_failure(
     if scheduler is not None:
         return scheduler
 
-    for path, text in logs:
-        if path.suffix != ".err":
-            continue
-        line = _first_castep_error_line(text)
+    # Check CASTEP's per-rank ``.NNNN.err`` files before generic ``<seed>.err``
+    # stderr files so CASTEP's own error beats generic scheduler/launcher noise.
+    err_logs = [(path, text) for path, text in logs if path.suffix == ".err"]
+    err_logs.sort(key=lambda item: 0 if _NUMBERED_CASTEP_ERR.search(item[0].name) else 1)
+    for path, text in err_logs:
+        is_numbered = bool(_NUMBERED_CASTEP_ERR.search(path.name))
+        line = _first_castep_error_line(text, require_cause=not is_numbered)
         if line:
             return FailureDiagnosis(
                 reason=EndReason.CASTEP_ERROR, evidence=line, evidence_source=path.name
@@ -447,7 +477,11 @@ def read_log_tail(path: Path, max_bytes: int = LOG_TAIL_BYTES) -> str:
 
 
 def failure_headline(
-    diagnosis: FailureDiagnosis, error_message: str | None, *, logs_read: bool = False
+    diagnosis: FailureDiagnosis,
+    error_message: str | None,
+    *,
+    logs_read: bool = False,
+    logs_unreadable: bool = False,
 ) -> str:
     """Return the failed-job dialog's headline: a few words saying why a job failed.
 
@@ -458,9 +492,10 @@ def failure_headline(
     entry in :data:`FAILURE_HEADLINES`. Without a cause, the line of the
     recorded message says more than "no cause found": with no output folder
     (retrieval failed, the local folder was removed) it is all there is.
-    With neither, it says no cause was found in the logs only when
-    ``logs_read`` (this run's logs were there to read), and otherwise that
-    none was recorded. Always one line.
+    With neither, it reports when this run's logs could not be read
+    (``logs_unreadable``), says no cause was found in the logs only when
+    ``logs_read`` (this run's logs were read), and otherwise says none was
+    recorded. Always one line.
     """
 
     reason = diagnosis.reason
@@ -472,9 +507,12 @@ def failure_headline(
         )
     if reason is not None and reason != EndReason.UNKNOWN:
         return FAILURE_HEADLINES[reason]
-    return failure_message_line(error_message, fallback=NO_STATED_CAUSE_HEADLINE) or (
-        UNDIAGNOSED_HEADLINE if logs_read else NO_RECORDED_CAUSE_HEADLINE
-    )
+    message_line = failure_message_line(error_message, fallback=NO_STATED_CAUSE_HEADLINE)
+    if message_line:
+        return message_line
+    if logs_unreadable:
+        return PARTIAL_UNREADABLE_LOGS_HEADLINE if logs_read else UNREADABLE_LOGS_HEADLINE
+    return UNDIAGNOSED_HEADLINE if logs_read else NO_RECORDED_CAUSE_HEADLINE
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,9 +568,12 @@ def failed_job_report(
     folder = (
         output_directory if output_directory is not None and output_directory.is_dir() else None
     )
-    has_logs = folder is not None and bool(
-        _this_runs_logs(job, failure_log_files(job, folder, seed_name))
-    )
+    excerpt_text = ""
+    readable_logs = 0
+    unreadable_logs: list[tuple[Path, OSError]] = []
+    if folder is not None:
+        excerpt_text, readable_logs, unreadable_logs = _read_failure_logs(job, folder, seed_name)
+    has_logs = readable_logs > 0 or bool(unreadable_logs)
 
     facts: list[tuple[str, str]] = []
     if diagnosis.reason == EndReason.OUT_OF_MEMORY:
@@ -544,6 +585,7 @@ def failed_job_report(
     # A job that was never submitted has no output to look for.
     if diagnosis.reason != EndReason.SUBMISSION:
         facts.extend(_output_folder_facts(job, folder is not None, has_logs))
+        facts.extend(_unreadable_log_facts(unreadable_logs))
 
     lead, steps = _next_steps(job, diagnosis.reason, can_resubmit, can_continue, memory_field)
 
@@ -554,13 +596,18 @@ def failed_job_report(
     if diagnosis.evidence and diagnosis.evidence not in message:
         details.append((f"From {diagnosis.evidence_source}", _printable(diagnosis.evidence)))
     if folder is not None:
-        details.append(("Log excerpt", _printable(failure_log_excerpt(job, folder, seed_name))))
+        details.append(("Log excerpt", _printable(excerpt_text)))
 
     return FailedJobReport(
         job_id=job.id,
         label=job.label,
         status=job_status_word(job),
-        headline=failure_headline(diagnosis, message, logs_read=has_logs),
+        headline=failure_headline(
+            diagnosis,
+            message,
+            logs_read=readable_logs > 0,
+            logs_unreadable=bool(unreadable_logs),
+        ),
         facts=tuple(facts),
         next_steps_lead=lead,
         next_steps=steps,
@@ -581,6 +628,21 @@ def _output_folder_facts(job: Job, has_folder: bool, has_logs: bool) -> list[tup
     return facts
 
 
+def _unreadable_log_facts(unreadable: Sequence[tuple[Path, OSError]]) -> list[tuple[str, str]]:
+    """Return a concise fact row when one or more of this run's logs could not be read."""
+
+    if not unreadable:
+        return []
+    if len(unreadable) == 1:
+        path, exc = unreadable[0]
+        return [("Log", f"Could not read {path.name}: {plain_error(exc)}")]
+    reasons = {plain_error(exc) for _path, exc in unreadable}
+    summary = f"Could not read {plural(len(unreadable), 'log file')}"
+    if len(reasons) == 1:
+        summary = f"{summary}: {next(iter(reasons))}"
+    return [("Logs", summary)]
+
+
 def _next_steps(
     job: Job, reason: EndReason | None, can_resubmit: bool, can_continue: bool, memory_field: str
 ) -> tuple[str, tuple[str, ...]]:
@@ -597,16 +659,19 @@ def _next_steps(
         return "", ()
     if reason == EndReason.OUT_OF_MEMORY and can_resubmit:
         return out_of_memory_steps(memory_field)
+    resubmit = quote_control("Resubmit…")
+    continue_relax = quote_control("Continue relaxation…")
+    max_runtime = quote_control("Maximum runtime")
     if reason == EndReason.WALLTIME and can_resubmit and can_continue:
         return "To run it again, either:", (
-            "'Resubmit…' with a longer 'Maximum runtime'",
-            "'Continue relaxation…' to change its parameters as well",
+            f"{resubmit} with a longer {max_runtime}",
+            f"{continue_relax} to change its parameters as well",
         )
     if reason == EndReason.WALLTIME and (can_resubmit or can_continue):
-        button = "'Resubmit…'" if can_resubmit else "'Continue relaxation…'"
-        return "To run it again:", (f"{button} with a longer 'Maximum runtime'",)
+        button = resubmit if can_resubmit else continue_relax
+        return "To run it again:", (f"{button} with a longer {max_runtime}",)
     if reason == EndReason.NODE_FAILURE and can_resubmit:
-        return "", ("'Resubmit…' to run it again",)
+        return "", (f"{resubmit} to run it again",)
     return "", ()
 
 
@@ -772,13 +837,10 @@ def _this_runs_logs(job: Job, logs: Iterable[Path]) -> list[Path]:
     return [path for path in logs if _is_fresh(path, job.submitted_at)]
 
 
-def failure_log_excerpt(job: Job, output_dir: Path, seed_name: str) -> str:
-    """Return the context around the failure lines of each of ``job``'s logs.
-
-    Logs last modified before ``job`` was submitted are an earlier run's in
-    the same folder and are left out; with no submission time recorded,
-    every log counts.
-    """
+def _read_failure_logs(
+    job: Job, output_dir: Path, seed_name: str
+) -> tuple[str, int, list[tuple[Path, OSError]]]:
+    """Read this run's failure logs once, returning ``(excerpt, readable_count, unreadable)``."""
 
     found = failure_log_files(job, output_dir, seed_name)
     candidates = _this_runs_logs(job, found)
@@ -787,36 +849,62 @@ def failure_log_excerpt(job: Job, output_dir: Path, seed_name: str) -> str:
         if found:
             return (
                 "This run's error and scheduler log files are not in the output folder, "
-                f"only an earlier run's.{hint}"
+                f"only an earlier run's.{hint}",
+                0,
+                [],
             )
         if hint:
             return (
-                f"No error or scheduler log files have been retrieved to the output folder.{hint}"
+                f"No error or scheduler log files have been retrieved to the output folder.{hint}",
+                0,
+                [],
             )
-        return "No .err or SLURM output files were found in the output folder."
-    return "\n\n".join(f"[{path.name}]\n{read_error_contexts(path)}" for path in candidates)
+        return "No .err or SLURM output files were found in the output folder.", 0, []
+
+    blocks: list[str] = []
+    readable = 0
+    unreadable: list[tuple[Path, OSError]] = []
+    for path in candidates:
+        text, error = _read_error_contexts_with_status(path)
+        blocks.append(f"[{path.name}]\n{text}")
+        if error is None:
+            readable += 1
+        else:
+            unreadable.append((path, error))
+    return "\n\n".join(blocks), readable, unreadable
 
 
-def read_error_contexts(path: Path, *, context_lines: int = 2, max_matches: int = 8) -> str:
-    """Return numbered lines around each error marker in the tail of ``path``.
+def failure_log_excerpt(job: Job, output_dir: Path, seed_name: str) -> str:
+    """Return the context around the failure lines of each of ``job``'s logs.
 
-    A file with no marker gives its last 20 lines. Never raises: an unreadable
-    file gives a ``Could not read file`` line instead.
+    Logs last modified before ``job`` was submitted are an earlier run's in
+    the same folder and are left out; with no submission time recorded,
+    every log counts.
     """
 
+    excerpt, _readable, _unreadable = _read_failure_logs(job, output_dir, seed_name)
+    return excerpt
+
+
+def _read_error_contexts_with_status(
+    path: Path, *, context_lines: int = 2, max_matches: int = 8
+) -> tuple[str, OSError | None]:
     try:
         lines = read_log_tail(path, EXCERPT_TAIL_BYTES).splitlines()
     except OSError as exc:
-        return f"Could not read file: {exc}"
+        return f"Could not read file: {exc}", exc
 
     if not lines:
-        return "[File is empty]"
+        return "[File is empty]", None
 
     matched_indexes = [index for index, line in enumerate(lines) if _ERROR_MARKER.search(line)]
     if not matched_indexes:
         tail = lines[-min(len(lines), 20) :]
         start_line = len(lines) - len(tail) + 1
-        return "\n".join(f"{index}: {line}" for index, line in enumerate(tail, start=start_line))
+        return (
+            "\n".join(f"{index}: {line}" for index, line in enumerate(tail, start=start_line)),
+            None,
+        )
 
     excerpts: list[str] = []
     covered: set[int] = set()
@@ -828,7 +916,20 @@ def read_error_contexts(path: Path, *, context_lines: int = 2, max_matches: int 
         covered.update(range(start, stop))
         excerpts.append("\n".join(f"{index + 1}: {lines[index]}" for index in range(start, stop)))
 
-    return "\n\n…\n\n".join(excerpts)
+    return "\n\n…\n\n".join(excerpts), None
+
+
+def read_error_contexts(path: Path, *, context_lines: int = 2, max_matches: int = 8) -> str:
+    """Return numbered lines around each error marker in the tail of ``path``.
+
+    A file with no marker gives its last 20 lines. Never raises: an unreadable
+    file gives a ``Could not read file`` line instead.
+    """
+
+    text, _error = _read_error_contexts_with_status(
+        path, context_lines=context_lines, max_matches=max_matches
+    )
+    return text
 
 
 def _modified_since(path: Path, not_before: datetime | None) -> bool:
@@ -877,11 +978,28 @@ def _scheduler_evidence(sources: Sequence[tuple[str, str]]) -> FailureDiagnosis 
     return None
 
 
-def _first_castep_error_line(text: str) -> str:
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped and not _CASTEP_ERR_NOISE.match(stripped):
-            return stripped
+def _first_castep_error_line(text: str, *, require_cause: bool = True) -> str:
+    """Return the first line of a ``.err`` file that names an actual error or cause.
+
+    MPI launcher abort boilerplate, stack-trace headings, module chatter and
+    harmless warnings/notes are always skipped so they are never promoted to
+    the failed-job headline (they stay visible in Details). When
+    ``require_cause`` is true (generic ``<seed>.err`` stderr files), a plain
+    line must also match :data:`_CASTEP_ERR_CAUSE` or be a non-abort ruled
+    launcher notice. CASTEP's own per-rank ``.NNNN.err`` files pass
+    ``require_cause=False`` so genuine CASTEP errors without a listed marker
+    are still preserved.
+    """
+
+    parts = _message_parts(text)
+    aborted = any(kind == "abort" for kind, _line in parts)
+    for kind, line in parts:
+        if not line or (kind == "component" and aborted):
+            continue
+        if _CASTEP_ERR_NOISE.match(line) or _INCIDENTAL_ERR_LINE.match(line):
+            continue
+        if not require_cause or kind == "notice" or _CASTEP_ERR_CAUSE.search(line):
+            return line
     return ""
 
 
