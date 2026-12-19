@@ -957,7 +957,7 @@ def test_running_jobs_again_refreshes_the_lazily_created_workflow_views(
     ("row_settings", "remove_param", "expected"),
     [
         (None, False, "continue"),
-        # The SCF cycles apply to a continued phonon job, as the mixing does.
+        # MuFinder allows changes to the SCF cycle limit and mixing on continuation.
         ({"max_scf_cycles": 90}, False, "continue"),
         # A phonon job's list leaves out the smearing, so the job starts again.
         ({"smearing_width": {"value": 0.2, "unit": "eV"}}, False, "smearing width"),
@@ -966,7 +966,7 @@ def test_running_jobs_again_refreshes_the_lazily_created_workflow_views(
     ],
     ids=["unedited", "scf-cycles", "smearing", "inputs-missing"],
 )
-def test_a_phonon_job_continues_only_when_continuing_applies_its_changes(
+def test_a_phonon_job_continues_only_with_permitted_changes(
     main_window,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1027,11 +1027,12 @@ def test_a_phonon_job_continues_only_when_continuing_applies_its_changes(
     assert charges[phonon_job.id] == "positive_muon"
     assert text == f"Start '{job_confirmation_label(phonon_job, charges)}' again?"
     reason = (
-        "the input files of its run could not be read or its new ones built"
+        "cannot continue: the input files of its run could not be read or its new ones built, "
+        "so they cannot be compared."
         if expected == "not compared"
-        else f"its {expected} changed since its run"
+        else f"cannot continue. MuFinder requires a fresh run for changes to the {expected}."
     )
-    assert detail.startswith(f"'{phonon_job.label} (positive muon)' cannot continue: {reason}")
+    assert detail.startswith(f"'{phonon_job.label} (positive muon)' {reason}")
 
 
 def test_running_a_failed_row_again_repaints_its_status_for_the_same_job(

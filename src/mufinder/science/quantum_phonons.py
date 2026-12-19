@@ -326,8 +326,8 @@ def muon_mass_warning(
     A fresh phonon run reads the muon mass from its own ``.cell``. The run can
     still end up with another mass when the row's settings override
     ``SPECIES_MASS``, or when it continued from a checkpoint written without the
-    muon mass: CASTEP restores species masses from the checkpoint on a
-    continuation. Such a run has to be repeated from a clean directory.
+    muon mass. CASTEP may reuse checkpoint data on continuation. Repeat
+    a run with the wrong mass from a clean directory.
 
     Returns ``None`` when the mass matches, and also when the muon cannot be
     identified in the header — callers that need the muon raise their own

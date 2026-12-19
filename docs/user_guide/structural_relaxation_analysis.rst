@@ -694,8 +694,8 @@ Continuing a relaxation from its checkpoint
 Every relaxation ``.param`` MuFinder generates contains ``CONTINUATION :
 DEFAULT``, so CASTEP resumes from a matching ``{seed}.check`` file whenever one
 is in the run directory. Use this to extend a relaxation that ran out of steps,
-or to change one of the settings a continuation applies (listed under
-:ref:`continued-settings`) and carry on.
+or to change one of the settings listed under :ref:`continued-settings` and
+carry on.
 
 1. **Open the row menu.** In the ``Pristine Relaxation`` table or the ``Muon
    Sites > Relaxations`` table, right-click a row whose job is ``completed``, ``failed``, ``stopped``
@@ -719,19 +719,14 @@ or to change one of the settings a continuation applies (listed under
    its lines differ. The lattice and atomic-position blocks are not listed: they
    describe the structure, not the run's parameters. When the row could not be
    rendered, the table reads ``Could not compare the input files.``
-   Only the settings a continuation applies can be edited. The others are
-   locked, ``+ Add parameter`` does not offer them, and a line above the table
-   says that changing one needs ``Start again``. When the files ``Continue``
-   would write differ from the run's in a setting the continuation would not
-   apply, ``Continue`` is disabled and a warning names the settings, for
-   example ``Cannot continue: CASTEP would keep the checkpoint's cutoff energy
-   instead of the new value.`` This happens when an advanced parameter the run
-   used is removed in the dialog, or when the files the row would write no
-   longer match the run's in such a setting.
-   For a failed, stopped or cancelled row the warning adds how to use the new
-   values: run the row and choose ``Start again``, after making the change on
-   the row when it was made only in the dialog. When no checkpoint was found
-   the run starts afresh and applies every setting, so nothing is locked.
+   MuFinder locks settings that require a fresh run and leaves them out of
+   ``+ Add parameter``. If a row edit or the removal of an advanced setting
+   requires a fresh run, MuFinder disables ``Continue`` and names the
+   settings, for example ``MuFinder requires a fresh run for changes to the
+   cutoff energy.`` For a failed, stopped or cancelled job, run the row and
+   choose ``Start again``. If you made the change only in the dialog, cancel
+   and make the change on the row first. When no checkpoint was found the
+   run starts afresh and the continuation restrictions do not apply.
 3. **Accept.** Click ``Continue``. The row keeps its job, which is made
    ready again, and MuFinder rewrites the ``.cell`` and ``.param`` into the same
    directory, locally or on the cluster, then resubmits the job to its original
@@ -770,22 +765,20 @@ changes`` reads ``No parameter changes.``:
 
 .. _continued-settings:
 
-Which settings a continuation applies
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Which settings MuFinder allows on continuation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-When CASTEP continues from a checkpoint it keeps many of the run's settings and
-ignores new values for them, mostly without a warning, so the run finishes
-normally with the old settings. Runs of CASTEP 26.11 showed that the cutoff
-energy and basis precision, the k-point grid, spacing and offset, the
-functional, the charge and spin, the fixed occupancy, the extra bands, the
-grid scales, the structure (lattice and atomic positions), the species masses
-and the symmetry keep the checkpoint's values. A setting removed from the
-inputs keeps the checkpoint's value too, rather than returning to CASTEP's
-default.
+CASTEP may reuse some checkpoint data even when it reports a new setting.
+In tests with CASTEP 26.11 on two Si atoms, a continued relaxation kept the
+original cutoff and k-point grid when each was changed separately. Omitting
+the force tolerance kept the original tolerance instead of restoring the
+default. Changing the functional from PBE to LDA produced an LDA functional
+report while the pseudopotential report still named PBE. A fresh run
+reported LDA for both.
 
-MuFinder therefore continues a relaxation only when every difference between
-the files it would write and the files the run used is one of these, with a
-value given in the new files:
+To avoid combining a changed model with saved state, MuFinder allows only
+the following settings to change on continuation. Each change must give an
+explicit value in the new inputs.
 
 - the maximum number of SCF cycles, the SCF energy tolerance, the mixing scheme,
   the charge mixing amplitude and the mixing history length;
@@ -794,11 +787,11 @@ value given in the new files:
   displacement and stress tolerances, its method and its frequency estimate;
 - the cell constraint (``Fix all cell``) and the ionic constraints.
 
-The list holds what is known to apply, so a setting not on it, including one
-nobody has tried, stops a continuation. The comparison reads the values as
-CASTEP does: formatting, case, keyword aliases, units and the order of the
-lines are never differences. The other settings need ``Start again``, which
-runs the relaxation from the beginning with the row's settings.
+MuFinder requires a fresh run for any other difference, including a removed
+setting or one outside the list whose effect is unknown. Choose ``Start
+again`` to run the relaxation from the beginning with the row's settings.
+Formatting, case, keyword aliases, units and line order alone do not count
+as changes.
 
 The job's ``.cell`` and ``.param`` must be readable for this, since they are
 what the new files are compared with. When they are missing or cannot be read,
@@ -823,10 +816,9 @@ runs the same row. When the job has a checkpoint MuFinder asks whether to
 ``Continue`` from it, keeping the run directory and the run's inputs as
 ``Continue relaxation…`` does when nothing is edited, or ``Start again``, which
 rebuilds the inputs from the row and the project's current defaults (see
-:ref:`resubmit-continue-or-start-again`). A row edited since its run in a
-setting a continuation would not apply (see :ref:`continued-settings`) is not
-offered ``Continue``: the question names the settings and asks whether to start
-it again.
+:ref:`resubmit-continue-or-start-again`). If a row edit requires a fresh run
+(see :ref:`continued-settings`), the question names the settings and asks
+whether to start again.
 ``Continue relaxation…`` itself is offered on the relaxation tables and in the
 ``Failed job`` dialog, not in the Job Dashboard's menus. ``Start again``
 deletes the local ``.check`` and ``.castep`` files and ``{seed}-out.cell``,

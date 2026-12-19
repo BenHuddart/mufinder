@@ -86,7 +86,7 @@ Mode Ion                X                                   Y                   
 
 
 #: The same phonon file as ``PHONON_TEXT`` but with the CASTEP default hydrogen
-#: mass on the muon — what a phonon run produces when it continues from a
+#: mass on the muon, as can happen after a continuation from a
 #: checkpoint written without the muon's ``SPECIES_MASS`` block.
 HYDROGEN_MASS_PHONON_TEXT = PHONON_TEXT.replace("H:mu      0.113429", "H:mu      1.007940")
 

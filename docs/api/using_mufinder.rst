@@ -31,17 +31,24 @@ local and cluster runners use when a job finishes.
 .. literalinclude:: examples/parse_castep_output.py
    :language: python
 
-``total_energy`` and ``enthalpy`` are in eV and come from the last value in
-the file; ``forces`` holds one ``(species, fx, fy, fz)`` row per atom in eV/Å.
-``completed`` is ``True`` once CASTEP has written its closing timing summary,
-and ``geom_converged`` is ``True`` or ``False`` when the last run reported
-geometry-optimisation success or failure, and ``None`` when it reported
-neither. For the
-silicon BFGS fixture the script prints, among other lines:
+``total_energy`` and ``enthalpy`` are separate readings in eV from the last
+run. For a geometry optimisation, the energy comes from the final SCF
+summary of the last finished iteration. Either field can be ``None`` if its
+value is missing. ``forces`` holds one ``(species, fx, fy, fz)`` row per atom in eV/Å.
+
+The status fields use the last ``Run started:`` line as the restart boundary.
+``completed`` requires the closing timing summary. ``geom_converged`` is
+``True`` or ``False`` for geometry-optimisation success or failure and ``None``
+when neither is reported. If the file ends between a new welcome banner and
+``Run started:``, both energy and enthalpy are ``None`` while the status fields
+still describe the preceding run.
+
+For the silicon BFGS fixture the script prints, among other lines:
 
 .. code-block:: text
 
-   Final energy: -340.682656 eV
+   Final energy: -340.953754 eV
+   Final enthalpy: -340.953487 eV
    Geometry converged: True
 
 Generate candidate muon sites

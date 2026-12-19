@@ -247,23 +247,21 @@ there.
 Using a grid as a k-point spacing
 ---------------------------------
 
-For a k-point recommendation the result line also gives the grid's spacing,
-``(spacing s Å⁻¹)``. For a grid that CASTEP's spacing rule can produce on the swept
-cell, which includes every grid from ``Generate from spacing…``, this is the largest
-``KPOINT_MP_SPACING`` that reproduces the grid, so it can be copied into a ``.cell``
-file. A grid entered by hand may not be one the rule can produce; it still shows a
-spacing, but CASTEP turns that spacing into a different grid. ``1×1×1`` has no
-such spacing and is shown without one, as is a grid whose spacing equals that of the
-next coarser grid in the sweep. The convention, and its round-trip guarantee, are
-described in :doc:`/castep/kpoint_spacing_convention`.
+When the examiner gives a spacing beside a grid, you can copy the value
+into ``KPOINT_MP_SPACING`` in a ``.cell`` file for the **same cell**. Copy all
+the digits shown. In an anisotropic cell, a small change can move one axis
+to a different grid count.
 
-The pristine-relaxation, muon-relaxation, and UEP parameter dialogs offer ``K-point
-MP grid`` and ``K-point MP spacing`` as a choice of one (see
-:doc:`/user_guide/parameter_dialog`). When you choose ``K-point MP
-spacing``, MuFinder pre-fills it with the spacing computed from the project default
-grid, by the same rule as the examiner's recommendation line, so a default that
-spacing cannot reproduce gives a different grid. A grid
-adopted from the examiner is recorded against the cell the sweep ran on, and a grid
-typed into the ``Project defaults`` dialog against the host unit cell, so the
-spacing is pre-filled in both cases. No spacing is pre-filled for a ``1×1×1``
-default.
+Keep the explicit grid when no spacing is shown. This includes Gamma-only
+sampling (``1×1×1``), grids that a single spacing cannot produce and grids
+whose range is too narrow for a safe decimal value. See
+:doc:`/castep/kpoint_spacing_convention` for the conversion rule.
+
+In the pristine-relaxation, muon-relaxation and UEP parameter dialogs,
+choosing ``K-point MP spacing`` can show a suggestion for the project
+default grid (see :doc:`/user_guide/parameter_dialog`). The editor uses
+more digits than the examiner when available. A grid adopted from the
+examiner refers to the swept cell. A grid entered in ``Project defaults``
+refers to the host unit cell. For a different supercell, keep ``K-point
+MP grid`` to use the rescaled grid. If the project grid has no safe
+suggestion, any generic spacing in the editor is independent of that grid.
