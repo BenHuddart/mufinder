@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 from time import monotonic
 from typing import Callable
+import weakref
 
 import shiboken6
 from PySide6.QtCore import (
@@ -203,6 +204,15 @@ _MESSAGE_TEXT_SCROLL_NAME = "mufinderMessageTextScrollArea"
 SHOW_DETAILS_TEXT = "Show details…"
 HIDE_DETAILS_TEXT = "Hide details"
 _DETAILS_TOGGLE_PROPERTY = "mufinderDetailsToggle"
+_MESSAGE_BOX_FILTER_EVENTS = frozenset(
+    (
+        QEvent.Type.Show,
+        QEvent.Type.Resize,
+        QEvent.Type.LayoutRequest,
+        QEvent.Type.Move,
+        QEvent.Type.WindowActivate,
+    )
+)
 
 
 def _reserve_size_grip_margin(box: QMessageBox) -> int:
@@ -240,35 +250,57 @@ class _ResizableMessageBoxFilter(QObject):
 
     def __init__(self, box: QMessageBox, *, resizable: bool) -> None:
         super().__init__(box)
-        self._box = box
+        self._box_ref = weakref.ref(box)
         self._resizable = resizable
         self._pending = False
         self._settled = False
         self._settling = False
         self._settled_width: int | None = None
         self._user_width: int | None = None
-        self._details_toggle: QPushButton | None = None
+
+    def _box(self) -> QMessageBox | None:
+        if not shiboken6.isValid(self):
+            return None
+        ref = getattr(self, "_box_ref", None)
+        box = ref() if ref is not None else None
+        if not isinstance(box, QMessageBox) or not shiboken6.isValid(box):
+            return None
+        return box
+
+    def _details_toggle(self, box: QMessageBox) -> QPushButton | None:
+        for button in box.buttons():
+            if (
+                isinstance(button, QPushButton)
+                and shiboken6.isValid(button)
+                and button.property(_DETAILS_TOGGLE_PROPERTY)
+            ):
+                return button
+        return None
 
     def enable_resizing(self) -> None:
         self._resizable = True
 
     def attach_details_toggle(self, toggle: QPushButton) -> None:
-        if self._details_toggle is toggle:
+        if toggle.property(_DETAILS_TOGGLE_PROPERTY):
             return
-        self._details_toggle = toggle
+        toggle.setProperty(_DETAILS_TOGGLE_PROPERTY, True)
         toggle.clicked.connect(self._after_toggle_press)
         self.name_toggle()
 
-    def _details_open(self) -> bool:
-        view = self._box.findChild(QTextEdit)
+    def _details_open(self, box: QMessageBox) -> bool:
+        view = box.findChild(QTextEdit)
         holder = view.parentWidget() if view is not None else None
         return holder is not None and not holder.isHidden()
 
-    def name_toggle(self) -> None:
-        if self._details_toggle is not None and shiboken6.isValid(self._details_toggle):
-            text = HIDE_DETAILS_TEXT if self._details_open() else SHOW_DETAILS_TEXT
-            self._details_toggle.setText(text)
-            self._details_toggle.setAccessibleName(text)
+    def name_toggle(self, box: QMessageBox | None = None) -> None:
+        target = box if box is not None else self._box()
+        if target is None:
+            return
+        toggle = self._details_toggle(target)
+        if toggle is not None:
+            text = HIDE_DETAILS_TEXT if self._details_open(target) else SHOW_DETAILS_TEXT
+            toggle.setText(text)
+            toggle.setAccessibleName(text)
 
     def _unlock_text_edits(self, box: QMessageBox) -> None:
         for text_edit in box.findChildren(QTextEdit):
@@ -284,7 +316,10 @@ class _ResizableMessageBoxFilter(QObject):
             QTimer.singleShot(0, self, self._settle)
 
     def _after_toggle_press(self) -> None:
-        self.name_toggle()
+        box = self._box()
+        if box is None:
+            return
+        self.name_toggle(box)
         self._schedule_settle()
 
     def _restore_user_width(self, box: QMessageBox) -> None:
@@ -374,7 +409,7 @@ class _ResizableMessageBoxFilter(QObject):
 
         layout = box.layout()
         view = box.findChild(QTextEdit)
-        details_open = view is not None and self._details_open()
+        details_open = view is not None and self._details_open(box)
         area = box.findChild(QScrollArea, _MESSAGE_TEXT_SCROLL_NAME)
         if isinstance(layout, QGridLayout) and area is not None and layout.rowCount() > 3:
             # Give the details row stretch only while open; a hidden row with stretch
@@ -453,13 +488,13 @@ class _ResizableMessageBoxFilter(QObject):
                 layout.activate()
 
     def _settle(self) -> None:
-        self._pending = False
-        box = self._box
-        if not (shiboken6.isValid(self) and shiboken6.isValid(box)):
+        box = self._box()
+        if box is None:
             return
+        self._pending = False
         self._settling = True
         try:
-            self.name_toggle()
+            self.name_toggle(box)
             added_margin = 0
             if self._resizable:
                 added_margin = _reserve_size_grip_margin(box)
@@ -480,44 +515,52 @@ class _ResizableMessageBoxFilter(QObject):
             self._settling = False
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
-        if watched is not self._box:
-            return False
         kind = event.type()
+        if kind == QEvent.Type.DeferredDelete:
+            box = self._box()
+            if box is not None and watched is box:
+                box.removeEventFilter(self)
+            return False
+        if kind not in _MESSAGE_BOX_FILTER_EVENTS:
+            return False
+        box = self._box()
+        if box is None or watched is not box:
+            return False
         if kind == QEvent.Type.Show:
             if self._resizable:
-                _reserve_size_grip_margin(watched)
+                _reserve_size_grip_margin(box)
             self._schedule_settle()
         elif kind == QEvent.Type.Resize:
-            if self._resizable and watched.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
+            if self._resizable and box.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
                 self._schedule_settle()
             elif (
                 self._resizable
                 and self._settled
                 and not self._settling
-                and watched.isVisible()
-                and (self._user_width is not None or watched.width() != self._settled_width)
+                and box.isVisible()
+                and (self._user_width is not None or box.width() != self._settled_width)
             ):
-                self._user_width = watched.width()
+                self._user_width = box.width()
         elif kind == QEvent.Type.LayoutRequest:
             if self._resizable:
-                self._unlock_text_edits(watched)
-            if watched.maximumSize() == _UNCONSTRAINED_WIDGET_SIZE:
+                self._unlock_text_edits(box)
+            if box.maximumSize() == _UNCONSTRAINED_WIDGET_SIZE:
                 # While already unlocked (e.g. a user resize re-wraps informative
                 # text, or a short screen put long text in a scroll area), activate
                 # the layout directly so QMessageBox::event() does not run
                 # updateSize() and snap the dialog back to a fixed size.
-                layout = watched.layout()
+                layout = box.layout()
                 if layout is not None:
                     layout.activate()
                 return True
             if self._resizable:
                 self._schedule_settle()
         elif kind in (QEvent.Type.Move, QEvent.Type.WindowActivate):
-            if self._settled and not self._settling and watched.isVisible():
-                screen = watched.screen()
+            if self._settled and not self._settling and box.isVisible():
+                screen = box.screen()
                 if (
                     screen is not None
-                    and watched.frameGeometry().height() > available_screen_area(screen).height()
+                    and box.frameGeometry().height() > available_screen_area(screen).height()
                 ):
                     self._schedule_settle()
         return False
