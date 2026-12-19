@@ -406,7 +406,7 @@ Setup
 
 In MuFinder this is one pinned site on the Quantum Corrections page. Its
 finite-displacement phonons work with the ultrasoft pseudopotentials, and the
-tighter SCF tolerance is set as ``SCF Energy Tolerance`` (``1e-10`` eV per
+tighter SCF tolerance is set as ``SCF energy tolerance`` (``1e-10`` eV per
 atom) in the row's configuration dialog.
 
 .. figure:: ../_generated/screenshots/n2_quantum_configuration_dialog.webp

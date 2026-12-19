@@ -122,7 +122,7 @@ The phonon run
 
 The pinned site becomes the one row of the ``Quantum Corrections`` page. Its
 configuration dialog inherits the cutoff, the k-point grid and the functional
-from the relaxation, and the row is set to an ``SCF Energy Tolerance`` of
+from the relaxation, and the row is set to an ``SCF energy tolerance`` of
 ``1e-10`` eV, tighter than the workflow default of ``1e-9`` eV. The phonons are
 computed by finite displacement, which works with the ultrasoft
 pseudopotentials Gomilšek *et al.* used.

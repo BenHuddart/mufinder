@@ -23,6 +23,17 @@ Capitalisation
   dialog title's words (``Configure K-point parameters``, ``Examine K-point
   convergence``); in running text and sentence-form buttons it is ``k-point``
   (``Set as project default k-point grid``).
+- **CASTEP parameter names** use sentence case, whether written by hand in
+  ``mufinder.castep_io.catalog_overrides`` or generated from the keyword name
+  in ``mufinder.castep_io.schema`` (``Cutoff energy``, ``Basis precision``,
+  ``SCF energy tolerance``, ``K-point MP grid``, ``Phonon k-point MP grid``).
+  Acronyms and scientific symbols listed in
+  ``mufinder.castep_io.KEYWORD_LABEL_ACRONYMS`` (such as ``MP``, ``XC``,
+  ``SCF``, ``NEB``, ``MD``, ``TS``, ``ABC``, ``COM``, ``U``) stay upper case,
+  proper nouns in ``KEYWORD_LABEL_PROPER_NOUNS`` (``Cartesian``, ``Hubbard``)
+  keep their capitals, and ``kpoint`` / ``kpoints`` render as ``K-point`` /
+  ``K-points`` at the start of a label and ``k-point`` / ``k-points``
+  mid-label.
 
 Punctuation
 -----------
@@ -81,7 +92,7 @@ Actions and confirmations
 - **Parameter-row and quantum analysis help buttons** show an icon and no
   text (the info icon beside a parameter's name, the help icon on the quantum
   analysis dialog) and carry an accessible name of the form ``Info on <thing>``
-  (``Info on Cutoff Energy``, ``Info on Muon's nearest atoms``) so a screen
+  (``Info on Cutoff energy``, ``Info on Muon's nearest atoms``) so a screen
   reader says what each button explains.
 
 Menus

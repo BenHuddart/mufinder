@@ -1609,7 +1609,7 @@ def test_a_pristine_row_that_chose_fine_over_the_project_cutoff_keeps_it(
         (radio,) = [
             radio
             for radio in dialog.findChildren(QRadioButton)
-            if radio.accessibleName() == "Basis Precision"
+            if radio.accessibleName() == "Basis precision"
         ]
         radio.click()
         return QDialog.DialogCode.Accepted
@@ -1622,7 +1622,7 @@ def test_a_pristine_row_that_chose_fine_over_the_project_cutoff_keeps_it(
     monkeypatch.setattr(ParameterDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
     click_button(view._table.cellWidget(0, view._CONFIGURE_COLUMN))
 
-    # Adopting a new project cutoff does not displace the row's own Basis Precision.
+    # Adopting a new project cutoff does not displace the row's own Basis precision.
     strip.cutoff_energy_change_requested.emit(700.0)
     rendered = _run_pristine_row(window, "relax_1", monkeypatch)
 
@@ -1684,7 +1684,7 @@ def test_a_pristine_row_explicitly_switched_to_fine_keeps_it_when_a_cutoff_is_ad
         (radio,) = [
             radio
             for radio in dialog.findChildren(QRadioButton)
-            if radio.accessibleName() == "Basis Precision"
+            if radio.accessibleName() == "Basis precision"
         ]
         radio.click()
         dialog._rows["basis_precision"].editor.set_value("FINE")

@@ -397,8 +397,8 @@ Configuration dialog
 --------------------
 
 The row configuration dialog follows the shared workflow layout: the common
-rows ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance``, and
-``K-Point MP Grid`` come first, followed by the Quantum Corrections rows:
+rows ``Basis precision`` / ``Cutoff energy``, ``SCF energy tolerance``, and
+``K-point MP grid`` come first, followed by the Quantum Corrections rows:
 
 .. figure:: ../_generated/screenshots/n2_quantum_configuration_dialog.webp
    :alt: The Quantum Corrections configuration dialog for an alpha-N2 row:
@@ -448,7 +448,7 @@ The spin treatment is taken as CASTEP ran it: the ``.param`` file's
 net ``SPIN`` or any per-atom ``SPIN=`` token in its ``.cell`` is non-zero. When
 the source ``.param`` cannot be read, a muonium source still defaults to
 spin-polarised, matching how its relaxation was written.
-``SCF Energy Tolerance`` defaults to ``1e-9 eV``, tighter than for other
+``SCF energy tolerance`` defaults to ``1e-9 eV``, tighter than for other
 workflows, because phonon forces need a well-converged ground state. An
 unrelaxed transition state has no source relaxation, so it inherits the
 project's convergence defaults (``CUT_OFF_ENERGY``, ``XC_FUNCTIONAL``, and

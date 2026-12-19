@@ -289,7 +289,7 @@ def test_generate_keeps_each_parameter_value_under_its_own_job_when_a_structure_
     columns = [column["label"] for column in table.result_data["dft_columns"]]
     assert columns == ["DFT (first)", "DFT (third)"]
     assert table.result_data["parameter_differences"] == [
-        {"name": "Cutoff Energy (eV)", "values": ["600", "800"]}
+        {"name": "Cutoff energy (eV)", "values": ["600", "800"]}
     ]
 
 

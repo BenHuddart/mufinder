@@ -41,7 +41,7 @@ Monkhorst–Pack grid and a force tolerance of 0.05 eV/Å; the NEB band and the
 phonons used 3 × 3 × 3. No convergence sweep ran in this project, so the cut-off
 and the 5 × 5 × 5 grid of the supercell are set by hand as the project defaults
 (:doc:`/user_guide/convergence_testing`), and the relaxation rows add
-``Spin Polarized`` and ``GEOM_FORCE_TOL``. The paper's runs also selected the
+``Spin polarized`` and ``GEOM_FORCE_TOL``. The paper's runs also selected the
 ensemble DFT minimiser (``ELEC_METHOD : EDFT``), which MuFinder's keyword
 catalog does not implement (:doc:`/castep_keyword_catalog`), so the inputs
 MuFinder writes for these rows leave it out.

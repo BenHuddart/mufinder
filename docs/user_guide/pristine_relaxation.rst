@@ -38,8 +38,8 @@ Running the workflow
    the comparison host in :ref:`displacement-analysis`.
 5. **Check the parameters.** Click the row's ``Configure…`` button, or select
    rows and click ``Configure selected parameters…``. The shared parameter
-   dialog (see :doc:`/user_guide/parameter_dialog`) lists ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy
-   Tolerance`` and ``K-Point MP Grid`` first.
+   dialog (see :doc:`/user_guide/parameter_dialog`) lists ``Basis precision`` / ``Cutoff energy``, ``SCF energy
+   tolerance`` and ``K-point MP grid`` first.
 6. **Run the jobs.** Set the ``Job name prefix`` (``pristine_relax`` by
    default) and click ``Run all locally`` or ``Run all on cluster``. With rows
    selected the buttons read ``Run selected locally`` / ``Run selected on
@@ -124,10 +124,10 @@ and writes same-labelled rows into separate output folders.
 Generated jobs take the project default XC functional, cutoff energy and
 k-point grid. While the project has no default cutoff, rows without their own
 basis choice write ``BASIS_PRECISION : FINE``; clearing the project default
-cutoff restores ``FINE`` for those rows, and a row's own ``Basis Precision`` or
-``Cutoff Energy`` wins over the project default. For a row with no k-point
-override while the project has no adopted k-point grid, both ``K-Point MP
-Grid`` and ``K-Point MP Spacing`` open unselected in ``Configure…``; leaving
+cutoff restores ``FINE`` for those rows, and a row's own ``Basis precision`` or
+``Cutoff energy`` wins over the project default. For a row with no k-point
+override while the project has no adopted k-point grid, both ``K-point MP
+grid`` and ``K-point MP spacing`` open unselected in ``Configure…``; leaving
 both unselected writes neither k-point keyword to the ``.cell`` file, so CASTEP
 chooses its own k-point sampling. For a supercell row MuFinder rescales the grid to keep the
 reciprocal-space sampling density of the reference lattice the grid was
@@ -137,7 +137,7 @@ axis and always rounds up, so the cell is never undersampled. For example, a
 supercells. When you run such rows the status bar adds how many of them were
 rescaled to its report of the submission, ``rescaled 4 k-point grids``.
 
-``Generate Symmetry`` is on by default, so the ``.cell`` file carries
+``Generate symmetry`` is on by default, so the ``.cell`` file carries
 ``SYMMETRY_GENERATE``. Unchecking it in the parameter dialog leaves the keyword
 out for that row, and the choice is saved with the project.
 

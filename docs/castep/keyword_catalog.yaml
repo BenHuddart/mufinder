@@ -227,7 +227,7 @@ keywords:
     example: KPOINT_MP_GRID 4 4 4
     notes: Alias spellings such as `KPOINTS_MP_GRID` are read as this keyword.
     gui:
-      label: K-Point MP Grid
+      label: K-point MP grid
       category: kpoints
       widget_hint: int_triplet
       default_value: [4, 4, 4]
@@ -258,7 +258,7 @@ keywords:
     example: KPOINT_MP_SPACING 0.05 1/ang
     notes: A unit given with the value is kept in the written input.
     gui:
-      label: K-Point MP Spacing
+      label: K-point MP spacing
       category: kpoints
       widget_hint: unit_float
       default_value: 0.05
@@ -276,7 +276,7 @@ keywords:
     example: SYMMETRY_GENERATE
     notes: Takes no value; the keyword is either present or absent.
     gui:
-      label: Generate Symmetry
+      label: Generate symmetry
       category: structure
       widget_hint: flag
       default_value: true
@@ -295,7 +295,7 @@ keywords:
     example: FIX_ALL_CELL : TRUE
     notes: Keep unit-cell vectors fixed during geometry optimization when TRUE.
     gui:
-      label: Fix All Cell
+      label: Fix all cell
       category: constraints
       widget_hint: checkbox
       default_value: false
@@ -337,7 +337,7 @@ keywords:
     example: WRITE_CELL_STRUCTURE : TRUE
     notes: Must be TRUE for pristine relaxed-cell workflows to guarantee CASTEP writes `-out.cell`.
     gui:
-      label: Write Cell Structure
+      label: Write cell structure
       category: io
       widget_hint: checkbox
       default_value: false
@@ -355,7 +355,7 @@ keywords:
     example: WRITE_FORMATTED_DENSITY : TRUE
     notes: Must be TRUE for UEP source jobs so CASTEP writes the `.den_fmt` density required for analysis.
     gui:
-      label: Write Formatted Density
+      label: Write formatted density
       category: io
       widget_hint: checkbox
       default_value: false
@@ -375,7 +375,7 @@ keywords:
     example: CALCULATE_STRESS : TRUE
     notes: Compute the stress tensor at each SCF step. Required to feed max stress into cutoff and k-point convergence analysis.
     gui:
-      label: Calculate Stress
+      label: Calculate stress
       category: electronic
       widget_hint: flag
       default_value: false
@@ -505,7 +505,7 @@ keywords:
     example: XC_FUNCTIONAL : PBE
     notes: CASTEP also accepts libXC functionals; with the built-in keyword set, MuFinder accepts only the values listed here.
     gui:
-      label: XC Functional
+      label: XC functional
       category: electronic
       widget_hint: dropdown
       default_value: LDA
@@ -524,7 +524,7 @@ keywords:
     example: TSSEARCH_METHOD : LSTQST
     notes: Transition-state search method used by MuFinder Energy Barriers jobs. The values offered are the ones CASTEP accepts.
     gui:
-      label: TS Search Method
+      label: TS search method
       category: workflow
       widget_hint: dropdown
       basic_workflows: [energy_barriers]
@@ -542,7 +542,7 @@ keywords:
     example: BASIS_PRECISION : FINE
     notes: `CUT_OFF_ENERGY` may still be supplied and overrides it.
     gui:
-      label: Basis Precision
+      label: Basis precision
       category: electronic
       widget_hint: dropdown
       default_value: FINE
@@ -562,7 +562,7 @@ keywords:
     example: CUT_OFF_ENERGY : 340 eV
     notes: Overrides `BASIS_PRECISION` when both are set.
     gui:
-      label: Cutoff Energy
+      label: Cutoff energy
       category: electronic
       widget_hint: unit_float
       default_value: 340.0
@@ -581,7 +581,7 @@ keywords:
     example: SPIN_POLARIZED : TRUE
     notes: American spelling. Left Unspecified in MuFinder, the keyword is omitted so CASTEP's default applies.
     gui:
-      label: Spin Polarized
+      label: Spin polarized
       category: electronic
       widget_hint: optional_bool
       advanced_workflows: [convergence_cutoff, convergence_kpoint, pristine_relaxation, uep, muon_generation, muon_relaxation, site_analysis, magnetic_field, quantum_corrections, energy_barriers]
@@ -610,7 +610,7 @@ keywords:
     example: SPIN : 2
     notes: Net spin of the whole cell, in units of hbar/2. MuFinder sets spins per atom with inline `SPIN=<value>` tokens on `POSITIONS_FRAC` rows, from which CASTEP derives the net spin, and CASTEP stops with an error when an explicit `SPIN` disagrees with their sum. It is therefore not offered in any workflow's parameter dialog from the starter catalog; with a local `castep_keywords.json` it can still be added like any other CASTEP keyword.
     gui:
-      label: Initial Spin
+      label: Initial spin
       category: electronic
       widget_hint: spinbox_float
       default_value: 0.0
@@ -628,7 +628,7 @@ keywords:
     example: SMEARING_WIDTH : 0.1 eV
     notes: MuFinder checks only that the value is a single positive number.
     gui:
-      label: Smearing Width
+      label: Smearing width
       category: scf
       widget_hint: unit_float
       default_value: 0.1
@@ -646,7 +646,7 @@ keywords:
     example: MAX_SCF_CYCLES : 60
     notes: Integer greater than zero.
     gui:
-      label: Max SCF Cycles
+      label: Max SCF cycles
       category: scf
       widget_hint: spinbox_int
       default_value: 100
@@ -664,7 +664,7 @@ keywords:
     example: ELEC_ENERGY_TOL : 1e-6 eV
     notes: A unit given with the value is kept in the written input.
     gui:
-      label: SCF Energy Tolerance
+      label: SCF energy tolerance
       category: scf
       widget_hint: unit_float
       default_value: 1.0e-6
@@ -682,7 +682,7 @@ keywords:
     example: NONSCF_EIGENVALUE_TOL : 1e-9 eV
     notes: Response-property diagonalization tolerance used by workflows such as phonons.
     gui:
-      label: Response Eigenvalue Tolerance
+      label: Response eigenvalue tolerance
       category: scf
       widget_hint: unit_float
       default_value: 1.0e-9
@@ -700,7 +700,7 @@ keywords:
     example: GEOM_ENERGY_TOL : 2e-5 eV
     notes: Used only when TASK is GEOMETRYOPTIMIZATION.
     gui:
-      label: Geometry Energy Tolerance
+      label: Geometry energy tolerance
       category: geometry
       widget_hint: unit_float
       default_value: 2.0e-5
@@ -718,7 +718,7 @@ keywords:
     example: GEOM_FORCE_TOL : 0.05 eV/ang
     notes: Used only when TASK is GEOMETRYOPTIMIZATION.
     gui:
-      label: Geometry Force Tolerance
+      label: Geometry force tolerance
       category: geometry
       widget_hint: unit_float
       default_value: 0.05
@@ -736,7 +736,7 @@ keywords:
     example: GEOM_STRESS_TOL : 0.1 GPa
     notes: The unit is optional; a unit given with the value is kept in the written input.
     gui:
-      label: Geometry Stress Tolerance
+      label: Geometry stress tolerance
       category: geometry
       widget_hint: unit_float
       default_value: 0.1
@@ -754,7 +754,7 @@ keywords:
     example: GEOM_MAX_ITER : 30
     notes: A whole number of iterations.
     gui:
-      label: Geometry Max Iterations
+      label: Geometry max iterations
       category: geometry
       widget_hint: spinbox_int
       default_value: 30
@@ -772,7 +772,7 @@ keywords:
     example: GEOM_DISP_TOL : 0.001 ang
     notes: Ionic displacement convergence threshold for geometry optimization.
     gui:
-      label: Geometry Displacement Tolerance
+      label: Geometry displacement tolerance
       category: geometry
       widget_hint: unit_float
       default_value: 0.001
@@ -790,7 +790,7 @@ keywords:
     example: GEOM_FREQUENCY_EST : 1668 cm-1
     notes: Estimated curvature used to size the initial trust radius.
     gui:
-      label: Geometry Frequency Estimate
+      label: Geometry frequency estimate
       category: geometry
       widget_hint: unit_float
       default_value: 1668.0
@@ -808,7 +808,7 @@ keywords:
     example: MD_DELTA_T : 1 fs
     notes: Used only when TASK is MOLECULARDYNAMICS.
     gui:
-      label: MD Time Step
+      label: MD time step
       category: molecular_dynamics
       widget_hint: unit_float
       default_value: 1.0
@@ -826,7 +826,7 @@ keywords:
     example: MD_NUM_ITER : 100
     notes: Integer greater than zero.
     gui:
-      label: MD Steps
+      label: MD steps
       category: molecular_dynamics
       widget_hint: spinbox_int
       default_value: 100
@@ -844,7 +844,7 @@ keywords:
     example: MD_TEMPERATURE : 300 K
     notes: The built-in keyword set has only a few molecular-dynamics keywords.
     gui:
-      label: MD Temperature
+      label: MD temperature
       category: molecular_dynamics
       widget_hint: unit_float
       default_value: 300.0

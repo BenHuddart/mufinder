@@ -1109,7 +1109,7 @@ shared by every workflow, then the three a band usually needs:
 - ``Farms``, the CASTEP task-farm count (see `Task farming`_).
 
 The exchange-correlation functional and the spin treatment follow, and then the
-rows the workflow locks: ``TS Search Method`` (``NEB``) and ``Climbing image``
+rows the workflow locks: ``TS search method`` (``NEB``) and ``Climbing image``
 (``TRUE``), with ``TASK`` above the table.
 
 The other NEB controls are behind ``+ Add parameter`` (see

@@ -133,7 +133,7 @@ def test_parameter_differences_cover_only_the_jobs_that_have_a_column() -> None:
 
     assert table.dft_labels == ["DFT (first)", "DFT (third)"]
     assert table.result_data["parameter_differences"] == [
-        {"name": "Cutoff Energy (eV)", "values": ["600", "800"]}
+        {"name": "Cutoff energy (eV)", "values": ["600", "800"]}
     ]
 
 
@@ -144,7 +144,7 @@ def test_parameter_differences_need_two_jobs_and_list_only_what_differs() -> Non
 
     assert parameter_difference_rows([same]) == []
     assert parameter_difference_rows([same, other]) == [
-        {"name": "Cutoff Energy (eV)", "values": ["600", "800"]}
+        {"name": "Cutoff energy (eV)", "values": ["600", "800"]}
     ]
 
 
@@ -166,9 +166,9 @@ def test_parameter_differences_fallback_includes_fix_all_cell_and_human_labels()
     )
 
     assert parameter_difference_rows([free, fixed]) == [
-        {"name": "Fix All Cell", "values": ["False", "True"]},
-        {"name": "K-Point MP Grid", "values": ["4×4×6", UNSET_PARAMETER_TEXT]},
-        {"name": "K-Point MP Spacing (Å⁻¹)", "values": [UNSET_PARAMETER_TEXT, "0.05"]},
+        {"name": "Fix all cell", "values": ["False", "True"]},
+        {"name": "K-point MP grid", "values": ["4×4×6", UNSET_PARAMETER_TEXT]},
+        {"name": "K-point MP spacing (Å⁻¹)", "values": [UNSET_PARAMETER_TEXT, "0.05"]},
     ]
 
 
@@ -252,12 +252,12 @@ def test_parameter_differences_read_rendered_cell_and_param_files_from_disk(
     )
 
     assert rows == [
-        {"name": "Basis Precision", "values": [UNSET_PARAMETER_TEXT, "FINE"]},
-        {"name": "Cutoff Energy (eV)", "values": ["600", UNSET_PARAMETER_TEXT]},
-        {"name": "Fix All Cell", "values": ["False", "True"]},
-        {"name": "Generate Symmetry", "values": ["True", UNSET_PARAMETER_TEXT]},
-        {"name": "Geometry Force Tolerance (eV/Å)", "values": [UNSET_PARAMETER_TEXT, "0.01"]},
-        {"name": "K-Point MP Grid", "values": ["4×4×6", "2×2×3"]},
+        {"name": "Basis precision", "values": [UNSET_PARAMETER_TEXT, "FINE"]},
+        {"name": "Cutoff energy (eV)", "values": ["600", UNSET_PARAMETER_TEXT]},
+        {"name": "Fix all cell", "values": ["False", "True"]},
+        {"name": "Generate symmetry", "values": ["True", UNSET_PARAMETER_TEXT]},
+        {"name": "Geometry force tolerance (eV/Å)", "values": [UNSET_PARAMETER_TEXT, "0.01"]},
+        {"name": "K-point MP grid", "values": ["4×4×6", "2×2×3"]},
     ]
 
 
@@ -335,7 +335,7 @@ def test_parameter_differences_resolve_disk_files_from_document_without_callback
         document=document,
     )
 
-    assert rows == [{"name": "Cutoff Energy (eV)", "values": ["600", "750"]}]
+    assert rows == [{"name": "Cutoff energy (eV)", "values": ["600", "750"]}]
 
 
 def test_parameter_differences_mark_missing_disk_inputs_unavailable_without_false_diffs(
@@ -405,11 +405,11 @@ def test_parameter_differences_mark_missing_disk_inputs_unavailable_without_fals
     # TASK and CONTINUATION are omitted (not false diffs); real diffs mark job_c Unavailable.
     assert rows == [
         {
-            "name": "Basis Precision",
+            "name": "Basis precision",
             "values": [UNSET_PARAMETER_TEXT, "FINE", UNAVAILABLE_PARAMETER_TEXT],
         },
         {
-            "name": "Cutoff Energy (eV)",
+            "name": "Cutoff energy (eV)",
             "values": ["600", "800", UNAVAILABLE_PARAMETER_TEXT],
         },
     ]
@@ -476,13 +476,13 @@ def test_parameter_differences_preserve_case_for_file_references_and_show_block_
     assert rows == [
         {"name": "Continuation", "values": ["runA.check", "runa.check"]},
         {
-            "name": "K-Points List",
+            "name": "K-points list",
             "values": [
                 "0.0 0.0 0.0 0.5; 0.5 0.5 0.5 0.5",
                 "0.0 0.0 0.0 0.25; 0.25 0.25 0.25 0.75",
             ],
         },
-        {"name": "Species Potentials", "values": ["Si Si_A.recpot", "Si Si_a.recpot"]},
+        {"name": "Species potentials", "values": ["Si Si_A.recpot", "Si Si_a.recpot"]},
     ]
 
 
@@ -545,8 +545,8 @@ def test_parameter_differences_read_surviving_param_when_cell_is_missing(
     # Surviving .param cutoff (750 eV) wins over stale fallback (600); missing .cell
     # falls back to fix_all_cell=True without falsely flagging SYMMETRY_GENERATE.
     assert rows == [
-        {"name": "Cutoff Energy (eV)", "values": ["750", "600"]},
-        {"name": "Fix All Cell", "values": ["True", "False"]},
+        {"name": "Cutoff energy (eV)", "values": ["750", "600"]},
+        {"name": "Fix all cell", "values": ["True", "False"]},
     ]
 
 
@@ -613,7 +613,7 @@ def test_parameter_differences_keep_long_blocks_distinguishable_across_three_job
     )
 
     assert len(rows) == 1
-    assert rows[0]["name"] == "K-Points List"
+    assert rows[0]["name"] == "K-points list"
     values = rows[0]["values"]
     assert isinstance(values, list)
     assert len(set(values)) == 3

@@ -67,7 +67,7 @@ class UEPWidget(RowTableWidget):
 
     A UEP row stores the parameter dialog's values with the source-job task and
     the formatted-density flag pinned, rather than the diff from its defaults,
-    except that Basis Precision and SCF Energy Tolerance left at the page
+    except that Basis precision and SCF energy tolerance left at the page
     default are not stored unless the row already stores them, so a row left at
     ``FINE`` still takes a project cutoff adopted later.
     """

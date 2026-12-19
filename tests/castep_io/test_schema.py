@@ -11,6 +11,8 @@ from mufinder.assets import starter_keyword_catalog_path
 from mufinder.castep_io import (
     AtomicPosition,
     CellFile,
+    KEYWORD_LABEL_ACRONYMS,
+    KEYWORD_LABEL_PROPER_NOUNS,
     KeywordAssignment,
     LatticeCart,
     ParamFile,
@@ -464,7 +466,7 @@ def test_catalog_docstrings_populate_labels_examples_and_allowed_values(
     )
 
     spec = _param("xc_test_flag")
-    assert spec.label == "XC Test Flag"
+    assert spec.label == "XC test flag"
     assert spec.description == "First sentence."
     assert spec.example == "FLAG : TRUE"
     assert spec.allowed_values == ("TRUE", "FALSE", "AUTO")
@@ -1065,3 +1067,113 @@ def test_full_catalog_keeps_spin_polarized_as_optional_bool_without_parsed_defau
     assert spec.widget_hint == "optional_bool"
     assert spec.default_value is None
     assert spec.basic_workflows == ()
+
+
+# --- Parameter display labels in sentence case --------------------------------
+
+
+def _label_sentence_case_errors(label: str) -> list[str]:
+    """Return words in ``label`` that break sentence case for parameter names."""
+
+    import re
+
+    stripped = re.sub(r"\s+\([^)]+\)$", "", label.strip())
+    words = stripped.split()
+    if not words:
+        return ["<empty>"]
+    errors: list[str] = []
+    first = words[0]
+    if not (
+        first in KEYWORD_LABEL_ACRONYMS
+        or first in KEYWORD_LABEL_PROPER_NOUNS
+        or first in {"K-point", "K-points"}
+        or re.fullmatch(r"[A-Z][a-z]*", first)
+    ):
+        errors.append(first)
+    for word in words[1:]:
+        if not (
+            word in KEYWORD_LABEL_ACRONYMS
+            or word in KEYWORD_LABEL_PROPER_NOUNS
+            or word in {"k-point", "k-points"}
+            or re.fullmatch(r"[a-z]+", word)
+        ):
+            errors.append(word)
+    return errors
+
+
+def test_every_override_and_starter_catalog_label_is_sentence_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mufinder.castep_io.catalog_overrides import KEYWORD_OVERRIDES
+    from mufinder.castep_io.starter_catalog import load_starter_catalog_entries
+
+    isolate_catalog_sources(monkeypatch)
+
+    for file_kind, overrides in KEYWORD_OVERRIDES.items():
+        for name, override in overrides.items():
+            label = override.get("label")
+            if label is None:
+                continue
+            assert isinstance(label, str)
+            assert _label_sentence_case_errors(label) == [], (file_kind, name, label)
+
+    starter_entries = load_starter_catalog_entries(starter_keyword_catalog_path())
+    for file_kind in ("cell", "param"):
+        for entry in starter_entries[file_kind]:
+            canonical = str(entry["canonical_name"])
+            humanized = schema_module._humanize(canonical)
+            assert _label_sentence_case_errors(humanized) == [], (file_kind, canonical, humanized)
+
+            gui = entry["payload"].get("gui") or {}
+            yaml_label = gui.get("label")
+            if yaml_label is not None:
+                assert _label_sentence_case_errors(str(yaml_label)) == [], (
+                    file_kind,
+                    canonical,
+                    yaml_label,
+                )
+                override_label = (
+                    KEYWORD_OVERRIDES.get(file_kind, {}).get(canonical, {}).get("label")
+                )
+                if override_label is not None:
+                    assert yaml_label == override_label, (file_kind, canonical)
+
+            spec = get_keyword_spec(file_kind, canonical)
+            assert spec is not None and spec.label is not None
+            assert _label_sentence_case_errors(spec.label) == [], (file_kind, canonical, spec.label)
+
+
+@pytest.mark.parametrize(
+    ("keyword", "expected"),
+    [
+        # Whole-token acronyms at start and mid-label.
+        ("xc_functional", "XC functional"),
+        ("max_scf_cycles", "Max SCF cycles"),
+        ("fix_com", "Fix COM"),
+        ("lattice_abc", "Lattice ABC"),
+        ("hubbard_u", "Hubbard U"),
+        ("md_temperature", "MD temperature"),
+        ("tssearch_neb_method", "Tssearch NEB method"),
+        ("tssearch_lst_max_iter", "Tssearch LST max iter"),
+        ("tssearch_qst_max_iter", "Tssearch QST max iter"),
+        ("bs_kpoint_mp_grid", "BS k-point MP grid"),
+        ("elnes_kpoints_list", "ELNES k-points list"),
+        ("tddft_num_states", "TDDFT num states"),
+        ("sedc_apply", "SEDC apply"),
+        # Hyphenated k-point forms at start and mid-label.
+        ("kpoint_mp_grid", "K-point MP grid"),
+        ("kpoint_mp_spacing", "K-point MP spacing"),
+        ("kpoints_list", "K-points list"),
+        ("phonon_kpoint_mp_grid", "Phonon k-point MP grid"),
+        # Words containing ``mp`` as a substring are never mangled to ``MP``.
+        ("damping_factor", "Damping factor"),
+        ("md_temp_control", "MD temp control"),
+        ("comp_tol", "Comp tol"),
+        ("compression_factor", "Compression factor"),
+    ],
+)
+def test_humanize_produces_sentence_case_with_whole_token_acronyms(
+    keyword: str, expected: str
+) -> None:
+    assert schema_module._humanize(keyword) == expected
+    assert _label_sentence_case_errors(expected) == []

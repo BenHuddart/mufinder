@@ -54,6 +54,7 @@ from .run_parameters import (
     parse_run_parameters_text,
 )
 from .presets import geometry_optimization, molecular_dynamics, single_point
+from .schema import KEYWORD_LABEL_ACRONYMS, KEYWORD_LABEL_PROPER_NOUNS
 from .ts_parser import (
     TransitionStateImage,
     TransitionStateParseError,
@@ -101,6 +102,8 @@ __all__ = [
     "CastepResult",
     "DuplicateKeywordError",
     "KeywordAssignment",
+    "KEYWORD_LABEL_ACRONYMS",
+    "KEYWORD_LABEL_PROPER_NOUNS",
     "KPoint",
     "LatticeABC",
     "LatticeCart",

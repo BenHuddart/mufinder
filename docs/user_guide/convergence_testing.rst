@@ -63,9 +63,9 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
 3. **Check the parameters.** Select the rows and click ``Configure selected
    parameters…``, or click one row's ``Configure…`` button (see
    :doc:`/user_guide/parameter_dialog`). The defaults are listed in
-   `Parameter dialogs`_. Tick ``Calculate Stress`` if you want
+   `Parameter dialogs`_. Tick ``Calculate stress`` if you want
    stress to count towards convergence. The cutoff sweep writes no k-point
-   setting by default (see `What MuFinder writes`_); add ``K-Point MP Grid``
+   setting by default (see `What MuFinder writes`_); add ``K-point MP grid``
    with ``+ Add parameter`` if you want to control the sampling.
 4. **Run the sweep.** Click ``Run all locally`` or ``Run all on cluster``. With
    rows selected the buttons read ``Run selected locally`` / ``Run selected on
@@ -500,31 +500,31 @@ Rows that have not been configured use these defaults:
    * - Parameter
      - Cutoff sweep
      - K-point sweep
-   * - ``Basis Precision`` / ``Cutoff Energy``
+   * - ``Basis precision`` / ``Cutoff energy``
      - swept
      - project default cutoff; ``FINE`` basis precision while none is set
-   * - ``SCF Energy Tolerance``
+   * - ``SCF energy tolerance``
      - 1e-06 eV
      - 1e-06 eV
-   * - ``K-Point MP Grid``
+   * - ``K-point MP grid``
      - not written
      - swept
-   * - ``XC Functional``
+   * - ``XC functional``
      - project default, else ``LDA``
      - project default, else ``LDA``
-   * - ``Spin Polarized``
+   * - ``Spin polarized``
      - not written
      - not written
-   * - ``Max SCF Cycles``
+   * - ``Max SCF cycles``
      - 100
      - 100
-   * - ``Calculate Stress``
+   * - ``Calculate stress``
      - off
      - off
-   * - ``Metals Method``
+   * - ``Metals method``
      - ``DM``
      - not written
-   * - ``Generate Symmetry``
+   * - ``Generate symmetry``
      - on
      - on
 
@@ -542,7 +542,7 @@ Folders are created in the project's ``files/convergence_cutoff`` and
 ``files/convergence_kpoint`` folders when the job is first submitted.
 
 The ``.cell`` file contains the selected cell's ``LATTICE_CART`` and
-``POSITIONS_FRAC`` blocks and, unless ``Generate Symmetry`` is unchecked,
+``POSITIONS_FRAC`` blocks and, unless ``Generate symmetry`` is unchecked,
 ``SYMMETRY_GENERATE``. A k-point job adds its
 ``KPOINT_MP_GRID``. A cutoff job writes no k-point keyword unless you add one,
 so CASTEP chooses the sampling itself. The ``.param`` file contains ``TASK :
@@ -652,8 +652,8 @@ workflows default to the adopted functional, cutoff, and grid; rows you have
 configured with your own values keep them. The k-point sweep's own rows pick
 up the adopted cutoff. For supercell rows MuFinder rescales the grid to keep
 the same reciprocal-space sampling density.
-The parameter dialogs of those workflows can also use the grid as a ``K-Point MP
-Spacing``; see
+The parameter dialogs of those workflows can also use the grid as a ``K-point MP
+spacing``; see
 :doc:`/user_guide/convergence_criteria`.
 
 The ``Project defaults`` dialog (``Edit…`` on the strip) shows, for the cutoff

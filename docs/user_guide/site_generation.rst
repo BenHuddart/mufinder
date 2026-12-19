@@ -480,11 +480,11 @@ Running the relaxations
    inherited unless a row sets its own value: while the project has no default
    cutoff, rows without their own basis choice write
    ``BASIS_PRECISION : FINE`` (including after the project cutoff is cleared),
-   and a row's own ``Basis Precision`` wins over the project default cutoff.
+   and a row's own ``Basis precision`` wins over the project default cutoff.
    Supercell rows automatically receive an equivalent-density
    ``KPOINT_MP_GRID`` suggestion when a project default grid is available.
    Muonium is open-shell, so muonium rows run spin-polarised by default and
-   their dialog opens with ``Spin Polarized`` set to ``True``; setting it to
+   their dialog opens with ``Spin polarized`` set to ``True``; setting it to
    ``False`` turns spin polarisation off for that row. Positive-muon rows
    default to ``Unspecified`` (omitted from the ``.param`` file so CASTEP's
    default applies). You can also choose a ``Muon constraint`` mode in the same

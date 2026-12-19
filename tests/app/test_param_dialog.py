@@ -277,7 +277,7 @@ def test_parameter_dialog_always_shows_spin_polarized_unspecified_by_default(qap
     remove_buttons = [
         button
         for button in dialog.findChildren(QAbstractButton)
-        if button.accessibleName() == "Remove Spin Polarized"
+        if button.accessibleName() == "Remove Spin polarized"
     ]
     assert all(not button.isEnabled() and button.isHidden() for button in remove_buttons)
 
@@ -287,7 +287,7 @@ def test_parameter_dialog_always_shows_spin_polarized_unspecified_by_default(qap
     editor.set_value(False)
     assert dialog.collect_values()["spin_polarized"] is False
 
-    # Resetting returns Spin Polarized to Unspecified and omits it from collected values.
+    # Resetting returns Spin polarized to Unspecified and omits it from collected values.
     dialog._reset_parameter("spin_polarized")
     assert editor.value() is None
     assert "spin_polarized" not in dialog.collect_values()
@@ -1800,16 +1800,16 @@ def test_neb_dialog_default_rows_in_order(qapp) -> None:
     dialog = _neb_dialog(num_farms=2)
 
     assert _table_rows(dialog) == [
-        "Basis Precision | Cutoff Energy",
-        "SCF Energy Tolerance",
-        "K-Point MP Grid | K-Point MP Spacing",
+        "Basis precision | Cutoff energy",
+        "SCF energy tolerance",
+        "K-point MP grid | K-point MP spacing",
         "Images",
         "",  # The note on what the image count means.
         "Force tolerance (eV/Å)",
         "Farms",
-        "XC Functional",
-        "Spin Polarized",
-        "TS Search Method",
+        "XC functional",
+        "Spin polarized",
+        "TS search method",
         "Climbing image",
     ]
     assert dialog.num_farms() == 2
@@ -2970,7 +2970,7 @@ def _kpoint_exclusive_specs() -> list[KeywordSpec]:
             value_type="int_triplet",
             widget_hint="int_triplet",
             category="kpoints",
-            label="K-Point MP Grid",
+            label="K-point MP grid",
             basic_workflows=("convergence_kpoint",),
             exclusive_group="kpoints",
             mutually_exclusive_with=("kpoint_mp_spacing",),
@@ -2983,7 +2983,7 @@ def _kpoint_exclusive_specs() -> list[KeywordSpec]:
             value_type="positive_float_with_optional_unit",
             widget_hint="unit_float",
             category="kpoints",
-            label="K-Point MP Spacing",
+            label="K-point MP spacing",
             basic_workflows=("convergence_kpoint",),
             exclusive_group="kpoints",
             mutually_exclusive_with=("kpoint_mp_grid", "kpoints_list"),
@@ -2996,7 +2996,7 @@ def _kpoint_exclusive_specs() -> list[KeywordSpec]:
             value_type="block",
             widget_hint="block",
             category="kpoints",
-            label="K-Points List",
+            label="K-points list",
             advanced_workflows=("convergence_kpoint",),
             exclusive_group="kpoints",
             mutually_exclusive_with=("kpoint_mp_grid", "kpoint_mp_spacing"),
@@ -3102,7 +3102,7 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
     assert grid_row.editor is not None and spacing_row.editor is not None
 
     # Clicking Reset while nothing is selected and not mixed does not prompt.
-    _click_reset_button(dialog, "K-Point MP Grid")
+    _click_reset_button(dialog, "K-point MP grid")
     assert prompts == []
 
     grid_row.radio.setChecked(True)
@@ -3110,7 +3110,7 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
     assert dialog.collect_values()["kpoint_mp_grid"] == (2, 2, 2)
 
     # Cancelling the confirmation keeps the active choice and its edited value.
-    _click_reset_button(dialog, "K-Point MP Grid")
+    _click_reset_button(dialog, "K-point MP grid")
     assert len(prompts) == 1
     assert prompts[0][0] == "Reset parameter group"
     assert prompts[0][1] == "Reset these parameters to workflow defaults?"
@@ -3124,7 +3124,7 @@ def test_parameter_dialog_reset_unseeded_exclusive_group_unchecks_and_records_re
     # Confirming the prompt restores defaults, unchecks both radios,
     # disables both editors, omits both keywords, and records the group reset.
     answer = True
-    _click_reset_button(dialog, "K-Point MP Grid")
+    _click_reset_button(dialog, "K-point MP grid")
     assert len(prompts) == 2
     assert grid_row.editor.value() == (4, 4, 4)
     assert not grid_row.radio.isChecked()
@@ -3285,7 +3285,7 @@ def test_parameter_dialog_preserves_active_selection_when_exclusive_group_shrink
     grid_row.radio.setChecked(True)
     grid_row.editor.set_value((2, 3, 4))
 
-    remove_button = find_control(dialog, "Remove K-Points List", QAbstractButton)
+    remove_button = find_control(dialog, "Remove K-points list", QAbstractButton)
     remove_button.click()
 
     assert "kpoints_list" not in dialog._rows
@@ -3334,7 +3334,7 @@ def test_parameter_dialog_mixed_unseeded_group_reset_requires_confirmation(
     assert not dialog._mixed_markers["kpoint_mp_spacing"].isHidden()
 
     # Cancelling the prompt leaves the mixed group untouched.
-    _click_reset_button(dialog, "K-Point MP Grid")
+    _click_reset_button(dialog, "K-point MP grid")
     assert len(prompts) == 1
     assert prompts[0][0] == "Reset mixed parameters"
     assert prompts[0][1] == "Reset these parameters for every selected row?"
@@ -3347,7 +3347,7 @@ def test_parameter_dialog_mixed_unseeded_group_reset_requires_confirmation(
 
     # Accepting the prompt clears the mixed group and records the reset.
     answer = True
-    _click_reset_button(dialog, "K-Point MP Grid")
+    _click_reset_button(dialog, "K-point MP grid")
     assert len(prompts) == 2
     assert dialog.untouched_mixed_names() == set()
     assert dialog.reset_names() == frozenset({"kpoint_mp_grid", "kpoint_mp_spacing"})
@@ -3379,7 +3379,7 @@ def test_parameter_dialog_unseeded_group_reset_restores_every_member_editor_defa
     grid_row.radio.setChecked(True)
     grid_row.editor.set_value((2, 2, 2))
     spacing_row.radio.setChecked(True)
-    _click_reset_button(dialog, "K-Point MP Spacing")
+    _click_reset_button(dialog, "K-point MP spacing")
 
     if rebuild_before_reselect:
         dialog.set_advanced_names({"basis_precision"})

@@ -317,7 +317,7 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
     def set_cutoff_default(self, cutoff_energy: float | None) -> None:
         """Make the project default cutoff the basis of rows without their own values.
 
-        ``None`` (no project cutoff) gives those rows the page's Basis Precision
+        ``None`` (no project cutoff) gives those rows the page's Basis precision
         default again, which the cutoff had displaced.
         """
 

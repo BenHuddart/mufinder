@@ -823,7 +823,7 @@ def _phonon_outputs(job: Any, job_dir: Path, seed: str) -> bool:
 
 
 def _spin_polarise(view: Any, table: Any = None) -> None:
-    """Tick ``Spin Polarized`` for every row (of ``table``) in ``Configure Selected Parameters...``.
+    """Tick ``Spin polarized`` for every row (of ``table``) in ``Configure Selected Parameters...``.
 
     CoF2 is an antiferromagnet, so its calculations are spin-polarised; the
     rows keep their other inherited parameters.
@@ -1085,7 +1085,7 @@ def open_relaxation_parameters(window: MainWindow) -> None:
 
 
 def tighten_scf_tolerance(dialog: QWidget) -> None:
-    """Set ``SCF Energy Tolerance`` below the workflow's value, so its ``Reset`` shows."""
+    """Set ``SCF energy tolerance`` below the workflow's value, so its ``Reset`` shows."""
 
     from mufinder.castep_io.types import ValueWithUnit
 

@@ -112,7 +112,7 @@ Import the host structure
 
 The imported structure becomes the active host, which every later stage works
 on. The spins are the starting order of every calculation that runs
-spin-polarised: set ``Spin Polarized`` to ``True`` in a row's parameters for
+spin-polarised: set ``Spin polarized`` to ``True`` in a row's parameters for
 CoF₂. See :doc:`/user_guide/host_structure`.
 
 Save a supercell
@@ -215,7 +215,7 @@ experimental lattice.
 
 1. Select ``Pristine Relaxation`` and click ``Add job``.
 2. Leave the row's ``Supercell`` at ``Unit cell`` and ``Fix cell`` clear, so
-   the lattice relaxes as well as the atoms. Set ``Spin Polarized`` to ``True``
+   the lattice relaxes as well as the atoms. Set ``Spin polarized`` to ``True``
    in the row's parameters.
 3. Click ``Run all locally`` or ``Run all on cluster``.
 4. When the job completes, read the relaxed ``a (Å)``, ``b (Å)`` and
@@ -255,7 +255,7 @@ calculation of the host charge density, much more cheaply than relaxing
 candidates one by one.
 
 1. Select ``UEP`` and click ``Add job``. Leave ``Supercell`` at ``Unit cell``
-   and set ``Spin Polarized`` to ``True`` in the row's parameters.
+   and set ``Spin polarized`` to ``True`` in the row's parameters.
 2. Click ``Run all locally`` or ``Run all on cluster``.
 
    .. figure:: ../_generated/screenshots/uep_page.webp
@@ -319,7 +319,7 @@ per relaxation.
    asked, apply it to all the selected rows. Further starts staged on this host
    will inherit that supercell automatically.
 6. Click ``Configure selected parameters…`` to check the CASTEP settings and
-   set ``Spin Polarized`` to ``True``. The rows inherit the project defaults,
+   set ``Spin polarized`` to ``True``. The rows inherit the project defaults,
    with an equivalent-density k-point grid for the supercell.
 7. Click ``Run all locally`` or ``Run all on cluster``. The ``Job Dashboard``
    shows each running relaxation's geometry-optimisation progress.
