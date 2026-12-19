@@ -142,17 +142,28 @@ def _parse_optional_uuid(value: Any) -> UUID | None:
         return None
 
 
-def default_supercell_asset_label(matrix: Sequence[Sequence[int]]) -> str:
-    """Return the persisted default label for a saved supercell asset (e.g. ``2x2x2 supercell``)."""
-
-    if (
+def _is_positive_diagonal(matrix: Sequence[Sequence[int]]) -> bool:
+    return (
         matrix[0][1] == 0
         and matrix[0][2] == 0
         and matrix[1][0] == 0
         and matrix[1][2] == 0
         and matrix[2][0] == 0
         and matrix[2][1] == 0
-    ):
+        and matrix[0][0] > 0
+        and matrix[1][1] > 0
+        and matrix[2][2] > 0
+    )
+
+
+def default_supercell_asset_label(matrix: Sequence[Sequence[int]]) -> str:
+    """Return the persisted default label for a saved supercell asset (e.g. ``2x2x2 supercell``).
+
+    Positive diagonal scaling matrices use ``NxMxK supercell``; signed or
+    general matrices use bracketed row notation ``[a b c; d e f; g h i] supercell``.
+    """
+
+    if _is_positive_diagonal(matrix):
         token = f"{matrix[0][0]}x{matrix[1][1]}x{matrix[2][2]}"
     else:
         token = (
@@ -748,17 +759,7 @@ def supercell_display_label(
             return matches[-1].label
     if parsed == _IDENTITY_SUPERCELL:
         return UNIT_CELL_TEXT
-    if (
-        parsed[0][1] == 0
-        and parsed[0][2] == 0
-        and parsed[1][0] == 0
-        and parsed[1][2] == 0
-        and parsed[2][0] == 0
-        and parsed[2][1] == 0
-        and parsed[0][0] > 0
-        and parsed[1][1] > 0
-        and parsed[2][2] > 0
-    ):
+    if _is_positive_diagonal(parsed):
         return grid_text((parsed[0][0], parsed[1][1], parsed[2][2]))
     return "[" + "; ".join(",".join(str(value) for value in row) for row in parsed) + "]"
 
