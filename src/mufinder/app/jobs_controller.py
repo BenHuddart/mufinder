@@ -259,7 +259,7 @@ def cannot_continue_lines(
     """Return the run-again question's line on jobs that cannot continue, and its details.
 
     ``blocked`` pairs each such job with the settings changed since its run
-    that a continuation would not apply, in the user's words, with nothing
+    that require a fresh run, in the user's words, with nothing
     when its run's inputs could not be read or its new ones built, or with
     :data:`CHECKPOINT_OLDER_THAN_INPUTS`. ``labels``
     names the jobs (:func:`~mufinder.app.workflow_submission.job_display_label`). The details name each job's
@@ -280,14 +280,14 @@ def cannot_continue_lines(
     if len(changed) == 1:
         job, names = changed[0]
         lines.append(
-            f"'{label(job)}' cannot continue: its {listed(list(names))} changed since its run, "
-            "and CASTEP would keep the checkpoint's values."
+            f"'{label(job)}' cannot continue. MuFinder requires a fresh run for changes to "
+            f"the {listed(list(names))}."
         )
     elif changed:
         union = list(dict.fromkeys(name for _job, names in changed for name in names))
         lines.append(
-            f"{plural(len(changed), 'job')} cannot continue: settings changed since their runs "
-            f"({listed(union)}), and CASTEP would keep the checkpoints' values."
+            f"{plural(len(changed), 'job')} cannot continue. MuFinder requires a fresh run "
+            f"for changes to the {listed(union)}."
         )
     if len(unread) == 1:
         lines.append(
@@ -2773,7 +2773,7 @@ class JobsController(QObject):
         :func:`~mufinder.services.job_monitoring.job_resumes_from_checkpoint`)
         has a checkpoint, or its checkpoint could not be checked, one question
         asks whether to continue from the previous run's files or start again.
-        A job continues only when continuing applies every difference between
+        A job continues only when MuFinder permits every difference between
         the inputs it would write and those its run used
         (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`);
         one that cannot is named in the question with the settings responsible,
@@ -3009,7 +3009,7 @@ class JobsController(QObject):
         Returns the inputs each continuing relaxation keeps
         (:meth:`_kept_row_inputs`; other jobs' inputs are rebuilt from their
         rows, as the submission plans them), and the jobs that cannot continue:
-        each with the settings that differ and a continuation would not apply
+        each with the changes that require a fresh run
         (:func:`~mufinder.castep_io.continuation.settings_kept_from_checkpoint`),
         or with none when its run's inputs cannot be read or its new ones
         cannot be built, so nothing can be compared; and the jobs whose inputs
@@ -3177,9 +3177,9 @@ class JobsController(QObject):
         """Ask whether ``continuable`` continue from their previous run's files.
 
         ``continuable`` are the jobs with a checkpoint, or whose checkpoint
-        could not be checked, which the question says, and whose inputs a
-        continuation applies. ``blocked`` are the jobs with a checkpoint that
-        cannot continue, with their reasons (:func:`cannot_continue_lines`). The
+        could not be checked, whose inputs pass the continuation checks.
+        ``blocked`` are the jobs with a checkpoint that cannot continue,
+        with their reasons (:func:`cannot_continue_lines`). The
         rest of ``ended_jobs`` start again whatever the answer. Returns
         ``"continue"``, ``"start_again"``, or ``None`` when the user cancels.
         ``Continue``, which deletes nothing, is the default, unless a blocked
@@ -3204,8 +3204,8 @@ class JobsController(QObject):
         if relaxations:
             choices = [
                 f"• {quote_control('Continue')} keeps the previous run's files and inputs and "
-                "resumes from the checkpoint. A setting changed on the row applies; a changed "
-                "project default does not.",
+                "resumes from the checkpoint. The inputs include permitted row edits and keep "
+                "the original project defaults.",
                 f"• {START_AGAIN_LINE}",
             ]
             if len(relaxations) < count:

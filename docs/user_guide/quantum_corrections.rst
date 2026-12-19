@@ -144,14 +144,18 @@ folder holds a ``.check`` checkpoint MuFinder asks first (see
   job. On the job's own cluster its remote folder is deleted once the previous
   run has finished (see :doc:`/getting_started/running_jobs`).
 
-A phonon job continues only when the rebuilt inputs differ from its run's in
-nothing but the maximum SCF cycles and the mixing settings. CASTEP keeps most
-other settings from the checkpoint, and applies some, such as a dispersion
-correction or the pseudopotentials, only as far as the run had got, so a
-continued run could mix old and new settings in one result. Any other change, a farm count or a
-setting removed from the row included, means the job starts again: the question
-names the settings and makes ``Cancel`` the default, or asks only whether to
-start again when the job is the only one. A row on an unrelaxed transition state
+For a continued phonon job MuFinder allows changes only to the maximum
+number of SCF cycles, mixing scheme, charge mixing amplitude and mixing
+history length. A new value in the CASTEP output does not show that completed
+work was repeated. In tests with CASTEP 26.11, each of these four changes
+appeared in the output, yet CASTEP recovered the completed matrices and wrote
+a ``.phonon`` file identical to the original. These tests do not establish
+how a change affects unfinished displacements.
+
+MuFinder requires a fresh run for other changes, including a different farm
+count or a removed setting. The question names the settings and makes
+``Cancel`` the default. If no job can continue, the choices are ``Start again``
+and ``Cancel``. A row on an unrelaxed transition state
 takes the cutoff, k-points and functional from the project's defaults, so a
 default changed since its run counts as a change too. The job's ``.cell`` and
 ``.param`` must be readable for the comparison; when they are not, the job
@@ -505,11 +509,10 @@ within the CASTEP seed limit:
   ``PHONON_SUM_RULE_METHOD : NONE`` in ``.param`` so CASTEP does not project
   out translational modes from the constrained 3-DOF muon dynamical matrix.
 
-A spin-polarised job writes the relaxed structure's per-atom ``SPIN=`` values,
-which are the source relaxation's, so a magnetic host starts from the moments
-it was relaxed with. For a muonium source the job also defaults to
-``SPIN_POLARIZED : TRUE`` and seeds a spin of +1 on the muon, as the muon
-relaxation does.
+A spin-polarised job uses the source structure's per-atom ``SPIN=`` values
+as initial conditions. For a muonium source the job defaults to
+``SPIN_POLARIZED : TRUE`` and sets the initial spin on ``H:mu`` to +1.
+This seed does not determine the final electronic state.
 
 Source eligibility
 ------------------
@@ -539,11 +542,9 @@ because their ionic coordinates have not been relaxed for a phonon calculation.
 CASTEP phonon methods
 ---------------------
 
-MuFinder runs every Quantum Corrections phonon job at Gamma only
-(``PHONON_KPOINT_MP_GRID 1 1 1``) by finite displacement, which, unlike
-CASTEP's DFPT, works with ultrasoft pseudopotentials, DFT+U, meta-GGA and
-hybrid functionals, non-collinear magnetism, spin-orbit coupling and the newer
-dispersion corrections.
+MuFinder uses finite displacement (``PHONON_METHOD : FINITEDISPLACEMENT``)
+at Gamma only (``PHONON_KPOINT_MP_GRID 1 1 1``) for every Quantum Corrections
+phonon job.
 
 .. _quantum-corrections-muon-mass:
 
@@ -559,8 +560,7 @@ factor of three too low.
 
 A run can still end up with another mass: when the row's settings override
 ``SPECIES_MASS``, or when it continued from a checkpoint written without the
-muon mass (CASTEP restores species masses from the checkpoint on a
-continuation). CASTEP records the mass it actually used in the ``.phonon``
+muon mass. CASTEP records the mass it actually used in the ``.phonon``
 header, so MuFinder compares it against the muon mass on every parsed phonon
 run. A mass within 1 % of the muon mass is accepted: rounded values such as
 0.1138 amu, common in runs prepared by hand, shift the frequencies by less than
