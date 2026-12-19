@@ -383,8 +383,7 @@ _DEFINITION_CALC_TYPES: frozenset[str] = frozenset(
 )
 
 #: Canonical ordering of secondary output suffixes paired with retrieval flags.
-#: Task farming writes the band to ``<seed>_farm001.ts``; there is no unfarmed
-#: ``.ts`` at all for a farmed NEB run.
+#: MuFinder looks for a farmed NEB band under ``<seed>_farm001.ts``.
 _FLAG_SECONDARY_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("retrieve_den_fmt", (".den_fmt",)),
     ("retrieve_out_cell", ("-out.cell",)),

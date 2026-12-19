@@ -206,8 +206,7 @@ def _phonon_outputs(_job: Any, job_dir: Path, seed: str) -> bool:
 def _neb_outputs(_job: Any, job_dir: Path, seed: str) -> bool:
     """The paper's NEB band from site 1 to site 2, trimmed to its final iteration.
 
-    A task-farmed run writes its band to ``<seed>_farm001.ts`` and no
-    ``<seed>.ts``.
+    Use the farm 001 filename MuFinder reads for farmed NEB jobs.
     """
 
     (job_dir / f"{seed}_farm001.ts").write_text(_fixture_text(NEB_FIXTURE), encoding="utf-8")

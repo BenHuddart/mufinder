@@ -59,15 +59,28 @@ def test_no_output_file_is_absent(tmp_path: Path, folder: str | None) -> None:
     )
 
 
-def test_output_written_before_the_submission_is_absent(tmp_path: Path) -> None:
-    path = _write_complete(tmp_path)
-    submitted_at = datetime.now(UTC)
-    old = (submitted_at - timedelta(hours=1)).timestamp()
-    os.utime(path, (old, old))
+@pytest.mark.parametrize(
+    ("logs", "expected"),
+    [
+        ({"job.castep": -120}, OutputState.ABSENT),
+        ({"job_farm001.castep": -120, "job.castep": -120}, OutputState.ABSENT),
+        ({"job_farm001.castep": -120, "job.castep": 120}, OutputState.COMPLETE),
+    ],
+)
+def test_local_evidence_skips_logs_older_than_the_submission(
+    tmp_path: Path, logs: dict[str, int], expected: OutputState
+) -> None:
+    for name, offset in logs.items():
+        path = tmp_path / name
+        text = "Failed to converge\n" if "farm" in name else ""
+        path.write_text(text + "Total time = 1.0 s\n", encoding="utf-8")
+        modified = NOW.timestamp() + offset
+        os.utime(path, (modified, modified))
 
-    state, _detail, parsed = local_output_evidence(tmp_path, "job", not_before=submitted_at)
+    state, _detail, parsed = local_output_evidence(tmp_path, "job", not_before=NOW)
 
-    assert (state, parsed) == (OutputState.ABSENT, None)
+    assert state == expected
+    assert (parsed is None) == (expected == OutputState.ABSENT)
 
 
 def test_output_written_after_a_naive_submission_stamp_counts(tmp_path: Path) -> None:

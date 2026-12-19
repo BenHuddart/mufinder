@@ -1794,7 +1794,7 @@ def test_a_selection_of_completed_and_ready_rows_asks_once_naming_the_count(
 def test_a_farm_count_alone_does_not_replace_a_result(
     tmp_path: Path, configure_with, replace_questions
 ) -> None:
-    """The farm count changes how the job runs, not its result, so it asks nothing."""
+    """MuFinder stores a farm-count edit without asking to replace the saved result."""
 
     _service, _document, definition, keys, controller, _jobs, _results, _root = _completed_rows(
         tmp_path

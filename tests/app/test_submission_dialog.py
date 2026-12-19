@@ -165,8 +165,7 @@ def test_submission_dialog_heading_keeps_many_labels_out_of_the_text(qapp, monke
 
 
 def test_submission_dialog_blocks_when_farms_exceed_cores(qapp, monkeypatch) -> None:
-    # CASTEP aborts when farms outnumber MPI ranks, so this is a
-    # certain failure rather than a slow run: the run button must be unavailable.
+    # CASTEP 26.11 rejected both a three-farm NEB and a four-farm phonon on one rank.
     monkeypatch.setattr(submission_dialog_module.QThread, "idealThreadCount", lambda: 16)
 
     dialog = LocalSubmissionDialog(
@@ -178,7 +177,10 @@ def test_submission_dialog_blocks_when_farms_exceed_cores(qapp, monkeypatch) -> 
 
     run_button = _run_button(dialog)
     assert run_button.isEnabled() is False
-    assert "at least 4" in dialog._farm_warning.text()
+    assert (
+        "Each farm needs an MPI rank. Raise processor cores to at least 4"
+        in dialog._farm_warning.text()
+    )
 
     dialog._core_spin.setValue(4)
     assert run_button.isEnabled() is True
@@ -186,7 +188,6 @@ def test_submission_dialog_blocks_when_farms_exceed_cores(qapp, monkeypatch) -> 
 
 
 def test_submission_dialog_warns_when_farms_do_not_divide_cores(qapp, monkeypatch) -> None:
-    # Ranks beyond floor(ranks / farms) * farms are assigned to no farm at all.
     monkeypatch.setattr(submission_dialog_module.QThread, "idealThreadCount", lambda: 16)
 
     dialog = LocalSubmissionDialog(
@@ -197,7 +198,7 @@ def test_submission_dialog_warns_when_farms_do_not_divide_cores(qapp, monkeypatc
     dialog._core_spin.setValue(8)
 
     assert _run_button(dialog).isEnabled() is True
-    assert "idle" in dialog._farm_warning.text().lower()
+    assert "An equal split would leave at least 2 ranks unassigned." in dialog._farm_warning.text()
     dialog.close()
 
 

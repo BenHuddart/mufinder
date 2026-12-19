@@ -168,8 +168,8 @@ tolerance. ``Configure…`` opens with the row's current parameters:
 
 - Accepting the dialog unchanged asks nothing and changes nothing, not even
   the saved project. A changed
-  farm count alone is stored without a question, because it changes how the
-  job runs, not its result.
+  farm count alone is stored without a question. MuFinder keeps the existing
+  result and uses the new count on the next run.
 - Accepting other parameters first asks ``Change parameters``, naming the site
   (or how many completed sites a selection holds) whose phonon result running
   again replaces. ``Cancel`` is the default and keeps the row as it was.
@@ -410,9 +410,8 @@ rows ``Basis precision`` / ``Cutoff energy``, ``SCF energy tolerance``, and
    inheriting its relaxation's settings, with the SCF tolerance tightened to
    ``1e-10`` eV.
 
-- ``Farms`` — the ``NUM_FARMS`` value, from 1 to 999, the most CASTEP
-  accepts; ``1`` disables task farming. A project saved with a count above
-  999 reads it as 999.
+- ``Farms`` — the ``NUM_FARMS`` value, from 1 to 999. A value of 1 disables
+  task farming. A project saved with a count above 999 reads it as 999.
 - ``Mode`` — ``Full cell`` (every ion displaced) or ``Muon only`` (host ions
   held fixed, 3 displacements). Defaults to ``Full cell`` for equilibrium
   stopping sites and ``Muon only`` for transition states. On unrelaxed
@@ -576,12 +575,16 @@ Task farming and execution targets
 ----------------------------------
 
 When ``Farms`` is greater than one, MuFinder writes ``NUM_FARMS`` into the
-phonon ``.param`` file. CASTEP sets up the farms before the ground state, runs
-the ground state once and shares it, and spreads the displacement calculations
-over the farms. ``Displacements`` in the row's tooltip is a guide to a sensible
-value.
-With task farming active MuFinder reads ``<seed>_farm001.castep`` as the
-primary output.
+phonon ``.param`` file. Use ``Displacements`` in the row's tooltip as a guide
+to how much work the farms can share. Request at least one MPI rank per
+farm and preferably a multiple of the farm count.
+
+For a farmed run MuFinder prefers ``<seed>_farm001.castep`` for the log and
+reads the shared ``<seed>.phonon`` result. A local CASTEP 26.11 Si/H calculation
+with two farms on three ranks reported one process per farm. Farm 001 handled the
+X and Z displacements and farm 002 handled Y. The run produced one shared
+``.phonon`` file and one shared ``.check`` file. See also CASTEP's
+`phonon farming guide <https://castep-docs.github.io/castep-docs/documentation/Phonons/Castep_Phonons/Running-Large-Calculations/>`_.
 
 A phonon job is a self-contained CASTEP run, so it can be submitted locally or
 to any configured cluster, from the Quantum Corrections page or the Job

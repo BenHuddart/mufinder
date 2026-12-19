@@ -46,7 +46,7 @@ Finding runs and their files
 - A run is a ``<seed>.castep`` anywhere under the folder. The search follows no
   symbolic links to directories. A folder it cannot open is reported, not passed
   over.
-- ``<seed>_farmNNN.castep`` is one image of a task farm and is not a run.
+- The search skips individual farm logs (``<seed>_farmNNN.castep``).
 - ``.castep`` files with the same name and bytes are copies of one run and are
   listed once; the copy kept is the one with most of the run's files beside it.
 - The ``.cell``, ``-out.cell`` and ``.param`` are taken from beside the

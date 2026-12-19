@@ -1145,58 +1145,45 @@ affecting the rest of the project.
 Task farming
 ------------
 
-A NEB band is embarrassingly parallel across its images: each image's SCF is
-independent within a sweep. CASTEP exposes this as *task farming*, enabled with
-the ``NUM_FARMS`` parameter, which splits the MPI ranks into that many
-independent farms and gives each a contiguous block of images. A sweep then
-costs ``ceil(images / farms)`` SCFs instead of ``images``.
+Use ``Farms`` in the NEB configuration dialog to request parallel work on
+the band's images. The default of 1 disables farming. If the selected paths
+have different counts, ``Farms`` opens blank with a ``mixed`` mark. Leave it
+blank to keep each path's count or enter a value to apply it to all selected
+paths. MuFinder writes ``NUM_FARMS`` in the job's ``.param`` for counts above 1.
+The control stops at 999 and reads higher saved counts as 999.
 
-Task farming is configured **per path**, in the ``Farms`` control of the
-NEB configuration dialog, and defaults to 1 (disabled). When several paths
-whose farm counts differ are configured together, ``Farms`` opens blank with a
-``mixed`` mark and each path keeps its own count unless you change it here;
-setting a count (including 1) applies it to every selected path. It is a per-path
-setting rather than a submission-time one because ``NUM_FARMS`` is written into
-the job's ``.param`` when the job directory is generated, before any runtime is
-chosen. Only NEB supports it: CASTEP resets ``NUM_FARMS`` to 1 for any other
-``TSSEARCH_METHOD``. The control goes up to 999, the most CASTEP accepts; a
-project saved with a count above 999 reads it as 999.
+- **Request at least one MPI rank per farm.** Both submission dialogs block
+  jobs with more farms than ranks. CASTEP 26.11 rejected such NEB and phonon
+  inputs in single-rank tests.
+- **Prefer a multiple of the farm count.** An uneven split gives a warning
+  but still allows submission. A local CASTEP 26.11 NEB run with two farms
+  and three ranks reported one process per farm.
 
-Two rules govern the choice, and they differ in severity:
-
-- **Farms must not exceed MPI ranks.** CASTEP stops immediately when they do.
-  MuFinder therefore refuses to submit such a job, in both the local and cluster
-  submission dialogs.
-- **Ranks should divide evenly by farms.** Each farm receives
-  ``floor(ranks / farms)`` ranks, and the remainder is assigned to no farm and
-  idles for the whole run. MuFinder warns but allows this.
-
-The relationship to the image count is an efficiency question only. Because
-climbing-image NEB requires an odd ``TSSEARCH_MAX_PATH_POINTS``, a perfectly
-balanced split needs an odd farm count that divides it. At MuFinder's default of
-11 images, 2, 3, 4 or 6 farms all reach 92% balance (11 of the 12 farm-image
-slots per sweep are busy), while 5 farms wastes over a quarter of the
-allocation. The
-configuration dialog shows the resulting split and balance live, so a poor
-pairing is visible before submission. Up to eight farms it lists each farm's
-images (``3/3/3/2 per farm``); with more farms, or more than 999 images on a farm,
-it counts the farms by load (``11 farms with 1 image, 988 with none``), so the
-hint wraps within the dialog at any farm count. The image count itself is left entirely to
-the user — it is a physical resolution choice, not a scheduling one.
+Choose the image count for the path resolution you need. The dialog then
+**estimates** the split by distributing the intermediate images as evenly as
+possible and treating each as equal work. It calculates balance as
+``images / (farms × largest estimated image count per farm)``. For the
+default 11 images, 4 farms give ``3/3/3/2 per farm`` (11/12, or 92% balance)
+and 5 farms give ``3/2/2/2/2 per farm`` (11/15, or 73%). With more than eight
+farms or more than 999 images on one farm, the hint groups farms by load.
+The estimate does not predict image placement, CPU use or runtime.
 
 .. figure:: ../_generated/screenshots/gdru2si2_neb_task_farms.webp
    :alt: The Farms row of the NEB dialog set to 4, reading 41 images over
          4 farms, 11/10/10/10 per farm, 93% balance, and that the job needs at
          least 4 MPI ranks, ideally a multiple of 4.
 
-   The farm split of the GdRu₂Si₂ band: 41 images over 4 farms.
+   The estimated split of the GdRu₂Si₂ band's 41 images over 4 farms.
 
-The farm count can only be changed while a path has no NEB job yet, or while
-its job has not been submitted (the row reads ``ready``) — the same rule that governs every
-other NEB parameter. This matters more for farming than for the rest: the
-configured count also tells MuFinder which output filenames to read, so it must
-not drift away from the ``NUM_FARMS`` already written into a submitted job's
-``.param``. To change it after a job has run, delete the job and rebuild it.
+The farm count follows the other NEB parameters. For example, you can
+edit it after a job fails, stops or is cancelled. Running the row again
+writes the new count and uses it to choose the output filenames.
+
+For a farmed band MuFinder prefers the first farm's log
+(``<seed>_farm001.castep``) and looks for the band in ``<seed>_farm001.ts``.
+It ignores a bare ``<seed>.ts`` because the file may belong to another run.
+A path file, a timing summary or a zero exit status alone does not establish
+that the band converged.
 
 Outputs and interpretation
 --------------------------
