@@ -543,7 +543,6 @@ class JobFileCleanup:
             remote = remote_directory(job)
             reason = ""
             if local is not None:
-                allowed = shared_set | {job.id}
                 if (
                     not local.is_relative_to(files_root)
                     or len(local.relative_to(files_root).parts) < 2
@@ -555,7 +554,9 @@ class JobFileCleanup:
                     reason = foreign
                 elif local.name != seed:
                     reason = f"its output folder is not named after the job ({local})"
-                elif (owners := local_at_or_below.get(local)) and not owners.issubset(allowed):
+                elif (owners := local_at_or_below.get(local)) and any(
+                    owner_id != job.id and owner_id not in shared_set for owner_id in owners
+                ):
                     reason = f"another job uses the same output folder ({local})"
             if not reason and check_remote and remote is not None:
                 cluster, path = remote

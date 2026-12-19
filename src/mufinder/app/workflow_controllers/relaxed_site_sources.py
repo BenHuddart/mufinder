@@ -978,6 +978,13 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         del job
         return None
 
+    def is_orphan_row_key(self, key: object) -> bool:
+        """Return whether ``key`` names a read-only orphaned ``result:<id>`` or ``job:<id>`` row."""
+
+        return self.supports_orphan_result_rows and str(key).startswith(
+            (RESULT_ROW_PREFIX, JOB_ROW_PREFIX)
+        )
+
     def _job_for_orphan_row_key(self, key: str) -> Job | None:
         document = self._context.document()
         if document is None:

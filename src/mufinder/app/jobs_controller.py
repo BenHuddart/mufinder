@@ -48,11 +48,7 @@ from mufinder.services.cluster_status import (
     cluster_status,
     refreshable_cluster_names,
 )
-from mufinder.services.source_candidates import (
-    JOB_ROW_PREFIX,
-    RESULT_ROW_PREFIX,
-    job_charge_states,
-)
+from mufinder.services.source_candidates import job_charge_states
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_paths import job_output_files
 from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
@@ -696,7 +692,11 @@ class JobsController(QObject):
                 or current.status not in RESUBMITTABLE_JOB_STATES
                 for job, _key in entries
             ):
-                keys = self._remaining_resubmit_keys(controller, entries)
+                keys = self._remaining_resubmit_keys(
+                    controller, entries, started_document=started_document
+                )
+                if keys is None:
+                    return
                 if not keys:
                     continue
             else:
@@ -710,54 +710,72 @@ class JobsController(QObject):
         self,
         controller: WorkflowJobController,
         entries: Sequence[tuple[Job, object]],
-    ) -> list[object]:
-        """Re-check ``entries`` before a later ``Resubmit…`` group and report any that changed."""
+        *,
+        started_document: ProjectDocument | None,
+    ) -> list[object] | None:
+        """Re-check ``entries`` before a later ``Resubmit…`` group and report any that changed.
 
-        if self._document is None:
-            return []
-        states: Mapping[object, object] | None = None
+        Re-validates any surviving entries after showing a refusal notice,
+        because the notice opens a nested Qt event loop during which another
+        job can complete or the project can change. Returns ``None`` when the
+        window is closing or the project changed.
+        """
 
-        def row_states() -> Mapping[object, object]:
-            nonlocal states
-            if states is None:
-                states = controller.build_states()
-            return states
+        pending = list(entries)
+        while True:
+            if (
+                self._cluster_runner.closing
+                or self._document is None
+                or self._document is not started_document
+            ):
+                return None
+            states: Mapping[object, object] | None = None
 
-        remaining: list[object] = []
-        skipped: list[tuple[Job, Job | None, bool, object | None, bool]] = []
-        with controller.answering_rows_once():
-            for job, key in entries:
-                current = self._document.jobs.get(job.id)
-                if current is None:
-                    current_states = row_states()
-                    skipped.append(
-                        (job, None, key in current_states, current_states.get(key), False)
-                    )
-                    continue
-                if current.status in (JobStatus.ACTIVE, JobStatus.COMPLETED):
-                    skipped.append((current, current, False, None, False))
-                    continue
-                current_key = controller.key_for_job(current.id)
-                if current_key is None:
-                    current_key = controller.earlier_row_for_job(current)
-                orphan_row = current_key is not None and str(current_key).startswith(
-                    (RESULT_ROW_PREFIX, JOB_ROW_PREFIX)
-                )
-                if current_key is None or orphan_row:
-                    current_states = row_states()
-                    skipped.append(
-                        (
-                            current,
-                            current,
-                            key in current_states,
-                            current_states.get(key),
-                            orphan_row,
+            def row_states() -> Mapping[object, object]:
+                nonlocal states
+                if states is None:
+                    states = controller.build_states()
+                return states
+
+            kept_entries: list[tuple[Job, object]] = []
+            skipped: list[tuple[Job, Job | None, bool, object | None, bool]] = []
+            with controller.answering_rows_once():
+                for job, key in pending:
+                    current = self._document.jobs.get(job.id)
+                    if current is None:
+                        current_states = row_states()
+                        skipped.append(
+                            (job, None, key in current_states, current_states.get(key), False)
                         )
+                        continue
+                    if current.status in (JobStatus.ACTIVE, JobStatus.COMPLETED):
+                        skipped.append((current, current, False, None, False))
+                        continue
+                    current_key = controller.key_for_job(current.id)
+                    if current_key is None:
+                        current_key = controller.earlier_row_for_job(current)
+                    orphan_row = current_key is not None and controller.is_orphan_row_key(
+                        current_key
                     )
-                    continue
-                if current_key not in remaining:
-                    remaining.append(current_key)
-        if skipped:
+                    if current_key is None or orphan_row:
+                        current_states = row_states()
+                        skipped.append(
+                            (
+                                current,
+                                current,
+                                key in current_states,
+                                current_states.get(key),
+                                orphan_row,
+                            )
+                        )
+                        continue
+                    kept_entries.append((current, current_key))
+            if not skipped:
+                remaining: list[object] = []
+                for _job, kept_key in kept_entries:
+                    if kept_key not in remaining:
+                        remaining.append(kept_key)
+                return remaining
             charges = job_charge_states(self._document, [item[0] for item in skipped])
             refusals = [
                 changed_job_refusal(
@@ -774,7 +792,11 @@ class JobsController(QObject):
                 "Jobs not resubmitted",
                 changed_jobs_refusal_message(refusals, action_verb="resubmitted"),
             )
-        return remaining
+            if self._cluster_runner.closing or self._document is not started_document:
+                return None
+            if not kept_entries:
+                return []
+            pending = kept_entries
 
     def _row_for_job(self, job: Job) -> tuple[WorkflowJobController, object] | None:
         """Return ``job``'s owning controller and its row key, or ``None`` without a row.

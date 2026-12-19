@@ -3169,3 +3169,53 @@ def test_pristine_relaxation_batch_restore_refreshes_rows_once(
     assert widget._fix_all_cell_at_row(0) is False
     assert widget._fix_all_cell_at_row(1) is True
     widget.close()
+
+
+def test_batch_updates_restores_table_signals_and_clears_pending_flags_on_refresh_error(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error during a deferred refresh leaves table signals, updates and pending flags clean."""
+
+    widget = PristineRelaxationWidget()
+    monkeypatch.setattr(
+        widget,
+        "_refresh_row",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("refresh failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="refresh failed"):
+        widget.set_form_state(
+            {
+                "name_prefix": "pristine_relax",
+                "rows": [
+                    {
+                        "label": "relax_1",
+                        "fix_all_cell": False,
+                        "supercell_matrix": None,
+                        "params": {},
+                        "added_advanced": [],
+                    }
+                ],
+            }
+        )
+
+    assert widget._table.signalsBlocked() is False
+    assert widget._table.updatesEnabled() is True
+    assert widget._batch_depth == 0
+    assert widget._pending_normalize is False
+    assert widget._pending_row_refresh is False
+    assert widget._pending_batch_button_refresh is False
+
+    # An exception raised inside the batch body also clears pending flags without masking the error.
+    with pytest.raises(ValueError, match="body failed"):
+        with widget.batch_updates():
+            widget.set_runtime_states({"relax_1": RelaxationRunState(status="failed")})
+            raise ValueError("body failed")
+
+    assert widget._table.signalsBlocked() is False
+    assert widget._table.updatesEnabled() is True
+    assert widget._batch_depth == 0
+    assert widget._pending_normalize is False
+    assert widget._pending_row_refresh is False
+    assert widget._pending_batch_button_refresh is False
+    widget.close()

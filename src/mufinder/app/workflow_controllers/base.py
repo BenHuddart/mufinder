@@ -78,11 +78,7 @@ from mufinder.services.job_monitoring import (
 )
 from mufinder.services.job_paths import free_job_seed, job_output_directory, job_seed_name
 from mufinder.services.job_results import find_job_derived_structure
-from mufinder.services.source_candidates import (
-    JOB_ROW_PREFIX,
-    RESULT_ROW_PREFIX,
-    job_charge_states,
-)
+from mufinder.services.source_candidates import job_charge_states
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
 from mufinder.services.structure_export import (
     RelaxedStructureExport,
@@ -108,7 +104,6 @@ from mufinder.workflow.types import JobSpec
 from mufinder.app.blocking_call import BlockingCallCancelled
 from mufinder.app.workflow_config_codecs import num_farms_from_extras, workflow_row_configuration
 from mufinder.app.workflow_submission import (
-    ACTIVE_WORKFLOW_ROW_STATUSES,
     WorkflowSubmissionCoordinator,
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
     AcceptedJobs,
@@ -1869,6 +1864,17 @@ class WorkflowJobController:
 
         del job_id
 
+    def is_orphan_row_key(self, key: object) -> bool:
+        """Return whether ``key`` names a read-only orphaned result or job row.
+
+        Default: ``False`` so literal user row labels such as ``job:1`` or
+        ``result:1`` are never misclassified as orphaned rows. Workflows that
+        render orphaned rows override this.
+        """
+
+        del key
+        return False
+
     def key_for_job(self, job_id: UUID) -> object | None:
         """Return the key of the row bound to ``job_id``, or ``None`` when no row is.
 
@@ -2272,87 +2278,110 @@ class WorkflowJobController:
         known_in_document: Collection[UUID],
         initial_keys: Mapping[UUID, object] | None,
     ) -> list[Job] | None:
-        """Filter out jobs whose row or state changed since ``_submit`` began; report any skipped."""
+        """Filter out jobs whose row or state changed since ``_submit`` began; report any skipped.
 
-        current_doc = self._context.document()
-        if started_document is not None and current_doc is not started_document:
-            return None
-        states: Mapping[object, object] | None = None
+        Re-validates surviving jobs in a loop after showing a refusal notice,
+        because the notice opens a nested Qt event loop during which another
+        job can change state or the project can switch. Returns ``None`` when
+        the project closed or changed.
+        """
 
-        def row_states() -> Mapping[object, object]:
-            nonlocal states
-            if states is None:
-                states = self.build_states()
-            return states
+        pending = list(group)
+        while True:
+            current_doc = self._context.document()
+            if started_document is not None and current_doc is not started_document:
+                return None
+            states: Mapping[object, object] | None = None
 
-        remaining: list[Job] = []
-        skipped: list[tuple[Job, Job | None, bool, object | None, bool]] = []
-        with self.answering_rows_once():
-            for job in group:
-                before = startable_before.get(job.id)
-                if before is None:
-                    remaining.append(job)
-                    continue
-                _initial_status, was_replacing = before
-                initial_key = initial_keys.get(job.id) if initial_keys is not None else None
-                if (
-                    job.id in known_in_document
-                    and current_doc is not None
-                    and job.id not in current_doc.jobs
-                ):
-                    if initial_key is not None:
-                        current_states = row_states()
-                        skipped.append(
-                            (
-                                job,
-                                None,
-                                initial_key in current_states,
-                                current_states.get(initial_key),
-                                False,
-                            )
-                        )
-                    else:
-                        skipped.append((job, None, True, None, False))
-                    continue
-                if job.status == JobStatus.ACTIVE or (
-                    job.status == JobStatus.COMPLETED and not was_replacing
-                ):
-                    skipped.append((job, job, False, None, False))
-                    continue
-                if initial_key is not None:
-                    if job.id in self._planned:
-                        current_states = row_states()
-                        row_present = initial_key in current_states
-                        state = current_states.get(initial_key)
-                        status = str(getattr(state, "status", "")).strip().casefold()
-                        if (
-                            not row_present
-                            or status in ACTIVE_WORKFLOW_ROW_STATUSES
-                            or status in {"completed", "stale"}
-                        ):
-                            skipped.append((job, job, row_present, state, False))
-                            continue
-                    else:
-                        current_key = self.key_for_job(job.id)
-                        if current_key is None:
-                            current_key = self.earlier_row_for_job(job)
-                        orphan_row = current_key is not None and str(current_key).startswith(
-                            (RESULT_ROW_PREFIX, JOB_ROW_PREFIX)
-                        )
-                        if current_key is None or orphan_row:
+            def row_states() -> Mapping[object, object]:
+                nonlocal states
+                if states is None:
+                    states = self.build_states()
+                return states
+
+            remaining: list[Job] = []
+            skipped: list[tuple[Job, Job | None, bool, object | None, bool, bool, bool]] = []
+            with self.answering_rows_once():
+                for job in pending:
+                    before = startable_before.get(job.id)
+                    if before is None:
+                        remaining.append(job)
+                        continue
+                    _initial_status, was_replacing = before
+                    initial_key = initial_keys.get(job.id) if initial_keys is not None else None
+                    if (
+                        job.id in known_in_document
+                        and current_doc is not None
+                        and job.id not in current_doc.jobs
+                    ):
+                        if initial_key is not None:
                             current_states = row_states()
                             skipped.append(
                                 (
                                     job,
-                                    job,
+                                    None,
                                     initial_key in current_states,
                                     current_states.get(initial_key),
-                                    orphan_row,
+                                    False,
+                                    False,
+                                    False,
                                 )
                             )
-                            continue
-                remaining.append(job)
-        if skipped:
+                        else:
+                            skipped.append((job, None, True, None, False, False, False))
+                        continue
+                    if job.status == JobStatus.ACTIVE or (
+                        job.status == JobStatus.COMPLETED and not was_replacing
+                    ):
+                        skipped.append((job, job, False, None, False, False, False))
+                        continue
+                    if initial_key is not None:
+                        if job.id in self._planned:
+                            current_states = row_states()
+                            row_present = initial_key in current_states
+                            state = current_states.get(initial_key)
+                            ready = row_present and self.is_ready(current_states, initial_key)
+                            bound_jobs = self.jobs_for_keys([initial_key]) if row_present else []
+                            has_bound_job = getattr(state, "job_id", None) is not None or bool(
+                                bound_jobs
+                            )
+                            if not row_present or not ready or has_bound_job:
+                                skipped.append(
+                                    (
+                                        job,
+                                        job,
+                                        row_present,
+                                        state,
+                                        False,
+                                        has_bound_job,
+                                        not ready,
+                                    )
+                                )
+                                continue
+                        else:
+                            current_key = self.key_for_job(job.id)
+                            if current_key is None:
+                                current_key = self.earlier_row_for_job(job)
+                            orphan_row = current_key is not None and self.is_orphan_row_key(
+                                current_key
+                            )
+                            if current_key is None or orphan_row:
+                                current_states = row_states()
+                                skipped.append(
+                                    (
+                                        job,
+                                        job,
+                                        initial_key in current_states,
+                                        current_states.get(initial_key),
+                                        orphan_row,
+                                        False,
+                                        False,
+                                    )
+                                )
+                                continue
+                    remaining.append(job)
+            if not skipped:
+                return remaining
             charges = job_charge_states(current_doc, [item[0] for item in skipped])
             refusals = [
                 changed_job_refusal(
@@ -2361,8 +2390,18 @@ class WorkflowJobController:
                     row_state=row_state,
                     row_present=row_present,
                     site_ineligible=orphan_row,
+                    row_has_another_job=row_has_another_job,
+                    row_not_ready=row_not_ready,
                 )
-                for item_job, current, row_present, row_state, orphan_row in skipped
+                for (
+                    item_job,
+                    current,
+                    row_present,
+                    row_state,
+                    orphan_row,
+                    row_has_another_job,
+                    row_not_ready,
+                ) in skipped
             ]
             title = "Jobs not resubmitted" if self._resubmitting else "Jobs not started"
             verb = "resubmitted" if self._resubmitting else "started"
@@ -2370,7 +2409,11 @@ class WorkflowJobController:
                 title,
                 changed_jobs_refusal_message(refusals, action_verb=verb),
             )
-        return remaining
+            if started_document is not None and self._context.document() is not started_document:
+                return None
+            if not remaining:
+                return []
+            pending = remaining
 
     def _resumes_from_checkpoint(self, job: Job, target: Literal["local", "cluster"]) -> bool:
         """Return whether ready ``job``, run on ``target``, would resume from a checkpoint.

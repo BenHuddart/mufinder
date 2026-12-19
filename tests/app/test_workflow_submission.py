@@ -7,8 +7,11 @@ import pytest
 
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.app.workflow_submission import (
+    ChangedJobRefusal,
     RunAgainPlan,
     WorkflowSubmissionCoordinator,
+    changed_job_refusal,
+    changed_jobs_refusal_message,
     effective_row_status,
     workflow_row_state_is_ready,
     workflow_row_state_is_configurable,
@@ -190,3 +193,47 @@ def test_run_again_plan_keeps_no_inputs_when_nothing_continues() -> None:
     plan.prepare([restarted])
 
     assert kept == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_singular", "expected_plural"),
+    [
+        (
+            {"row_present": True, "row_state": _State("not converged")},
+            "its row has already completed",
+            "their rows have already completed",
+        ),
+        (
+            {"row_present": True, "row_state": _State("failed"), "row_has_another_job": True},
+            "its row already has another job",
+            "their rows already have other jobs",
+        ),
+        (
+            {"row_present": True, "row_state": _State("locked"), "row_not_ready": True},
+            "its row is no longer ready",
+            "their rows are no longer ready",
+        ),
+        (
+            {"row_present": False},
+            "its row was removed",
+            "their rows were removed",
+        ),
+    ],
+)
+def test_changed_job_refusal_reports_planned_row_and_removal_reasons(
+    kwargs: dict[str, object], expected_singular: str, expected_plural: str
+) -> None:
+    """Changed-row refusals describe locked, rebound, and removed rows plainly."""
+
+    job = make_job(label="site_1")
+    refusal = changed_job_refusal("site_1", job=job, **kwargs)  # type: ignore[arg-type]
+
+    assert refusal == ChangedJobRefusal("site_1", expected_singular, expected_plural)
+    assert (
+        changed_jobs_refusal_message([refusal], action_verb="started")
+        == f"'site_1' was not started because {expected_singular}."
+    )
+    second = ChangedJobRefusal("site_2", expected_singular, expected_plural)
+    assert changed_jobs_refusal_message([refusal, second], action_verb="started") == (
+        f"2 jobs were not started because {expected_plural}:\n\n- site_1\n- site_2"
+    )

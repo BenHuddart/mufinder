@@ -72,6 +72,8 @@ def changed_job_refusal(
     row_state: object | None = None,
     row_present: bool = False,
     site_ineligible: bool = False,
+    row_has_another_job: bool = False,
+    row_not_ready: bool = False,
 ) -> ChangedJobRefusal:
     """Describe why ``label`` was skipped after its row or job changed during another group."""
 
@@ -95,7 +97,7 @@ def changed_job_refusal(
             return ChangedJobRefusal(
                 label, f"its row is already {status}", f"their rows are already {status}"
             )
-        if status == "completed":
+        if status in {"completed", "not converged"}:
             return ChangedJobRefusal(
                 label, "its row has already completed", "their rows have already completed"
             )
@@ -107,6 +109,18 @@ def changed_job_refusal(
             )
         if job is None:
             return ChangedJobRefusal(label, "it was deleted", "they were deleted")
+        if row_has_another_job:
+            return ChangedJobRefusal(
+                label,
+                "its row already has another job",
+                "their rows already have other jobs",
+            )
+        if row_not_ready:
+            return ChangedJobRefusal(
+                label,
+                "its row is no longer ready",
+                "their rows are no longer ready",
+            )
     return ChangedJobRefusal(label, "its row was removed", "their rows were removed")
 
 

@@ -1072,22 +1072,30 @@ class RowTableWidget(QWidget):
             for table in self._all_tables():
                 previous_updates.append((table, table.updatesEnabled()))
                 table.setUpdatesEnabled(False)
+        failed = False
         try:
             yield
+        except BaseException:
+            failed = True
+            raise
         finally:
             self._batch_depth -= 1
             if self._batch_depth == 0:
                 try:
-                    if self._pending_normalize:
-                        self._pending_normalize = False
-                        self._normalize_all_row_parameter_values()
-                    if self._pending_row_refresh:
-                        self._pending_row_refresh = False
-                        self._refresh_all_rows()
-                    if self._pending_batch_button_refresh:
-                        self._pending_batch_button_refresh = False
-                        self._refresh_batch_button_state()
+                    if not failed:
+                        if self._pending_normalize:
+                            self._pending_normalize = False
+                            self._normalize_all_row_parameter_values()
+                        if self._pending_row_refresh:
+                            self._pending_row_refresh = False
+                            self._refresh_all_rows()
+                        if self._pending_batch_button_refresh:
+                            self._pending_batch_button_refresh = False
+                            self._refresh_batch_button_state()
                 finally:
+                    self._pending_normalize = False
+                    self._pending_row_refresh = False
+                    self._pending_batch_button_refresh = False
                     for table, enabled in previous_updates:
                         table.setUpdatesEnabled(enabled)
 
@@ -1359,9 +1367,11 @@ class RowTableWidget(QWidget):
         try:
             for table in self._all_tables():
                 previous = table.blockSignals(True)
-                for row in range(table.rowCount()):
-                    self._refresh_row(row, table=table)
-                table.blockSignals(previous)
+                try:
+                    for row in range(table.rowCount()):
+                        self._refresh_row(row, table=table)
+                finally:
+                    table.blockSignals(previous)
         finally:
             self._rows_by_label_cache = None
         self._refresh_name_prefix_warning()
