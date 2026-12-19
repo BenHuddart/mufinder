@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -54,6 +55,7 @@ from mufinder.app.workflow_submission import job_confirmation_label, job_display
 from tests.support.controllers import stub_muon_deps, stub_relaxation_deps
 from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
 from tests.support.main_window import fake_local_submission
+from tests.support.qt import record_warnings
 
 _SUPERCELL_2X2X2 = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
 _CHARGE_PREFIX = {"positive_muon": "positivemuon", "muonium": "muonium"}
@@ -645,6 +647,63 @@ def _choose_cutoff(dialog) -> None:
     row = dialog._rows["cut_off_energy"]
     row.radio.setChecked(True)
     row.editor.set_value(ValueWithUnit(700.0, "eV"))
+
+
+@pytest.mark.parametrize(
+    ("workflow", "key", "saved"),
+    [
+        ("pristine", "row_1", False),
+        ("muon", "positivemuon:Site 1", True),
+    ],
+)
+def test_continue_preview_recovers_from_a_short_iteration_limit(
+    qapp, tmp_path, monkeypatch, workflow, key, saved
+) -> None:
+    ran = _run_rows(tmp_path, workflow)[key]
+    if saved:
+        # A saved limit may need correcting after project defaults change.
+        assert ran.controller().update_row_parameters(key, {"geom_max_iter": 1})
+        _adopt_defaults(ran.window, ran.service, ran.doc, 650.0, (4, 4, 6))
+    before = ran.inputs()
+    original = ran.stored()
+    unexpected = []
+    monkeypatch.setattr(sys, "excepthook", lambda _type, exc, _tb: unexpected.append(exc))
+    monkeypatch.setattr(
+        "mufinder.app.action_errors.report_unexpected_action_error",
+        lambda _action, exc, **kwargs: unexpected.append(exc),
+    )
+    warnings = record_warnings(monkeypatch)
+
+    def edit(dialog):
+        editor = dialog._rows["geom_max_iter"].editor
+        if not saved:
+            editor.set_value(1)
+        assert editor.value() == 1
+        assert dialog.continuation_inputs() is None
+        dialog._accept_if_valid()
+        assert dialog.result() != QDialog.DialogCode.Accepted
+        editor.set_value(100)
+
+    seen = _continue_through_dialog(monkeypatch, ran, edit, accept=False)
+    assert not unexpected
+    assert len(warnings) == 1 and "GEOM_MAX_ITER" in warnings[0][1]
+    assert seen["can_continue"]
+    assert seen["table"] == [(".param", "GEOM_MAX_ITER", "Changed", "300 → 100")]
+    assert seen["submitted"] == []
+    assert ran.stored() == original
+    assert ran.inputs() == before
+    assert ran.job.status == JobStatus.ENDED
+
+    if saved:
+        corrected = _continue_through_dialog(
+            monkeypatch, ran, lambda dialog: dialog._rows["geom_max_iter"].editor.set_value(100)
+        )
+        assert not unexpected
+        assert corrected["submitted"] == [[ran.job]]
+        assert ran.stored()[0]["geom_max_iter"] == 100
+        assert _changes(before, ran.inputs()) == [("param", "GEOM_MAX_ITER", "Changed")]
+        assert "GEOM_MAX_ITER : 100\n" in ran.inputs().param
+    ran.window.close()
 
 
 def _set_max_iterations(dialog) -> None:

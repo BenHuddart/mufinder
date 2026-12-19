@@ -51,6 +51,7 @@ from mufinder.castep_io.input_diff import (
     diff_job_inputs,
     overlay_job_inputs,
     split_input_sections,
+    with_exclusive_partners,
 )
 from mufinder.castep_io.param_parser import parse_param_value
 from mufinder.castep_io.schema import KeywordSpec
@@ -247,8 +248,9 @@ class ContinueRelaxationDialog(ParameterDialog):
             if str(name) not in dropped_locked_keys
         }
         kept_inputs = kept_inputs if kept_inputs is not None else old_inputs
+        self._kept_names = frozenset(map(str, kept_names))
         initial_values = (
-            _run_values(kept_inputs, specs, row_values, frozenset(map(str, kept_names)))
+            _run_values(kept_inputs, specs, row_values, self._kept_names)
             if kept_inputs is not None
             else dict(row_values)
         )
@@ -465,11 +467,19 @@ class ContinueRelaxationDialog(ParameterDialog):
         edits change in that rendering.
         """
 
-        if self._kept_inputs is None or self._opening_render is None:
+        if self._kept_inputs is None:
             return None
         edited = self.edited_names()
         if not edited:
-            return self._kept_inputs
+            return self._kept_inputs if self._opening_render is not None else None
+        if self._opening_render is None:
+            # An invalid saved row has no rendering to diff against. Rebuild
+            # the corrected row, keeping only unedited inherited run defaults.
+            rendered = self._render_inputs(self._edited_values(), self.advanced_names())
+            if rendered is None:
+                return None
+            inherited = self._kept_names - with_exclusive_partners(edited)
+            return overlay_job_inputs(rendered, self._kept_inputs, inherited)
         rendered = self._render_inputs(self._current_values(), self.advanced_names())
         if rendered is None:
             return None
@@ -540,6 +550,11 @@ class ContinueRelaxationDialog(ParameterDialog):
         already knows it and re-supplies it when re-materializing the row.
         """
 
+        normalized = to_jsonable(self._edited_values())
+        parameter_values = normalized if isinstance(normalized, dict) else {}
+        return parameter_values, self.advanced_names()
+
+    def _edited_values(self) -> dict[str, object]:
         current = self._current_values()
         values = dict(self._row_values)
         for name in self.edited_names():
@@ -547,6 +562,4 @@ class ContinueRelaxationDialog(ParameterDialog):
                 values[name] = current[name]
             else:
                 values.pop(name, None)
-        normalized = to_jsonable(values)
-        parameter_values = normalized if isinstance(normalized, dict) else {}
-        return parameter_values, self.advanced_names()
+        return values

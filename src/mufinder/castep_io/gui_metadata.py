@@ -391,6 +391,7 @@ def validate_gui_values(
     *,
     task: str,
     mixed_names: Collection[str] = (),
+    check_geometry_iterations: bool = True,
 ) -> list[str]:
     """Validate a dictionary of GUI-collected keyword values."""
 
@@ -445,8 +446,10 @@ def validate_gui_values(
     # A mixed window is absent from the shared edit. Only the per-row
     # submission check knows which window each row will use.
     if (
-        not errors
+        check_geometry_iterations
         and normalized_task == "GEOMETRYOPTIMIZATION"
+        and "geom_max_iter" in normalized
+        and ("geom_convergence_win" not in values or "geom_convergence_win" in normalized)
         and "geom_convergence_win" not in mixed_names
     ):
         try:

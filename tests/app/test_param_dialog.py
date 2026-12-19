@@ -919,6 +919,9 @@ def test_geometry_editor_preserves_short_limits_and_checks_the_selected_window(
     assert dialog.collect_values()["geom_max_iter"] == 1
     assert any("GEOM_MAX_ITER" in error and "at least 2" in error for error in dialog.validate())
     dialog.set_advanced_names({"geom_convergence_win"})
+    dialog._rows["geom_convergence_win"].editor.set_value(-1)
+    errors = dialog.validate()
+    assert len(errors) == 1 and "GEOM_CONVERGENCE_WIN" in errors[0]
     dialog._rows["geom_convergence_win"].editor.set_value(1)
     assert dialog.validate() == []
     dialog._rows["geom_convergence_win"].editor.set_value(3)

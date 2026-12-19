@@ -1015,7 +1015,7 @@ class RelaxationController(LabelledRowController):
         dialog's ``Parameter changes`` table. With ``as_shown``, the row's
         other fields are the page's (:meth:`shown_row`), not the stored row's.
         ``None`` when there is no active definition, no host structure, no
-        matching row, or expansion fails.
+        matching row, or expansion or rendering fails validation.
         """
 
         document = self._context.document()
@@ -1052,12 +1052,12 @@ class RelaxationController(LabelledRowController):
         )
         try:
             expansion = self._expand_for_host(document, host, replace(config, rows=rows))
+            for spec in expansion.jobs:
+                if self._spec_key(spec) == row_key:
+                    cell_text, param_text = render_job(spec)
+                    return JobInputTexts(cell=cell_text, param=param_text)
         except (ValueError, StructureBridgeError):
             return None
-        for spec in expansion.jobs:
-            if self._spec_key(spec) == row_key:
-                cell_text, param_text = render_job(spec)
-                return JobInputTexts(cell=cell_text, param=param_text)
         return None
 
     def continue_job(

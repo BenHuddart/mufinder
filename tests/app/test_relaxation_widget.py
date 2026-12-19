@@ -2567,6 +2567,8 @@ def test_saved_short_iteration_limit_survives_restore_and_is_checked_on_submissi
     )
     warnings = record_warnings(monkeypatch)
     assert widget.collect_state()["rows"][0]["params"]["geom_max_iter"] == 0
+    assert widget.submission_config(["ready"]) is not None
+    assert not warnings
     assert widget.submission_config(["saved"]) is None
     assert "saved" in warnings[0][1] and "GEOM_MAX_ITER" in warnings[0][1]
     widget.set_runtime_states({"saved": RelaxationRunState(status="completed")})

@@ -180,7 +180,7 @@ least 2 for the default convergence window. If your catalogue includes
 ``GEOM_CONVERGENCE_WIN`` and you set it, the iteration limit must be at
 least that value. A saved limit below the window stays visible for you to
 correct. When either setting is mixed and left unchanged, MuFinder checks
-the pair for each row at submission.
+the pair for each row selected for submission.
 
 Continuing a relaxation
 -----------------------
@@ -189,7 +189,11 @@ Continuing a relaxation
 values the run used, titled ``Continue relaxation``. Below the parameters,
 lines say whether the run's checkpoint was found and where the job will run,
 and a ``Parameter changes`` table lists what continuing will write
-differently. When the checkpoint was found, only the settings a continuation
+differently. If the iteration limit is below the convergence window, the
+comparison is unavailable until you correct the limit. Cancelling leaves
+the row and its input files unchanged.
+
+When the checkpoint was found, only the settings a continuation
 applies can be changed: the others are locked and ``+ Add parameter`` does not
 offer them. ``Reset`` puts
 a setting back to the run's value, and ``Continue`` takes the place of ``OK``.
