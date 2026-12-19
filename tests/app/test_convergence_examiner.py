@@ -750,6 +750,7 @@ class TestConvergenceExaminerLegendsAndLayout:
         finally:
             dialog.close()
 
+    @pytest.mark.slow
     @pytest.mark.parametrize(
         "light_theme_at_text_scale", [1.0, 1.5], ids=["designed-text", "large-text"], indirect=True
     )

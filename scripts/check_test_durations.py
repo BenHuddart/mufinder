@@ -39,6 +39,9 @@ PINNED_SLOW_TESTS: dict[str, str] = {
     "tests/app/test_convergence_examiner.py::TestConvergenceExaminerHoverAndPopOut::test_convergence_examiner_pop_out_at_its_smallest_keeps_usable_panels": (
         "Exercises pop-out convergence plot layout across minimum sizes and modes."
     ),
+    "tests/app/test_convergence_examiner.py::TestConvergenceExaminerLegendsAndLayout::test_convergence_examiner_at_its_minimum_size_keeps_usable_panels": (
+        "Runs 15 constrained-layout matplotlib redraws at minimum dialog size across desktop text scales."
+    ),
     "tests/app/test_convergence_examiner.py::TestConvergenceExaminerTickRules::test_convergence_examiner_tick_rule_holds_at_every_size": (
         "Renders multi-panel convergence figures across sizes/modes and verifies rendered tick geometry."
     ),
@@ -50,6 +53,12 @@ PINNED_SLOW_TESTS: dict[str, str] = {
     ),
     "tests/app/test_keyboard_baseline.py::test_pages_and_job_dashboard_meet_the_keyboard_baseline": (
         "Walks Tab/Shift+Tab/Escape keyboard contracts across every workflow page and the Job Dashboard."
+    ),
+    "tests/app/test_magnetic_texture_dialog.py::test_magnetic_texture_dialog_normalization_and_pruning_update_diagnostics": (
+        "Rebuilds 2D skyrmion Fourier synthesis, normalisation, topological-charge diagnostics and preview across widget edits."
+    ),
+    "tests/app/workflow_controllers/test_energy_barriers.py::TestEnergyBarriersControllerSubmissionAndResults::test_energy_barriers_controller_generates_and_removes_paths": (
+        "Runs symmetry-aware hop enumeration and path generation up to 4.0 Å on a real ProjectService document."
     ),
     "tests/docs/test_docs_screenshot_watchdog.py::test_an_empty_example_name_is_refused": (
         "Spawns an isolated Python+Qt subprocess to verify screenshot renderer CLI argument validation."

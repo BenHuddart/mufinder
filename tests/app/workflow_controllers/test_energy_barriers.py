@@ -1788,6 +1788,7 @@ class TestEnergyBarriersControllerSubmissionAndResults:
         assert document.ui_state["energy_barriers_form"] == before
         assert persisted == []
 
+    @pytest.mark.slow
     def test_energy_barriers_controller_generates_and_removes_paths(self, tmp_path: Path) -> None:
         service = ProjectService()
         document, definition, source, output_root = _seed_energy_barriers_document(

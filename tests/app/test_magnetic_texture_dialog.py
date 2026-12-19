@@ -396,6 +396,7 @@ def test_magnetic_texture_dialog_custom_table_remove_button_and_keys_confirm(
     dialog.close()
 
 
+@pytest.mark.slow
 def test_magnetic_texture_dialog_normalization_and_pruning_update_diagnostics(qapp) -> None:
     dialog = MagneticTextureDialog(coo_structure())
     select_combo_data(dialog._mode_combo, "square_skyrmion")
