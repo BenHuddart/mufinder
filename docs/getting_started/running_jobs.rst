@@ -122,7 +122,8 @@ Cutoff Energy jobs``); hold the pointer over it to list the jobs.
    and compares the total with this computer's logical cores. It turns to the
    warning colour when the total is larger, since jobs that share cores run
    slower. A task-farming check blocks the run button when a row's farm count
-   exceeds the cores per job.
+   exceeds the cores per job. An uneven split between farms gives a warning
+   and still allows submission.
 4. Click ``Run 6 jobs`` (the button gives the count).
 
 Jobs run in the background, so the window never blocks, inside the job
@@ -311,9 +312,9 @@ per node than the hint allows. No hint shows when the profile gives no node memo
 Balanced core counts
 ^^^^^^^^^^^^^^^^^^^^
 
-CASTEP shares a job's k-points among its processes, so a core count that
-divides the k-point count, or is a whole multiple of it, keeps every core
-equally busy. MuFinder works out, without running CASTEP, how many k-points each
+MuFinder estimates how evenly the initial SCF work could split across cores
+using the k-point and farm counts. Actual CPU use and run time can vary.
+MuFinder works out, without running CASTEP, how many k-points each
 job's initial SCF uses, from the ``.cell`` and ``.param`` inputs the submission
 sends: those a row's job will be written with, including a job run again after
 its row was edited; for a relaxation run again with ``Continue``, the inputs it
@@ -1100,7 +1101,7 @@ To see more detail:
    button reads the output at once.
 
 The progress comes from the job's growing ``.castep`` output
-(``<seed>_farm001.castep`` when the run is task-farmed). Only the most recent
+(preferring ``<seed>_farm001.castep`` for a farmed run). Only the most recent
 restart is read, because CASTEP counts iterations from 0 again after a
 continuation. An iteration counts once its table is complete, so a file read
 mid-write never shows a partial count. MuFinder reads the output as soon as a

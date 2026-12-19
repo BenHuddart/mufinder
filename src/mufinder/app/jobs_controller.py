@@ -3642,9 +3642,8 @@ class JobsController(QObject):
     def _task_farming_for_job(self, job: Job) -> tuple[bool, int | None]:
         """Return ``(farming_enabled, num_farms)`` for ``job`` via its owning controller.
 
-        Both runners use this to decide which output files a finished job wrote:
-        task farming renames every output to ``<seed>_farmNNN.<ext>``, so a job
-        whose farm count is misreported here is read from the wrong files. Each
+        Both runners use the farm count to select the primary log and NEB
+        band. The phonon result keeps its shared filename. Each
         farm-aware :class:`WorkflowJobController` overrides
         :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.task_farming_for_job`;
         controllers that do not support task farming return ``None``.
@@ -3729,9 +3728,7 @@ class JobsController(QObject):
         # file is read once, just on the GUI thread for those paths.
         if artifacts is None:
             flags = self._cluster_retrieve_flags(job)
-            # The farm count must be resolved here too: a task-farmed job writes
-            # <seed>_farm001.ts and no <seed>.ts, so collecting at the default of
-            # one farm would report a successful farmed job's output as missing.
+            # Match the runners' choice of band file for farmed NEB jobs.
             _farming_enabled, farm_count = self._task_farming_for_job(job)
             artifacts = collect_job_artifacts(
                 self._deps.job_output_directory(job),

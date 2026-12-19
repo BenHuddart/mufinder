@@ -64,8 +64,7 @@ class _PendingJob:
     castep_executable: str
     mpirun_path: str
     num_cores: int
-    # Which secondary outputs this job produces and whether task farming renamed
-    # them, mirroring the cluster runner. Drives artifact collection on completion.
+    # The requested secondary outputs and farm count, shared with the cluster runner.
     retrieval: RetrievalFlags = RetrievalFlags()
 
 

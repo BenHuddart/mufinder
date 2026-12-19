@@ -78,10 +78,9 @@ def retrieve_job_outputs(
     stale-output and stale-log guards reject it. Every comparison fails open
     when the marker is unavailable.
 
-    Task farming renames every output to ``<seed>_farmNNN.<ext>``. When the
-    flags request more than one farm and ``<seed>_farm001.castep`` exists it
-    is the primary output, and the transition-state band is read from
-    ``<seed>_farm001.ts``.
+    For a farmed job prefer ``<seed>_farm001.castep``, falling back to
+    ``<seed>.castep`` only if the farm log is absent. Check the chosen log
+    against the submission marker. The phonon result is shared (``<seed>.phonon``).
     """
 
     def path(name: str) -> tuple[str, Path]:
@@ -94,10 +93,7 @@ def retrieve_job_outputs(
     remote_out_cell, local_out_cell = path(f"{seed_name}-out.cell")
     remote_phonon, local_phonon = path(f"{seed_name}.phonon")
     remote_magres, local_magres = path(f"{seed_name}.magres")
-    # Task farming renames every output to <seed>_farmNNN.<ext>, so a farmed
-    # NEB run writes no <seed>.ts at all. Every farm writes an identical,
-    # complete band; farm 001 is the canonical copy. Download it under the
-    # same name locally so collect_job_artifacts finds it where it looks.
+    # Match the NEB collector's farm 001 choice. A bare .ts could be from an earlier run.
     farm_count = retrieval.farm_count
     remote_ts, local_ts = path(f"{seed_name}_farm001.ts" if farm_count > 1 else f"{seed_name}.ts")
 
@@ -307,11 +303,7 @@ def remote_error_file_names(
     except Exception:  # noqa: BLE001
         return names
 
-    # CASTEP embeds the MPI rank in every error filename,
-    # and task farming additionally rewrites the seedname to <seed>_farmNNN
-    # before stderr is opened — so a farmed run writes <seed>_farm002.0003.err
-    # and never <seed>.0003.err. Accept the optional farm infix so failure
-    # diagnostics come back for farmed NEB and phonon jobs too.
+    # Accept per-rank error files with or without a farm infix.
     numbered = sorted(
         str(name)
         for name in entries

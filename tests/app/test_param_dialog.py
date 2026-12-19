@@ -1061,7 +1061,7 @@ def test_nudged_elastic_band_dialog_reports_farm_split(qapp) -> None:
     dialog = NudgedElasticBandConfigDialog(specs=_neb_dialog_specs(), num_farms=3)
 
     assert dialog.num_farms() == 3
-    # 11 images over 3 farms is CASTEP's 4/4/3 block split.
+    # The estimated split assigns the two extra images to the first two farms.
     assert "4/4/3" in dialog._farm_hint.text()
     assert "multiple of 3" in dialog._farm_hint.text()
     dialog.close()
@@ -1999,7 +1999,7 @@ def test_neb_dialog_farm_hint_lists_each_farm_at_a_small_count(qapp) -> None:
     dialog = _neb_dialog(num_farms=4, values={"tssearch_max_path_points": 11})
 
     assert dialog._farm_hint.text() == (
-        "11 images over 4 farms → 3/3/3/2 per farm (92% balance). "
+        "Estimated split for 11 images over 4 farms → 3/3/3/2 per farm (92% balance). "
         "Needs at least 4 MPI ranks, ideally a multiple of 4."
     )
     dialog.close()
@@ -2009,34 +2009,36 @@ def test_neb_dialog_farm_hint_counts_the_farms_at_a_large_count(qapp) -> None:
     dialog = _neb_dialog(num_farms=999, values={"tssearch_max_path_points": 11})
 
     assert dialog._farm_hint.text() == (
-        "11 images over 999 farms → 11 farms with 1 image, 988 with none (1% balance). "
+        "Estimated split for 11 images over 999 farms → 11 farms with 1 image, 988 with none (1% balance). "
         "Needs at least 999 MPI ranks, ideally a multiple of 999. "
-        "988 farms would sit idle."
+        "988 farms may have no images."
     )
     dialog._num_farms_spin.setValue(10)
     assert dialog._farm_hint.text().startswith(
-        "11 images over 10 farms → 1 farm with 2 images, 9 with 1 image (55% balance)."
+        "Estimated split for 11 images over 10 farms → 1 farm with 2 images, 9 with 1 image (55% balance)."
     )
     dialog.set_values({"tssearch_max_path_points": 41})
     dialog._num_farms_spin.setValue(20)
     assert dialog._farm_hint.text().startswith(
-        "41 images over 20 farms → 1 farm with 3 images, 19 with 2 images (68% balance)."
+        "Estimated split for 41 images over 20 farms → 1 farm with 3 images, 19 with 2 images (68% balance)."
     )
     dialog._num_farms_spin.setValue(41)
-    assert dialog._farm_hint.text().startswith("41 images over 41 farms → 1 image per farm")
+    assert dialog._farm_hint.text().startswith(
+        "Estimated split for 41 images over 41 farms → 1 image per farm"
+    )
     dialog.close()
 
 
 def test_neb_dialog_farm_hint_counts_the_farms_when_a_farm_takes_many_images(qapp) -> None:
     dialog = _neb_dialog(num_farms=8, values={"tssearch_max_path_points": 7991})
     assert dialog._farm_hint.text().startswith(
-        "7991 images over 8 farms → 999/999/999/999/999/999/999/998 per farm"
+        "Estimated split for 7991 images over 8 farms → 999/999/999/999/999/999/999/998 per farm"
     )
 
     dialog.set_values({"tssearch_max_path_points": 8001})
 
     assert dialog._farm_hint.text().startswith(
-        "8001 images over 8 farms → 1 farm with 1001 images, 7 with 1000 images (100% balance)."
+        "Estimated split for 8001 images over 8 farms → 1 farm with 1001 images, 7 with 1000 images (100% balance)."
     )
     dialog.close()
 
@@ -2044,7 +2046,9 @@ def test_neb_dialog_farm_hint_counts_the_farms_when_a_farm_takes_many_images(qap
 def test_neb_dialog_farm_hint_counts_one_image_in_the_singular(qapp) -> None:
     dialog = _neb_dialog(num_farms=2, values={"tssearch_max_path_points": 1})
 
-    assert dialog._farm_hint.text().startswith("1 image over 2 farms → 1/0 per farm")
+    assert dialog._farm_hint.text().startswith(
+        "Estimated split for 1 image over 2 farms → 1/0 per farm"
+    )
     dialog.close()
 
 

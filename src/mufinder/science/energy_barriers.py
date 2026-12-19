@@ -403,32 +403,30 @@ class HopProfile:
 
 @dataclass(frozen=True, slots=True)
 class NebFarmDistribution:
-    """How CASTEP spreads a NEB band's images over task farms.
+    """Estimated load balance for a NEB band's task farms.
 
-    ``images`` is ``TSSEARCH_MAX_PATH_POINTS`` -- the intermediate images only.
-    CASTEP's first sweep also computes the two endpoints, so it distributes
-    ``images + 2``; every later sweep distributes ``images``. Wall-clock per
-    sweep tracks the *busiest* farm, hence ``efficiency`` below.
+    The model treats the ``TSSEARCH_MAX_PATH_POINTS`` intermediate images as
+    equal work and includes the endpoints only in its first sweep estimate.
+    Actual image placement and timing can differ.
     """
 
     images: int
     farms: int
     #: Images per farm on the first sweep (endpoints included).
     first_sweep_counts: tuple[int, ...]
-    #: Images per farm on every subsequent sweep -- the steady-state cost.
+    #: Intermediate images per farm.
     steady_counts: tuple[int, ...]
-    #: Steady-state parallel efficiency, ``images / (farms * max(steady_counts))``.
+    #: Image balance, ``images / (farms * max(steady_counts))``.
     #: 1.0 when every farm carries the same load.
     efficiency: float
-    #: Farms with no steady-state work at all (``farms > images``).
+    #: Farms with no intermediate images (``farms > images``).
     idle_farms: int
 
 
 def neb_farm_image_counts(total_images: int, farms: int) -> tuple[int, ...]:
-    """Return the per-farm image counts for a CASTEP NEB sweep.
+    """Estimate per-farm image counts by splitting as evenly as possible.
 
-    CASTEP gives each farm a contiguous block of images, and the first
-    ``total_images % farms`` farms each take one extra image.
+    Assign any extra images to the first farms for display.
     """
 
     total = max(0, int(total_images))
@@ -438,11 +436,7 @@ def neb_farm_image_counts(total_images: int, farms: int) -> tuple[int, ...]:
 
 
 def neb_farm_distribution(*, images: int, farms: int) -> NebFarmDistribution:
-    """Describe the image-to-farm split for a NEB band.
-
-    Used both for the configuration hint shown to the user and for
-    submission-time validation, so the arithmetic lives in exactly one place.
-    """
+    """Estimate the image split shown in the NEB configuration dialog."""
 
     image_count = max(0, int(images))
     farm_count = max(1, int(farms))

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from PySide6.QtCore import QProcess
 
 import mufinder.native_threads as native_threads_module
@@ -366,14 +367,21 @@ def test_local_runner_process_finished_handles_parse_error(monkeypatch, tmp_path
     assert "Failed to parse CASTEP output" in failures[0]
 
 
+@pytest.mark.parametrize("farms", [1, 2])
 def test_local_runner_process_finished_handles_incomplete_result(
-    monkeypatch, tmp_path: Path
+    tmp_path: Path, farms: int
 ) -> None:
+    # Synthetic logs model a capped CASTEP 26.11 Si/H NEB with two farms on three
+    # ranks. It exited zero with a timing footer, but the farm reported failure.
     runner = LocalJobRunner()
     job_id = uuid4()
     seed = "incomplete"
-    output_file = tmp_path / f"{seed}.castep"
-    output_file.write_text("text", encoding="utf-8")
+    footer = "Total time = 3.0 s\n"
+    log = tmp_path / f"{seed}.castep"
+    if farms > 1:
+        log.write_text(footer, encoding="utf-8")
+        log = tmp_path / f"{seed}_farm001.castep"
+    log.write_text("Failed to converge\n" + footer, encoding="utf-8")
 
     request = local_runner_module._PendingJob(
         job_id=job_id,
@@ -381,16 +389,11 @@ def test_local_runner_process_finished_handles_incomplete_result(
         seed_name=seed,
         castep_executable="/usr/bin/castep",
         mpirun_path="",
-        num_cores=1,
+        num_cores=3,
+        retrieval=RetrievalFlags(retrieve_ts=True, task_farming_enabled=farms > 1, num_farms=farms),
     )
     runner._active[job_id] = local_runner_module._ActiveJob(
         request=request, process=_DummyProcess()
-    )
-
-    monkeypatch.setattr(
-        local_runner_module,
-        "parse_castep_output",
-        lambda _path: CastepResult(completed=False, error_message="did not converge"),
     )
 
     failures: list[str] = []
@@ -400,7 +403,7 @@ def test_local_runner_process_finished_handles_incomplete_result(
 
     runner._on_process_finished(job_id, 0)
 
-    assert failures == ["did not converge"]
+    assert failures == ["Failed to converge"]
     assert statuses[-1] == (job_id, "failed")
 
 
@@ -437,13 +440,14 @@ def test_local_runner_process_finished_emits_success(monkeypatch, tmp_path: Path
     assert statuses[-1] == (job_id, "completed")
 
 
+@pytest.mark.parametrize("primary", ["seed_farm001.castep", "seed.castep"])
 def test_local_runner_process_finished_uses_task_farm_primary_output(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, primary: str
 ) -> None:
     runner = LocalJobRunner()
     job_id = uuid4()
-    seed = "farm_success"
-    (tmp_path / f"{seed}_farm001.castep").write_text("ok", encoding="utf-8")
+    seed = "seed"
+    (tmp_path / primary).write_text("ok", encoding="utf-8")
 
     request = local_runner_module._PendingJob(
         job_id=job_id,
@@ -451,7 +455,7 @@ def test_local_runner_process_finished_uses_task_farm_primary_output(
         seed_name=seed,
         castep_executable="/usr/bin/castep",
         mpirun_path="",
-        num_cores=1,
+        num_cores=4,
         retrieval=RetrievalFlags(task_farming_enabled=True, num_farms=4),
     )
     runner._active[job_id] = local_runner_module._ActiveJob(
@@ -468,7 +472,7 @@ def test_local_runner_process_finished_uses_task_farm_primary_output(
 
     runner._on_process_finished(job_id, 0)
 
-    assert seen_paths == [tmp_path / f"{seed}_farm001.castep"]
+    assert seen_paths == [tmp_path / primary]
 
 
 def test_local_runner_cancel_all_cancels_pending_and_running(tmp_path: Path) -> None:

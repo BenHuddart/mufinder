@@ -711,7 +711,7 @@ class ClusterSubmissionDialog(QDialog):
             self._num_processes_spin.setValue(int(value))
 
     def _refresh_kpoint_balance(self) -> None:
-        """Show the core count among the balanced choices, or say it shares the k-points unevenly."""
+        """Show the core count among the balanced choices, or flag a possible imbalance."""
 
         total = self._num_processes_spin.value()
         combo = self._balanced_combo
@@ -722,8 +722,7 @@ class ClusterSubmissionDialog(QDialog):
         note = ""
         if jobs and not all(is_balanced(total, job) for job in jobs):
             note = (
-                f"{plural(total, 'core shares', 'cores share')} these k-points unevenly, so some cores "
-                "wait for others. A balanced choice keeps every core busy."
+                f"With {plural(total, 'core')}, work may split unevenly across k-points or farms."
             )
         self._balance_note.setText(note)
         self._form.setRowVisible(self._balance_note, bool(note))

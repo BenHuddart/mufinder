@@ -225,21 +225,18 @@ def test_idpp_intermediate_warns_and_falls_back_when_optimiser_fails(
     assert result_clearance == pytest.approx(_muon_host_clearance(linear))
 
 
-def test_neb_farm_distribution_matches_castep_block_split() -> None:
-    # CASTEP gives the first (n mod F) farms one
-    # extra image; the rest get the floor. 11 images over 3 farms is 4/4/3.
+def test_neb_farm_distribution_estimates_an_even_split() -> None:
     distribution = neb_farm_distribution(images=11, farms=3)
 
     assert distribution.steady_counts == (4, 4, 3)
-    # The first sweep also computes the two endpoints: 13 images over 3 farms.
+    # The first sweep estimate includes the two endpoints: 13 images over 3 farms.
     assert distribution.first_sweep_counts == (5, 4, 4)
     assert distribution.efficiency == pytest.approx(11 / 12)
     assert distribution.idle_farms == 0
 
 
 def test_neb_farm_distribution_flags_poor_pairings() -> None:
-    # 11 images over 5 farms leaves the busiest farm with 3 while others hold 2:
-    # over a quarter of the allocation is wasted every sweep.
+    # The busiest farm in the model has 3 images, giving 15 slots for 11 images.
     assert neb_farm_distribution(images=11, farms=5).efficiency == pytest.approx(11 / 15)
     # Even splits are perfect regardless of size.
     assert neb_farm_distribution(images=12, farms=4).efficiency == pytest.approx(1.0)
@@ -247,7 +244,6 @@ def test_neb_farm_distribution_flags_poor_pairings() -> None:
 
 
 def test_neb_farm_distribution_reports_idle_farms() -> None:
-    # CASTEP warns (but does not abort) when farms outnumber images.
     distribution = neb_farm_distribution(images=3, farms=5)
 
     assert distribution.steady_counts == (1, 1, 1, 0, 0)

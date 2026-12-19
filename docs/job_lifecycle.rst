@@ -277,10 +277,10 @@ Local job check
 (an ``execution_target`` that is blank or ``"local"``, in any case).
 ``services.job_evidence.local_job_evidence`` reads the local runner's
 ``pending_job_ids()`` and ``active_job_ids()`` and, only when the runner holds
-no process for the job, its output folder: ``<seed>_farm001.castep`` when a
-task-farmed run wrote one, otherwise ``<seed>.castep``. A file last written
-before the job's ``submitted_at`` belongs to an earlier run and counts as no
-output. The local check resolves folder ownership once for the batch. A missing
+no process for the job, its output folder. It tries ``<seed>_farm001.castep``
+first, then ``<seed>.castep``, skipping missing files and files that predate
+the job's ``submitted_at`` beyond the timestamp tolerance. The local check
+resolves folder ownership once for the batch. A missing
 folder, a tie or another submission owning the files counts as absent output.
 The runner can still establish that the process has stopped.
 
@@ -387,14 +387,15 @@ On the worker, ``ClusterJobRunner.check_jobs``:
   the error files, scheduler log, ``.castep`` and the optional outputs the
   retrieval flags request, parses them, and returns the ``OutputState``. A
   CASTEP error file (``<seed>.err``, ``<seed>[_farmNNN].NNNN.err``), the primary
-  ``.castep`` (``<seed>_farm001.castep`` for a farmed run), ``-out.cell``,
-  ``.den_fmt`` or ``.magres`` last written on the cluster before
-  the ``{seed}.param`` uploaded at submission is an earlier run's in a kept
-  folder and is not downloaded (the stale ``-out.cell`` guard below says why
-  the comparison is made on the cluster). The scheduler log, named by this
-  run's job ID, is always downloaded. The secondary outputs are parsed once
-  here and travel with the evidence. A folder that raises is ``unreachable``
-  and the pass goes on;
+  ``.castep``, ``-out.cell``, ``.den_fmt`` or ``.magres`` last written on the cluster
+  before the ``{seed}.param`` uploaded at submission is an earlier run's in a
+  kept folder and is not downloaded (the stale ``-out.cell`` guard below says why
+  the comparison is made on the cluster). For a farmed job, retrieval selects
+  ``<seed>_farm001.castep`` if present, otherwise ``<seed>.castep``. A stale
+  selected log counts as absent even if another log is fresh. The scheduler
+  log, named by this run's job ID, is always downloaded.
+  The secondary outputs are parsed once here and travel with the evidence.
+  A folder that raises is ``unreachable`` and the pass goes on;
 - emits ``job_checked(job_id, evidence)`` per job. A job the scheduler reports
   finished is reported twice, first with the scheduler's answer alone so it
   reads ``retrieving`` during the download, then with what its folder held;
@@ -563,8 +564,9 @@ Which secondary outputs a job produces is one value,
 ``retrieve_phonon`` (quantum-phonon jobs), ``retrieve_ts`` (transition-state
 and NEB jobs) and ``retrieve_magres`` (hyperfine jobs), set by
 ``RetrievalFlags.for_calc_type``, plus
-``task_farming_enabled`` and ``num_farms``, because a farmed run writes
-``<seed>_farmNNN.<ext>``. ``submit_local_jobs`` takes a ``retrieval_for_job``
+``task_farming_enabled`` and ``num_farms``. A farmed NEB job uses
+``<seed>_farm001.ts``. Phonon jobs use ``<seed>.phonon`` at any farm count.
+``submit_local_jobs`` takes a ``retrieval_for_job``
 callback, ``ClusterJobSubmission`` carries a ``retrieval`` field, and a cluster
 check carries the value on its ``CheckTarget``. ``LocalJobRunner`` keeps it with
 the job's process for ``RetrievalFlags.collect`` and ignores

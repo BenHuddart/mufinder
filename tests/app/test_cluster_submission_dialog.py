@@ -607,7 +607,6 @@ def test_cluster_submission_dialog_clears_mem_per_cpu_when_switching_clusters(qa
 
 
 def test_cluster_dialog_blocks_when_farms_exceed_processes(qapp) -> None:
-    # farms > MPI ranks is a hard CASTEP abort, not a slow run.
     dialog = ClusterSubmissionDialog(
         job_labels=["barrier_siteA_to_siteB_neb"],
         cluster_configs=_configs(),
@@ -640,8 +639,7 @@ def test_cluster_dialog_warns_on_uneven_farm_division(qapp) -> None:
 
     ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
     assert ok_button.isEnabled() is True
-    assert "idle" in dialog._farm_warning.text().lower()
-    # Uneven farms waste cores but run, so this stays a warning.
+    assert "An equal split would leave at least 2 ranks unassigned." in dialog._farm_warning.text()
     assert dialog._farm_warning.objectName() == "warningText"
     assert dialog._cores_issue.isHidden()
     dialog.close()
@@ -1898,7 +1896,10 @@ def test_an_unbalanced_core_count_is_noted_and_selects_no_choice(qapp) -> None:
     dialog._num_processes_spin.setValue(8)
 
     assert dialog._balanced_combo.currentIndex() == -1
-    assert dialog._balance_note.text().startswith("8 cores share these k-points unevenly")
+    assert (
+        dialog._balance_note.text()
+        == "With 8 cores, work may split unevenly across k-points or farms."
+    )
     assert _row_shown(dialog, dialog._balance_note)
     ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
     assert ok_button.isEnabled() is True

@@ -172,10 +172,12 @@ def test_collect_out_cell_unparseable_captures_error(tmp_path: Path) -> None:
 # --- .phonon ---
 
 
-def test_collect_phonon_success_carries_calculation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("farms", [1, 2])
+def test_collect_phonon_success_carries_calculation(tmp_path: Path, farms: int) -> None:
+    # A two-farm CASTEP 26.11 Si/H run on three ranks wrote a shared .phonon.
     (tmp_path / "seed.phonon").write_text(_PHONON_TEXT, encoding="utf-8")
 
-    artifacts = collect_job_artifacts(tmp_path, "seed", want_phonon=True)
+    artifacts = collect_job_artifacts(tmp_path, "seed", want_phonon=True, num_farms=farms)
 
     assert artifacts.phonon_missing is False
     assert artifacts.phonon_error is None
@@ -248,8 +250,6 @@ def test_collect_ts_missing_sets_flag(tmp_path: Path) -> None:
 
 
 def test_collect_ts_reads_farmed_file_when_task_farming(tmp_path: Path) -> None:
-    # A task-farmed CASTEP run renames every output to <seed>_farmNNN.<ext>, so
-    # the band lands in seed_farm001.ts and no seed.ts is written at all.
     (tmp_path / "seed_farm001.ts").write_text(
         _TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -262,9 +262,7 @@ def test_collect_ts_reads_farmed_file_when_task_farming(tmp_path: Path) -> None:
 
 
 def test_collect_ts_ignores_stale_unfarmed_file_when_task_farming(tmp_path: Path) -> None:
-    # Only a leftover unfarmed .ts from an earlier run is present. CASTEP appends
-    # to an existing .ts, so reading it could splice two runs' bands together and
-    # report a barrier that was never computed -- report missing instead.
+    # The earlier run's band must not stand in for the missing farm 001 file.
     (tmp_path / "seed.ts").write_text(_TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
 
     artifacts = collect_job_artifacts(tmp_path, "seed", want_ts=True, num_farms=2)
@@ -275,7 +273,6 @@ def test_collect_ts_ignores_stale_unfarmed_file_when_task_farming(tmp_path: Path
 
 
 def test_collect_ts_uses_unfarmed_file_for_single_farm(tmp_path: Path) -> None:
-    # num_farms=1 is "farming off": CASTEP does not rename anything.
     (tmp_path / "seed.ts").write_text(_TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
 
     artifacts = collect_job_artifacts(tmp_path, "seed", want_ts=True, num_farms=1)
