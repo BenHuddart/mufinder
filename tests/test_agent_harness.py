@@ -1617,7 +1617,8 @@ PINNED_GRID_FORMAT_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
 }
 
 _GRID_SEPARATOR_RE = re.compile(r"\s*[x×]\s*")
-_GRID_FORMAT_PREFILTER = re.compile(r"\}\s*[x×]\s*(?:\{|['\"])|['\"]\s*[x×]\s*(?:\{|['\"])")
+_GRID_SEP_SOURCE = r"(?:[x×]|\\N\{MULTIPLICATION SIGN\}|\\u00[dD]7|\\U000000[dD]7|\\x[dD]7)"
+_GRID_FORMAT_PREFILTER = re.compile(rf"(?:\}}|['\"])\s*{_GRID_SEP_SOURCE}\s*(?:\{{|['\"])")
 
 
 def _is_grid_fstring(node: ast.JoinedStr) -> bool:
@@ -1754,7 +1755,8 @@ def test_grid_format_check_catches_forbidden_shapes_and_respects_home_and_pins()
         "src/mufinder/app/sample.py:11 (bad_joins): x/× join",
     ]
     assert stale == ["src/mufinder/app/sample.py (Stale.scope)"]
-    # Each forbidden form (including split implicit concatenation) must pass the prefilter.
+    # Each forbidden form (including split implicit concatenation and escaped
+    # multiplication-sign spellings) must pass both the prefilter and AST check.
     for snippet in (
         'f"{a}x{b}x{c}"',
         'f"{a} x {b} x {c}"',
@@ -1763,8 +1765,21 @@ def test_grid_format_check_catches_forbidden_shapes_and_respects_home_and_pins()
         '"x".join(v)',
         '" x ".join(v)',
         '"×".join(v)',
+        r'"\N{MULTIPLICATION SIGN}".join(v)',
+        r'" \N{MULTIPLICATION SIGN} ".join(v)',
+        r'"\u00d7".join(v)',
+        r'"\u00D7".join(v)',
+        r'"\U000000d7".join(v)',
+        r'"\U000000D7".join(v)',
+        r'"\xd7".join(v)',
+        r'"\xD7".join(v)',
+        r'f"{a}\N{MULTIPLICATION SIGN}{b}\N{MULTIPLICATION SIGN}{c}"',
+        r'f"{a}\u00d7{b}\u00d7{c}"',
+        r'f"{a}\xd7{b}\xd7{c}"',
     ):
         assert _GRID_FORMAT_PREFILTER.search(snippet), snippet
+        snippet_offenders, _ = _grid_format_findings({"app/snippet.py": _parse(snippet)}, {})
+        assert len(snippet_offenders) == 1, snippet
 
 
 def test_grids_and_supercells_are_formatted_through_domain_text() -> None:

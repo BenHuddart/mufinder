@@ -379,7 +379,12 @@ class SupercellEditorDialog(StructureViewerDialog):
         return supercell_label(coerce_supercell_matrix(matrix), spell_out_custom=True)
 
     def _default_name(self, matrix: Sequence[Sequence[int]]) -> str:
-        return default_supercell_asset_label(matrix)
+        parsed = coerce_supercell_matrix(matrix)
+        if parsed is None:
+            return "1x1x1 supercell"
+        if is_diagonal_scaling(parsed):
+            return default_supercell_asset_label(parsed)
+        return f"{supercell_label(parsed, spell_out_custom=True)} supercell"
 
     def _apply_matrix(self, matrix: Sequence[Sequence[int]]) -> None:
         # A loaded cell replaces whatever general matrix an untick left behind.

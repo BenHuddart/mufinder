@@ -670,6 +670,19 @@ def test_supercell_editor_labels_matrices_through_the_shared_label(qapp, tmp_pat
     dialog.close()
 
 
+def test_supercell_editor_default_name_spells_out_signed_diagonal_matrices(qapp, tmp_path) -> None:
+    dialog = _make_editor(tmp_path)
+    try:
+        assert dialog._default_name([[1, 0, 0], [0, 1, 0], [0, 0, 1]]) == "1x1x1 supercell"
+        assert dialog._default_name([[2, 0, 0], [0, 2, 0], [0, 0, 2]]) == "2x2x2 supercell"
+        assert (
+            dialog._default_name([[-2, 0, 0], [0, -1, 0], [0, 0, 1]])
+            == "[-2 0 0; 0 -1 0; 0 0 1] supercell"
+        )
+    finally:
+        dialog.close()
+
+
 def test_supercell_editor_preview_propagates_the_host_spins_along_q(qapp, tmp_path) -> None:
     service = ProjectService()
     doc = service.create_project(tmp_path / "editor_modulated.mufinder", "EditorModulated")
