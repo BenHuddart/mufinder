@@ -150,8 +150,8 @@ Application shell
   it, and the dialog's buttons. ``Reset`` shows only on a row you have changed
   from its default, and puts back the project's value, or else the keyword's.
   Rows the search hides are skipped, and the order is kept as parameters are
-  added and removed. An either-or pair, such as ``Basis Precision`` or
-  ``Cutoff Energy``, is one row with a choice of which to set; only the chosen
+  added and removed. An either-or pair, such as ``Basis precision`` or
+  ``Cutoff energy``, is one row with a choice of which to set; only the chosen
   option's choice button is a stop, or, while it cannot be changed, the first
   option that can; the arrow keys move the choice. In a read-only dialog
   with more rows than fit, the table itself is a stop, so the arrow and page

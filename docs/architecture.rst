@@ -4271,14 +4271,14 @@ opened through ``mufinder.app.workflow_dialogs``):
   omit the keyword and leave it to CASTEP's default, ``True``, or ``False``,
   showing a ``Mixed`` placeholder when rows edited together differ), numeric
   controls, triplets and unit-aware float inputs.
-- Always-visible advanced rows such as ``Spin Polarized`` are never added to
+- Always-visible advanced rows such as ``Spin polarized`` are never added to
   ``added_advanced`` and carry no remove button.
 - ``Reset`` shows only on a row whose value differs from its default, and the
   column keeps its width while it is hidden. It puts back the value the dialog
   would show for the targeted rows with no setting of their own: the project's
   default where there is one (the inherited source relaxation setting on
   Quantum Corrections, Hyperfine Coupling and Energy Barriers, falling back to
-  ``True`` for muonium or spin-bearing rows for ``Spin Polarized``), else the
+  ``True`` for muonium or spin-bearing rows for ``Spin polarized``), else the
   keyword's. A pristine, muon or UEP row reset that way stores nothing of its
   own and follows the project's defaults again. Where the targeted rows'
   defaults differ, each row goes back to its own and the parameter shows
@@ -4296,8 +4296,8 @@ opened through ``mufinder.app.workflow_dialogs``):
   by the info button (the ``info`` icon) beside its name, a Tab stop of its own.
 - Each parameter's info and ``Reset`` buttons, and the remove button of a
   parameter added with ``+ Add parameter``, are named for screen readers after
-  the keyword as the row shows it: ``Info on Cutoff Energy``, ``Reset Cutoff
-  Energy`` (``Reset Basis Precision or Cutoff Energy`` for a pair), and
+  the keyword as the row shows it: ``Info on Cutoff energy``, ``Reset Cutoff
+  energy`` (``Reset Basis precision or Cutoff energy`` for a pair), and
   ``Remove`` with the keyword for an added parameter.
 - The dialog returns structured values that map onto ``InputTemplate`` /
   ``JobPatch`` data, never raw text.

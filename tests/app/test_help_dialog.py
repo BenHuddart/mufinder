@@ -49,7 +49,7 @@ def test_info_for_a_scalar_shows_user_fields_once(qapp) -> None:
         unit="eV",
         example="SMEARING_WIDTH : 0.1 eV",
         notes="MuFinder checks only that the value is a single positive number.",
-        label="Smearing Width",
+        label="Smearing width",
         description="Electronic smearing width.",
         help_text="MuFinder checks only that the value is a single positive number.",
         category="scf",
@@ -59,7 +59,7 @@ def test_info_for_a_scalar_shows_user_fields_once(qapp) -> None:
 
     dialog = ParameterHelpDialog(spec)
 
-    assert dialog.windowTitle() == "Smearing Width"
+    assert dialog.windowTitle() == "Smearing width"
     lines = _summary(dialog)
     assert lines == [
         "Electronic smearing width.",
@@ -159,7 +159,7 @@ def test_info_for_a_three_way_choice_lists_every_alternative(qapp) -> None:
     ("partners", "expected"),
     [
         ((), ""),
-        (("Basis Precision",), "Use either this or Basis Precision."),
+        (("Basis precision",), "Use either this or Basis precision."),
         (("A", "B"), "Use only one of this, A or B."),
         (("A", "B", "C"), "Use only one of this, A, B or C."),
     ],
@@ -196,7 +196,7 @@ def test_info_does_not_repeat_the_description_in_the_notes(qapp) -> None:
         file="cell",
         kind="scalar",
         value_type="bool",
-        label="Fix Com",
+        label="Fix COM",
         description="Fix the centre of mass.",
         help_text=notes,
         notes=notes,
@@ -242,7 +242,7 @@ def test_info_formats_optional_bool_default_to_match_combo_items(
         file="param",
         kind="scalar",
         value_type="bool",
-        label="Spin Polarized",
+        label="Spin polarized",
         description="Controls spin polarisation.",
         widget_hint=widget_hint,
         default_value=default_value,

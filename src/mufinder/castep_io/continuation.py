@@ -115,7 +115,7 @@ def setting_name(file: str, keyword: str) -> str:
     """Return the user's name for a keyword: ``cut_off_energy`` is ``cutoff energy``.
 
     A keyword without a name of its own takes its catalog label in lower case,
-    keeping abbreviations such as ``SCF`` (``Max SCF Cycles`` is ``max SCF
+    keeping abbreviations such as ``SCF`` (``Max SCF cycles`` is ``max SCF
     cycles``), or else its name with spaces for underscores.
     """
 

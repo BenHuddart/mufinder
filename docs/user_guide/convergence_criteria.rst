@@ -49,7 +49,7 @@ field shows the value the analysis used.
 
 The stress default matches the usual ``GEOM_STRESS_TOL``. The stress box can only
 be ticked when every completed job reported a stress, that is, when every job was
-run with ``Calculate Stress`` on.
+run with ``Calculate stress`` on.
 
 The criterion
 -------------
@@ -257,10 +257,10 @@ such spacing and is shown without one, as is a grid whose spacing equals that of
 next coarser grid in the sweep. The convention, and its round-trip guarantee, are
 described in :doc:`/castep/kpoint_spacing_convention`.
 
-The pristine-relaxation, muon-relaxation, and UEP parameter dialogs offer ``K-Point
-MP Grid`` and ``K-Point MP Spacing`` as a choice of one (see
-:doc:`/user_guide/parameter_dialog`). When you choose ``K-Point MP
-Spacing``, MuFinder pre-fills it with the spacing computed from the project default
+The pristine-relaxation, muon-relaxation, and UEP parameter dialogs offer ``K-point
+MP grid`` and ``K-point MP spacing`` as a choice of one (see
+:doc:`/user_guide/parameter_dialog`). When you choose ``K-point MP
+spacing``, MuFinder pre-fills it with the spacing computed from the project default
 grid, by the same rule as the examiner's recommendation line, so a default that
 spacing cannot reproduce gives a different grid. A grid
 adopted from the examiner is recorded against the cell the sweep ran on, and a grid

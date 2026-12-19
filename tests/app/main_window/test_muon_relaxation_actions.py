@@ -1897,7 +1897,7 @@ def test_a_muon_row_that_chose_fine_over_the_project_cutoff_keeps_it(
         (radio,) = [
             radio
             for radio in dialog.findChildren(QRadioButton)
-            if radio.accessibleName() == "Basis Precision"
+            if radio.accessibleName() == "Basis precision"
         ]
         radio.click()
         return QDialog.DialogCode.Accepted

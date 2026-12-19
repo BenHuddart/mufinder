@@ -203,14 +203,14 @@ def test_optional_bool_param_editor_supports_unspecified_true_false_and_mixed(qa
         kind="scalar",
         value_type="bool",
         widget_hint="optional_bool",
-        label="Spin Polarized",
+        label="Spin polarized",
         default_value=None,
     )
 
     editor = create_param_editor(spec)
 
     assert isinstance(editor, OptionalBoolParamEditor)
-    assert editor._combo.accessibleName() == "Spin Polarized"
+    assert editor._combo.accessibleName() == "Spin polarized"
     assert [editor._combo.itemText(i) for i in range(editor._combo.count())] == [
         "Unspecified",
         "True",

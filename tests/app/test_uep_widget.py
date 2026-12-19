@@ -194,11 +194,11 @@ def test_a_uep_row_that_chose_fine_over_the_project_cutoff_keeps_it(qapp, monkey
     widget.set_project_defaults(cutoff_energy=600.0, kpoint_grid=None)
 
     def _choose_fine(dialog: ParameterDialog) -> int:
-        # The Basis Precision radio is picked over the cutoff, left at FINE.
+        # The Basis precision radio is picked over the cutoff, left at FINE.
         (radio,) = [
             radio
             for radio in dialog.findChildren(QRadioButton)
-            if radio.accessibleName() == "Basis Precision"
+            if radio.accessibleName() == "Basis precision"
         ]
         radio.click()
         return QDialog.DialogCode.Accepted

@@ -744,7 +744,7 @@ def test_farm_dialogs_block_stray_num_farms_keyword_row(
             value_type="int",
             widget_hint="spinbox",
             category="parallel",
-            label="Num Farms",
+            label="Num farms",
             advanced_workflows=(workflow_stage,),
             user_visible=True,
         ),
@@ -763,7 +763,7 @@ def test_farm_dialogs_block_stray_num_farms_keyword_row(
         assert dialog.num_farms() == 3
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert "Farms" in labels
-        assert "Num Farms" not in labels
+        assert "Num farms" not in labels
     finally:
         dialog.close()
         dialog.deleteLater()

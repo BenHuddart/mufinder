@@ -11,9 +11,9 @@ This page describes what every one of these dialogs shares. Each workflow's
 page lists its own defaults and the settings it adds or locks.
 
 .. figure:: ../_generated/screenshots/relaxation_parameter_dialog.webp
-   :alt: The parameter dialog of a pristine relaxation row, with Cutoff Energy
-         chosen over Basis Precision, K-Point MP Grid chosen over K-Point MP
-         Spacing, and a changed SCF Energy Tolerance showing its Reset button.
+   :alt: The parameter dialog of a pristine relaxation row, with Cutoff energy
+         chosen over Basis precision, K-point MP grid chosen over K-point MP
+         spacing, and a changed SCF energy tolerance showing its Reset button.
 
    A pristine relaxation row of the CoF₂ example (:doc:`/user_guide/examples/cof2`)
    with its SCF energy tolerance changed.
@@ -39,14 +39,14 @@ From the top:
 - ``OK`` and ``Cancel``, or ``Close`` alone when the dialog is read-only.
 
 Every workflow starts the table with the same parameters in the same order:
-``Basis Precision`` and ``Cutoff Energy``, ``SCF Energy Tolerance`` and
-``K-Point MP Grid``. The convergence sweeps differ: the swept setting is
-locked (see `Read-only and locked rows`_), the cutoff sweep shows no ``K-Point
-MP Grid`` until you add one, and the k-point sweep chooses ``Cutoff Energy``
-once the project has a cutoff and until then offers ``Basis Precision`` alone (see
+``Basis precision`` and ``Cutoff energy``, ``SCF energy tolerance`` and
+``K-point MP grid``. The convergence sweeps differ: the swept setting is
+locked (see `Read-only and locked rows`_), the cutoff sweep shows no ``K-point
+MP grid`` until you add one, and the k-point sweep chooses ``Cutoff energy``
+once the project has a cutoff and until then offers ``Basis precision`` alone (see
 :doc:`/user_guide/convergence_testing`). The workflow's own parameters
 follow. Where the workflow leaves the spin treatment to you, ``Spin
-Polarized`` is always shown; at ``Unspecified`` nothing is written for it, so
+polarized`` is always shown; at ``Unspecified`` nothing is written for it, so
 CASTEP's default applies.
 
 Some workflows add settings of their own to the dialog, such as the muon
@@ -77,19 +77,19 @@ keyboard notes under Application shell in :doc:`/user_guide/overview`).
 Choosing between two parameters
 -------------------------------
 
-Some parameters cannot be set together: ``Basis Precision`` and ``Cutoff
-Energy``, and ``K-Point MP Grid`` and ``K-Point MP Spacing``. When both of a
+Some parameters cannot be set together: ``Basis precision`` and ``Cutoff
+energy``, and ``K-point MP grid`` and ``K-point MP spacing``. When both of a
 pair are in the dialog they share one row, with the two names one above the
 other and a round choice button beside each. The value column shows the chosen
-parameter, and only the chosen one is written. ``K-Points List``, added with
+parameter, and only the chosen one is written. ``K-points list``, added with
 ``+ Add parameter``, joins the k-point row as a third choice.
 
 A row opens on the choice its values hold: on a new relaxation row in a project
 with an adopted cutoff and grid (see :ref:`adopting-project-defaults`), that is
-``Cutoff Energy`` and ``K-Point MP Grid``. A row can also open with neither
+``Cutoff energy`` and ``K-point MP grid``. A row can also open with neither
 chosen; then nothing is written for the pair, and the workflow's page says what
-the row writes instead. In the relaxation and UEP dialogs, choosing ``K-Point
-MP Spacing`` fills in a spacing worked out from the project's grid (see
+the row writes instead. In the relaxation and UEP dialogs, choosing ``K-point
+MP spacing`` fills in a spacing worked out from the project's grid (see
 :doc:`/user_guide/convergence_criteria`).
 
 Reset
@@ -163,7 +163,7 @@ workflow's page says when its rows become read-only.
 
 In an editable dialog, a parameter the workflow sets itself is locked: its value
 is shown as text in grey, with no ``Reset``. A pristine relaxation's ``Write
-Cell Structure`` reads ``TRUE (required for relaxed-cell outputs)``, and a
+cell structure`` reads ``TRUE (required for relaxed-cell outputs)``, and a
 convergence sweep's swept setting reads ``Variable (set by sweep)``. A
 parameter that cannot be set together with a locked one has no row.
 

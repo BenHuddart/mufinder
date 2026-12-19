@@ -177,7 +177,7 @@ SHARED_ROW_EXCEPTIONS: dict[str, dict[str, str]] = {
         "cut_off_energy": (
             "The page's basis is the project default cutoff, the cutoff its grids sit "
             "alongside, and the dialog shows it once the project has one. Without one, the "
-            "dialog offers Basis Precision, the other half of that either-or choice, and "
+            "dialog offers Basis precision, the other half of that either-or choice, and "
             "+ Add Parameter adds a cutoff."
         ),
     },
