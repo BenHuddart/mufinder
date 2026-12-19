@@ -146,8 +146,8 @@ What can be imported
   as the window allows; a long label claims only about 240 px of a narrow window
   and is shortened with ``…``. Its tooltip gives it whole.
 - A ``.castep`` that repeats another of the same name byte for byte, as a copied
-  results folder does, counts once. The per-image ``<seed>_farmNNN.castep``
-  outputs of a task farm are not runs.
+  results folder does, counts once. The search skips individual farm logs
+  (``<seed>_farmNNN.castep``).
 - A folder the search cannot open, because it is locked or its path is too long
   for the system, is reported rather than passed over, since runs may be inside
   it. If nothing else was found, the message says so instead of reporting no

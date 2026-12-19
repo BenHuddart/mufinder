@@ -1,13 +1,8 @@
 """Submission-time validation of CASTEP task-farm counts against MPI ranks.
 
-Task farming splits a calculation across independent CASTEP farms that share
-the job's MPI ranks. Two rules follow (see ``NUM_FARMS`` in
-``docs/castep/keyword_catalog.yaml``), and they differ in severity:
-
-* ``farms > ranks`` is fatal. CASTEP aborts the run, so the job dies
-  immediately rather than running slowly.
-* ``ranks % farms != 0`` merely wastes the remainder: those ranks sit idle for
-  the whole run.
+For MuFinder's NEB and phonon jobs, block submissions with more farms than
+MPI ranks. Warn if an equal split would leave a remainder. See the CASTEP 26.11
+observations under ``NUM_FARMS`` in ``docs/castep/keyword_catalog.yaml``.
 
 The farm count is chosen per row when a workflow is configured, while the rank
 count is chosen at submission, so this is the first point at which the two are
@@ -28,7 +23,6 @@ class FarmRankVerdict:
     """Outcome of checking configured farm counts against a rank count."""
 
     #: Set when at least one job requests more farms than there are ranks.
-    #: Submission must be refused: CASTEP would abort.
     blocking_message: str = ""
     #: Set when farms divide unevenly into ranks. Advisory only.
     warning_message: str = ""
@@ -73,20 +67,19 @@ def check_farm_counts(
         return FarmRankVerdict(
             blocking_message=(
                 f"{_describe(farmed)} configured for more task farms than the {available} "
-                f"{rank_label} requested. CASTEP stops immediately when farms outnumber MPI "
-                f"ranks, so raise {rank_label} to at least {largest}, or lower the farm count "
-                "in Configure."
+                f"{rank_label} requested. Each farm needs an MPI rank. "
+                f"Raise {rank_label} to at least {largest} or lower the farm count in Configure."
             )
         )
 
     uneven = sorted({count for count in farmed.values() if available % count})
     if uneven:
-        idle = min(available % count for count in uneven)
+        remainder = min(available % count for count in uneven)
         return FarmRankVerdict(
             warning_message=(
                 f"{available} {rank_label} do not divide evenly into "
-                f"{_join(str(count) for count in uneven)} farms. At least {plural(idle, 'rank')} "
-                "will sit idle for the whole run."
+                f"{_join(str(count) for count in uneven)} farms. "
+                f"An equal split would leave at least {plural(remainder, 'rank')} unassigned."
             )
         )
     return FarmRankVerdict()

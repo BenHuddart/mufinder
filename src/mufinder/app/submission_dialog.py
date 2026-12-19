@@ -186,8 +186,6 @@ class LocalSubmissionDialog(QDialog):
         self._cores_line.setText(line)
         refresh_widget_style(self._cores_line)
 
-        # Task farming: a farm count above the core count is a certain CASTEP
-        # abort, so it blocks the run button rather than merely warning.
         verdict = check_farm_counts(
             self._farm_counts,
             ranks=config.num_cores,

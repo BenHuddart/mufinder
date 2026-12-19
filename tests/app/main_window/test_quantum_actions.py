@@ -47,7 +47,7 @@ def _failed_phonon_row(main_window, tmp_path: Path, *, legacy: bool):
     definition.parameters["phonon_job_ids_by_label"] = {candidate.key: str(phonon.id)}
     directory = doc.project_root / "files" / "quantum_corrections" / "quantum_siteA"
     directory.mkdir(parents=True, exist_ok=True)
-    # The run's inputs are the row's, so continuing it changes nothing CASTEP would ignore.
+    # The run's inputs match the row, so MuFinder allows continuation.
     inputs = window._quantum_corrections_controller.row_inputs(definition, candidate.key)
     assert inputs is not None
     write_job_inputs(directory, "quantum_siteA", inputs)

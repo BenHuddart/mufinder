@@ -52,6 +52,81 @@ def test_parse_castep_output_success_extracts_summary_fields() -> None:
     assert parsed.error_message is None
 
 
+@pytest.mark.parametrize(
+    ("fixture", "energy", "enthalpy"),
+    [
+        ("geometry/Si2_bfgs.castep", -340.9537537942, -340.953487),
+        ("geometry/Si2_lbfgs.castep", -340.7608175863, -340.760818),
+        ("uep/Si8.castep", -1363.238649135, -1363.23864),
+    ],
+)
+def test_last_accepted_scf_energy_and_separate_enthalpy(
+    fixture: str, energy: float, enthalpy: float
+) -> None:
+    result = parse_castep_output(Path("tests/fixtures") / fixture)
+
+    assert result.total_energy == energy
+    assert result.enthalpy == enthalpy
+
+
+@pytest.mark.parametrize(
+    ("tail", "energy"),
+    [
+        ("", -11.0),
+        ("Total energy corrected for finite basis set = -12 eV\n", -12.0),
+        ("SCF iteration 1\nNB est. 0K energy = -13 eV\n", -13.0),
+        ("Initial  -10.0  0.0  1.0  <-- SCF\nFinal energy = -14 eV\n", -14.0),
+        ("Final energy = -15 eV\nFinal free energy = -16 eV\n", -15.0),
+        (RUN_BANNER + "Final energy = -17 eV\n", -17.0),
+        (RUN_BANNER + "LBFGS: finished iteration 0 with enthalpy= -10 eV\n", None),
+        (" | Welcome to Academic Release CASTEP version 26.11 |\n", None),
+    ],
+)
+def test_energy_precedence_is_local_to_one_scf_solve(
+    tmp_path: Path, tail: str, energy: float | None
+) -> None:
+    text = (
+        RUN_BANNER + "Final energy = -9 eV\n"
+        "NB est. 0K energy = -10 eV\n"
+        "NB dispersion corrected est. 0K energy* = -11 eV\n" + tail
+    )
+    assert parse_castep_output(_write(tmp_path, "solve.castep", text)).total_energy == energy
+
+
+@pytest.mark.parametrize(
+    ("tail", "energy"),
+    [
+        ("", -10.0),
+        ("LBFGS: improving iteration 1 with line minimization\nFinal energy = -8 eV\n", -10.0),
+        ("LBFGS: finished iteration 1 with enthalpy= -12 eV\n", -12.0),
+        (
+            "LBFGS: improving iteration 1 with line minimization\n"
+            "Final energy = -13 eV\n"
+            "LBFGS: finished iteration 1 with enthalpy= -13.1 eV\n",
+            -13.0,
+        ),
+        (
+            "LBFGS: improving iteration 1 with line minimization\n"
+            "LBFGS: finished iteration 1 with enthalpy= -13.1 eV\n",
+            None,
+        ),
+    ],
+)
+def test_only_a_finished_geometry_trial_supplies_energy(
+    tmp_path: Path, tail: str, energy: float | None
+) -> None:
+    text = (
+        "NB est. 0K energy = -10 eV\n"
+        "LBFGS: finished iteration 0 with enthalpy= -10 eV\n"
+        "LBFGS: starting iteration 1 with trial guess\n"
+        "NB dispersion corrected est. 0K energy* = -12 eV\n" + tail
+    )
+    result = parse_castep_output(_write(tmp_path, "trial.castep", text))
+
+    assert result.total_energy == energy
+    assert not result.completed
+
+
 def test_parse_castep_output_failed_reports_error_state() -> None:
     parsed = parse_castep_output(GOLDEN_DIR / "castep_failed.castep")
 
@@ -129,7 +204,7 @@ def test_geometry_optimization_failure_sets_geom_converged_false(tmp_path: Path)
 
 _ACOUSTIC_WARNING_BOX = """\
 ???????????????????????????????????????????????????????????????????????
-                     Warning in secondd_find_acoustics
+                     Warning in example_check
     Failed to identify 3 eigenvectors with acoustic character
     Acoustic sum rule correction will only be applied to 0 mode(s)
 ????????????????????????????????????????????????????????????????????????
@@ -156,7 +231,7 @@ def test_a_boxed_castep_warning_does_not_fail_a_finished_run(tmp_path: Path) -> 
 
     assert parsed.error_message is None
     assert parsed.completed is True
-    assert any("secondd_find_acoustics" in line for line in parsed.warnings)
+    assert any("example_check" in line for line in parsed.warnings)
 
 
 def test_a_stray_rule_does_not_hide_a_later_failure(tmp_path: Path) -> None:
@@ -199,6 +274,7 @@ def test_earlier_restart_failure_does_not_shadow_later_completion(tmp_path: Path
         tmp_path,
         "resubmitted.castep",
         "Run started: Mon, 01 Jun 2026 09:00:00 +0100\n"
+        "Final enthalpy = -39.0 eV\n"
         "LBFGS: WARNING - Geometry optimization failed to converge after 300 steps\n"
         "Total time = 10.0 s\n"
         "Run started: Tue, 02 Jun 2026 09:00:00 +0100\n"
@@ -212,6 +288,8 @@ def test_earlier_restart_failure_does_not_shadow_later_completion(tmp_path: Path
     assert parsed.completed is True
     assert parsed.error_message is None
     assert parsed.geom_converged is True
+    assert parsed.total_energy == -42.0
+    assert parsed.enthalpy is None
 
 
 def test_wall_time_falls_back_to_hms_when_no_seconds_value(tmp_path: Path) -> None:

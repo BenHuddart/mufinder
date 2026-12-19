@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mufinder.science.kpoint_grids import distinct_grid_spacings, spacing_from_grid
+from mufinder.science.kpoint_grids import distinct_grid_spacings, grid_from_spacing
 from mufinder.services.convergence_defaults import (
     CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY,
     CUTOFF_EXAMINER_STATE_KEY,
@@ -308,17 +308,17 @@ def test_kpoint_overview_recomputes_spacings_on_the_sweep_cell(project) -> None:
 
     service, doc, host = project
     supercell = _supercell(service, doc, host)
-    doc.project.recommended_kpoint_grid = (4, 2, 2)
+    doc.project.recommended_kpoint_grid = (2, 4, 4)
     doc.ui_state[CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY] = {
         KPOINT_SNAPSHOT: {
             "host_structure_id": str(host.id),
             "simulation_cell_structure_id": str(supercell.id),
-            "default_value": [4, 2, 2],
-            "point_labels": {"16.0": "Grid: 4 x 2 x 2"},
+            "default_value": [2, 4, 4],
+            "point_labels": {"32.0": "Grid: 2 x 4 x 4"},
             "plot_data": {
-                "cutoffs": [16.0],
+                "cutoffs": [32.0],
                 "energies": [-20.0],
-                "point_spacings": {"16.0": 999.0},
+                "point_spacings": {"32.0": 999.0},
             },
         }
     }
@@ -326,19 +326,16 @@ def test_kpoint_overview_recomputes_spacings_on_the_sweep_cell(project) -> None:
     snapshot = validated_kpoint_overview_snapshot(doc)
 
     assert snapshot is not None
-    assert snapshot["plot_data"]["point_spacings"][16.0] == pytest.approx(
-        spacing_from_grid(supercell.lattice_vectors, (4, 2, 2))
-    )
-    assert snapshot["plot_data"]["point_spacings"][16.0] != pytest.approx(
-        spacing_from_grid(host.lattice_vectors, (4, 2, 2))
-    )
+    spacing = snapshot["plot_data"]["point_spacings"][32.0]
+    assert grid_from_spacing(supercell.lattice_vectors, spacing) == (2, 4, 4)
+    assert grid_from_spacing(host.lattice_vectors, spacing) == (4, 4, 4)
     # The copy carries the sweep cell's lattice for the plot's spacing axis.
     assert snapshot["lattice_vectors"] == [
         [float(component) for component in vector] for vector in supercell.lattice_vectors
     ]
     # The stored snapshot keeps its values; only the returned copy is refreshed.
     stored = doc.ui_state[CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY][KPOINT_SNAPSHOT]
-    assert stored["plot_data"]["point_spacings"] == {"16.0": 999.0}
+    assert stored["plot_data"]["point_spacings"] == {"32.0": 999.0}
     assert "lattice_vectors" not in stored
 
 
@@ -387,22 +384,17 @@ def test_grid_labels_round_trip_through_the_parser() -> None:
     assert kpoint_grids_from_labels({96.0: kpoint_grid_label((4, 4, 6))}) == {96.0: (4, 4, 6)}
 
 
-def test_spacings_suppress_duplicates_from_a_dominant_axis() -> None:
-    # Hexagonal AlF3 (a=4.872, c=12.466 Å). Under the round-trip formula the
-    # c-axis at N_c=3 contributes 1/(2*c)*1/(N_c-1)·|b_c| ≈ 0.0401, while the
-    # ab axes only beat that bound once N_ab ≥ 7. So (2,2,3), (3,3,3), (4,4,3)
-    # all report the same spacing — c dominates the min for each. The first
-    # occurrence is kept; the rest are suppressed to avoid a non-decreasing
-    # annotation series that would mislead about convergence.
+def test_spacings_omit_unreachable_grids_even_when_their_upper_bounds_coincide() -> None:
+    # In hexagonal AlF3 the c axis limits the spacing for all four grids.
+    # Only 6×6×3 can also meet the lower bound from the other axes.
     a, c = 4.872, 12.466
     lattice = [[a, 0.0, 0.0], [-a / 2.0, a * math.sqrt(3) / 2.0, 0.0], [0.0, 0.0, c]]
-    grids = {12.0: (2, 2, 3), 27.0: (3, 3, 3), 48.0: (4, 4, 3)}
+    grids = {12.0: (2, 2, 3), 27.0: (3, 3, 3), 48.0: (4, 4, 3), 108.0: (6, 6, 3)}
 
     spacings = distinct_grid_spacings(lattice, grids)
 
-    assert 12.0 in spacings
-    assert 27.0 not in spacings
-    assert 48.0 not in spacings
+    assert set(spacings) == {108.0}
+    assert grid_from_spacing(lattice, spacings[108.0]) == (6, 6, 3)
 
 
 def test_spacings_leave_out_gamma_only_sampling() -> None:
@@ -414,9 +406,9 @@ def test_spacings_leave_out_gamma_only_sampling() -> None:
 
 
 def test_recompute_replaces_stale_spacings_without_mutating_the_snapshot() -> None:
-    lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+    lattice = [[5.43, 0, 0], [0, 5.43, 0], [0, 0, 5.43]]
     snapshot: dict = {
-        "point_labels": {"8.0": "Grid: 2 x 2 x 2", "27.0": "Grid: 3 x 3 x 3", "x": "Grid: 1"},
+        "point_labels": {"8.0": "Grid: 1 x 2 x 4", "27.0": "Grid: 3 x 3 x 3", "x": "Grid: 1"},
         "plot_data": {
             "cutoffs": [8.0, 27.0],
             "energies": [-10.0, -10.01],
@@ -427,12 +419,7 @@ def test_recompute_replaces_stale_spacings_without_mutating_the_snapshot() -> No
 
     refreshed = recompute_snapshot_spacings(snapshot, lattice)
 
-    assert refreshed["plot_data"]["point_spacings"][8.0] == pytest.approx(
-        spacing_from_grid(lattice, (2, 2, 2))
-    )
-    assert refreshed["plot_data"]["point_spacings"][27.0] == pytest.approx(
-        spacing_from_grid(lattice, (3, 3, 3))
-    )
+    assert refreshed["plot_data"]["point_spacings"] == {27.0: 0.09208}
     assert snapshot["plot_data"]["point_spacings"] == {"8.0": 999.0, "27.0": 999.0}
 
 

@@ -60,7 +60,7 @@ UNUSABLE_SEED_BLOCKER = (
     "Rename the run's files to import it."
 )
 
-#: The output a task farm writes for one of its images, beside the run's own ``.castep``.
+#: Skip individual farm logs when looking for relaxation runs.
 _FARM_OUTPUT_RE = re.compile(r"_farm\d+$")
 
 #: The kinds of file a run is paired with.

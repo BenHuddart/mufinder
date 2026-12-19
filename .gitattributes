@@ -1,4 +1,3 @@
-# Published CASTEP outputs, kept byte for byte as the data sets hold them
-# (tests/docs/test_docs_alpha_n2.py checks their checksums).
+# Preserve fixture line endings. Each data set's README documents any edits.
 tests/fixtures/alpha_n2/** -text
 tests/fixtures/gdru2si2/** -text

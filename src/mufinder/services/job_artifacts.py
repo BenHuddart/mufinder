@@ -130,9 +130,8 @@ class RetrievalFlags:
 
     One value per job, threaded from submission through both runners to
     :func:`collect_job_artifacts`. The ``retrieve_*`` flags select the optional
-    outputs (``.den_fmt``, relaxed ``-out.cell``, ``.phonon``, ``.ts``); the
-    farming pair says whether task farming renamed them to
-    ``<seed>_farmNNN.<ext>``. The local runner reads but never downloads
+    outputs (``.den_fmt``, relaxed ``-out.cell``, ``.phonon``, ``.ts``, ``.magres``).
+    The farm count guides log and NEB band selection. The local runner never downloads
     ``.den_fmt``, so it ignores ``retrieve_den_fmt``.
 
     The field names are also the runners' ``submit`` keyword names: the local
@@ -222,21 +221,12 @@ class RetrievalFlags:
 
 
 def _resolve_ts_path(output_dir: Path, seed_name: str, num_farms: int) -> Path:
-    """Return the ``.ts`` file a job with ``num_farms`` farms should have written.
+    """Select the NEB band by farm count.
 
-    CASTEP appends ``_farmNNN`` to the seedname before the task runs, so a farmed
-    run writes ``<seed>_farm001.ts`` … ``<seed>_farmNNN.ts`` and **no**
-    ``<seed>.ts``. Every farm writes a complete, identical band (the images are
-    synchronised across farms before each write), so farm 001 is the canonical
-    copy — the same choice the runners already make for ``.castep``.
-
-    Note there is deliberately **no** fallback to ``<seed>.ts`` when farming is
-    on. Unlike ``.castep`` (where farmed runs still write a master file), a
-    farmed run never writes an unfarmed ``.ts``, so any ``<seed>.ts`` present is
-    a leftover from an earlier unfarmed run of the same seed. CASTEP *appends*
-    to an existing ``.ts``, so reading it could splice two runs' bands together
-    and report a barrier that was never computed. Reporting the farmed file as
-    missing is the honest outcome.
+    In a capped CASTEP 26.11 Si/H run with two farms on three ranks, both
+    ``_farmNNN.ts`` files contained the same five-image path. There was no
+    ``<seed>.ts``. Use farm 001 and report it missing if absent. Falling back
+    to a bare band file could pick up an earlier run.
     """
 
     if max(1, int(num_farms)) > 1:
@@ -265,9 +255,8 @@ def collect_job_artifacts(
     ``output_dir`` may be ``None`` (the runner could not resolve the directory);
     in that case every requested artifact is reported missing.
 
-    ``num_farms`` is the CASTEP task-farm count the job ran with. Task farming
-    renames every *output* to ``<seed>_farmNNN.<ext>``, so a farmed NEB run
-    writes no ``<seed>.ts`` at all — see :func:`_resolve_ts_path`.
+    ``num_farms`` selects the NEB band (see :func:`_resolve_ts_path`).
+    The phonon result uses ``<seed>.phonon`` at any farm count.
     """
 
     out_cell_path: Path | None = None

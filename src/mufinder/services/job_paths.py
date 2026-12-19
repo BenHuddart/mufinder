@@ -56,8 +56,7 @@ QUANTUM_SINGLEPOINT_SEED_MAPPING = "singlepoint_seed_names_by_label"
 _QUANTUM_JOB_MAPPINGS = stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).all_job_mapping_keys
 
 #: Standard output file suffixes, in the order :func:`job_output_files` lists them.
-#: Task farming writes the band to ``<seed>_farm001.ts``; there is no unfarmed
-#: ``.ts`` at all for a farmed NEB run.
+#: MuFinder looks for a farmed NEB band under ``<seed>_farm001.ts``.
 _OUTPUT_FILE_SUFFIXES = STANDARD_JOB_OUTPUT_SUFFIXES
 
 

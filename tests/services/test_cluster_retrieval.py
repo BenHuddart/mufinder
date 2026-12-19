@@ -277,35 +277,39 @@ def test_hyperfine_retrieval_downloads_magres_and_skips_den_fmt(
     assert not (tmp_path / "seed.den_fmt").exists()
 
 
+@pytest.mark.parametrize("primary", ["seed_farm001.castep", "seed.castep"])
 def test_task_farm_primary_output_is_parsed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, primary: str
 ) -> None:
     ssh = FakeSSH()
     ssh.remote_files["/remote/job/seed.castep"] = b"minimal output"
-    ssh.remote_files["/remote/job/seed_farm001.castep"] = b"farmed output"
+    if primary == "seed_farm001.castep":
+        ssh.remote_files["/remote/job/seed_farm001.castep"] = b"farmed output"
     ssh.remote_files["/remote/job/seed.phonon"] = b"phonon output"
     seen = _parse_as(monkeypatch, _COMPLETED)
 
-    _retrieve(
+    result = _retrieve(
         ssh,
         tmp_path,
         retrieval=RetrievalFlags(retrieve_phonon=True, task_farming_enabled=True, num_farms=4),
     )
 
-    assert seen == [tmp_path / "seed_farm001.castep"]
-    assert (tmp_path / "seed_farm001.castep").read_bytes() == b"farmed output"
+    assert seen == [tmp_path / primary]
+    assert (tmp_path / primary).read_bytes() == ssh.remote_files[f"/remote/job/{primary}"]
+    assert result.artifacts is not None
+    assert result.artifacts.phonon_path == tmp_path / "seed.phonon"
+    assert (tmp_path / "seed.phonon").read_bytes() == b"phonon output"
     assert (tmp_path / "seed.castep").read_bytes() == b"minimal output"
 
 
 def test_farmed_ts_file_is_downloaded_under_its_farm_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # A farmed NEB run writes the band to seed_farm001.ts and no seed.ts at all,
-    # so retrieval must ask for the farmed name or the job fails with a missing
-    # .ts despite having completed successfully.
+    # MuFinder uses farm 001 even if a bare band from another run is present.
     ssh = FakeSSH()
     ssh.remote_files["/remote/job/seed.castep"] = b"castep output"
     ssh.remote_files["/remote/job/seed_farm001.castep"] = b"farmed output"
+    ssh.remote_files["/remote/job/seed.ts"] = b"earlier unfarmed output"
     ssh.remote_files["/remote/job/seed_farm001.ts"] = b"farmed ts output"
     _parse_as(monkeypatch, _COMPLETED)
 
@@ -335,8 +339,6 @@ def test_numbered_error_files_are_downloaded(
 
 
 def test_farmed_error_files_are_downloaded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # Task farming rewrites the seedname before stderr is opened, so error files
-    # gain a _farmNNN infix on top of the usual MPI-rank suffix.
     ssh = FakeSSH()
     ssh.remote_files["/remote/job/seed.castep"] = b"castep output"
     ssh.remote_files["/remote/job/seed_farm001.0000.err"] = b"farm 1 stderr"
@@ -560,22 +562,23 @@ def test_out_cell_written_by_this_run_is_downloaded(
     assert (tmp_path / "seed-out.cell").read_bytes() == b"relaxed cell"
 
 
+@pytest.mark.parametrize("primary", ["seed.castep", "seed_farm001.castep"])
 def test_castep_predating_this_submission_is_no_output(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, primary: str
 ) -> None:
-    """The failed-to-start continuation: CASTEP never ran, so the ``.castep``
-    left in the reused directory still ends with the PREVIOUS run's success
-    banner. Parsing it would complete the job on the old geometry under
-    parameters that were never applied, so it is not parsed and counts as no
-    output from this run."""
-
+    """An old primary log cannot complete a new submission, even with a fresh root log."""
     ssh = TimestampedFakeSSH()
     _seed_continuation_files(
-        ssh, submitted_at=1_700_000_000.0, castep_offset=-3600.0, out_cell_offset=-3600.0
+        ssh, submitted_at=1_700_000_000.0, castep_offset=120.0, out_cell_offset=-3600.0
     )
+    flags = _CONTINUATION_FLAGS
+    if primary == "seed_farm001.castep":
+        flags = RetrievalFlags(retrieve_ts=True, task_farming_enabled=True, num_farms=2)
+    ssh.remote_files[f"/remote/job/{primary}"] = b"old output"
+    ssh.mtimes[f"/remote/job/{primary}"] = ssh.mtimes["/remote/job/seed.param"] - 3600.0
     seen = _parse_as(monkeypatch, _COMPLETED)
 
-    result = _retrieve(ssh, tmp_path, remote_job_id="900", retrieval=_CONTINUATION_FLAGS)
+    result = _retrieve(ssh, tmp_path, remote_job_id="900", retrieval=flags)
 
     assert seen == []
     assert result == RetrievalResult(OutputState.ABSENT)

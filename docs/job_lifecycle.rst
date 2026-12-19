@@ -277,10 +277,10 @@ Local job check
 (an ``execution_target`` that is blank or ``"local"``, in any case).
 ``services.job_evidence.local_job_evidence`` reads the local runner's
 ``pending_job_ids()`` and ``active_job_ids()`` and, only when the runner holds
-no process for the job, its output folder: ``<seed>_farm001.castep`` when a
-task-farmed run wrote one, otherwise ``<seed>.castep``. A file last written
-before the job's ``submitted_at`` belongs to an earlier run and counts as no
-output. The local check resolves folder ownership once for the batch. A missing
+no process for the job, its output folder. It tries ``<seed>_farm001.castep``
+first, then ``<seed>.castep``, skipping missing files and files that predate
+the job's ``submitted_at`` beyond the timestamp tolerance. The local check
+resolves folder ownership once for the batch. A missing
 folder, a tie or another submission owning the files counts as absent output.
 The runner can still establish that the process has stopped.
 
@@ -387,14 +387,15 @@ On the worker, ``ClusterJobRunner.check_jobs``:
   the error files, scheduler log, ``.castep`` and the optional outputs the
   retrieval flags request, parses them, and returns the ``OutputState``. A
   CASTEP error file (``<seed>.err``, ``<seed>[_farmNNN].NNNN.err``), the primary
-  ``.castep`` (``<seed>_farm001.castep`` for a farmed run), ``-out.cell``,
-  ``.den_fmt`` or ``.magres`` last written on the cluster before
-  the ``{seed}.param`` uploaded at submission is an earlier run's in a kept
-  folder and is not downloaded (the stale ``-out.cell`` guard below says why
-  the comparison is made on the cluster). The scheduler log, named by this
-  run's job ID, is always downloaded. The secondary outputs are parsed once
-  here and travel with the evidence. A folder that raises is ``unreachable``
-  and the pass goes on;
+  ``.castep``, ``-out.cell``, ``.den_fmt`` or ``.magres`` last written on the cluster
+  before the ``{seed}.param`` uploaded at submission is an earlier run's in a
+  kept folder and is not downloaded (the stale ``-out.cell`` guard below says why
+  the comparison is made on the cluster). For a farmed job, retrieval selects
+  ``<seed>_farm001.castep`` if present, otherwise ``<seed>.castep``. A stale
+  selected log counts as absent even if another log is fresh. The scheduler
+  log, named by this run's job ID, is always downloaded.
+  The secondary outputs are parsed once here and travel with the evidence.
+  A folder that raises is ``unreachable`` and the pass goes on;
 - emits ``job_checked(job_id, evidence)`` per job. A job the scheduler reports
   finished is reported twice, first with the scheduler's answer alone so it
   reads ``retrieving`` during the download, then with what its folder held;
@@ -563,8 +564,9 @@ Which secondary outputs a job produces is one value,
 ``retrieve_phonon`` (quantum-phonon jobs), ``retrieve_ts`` (transition-state
 and NEB jobs) and ``retrieve_magres`` (hyperfine jobs), set by
 ``RetrievalFlags.for_calc_type``, plus
-``task_farming_enabled`` and ``num_farms``, because a farmed run writes
-``<seed>_farmNNN.<ext>``. ``submit_local_jobs`` takes a ``retrieval_for_job``
+``task_farming_enabled`` and ``num_farms``. A farmed NEB job uses
+``<seed>_farm001.ts``. Phonon jobs use ``<seed>.phonon`` at any farm count.
+``submit_local_jobs`` takes a ``retrieval_for_job``
 callback, ``ClusterJobSubmission`` carries a ``retrieval`` field, and a cluster
 check carries the value on its ``CheckTarget``. ``LocalJobRunner`` keeps it with
 the job's process for ``RetrievalFlags.collect`` and ignores
@@ -908,13 +910,13 @@ plans for the job (``planned_job_spec``), rendered.
 What a continuation may change
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-CASTEP continuing from a checkpoint takes some settings from the new inputs and
-keeps others from the checkpoint, mostly without saying so; a setting left out
-of the new inputs keeps the checkpoint's value rather than CASTEP's default.
-``castep_io.continuation`` holds what runs showed to apply, by the run's
-``TASK``: ``RELAXATION_CONTINUATION_SETTINGS`` for ``GEOMETRYOPTIMIZATION`` and
-``PHONON_CONTINUATION_SETTINGS`` for ``PHONON``. It is a list of what is safe,
-so a setting not on it, tried or not, is never taken to apply.
+CASTEP can combine new settings with data from a checkpoint. Even when
+CASTEP reports a new setting, it can reuse completed work. MuFinder limits
+changes on continuation by the original run's ``TASK``.
+``castep_io.continuation`` lists the permitted settings in
+``RELAXATION_CONTINUATION_SETTINGS`` for ``GEOMETRYOPTIMIZATION`` and
+``PHONON_CONTINUATION_SETTINGS`` for ``PHONON``. MuFinder requires a fresh run
+for any other change, including an unknown setting or a removed value.
 
 ``settings_kept_from_checkpoint(old, new)`` compares the inputs the run used
 with those a continuation would write (``diff_job_inputs``, which compares
@@ -925,14 +927,15 @@ atomic positions and per-atom spins). It returns, in the user's words
 value in ``new``; when one keyword of an either-or pair replaces the other, the
 new one names the change.
 
-Every route that continues a job applies it:
+Every route that continues a job uses this comparison.
 
 - The run-again question (``prepare_jobs_for_resubmission``, reached by
   ``Run``, ``Run all``, ``Resubmit…`` and the ``Failed job`` dialog, local and
   cluster) compares each job that has a checkpoint before it asks. A job with a
-  difference, or whose inputs cannot be read or built, cannot continue: the
-  question names it with the settings (``cannot_continue_lines``, per job under
-  ``Show details`` when there are several), says ``Continue`` and ``Start
+  change that requires a fresh run, or whose inputs cannot be read or built,
+  cannot continue. The question names it with the settings
+  (``cannot_continue_lines``, per job under ``Show details`` when there
+  are several), says ``Continue`` and ``Start
   again`` both start it again, deleting its checkpoint, and makes ``Cancel``
   the default. When no job can continue, ``confirm_destructive`` asks ``Start
   again`` or ``Cancel``. An unedited job has no difference, so its question is
@@ -997,13 +1000,12 @@ Every route that continues a job applies it:
   locally when the job that last ran in its folder ran on a cluster.
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
-  ``+ Add parameter``), says in a line that changing another needs ``Start
-  again``, and compares on every edit: while ``continuation_inputs`` differ in
-  a setting the continuation would not apply (a row edited since its run, an
-  advanced parameter the run used removed), ``Continue`` is disabled and a
-  warning names the settings, with the advice to run the row and choose ``Start
-  again`` for an ended job. A completed relaxation cannot run again from its
-  row, so its warning gives no advice.
+  ``+ Add parameter``) and explains why changing a locked setting needs a
+  fresh run. On each edit the dialog checks ``continuation_inputs``. When a
+  change requires a fresh run, including removal of an advanced setting,
+  ``Continue`` is disabled and a warning names the settings. For an ended job
+  it also explains how to run the row and choose ``Start again``. A completed
+  relaxation cannot run again from its row, so its warning gives no advice.
 
 .. _remote-checkpoint-probe:
 
@@ -1637,8 +1639,8 @@ submission silently.
   ``{seed}.check`` (:ref:`remote-checkpoint-probe`). When at least one is found
   or cannot be verified, one question, ``Run again``, asks ``Continue``,
   ``Start again`` or ``Cancel``. It says which checkpoints were found or could
-  not be checked, and which jobs cannot continue because continuing would not
-  apply a change to their inputs (:ref:`continuation-changes`).
+  not be checked, and which jobs need a fresh run because of input changes
+  (:ref:`continuation-changes`).
   ``Continue`` is the default, unless such a job's checkpoint would be
   deleted, a job may still have
   output on its cluster that was never retrieved
@@ -1648,8 +1650,8 @@ submission silently.
   ``unretrieved_output_note`` (with ``Starting again``) and/or the analysis
   warning naming each cleared grouping and unpinned summary, and ``Cancel`` is
   the default.
-- Every other job starts again. When none could continue because each job
-  with a checkpoint has a change continuing would not apply,
+- Every other job starts again. When each job with a checkpoint has a
+  change that requires a fresh run,
   ``confirm_destructive`` asks ``Start again`` or ``Cancel`` (the default),
   naming them. When none could continue for want of a checkpoint (or only
   completed jobs are being replaced), if any job may still have unretrieved

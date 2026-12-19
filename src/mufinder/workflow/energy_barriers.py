@@ -186,8 +186,7 @@ class NudgedElasticBandJobConfig:
 
     source: NudgedElasticBandSource
     method: str = "NEB"
-    # CASTEP task farms for the band. Each farm runs the SCF for a contiguous block of
-    # images, so the sweep cost falls as ceil(images / farms). 1 disables farming.
+    # CASTEP task farms for the band. A count of 1 disables farming.
     num_farms: int = 1
     cell_overrides: CellTemplate | None = None
     param_overrides: ParamTemplate | None = None
@@ -319,8 +318,7 @@ def _nudged_elastic_band_param_template(
         # User/UI config may override this.
         KeywordAssignment("tssearch_max_path_points", 11),
     ]
-    # Only NEB is farm-aware: CASTEP resets NUM_FARMS to 1 for any other TSSEARCH_METHOD
-    # (see NUM_FARMS in docs/castep/keyword_catalog.yaml), so emitting it there would be noise.
+    # MuFinder configures task farming only for NEB within Energy Barriers.
     if int(num_farms) > 1:
         keywords.append(KeywordAssignment("num_farms", max(1, int(num_farms))))
     return ParamTemplate(keywords=tuple(keywords))

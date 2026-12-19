@@ -65,10 +65,9 @@ def local_output_evidence(
 ) -> tuple[OutputState, str, CastepResult | None]:
     """Return the state of a local job's CASTEP output, a detail and the parsed result.
 
-    The output is ``<seed>_farm001.castep`` when a task-farmed run wrote one,
-    otherwise ``<seed>.castep``. A file last written before ``not_before`` (the
-    job's submission) belongs to an earlier run in the same folder and counts
-    as no output. The detail is CASTEP's error message for incomplete output
+    Try ``<seed>_farm001.castep`` first, then ``<seed>.castep``, skipping
+    missing files and files that predate ``not_before`` beyond the timestamp
+    tolerance. The detail is CASTEP's error message for incomplete output
     and the parse error for unreadable output.
     """
 

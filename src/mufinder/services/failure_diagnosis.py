@@ -743,8 +743,7 @@ def castep_memory_report(
 
     The candidates are the job progress reader's names for a farmed job
     (:func:`~mufinder.services.job_progress.castep_output_names`):
-    ``<seed>_farm001.castep`` first (the farms run the same input, so the
-    first stands for all of them), then ``<seed>.castep``. Only a file written
+    ``<seed>_farm001.castep`` first, then ``<seed>.castep``. Only a file written
     since ``not_before`` (the job's submission) counts, so a fresh farm output
     shows the failed run was farmed whatever its row says now, and an older
     file, the previous run's in a reused folder, is skipped. ``None`` when no

@@ -1,8 +1,7 @@
 """How many k-points a job's initial SCF uses, and process counts that share them evenly.
 
-CASTEP spreads a job's k-points over its MPI processes, so a process count that
-divides the k-point count, or is a whole multiple of it, keeps every process
-equally busy. :func:`initial_scf_kpoints` works out, without running CASTEP, how
+MuFinder estimates load balance from the k-point and task-farm counts.
+:func:`initial_scf_kpoints` works out, without running CASTEP, how
 many k-points CASTEP uses in a job's initial SCF from the ``.cell`` and
 ``.param`` text that will be written for it. :func:`balanced_process_counts`
 lists the process counts that suit every job of a submission at once.

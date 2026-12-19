@@ -88,7 +88,7 @@ _FARM_LOAD_LISTED = 999
 
 
 def _farm_split_text(distribution: NebFarmDistribution) -> str:
-    """Return how a NEB band's images split over its farms, for the farm hint.
+    """Format the estimated split of a NEB band's images over its farms.
 
     Up to :data:`_FARM_SPLIT_LISTED` farms, each with at most
     :data:`_FARM_LOAD_LISTED` images, it lists each farm's images,
@@ -585,15 +585,8 @@ class HyperfineCouplingConfigDialog(ParameterDialog):
 class NudgedElasticBandConfigDialog(ParameterDialog):
     """NEB parameter dialog with a CASTEP task-farm control.
 
-    Task farming splits the band's images across independent CASTEP farms, so a
-    sweep costs ``ceil(images / farms)`` SCFs instead of ``images``. The farm
-    count is a per-path setting rather than a submission-time one because it is
-    written into the job's ``.param`` as ``NUM_FARMS`` when the job directory is
-    materialized, before any runtime is chosen.
-
-    The hint below the spin box is derived live from the dialog's *current*
-    image count, so an unbalanced pairing (11 images over 5 farms wastes a
-    quarter of the allocation) is visible before the job is ever submitted.
+    The farm count is a per-path setting written into the job's ``.param`` as
+    ``NUM_FARMS``. The hint estimates load balance from the current image count.
     """
 
     def __init__(
@@ -756,7 +749,7 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
             return
         farms = self.num_farms()
         if farms <= 1:
-            hint.setText("Task farming disabled: every image runs on the full set of MPI ranks.")
+            hint.setText("Task farming disabled.")
             return
         images = self._current_image_count()
         if images is None:
@@ -764,10 +757,10 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
             return
         distribution = neb_farm_distribution(images=images, farms=farms)
         text = (
-            f"{plural(images, 'image')} over {farms} farms → {_farm_split_text(distribution)} "
+            f"Estimated split for {plural(images, 'image')} over {farms} farms → {_farm_split_text(distribution)} "
             f"({distribution.efficiency:.0%} balance). "
             f"Needs at least {farms} MPI ranks, ideally a multiple of {farms}."
         )
         if distribution.idle_farms:
-            text += f" {plural(distribution.idle_farms, 'farm')} would sit idle."
+            text += f" {plural(distribution.idle_farms, 'farm')} may have no images."
         hint.setText(text)

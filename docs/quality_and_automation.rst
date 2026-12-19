@@ -775,12 +775,12 @@ The α-N₂ example
 
 ``examples/alpha_n2.py`` holds the scenes of the solid nitrogen worked example
 (:doc:`/user_guide/examples/alpha_n2`), which the Quantum Corrections pages
-show. Its outputs are real: the relaxed muon supercell and its Γ-point phonon
-run from the data set of Gomilšek *et al.* (2023), kept unchanged under
-``tests/fixtures/alpha_n2`` with a ``README.md`` naming their source. The data
-set holds no log of the relaxation, so only that ``.castep`` is synthesised,
-with ``castep_text`` around the dispersion-corrected energy of the undisplaced
-cell; the phonon job gets the real ``.castep`` and ``.phonon``.
+show. The relaxed muon supercell and its Γ-point phonon run come from the
+data set of Gomilšek *et al.* (2023). ``tests/fixtures/alpha_n2/README.md``
+records their source and the anonymisation of three warning headings in the
+phonon ``.castep`` file. The data set holds no relaxation log, so the scenes
+use ``castep_text`` to build one from the dispersion-corrected energy of the
+undisplaced cell. The phonon job uses the fixture ``.castep`` and ``.phonon``.
 
 ``host_project`` saves the eight-atom Pa-3 cell of the calculation, its edge
 half the relaxed supercell's and its x from the bond of the molecules away from

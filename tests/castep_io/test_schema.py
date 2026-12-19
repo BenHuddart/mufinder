@@ -245,13 +245,10 @@ def test_retired_catalog_sources_are_ignored_and_starter_catalog_is_used(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    """Only the override and the installed catalog are sources; nothing is discovered."""
+    """Discovery ignores retired variables and never searches the home directory."""
 
-    tree_catalog = Path("share/castep_keywords.json")
-    castep_root = tmp_path / "castep-root"
-    write_complete_catalog(castep_root / tree_catalog)
-    home = tmp_path / "home"
-    write_complete_catalog(home / "Source" / "CASTEP-26.1" / tree_catalog)
+    castep_root = tmp_path / "legacy-root"
+    write_complete_catalog(castep_root / "share" / "castep_keywords.json")
     legacy_json = write_complete_catalog(tmp_path / "legacy" / "castep_keywords.json")
 
     monkeypatch.delenv("MUFINDER_CASTEP_KEYWORDS_JSON", raising=False)
@@ -259,7 +256,10 @@ def test_retired_catalog_sources_are_ignored_and_starter_catalog_is_used(
     monkeypatch.setenv("CASTEP_KEYWORDS_JSON", str(legacy_json))
     monkeypatch.setenv("MUFINDER_CASTEP_ROOT", str(castep_root))
     monkeypatch.setenv("CASTEP_ROOT", str(castep_root))
-    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        Path, "home", lambda: pytest.fail("Catalog discovery consulted Path.home()")
+    )
 
     assert schema_module._candidate_catalog_sources() == ()
 
@@ -1028,6 +1028,7 @@ def test_hidden_keywords_still_parse_but_unit_cell_is_read_only() -> None:
 
 
 def _refresh_with_retired_keywords(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Synthetic metadata exercises each visibility marker and near misses.
     refresh_from_catalog(
         tmp_path,
         monkeypatch,
@@ -1038,24 +1039,22 @@ def _refresh_with_retired_keywords(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         param={
             "md_nose_t": catalog_entry(
                 "Physical",
-                "This is an OBSOLETE form; MD_ION_T replaces it.",
+                "This is an OBSOLETE form.",
                 level="Intermediate",
             ),
             "bs_max_iter": catalog_entry("Integer", level="Dummy"),
             # Naming another keyword as obsolete does not hide this one.
             "md_ion_t": catalog_entry(
-                "Physical", "Replaces the OBSOLETE MD_NOSE_T.", level="Intermediate"
+                "Physical", "Another option is OBSOLETE.", level="Intermediate"
             ),
-            "iprint": catalog_entry("Integer", "Replaces an obsolete verbosity flag."),
-            "xc_vxc_deriv_epsilon": catalog_entry(
-                "Real", "OBSOLETE: This keyword was once used.", level="Expert"
-            ),
+            "iprint": catalog_entry("Integer", "An obsolete example."),
+            "xc_vxc_deriv_epsilon": catalog_entry("Real", "OBSOLETE: example", level="Expert"),
             "nlxc_exchange_fraction": catalog_entry(
-                "Real", "The keyword has been removed.", level="Expert"
+                "Real", "An example has been removed.", level="Expert"
             ),
             # The word "removed" alone is not the marker.
             "nlxc_exchange_reflect_kpts": catalog_entry(
-                "Logical", "Whether duplicate k-points are removed.", level="Expert"
+                "Logical", "Duplicates are removed.", level="Expert"
             ),
         },
     )

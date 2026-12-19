@@ -1451,7 +1451,7 @@ defined by two of these modules, and a pinned count may only fall.
      - The k-points of a job's initial SCF, worked out from the ``.cell`` and
        ``.param`` text it will be written with (``initial_scf_kpoints``, cached
        on the two texts, with the reason when there is no count), and the
-       process counts that share every job's k-points and task farms evenly
+       process counts estimated to balance the k-points and task farms
        (``is_balanced``, ``balanced_process_counts``). The irreducible count of
        a Monkhorst-Pack grid under a set of rotations and time reversal is
        ``irreducible_kpoint_count`` in ``mufinder.science.kpoint_grids``. The
@@ -2366,12 +2366,11 @@ defined by two of these modules, and a pinned count may only fall.
        saved calculation parameters keep CASTEP's token; a comparison table
        saves its parameter differences as displayed.
    * - ``mufinder.castep_io.continuation``
-     - What a job continued from its checkpoint applies: the settings runs
-       showed to apply, by the run's task (``RELAXATION_CONTINUATION_SETTINGS``,
-       ``PHONON_CONTINUATION_SETTINGS``), and the comparison of a run's inputs
-       with a continuation's that names, in the user's words, every difference
-       it would not apply (``settings_kept_from_checkpoint``). Every route that
-       continues a job uses it; see :ref:`continuation-changes`.
+     - The changes MuFinder permits on continuation by task
+       (``RELAXATION_CONTINUATION_SETTINGS``, ``PHONON_CONTINUATION_SETTINGS``).
+       ``settings_kept_from_checkpoint`` compares the original and proposed
+       inputs and names changes that require a fresh run. Every route that
+       continues a job uses it (see :ref:`continuation-changes`).
    * - ``mufinder.persistence.project_codec``
      - Decoding each persisted project entity into its domain record
        (``*_from_dict``, ``ENTITY_DECODERS``, ``jobs_in_creation_order``) and
@@ -3119,10 +3118,12 @@ A submission cancelled at its dialog, or refused at any point before
 ``on_accepted``, therefore leaves the project folder byte for byte, the
 in-memory project and the Journal as they were.
 
-Task farming for the quantum-phonon and NEB stages is applied by the shared
-local submit backend, which resolves each job's farm count by calc type; the
-runners use the same count to decide whether a finished job's outputs carry
-CASTEP's ``_farmNNN`` seedname suffix.
+MuFinder offers task farming for quantum-phonon and NEB jobs. CASTEP also
+uses farms for other tasks such as
+`path-integral molecular dynamics <https://castep-docs.github.io/castep-docs/documentation/Molecular_Dynamics/pimd/>`_.
+The shared local submit backend resolves each job's farm count. Both runners
+use the count to choose the primary log and NEB band. Phonon results use
+the shared ``<seed>.phonon`` name.
 
 Result dispatch
 ~~~~~~~~~~~~~~~
@@ -3854,13 +3855,16 @@ that list jobs. The window keeps the phonon analysis windows.
 NEB output names under task farming
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-CASTEP appends ``_farmNNN`` to the seedname before the calculation starts, so a
-farmed NEB run writes ``<seed>_farm001.castep`` … ``<seed>_farmNNN.castep`` and
-``<seed>_farm001.ts``; no unfarmed ``<seed>.ts`` is produced. Every farm writes a
-complete, identical copy of the band, so MuFinder reads farm 001. The
-``<seed>.castep`` file a farmed run still writes holds only the header and timings,
-not the band or its convergence, which is why MuFinder parses the farmed file for
-the job's real outcome.
+For a farmed NEB job MuFinder prefers ``<seed>_farm001.castep`` over
+``<seed>.castep`` and looks for the band only in ``<seed>_farm001.ts``.
+An unsuffixed ``<seed>.ts`` could belong to an earlier run. See
+:doc:`/job_lifecycle` for missing and stale logs.
+
+A local CASTEP 26.11 Si/H NEB calculation limited to one iteration with
+two farms on three MPI ranks wrote two identical five-image ``_farmNNN.ts``
+files, no ``<seed>.ts`` and one shared ``<seed>.check``. The process exited
+with status zero and the root log had a timing summary, but farm 001
+reported a convergence failure. MuFinder classified the output as incomplete.
 
 Definition mappings and row removal
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

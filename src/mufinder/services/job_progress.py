@@ -65,8 +65,8 @@ def job_reports_geometry_progress(job: Job) -> bool:
 def castep_output_names(seed_name: str, farm_count: int) -> tuple[str, ...]:
     """Return the ``.castep`` names a job may write, most specific first.
 
-    Task farming writes ``<seed>_farm001.castep`` alongside the master
-    ``<seed>.castep``; farm 001 holds the calculation's own output.
+    Prefer farm 001 for farmed jobs. The root log can show timings alone
+    even when the farm log reports a convergence failure.
     """
 
     names = (f"{seed_name}.castep",)

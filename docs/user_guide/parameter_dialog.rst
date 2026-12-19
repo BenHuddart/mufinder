@@ -89,7 +89,7 @@ with an adopted cutoff and grid (see :ref:`adopting-project-defaults`), that is
 ``Cutoff energy`` and ``K-point MP grid``. A row can also open with neither
 chosen; then nothing is written for the pair, and the workflow's page says what
 the row writes instead. In the relaxation and UEP dialogs, choosing ``K-point
-MP spacing`` fills in a spacing worked out from the project's grid (see
+MP spacing`` suggests a spacing for the project's grid when one fits (see
 :doc:`/user_guide/convergence_criteria`).
 
 Reset
@@ -192,8 +192,8 @@ Continuing a relaxation
 values the run used, titled ``Continue relaxation``. Below the parameters,
 lines say whether the run's checkpoint was found and where the job will run,
 and a ``Parameter changes`` table lists what continuing will write
-differently. When the checkpoint was found, only the settings a continuation
-applies can be changed: the others are locked and ``+ Add parameter`` does not
-offer them. ``Reset`` puts
-a setting back to the run's value, and ``Continue`` takes the place of ``OK``.
+differently. When a checkpoint is present or cannot be verified, MuFinder
+locks settings that require a fresh run and leaves them out of ``+ Add
+parameter``. ``Reset`` puts a setting back to the run's value, and ``Continue``
+takes the place of ``OK``.
 See :ref:`continue-relaxation`.
