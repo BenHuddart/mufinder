@@ -48,7 +48,7 @@ from mufinder.science.relaxation_analysis import RelaxedMuonSite
 from mufinder.services.analysis_workspaces import GroupingConfirmation, default_workspace_state
 from mufinder.services.source_candidates import CompletedRelaxationAnalysisSource
 from mufinder.services.structure_export import RelaxedStructureExport
-from tests.support.qt import assert_tab_leaves_table
+from tests.support.qt import assert_tab_leaves_table, pump_until
 from tests.support.structures import host_structure
 
 
@@ -345,7 +345,9 @@ def test_relaxation_tolerance_scan_does_not_shrink_summary_headers(qapp) -> None
     before = [header.sectionSize(column) for column in range(dialog._summary_table.columnCount())]
 
     dialog._scan_tolerances()
-    qapp.processEvents()
+    assert dialog._scan_thread is not None
+    assert dialog._scan_thread.wait(5000)
+    assert pump_until(lambda: dialog._scan_thread is None, timeout=5.0)
 
     after = [header.sectionSize(column) for column in range(dialog._summary_table.columnCount())]
     assert after[0] >= before[0]
@@ -1755,11 +1757,9 @@ def test_a_failed_tolerance_scan_is_reported_and_the_button_works_again(qapp, mo
     )
     try:
         dialog._scan_tolerances()
-        dialog._scan_thread.wait()
-        for _ in range(20):
-            qapp.processEvents()
-            if dialog._scan_thread is None:
-                break
+        assert dialog._scan_thread is not None
+        assert dialog._scan_thread.wait(5000)
+        assert pump_until(lambda: dialog._scan_thread is None, timeout=5.0)
 
         assert warnings_shown == ["singular cell"]
         assert dialog._scan_button.isEnabled()
@@ -1780,11 +1780,9 @@ def test_clustering_dialog_scans_tolerances_on_a_worker(qapp) -> None:
 
         assert not dialog._scan_button.isEnabled()
         assert dialog._scan_button.text() == "Scanning…"
-        dialog._scan_thread.wait()
-        for _ in range(20):
-            qapp.processEvents()
-            if dialog._scan_thread is None:
-                break
+        assert dialog._scan_thread is not None
+        assert dialog._scan_thread.wait(5000)
+        assert pump_until(lambda: dialog._scan_thread is None, timeout=5.0)
 
         assert dialog._scan_thread is None
         assert dialog._scan_button.isEnabled()
@@ -1837,9 +1835,11 @@ def test_closing_the_clustering_dialog_mid_scan_drops_the_late_result(qapp) -> N
     thread = dialog._scan_thread
 
     dialog.reject()
-    qapp.processEvents()
-
+    assert thread is not None
+    assert thread.wait(5000)
     assert thread.isFinished()
+    assert pump_until(lambda: dialog._scan_thread is None, timeout=5.0)
+
     assert dialog._tolerance_scan == before
     assert not dialog._refresh_timer.isActive()
 

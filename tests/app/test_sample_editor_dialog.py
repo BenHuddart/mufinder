@@ -797,8 +797,9 @@ def test_sample_editor_confirms_cancelling_slow_tensor_calculation(
 
 
 def test_sample_editor_controls_do_not_clip_horizontally_at_minimum_size(
-    qapp, tmp_path, monkeypatch
+    designed_text_scale, tmp_path, monkeypatch
 ) -> None:
+    qapp = designed_text_scale
     _service, doc, host = _make_project(tmp_path)
     sphere = create_sample(
         doc,

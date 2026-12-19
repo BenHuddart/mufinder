@@ -322,7 +322,10 @@ def test_stage1_columns_live_percentage_shares_warnings_and_validation(qapp, tmp
         _close_silently(dlg)
 
 
-def test_stage1_bounded_shares_keeps_table_spacious_with_fifty_sources_at_min_size(qapp) -> None:
+def test_stage1_bounded_shares_keeps_table_spacious_with_fifty_sources_at_min_size(
+    designed_text_scale,
+) -> None:
+    qapp = designed_text_scale
     sources = [_make_source(f"row:{idx}", f"Site {idx}") for idx in range(1, 51)]
     dlg = PolarisationConfigureDialog(
         sources=sources,

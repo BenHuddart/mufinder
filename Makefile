@@ -8,10 +8,12 @@ PYTHON ?= python
 # xdist worker loads Qt, and more workers can exhaust the machine. CI overrides
 # this with PYTEST_WORKERS=auto. `--dist loadscope` keeps each test module (or
 # `Test*` class) on one worker so module-scoped fixtures and AST caches are not
-# rebuilt across workers.
+# rebuilt across workers, and `--max-worker-restart=0` makes a crashed worker
+# fail fast with its traceback instead of spawning a replacement worker under
+# `loadscope`.
 PYTEST_WORKERS ?= 4
 PYTEST_ARGS ?=
-PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope
+PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
 
 # CI splits the suite into SHARDS groups that run on separate runners.
 # test-shard runs group SHARD and writes its coverage data to

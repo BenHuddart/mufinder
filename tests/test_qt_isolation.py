@@ -188,3 +188,82 @@ def test_collect_garbage_unfreezes_on_count_bounded_interval(monkeypatch) -> Non
     tests_conftest._collect_garbage(incremental=False)
     assert events == ["unfreeze", "collect"]
     assert tests_conftest._gc_incremental_count == 0
+
+
+def test_the_per_test_clean_up_detaches_hooks_and_hides_children_before_closing_parent(
+    restore_app_theme,
+) -> None:
+    """Cleanup detaches theme/mouse/threads and hides children before hiding or closing a parent."""
+
+    from PySide6.QtCore import Qt, QThread
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QTableWidget, QWidget
+    import shiboken6
+
+    from mufinder.app import theme
+
+    qapp = restore_app_theme
+    theme.apply_theme(qapp, theme.THEME_LIGHT)
+    events: list[str] = []
+    states_at_hide: dict[str, tuple[object, object, object, bool]] = {}
+    visible_at_close: dict[str, bool] = {}
+
+    class _TrackedWindow(QWidget):
+        def hideEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("parent:hide")
+            states_at_hide["parent"] = (
+                theme._FOCUS_RING_TRACKER,
+                theme._TABLE_CORNER_STYLER,
+                QGuiApplication.mouseButtons(),
+                worker.isRunning(),
+            )
+            super().hideEvent(event)
+
+        def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("parent:close")
+            visible_at_close["parent"] = self.isVisible()
+            super().closeEvent(event)
+
+    class _TrackedChildDialog(QDialog):
+        def hideEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("child:hide")
+            states_at_hide["child"] = (
+                theme._FOCUS_RING_TRACKER,
+                theme._TABLE_CORNER_STYLER,
+                QGuiApplication.mouseButtons(),
+                worker.isRunning(),
+            )
+            super().hideEvent(event)
+
+        def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("child:close")
+            visible_at_close["child"] = self.isVisible()
+            super().closeEvent(event)
+
+    parent = _TrackedWindow()
+    parent.resize(160, 120)
+    table = QTableWidget(2, 2, parent)
+    theme.track_item_view_corners(table)
+    child = _TrackedChildDialog(parent)
+    child.resize(80, 60)
+    worker = QThread(parent)
+    worker.start()
+
+    parent.show()
+    child.show()
+    qapp.processEvents()
+    QTest.mousePress(parent, Qt.MouseButton.LeftButton)
+    assert QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton
+    assert worker.isRunning()
+
+    tests_conftest._cleanup_qt_application(qapp)
+
+    assert states_at_hide["child"] == (None, None, Qt.MouseButton.NoButton, False)
+    assert states_at_hide["parent"] == (None, None, Qt.MouseButton.NoButton, False)
+    assert events.index("child:hide") < events.index("parent:hide")
+    assert events.index("parent:hide") < events.index("child:close")
+    assert events.index("child:close") < events.index("parent:close")
+    assert visible_at_close == {"child": False, "parent": False}
+    assert not shiboken6.isValid(child)
+    assert not shiboken6.isValid(parent)

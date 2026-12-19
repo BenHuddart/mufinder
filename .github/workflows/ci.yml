@@ -71,11 +71,15 @@ jobs:
   # and per-test durations; the `tests` job combines them, enforces coverage and
   # duration budgets, writes a summary, and refreshes the cache when needed.
   # Keep `--splits` (SHARDS), the matrix and the job name in step. The
-  # screenshot shards below are a separate count.
+  # screenshot shards below are a separate count. `make test-shard` passes
+  # `--max-worker-restart=0` so a crashed xdist worker fails fast with its
+  # traceback instead of restarting under `--dist loadscope`, and the 20-minute
+  # job timeout bounds any hang outside individual tests.
   test-shard:
     name: tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     needs: lint
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

@@ -171,11 +171,11 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   before ``test-shard`` starts (``needs: lint``), so style, harness and
   test-policy failures report immediately without booting four test runners.
   CI splits the suite into four contiguous duration-balanced chunks with
-  ``pytest-split`` and runs each on its own runner, so a CI run takes about a
-  quarter of the suite's run time plus one runner's setup and waits for its
-  slowest shard. System library installation checks ``dpkg -s`` for each
-  package first and skips ``apt-get`` when all required libraries are already
-  present. Coverage is measured per shard and combined before the gate, so the
+  ``pytest-split`` and runs each on its own runner with a 20-minute job
+  timeout, so a CI run takes about a quarter of the suite's run time plus one
+  runner's setup and waits for its slowest shard. System library installation
+  checks ``dpkg -s`` for each package first and skips ``apt-get`` when all
+  required libraries are already present. Coverage is measured per shard and combined before the gate, so the
   threshold applies to the whole suite exactly as in ``make test``. Each shard
   uploads its ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact,
   and the ``tests`` job deletes them once the gate passes (see
@@ -205,10 +205,12 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   were missing from the restored cache. With no file, as for ``make test-shard``
   run locally or when the cache is empty, the split goes by test count.
 - **Scope-local workers.** ``make test``, ``make test-unit`` and
-  ``make test-shard`` run ``pytest-xdist`` with ``--dist loadscope``, keeping
-  each test module (and each ``Test*`` class inside a module) on one worker so
-  module-scoped fixtures and AST caches are not rebuilt across workers. Large
-  test modules group independent tests into three or four ``Test*`` classes so
+  ``make test-shard`` run ``pytest-xdist`` with ``--dist loadscope`` and
+  ``--max-worker-restart=0``, keeping each test module (and each ``Test*``
+  class inside a module) on one worker so module-scoped fixtures and AST caches
+  are not rebuilt across workers, and failing fast with the worker's traceback
+  instead of restarting a crashed worker under ``loadscope``. Large test
+  modules group independent tests into three or four ``Test*`` classes so
   ``loadscope`` spreads them across all four runner vCPUs well below the
   ``90.0 s`` per-scope CI budget.
 - **``uv`` installs.** CI installs from ``uv.lock`` with
@@ -1027,9 +1029,11 @@ tests open cell editors directly because the edit key varies by platform.
 
 Every Qt test shares one application, so some state outlives a test: a theme a
 test applies, for one, stays applied. After each test the autouse per-test Qt
-cleanup in ``tests/conftest.py`` resets these parts of it: it closes and deletes
-the test's windows (but not the desktop widget Qt keeps for the application's
-lifetime), releases any mouse button or keyboard modifier left held, and on the
+cleanup in ``tests/conftest.py`` resets these parts of it: it detaches theme
+hooks, releases any mouse button or keyboard modifier left held, stops any
+``QThread`` parented into the widget tree, hides visible non-desktop top-level
+windows child-first before closing and deleting the test's windows (leaving
+alone the desktop widget Qt keeps for the application's lifetime), and on the
 offscreen platform puts the pointer back where it was when the session's
 application started. ``QTest.mouseMove`` moves the platform's pointer, and a
 window shown and at once moved onto is not told the pointer has entered it
@@ -1405,10 +1409,10 @@ continuous integration and tag-driven publishing:
     see `Code formatting`_), ``make harness`` (AST/filesystem structural and
     test-policy checks), and the branch-first ``.test_durations`` cache lookup
     before any test shard starts.
-  - ``test-shard`` (``needs: lint``): runs
+  - ``test-shard`` (``needs: lint``, ``timeout-minutes: 20``): runs
     ``make test-shard SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners
-    using ``--splitting-algorithm duration_based_chunks`` and
-    ``--dist loadscope``, then ``tests`` combines coverage with
+    using ``--splitting-algorithm duration_based_chunks``, ``--dist loadscope``
+    and ``--max-worker-restart=0``, then ``tests`` combines coverage with
     ``make coverage``, merges shard durations, runs
     ``scripts/check_test_durations.py`` (writing the Top-20 tests / Top-10
     scopes summary to ``$GITHUB_STEP_SUMMARY`` and enforcing the ``10.0 s``
