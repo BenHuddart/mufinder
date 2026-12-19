@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.adapter_common import build_workflow_settings_template
-from mufinder.app.param_dialog import ParameterDialog, WorkflowTableRow
+from mufinder.app.param_dialog import MIXED_VALUE_TOOLTIP, ParameterDialog, WorkflowTableRow
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.workflow_config_codecs import MAX_FARM_COUNT
 from mufinder.app.workflow_parameters import (
@@ -275,9 +275,10 @@ class SourceConfigureRequest:
     parameters, in the same order; ``advanced_names`` is every advanced name
     any of them shows. The dialog opens on the values the rows share and marks
     the rest as mixed. ``num_farms`` is the farm count every row agrees on, else
-    1. ``intro_full_text`` is ``intro_text`` with every row named, for the line's
-    tooltip and accessible name. ``row_defaults`` are the rows' values with none
-    of their own, in the same order, which Reset puts back.
+    1 (with ``num_farms_mixed=True`` when the rows disagree). ``intro_full_text``
+    is ``intro_text`` with every row named, for the line's tooltip and accessible
+    name. ``row_defaults`` are the rows' values with none of their own, in the
+    same order, which Reset puts back.
     """
 
     keys: tuple[str, ...]
@@ -291,6 +292,7 @@ class SourceConfigureRequest:
     intro_full_text: str | None = field(default=None, kw_only=True)
     default_overrides: Mapping[str, object] = field(default_factory=dict, kw_only=True)
     row_defaults: tuple[Mapping[str, object], ...] = field(default=(), kw_only=True)
+    num_farms_mixed: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -597,6 +599,7 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         *,
         specs: list[KeywordSpec],
         num_farms: int = 1,
+        num_farms_mixed: bool = False,
         intro_text: str | None = None,
         read_only: bool = False,
         num_farms_editable: bool = True,
@@ -609,6 +612,8 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         mixed_defaults: Iterable[str] = (),
         parent=None,
     ) -> None:
+        self._num_farms_mixed = bool(num_farms_mixed)
+        self._num_farms_edited = False
         super().__init__(
             specs=specs,
             workflow_stage="energy_barriers",
@@ -632,10 +637,23 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
             mixed_defaults=mixed_defaults,
             parent=parent,
         )
-        self._num_farms_spin.setValue(max(1, int(num_farms)))
+        if self._num_farms_mixed:
+            # Sentinel 0 renders as blank via specialValueText so a mixed field
+            # never shows a misleading "1", and choosing 1 (via setValue, stepUp
+            # or typing) emits valueChanged(1) like any other edit.
+            self._num_farms_spin.setRange(0, MAX_FARM_COUNT)
+            self._num_farms_spin.setSpecialValueText(" ")
+            self._num_farms_spin.setValue(0)
+        else:
+            self._num_farms_spin.setValue(max(1, int(num_farms)))
         self._num_farms_spin.setEnabled(bool(num_farms_editable and not read_only))
-        self._num_farms_spin.valueChanged.connect(lambda *_: self._refresh_farm_hint())
+        self._num_farms_spin.valueChanged.connect(self._on_num_farms_value_changed)
+        # Typing the value already shown changes nothing, but it is still a choice.
+        self._num_farms_spin.lineEdit().textEdited.connect(self._on_num_farms_text_edited)
         self._refresh_farm_hint()
+
+    def _has_mixed_values(self) -> bool:
+        return super()._has_mixed_values() or self._num_farms_mixed
 
     def _build_workflow_rows(self) -> tuple[WorkflowTableRow, ...]:
         images_note = QLabel(
@@ -650,11 +668,16 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
         farms_value = QWidget(self._table_widget)
         self._num_farms_spin = QSpinBox(farms_value)
         farms_label = label_farm_count(self._num_farms_spin, self._table_widget)
+        self._num_farms_mixed_marker = QLabel("mixed", farms_value)
+        self._num_farms_mixed_marker.setObjectName("mixedValueMarker")
+        self._num_farms_mixed_marker.setToolTip(MIXED_VALUE_TOOLTIP)
+        self._num_farms_mixed_marker.setVisible(self._num_farms_mixed)
         self._farm_hint = QLabel("", farms_value)
         self._farm_hint.setWordWrap(True)
         farms_layout = QHBoxLayout(farms_value)
         farms_layout.setContentsMargins(0, 0, 0, 0)
         farms_layout.addWidget(self._num_farms_spin)
+        farms_layout.addWidget(self._num_farms_mixed_marker)
         farms_layout.addWidget(self._farm_hint, 1)
 
         return (
@@ -676,6 +699,33 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
 
         return max(1, int(self._num_farms_spin.value()))
 
+    def num_farms_edited(self) -> bool:
+        """Return whether the user changed the farm count since the dialog opened."""
+
+        return self._num_farms_edited
+
+    def num_farms_mixed(self) -> bool:
+        """Return whether the farm count opened mixed and has not been edited yet."""
+
+        return self._num_farms_mixed and not self._num_farms_edited
+
+    def _mark_num_farms_edited(self) -> None:
+        self._num_farms_edited = True
+        self._num_farms_mixed_marker.setVisible(False)
+        if self._num_farms_spin.minimum() < 1:
+            self._num_farms_spin.setMinimum(1)
+            self._num_farms_spin.setSpecialValueText("")
+
+    def _on_num_farms_value_changed(self, value: int) -> None:
+        if value >= 1:
+            self._mark_num_farms_edited()
+        self._refresh_farm_hint()
+
+    def _on_num_farms_text_edited(self, _text: str) -> None:
+        if self._num_farms_spin.value() >= 1:
+            self._mark_num_farms_edited()
+            self._refresh_farm_hint()
+
     def _on_editor_changed(self) -> None:
         super()._on_editor_changed()
         self._refresh_farm_hint()
@@ -695,6 +745,13 @@ class NudgedElasticBandConfigDialog(ParameterDialog):
 
     def _refresh_farm_hint(self) -> None:
         hint = self._farm_hint
+        if self.num_farms_mixed():
+            hint.setText(
+                "Selected paths use different farm counts; each keeps its own unless changed."
+                if self._num_farms_spin.isEnabled()
+                else "Selected paths use different farm counts."
+            )
+            return
         farms = self.num_farms()
         if farms <= 1:
             hint.setText("Task farming disabled: every image runs on the full set of MPI ranks.")

@@ -91,7 +91,7 @@ INFO_BUTTON_NAME = "parameterInfoButton"
 REMOVE_BUTTON_NAME = "parameterRemoveButton"
 
 #: What the "mixed" marker beside a value says, and what it says once Reset gives each row its own default.
-_MIXED_TOOLTIP = (
+MIXED_VALUE_TOOLTIP = (
     "The selected rows have different values for this parameter. "
     "Each row keeps its own value unless you change it here."
 )
@@ -665,6 +665,7 @@ class ParameterDialog(QDialog):
             self.set_advanced_names(advanced_names)
         if mixed_names is not None:
             self.set_mixed_names(mixed_names)
+        self._mixed_notice.setVisible(self._has_mixed_values())
         self._task_control = task_control
         self._rows_deferred = False
         self._rebuild_rows(preserve_current=False)
@@ -727,6 +728,11 @@ class ParameterDialog(QDialog):
         )
         self._refresh_reset_buttons()
 
+    def _has_mixed_values(self) -> bool:
+        """Return whether any parameter or workflow control opened in a mixed state."""
+
+        return bool(self._mixed_names)
+
     def set_mixed_names(self, names: Iterable[str]) -> None:
         """Mark parameters whose value differs between the rows being edited.
 
@@ -743,7 +749,7 @@ class ParameterDialog(QDialog):
             for name in names
             if str(name) in self._specs_by_name and str(name) not in self._extra_blocked_names
         }
-        self._mixed_notice.setVisible(bool(self._mixed_names))
+        self._mixed_notice.setVisible(self._has_mixed_values())
         self._rebuild_rows()
 
     def set_intro_full_text(self, text: str) -> None:
@@ -1351,7 +1357,7 @@ class ParameterDialog(QDialog):
                     marked_layout.addWidget(editor, 1)
                     marker = QLabel("mixed", value_widget)
                     marker.setObjectName("mixedValueMarker")
-                    marker.setToolTip(_MIXED_TOOLTIP)
+                    marker.setToolTip(MIXED_VALUE_TOOLTIP)
                     marker.setVisible(self._is_untouched_mixed(name))
                     marked_layout.addWidget(marker)
                     self._mixed_markers[name] = marker

@@ -3559,13 +3559,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 NudgedElasticBandConfigDialog,
                 specs=with_parameter_defaults(self.parameter_specs(), request.default_overrides),
                 num_farms=request.num_farms,
+                num_farms_mixed=request.num_farms_mixed,
                 intro_text=request.intro_text,
                 read_only=request.read_only,
                 species_options=request.species_options,
                 parent=self.dialog_parent(),
             ),
             request,
-            extras=lambda dialog: {"num_farms": dialog.num_farms()},
+            extras=lambda dialog: (
+                {"num_farms": dialog.num_farms()} if dialog.num_farms_edited() else {}
+            ),
         )
 
     @staticmethod
@@ -3782,6 +3785,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             for candidate in candidates
         ]
         default_overrides = shared_parameter_values(row_default_overrides)
+        num_farms_mixed = len(set(num_farms_values)) > 1
         return SourceConfigureRequest(
             keys=tuple(candidate.key for candidate in candidates),
             row_values=tuple(values_by_key),
@@ -3790,11 +3794,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             intro_text=included_rows_text("paths", paths),
             intro_full_text=included_rows_text("paths", paths, every=True),
             read_only=read_only,
-            num_farms=(
-                num_farms_values[0]
-                if all(value == num_farms_values[0] for value in num_farms_values)
-                else 1
-            ),
+            num_farms=1 if num_farms_mixed else num_farms_values[0],
+            num_farms_mixed=num_farms_mixed,
             species_options=merge_species_options(reactant_structures),
             default_overrides=default_overrides,
             row_defaults=tuple(defaults_by_key),
@@ -3880,6 +3881,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                     merged_extras["saddle_stale_reason"] = raw_stale
                 if merged_extras:
                     self._clear_external_saddle_links(document, key)
+            if "num_farms" in existing_extras:
+                merged_extras["num_farms"] = num_farms_from_extras(existing_extras)
             merged_extras.update(extras)
             payload = row_settings_payload(row_values, result.advanced_names, merged_extras)
             store_workflow_row_configuration(

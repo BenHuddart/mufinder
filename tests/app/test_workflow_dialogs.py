@@ -725,6 +725,103 @@ def test_quantum_dialog_reports_an_edited_farm_count_even_back_at_its_first_valu
 
 
 @pytest.mark.parametrize(
+    ("action", "expected_farms"),
+    [
+        pytest.param(lambda dialog: dialog._num_farms_spin.setValue(3), 3, id="set-3"),
+        pytest.param(lambda dialog: dialog._num_farms_spin.setValue(1), 1, id="set-1"),
+        pytest.param(lambda dialog: dialog._num_farms_spin.stepUp(), 1, id="step-up-to-1"),
+        pytest.param(
+            lambda dialog: QTest.keyClicks(dialog._num_farms_spin.lineEdit(), "1"),
+            1,
+            id="type-1",
+        ),
+    ],
+)
+def test_neb_dialog_mixed_farm_count_clears_on_edit(qapp, action, expected_farms: int) -> None:
+    dialog = NudgedElasticBandConfigDialog(
+        specs=EnergyBarriersController.parameter_specs(),
+        num_farms=1,
+        num_farms_mixed=True,
+    )
+    try:
+        assert dialog.num_farms_mixed() is True
+        assert dialog.num_farms_edited() is False
+        assert not dialog._mixed_notice.isHidden()
+        assert not dialog._num_farms_mixed_marker.isHidden()
+        assert dialog._num_farms_spin.text().strip() == ""
+        assert "different farm counts" in dialog._farm_hint.text().lower()
+
+        action(dialog)
+
+        assert dialog.num_farms_mixed() is False
+        assert dialog.num_farms_edited() is True
+        assert dialog.num_farms() == expected_farms
+        assert dialog._num_farms_mixed_marker.isHidden()
+        assert dialog._num_farms_spin.minimum() == 1
+        if expected_farms == 1:
+            assert "disabled" in dialog._farm_hint.text().lower()
+        else:
+            assert f"over {expected_farms} farms" in dialog._farm_hint.text()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_neb_dialog_mixed_farm_count_survives_blank_backspace_and_read_only_hint(qapp) -> None:
+    dialog = NudgedElasticBandConfigDialog(
+        specs=EnergyBarriersController.parameter_specs(),
+        num_farms=1,
+        num_farms_mixed=True,
+    )
+    try:
+        dialog._num_farms_spin.lineEdit().setCursorPosition(1)
+        QTest.keyClick(dialog._num_farms_spin.lineEdit(), Qt.Key.Key_Backspace)
+        dialog._num_farms_spin.interpretText()
+        assert dialog.num_farms_mixed() is True
+        assert dialog.num_farms_edited() is False
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+    inspected = NudgedElasticBandConfigDialog(
+        specs=EnergyBarriersController.parameter_specs(),
+        num_farms=1,
+        num_farms_mixed=True,
+        read_only=True,
+    )
+    try:
+        assert inspected._num_farms_spin.isEnabled() is False
+        assert not inspected._num_farms_mixed_marker.isHidden()
+        assert inspected._farm_hint.text() == "Selected paths use different farm counts."
+    finally:
+        inspected.close()
+        inspected.deleteLater()
+
+
+def test_neb_dialog_agreed_farm_count_is_not_mixed_and_tracks_typing(qapp) -> None:
+    dialog = NudgedElasticBandConfigDialog(
+        specs=EnergyBarriersController.parameter_specs(),
+        num_farms=2,
+        num_farms_mixed=False,
+    )
+    try:
+        assert dialog.num_farms() == 2
+        assert dialog.num_farms_mixed() is False
+        assert dialog.num_farms_edited() is False
+        assert dialog._mixed_notice.isHidden()
+        assert dialog._num_farms_mixed_marker.isHidden()
+
+        dialog._num_farms_spin.selectAll()
+        QTest.keyClicks(dialog._num_farms_spin.lineEdit(), "2")
+
+        assert dialog.num_farms() == 2
+        assert dialog.num_farms_edited() is True
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
     ("dialog_cls", "workflow_stage"),
     [
         pytest.param(QuantumCorrectionsConfigDialog, "quantum_corrections", id="quantum"),

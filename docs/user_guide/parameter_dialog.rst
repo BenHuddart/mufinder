@@ -148,9 +148,9 @@ line at the top of the dialog says what the mark means.
   own default.
 - Removing an added parameter removes it from every row.
 
-Only the CASTEP parameters are marked. A setting a workflow adds of its own may
-not be: a NEB band's task-farm count opens at 1 when the paths differ, and
-accepting applies the count shown to every path.
+A NEB band's ``Farms`` count and a Quantum Corrections site's ``Mode`` follow
+the same rule when the selected rows differ: each row keeps its own setting
+unless you change it here.
 
 Read-only and locked rows
 -------------------------

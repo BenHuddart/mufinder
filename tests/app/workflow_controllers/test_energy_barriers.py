@@ -3070,6 +3070,83 @@ class TestEnergyBarriersControllerSubmissionAndResults:
         assert "SPIN_POLARIZED : FALSE" in param_path.read_text(encoding="utf-8")
         assert job.label
 
+    @pytest.mark.parametrize(
+        ("initial_farms", "edit_to", "expected_mixed", "expected_farms"),
+        [
+            pytest.param((2, 4), None, True, (2, 4), id="mixed-untouched-preserves-each"),
+            pytest.param((None, 4), None, True, (1, 4), id="mixed-default-and-4-untouched"),
+            pytest.param((2, 4), 3, True, (3, 3), id="mixed-changed-to-3"),
+            pytest.param((2, 4), 1, True, (1, 1), id="mixed-changed-to-1"),
+            pytest.param((2, 2), None, False, (2, 2), id="agreed-untouched-preserves-2"),
+        ],
+    )
+    def test_neb_batch_configure_mixed_and_agreed_num_farms(
+        self,
+        tmp_path: Path,
+        qapp,
+        monkeypatch: pytest.MonkeyPatch,
+        initial_farms: tuple[int | None, int | None],
+        edit_to: int | None,
+        expected_mixed: bool,
+        expected_farms: tuple[int, int],
+    ) -> None:
+        from PySide6.QtWidgets import QDialog
+
+        from mufinder.app.workflow_config_codecs import (
+            num_farms_from_extras,
+            workflow_row_configuration,
+        )
+
+        service = ProjectService()
+        document, definition, source, output_root = _seed_energy_barriers_document(
+            service, tmp_path
+        )
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [
+            {**source, "key": "source-key", "path_index": 1},
+            {
+                **source,
+                "key": "source-key-2",
+                "path_index": 2,
+                "path_end_fractional": [0.25, 0.25, 0.0],
+            },
+        ]
+        row_settings: dict[str, dict[str, object]] = {}
+        for key, farms in zip(("source-key", "source-key-2"), initial_farms, strict=True):
+            entry: dict[str, object] = {"parameter_values": {}}
+            if farms is not None:
+                entry["num_farms"] = farms
+            row_settings[key] = entry
+        definition.parameters["configuration"] = {"row_settings": row_settings}
+        controller = _neb_controller(service, document, output_root)
+
+        request = controller.configure_request(["source-key", "source-key-2"])
+        assert request is not None
+        assert request.num_farms_mixed is expected_mixed
+        assert request.num_farms == (1 if expected_mixed else (initial_farms[0] or 1))
+
+        seen_mixed: list[bool] = []
+
+        def _exec(dialog: NudgedElasticBandConfigDialog) -> int:
+            seen_mixed.append(dialog.num_farms_mixed())
+            assert dialog._num_farms_mixed_marker.isHidden() is (not expected_mixed)
+            assert dialog._mixed_notice.isHidden() is (not expected_mixed)
+            if edit_to is not None:
+                dialog._num_farms_spin.setValue(edit_to)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _exec)
+        controller.configure_paths(["source-key", "source-key-2"])
+
+        assert seen_mixed == [expected_mixed]
+        extras_first = workflow_row_configuration(definition, "source-key")[2]
+        extras_second = workflow_row_configuration(definition, "source-key-2")[2]
+        assert (
+            num_farms_from_extras(extras_first),
+            num_farms_from_extras(extras_second),
+        ) == expected_farms
+        if initial_farms[0] is None and edit_to is None:
+            assert "num_farms" not in extras_first
+
     def test_energy_barriers_choose_endpoint_uses_stopping_sites_and_rejects_ts_in_generate_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
