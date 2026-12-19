@@ -13,6 +13,7 @@ from mufinder.domain.charge_states import (
 )
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
+from mufinder.domain.text import grid_text
 from mufinder.domain.workflows import STAGE_SPECS, NavigatorSection, stage_page_name
 from mufinder.science.lattice import wrap_fractional
 from mufinder.services.journal.model import JournalEntry
@@ -272,7 +273,7 @@ def _grid_text(value: object) -> str | None:
         return None
     if not all(isinstance(item, int) and not isinstance(item, bool) for item in value):
         return None
-    return "×".join(str(item) for item in value)
+    return grid_text(value)
 
 
 def _label_summary(value: object) -> str:

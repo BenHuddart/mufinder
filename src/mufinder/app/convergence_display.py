@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mufinder.domain.models import MANUAL_DEFAULT_METHOD
+from mufinder.domain.text import grid_text
 
 
 def format_convergence_criteria(
@@ -66,4 +67,4 @@ def format_kpoint_grid(kpoint_grid: tuple[int, int, int] | None) -> str:
 
     if kpoint_grid is None:
         return "Not set"
-    return f"{int(kpoint_grid[0])} x {int(kpoint_grid[1])} x {int(kpoint_grid[2])}"
+    return grid_text(kpoint_grid)

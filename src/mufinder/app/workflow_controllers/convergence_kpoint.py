@@ -287,7 +287,7 @@ class ConvergenceKpointController(SweepConvergenceController):
                 sweep_name=sweep_name,
             ),
         )
-        return f"Project default k-point grid set to {key[0]}x{key[1]}x{key[2]}"
+        return f"Project default k-point grid set to {format_kpoint_grid(key)}"
 
 
 __all__ = ["ConvergenceKpointController", "ConvergenceKpointDeps"]

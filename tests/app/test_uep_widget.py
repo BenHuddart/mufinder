@@ -257,10 +257,10 @@ def test_uep_widget_supercell_combo_shows_a_restored_custom_matrix(qapp) -> None
     assert [combo.itemText(index) for index in range(combo.count())] == [
         "Unit cell",
         "2x2x1",
-        "Custom 3x3",
+        "Custom 3×3",
         "Manage supercells…",
     ]
-    assert combo.currentText() == "Custom 3x3"
+    assert combo.currentText() == "Custom 3×3"
     assert widget.row_supercell_matrix(row_id) == ((1, 1, 0), (0, 1, 0), (0, 0, 2))
 
 
@@ -893,7 +893,7 @@ def test_uep_widget_supercell_shows_the_kpoint_adjustment(qapp) -> None:
     assert not widget._kpoint_message.isHidden()
     assert (
         widget._kpoint_message.text()
-        == "K-point grid adjusted from 4x4x4 to 2x2x2 for equivalent density."
+        == "K-point grid adjusted from 4×4×4 to 2×2×2 for equivalent density."
     )
     assert widget._effective_params_for_row(row_id)["kpoint_mp_grid"] == (2, 2, 2)
 

@@ -424,7 +424,7 @@ def _host_composition_blockers(
     if len(species) != expected_count:
         blockers.append(
             f"The input cell has {plural(len(species), 'host atom')} but a "
-            f"{determinant}x supercell of the active host needs {expected_count}."
+            f"{determinant}× supercell of the active host needs {expected_count}."
         )
         return blockers
 

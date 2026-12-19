@@ -90,9 +90,21 @@ def test_kpoint_codec_accepts_the_grid_dialog_range_only(
     assert KPOINT_GRID_CODEC.in_range(grid) is accepted
 
 
-@pytest.mark.parametrize("text", ["2 x 2 x 1", "2x2x1", "2, 2, 1", " 2 2 1 "])
-def test_kpoint_grid_parse_accepts_any_separator(text: str) -> None:
-    assert parse_kpoint_grid(text) == (2, 2, 1)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2 x 2 x 1", (2, 2, 1)),
+        ("2x2x1", (2, 2, 1)),
+        ("2, 2, 1", (2, 2, 1)),
+        (" 2 2 1 ", (2, 2, 1)),
+        ("4 4 6", (4, 4, 6)),
+        ("4x4x6", (4, 4, 6)),
+        ("4×4×6", (4, 4, 6)),
+        ("4 × 4 × 6", (4, 4, 6)),
+    ],
+)
+def test_kpoint_grid_parse_accepts_any_separator(text: str, expected: tuple[int, int, int]) -> None:
+    assert parse_kpoint_grid(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -111,8 +123,8 @@ def test_kpoint_grid_parse_rejects_malformed_grids(text: str, message: str) -> N
 def test_kpoint_codec_normalises_lists_and_tuples_and_writes_lists() -> None:
     assert KPOINT_GRID_CODEC.normalize([3, 3, 2]) == (3, 3, 2)
     assert KPOINT_GRID_CODEC.normalize((3.0, 3.0, 2.0)) == (3, 3, 2)
-    assert KPOINT_GRID_CODEC.format((3, 3, 2)) == "3 x 3 x 2"
-    assert KPOINT_GRID_CODEC.describe((3, 3, 2)) == "3 x 3 x 2"
+    assert KPOINT_GRID_CODEC.format((3, 3, 2)) == "3×3×2"
+    assert KPOINT_GRID_CODEC.describe((3, 3, 2)) == "3×3×2"
     assert KPOINT_GRID_CODEC.to_state((3, 3, 2)) == [3, 3, 2]
 
 

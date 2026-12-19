@@ -33,7 +33,7 @@ def test_demag_orientation_options_and_sample_summary() -> None:
         demagnetizing_dialogs_module.demag_sample_summary(
             DemagnetizingSample(shape="rectangular_prism", prism_lengths=(5.0, 3.0, 0.4))
         )
-        == "Rectangular prism 5 x 3 x 0.4"
+        == "Rectangular prism 5×3×0.4"
     )
     assert "No outline yet" in demagnetizing_dialogs_module.demag_sample_summary(
         DemagnetizingSample(shape="image_plate")
@@ -41,12 +41,10 @@ def test_demag_orientation_options_and_sample_summary() -> None:
     plate = photo_plate_sample(photo=PlatePhoto(path="/photos/crystal.png"))
     assert (
         demagnetizing_dialogs_module.demag_sample_summary(plate)
-        == "Plate from photo 5 x 5 x 0.2 (crystal.png)"
+        == "Plate from photo 5×5×0.2 (crystal.png)"
     )
     voxels = DemagnetizingSample.voxel_grid(np.ones((6, 4, 2), dtype=bool), 0.5)
-    assert (
-        demagnetizing_dialogs_module.demag_sample_summary(voxels) == "Voxel grid 6 x 4 x 2 voxels"
-    )
+    assert demagnetizing_dialogs_module.demag_sample_summary(voxels) == "Voxel grid 6×4×2 voxels"
 
 
 def test_demagnetizing_canvas_releases_its_mesh_when_shut_down(qapp, monkeypatch) -> None:

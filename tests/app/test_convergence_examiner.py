@@ -862,7 +862,7 @@ class TestConvergenceExaminerHoverAndPopOut:
         event = _move_mouse(dialog, dialog._energy_ax, 8.0)
         assert event.inaxes is dialog._spacing_ax
         assert dialog._hover_annotation is not None
-        assert "Grid: 2 x 2 x 2" in dialog._hover_annotation.get_text()
+        assert "Grid: 2×2×2" in dialog._hover_annotation.get_text()
         assert dialog._hover_annotation.axes is dialog._energy_ax
 
         # Hover on the stress twin (top of the force subplot) — should still
@@ -870,7 +870,7 @@ class TestConvergenceExaminerHoverAndPopOut:
         # mode shows just the grid label).
         event = _move_mouse(dialog, dialog._force_ax, 27.0)
         assert event.inaxes is dialog._stress_ax
-        assert "Grid: 3 x 3 x 3" in dialog._hover_annotation.get_text()
+        assert "Grid: 3×3×3" in dialog._hover_annotation.get_text()
         assert dialog._hover_annotation.axes is dialog._force_ax
 
     def test_convergence_examiner_hover_combines_force_and_stress_in_cutoff_mode(
@@ -992,10 +992,10 @@ class TestConvergenceExaminerHoverAndPopOut:
         assert hover_at(halfway + 5) is None
         # Ten pixels from a point names it at either end of the axis, although 10 px
         # left of the 216 point is about 10 k-points from it.
-        assert hover_at(pixel(1.0) + 10) == "Grid: 1 x 1 x 1"
-        assert hover_at(pixel(8.0) - 10) == "Grid: 2 x 2 x 2"
-        assert hover_at(pixel(216.0) - 10) == "Grid: 6 x 6 x 6"
-        assert hover_at(pixel(125.0) + 10) == "Grid: 5 x 5 x 5"
+        assert hover_at(pixel(1.0) + 10) == "Grid: 1×1×1"
+        assert hover_at(pixel(8.0) - 10) == "Grid: 2×2×2"
+        assert hover_at(pixel(216.0) - 10) == "Grid: 6×6×6"
+        assert hover_at(pixel(125.0) + 10) == "Grid: 5×5×5"
 
     def test_convergence_examiner_hover_note_keeps_its_place_beside_the_point(self, qapp) -> None:
         """A note with room sits 10 points up and right of its point, at either end of the axis."""
@@ -1323,7 +1323,7 @@ class TestConvergenceExaminerAnalysisAndDifferences:
 
             dialog._run_button.click()
             _settle(qapp)
-            assert dialog._adopt_button.text() == "Set 2 x 2 x 8 as project default k-point grid"
+            assert dialog._adopt_button.text() == "Set 2×2×8 as project default k-point grid"
             fields = _bounds_in_dialog(dialog, dialog._stress_threshold)
             assert all(button.top() > fields.bottom() for button in _action_buttons(dialog))
         finally:
@@ -1648,12 +1648,12 @@ class TestConvergenceExaminerAnalysisAndDifferences:
 
         text = dialog._results.toPlainText()
         assert (
-            "Reference\n4 x 4 x 4, the densest grid in the sweep\n\n"
+            "Reference\n4×4×4, the densest grid in the sweep\n\n"
             "a sweep should extend beyond the grid it is meant to certify"
         ) in text
-        assert "Energy\nconverged at 3 x 3 x 3\n" in text
-        assert "within 0.00025 eV/atom of 4 x 4 x 4, as is every denser grid" in text
-        assert "Recommended k-point grid\n3 x 3 x 3" in text
+        assert "Energy\nconverged at 3×3×3\n" in text
+        assert "within 0.00025 eV/atom of 4×4×4, as is every denser grid" in text
+        assert "Recommended k-point grid\n3×3×3" in text
         assert "Sweep length" not in text
         assert "Grid:" not in text
         assert "Delta" not in text

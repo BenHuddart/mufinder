@@ -16,6 +16,7 @@ from mufinder.app.atomic_structure_viewer import (
     _shutdown_pyvista_widget,
 )
 from mufinder.app.theme import current_palette
+from mufinder.domain.text import dimensions_text, grid_text
 from mufinder.science.demagnetization import DemagnetizationError, DemagnetizingSample
 
 # Offered only for a sample given as voxels through the Python API.
@@ -42,17 +43,17 @@ def demag_sample_summary(sample: DemagnetizingSample) -> str:
         return f"Ellipsoid a={a:g}, b={b:g}, c={c:g}"
     if shape == "rectangular_prism":
         a, b, c = sample.prism_lengths
-        return f"Rectangular prism {a:g} x {b:g} x {c:g}"
+        return f"Rectangular prism {dimensions_text((a, b, c))}"
     if shape == "image_plate":
         if sample.plate_mask is None:
             return "No outline yet. Click 'From photo…' to outline the sample in a photo."
         width, height = sample.plate_size
-        text = f"Plate from photo {width:g} x {height:g} x {sample.plate_thickness:g}"
+        text = f"Plate from photo {dimensions_text((width, height, sample.plate_thickness))}"
         if sample.photo is not None and sample.photo.path:
             text += f" ({Path(sample.photo.path).name})"
         return text
     if shape == DEMAG_VOXEL_GRID_OPTION[0]:
-        counts = "unset" if sample.voxels is None else " x ".join(map(str, sample.voxels.shape))
+        counts = "unset" if sample.voxels is None else grid_text(sample.voxels.shape)
         return f"Voxel grid {counts} voxels"
     return "No sample shape selected."
 

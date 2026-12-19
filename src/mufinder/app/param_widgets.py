@@ -276,9 +276,9 @@ class IntTripletParamEditor(ParamEditorBase):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._x)
-        layout.addWidget(QLabel("x"))
+        layout.addWidget(QLabel("×"))
         layout.addWidget(self._y)
-        layout.addWidget(QLabel("x"))
+        layout.addWidget(QLabel("×"))
         layout.addWidget(self._z)
 
     def value(self) -> object:
@@ -311,7 +311,7 @@ class RealVectorParamEditor(ParamEditorBase):
             self._controls.append(control)
             layout.addWidget(control)
             if index < length - 1:
-                layout.addWidget(QLabel("x"))
+                layout.addWidget(QLabel("×"))
         self._name_controls(*self._controls)
 
     def value(self) -> object:

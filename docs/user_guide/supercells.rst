@@ -132,7 +132,7 @@ a whole number for each supercell vector ``A``, written in host cell units (the
 rows of the matrix). When the previewed cell does not fit, a warning line under
 the facts card says so (``This supercell does not fit the propagation vector k =
 (0.5, 0, 0).``), and its help icon explains it. With ``k = (0.5, 0, 0)`` a
-``2x1x1`` cell fits and a ``3x1x1`` cell does not. Each component of ``k``
+``2×1×1`` cell fits and a ``3×1×1`` cell does not. Each component of ``k``
 may be up to 0.001 from a value that fits, so a third typed as ``0.333`` fits a
 tripled or a sixfold cell, and a ``k`` within 0.001 of zero fits every cell.
 The warning does not stop you saving the cell.
@@ -151,7 +151,7 @@ host, each ``n`` at most 64. It searches the cells of up to 200 atoms or, when
 none of them reaches 10 Å, up to the smallest cell that does, looking no
 further than 1000 atoms. It lists cells whose minimum image distance is at
 least 8 Å, each one improving on the cheaper options above it, in the columns ``Scaling`` (written
-``2x2x3``, as the editor and the workflow pages write it), ``Atoms`` and ``Min
+``2×2×3``, or ``Unit cell`` for 1×1×1, as the editor and the workflow pages write it), ``Atoms`` and ``Min
 image (Å)``. The minimum image distance is the length of the cell's shortest
 lattice translation, however sheared the host cell is, and matches the
 editor's ``Image distance``. A tick after the distance marks a cell that

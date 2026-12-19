@@ -155,8 +155,8 @@ def test_convergence_overview_widget_pinned_kpoint_plot_uses_the_examiner_axis(q
     assert spacings and spacings == sorted(spacings, reverse=True)
     # The adopted grid is named once; no point carries a grid label.
     texts = [text.get_text() for text in energy_ax.texts]
-    assert texts.count("3 x 3 x 3") == 1
-    assert not any("2 x 2 x 2" in text or "2x2x2" in text for text in texts)
+    assert texts.count("3×3×3") == 1
+    assert not any("2 x 2 x 2" in text or "2x2x2" in text or "2×2×2" in text for text in texts)
     tick_texts = [tick.get_text() for tick in force_ax.get_xticklabels()]
     assert not any("x" in text for text in tick_texts)
     widget.close()
@@ -174,7 +174,7 @@ def test_convergence_overview_widget_pinned_kpoint_plot_without_lattice_has_no_s
 
     energy_ax, force_ax = widget._kpoint_card._plot._figure.axes
     assert force_ax.get_xscale() == "log"
-    assert [text.get_text() for text in energy_ax.texts].count("3 x 3 x 3") == 1
+    assert [text.get_text() for text in energy_ax.texts].count("3×3×3") == 1
     widget.close()
 
 

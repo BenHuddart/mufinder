@@ -243,7 +243,7 @@ def _spacing_annotation(
 ) -> str:
     """Build a ``"spacing X Å⁻¹"`` fragment, or ``""`` if not applicable.
 
-    The ``1 x 1 x 1`` grid has no well-defined k-point spacing (every spacing
+    The ``1×1×1`` grid has no well-defined k-point spacing (every spacing
     above the cell's coarsest reciprocal transition produces it), so it gets
     no annotation rather than a value that could not reproduce the grid.
     """
@@ -557,9 +557,9 @@ def analyze_kpoint_convergence(
     """Judge a k-point sweep, ordered by k-point count, against its densest grid.
 
     ``point_grids`` maps each count to its grid (``{27.0: (3, 3, 3)}``), which
-    the wording names as ``3 x 3 x 3`` (a count without one is named as
+    the wording names as ``3×3×3`` (a count without one is named as
     ``27 k-points``), and ``point_spacings`` to the spacing that reproduces it,
-    which is named beside a converged grid other than ``1 x 1 x 1``. There is
+    which is named beside a converged grid other than ``1×1×1``. There is
     no sweep-length check.
     """
 

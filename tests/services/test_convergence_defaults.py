@@ -119,7 +119,7 @@ def test_kpoint_snapshot_stores_the_grid_and_the_point_labels(project) -> None:
 
     assert snapshot is not None
     assert snapshot["default_value"] == [2, 2, 2]
-    assert snapshot["point_labels"] == {"8.0": "Grid: 2 x 2 x 2"}
+    assert snapshot["point_labels"] == {"8.0": "Grid: 2×2×2"}
     assert snapshot["plot_data"] == {"cutoffs": [8.0]}
     assert "stress_threshold" not in snapshot
 
@@ -371,6 +371,7 @@ def test_grids_parse_from_grid_labels_and_skip_anything_else() -> None:
         {
             8.0: "Grid: 2 x 2 x 2",
             12.0: "Grid:2x2x3",
+            96.0: "Grid: 4×4×6",
             1.0: "Grid: 1 k-points",
             4.0: "Grid: 0 x 2 x 2",
             6.0: "Grid: a x 2 x 3",
@@ -378,11 +379,11 @@ def test_grids_parse_from_grid_labels_and_skip_anything_else() -> None:
         }
     )
 
-    assert grids == {8.0: (2, 2, 2), 12.0: (2, 2, 3)}
+    assert grids == {8.0: (2, 2, 2), 12.0: (2, 2, 3), 96.0: (4, 4, 6)}
 
 
 def test_grid_labels_round_trip_through_the_parser() -> None:
-    assert kpoint_grid_label((4, 4, 6)) == "Grid: 4 x 4 x 6"
+    assert kpoint_grid_label((4, 4, 6)) == "Grid: 4×4×6"
     assert kpoint_grids_from_labels({96.0: kpoint_grid_label((4, 4, 6))}) == {96.0: (4, 4, 6)}
 
 

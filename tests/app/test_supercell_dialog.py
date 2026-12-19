@@ -661,8 +661,8 @@ def test_supercell_editor_labels_matrices_through_the_shared_label(qapp, tmp_pat
         ).text()
         for row in range(dialog._asset_table.rowCount())
     }
-    assert matrix_column == {"Diagonal": "2x2x2", "Skewed": "[1 1 0; 0 1 0; 0 0 1]"}
-    assert dialog._facts_card.facts()[0][0] == ("Matrix", "1x1x1")
+    assert matrix_column == {"Diagonal": "2×2×2", "Skewed": "[1 1 0; 0 1 0; 0 0 1]"}
+    assert dialog._facts_card.facts()[0][0] == ("Matrix", "Unit cell")
 
     dialog._new_button.click()
 
@@ -858,7 +858,7 @@ def test_suggest_and_the_facts_card_give_a_sheared_host_the_same_image_distance(
 
     assert warnings == []
     assert dialog.matrix() == [[1, 0, 0], [0, 3, 0], [0, 0, 1]]
-    assert shown["scaling"].startswith("1x3x1")
+    assert shown["scaling"].startswith("1×3×1")
     assert shown["distance"] == "13.42 Å ✓"
     assert dict(dialog._facts_card.facts()[0])["Image distance"] == "13.42 Å"
     dialog.close()
@@ -1155,7 +1155,7 @@ def test_supercell_editor_facts_card_states_the_previewed_cell(qapp, tmp_path) -
     # The 4 Å host doubled along a and b and tripled along c: the nearest image is 8 Å away.
     assert dialog._facts_card.facts() == [
         [
-            ("Matrix", "2x2x3"),
+            ("Matrix", "2×2×3"),
             ("Atoms", "24"),
             ("Image distance", "8.00 Å"),
             ("a", "8.0000 Å"),
@@ -1627,7 +1627,7 @@ def test_supercell_editor_warns_when_the_cell_does_not_fit_the_propagation_vecto
     help_icon = dialog._propagation_help
     assert help_icon.accessibleName() == "About fitting the propagation vector"
     assert "cos(2π k·R)" in help_icon.help_text()
-    assert "3x1x1" in help_icon.help_text()
+    assert "3×1×1" in help_icon.help_text()
 
     dialog._simple_nx.setValue(4)
 

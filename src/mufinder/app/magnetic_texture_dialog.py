@@ -76,7 +76,7 @@ from mufinder.app.theme import (
     use_square_top_table_corners,
 )
 from mufinder.domain.models import Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.science.lattice import reciprocal_to_cartesian
 from mufinder.science.magnetic_structure import (
     AtomSelector,
@@ -1107,7 +1107,9 @@ class MagneticTextureDialog(QDialog):
         dialog.exec()
 
     def _magnitude_pruning_help_html(self) -> str:
-        grid = f"{int(self._grid_u.value())} × {int(self._grid_v.value())} × {int(self._grid_w.value())}"
+        grid = grid_text(
+            (int(self._grid_u.value()), int(self._grid_v.value()), int(self._grid_w.value()))
+        )
         threshold = escape(self._normalise_threshold.text().strip() or "0.001")
         prune_threshold = escape(self._prune_threshold.text().strip() or "0.001")
         keep_n = int(self._prune_top_n.value())

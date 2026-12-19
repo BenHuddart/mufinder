@@ -49,7 +49,7 @@ from mufinder.app.theme import (
     use_square_top_table_corners,
 )
 from mufinder.domain.models import Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.science.magnetic_fields import classify_magnetic_model
 from mufinder.science.magnetic_structure import (
     MagneticComponent,
@@ -880,9 +880,7 @@ class MagneticStructureBuilderPanel(QWidget):
                     if component_ids is not None
                     else "full magnetic structure"
                 )
-                self._preview_status.setText(
-                    f"Preview: {mode} ({repeats[0]}×{repeats[1]}×{repeats[2]})"
-                )
+                self._preview_status.setText(f"Preview: {mode} ({grid_text(repeats)})")
             classification = classify_magnetic_model(self._host_structure, self._model)
             self._classification.setText(f"Structure type: {classification.replace('_', ' ')}")
         except ValueError as exc:

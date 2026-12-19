@@ -284,11 +284,11 @@ def test_supercell_label_names_unit_diagonal_and_custom_cells() -> None:
     assert not is_diagonal_scaling(custom)
     # Negative entries are not a scaling the three boxes can set.
     assert not is_diagonal_scaling(mirrored)
-    assert supercell_label(mirrored) == "Custom 3x3"
+    assert supercell_label(mirrored) == "Custom 3×3"
     assert supercell_label(None) == "Unit cell"
     assert supercell_label(((1, 0, 0), (0, 1, 0), (0, 0, 1))) == "Unit cell"
-    assert supercell_label(((2, 0, 0), (0, 2, 0), (0, 0, 1))) == "2x2x1"
-    assert supercell_label(custom) == "Custom 3x3"
+    assert supercell_label(((2, 0, 0), (0, 2, 0), (0, 0, 1))) == "2×2×1"
+    assert supercell_label(custom) == "Custom 3×3"
     # The adapter wording: lowercase unit cell, custom matrices spelled out
     # (this form also names the supercell structure, so it must stay stable).
     assert supercell_label(None, unit_cell="unit cell", spell_out_custom=True) == "unit cell"
@@ -353,7 +353,7 @@ def test_prepare_row_drops_and_forces_values_and_rescales_the_project_grid() -> 
     assert prepared.kpoint_grid == (2, 2, 4)
     assert prepared.kpoint_adjustment == KpointAdjustment(
         row_key="row_a",
-        cell_label="2x2x1",
+        cell_label="2×2×1",
         project_grid=(4, 4, 4),
         adjusted_grid=(2, 2, 4),
     )
@@ -462,7 +462,7 @@ def test_structure_for_row_returns_host_for_identity_and_builds_supercell_otherw
     expanded = structure_for_row(
         host, SimpleNamespace(supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)))
     )
-    assert expanded.label == "Si_2x1x1"
+    assert expanded.label == "Si_2×1×1"
     assert len(expanded.species) == 4
     assert expanded.lattice_vectors[0] == pytest.approx([8.0, 0.0, 0.0])
     assert expanded.properties["atomic_spins"] == pytest.approx([1.0, -1.0, 1.0, -1.0])

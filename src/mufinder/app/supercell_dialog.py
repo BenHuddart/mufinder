@@ -56,7 +56,11 @@ from mufinder.science.supercell import (
 from mufinder.science.supercell_suggestion import SupercellSuggestionError, suggest_supercell
 from mufinder.services.host_structure_facts import supercell_facts
 from mufinder.services.project_service import ProjectDocument, ProjectService, host_entry
-from mufinder.services.supercell_assets import WorkflowSupercellAsset, supercell_asset
+from mufinder.services.supercell_assets import (
+    WorkflowSupercellAsset,
+    default_supercell_asset_label,
+    supercell_asset,
+)
 
 #: Sentinel distinguishing an omitted ``initiating_row_matrix`` from ``None`` (unit cell).
 _UNSET_ROW_MATRIX: object = object()
@@ -66,7 +70,7 @@ PROPAGATION_FIT_HELP = (
     "Each copy of an atom in a supercell has its spin multiplied by cos(2π k·R), with R the"
     " lattice translation of its cell. The spins repeat across the supercell's boundary only"
     " when k·A is a whole number for each supercell vector A, a row of the matrix. For"
-    " k = (0.5, 0, 0) a 2x1x1 cell fits and a 3x1x1 cell does not."
+    " k = (0.5, 0, 0) a 2×1×1 cell fits and a 3×1×1 cell does not."
 )
 
 
@@ -372,14 +376,10 @@ class SupercellEditorDialog(StructureViewerDialog):
 
     @staticmethod
     def _matrix_label(matrix: Sequence[Sequence[int]]) -> str:
-        # The editor names the unit cell by its scaling, so the Matrix column and
-        # the default name read ``1x1x1`` rather than ``Unit cell``.
-        return supercell_label(
-            coerce_supercell_matrix(matrix), unit_cell="1x1x1", spell_out_custom=True
-        )
+        return supercell_label(coerce_supercell_matrix(matrix), spell_out_custom=True)
 
     def _default_name(self, matrix: Sequence[Sequence[int]]) -> str:
-        return f"{self._matrix_label(matrix)} supercell"
+        return default_supercell_asset_label(matrix)
 
     def _apply_matrix(self, matrix: Sequence[Sequence[int]]) -> None:
         # A loaded cell replaces whatever general matrix an untick left behind.

@@ -681,4 +681,4 @@ def test_a_relaxed_cell_change_holds_what_a_table_of_the_two_stores() -> None:
     assert change.notes == tuple(
         warning.removeprefix(f"{label}: ") for warning in table.result_data["warnings"]
     )
-    assert "2 × 1 × 1 supercell; its lattice parameters are shown per host cell." in change.notes
+    assert "2×1×1 supercell; its lattice parameters are shown per host cell." in change.notes

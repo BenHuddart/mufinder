@@ -330,11 +330,11 @@ def test_kpoint_grids_are_judged_against_the_densest_grid() -> None:
     )
 
     assert analysis.energy.converged_value == pytest.approx(64.0)
-    assert analysis.energy.summary == "converged at 4 x 4 x 4 (spacing 0.08 Å⁻¹)"
+    assert analysis.energy.summary == "converged at 4×4×4 (spacing 0.08 Å⁻¹)"
     assert analysis.energy.explanation == (
-        "within 0.000063 eV/atom of 5 x 5 x 5, as is every denser grid"
+        "within 0.000063 eV/atom of 5×5×5, as is every denser grid"
     )
-    assert analysis.reference_text == "5 x 5 x 5, the densest grid in the sweep"
+    assert analysis.reference_text == "5×5×5, the densest grid in the sweep"
     assert analysis.recommended == pytest.approx(64.0)
 
 
@@ -353,9 +353,9 @@ def test_kpoint_wording_has_no_method_name_or_grid_prefix() -> None:
     for result in (analysis.energy, analysis.force):
         assert "Delta" not in result.details
         assert "Grid:" not in result.details
-    assert analysis.energy.summary == "converged at 2 x 2 x 2 (spacing 0.25 Å⁻¹)"
-    # 1 x 1 x 1 has no spacing that reproduces it.
-    assert analysis.force.summary == "converged at 1 x 1 x 1"
+    assert analysis.energy.summary == "converged at 2×2×2 (spacing 0.25 Å⁻¹)"
+    # 1×1×1 has no spacing that reproduces it.
+    assert analysis.force.summary == "converged at 1×1×1"
 
 
 def test_kpoint_wording_without_grids_names_the_count() -> None:
@@ -385,8 +385,8 @@ def test_kpoint_stress_names_the_grids() -> None:
         point_grids=GRIDS,
     )
 
-    assert analysis.stress.summary == "converged at 2 x 2 x 2"
-    assert analysis.stress.explanation == "within 0.05 GPa of 3 x 3 x 3, as is every denser grid"
+    assert analysis.stress.summary == "converged at 2×2×2"
+    assert analysis.stress.explanation == "within 0.05 GPa of 3×3×3, as is every denser grid"
     assert analysis.recommended == pytest.approx(8.0)
 
 

@@ -195,10 +195,10 @@ and k-point grid, so settle them first.
    pinned plots.
 
 .. figure:: ../_generated/screenshots/convergence_overview.webp
-   :alt: The Convergence Testing overview with 600 eV and a 4 x 4 x 6 grid
+   :alt: The Convergence Testing overview with 600 eV and a 4×4×6 grid
          adopted as project defaults and their pinned convergence plots.
 
-   The adopted defaults with their pinned plots, here 600 eV and a 4 × 4 × 6
+   The adopted defaults with their pinned plots, here 600 eV and a 4×4×6
    grid; the sweep data are illustrative.
 
 If no value is recommended, the result line says which criterion did not

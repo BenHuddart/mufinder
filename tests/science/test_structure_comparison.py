@@ -119,7 +119,7 @@ def test_supercell_columns_read_per_host_cell_beside_a_primitive_column() -> Non
         assert len(column.matching.pairs) == len(column.normalization.dft.species)
     # The primitive column has no note; each supercell column has one.
     assert result.warnings == (
-        "DFT (2x2x2): 2 × 2 × 2 supercell; its lattice parameters are shown per host cell.",
+        "DFT (2x2x2): 2×2×2 supercell; its lattice parameters are shown per host cell.",
         "DFT (rotated): Supercell of 2 host cells; its lattice parameters are shown per host cell.",
     )
     # The notes are table-wide; a column's own warnings stay the problems found.

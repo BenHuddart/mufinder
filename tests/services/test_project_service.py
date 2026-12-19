@@ -5898,3 +5898,95 @@ def test_saving_job_records_writes_those_jobs_and_their_runs_and_nothing_else(
         assert on_disk.runs[run.id].job_id == sent.id
     # Everything else is still unsaved.
     assert service.unsaved_changes(doc) is UnsavedChanges.UI_STATE
+
+
+def test_persisted_grid_and_supercell_names_and_castep_inputs_keep_ascii_bytes(
+    tmp_path: Path,
+) -> None:
+    """Persisted asset labels, sweep keys, job names, provenance and CASTEP inputs stay ASCII."""
+
+    from mufinder.services.convergence_sweeps import sweep_stage_for
+    from mufinder.workflow.bridge import structure_to_spec
+    from mufinder.workflow.convergence import expand_convergence_sweep_jobs
+    from mufinder.workflow.output import write_job_directory
+
+    service, doc, host = _document_with_host(tmp_path, "persisted_ascii")
+    supercell = service.create_workflow_supercell_asset(
+        doc,
+        workflow_stage=None,
+        host_structure_id=host.id,
+        matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+    )
+    service.set_recommended_kpoint_grid(
+        doc,
+        (4, 4, 6),
+        lattice_vectors=host.lattice_vectors,
+        method=CONVERGED_DEFAULT_METHOD,
+        cell_id=str(host.id),
+    )
+    specs = expand_convergence_sweep_jobs(
+        structure=structure_to_spec(host),
+        sweep_parameter="kpoint_mp_grid",
+        sweep_values=[(4, 4, 6)],
+        name_prefix="Sweep_1",
+    )
+    (spec,) = specs
+    assert spec.name == "Sweep_1_kgrid_4x4x6"
+
+    job = service.add_job(
+        doc,
+        label=spec.name,
+        workflow_stage=WorkflowStage.CONVERGENCE_KPOINT,
+        calc_type="castep_convergence_kpoint",
+    )
+    mapping_key = sweep_stage_for(WorkflowStage.CONVERGENCE_KPOINT).mapping_key((4, 4, 6))
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.CONVERGENCE_KPOINT,
+        calc_type="castep_convergence_kpoint",
+        parameters={"job_ids_by_grid": {mapping_key: str(job.id)}},
+    )
+    doc.calculations[definition.id] = definition
+
+    job_dir = write_job_directory(spec, doc.project_root / "files" / "convergence_kpoint")
+    service.save_project(doc)
+
+    # Persisted JSON files keep exact ASCII identifiers and provenance wording.
+    supercell_json = json.loads(
+        (doc.project_root / "entities" / "structures" / f"{supercell.id}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert supercell_json["label"] == "2x2x2 supercell"
+
+    calc_json = json.loads(
+        (doc.project_root / "entities" / "calculations" / f"{definition.id}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert calc_json["parameters"]["job_ids_by_grid"] == {"4x4x6": str(job.id)}
+
+    provenance_bytes = (doc.project_root / "provenance.jsonl").read_bytes()
+    assert b"Set project recommended k-point grid to 4x4x6" in provenance_bytes
+    assert "\N{MULTIPLICATION SIGN}".encode("utf-8") not in provenance_bytes
+
+    # Written CASTEP inputs keep exact deterministic ASCII bytes.
+    cell_bytes = (job_dir / "Sweep_1_kgrid_4x4x6.cell").read_bytes()
+    param_bytes = (job_dir / "Sweep_1_kgrid_4x4x6.param").read_bytes()
+    assert cell_bytes == (
+        b"%BLOCK LATTICE_CART\n"
+        b"ang\n"
+        b"10 0 0\n"
+        b"0 10 0\n"
+        b"0 0 10\n"
+        b"%ENDBLOCK LATTICE_CART\n\n"
+        b"%BLOCK POSITIONS_FRAC\n"
+        b"O 0 0 0\n"
+        b"Si 0.5 0.5 0.5\n"
+        b"O 0.25 0.25 0.25\n"
+        b"%ENDBLOCK POSITIONS_FRAC\n\n"
+        b"KPOINT_MP_GRID 4 4 6\n"
+    )
+    assert param_bytes == b"\n"
+    for written in sorted(doc.project_root.rglob("*")):
+        if written.is_file():
+            assert "\N{MULTIPLICATION SIGN}".encode("utf-8") not in written.read_bytes()

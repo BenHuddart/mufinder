@@ -244,7 +244,7 @@ into workflow-layer ``expand_*`` calls. Their shared machinery lives in
   :func:`~mufinder.app.adapter_common.is_identity_supercell`,
   :func:`~mufinder.app.adapter_common.is_diagonal_scaling` and
   :func:`~mufinder.app.adapter_common.supercell_label` are the one parser,
-  identity test, diagonal-scaling test and label (``2x2x2``) for a 3×3
+  identity test, diagonal-scaling test and label (``2×2×2``) for a 3×3
   supercell matrix, used by the adapters, the workflow widgets, the Supercell
   Editor and the Suggest Supercell dialog alike.
 - :func:`~mufinder.app.adapter_common.project_convergence_parameter_values`
@@ -4312,7 +4312,7 @@ naming the rows it applies to, built by ``included_rows_text`` in
 uses for its rows (``rows``, ``cutoffs``, ``grids``, ``UEP source jobs``,
 ``sources``, ``paths``), then the names the table shows, comma-separated. A
 name the user chose (a row label, a site, a path) is in single quotes, as
-``docs/ui_text.rst`` asks; a value the app writes (``300 eV``, ``2 x 2 x 2``) is
+``docs/ui_text.rst`` asks; a value the app writes (``300 eV``, ``2×2×2``) is
 not. A muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its
 charge state in brackets after the name (``'siteA' (positive muon)``); an
 energy-barrier hop gives its length inside the quotes (``'siteA → siteB · 2.5 Å'``). Past the

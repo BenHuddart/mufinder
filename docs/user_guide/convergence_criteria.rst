@@ -170,7 +170,7 @@ The results are a list of labelled rows, grouped by blank lines:
 The first line of each row is the result and the second explains it. A ``Stress``
 row follows ``Force`` when stress is included, and a ``Notes`` row ends the list
 when the sweep has caveats. A k-point sweep has no ``Sweep length`` row, names
-grids rather than cutoffs (``converged at 4 x 4 x 6 (spacing 0.06289 Å⁻¹)``), and
+grids rather than cutoffs (``converged at 4×4×6 (spacing 0.06289 Å⁻¹)``), and
 adds under ``Reference`` that a sweep should extend beyond the grid it is meant to
 certify. A ``too short`` sweep length and a recommendation of ``none`` are shown in
 the warning colour.
@@ -231,7 +231,7 @@ is the gap between the dashed line's end and the dotted line; the legend names i
 for example ``Fitted limit, 0.25 meV/atom below the fitted curve at 800 eV``. The fit uses the
 longest tail of the sweep that it follows to within a quarter of the threshold, so a
 tighter threshold can fit a shorter tail and move the limit. For a k-point sweep the horizontal axis is the ``Number of k-points``, the
-product ``a x b x c`` of the grid divisions, on a logarithmic scale; a second axis
+product ``a×b×c`` of the grid divisions, on a logarithmic scale; a second axis
 along the top marks round ``K-point spacing (Å⁻¹)`` values at the matching
 positions.
 
@@ -252,7 +252,7 @@ For a k-point recommendation the result line also gives the grid's spacing,
 cell, which includes every grid from ``Generate from spacing…``, this is the largest
 ``KPOINT_MP_SPACING`` that reproduces the grid, so it can be copied into a ``.cell``
 file. A grid entered by hand may not be one the rule can produce; it still shows a
-spacing, but CASTEP turns that spacing into a different grid. ``1 x 1 x 1`` has no
+spacing, but CASTEP turns that spacing into a different grid. ``1×1×1`` has no
 such spacing and is shown without one, as is a grid whose spacing equals that of the
 next coarser grid in the sweep. The convention, and its round-trip guarantee, are
 described in :doc:`/castep/kpoint_spacing_convention`.
@@ -265,5 +265,5 @@ grid, by the same rule as the examiner's recommendation line, so a default that
 spacing cannot reproduce gives a different grid. A grid
 adopted from the examiner is recorded against the cell the sweep ran on, and a grid
 typed into the ``Project defaults`` dialog against the host unit cell, so the
-spacing is pre-filled in both cases. No spacing is pre-filled for a ``1 x 1 x 1``
+spacing is pre-filled in both cases. No spacing is pre-filled for a ``1×1×1``
 default.

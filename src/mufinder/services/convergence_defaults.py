@@ -109,7 +109,7 @@ def build_kpoint_overview_snapshot(
     """Return the snapshot that pins an adopted k-point grid, with the point labels.
 
     ``point_grids`` maps each examined k-point count to its grid; the snapshot
-    stores them as ``point_labels`` (``{"8.0": "Grid: 2 x 2 x 2"}``), which
+    stores them as ``point_labels`` (``{"8.0": "Grid: 2×2×2"}``), which
     :func:`recompute_snapshot_spacings` reads back. ``sweep_name`` names the
     sweep the grid was adopted from. ``None`` when there is no active host or
     the k-point examiner has saved no plot data.
@@ -300,7 +300,7 @@ def _active_host_id_text(document: ProjectDocument) -> str | None:
 
 
 def kpoint_grid_label(grid: tuple[int, int, int]) -> str:
-    """Return the ``Grid: a x b x c`` label a k-point snapshot stores for ``grid``.
+    """Return the ``Grid: a×b×c`` label a k-point snapshot stores for ``grid``.
 
     :func:`kpoint_grids_from_labels` reads it back.
     """
@@ -311,7 +311,7 @@ def kpoint_grid_label(grid: tuple[int, int, int]) -> str:
 def kpoint_grids_from_labels(
     point_labels: Mapping[float, str],
 ) -> dict[float, tuple[int, int, int]]:
-    """Parse a k-point snapshot's ``Grid: a x b x c`` labels into grids keyed by count.
+    """Parse a k-point snapshot's ``Grid: a×b×c`` (or legacy ``Grid: a x b x c``) labels into grids.
 
     Labels that are not a grid of three positive integers are skipped.
     """
@@ -320,7 +320,13 @@ def kpoint_grids_from_labels(
     for x_value, label in point_labels.items():
         if not label.startswith("Grid:"):
             continue
-        payload = label.split(":", maxsplit=1)[1].strip().replace(" ", "")
+        payload = (
+            label.split(":", maxsplit=1)[1]
+            .strip()
+            .replace(" ", "")
+            .replace("\N{MULTIPLICATION SIGN}", "x")
+            .lower()
+        )
         parts = payload.split("x")
         if len(parts) != 3:
             continue

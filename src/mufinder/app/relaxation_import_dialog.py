@@ -45,7 +45,7 @@ from mufinder.app.blocking_call import wait_for_event
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.theme import style_section_subtitle, style_section_title, track_item_view_corners
 from mufinder.domain.charge_states import muon_charge_state_label
-from mufinder.domain.text import plain_error, plural
+from mufinder.domain.text import UNIT_CELL_TEXT, plain_error, plural, supercell_text
 from mufinder.services.relaxation_import import (
     DetectedRun,
     RelaxationFolderScan,
@@ -389,11 +389,9 @@ class RelaxationImportDialog(QDialog):
             matrix = run.supercell_matrix
             # No matrix on a refused run means none was established, not a unit cell.
             supercell = (
-                ("unit cell" if run.importable else "")
+                (UNIT_CELL_TEXT if run.importable else "")
                 if matrix is None
-                else f"{matrix[0][0]}x{matrix[1][1]}x{matrix[2][2]}"
-                if _is_diagonal(matrix)
-                else "custom"
+                else supercell_text(matrix, custom="custom")
             )
             self._table.setItem(row, self._SUPERCELL_COLUMN, QTableWidgetItem(supercell))
             energy = "" if run.total_energy is None else f"{run.total_energy:.4f}"
@@ -493,10 +491,6 @@ def choose_import_batch(parent, labels: list[str]) -> int | None:
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     return dialog.selected_index()
-
-
-def _is_diagonal(matrix) -> bool:
-    return all(matrix[i][j] == 0 for i in range(3) for j in range(3) if i != j)
 
 
 __all__ = [

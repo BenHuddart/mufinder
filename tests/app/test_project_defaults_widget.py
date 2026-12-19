@@ -90,7 +90,7 @@ def test_strip_shows_values_and_flags_stale_defaults(qapp) -> None:
     assert strip._cutoff_value.text() == "700 eV"
     assert strip._cutoff_value.property("valueState") == "set"
     assert "ΔS ≤ 0.1 GPa" in strip._cutoff_value.toolTip()
-    assert strip._kpoint_value.text() == "4 x 4 x 4 (LDA)"
+    assert strip._kpoint_value.text() == "4×4×4 (LDA)"
     assert strip._kpoint_value.property("valueState") == "stale"
     assert "Re-run the convergence test" in strip._kpoint_value.toolTip()
 
@@ -177,12 +177,27 @@ def test_parse_cutoff_energy_text_accepts_numbers_and_blank() -> None:
             module.parse_cutoff_energy_text(bad)
 
 
-def test_parse_kpoint_grid_text_accepts_common_separators_and_blank() -> None:
-    assert module.parse_kpoint_grid_text("") is None
-    assert module.parse_kpoint_grid_text("4 4 4") == (4, 4, 4)
-    assert module.parse_kpoint_grid_text("4 x 3 x 2") == (4, 3, 2)
-    assert module.parse_kpoint_grid_text("6x6x4") == (6, 6, 4)
-    assert module.parse_kpoint_grid_text("2, 2, 1") == (2, 2, 1)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", None),
+        ("4 4 4", (4, 4, 4)),
+        ("4 4 6", (4, 4, 6)),
+        ("4x4x6", (4, 4, 6)),
+        ("4×4×6", (4, 4, 6)),
+        ("4 × 4 × 6", (4, 4, 6)),
+        ("4 x 3 x 2", (4, 3, 2)),
+        ("6x6x4", (6, 6, 4)),
+        ("2, 2, 1", (2, 2, 1)),
+    ],
+)
+def test_parse_kpoint_grid_text_accepts_common_separators_and_blank(
+    text: str, expected: tuple[int, int, int] | None
+) -> None:
+    assert module.parse_kpoint_grid_text(text) == expected
+
+
+def test_parse_kpoint_grid_text_rejects_invalid_grids() -> None:
     for bad in ("4 4", "4 4 4 4", "4 0 4", "a b c", "4.5 4 4", "-4 4 4"):
         with pytest.raises(ValueError):
             module.parse_kpoint_grid_text(bad)

@@ -168,9 +168,9 @@ class KPointGridDialog(QDialog):
 
         row = QHBoxLayout()
         row.addWidget(self._nx)
-        row.addWidget(QLabel("x", self))
+        row.addWidget(QLabel("×", self))
         row.addWidget(self._ny)
-        row.addWidget(QLabel("x", self))
+        row.addWidget(QLabel("×", self))
         row.addWidget(self._nz)
         layout.addLayout(row)
         layout.addWidget(self._buttons)

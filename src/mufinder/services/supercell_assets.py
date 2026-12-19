@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import re
@@ -35,6 +36,7 @@ from mufinder.domain.magnetic_properties import (
     propagation_vector_from_structure,
 )
 from mufinder.domain.models import CalculationDefinition, Structure, utc_now
+from mufinder.domain.text import UNIT_CELL_TEXT, grid_text
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.persistence.codec import parse_datetime
 from mufinder.science.supercell import build_supercell_structure
@@ -140,7 +142,9 @@ def _parse_optional_uuid(value: Any) -> UUID | None:
         return None
 
 
-def _supercell_asset_label(matrix: list[list[int]]) -> str:
+def default_supercell_asset_label(matrix: Sequence[Sequence[int]]) -> str:
+    """Return the persisted default label for a saved supercell asset (e.g. ``2x2x2 supercell``)."""
+
     if (
         matrix[0][1] == 0
         and matrix[0][2] == 0
@@ -496,7 +500,7 @@ def create_workflow_supercell_asset(
         atomic_spins=structure_atomic_spins(host),
         propagation_vector=list(propagation_vector_from_structure(host)),
     )
-    structure.label = str(label or "").strip() or _supercell_asset_label(parsed_matrix)
+    structure.label = str(label or "").strip() or default_supercell_asset_label(parsed_matrix)
     structure.parent_structure_id = host_structure_id
     structure.properties["supercell_asset"] = _supercell_asset_properties(
         parsed_matrix, workflow_stage, source_asset_structure_id, utc_now()
@@ -725,13 +729,13 @@ def supercell_display_label(
     explicit 3x3 integer matrix, returns the matching saved supercell asset's
     label on ``host_structure_id`` when one exists (using the same
     label-ordered last-match rule as the row supercell picker), ``"Unit cell"``
-    for an unsaved identity matrix, ``"Nx"x"Ny"x"Nz"`` for positive diagonal
+    for an unsaved identity matrix, ``"Nx×Ny×Nz"`` for positive diagonal
     scaling, and ``"[r0; r1; r2]"`` otherwise.
     """
 
     parsed = _coerce_supercell_matrix(matrix)
     if parsed is None:
-        return "Unit cell"
+        return UNIT_CELL_TEXT
     if document is not None and host_structure_id is not None:
         matches = [
             asset
@@ -743,7 +747,7 @@ def supercell_display_label(
         if matches:
             return matches[-1].label
     if parsed == _IDENTITY_SUPERCELL:
-        return "Unit cell"
+        return UNIT_CELL_TEXT
     if (
         parsed[0][1] == 0
         and parsed[0][2] == 0
@@ -755,7 +759,7 @@ def supercell_display_label(
         and parsed[1][1] > 0
         and parsed[2][2] > 0
     ):
-        return f"{parsed[0][0]}x{parsed[1][1]}x{parsed[2][2]}"
+        return grid_text((parsed[0][0], parsed[1][1], parsed[2][2]))
     return "[" + "; ".join(",".join(str(value) for value in row) for row in parsed) + "]"
 
 
@@ -1027,7 +1031,7 @@ def update_workflow_supercell_asset_matrix(
         list(position) for position in regenerated.fractional_positions
     ]
     structure.label = (
-        str(label or "").strip() or structure.label or _supercell_asset_label(parsed_matrix)
+        str(label or "").strip() or structure.label or default_supercell_asset_label(parsed_matrix)
     )
     structure.properties = dict(regenerated.properties)
     structure.properties["supercell_asset"] = _supercell_asset_properties(

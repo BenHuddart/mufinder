@@ -80,7 +80,7 @@ from mufinder.app.workflow_table_utils import (
     selected_table_rows,
 )
 from mufinder.domain.models import MagneticFieldRow, magnetic_field_row_owner
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.magnetic_fields import (
     MagneticFieldDistributionResult,
@@ -313,7 +313,7 @@ def _numerical_settings_facts(payloads: Sequence[Mapping[str, object]], *, kind:
         if isinstance(cells, Sequence) and not isinstance(cells, (str, bytes)) and len(cells) == 3:
             try:
                 na, nb, nc = (int(cells[0]), int(cells[1]), int(cells[2]))
-                sphere_text += f" ({na} × {nb} × {nc} cells)"
+                sphere_text += f" ({grid_text((na, nb, nc))} cells)"
             except (TypeError, ValueError):
                 pass
         facts.append(("Lattice sum", sphere_text))

@@ -1285,6 +1285,16 @@ The harness tests currently verify:
   counts the literals that are file text or CASTEP's own names, per file and
   rule; a count may only fall. No widget under ``src/mufinder/app`` shows a
   keyword spec's ``unit`` without ``unit_display_text``.
+- No module under ``src/mufinder`` outside ``mufinder.domain.text`` formats a
+  three-axis grid with an f-string (``{}x{}x{}``, ``{} x {} x {}``,
+  ``{} × {} × {}``, ``{}×{}×{}``) or calls ``.join(...)`` on an ``x`` or ``×``
+  separator: display grids, dimensions and supercells go through ``grid_text``,
+  ``dimensions_text`` and ``supercell_text`` in ``mufinder.domain.text`` (see
+  :doc:`/ui_text`). ``PINNED_GRID_FORMAT_EXCEPTIONS`` pins by module and
+  enclosing scope the persisted identifiers that must keep their ASCII form
+  (sweep keys, convergence job names, default supercell asset labels and
+  journal provenance descriptions), each citing
+  ``docs/compatibility_policy.rst``; entries may only shrink.
 - Every literal dialog title under ``src/mufinder/app`` (``setWindowTitle``;
   ``QMessageBox`` and ``QFileDialog`` built or called statically;
   ``QInputDialog`` and ``QColorDialog``; a controller's bound ``show_warning``,

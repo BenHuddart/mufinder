@@ -37,7 +37,7 @@ from mufinder.domain.models import (
     Result,
     Structure,
 )
-from mufinder.domain.text import plural, space_group_text
+from mufinder.domain.text import grid_text, plural, space_group_text
 from mufinder.domain.workflows import (
     HYPERFINE_CALC_TYPE,
     MUON_RELAXATION_DEFINITION_CALC_TYPE,
@@ -766,12 +766,10 @@ def _host_line(document: ProjectDocument) -> str:
         parts.append("not converged yet")
     else:
         cutoff_text = f"cutoff {cutoff:g} eV" if cutoff is not None else "no default cutoff yet"
-        grid_text = (
-            f"k-point grid {'×'.join(str(value) for value in grid)}"
-            if grid is not None
-            else "no default k-point grid yet"
+        grid_summary = (
+            f"k-point grid {grid_text(grid)}" if grid is not None else "no default k-point grid yet"
         )
-        parts.append(f"{cutoff_text}, {grid_text}")
+        parts.append(f"{cutoff_text}, {grid_summary}")
     return " · ".join(parts)
 
 
@@ -865,11 +863,7 @@ def _cutoff_facts(document: ProjectDocument) -> tuple[str, ...]:
 
 def _kpoint_facts(document: ProjectDocument) -> tuple[str, ...]:
     grid = document.project.recommended_kpoint_grid
-    facts = [
-        f"Default grid {'×'.join(str(value) for value in grid)}"
-        if grid is not None
-        else "No default grid yet"
-    ]
+    facts = [f"Default grid {grid_text(grid)}" if grid is not None else "No default grid yet"]
     facts.extend(_job_facts(document, WorkflowStage.CONVERGENCE_KPOINT, "test"))
     return tuple(facts)
 

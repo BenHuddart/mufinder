@@ -68,7 +68,7 @@ from mufinder.app.workflow_table_utils import (
     create_workflow_table,
 )
 from mufinder.domain.models import SavedSample, Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.science.demagnetization import (
     DemagnetizationError,
     DemagnetizingSample,
@@ -1514,7 +1514,7 @@ class SampleEditorDialog(StructureViewerDialog):
             trace = float(np.trace(tensor))
             if self._fourier_result is not None and sample.uses_fourier_method:
                 result = self._fourier_result
-                box = " x ".join(str(n) for n in result.box_shape)
+                box = grid_text(result.box_shape)
                 readout = (
                     f"Tr N = {result.trace:.5f} from {plural(result.voxel_count, 'voxel')} in a "
                     f"{box} FFT box."

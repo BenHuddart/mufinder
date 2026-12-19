@@ -249,7 +249,7 @@ def test_kpoint_helpers_format_and_count() -> None:
     grid = (4, 5, 6)
 
     assert kpoint_count(grid) == 120
-    assert format_kpoint_grid(grid) == "4 x 5 x 6"
+    assert format_kpoint_grid(grid) == "4×5×6"
 
 
 # Grid to spacing and the round-trip contract

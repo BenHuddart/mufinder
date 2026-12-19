@@ -344,7 +344,7 @@ def test_a_linked_hop_shows_the_saddle_and_both_endpoint_hessians(tmp_path: Path
 
     _projection, card = _card(document)
 
-    assert card.lines["relaxation"].status == "relaxed (unit cell)"
+    assert card.lines["relaxation"].status == "relaxed (Unit cell)"
     assert "hessian" in card.lines
     assert card.lines["initial_hessian"].caption == ""
     assert card.lines["initial_hessian"].status == "Minimum · ZPE 600 meV"

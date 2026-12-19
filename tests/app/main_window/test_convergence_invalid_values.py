@@ -20,8 +20,8 @@ from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 _CUTOFF_PAGE = "_convergence_view"
 _KPOINT_PAGE = "_kpoint_convergence_view"
 _WIDGETS = {_CUTOFF_PAGE: CutoffConvergenceWidget, _KPOINT_PAGE: KPointConvergenceWidget}
-_VALID = {_CUTOFF_PAGE: ("300", "360"), _KPOINT_PAGE: ("2 x 2 x 2", "3 x 3 x 3")}
-_CORRECTED = {_CUTOFF_PAGE: "500", _KPOINT_PAGE: "4 x 4 x 4"}
+_VALID = {_CUTOFF_PAGE: ("300", "360"), _KPOINT_PAGE: ("2×2×2", "3×3×3")}
+_CORRECTED = {_CUTOFF_PAGE: "500", _KPOINT_PAGE: "4×4×4"}
 _INVALID_CUTOFFS = ("-50", "0", "0.5", "10001", "20000", "abc", "nan")
 _INVALID_GRIDS = ("10000 1 1", "2 2 0", "abc")
 _INVALID = [(_CUTOFF_PAGE, text) for text in _INVALID_CUTOFFS] + [
@@ -270,7 +270,7 @@ def test_add_grid_suggests_no_axis_above_the_range(
     view._add_button.click()
 
     assert told == []
-    assert _keys(view) == ["9999 x 1 x 1", "9999 x 2 x 2"]
+    assert _keys(view) == ["9999×1×1", "9999×2×2"]
 
 
 def test_removing_an_out_of_range_row_removes_its_job(

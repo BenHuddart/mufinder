@@ -1945,7 +1945,7 @@ def test_supercell_combo_lists_options_and_shows_a_custom_row_matrix(qapp) -> No
     custom = ((1, 1, 0), (0, 1, 0), (0, 0, 2))
     column.matrices[11] = custom
     column.populate_combo(combo, 11)
-    assert _combo_labels(combo) == ["Unit cell", "2x2x1", "Custom 3x3", MANAGE_SUPERCELLS_TEXT]
+    assert _combo_labels(combo) == ["Unit cell", "2x2x1", "Custom 3×3", MANAGE_SUPERCELLS_TEXT]
     assert combo.currentData() == ("matrix", custom)
 
 
@@ -1960,7 +1960,7 @@ def test_supercell_combo_choice_stores_the_matrix_and_runs_the_hooks_in_order(qa
 
     assert column.matrices == {11: _SUPERCELL_2X2X1, 12: None}
     assert calls == ["normalize", "refresh", "state"]
-    assert message.text() == "K-point grid adjusted from 4x4x4 to 2x2x4 for equivalent density."
+    assert message.text() == "K-point grid adjusted from 4×4×4 to 2×2×4 for equivalent density."
     assert not message.isHidden()
 
     combo.setCurrentIndex(combo.findText("Unit cell"))

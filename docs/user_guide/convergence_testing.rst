@@ -84,7 +84,7 @@ adopted cutoff as its default ``CUT_OFF_ENERGY``.
    pick the same simulation cell as the cutoff sweep.
 8. **List the grids.** Click ``Generate from spacing…`` and set ``Minimum
    spacing (Å⁻¹)`` (``0.04`` by default) to generate every distinct grid
-   CASTEP produces between ``1 x 1 x 1`` and that spacing (see `Generating
+   CASTEP produces between ``1×1×1`` and that spacing (see `Generating
    k-point grids`_), or click ``Add grid`` to enter grids by hand.
 9. **Check the parameters and run.** As in steps 3 and 4. The rows now use the
    adopted cutoff.
@@ -104,7 +104,7 @@ The overview page
 -----------------
 
 .. figure:: ../_generated/screenshots/convergence_overview.webp
-   :alt: The Convergence Testing overview with a 600 eV cutoff and a 4 x 4 x 6
+   :alt: The Convergence Testing overview with a 600 eV cutoff and a 4×4×6
          grid adopted and their plots pinned.
 
    The overview of the CoF₂ example (:doc:`/user_guide/examples/cof2`) after adopting a
@@ -197,7 +197,7 @@ Sweep table
       figures its CASTEP input and job name write: a cutoff typed with more is
       the cutoff the column shows on reopening, and the row runs, keeps its
       parameters and is saved as that cutoff. A grid is written as
-      ``4 x 4 x 4``; any three whole numbers from 1 to 9999 separated by
+      ``4×4×4``; any three whole numbers from 1 to 9999 separated by
       non-digits are accepted, the range ``Add grid`` allows. Any other value
       (text, ``nan``, a cutoff of ``0`` or ``-50``, a grid of ``10000 1 1``) is
       invalid: its row reads ``not generated``, goes last when rows are put in
@@ -434,7 +434,7 @@ Generating k-point grids
    Grids generated for CoF₂ with a minimum spacing of 0.04 Å⁻¹.
 
 ``Add grid`` opens ``Add K-point grid``, pre-filled with the next grid up: one
-more k-point along each axis than the largest listed grid (``1 x 1 x 1`` when
+more k-point along each axis than the largest listed grid (``1×1×1`` when
 no row holds a valid grid), stepping past any grid already listed. Edit the values for
 an anisotropic step; ``Generate from spacing…`` follows the cell's own spacing.
 
@@ -442,10 +442,10 @@ an anisotropic step; ``Generate from spacing…`` follows the cell's own spacing
 CASTEP's own spacing-to-grid rule, ``n_i = floor(|b_i| / (2 pi s)) + 1``, from
 large spacings down to ``Minimum spacing (Å⁻¹)``, using the reciprocal
 lattice of the selected simulation cell, and adds every distinct grid it passes
-through, from ``1 x 1 x 1`` up to the grid CASTEP would use at the minimum
+through, from ``1×1×1`` up to the grid CASTEP would use at the minimum
 spacing. Every generated grid is therefore one CASTEP can produce from some
 ``KPOINT_MP_SPACING``. In an anisotropic cell each axis steps up at its own
-spacing, so the list can be longer than a simple ``n x n x n`` ramp. Only the
+spacing, so the list can be longer than a simple ``n×n×n`` ramp. Only the
 grids not listed yet are added, and a line under the field says how many that
 is and how many are already listed, following the spacing as you type.
 
@@ -459,7 +459,7 @@ is and how many are already listed, following the spacing as you type.
 As with cutoffs, a generator leaves the listed rows as they are, and after
 ``Add grid`` or a generator the rows are put in order: by the number of
 k-points (the product of the three integers), then by the grid itself, so
-``2 x 1 x 1`` comes before ``1 x 1 x 3``. An edited row stays where it is until
+``2×1×1`` comes before ``1×1×3``. An edited row stays where it is until
 the next ``Add grid`` or ``Generate from spacing…``.
 
 ``Generate from spacing…`` generates for the cell of the sweep on show. If you
@@ -486,7 +486,7 @@ titled ``Inspect cutoff parameters`` / ``Inspect K-point parameters``.
 
 The row dialog follows the shared workflow layout, with the swept keyword
 shown as ``Variable (set by sweep)``. Its first line names the rows it is for
-(``Included cutoffs: 500 eV``, ``Included grids: 4 x 4 x 4``); for more than
+(``Included cutoffs: 500 eV``, ``Included grids: 4×4×4``); for more than
 three it names the first three and counts the rest, and its tooltip names them
 all. The rest of the dialog is described in
 :doc:`/user_guide/parameter_dialog`.
@@ -631,7 +631,7 @@ Adopting a result as a project default
 --------------------------------------
 
 After a successful analysis the adopt button names the value, for example
-``Set 500 eV as project default cutoff`` or ``Set 4 x 4 x 4 as project
+``Set 500 eV as project default cutoff`` or ``Set 4×4×4 as project
 default k-point grid``. Clicking it:
 
 - sets the project default cutoff or grid, and records the thresholds, the
@@ -659,7 +659,7 @@ spacing``; see
 The ``Project defaults`` dialog (``Edit…`` on the strip) shows, for the cutoff
 and the grid, the criteria and converged-with functional, and lets you
 change any of the three defaults by hand. The cutoff is entered in eV and the
-grid as three positive integers (``4 4 4`` or ``4x4x4``); invalid input is
+grid as three positive integers (``4 4 4``, ``4x4x4`` or ``4×4×4``); invalid input is
 reported inline and the dialog stays open. A cutoff or grid typed in there is
 recorded as ``Set manually``, with no criteria and no functional, does not
 change the project functional, and removes the pinned plot from the overview

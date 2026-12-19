@@ -904,13 +904,13 @@ def test_supercell_display_label_resolves_unit_saved_diagonal_and_general(tmp_pa
         supercell_assets.supercell_display_label(
             document, host_structure_id=other_host.id, matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2))
         )
-        == "2x2x2"
+        == "2×2×2"
     )
     assert (
         supercell_assets.supercell_display_label(
             None, host_structure_id=None, matrix=[[2, 0, 0], [0, 3, 0], [0, 0, 1]]
         )
-        == "2x3x1"
+        == "2×3×1"
     )
     assert (
         supercell_assets.supercell_display_label(

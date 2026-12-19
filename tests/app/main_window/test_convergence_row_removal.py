@@ -69,7 +69,7 @@ WORDING = {
     },
     "kpoint": {
         "title": "Remove grid with files",
-        "text": "Grid 2 x 2 x 2 has associated files in {folder}.",
+        "text": "Grid 2×2×2 has associated files in {folder}.",
         "keep": "or 'Cancel' to keep the grid entry.",
         "removed": "Removed 1 k-point grid entry",
         "noun": "grid",
