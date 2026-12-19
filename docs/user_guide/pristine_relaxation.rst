@@ -238,7 +238,7 @@ button.
    relaxed ``a (Å)``, ``b (Å)`` and ``c (Å)`` lengths with their signed
    percent changes against the source host. Leaving nothing ticked is refused.
 3. **Name the table.** Edit the ``Comparison table label`` if needed (it
-   defaults to ``Comparison <N>``) and click ``OK``.
+   defaults to ``Comparison <N>``) and click ``Generate table``.
 
    .. figure:: ../_generated/screenshots/comparison_job_dialog.webp
       :alt: The Generate Comparison Table dialog with one completed CoF2

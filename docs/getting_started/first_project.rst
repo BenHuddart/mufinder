@@ -228,7 +228,8 @@ experimental lattice.
       The pristine relaxation of CoF₂, from a synthetic CASTEP output.
 
 5. Click ``Generate comparison table…``, leave the completed job ticked under
-   ``Include``, keep or edit the ``Comparison table label`` and click ``OK``.
+   ``Include``, keep or edit the ``Comparison table label`` and click
+   ``Generate table``.
 
 .. figure:: ../_generated/screenshots/comparison_job_dialog.webp
    :alt: The Generate Comparison Table dialog with one completed CoF2

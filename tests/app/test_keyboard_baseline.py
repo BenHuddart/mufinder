@@ -161,6 +161,18 @@ def _hubbard_u(ctx):
     return _hubbard_u_dialog()
 
 
+def _text_prompt(ctx):
+    from mufinder.app.workflow_table_utils import _TextPromptDialog
+
+    return _TextPromptDialog(
+        None,
+        "Rename site",
+        "Name (leave empty for the default name):",
+        accept_label="Rename",
+        text="8c · site 1",
+    )
+
+
 def _new_project(ctx):
     from mufinder.app.new_project_dialog import NewProjectDialog
 
@@ -961,6 +973,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "_ClusterPositionsDialog": _cluster_positions,
     "_EditSlicePlaneDialog": _edit_slice_plane,
     "_ManageViewerMuonsDialog": _manage_viewer_muons,
+    "_TextPromptDialog": _text_prompt,
 }
 
 

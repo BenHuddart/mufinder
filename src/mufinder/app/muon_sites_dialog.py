@@ -58,7 +58,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -1423,12 +1422,12 @@ class MuonSitesDialog(StructureViewerDialog):
         row = self.selected_row()
         if row is None:
             return
-        name, accepted = QInputDialog.getText(
+        name, accepted = workflow_table_utils.prompt_text(
             self,
             "Rename site",
             "Name (leave empty for the default name):",
-            QLineEdit.EchoMode.Normal,
-            row.name,
+            accept_label="Rename",
+            text=row.name,
         )
         if accepted:
             self.rename(row.site_id, name)

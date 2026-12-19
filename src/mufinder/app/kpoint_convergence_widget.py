@@ -22,7 +22,9 @@ from mufinder.app.convergence_types import KPOINT_GRID_AXIS_RANGE, KPOINT_GRID_C
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
 from mufinder.app.workflow_parameters import seed_cutoff_energy_default
+from mufinder.app.workflow_table_utils import reserve_button_width
 from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.text import plural
 from mufinder.domain.workflows import stage_spec
 from mufinder.science.kpoint_grids import (
     format_kpoint_grid,
@@ -80,13 +82,28 @@ class KPointSpacingDialog(QDialog):
             "(1, 1, 1) up to the grid CASTEP would produce at this spacing."
         )
 
-        self._count = GeneratorCountLabel(("grid", "grids"), listed, self)
-        self._count.setVisible(lattice is not None)
-
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
+        ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setText("Generate grids")
+            ok_button.setDefault(True)
+            reserve_button_width(ok_button, "Generate grids", "Generate 9999 grids")
+
+        def _update_accept_button(count: int | None) -> None:
+            if ok_button is None:
+                return
+            ok_button.setText(f"Generate {plural(count, 'grid')}" if count else "Generate grids")
+
+        self._count = GeneratorCountLabel(
+            ("grid", "grids"),
+            listed,
+            self,
+            on_new_count=_update_accept_button,
+        )
+        self._count.setVisible(lattice is not None)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -162,6 +179,10 @@ class KPointGridDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
+        ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setText("Add grid")
+            ok_button.setDefault(True)
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Enter Monkhorst-Pack grid integers", self))

@@ -66,6 +66,7 @@ from mufinder.app.theme import (
     track_item_view_corners,
 )
 from mufinder.castep_io.schema import KeywordSpec, keyword_catalog_status
+from mufinder.domain.text import plural
 
 _ALWAYS_VISIBLE_ADVANCED_NAMES = ("spin_polarized",)
 # Fallback preference order when the caller has not supplied a
@@ -219,9 +220,28 @@ class _AdvancedSelectionDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
+        self._accept_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if self._accept_button is not None:
+            self._accept_button.setText("Add parameters")
+            self._accept_button.setDefault(True)
+            workflow_table_utils.reserve_button_width(
+                self._accept_button,
+                "Add parameters",
+                f"Add {plural(max(len(specs), 999), 'parameter')}",
+            )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._tree.itemChanged.connect(self._refresh_accept_button)
+        self._refresh_accept_button()
+
+    def _refresh_accept_button(self) -> None:
+        if self._accept_button is None:
+            return
+        count = len(self.selected_names())
+        self._accept_button.setText(
+            f"Add {plural(count, 'parameter')}" if count else "Add parameters"
+        )
 
     def _on_section_resized(self, logical_index: int, old_size: int, new_size: int) -> None:
         if logical_index == 1 and old_size != new_size:

@@ -75,6 +75,21 @@ Actions and confirmations
   safe answer is ``Cancel`` and is the default button. Ask through
   ``confirm_destructive`` or ``confirm_choice`` in
   ``mufinder.app.workflow_table_utils``.
+- **Dialogs that act name their accept button.** Every dialog that carries out
+  an action labels its accept button with that action (``Generate 6 cutoffs``,
+  ``Generate 4 grids``, ``Add grid``, ``Add 2 parameters``, ``Generate table``,
+  ``Add structure``, ``Add component`` / ``Save component``, ``Add texture`` /
+  ``Save texture``, ``Rename``, ``Create workspace``, ``Connect``) and keeps it
+  as the default button. Dynamic count labels fall back to the uncounted form
+  (``Generate cutoffs``, ``Generate grids``, ``Add parameters``) when nothing
+  can be counted and reserve width for the widest count so ``Cancel`` never
+  shifts. Single-line text prompts go through ``prompt_text`` in
+  ``mufinder.app.workflow_table_utils`` rather than ``QInputDialog.getText``.
+  Only pure value-entry editors (``BlockParameterDialog``, ``Hubbard U``,
+  ``Edit propagation-vector basis``, ``Per-atom phases``, ``Contact shell``)
+  and settings dialogs (``Remote cluster connections``, ``Job script
+  template``, ``Project defaults``, ``Configure … parameters``, ``Configure
+  Magnetic Fields``) keep ``OK``.
 - **Confirming a cancel.** When the action being confirmed is itself a
   cancellation, the safe button is not ``Cancel``, which would share the
   action's word: it says what it does and stays the default and the Escape
@@ -207,6 +222,11 @@ is empty.
 ``tests/app/test_parameter_dialog_baseline.py`` checks the parameter dialogs'
 titles, which are put together from parts, with no page-name exception, and
 ``tests/app/test_job_table_baseline.py`` checks every visible header of every
-registered job table at runtime. The
-other rules are kept in review; :doc:`/quality_and_automation` lists the
-harness checks.
+registered job table at runtime. ``tests/test_agent_harness.py`` also checks
+that every dialog class under ``src/mufinder/app`` building a
+``QDialogButtonBox`` with ``StandardButton.Ok`` either renames that button (or
+inherits a parent's rename or allow-listing) or is listed in
+``VALUE_DIALOGS_KEEP_OK`` (the value-entry and settings dialogs above), and
+forbids static ``QInputDialog.getText`` and ``QInputDialog.getItem`` calls
+outside ``workflow_table_utils.py``. The other rules are kept in review;
+:doc:`/quality_and_automation` lists the harness checks.

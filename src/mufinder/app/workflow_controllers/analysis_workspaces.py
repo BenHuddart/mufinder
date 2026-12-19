@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from PySide6.QtWidgets import QDialog, QInputDialog, QLineEdit, QMessageBox, QWidget
+from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, muon_charge_state_label
 from mufinder.domain.routes import relaxation_analysis_workspace_route
@@ -172,12 +172,12 @@ class AnalysisWorkspacesController:
 
         charge_state = next(iter(charge_states))
         default_name = f"{muon_charge_state_label(charge_state)} analysis"
-        name, accepted = QInputDialog.getText(
+        name, accepted = workflow_table_utils.prompt_text(
             parent,
             "Create analysis workspace",
             "Workspace name",
-            QLineEdit.EchoMode.Normal,
-            default_name,
+            accept_label="Create workspace",
+            text=default_name,
         )
         if not accepted:
             return

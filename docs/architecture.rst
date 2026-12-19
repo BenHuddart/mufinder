@@ -411,7 +411,10 @@ defined by two of these modules, and a pinned count may only fall.
        delete, remove, cancel or dismiss; ``confirm_choice`` for a
        question with other or more answers; no Yes/No buttons; the sentences
        for a removal's cancelled or kept jobs, ``cancelled_jobs_text`` and
-       ``kept_jobs_text``), a message box's details
+       ``kept_jobs_text``), single-line text prompts with action-named default
+       buttons (``prompt_text``, replacing ``QInputDialog.getText``), stable
+       minimum width for dynamic accept buttons (``reserve_button_width``), a
+       message box's details
        (``set_message_box_details``, the only caller of ``setDetailedText``: a
        ``Show details…`` / ``Hide details`` toggle that is never the default,
        so Enter presses the box's default and Space opens the details, which

@@ -220,11 +220,14 @@ class GeneratorCountLabel(QLabel):
         noun: tuple[str, str],
         listed: Iterable[Hashable] = (),
         parent: QWidget | None = None,
+        *,
+        on_new_count: Callable[[int | None], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._singular, self._plural = noun
         self._listed = frozenset(listed)
         self._values: Callable[[], Iterable[Hashable]] = tuple
+        self._on_new_count = on_new_count
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -285,11 +288,15 @@ class GeneratorCountLabel(QLabel):
             )
         else:
             self._show(f"Adds {plural(new, self._singular, self._plural)}.")
+        if self._on_new_count is not None:
+            self._on_new_count(new)
 
     def show_problem(self, message: str) -> None:
         """Say why the dialog's values generate nothing."""
 
         self._show(message)
+        if self._on_new_count is not None:
+            self._on_new_count(None)
 
     def _show(self, text: str) -> None:
         self.setText(text)

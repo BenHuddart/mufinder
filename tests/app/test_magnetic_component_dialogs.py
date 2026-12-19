@@ -1720,3 +1720,21 @@ def test_component_dialog_caches_resolved_target_across_field_edits(qapp, monkey
     qapp.processEvents()
     assert calls == calls_after_target_pick + 1
     dialog.close()
+
+
+def test_component_dialog_names_accept_button_for_add_and_edit(qapp) -> None:
+    structure = coo_structure()
+    add_dialog = MagneticComponentDialog(structure)
+    add_ok = add_dialog._button_box.button(QDialogButtonBox.StandardButton.Ok)
+    assert add_ok is not None
+    assert add_ok.text() == "Add component"
+    assert add_ok.isDefault() is True
+    component = add_dialog.component((0.0, 0.0, 0.0))
+    add_dialog.close()
+
+    edit_dialog = MagneticComponentDialog(structure, component=component)
+    edit_ok = edit_dialog._button_box.button(QDialogButtonBox.StandardButton.Ok)
+    assert edit_ok is not None
+    assert edit_ok.text() == "Save component"
+    assert edit_ok.isDefault() is True
+    edit_dialog.close()

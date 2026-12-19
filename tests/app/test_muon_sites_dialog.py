@@ -15,7 +15,6 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QInputDialog,
     QLayout,
     QMenu,
     QPushButton,
@@ -255,11 +254,17 @@ def test_rename_by_button_and_by_cell_edit_persists_on_the_record(
 ) -> None:
     dialog = _dialog(project.doc)
     first = _record(project.doc, "8c · site 1")
-    monkeypatch.setattr(
-        QInputDialog, "getText", staticmethod(lambda *args, **kwargs: ("Interstitial", True))
-    )
+    seen: list[tuple[str, str, str]] = []
+
+    def _fake_prompt(_parent, title, _label, *, accept_label, text="", **_kwargs):
+        seen.append((title, accept_label, text))
+        return ("Interstitial", True)
+
+    monkeypatch.setattr(workflow_table_utils, "prompt_text", _fake_prompt)
 
     dialog.rename_button.click()
+
+    assert seen == [("Rename site", "Rename", "8c · site 1")]
 
     assert project.doc.stopping_sites[first.id].name == "Interstitial"
     assert project.doc.stopping_sites[first.id].name_is_custom

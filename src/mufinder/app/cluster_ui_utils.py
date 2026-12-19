@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QLineEdit, QMessageBox
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_table_utils import make_message_box_resizable, set_message_box_details
@@ -219,11 +219,12 @@ def _prompt_for_endpoint_secret(
         system_name = config.name
 
     if auth_method == "password":
-        raw_secret, accepted = QInputDialog.getText(
+        raw_secret, accepted = workflow_table_utils.prompt_text(
             parent,
             f"{title_prefix} password",
             f"Enter {system_name} password for {username}@{hostname}:",
-            QLineEdit.EchoMode.Password,
+            accept_label="Connect",
+            echo_mode=QLineEdit.EchoMode.Password,
         )
         secret = raw_secret.strip()
         return (bool(accepted and secret), secret or None)
@@ -231,11 +232,12 @@ def _prompt_for_endpoint_secret(
     if not prompt_optional_key:
         return True, None
 
-    raw_passphrase, accepted = QInputDialog.getText(
+    raw_passphrase, accepted = workflow_table_utils.prompt_text(
         parent,
         f"{title_prefix} key passphrase",
         f"Enter key passphrase for {username}@{hostname} if needed:",
-        QLineEdit.EchoMode.Password,
+        accept_label="Connect",
+        echo_mode=QLineEdit.EchoMode.Password,
     )
     # Cancel stops the connection; an empty answer connects without a passphrase.
     if not accepted:

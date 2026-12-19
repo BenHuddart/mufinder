@@ -210,6 +210,14 @@ def test_relaxation_analysis_add_dialog_shows_relative_energies(qapp) -> None:
     )
     assert dialog._table.item(0, dialog._ENERGY_COLUMN).text() == "0.00000"
     assert dialog._table.item(1, dialog._ENERGY_COLUMN).text() == "-0.25000"
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    buttons = dialog.findChild(QDialogButtonBox)
+    assert buttons is not None
+    ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert ok_button is not None
+    assert ok_button.text() == "Add structure"
+    assert ok_button.isDefault() is True
 
 
 def test_relaxation_clustering_dialog_close_shuts_down_viewer(qapp, monkeypatch) -> None:

@@ -148,37 +148,60 @@ def test_kpoint_spacing_dialog_has_no_replace_box(qapp) -> None:
 
 
 @pytest.mark.parametrize(
-    ("listed", "expected"),
+    ("listed", "expected", "expected_button"),
     [
-        ((), "Adds 4 grids."),
-        (((2, 1, 1), (5, 5, 5)), "Adds 3 grids; 1 is already listed."),
-        (((1, 1, 1), (2, 1, 1), (2, 2, 1)), "Adds 1 grid; 3 are already listed."),
-        (tuple(_GRIDS_AT_0_1), "Adds nothing: 4 grids are already listed."),
+        ((), "Adds 4 grids.", "Generate 4 grids"),
+        (((2, 1, 1), (5, 5, 5)), "Adds 3 grids; 1 is already listed.", "Generate 3 grids"),
+        (
+            ((1, 1, 1), (2, 1, 1), (2, 2, 1)),
+            "Adds 1 grid; 3 are already listed.",
+            "Generate 1 grid",
+        ),
+        (tuple(_GRIDS_AT_0_1), "Adds nothing: 4 grids are already listed.", "Generate grids"),
     ],
 )
-def test_kpoint_spacing_dialog_counts_new_and_listed_grids(qapp, listed, expected) -> None:
+def test_kpoint_spacing_dialog_counts_new_and_listed_grids(
+    qapp, listed, expected, expected_button
+) -> None:
     dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE, listed=listed)
+    ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
 
     assert dialog._count.text() == expected
     assert dialog._count.accessibleName() == expected
     assert not dialog._count.isHidden()
+    assert ok_button is not None
+    assert ok_button.text() == expected_button
+    assert ok_button.isDefault() is True
 
 
 def test_kpoint_spacing_dialog_count_follows_the_spacing(qapp) -> None:
     dialog = KPointSpacingDialog({"spacing": 0.1}, lattice=_LATTICE, listed=_GRIDS_AT_0_1)
+    ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert ok_button is not None
+    assert ok_button.text() == "Generate grids"
 
     dialog._spacing.setText("0.5")
     assert dialog._count.text() == "Adds nothing: 1 grid is already listed."
+    assert ok_button.text() == "Generate grids"
 
     dialog._spacing.setText("0.05")
     assert dialog._count.text().startswith("Adds ")
     assert dialog._count.text().endswith("; 4 are already listed.")
+    assert ok_button.text().startswith("Generate ")
+    assert ok_button.text().endswith(" grids")
+
+    dialog._spacing.setText("0")
+    assert ok_button.text() == "Generate grids"
 
 
 def test_kpoint_spacing_dialog_without_a_cell_hides_the_count(qapp) -> None:
     dialog = KPointSpacingDialog({"spacing": 0.1})
+    ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
 
     assert dialog._count.isHidden()
+    assert ok_button is not None
+    assert ok_button.text() == "Generate grids"
+    assert ok_button.isDefault() is True
 
 
 def test_kpoint_widget_generator_counts_the_listed_grids(
@@ -230,6 +253,8 @@ def test_kpoint_grid_dialog_enforces_integer_triplet(qapp) -> None:
     assert dialog.grid() == (2, 3, 4)
     ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
     assert ok_button is not None
+    assert ok_button.text() == "Add grid"
+    assert ok_button.isDefault() is True
     assert ok_button.isEnabled() is True
 
     dialog._nx.setText("")

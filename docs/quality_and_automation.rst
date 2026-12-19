@@ -1219,6 +1219,13 @@ The harness tests currently verify:
 - Only ``set_message_box_details`` in ``mufinder.app.workflow_table_utils``
   calls ``setDetailedText``: every message box with details gets its
   ``Show details…`` toggle, its Enter rule and its screen bound there.
+- Every dialog class under ``src/mufinder/app`` that builds a
+  ``QDialogButtonBox`` with ``StandardButton.Ok`` renames that button to its
+  action (or inherits a parent's rename or listing), apart from the value-entry
+  and settings dialogs listed in ``VALUE_DIALOGS_KEEP_OK`` (stale entries
+  fail). Static ``QInputDialog.getText`` and ``QInputDialog.getItem`` calls are
+  forbidden in ``src/mufinder/app`` outside ``workflow_table_utils.py``:
+  single-line text prompts go through ``workflow_table_utils.prompt_text``.
 - No module under ``src/mufinder`` other than ``mufinder.app.theme`` and
   ``mufinder.app.splash_screen`` contains a ``#rrggbb`` literal or a
   ``background: transparent`` stylesheet, apart from the allow-lists

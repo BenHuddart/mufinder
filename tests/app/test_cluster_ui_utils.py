@@ -380,23 +380,27 @@ def test_connection_failures_warning_names_each_cluster_unless_its_line_starts_w
 
 
 def test_prompt_for_cluster_credentials_collects_jump_then_target(monkeypatch) -> None:
-    prompts: list[str] = []
+    prompts: list[tuple[str, str, str, object]] = []
     responses = [("phys-secret", True), ("glam-secret", True)]
 
-    def _fake_get_text(_parent, title, prompt, _mode):
-        prompts.append(f"{title}: {prompt}")
+    def _fake_prompt_text(_parent, title, prompt, *, accept_label, echo_mode=None, **_kwargs):
+        prompts.append((title, prompt, accept_label, echo_mode))
         return responses.pop(0)
 
-    monkeypatch.setattr(ui_module.QInputDialog, "getText", _fake_get_text)
+    monkeypatch.setattr(ui_module.workflow_table_utils, "prompt_text", _fake_prompt_text)
 
     credentials = ui_module.prompt_for_cluster_credentials(None, _jump_config())
 
     assert credentials is not None
     assert credentials.jump_secret == "phys-secret"
     assert credentials.target_secret == "glam-secret"
-    assert "Jump host password" in prompts[0]
-    assert "Physics/bastion password" in prompts[0]
-    assert "Redwood password" in prompts[1]
+    assert prompts[0][0] == "Jump host password"
+    assert "Physics/bastion password" in prompts[0][1]
+    assert prompts[0][2] == "Connect"
+    assert prompts[0][3] == ui_module.QLineEdit.EchoMode.Password
+    assert prompts[1][0] == "Redwood password"
+    assert prompts[1][2] == "Connect"
+    assert prompts[1][3] == ui_module.QLineEdit.EchoMode.Password
 
 
 @pytest.mark.parametrize(
@@ -411,16 +415,23 @@ def test_prompt_for_cluster_credentials_collects_jump_then_target(monkeypatch) -
     ids=["passphrase", "empty", "cancel"],
 )
 def test_the_key_passphrase_prompt_answers(monkeypatch, answer, expected) -> None:
-    monkeypatch.setattr(ui_module.QInputDialog, "getText", lambda *_args, **_kwargs: answer)
+    seen: list[tuple[str, str, object]] = []
+
+    def _fake_prompt_text(_parent, title, _label, *, accept_label, echo_mode=None, **_kwargs):
+        seen.append((title, accept_label, echo_mode))
+        return answer
+
+    monkeypatch.setattr(ui_module.workflow_table_utils, "prompt_text", _fake_prompt_text)
 
     assert ui_module.prompt_for_cluster_credentials(None, _config(auth_method="key")) == expected
+    assert seen == [("Redwood key passphrase", "Connect", ui_module.QLineEdit.EchoMode.Password)]
 
 
 def test_prompt_for_cluster_credentials_can_skip_optional_key_prompt(monkeypatch) -> None:
     calls: list[str] = []
     monkeypatch.setattr(
-        ui_module.QInputDialog,
-        "getText",
+        ui_module.workflow_table_utils,
+        "prompt_text",
         lambda *_args, **_kwargs: calls.append("prompt") or ("", False),
     )
 
@@ -438,8 +449,8 @@ def test_prompt_for_cluster_credentials_can_skip_optional_key_prompt(monkeypatch
 def test_prompt_for_cluster_credentials_uses_keychain_without_prompting(monkeypatch) -> None:
     prompts: list[str] = []
     monkeypatch.setattr(
-        ui_module.QInputDialog,
-        "getText",
+        ui_module.workflow_table_utils,
+        "prompt_text",
         lambda *_args, **_kwargs: prompts.append("prompt") or ("", False),
     )
     monkeypatch.setattr(
@@ -524,8 +535,8 @@ def test_prompt_for_cluster_credentials_returns_none_when_keyring_lookup_cancell
     monkeypatch.setattr(ui_module, "is_glamdring_keychain_supported", lambda _config: True)
     monkeypatch.setattr(ui_module, "run_blocking_call", _cancelled)
     monkeypatch.setattr(
-        ui_module.QInputDialog,
-        "getText",
+        ui_module.workflow_table_utils,
+        "prompt_text",
         lambda *_args, **_kwargs: prompts.append("prompt") or ("", False),
     )
     monkeypatch.setattr(
