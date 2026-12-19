@@ -132,14 +132,16 @@ def run_jobs_box(
     buttons: Sequence[QPushButton],
     *,
     name_prefix: QLineEdit | None = None,
+    leading: Sequence[QWidget] = (),
     below: Sequence[QWidget] = (),
     parent: QWidget | None = None,
 ) -> QGroupBox:
     """Return a job page's ``Run jobs`` box: its run ``buttons`` on the right of one row.
 
     ``name_prefix``, when the page names its jobs, takes the rest of the row with
-    its ``Job name prefix`` label on the left. ``below`` (a warning about the
-    prefix) goes under the row. Tab goes through the row left to right.
+    its ``Job name prefix`` label on the left. ``leading`` sits at the left of
+    the row ahead of ``name_prefix`` or the stretch. ``below`` (a warning about
+    the prefix) goes under the row. Tab goes through the row left to right.
     """
 
     box = QGroupBox(RUN_JOBS_TITLE, parent)
@@ -148,6 +150,8 @@ def run_jobs_box(
     layout.setSpacing(form_spacing())
     row = QHBoxLayout()
     row.setSpacing(form_spacing())
+    for widget in leading:
+        row.addWidget(widget)
     if name_prefix is not None:
         label = QLabel(JOB_NAME_PREFIX_TEXT, box)
         label.setBuddy(name_prefix)

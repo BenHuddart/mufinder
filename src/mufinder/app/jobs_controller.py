@@ -1007,6 +1007,9 @@ class JobsController(QObject):
             dismissed += 1
 
         if dismissed:
+            # Redraw the dashboard right away so a rapid second Dismiss click
+            # cannot land on a row already dismissed before the coalesced flush.
+            self._deps.job_dashboard().refresh()
             self._deps.refresh_journal_view()
             self._deps.request_dashboard_flush(
                 failure_message="Jobs were dismissed, but autosave failed.",

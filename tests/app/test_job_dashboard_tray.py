@@ -501,22 +501,43 @@ def _drag_dock_edge_to(window: MainWindow, height: int) -> None:
     _settle()
 
 
-def test_a_dragged_height_wins_until_the_next_toggle(window, service) -> None:
-    _add_jobs(window, service, ["failed"])
+def test_a_dragged_height_survives_fold_unfold_empty_reopen_and_clamps(window, service) -> None:
+    (first,) = _add_jobs(window, service, ["failed"])
     fitted = _dock(window).height()
 
     _drag_dock_edge_to(window, fitted + 60)
     dragged = _dock(window).height()
     assert dragged > fitted
 
-    _add_jobs(window, service, ["failed"], start=1)
+    (second,) = _add_jobs(window, service, ["failed"], start=1)
     _settle()
     assert _dock(window).height() == dragged
 
-    _toggle(window).click()
+    # Folding and unfolding keeps the user's dragged height.
     _toggle(window).click()
     _settle()
-    assert _dock(window).height() == _tray(window).fitted_height()
+    assert _dock(window).height() == _strip_height(window)
+    _toggle(window).click()
+    _settle()
+    assert _dock(window).height() == dragged
+
+    # Emptying the tray and opening again on a new job keeps the dragged height.
+    first.dismissed_at = utc_now()
+    second.dismissed_at = utc_now()
+    window._refresh_jobs_table()
+    _settle()
+    assert _tray(window).is_empty() and _tray(window).is_collapsed()
+    _add_jobs(window, service, ["failed"], start=2)
+    _settle()
+    assert not _tray(window).is_collapsed()
+    assert _dock(window).height() == dragged
+
+    # Dragging tall and then shrinking the window clamps cleanly to the new cap.
+    _drag_dock_edge_to(window, _tray(window).height_cap())
+    tall = _dock(window).height()
+    assert tall > dragged
+    window.resize(WINDOW_SIZE[0], 620)
+    assert pump_until(lambda: _dock(window).height() == _tray(window).height_cap() < tall)
 
 
 def test_a_clipping_tray_dragged_short_can_be_dragged_tall_again(window, service) -> None:
@@ -662,8 +683,29 @@ def test_focus_on_a_control_hidden_behind_the_tray_collapses_it(window, service)
     _settle()
 
     assert _tray(window).is_collapsed()
+    assert not _tray(window).is_folded()
     assert QApplication.focusWidget() is hidden[0]
     assert not area.hides(hidden[0])
+
+    # Because the app made that fold (not the user), a newly submitted job opens the tray again,
+    # even when another job leaves in the same refresh so the total count stays unchanged.
+    shown[0].setFocus(Qt.FocusReason.OtherFocusReason)
+    _settle()
+    leaving = next(iter(window._document.jobs.values()))
+    set_job_state(leaving, "completed")
+    _add_jobs(window, service, ["queued"], start=60)
+    assert not _tray(window).is_collapsed()
+    assert not _tray(window).is_folded()
+
+    # By contrast, an explicit user fold stays folded when a job leaves and a new one arrives.
+    _toggle(window).click()
+    _settle()
+    assert _tray(window).is_collapsed() and _tray(window).is_folded()
+    leaving_next = next(job for job in window._document.jobs.values() if job.id != leaving.id)
+    set_job_state(leaving_next, "completed")
+    _add_jobs(window, service, ["queued"], start=61)
+    assert _tray(window).is_collapsed()
+    assert _tray(window).is_folded()
 
 
 def test_focus_inside_the_tray_never_collapses_it(window, service) -> None:
@@ -980,6 +1022,7 @@ def test_opening_a_job_collapses_the_tray_only_while_it_clips_the_page(window, s
     _settle()
 
     assert _tray(window).is_collapsed()
+    assert not _tray(window).is_folded()
     assert not _page_area(window).is_clipped()
 
 

@@ -3251,3 +3251,68 @@ def test_a_right_aligned_number_keeps_clear_of_the_next_column(
     assert isinstance(editor, QLineEdit)
     assert editor.alignment() & Qt.AlignmentFlag.AlignRight
     table.close()
+
+
+def test_selection_feedback_reserves_run_button_widths_and_keeps_focus_on_table_when_disabled(
+    qapp,
+) -> None:
+    """Run buttons keep stable widths across selection and return focus to the table when disabled."""
+
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+
+    window = QWidget()
+    layout = QVBoxLayout(window)
+    table = create_workflow_table(("Row", "Status"), accessible_name="Jobs", parent=window)
+    table.setRowCount(2)
+    statuses = ["ready", "ready"]
+    for row in range(2):
+        table.setItem(row, 0, QTableWidgetItem(f"r{row}"))
+        table.setItem(row, 1, QTableWidgetItem(statuses[row]))
+    run_local = QPushButton(window)
+    run_cluster = QPushButton(window)
+    after_toggle = QPushButton("Job Dashboard", window)
+    for widget in (table, run_local, run_cluster, after_toggle):
+        layout.addWidget(widget)
+    QWidget.setTabOrder(table, run_local)
+    QWidget.setTabOrder(run_local, run_cluster)
+    QWidget.setTabOrder(run_cluster, after_toggle)
+
+    feedback = workflow_table_utils.SelectionFeedback(
+        table,
+        run_local_button=run_local,
+        run_cluster_button=run_cluster,
+        status_for_row=lambda row: statuses[row],
+    )
+    window.show()
+    window.activateWindow()
+    qapp.processEvents()
+
+    # Widths already accommodate "Run selected …" before any row is selected,
+    # so the containing window's minimum width never grows when rows are selected.
+    all_window_width = window.minimumSizeHint().width()
+    all_local_min = run_local.minimumWidth()
+    all_cluster_min = run_cluster.minimumWidth()
+    select_table_rows(table, [0])
+    qapp.processEvents()
+    assert run_local.text() == workflow_table_utils.RUN_SELECTED_LOCAL_TEXT
+    assert run_cluster.text() == workflow_table_utils.RUN_SELECTED_CLUSTER_TEXT
+    assert run_local.minimumWidth() == all_local_min >= run_local.sizeHint().width()
+    assert run_cluster.minimumWidth() == all_cluster_min >= run_cluster.sizeHint().width()
+    assert window.minimumSizeHint().width() == all_window_width
+
+    # Submitting disables the focused run button; focus returns to the table, not the tray toggle.
+    run_local.setFocus(Qt.FocusReason.TabFocusReason)
+    qapp.processEvents()
+    assert QApplication.focusWidget() is run_local
+    statuses[:] = ["queued", "queued"]
+    table.item(0, 1).setText("queued")
+    table.item(1, 1).setText("queued")
+    qapp.processEvents()
+
+    assert not run_local.isEnabled()
+    assert not run_cluster.isEnabled()
+    assert QApplication.focusWidget() is table
+    assert QApplication.focusWidget() is not after_toggle
+
+    feedback.release()
+    window.close()

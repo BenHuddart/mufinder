@@ -558,7 +558,8 @@ Expanded, the tray is as tall as its rows need, and at least one row tall. It
 takes at most 70 % of the height it shares with the page above it; beyond that
 the table scrolls. It grows and shrinks as jobs join and leave the dashboard,
 and follows the window as it is resized. Dragging the tray's top edge sets a
-height of your own, kept until you next collapse or expand the tray.
+height of your own, kept within the open project across folds, unfolds and
+emptying/reopening (clamped to the 70 % cap if the window shrinks).
 
 When the rows need more room than the page above can give up, the page keeps
 its size and its lower part is hidden behind the tray. The page does not
@@ -580,7 +581,9 @@ jobs`` (or, while a count is ticked, that count at ``0`` with ``Show all``), and
 the ``Job Dashboard`` button and Ctrl+J do nothing. If you start with no listed jobs,
 the tray opens automatically when you submit a job or use ``Show dismissed``
 to list one. When the last listed job leaves, the tray returns to the strip.
-If you collapse the tray, it stays collapsed as jobs come and go. A state filter that lists none of the
+If you collapse the tray, it stays collapsed as jobs come and go; a collapse
+that MuFinder makes to reveal a focused control or opened stage page does not
+count as a user fold, so new jobs open the tray again. A state filter that lists none of the
 jobs leaves the tray as it was: the jobs are still there, and ``Show all`` in
 the strip lists them again.
 

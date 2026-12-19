@@ -1077,14 +1077,18 @@ class SweepConvergenceWidget(QWidget):
         controls_row.addWidget(self._add_button)
         controls_row.addWidget(self._generate_button)
         controls_row.addStretch(1)
-        controls_row.addWidget(self._selection_count_label)
         controls_row.addWidget(self._remove_selected_button)
         controls_row.addWidget(self._batch_configure_button)
         controls_row.addWidget(self._examine_button)
         sweep_layout.addLayout(controls_row)
         layout.addWidget(sweep_group, 1)
 
-        layout.addWidget(run_jobs_box((self._run_local_button, self._run_cluster_button)))
+        layout.addWidget(
+            run_jobs_box(
+                (self._run_local_button, self._run_cluster_button),
+                leading=(self._selection_count_label,),
+            )
+        )
 
     def _connect_signals(self) -> None:
         self._add_button.clicked.connect(
