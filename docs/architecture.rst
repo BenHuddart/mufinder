@@ -1674,8 +1674,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        reads the relaxations a workspace groups (``workspace_job_ids``),
        chooses each unpinned charge state's empty-card next step
        (``muon_sites_summary_empty_states``, ``muon_sites_summary_empty_state``)
-       using the same usable-relaxation and ``conflicting_relaxation_outputs``
-       exclusions as Analysis, and removes a pin (``unpin_muon_sites``).
+       by checking for a usable converged relaxation while applying
+       ``conflicting_relaxation_outputs`` ownership exclusions, and removes a
+       pin (``unpin_muon_sites``).
    * - ``mufinder.services.stopping_sites``
      - The project's distinct muon stopping sites, stored as durable
        ``StoppingSite`` entities in ``ProjectDocument.stopping_sites``

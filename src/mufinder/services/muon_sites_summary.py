@@ -127,8 +127,8 @@ def muon_sites_summary_empty_states(
 
     Indexes latest runs and output-ownership conflicts once in O(N) when the first
     completed candidate relaxation is reached, and stops checking a charge state as
-    soon as the first usable, non-conflicting completed relaxation (matching Analysis
-    eligibility) is found.
+    soon as the first usable, non-conflicting completed relaxation (excluding
+    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`) is found.
     """
 
     requested = list(charge_states)

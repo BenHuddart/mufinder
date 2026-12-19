@@ -65,17 +65,17 @@ def test_only_latest_attempts_claim_shared_relaxation_outputs(
     assert list(conflicting_relaxation_outputs(document).values()) == [{first.id, second.id}]
 
     precomputed = latest_runs_by_job(document)
-    monkeypatch.setattr(
-        job_paths_module,
-        "latest_runs_by_job",
-        lambda _doc: pytest.fail("should reuse provided latest_runs"),
-    )
-    assert list(conflicting_relaxation_outputs(document, latest_runs=precomputed).values()) == [
-        {first.id, second.id}
-    ]
-    assert conflicting_relaxation_outputs(document, latest_runs={}) == {}
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            job_paths_module,
+            "latest_runs_by_job",
+            lambda _doc: pytest.fail("should reuse provided latest_runs"),
+        )
+        assert list(conflicting_relaxation_outputs(document, latest_runs=precomputed).values()) == [
+            {first.id, second.id}
+        ]
+        assert conflicting_relaxation_outputs(document, latest_runs={}) == {}
 
-    monkeypatch.undo()
     retry = CalculationRun(job_id=second.id, run_index=2)
     document.runs[retry.id] = retry
     assert conflicting_relaxation_outputs(document) == {}
