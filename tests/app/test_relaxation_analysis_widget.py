@@ -1836,7 +1836,6 @@ def test_closing_the_clustering_dialog_mid_scan_drops_the_late_result(qapp) -> N
 
     dialog.reject()
     assert thread is not None
-    assert thread.wait(5000)
     assert thread.isFinished()
     assert pump_until(lambda: dialog._scan_thread is None, timeout=5.0)
 

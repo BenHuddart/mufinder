@@ -359,6 +359,7 @@ def _cleanup_qt_application(
     """Close, delete, and flush leaked widgets from the shared QApplication."""
 
     from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMainWindow
     import shiboken6
 
     from mufinder.app.theme import cleanup_theme_runtime
@@ -366,24 +367,27 @@ def _cleanup_qt_application(
     cleanup_theme_runtime(app)
     _release_mouse_buttons(app)
     _stop_qt_threads(app)
-    # Hide visible child top-level windows before their parents, one at a time,
-    # delivering the events each hide queues while the parent is still alive:
-    # hiding a parent with visible children can leave Qt delivering an Enter
-    # event to a destroyed child window on the offscreen platform, and hiding a
-    # shown MainWindow or dirty dialog before closing skips save/discard prompts.
+    # Close non-Desktop top-level windows deepest-parent-first without spinning
+    # the event loop in between: QDialog.closeEvent runs reject()/finished only
+    # while the dialog is still visible, so dialogs must close before any queued
+    # worker signal is delivered (and before hiding or closing their parent).
+    # Hiding QMainWindow immediately before close (and marking dirty dialogs as
+    # discard-confirmed) skips modal save/discard prompts during teardown.
     for widget in _ordered_top_level_widgets(app):
         try:
-            if shiboken6.isValid(widget) and widget.isVisible():
-                widget.hide()
-                app.processEvents()
+            if not shiboken6.isValid(widget):
+                continue
+            if isinstance(widget, QMainWindow):
+                if widget.isVisible():
+                    widget.hide()
+            elif hasattr(widget, "_discard_confirmed"):
+                widget._discard_confirmed = True
+            widget.close()
         except (RuntimeError, SystemError):
             continue
-    for widget in _ordered_top_level_widgets(app):
-        try:
-            if shiboken6.isValid(widget):
-                widget.close()
-        except (RuntimeError, SystemError):
-            continue
+    # Deliver Enter/Leave and queued worker events after windows have closed
+    # (so late worker results are dropped) and before deleteLater destroys them.
+    app.processEvents()
     for widget in list(app.allWidgets()):
         try:
             if not shiboken6.isValid(widget) or widget.parent() is not None:
@@ -609,10 +613,10 @@ def main_window(qapp: QApplication):
 def shown_main_window(main_window):
     """The ``main_window`` for a test that shows it.
 
-    Per-test Qt cleanup detaches theme hooks, releases mouse buttons, stops
-    worker threads, and hides visible top-level windows (children before
-    parents) before closing them so a shown window with a project open does not
-    prompt to save or hit teardown races while hiding.
+    Per-test Qt cleanup detaches theme hooks, releases mouse buttons, asks
+    parented worker threads to quit, closes child top-level windows first, and
+    hides the main window immediately before closing it so a shown window with
+    a project open skips the save prompt without premature teardown races.
     """
 
     return main_window

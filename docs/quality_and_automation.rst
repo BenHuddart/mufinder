@@ -1030,15 +1030,17 @@ tests open cell editors directly because the edit key varies by platform.
 Every Qt test shares one application, so some state outlives a test: a theme a
 test applies, for one, stays applied. After each test the autouse per-test Qt
 cleanup in ``tests/conftest.py`` resets these parts of it: it detaches theme
-hooks, releases any mouse button or keyboard modifier left held, stops any
-``QThread`` parented into the widget tree, hides visible non-desktop top-level
-windows child-first before closing and deleting the test's windows (leaving
-alone the desktop widget Qt keeps for the application's lifetime), and on the
-offscreen platform puts the pointer back where it was when the session's
-application started. ``QTest.mouseMove`` moves the platform's pointer, and a
-window shown and at once moved onto is not told the pointer has entered it
-unless the pointer is over it already. ``tests/test_qt_isolation.py`` checks
-the cleanup.
+hooks, releases any mouse button or keyboard modifier left held, asks any
+``QThread`` parented into the widget tree to quit with a bounded wait, closes
+non-desktop top-level windows child-first (hiding ``QMainWindow`` instances
+immediately before closing them so they skip the save prompt, and marking dirty
+dialogs discard-confirmed) before draining events and deleting the test's
+windows (leaving alone the desktop widget Qt keeps for the application's
+lifetime), and on the offscreen platform puts the pointer back where it was
+when the session's application started. ``QTest.mouseMove`` moves the
+platform's pointer, and a window shown and at once moved onto is not told the
+pointer has entered it unless the pointer is over it already.
+``tests/test_qt_isolation.py`` checks the cleanup.
 
 GUI-responsiveness trace logging
 ---------------------------------
