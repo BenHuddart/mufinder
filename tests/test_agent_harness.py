@@ -2491,29 +2491,61 @@ def _assigned_string_literals(body: Sequence[ast.stmt]) -> dict[str, list[str]]:
     return bindings
 
 
+def _assigned_string_sequences(body: Sequence[ast.stmt]) -> dict[str, list[str]]:
+    """Collect direct ``NAME = ("a", "b")`` / ``["a", "b"]`` sequence bindings in ``body``."""
+
+    bindings: dict[str, list[str]] = {}
+    for stmt in body:
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            targets = list(stmt.targets)
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+            value = stmt.value
+        if not isinstance(value, (ast.Tuple, ast.List)):
+            continue
+        literals = [text for elt in value.elts for text in _literal_title(elt) if text]
+        if not literals and value.elts:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                slot = bindings.setdefault(target.id, [])
+                for text in literals:
+                    if text not in slot:
+                        slot.append(text)
+    return bindings
+
+
 def _scoped_constant_bindings(
     trees: Sequence[tuple[str, ast.Module]],
 ) -> tuple[
     dict[str, dict[str, list[str]]],
     dict[str, dict[str, str]],
     dict[str, dict[str, list[str]]],
+    dict[str, dict[str, list[str]]],
+    dict[str, dict[str, list[str]]],
 ]:
     """Collect module-scoped constants, imported module aliases and per-class attributes.
 
-    Only top-level module statements contribute to ``module_constants`` and
-    ``module_aliases`` so function-local imports never leak to sibling functions.
-    ``from ... import`` bindings (including relative imports and re-exports) are
-    resolved to a fixed point.
+    Only top-level module statements contribute to ``module_constants``,
+    ``module_sequences`` and ``module_aliases`` so function-local imports never
+    leak to sibling functions. ``from ... import`` bindings (including relative
+    imports and re-exports) are resolved to a fixed point.
     """
 
     dotted_to_where: dict[str, str] = {}
     module_constants: dict[str, dict[str, list[str]]] = {}
+    module_sequences: dict[str, dict[str, list[str]]] = {}
     module_aliases: dict[str, dict[str, str]] = {}
     class_attributes: dict[str, dict[str, list[str]]] = {}
+    class_sequences: dict[str, dict[str, list[str]]] = {}
 
     for where, tree in trees:
         dotted_to_where[_module_dotted_name(where)] = where
         module_constants[where] = _assigned_string_literals(tree.body)
+        module_sequences[where] = _assigned_string_sequences(tree.body)
         module_aliases[where] = {}
         for node in _scan_app_tree(tree).class_nodes:
             cls_slot = class_attributes.setdefault(node.name, {})
@@ -2522,6 +2554,12 @@ def _scoped_constant_bindings(
                 for text in vals:
                     if text not in attr_slot:
                         attr_slot.append(text)
+            cls_seq_slot = class_sequences.setdefault(node.name, {})
+            for attr, vals in _assigned_string_sequences(node.body).items():
+                attr_seq_slot = cls_seq_slot.setdefault(attr, [])
+                for text in vals:
+                    if text not in attr_seq_slot:
+                        attr_seq_slot.append(text)
 
     from_imports: list[tuple[str, str, str, str]] = []
     for where, tree in trees:
@@ -2549,16 +2587,23 @@ def _scoped_constant_bindings(
     while changed:
         changed = False
         for where, target_where, orig_name, local_name in from_imports:
-            vals = module_constants[target_where].get(orig_name)
-            if not vals:
-                continue
-            slot = module_constants[where].setdefault(local_name, [])
-            for text in vals:
-                if text not in slot:
-                    slot.append(text)
-                    changed = True
+            for table in (module_constants, module_sequences):
+                vals = table[target_where].get(orig_name)
+                if not vals:
+                    continue
+                slot = table[where].setdefault(local_name, [])
+                for text in vals:
+                    if text not in slot:
+                        slot.append(text)
+                        changed = True
 
-    return module_constants, module_aliases, class_attributes
+    return (
+        module_constants,
+        module_aliases,
+        class_attributes,
+        module_sequences,
+        class_sequences,
+    )
 
 
 def _ordered_class_bases(trees: Sequence[tuple[str, ast.Module]]) -> dict[str, list[str]]:
@@ -2825,7 +2870,11 @@ def _positional_arg(call: ast.Call, index: int) -> ast.AST | None:
 
 
 def _extract_ui_sequence_strings(
-    node: ast.AST | None, resolve_fn, *, pair_first_only: bool = False
+    node: ast.AST | None,
+    resolve_fn,
+    *,
+    resolve_sequence_fn=None,
+    pair_first_only: bool = False,
 ) -> list[str]:
     """Extract literal strings from a tuple/list/concatenation/conditional of UI strings."""
 
@@ -2833,12 +2882,41 @@ def _extract_ui_sequence_strings(
         return []
     if isinstance(node, ast.IfExp):
         return _extract_ui_sequence_strings(
-            node.body, resolve_fn, pair_first_only=pair_first_only
-        ) + _extract_ui_sequence_strings(node.orelse, resolve_fn, pair_first_only=pair_first_only)
+            node.body,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        ) + _extract_ui_sequence_strings(
+            node.orelse,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        )
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         return _extract_ui_sequence_strings(
-            node.left, resolve_fn, pair_first_only=pair_first_only
-        ) + _extract_ui_sequence_strings(node.right, resolve_fn, pair_first_only=pair_first_only)
+            node.left,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        ) + _extract_ui_sequence_strings(
+            node.right,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        )
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("list", "tuple")
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return _extract_ui_sequence_strings(
+            node.args[0],
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        )
     if isinstance(node, (ast.Tuple, ast.List)):
         elts = node.elts
         if (
@@ -2856,12 +2934,19 @@ def _extract_ui_sequence_strings(
             if isinstance(elt, ast.Starred):
                 found.extend(
                     _extract_ui_sequence_strings(
-                        elt.value, resolve_fn, pair_first_only=pair_first_only
+                        elt.value,
+                        resolve_fn,
+                        resolve_sequence_fn=resolve_sequence_fn,
+                        pair_first_only=pair_first_only,
                     )
                 )
             else:
                 found.extend(resolve_fn(elt))
         return found
+    if resolve_sequence_fn is not None:
+        seq_vals = resolve_sequence_fn(node)
+        if seq_vals:
+            return seq_vals
     return resolve_fn(node)
 
 
@@ -2890,7 +2975,13 @@ def _ui_control_labels_from_trees(
     menu_classes = frozenset(_subclasses(definitions, {"QMenu"}))
     action_classes = frozenset(_subclasses(definitions, {"QAction"}))
     group_classes = frozenset(_subclasses(definitions, {"QGroupBox"}))
-    module_constants, module_aliases, class_attributes = _scoped_constant_bindings(trees)
+    (
+        module_constants,
+        module_aliases,
+        class_attributes,
+        module_sequences,
+        class_sequences,
+    ) = _scoped_constant_bindings(trees)
     labels: list[tuple[str, str, str]] = []
 
     interesting_calls = (
@@ -2957,13 +3048,32 @@ def _ui_control_labels_from_trees(
                 local_names=_current_locals(),
             )
 
+        def _resolve_sequence(node: ast.AST | None) -> list[str]:
+            if not isinstance(node, (ast.Name, ast.Attribute)):
+                return []
+            return _resolve_control_strings(
+                node,
+                where=where,
+                module_constants=module_sequences,
+                module_aliases=module_aliases,
+                class_attributes=class_sequences,
+                definitions=definitions,
+                bases_by_name=bases_by_name,
+                enclosing_class=enclosing,
+                local_names=_current_locals(),
+            )
+
         def _record(lineno: int, kind: str, node: ast.AST | None) -> None:
             for text in _resolve(node):
                 if text:
                     labels.append((f"{where}:{lineno}", kind, text))
 
         def _record_filters(lineno: int, node: ast.AST | None, *, sequence: bool = False) -> None:
-            raw = _extract_ui_sequence_strings(node, _resolve) if sequence else _resolve(node)
+            raw = (
+                _extract_ui_sequence_strings(node, _resolve, resolve_sequence_fn=_resolve_sequence)
+                if sequence
+                else _resolve(node)
+            )
             for text in raw:
                 for description in filter_descriptions(text):
                     labels.append((f"{where}:{lineno}", "filter", description))
@@ -3112,7 +3222,9 @@ def _ui_control_labels_from_trees(
                     headers_node = _positional_arg(node, 0) or next(
                         (kw.value for kw in node.keywords if kw.arg == kw_name), None
                     )
-                    for text in _extract_ui_sequence_strings(headers_node, _resolve):
+                    for text in _extract_ui_sequence_strings(
+                        headers_node, _resolve, resolve_sequence_fn=_resolve_sequence
+                    ):
                         if text:
                             labels.append((f"{where}:{line}", "header", text))
                 elif name in ("set_xlabel", "set_ylabel", "set_title", "suptitle"):
@@ -3290,7 +3402,9 @@ def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
 
 
 def test_ui_control_label_check_reads_groups_headers_plots_and_filters() -> None:
+    shared = 'SHARED_LABELS = ("Imported Header",)\n'
     source = (
+        "from mufinder.app.shared import SHARED_LABELS\n"
         'RUN_JOBS_TITLE = "Run Jobs"\n'
         'PHOTO_FILTER = "Images (*.png);;All Files (*)"\n'
         'AXIS_LABEL = "Cutoff Energy (eV)"\n'
@@ -3298,16 +3412,24 @@ def test_ui_control_label_check_reads_groups_headers_plots_and_filters() -> None
         '_TABLE_HEADERS = ("Group / Site", "Mean Bx (T)")\n'
         '_PAIR_COLUMNS = (("Total Energy (eV)", "Tooltip with Title Case"), ("Wyckoff", "Site"))\n'
         "_NUMBER_COLUMNS = (1, 2)\n"
+        'LABELS = ("Total Energy",)\n'
+        'FILTERS = ["All Files (*)"]\n'
+        'SHADOWED = ("Should Not Leak",)\n'
         "class Page(QWidget):\n"
         '    _SWEEP_GROUP_TITLE = "Cutoff Sweeps"\n'
         '    _KEY_COLUMN_LABEL = "K-Point Grid"\n'
-        "    def build(self, table, tree, ax, fig, dlg, file_dialogs):\n"
+        '    _CLASS_LABELS = ("Class Header",)\n'
+        "    def build(self, table, tree, ax, fig, dlg, file_dialogs, SHADOWED):\n"
         '        QGroupBox("Field Calculations")\n'
         '        self._saved_group.setTitle("Saved Supercells")\n'
         '        self._build_layout(table_group_title="Relaxation Jobs")\n'
         '        self._build_unified(jobs_group_title="Phonon Jobs")\n'
         '        create_workflow_table(("Label", "Max |Force| (eV/Å)"))\n'
+        "        create_workflow_table(SHARED_LABELS)\n"
+        "        create_workflow_table(SHADOWED)\n"
         '        table.setHorizontalHeaderLabels(["Site / Start", "Min–Max |B| (T)"])\n'
+        "        table.setHorizontalHeaderLabels(LABELS)\n"
+        "        table.setHorizontalHeaderLabels(list(self._CLASS_LABELS))\n"
         '        tree.setHeaderLabels(["Column One"])\n'
         "        ax.set_xlabel(AXIS_LABEL)\n"
         '        ax.set_ylabel("Radial Displacement (Å)")\n'
@@ -3319,12 +3441,16 @@ def test_ui_control_label_check_reads_groups_headers_plots_and_filters() -> None
         '        QFileDialog.getSaveFileName(self, "Save", "", PHOTO_FILTER)\n'
         '        dlg.setNameFilter("Shell Scripts (*.sh)")\n'
         '        dlg.setNameFilters(["Text Files (*.txt)", "All Files (*)"])\n'
+        "        dlg.setNameFilters(FILTERS)\n"
         '        file_dialogs.get_open_file_name("Open", "Structure Files (*.cif);;All Files (*)", "x")\n'
         '        ExportFormat("CIF", "CIF Files", ".cif")\n'
     )
 
     found = sorted(
-        (kind, text) for _where, kind, text in _ui_control_labels([("app/p.py", source)])
+        (kind, text)
+        for _where, kind, text in _ui_control_labels(
+            [("app/shared.py", shared), ("app/p.py", source)]
+        )
     )
 
     assert found == sorted(
@@ -3342,8 +3468,11 @@ def test_ui_control_label_check_reads_groups_headers_plots_and_filters() -> None
             ("group", "Phonon Jobs"),
             ("header", "Label"),
             ("header", "Max |Force| (eV/Å)"),
+            ("header", "Imported Header"),
             ("header", "Site / Start"),
             ("header", "Min–Max |B| (T)"),
+            ("header", "Total Energy"),
+            ("header", "Class Header"),
             ("header", "Column One"),
             ("plot", "Cutoff Energy (eV)"),
             ("plot", "Radial Displacement (Å)"),
@@ -3355,6 +3484,7 @@ def test_ui_control_label_check_reads_groups_headers_plots_and_filters() -> None
             ("filter", "All Files"),
             ("filter", "Shell Scripts"),
             ("filter", "Text Files"),
+            ("filter", "All Files"),
             ("filter", "All Files"),
             ("filter", "Structure Files"),
             ("filter", "All Files"),
