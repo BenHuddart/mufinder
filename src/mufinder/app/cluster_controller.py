@@ -103,13 +103,15 @@ class _Batch:
     """One :meth:`ClusterController.submit_batch` call.
 
     ``cancelled`` is set on the GUI thread and read by the worker between jobs.
-    ``abandoned``, ``cancelled_on_worker`` and ``started`` are shared by both
-    threads under ``lock``: the worker cancels on the scheduler a job of an
-    abandoned batch that it submits after all, and the GUI thread cancels one
-    whose result left the worker before the batch was abandoned. The worker
-    adds a job to ``started`` before it touches the cluster for it, so a job
-    left out once ``cancelled`` is set under the lock is never submitted.
-    ``job_ids`` and ``submitting`` are GUI-thread only.
+    ``abandoned``, ``cancelled_on_worker``, ``started``,
+    ``submitted_remote_ids``, ``cancel_on_close`` and ``closing_cancel_claimed``
+    are shared by both threads under ``lock``: the worker cancels on the
+    scheduler a job of an abandoned batch that it submits after all, or a job
+    whose cancel was requested before closing began, and the GUI thread cancels
+    one whose result left the worker before the batch was abandoned or before
+    closing began. The worker adds a job to ``started`` before it touches the
+    cluster for it, so a job left out once ``cancelled`` is set under the lock
+    is never submitted. ``job_ids`` and ``submitting`` are GUI-thread only.
     """
 
     submitting: set[Any]
@@ -119,6 +121,9 @@ class _Batch:
     abandoned: bool = False
     cancelled_on_worker: set[Any] = field(default_factory=set)
     started: set[Any] = field(default_factory=set)
+    submitted_remote_ids: dict[Any, str] = field(default_factory=dict)
+    cancel_on_close: dict[Any, str] = field(default_factory=dict)
+    closing_cancel_claimed: set[Any] = field(default_factory=set)
 
 
 class _SshTaskRunner(QObject):
@@ -222,6 +227,10 @@ class ClusterController(QObject):
     # job_id: closing cut off this job's submit, or gave up waiting for it, so
     # whether the scheduler took the job is unknown. Emitted by shutdown.
     submission_cut_off = Signal(object)
+    # job_id, remote_job_id: a job cancelled while submitting was accepted by
+    # the scheduler, and its closing cancel failed or did not finish before
+    # shutdown ended. Emitted by shutdown.
+    closing_cancel_not_sent = Signal(object, str)
 
     # Internal: a check pass left the worker, however it ended.
     _check_finished = Signal()
@@ -279,6 +288,13 @@ class ClusterController(QObject):
         self._sent_at_close: list[Any] = []
         self._in_hand_at_close: list[Any] = []
         self._answered_while_closing: set[Any] = set()
+        # Jobs cancelled while submitting that closing must cancel on the
+        # scheduler if accepted ({job_id: cluster}), those already accepted
+        # before shutdown began ({job_id: (remote_job_id, cluster)}), and
+        # accepted closing cancels not yet confirmed ({job_id: remote_job_id}).
+        self._cancel_on_close_wanted: dict[Any, str] = {}
+        self._pending_closing_cancels: dict[Any, tuple[str, str]] = {}
+        self._closing_cancels: dict[Any, str] = {}
 
         # Monotonic request-id source for the request/completion bridge. Only ever
         # incremented on the GUI thread (single-threaded), so no lock is needed.
@@ -338,6 +354,25 @@ class ClusterController(QObject):
 
         return any(job_id in batch.submitting for batch in self._batches.values())
 
+    def cancel_when_submitted(self, requests: Iterable[tuple[Any, str]]) -> None:
+        """Remember ``(job_id, cluster)`` pairs to cancel on the scheduler if closing intervenes.
+
+        If :meth:`shutdown` begins before the batch hands its cancels to
+        :meth:`cancel`, the still-open worker attempts to cancel any accepted
+        job within :data:`SHUTDOWN_GRACE_SECONDS` before disconnecting and emits
+        :attr:`closing_cancel_not_sent` if that cancel fails or times out.
+        """
+
+        for job_id, cluster in requests:
+            self._cancel_on_close_wanted[job_id] = str(cluster or "")
+
+    def clear_cancel_when_submitted(self, job_ids: Iterable[Any]) -> None:
+        """Forget ``job_ids`` once their batch has stopped waiting for its results."""
+
+        for job_id in job_ids:
+            self._cancel_on_close_wanted.pop(job_id, None)
+            self._pending_closing_cancels.pop(job_id, None)
+
     @Slot(int, object, object, str)
     def _on_job_submit_finished(
         self, batch_id: int, job_id: Any, remote_job_id: Any, _error: str
@@ -350,12 +385,19 @@ class ClusterController(QObject):
             return
         batch.submitting.discard(job_id)
         if not remote_job_id:
+            self._cancel_on_close_wanted.pop(job_id, None)
             return
+        remote = str(remote_job_id)
+        cluster = self._cancel_on_close_wanted.pop(job_id, None)
+        if cluster is not None:
+            if self._closing:
+                self._closing_cancels[job_id] = remote
+            else:
+                self._pending_closing_cancels[job_id] = (remote, cluster)
         with batch.lock:
             # Submitted before the worker saw the batch abandoned: cancel it here.
             late = batch.abandoned and job_id not in batch.cancelled_on_worker
         if late:
-            remote = str(remote_job_id)
             self._async_task.emit(lambda: self._run_cancel_abandoned(job_id, remote))
 
     def _run_cancel_abandoned(self, job_id: Any, remote_job_id: str) -> None:
@@ -391,6 +433,8 @@ class ClusterController(QObject):
 
     @Slot(object)
     def _forward_job_cancelled(self, job_id: Any) -> None:
+        if self._closing:
+            self._closing_cancels.pop(job_id, None)
         self._results_while_closing |= self._closing
         self.job_cancelled.emit(job_id)
 
@@ -730,6 +774,19 @@ class ClusterController(QObject):
         with batch.lock:
             batch.abandoned = True
         batch.cancelled.set()
+        self.clear_cancel_when_submitted(batch.job_ids)
+
+    def _run_closing_cancel(self, job_id: Any, remote_job_id: str, cluster: str) -> None:
+        try:
+            self._runner.cancel(job_id, remote_job_id, cluster)
+        except Exception:  # noqa: BLE001 - unconfirmed closing cancels are stamped on close
+            pass
+
+    def _run_closing_cancels(self, requests: list[tuple[Any, str, str]]) -> None:
+        for job_id, remote_job_id, cluster in requests:
+            if self._connection_closed:
+                break
+            self._run_closing_cancel(job_id, remote_job_id, cluster)
 
     def _run_submit_batch(self, batch_id: int, batch: _Batch, items: list[dict[str, Any]]) -> None:
         total = len(items)
@@ -762,12 +819,25 @@ class ClusterController(QObject):
                     self.job_submit_finished.emit(batch_id, job_id, None, str(exc))
                     continue
                 with batch.lock:
+                    if remote_job_id:
+                        batch.submitted_remote_ids[job_id] = str(remote_job_id)
                     cancel_now = batch.abandoned and bool(remote_job_id)
                     if cancel_now:
                         batch.cancelled_on_worker.add(job_id)
+                    closing_cancel_cluster: str | None = None
+                    if (
+                        not cancel_now
+                        and bool(remote_job_id)
+                        and job_id in batch.cancel_on_close
+                        and job_id not in batch.closing_cancel_claimed
+                    ):
+                        batch.closing_cancel_claimed.add(job_id)
+                        closing_cancel_cluster = batch.cancel_on_close[job_id]
                 if cancel_now:
                     self._run_cancel_abandoned(job_id, str(remote_job_id))
                 self.job_submit_finished.emit(batch_id, job_id, remote_job_id, "")
+                if closing_cancel_cluster is not None and not self._connection_closed:
+                    self._run_closing_cancel(job_id, str(remote_job_id), closing_cancel_cluster)
         finally:
             self.submit_batch_finished.emit(batch_id)
 
@@ -833,8 +903,15 @@ class ClusterController(QObject):
         self._closing = True
         self._tasks.closing.set()
         if not self._thread.isRunning():
+            for job_id, remote_job_id, _cluster in self._take_pending_closing_cancels():
+                self._closing_cancels[job_id] = remote_job_id
+                if job_id not in self._sent_at_close:
+                    self._sent_at_close.append(job_id)
+            self._report_unconfirmed_closing_cancels()
             return
-        self._stop_batches_for_close()
+        closing_cancels = self._stop_batches_for_close()
+        if closing_cancels:
+            self._final_task.emit(lambda: self._run_closing_cancels(closing_cancels))
         stopped = threading.Event()
         self._final_task.emit(lambda: self._run_final_disconnect(stopped))
         wait_for = wait or (lambda event, seconds: event.wait(seconds))
@@ -842,17 +919,22 @@ class ClusterController(QObject):
             self._connection_closed = True
             self._runner.abort_connection()
             if not wait_for(stopped, SHUTDOWN_ABORT_SECONDS):
+                QCoreApplication.sendPostedEvents()
                 self._report_cut_off_submissions()
+                self._report_unconfirmed_closing_cancels()
                 self._abandon_worker()
                 return
         if not self._thread.wait(int(SHUTDOWN_ABORT_SECONDS * 1000)):
+            QCoreApplication.sendPostedEvents()
             self._report_cut_off_submissions()
+            self._report_unconfirmed_closing_cancels()
             self._abandon_worker()
             return
         # Apply what the worker delivered before it stopped, which a wait that
         # ended as soon as the disconnect ran may have left queued.
         QCoreApplication.sendPostedEvents()
         self._report_cut_off_submissions()
+        self._report_unconfirmed_closing_cancels()
 
     def _report_cut_off_submissions(self) -> None:
         """Emit :attr:`submission_cut_off` for each job in hand whose submit never answered."""
@@ -862,24 +944,65 @@ class ClusterController(QObject):
                 self._results_while_closing = True
                 self.submission_cut_off.emit(job_id)
 
-    def _stop_batches_for_close(self) -> None:
-        """Stop every batch before its next job, and report the jobs none will reach."""
+    def _report_unconfirmed_closing_cancels(self) -> None:
+        """Emit :attr:`closing_cancel_not_sent` for accepted cancels not confirmed before close."""
+
+        pending = list(self._closing_cancels.items())
+        self._closing_cancels.clear()
+        for job_id, remote_job_id in pending:
+            self._results_while_closing = True
+            self.closing_cancel_not_sent.emit(job_id, remote_job_id)
+
+    def _take_pending_closing_cancels(self) -> list[tuple[Any, str, str]]:
+        pending = [
+            (job_id, remote_job_id, cluster)
+            for job_id, (remote_job_id, cluster) in self._pending_closing_cancels.items()
+        ]
+        self._pending_closing_cancels.clear()
+        return pending
+
+    def _stop_batches_for_close(self) -> list[tuple[Any, str, str]]:
+        """Stop every batch before its next job, report unreached jobs and return closing cancels."""
+
+        closing_cancels: list[tuple[Any, str, str]] = []
+        queued_ids: set[Any] = set()
+        for job_id, remote_job_id, cluster in self._take_pending_closing_cancels():
+            closing_cancels.append((job_id, remote_job_id, cluster))
+            queued_ids.add(job_id)
+            self._closing_cancels[job_id] = remote_job_id
+            if job_id not in self._sent_at_close:
+                self._sent_at_close.append(job_id)
 
         for batch_id, batch in list(self._batches.items()):
             with batch.lock:
                 batch.cancelled.set()
                 never_started = [job_id for job_id in batch.job_ids if job_id not in batch.started]
-                self._sent_at_close.extend(
-                    job_id for job_id in batch.job_ids if job_id in batch.started
-                )
-                self._in_hand_at_close.extend(
-                    job_id
-                    for job_id in batch.job_ids
-                    if job_id in batch.started and job_id in batch.submitting
-                )
+                for job_id in batch.job_ids:
+                    if job_id not in batch.started:
+                        continue
+                    if job_id not in self._sent_at_close:
+                        self._sent_at_close.append(job_id)
+                    if job_id in batch.submitting:
+                        self._in_hand_at_close.append(job_id)
+                    if job_id in self._cancel_on_close_wanted and not batch.abandoned:
+                        cluster = self._cancel_on_close_wanted[job_id]
+                        batch.cancel_on_close[job_id] = cluster
+                        if (
+                            job_id in batch.submitted_remote_ids
+                            and job_id not in batch.closing_cancel_claimed
+                            and job_id not in batch.cancelled_on_worker
+                            and job_id not in queued_ids
+                        ):
+                            batch.closing_cancel_claimed.add(job_id)
+                            remote = batch.submitted_remote_ids[job_id]
+                            closing_cancels.append((job_id, remote, cluster))
+                            queued_ids.add(job_id)
+                            self._closing_cancels[job_id] = remote
+                            self._cancel_on_close_wanted.pop(job_id, None)
             for job_id in never_started:
                 if job_id in batch.submitting:
                     self.job_submit_finished.emit(batch_id, job_id, None, CLOSED_BEFORE_SUBMITTING)
+        return closing_cancels
 
     def _run_final_disconnect(self, stopped: threading.Event) -> None:
         # Runs on the worker, after whatever it held when closing began.

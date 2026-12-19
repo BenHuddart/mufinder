@@ -46,6 +46,12 @@ from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.cluster_runner import CheckTarget, ClusterJobRunner
 from mufinder.services.cluster_submission_planner import ClusterSubmissionPlan
 from mufinder.services.job_execution_controller import ClusterJobSubmission
+from mufinder.services.job_monitoring import (
+    CANCEL_NOT_SENT_MESSAGE,
+    CANCEL_NOT_SENT_SOURCE,
+    cancel_not_sent_to_cluster,
+    check_now_reason,
+)
 from mufinder.services.magnetic_field_results import magnetic_field_results
 from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
 from mufinder.services.project_service import ProjectService
@@ -679,9 +685,16 @@ def _saved_job(window: MainWindow, label: str) -> Job:
         ("answered", "nothing", False),
         ("answered", "save", False),
         ("answered", "discard", False),
+        ("cancelling", "nothing", False),
         ("cancelling", "save", False),
+        ("cancelling", "discard", False),
+        ("cancelling-cancel-failed", "save", False),
+        ("cancelling-cancel-timed-out", "save", False),
+        ("cancelling-cut-off", "save", False),
         ("at-question", "discard", False),
         ("cancelled-at-question", "save", False),
+        ("cancelled-at-question", "discard", False),
+        ("cancelled-at-question-cancel-failed", "save", False),
         ("freed", "nothing", False),
         ("freed", "nothing", True),
         ("freed", "save", True),
@@ -702,9 +715,40 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     window = visible_project_window
     window._document.ui_state.pop("changed_viewer_choice")
     _quick_cluster_shutdown(monkeypatch)
-    cluster = _StuckCluster(window, frees_on_abort=ending == "freed")
-    if ending in ("answered", "cancelling"):
+    frees_on_abort = ending in ("freed", "cancelling-cancel-timed-out", "cancelling-cut-off")
+    cluster = _StuckCluster(window, frees_on_abort=frees_on_abort)
+    cancelled_remote_ids: list[str] = []
+    cancel_stalled = threading.Event()
+    cancel_release = threading.Event()
+    if ending == "cancelling-cancel-timed-out":
+        orig_abort = cluster.runner._ssh.abort
+
+        def abort_cancel() -> None:
+            cancel_release.set()
+            orig_abort()
+
+        cluster.runner._ssh.abort = abort_cancel
+
+    def scheduler_cancel(_ssh, remote_job_id: str) -> None:
+        cancelled_remote_ids.append(remote_job_id)
+        if ending in ("cancelling-cancel-failed", "cancelled-at-question-cancel-failed"):
+            raise RuntimeError(f"scancel refused {remote_job_id}")
+        if ending == "cancelling-cancel-timed-out":
+            cancel_stalled.set()
+            cancel_release.wait(20.0)
+            raise ConnectionError("the SSH connection was closed")
+
+    cluster.runner._config = ClusterConfig(name="alpha", hostname="alpha.invalid")
+    cluster.runner._scheduler = SimpleNamespace(cancel=scheduler_cancel)
+
+    if ending in ("answered", "cancelling", "cancelling-cancel-failed"):
         monkeypatch.setattr(cluster_controller_module, "SHUTDOWN_GRACE_SECONDS", 5.0)
+    if ending in (
+        "answered",
+        "cancelling",
+        "cancelling-cancel-failed",
+        "cancelling-cancel-timed-out",
+    ):
         closing_wait = window._closing_wait
 
         def answering_wait() -> Callable[[threading.Event, float], bool]:
@@ -729,10 +773,23 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     labels = ["sent", "in_hand", "not_reached"] if sent_first else ["in_hand", "not_reached"]
     items, prepared_by_job = _prepared_cluster_jobs(window, labels)
     asked: list[str] = []
+    at_question_endings = (
+        "at-question",
+        "cancelled-at-question",
+        "cancelled-at-question-cancel-failed",
+    )
+    cancel_endings = (
+        "cancelling",
+        "cancelling-cancel-failed",
+        "cancelling-cancel-timed-out",
+        "cancelling-cut-off",
+        "cancelled-at-question",
+        "cancelled-at-question-cancel-failed",
+    )
 
     def answer_question(*_args, **_kwargs) -> str:
         asked.append(answer)
-        if ending in ("at-question", "cancelled-at-question"):
+        if ending in at_question_endings:
             cluster.release.set()
             deadline = time.monotonic() + 5.0
             while window._cluster_runner._batches and time.monotonic() < deadline:
@@ -751,7 +808,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         if not cluster.stalled.is_set():
             QTimer.singleShot(10, close_while_stuck)
             return
-        if ending in ("cancelling", "cancelled-at-question"):
+        if ending in cancel_endings:
             _dismiss(_visible_progress_dialog(), "cancel")
             assert _visible_progress_dialog().labelText() == "Cancelling…"
         assert window.close() is True
@@ -781,13 +838,14 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
     not_reached = on_disk["not_reached"]
     if ending == "at-question":
         assert not_reached.remote_job_id == "4242"
-    elif ending == "cancelled-at-question":
-        assert (not_reached.status, not_reached.end_reason) == (
-            JobStatus.ENDED,
-            EndReason.CANCELLED,
-        )
     elif answer == "discard":
         assert not_reached.status == JobStatus.DEFINED
+    elif ending in cancel_endings:
+        assert (not_reached.status, not_reached.end_reason, not_reached.error_message) == (
+            JobStatus.ENDED,
+            EndReason.CANCELLED,
+            None,
+        )
     else:
         assert not_reached.status == JobStatus.ENDED
         assert not_reached.end_reason == EndReason.SUBMISSION
@@ -800,11 +858,39 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
             "4241",
         )
     in_hand = on_disk["in_hand"]
-    if ending not in ("at-question", "cancelled-at-question"):
+    if ending != "at-question":
         assert {job.label: job for job in after_close[0].jobs.values()}["in_hand"] == in_hand
-    if ending in ("answered", "cancelling", "at-question", "cancelled-at-question"):
+    if ending in ("answered", "at-question"):
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.QUEUED)
         assert in_hand.remote_job_id == "4242"
+        assert cancelled_remote_ids == []
+    elif ending in ("cancelling", "cancelled-at-question"):
+        assert cancelled_remote_ids == ["4242"]
+        assert (in_hand.status, in_hand.end_reason, in_hand.remote_job_id) == (
+            JobStatus.ENDED,
+            EndReason.CANCELLED,
+            "4242",
+        )
+        assert not cancel_not_sent_to_cluster(in_hand)
+    elif ending in (
+        "cancelling-cancel-failed",
+        "cancelling-cancel-timed-out",
+        "cancelled-at-question-cancel-failed",
+    ):
+        assert cancelled_remote_ids == ["4242"]
+        assert (in_hand.status, in_hand.end_reason, in_hand.remote_job_id) == (
+            JobStatus.ENDED,
+            EndReason.CANCELLED,
+            "4242",
+        )
+        assert cancel_not_sent_to_cluster(in_hand)
+        assert (in_hand.last_status_source, in_hand.last_status_message) == (
+            CANCEL_NOT_SENT_SOURCE,
+            CANCEL_NOT_SENT_MESSAGE,
+        )
+        assert "alpha was not told" in check_now_reason(in_hand)
+        if ending == "cancelling-cancel-timed-out":
+            assert cancel_stalled.is_set()
     else:
         assert (in_hand.status, in_hand.activity) == (JobStatus.ACTIVE, JobActivity.SUBMITTING)
         assert not in_hand.remote_job_id

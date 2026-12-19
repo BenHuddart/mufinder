@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from mufinder.services.job_monitoring import cancel_not_sent_to_cluster, job_status_word
+from mufinder.services.job_monitoring import (
+    CANCEL_NOT_SENT_SOURCE,
+    cancel_not_sent_to_cluster,
+    job_status_word,
+)
 from dataclasses import replace
 import logging
 import threading
@@ -16,6 +20,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QDialog, QProgressDialog, QPushButton, QWidget
 from PySide6.QtTest import QTest
 
+import mufinder.app.cluster_controller as cluster_controller_module
 import mufinder.app.main_window as main_window_module
 import mufinder.app.jobs_controller as jobs_controller_module
 import mufinder.app.workflow_table_utils as workflow_table_utils
@@ -3195,11 +3200,22 @@ def test_a_cancel_asked_for_while_submitting_is_sent_after_the_project_went(
     assert slow_submission.warnings == []
 
 
+@pytest.mark.parametrize(
+    ("route", "cancel_outcome"),
+    [
+        ("window", "confirmed"),
+        ("dashboard", "confirmed"),
+        ("window", "failed"),
+        ("window", "timed-out"),
+    ],
+)
 def test_closing_the_window_while_a_cancel_waits_for_the_job_id_opens_nothing(
-    jobs_harness, slow_submission, cluster_worker, monkeypatch
+    jobs_harness, slow_submission, cluster_worker, monkeypatch, route: str, cancel_outcome: str
 ):
-    # Closing skips the worker's queued work, so the cancel is not sent. The job is
-    # saved active with its scheduler job ID, so the reopened project offers Cancel.
+    # Issue 428: closing after Cancel sends the accepted job's cancel on the
+    # still-open worker within SHUTDOWN_GRACE_SECONDS before disconnecting,
+    # stamps mark_cancel_not_sent if that cancel fails or times out, and saves
+    # any unsent job that was already cancelled as cancelled rather than failed.
     window = jobs_harness
     opened: list[str] = []
     requested: list = []
@@ -3214,24 +3230,63 @@ def test_closing_the_window_while_a_cancel_waits_for_the_job_id_opens_nothing(
         "warning",
         lambda _parent, title, *_args, **_kwargs: opened.append(title),
     )
+    if cancel_outcome == "failed":
+        cluster_worker.dropping.add("4242")
+    elif cancel_outcome == "timed-out":
+        monkeypatch.setattr(cluster_controller_module, "SHUTDOWN_GRACE_SECONDS", 0.2)
+        monkeypatch.setattr(cluster_controller_module, "SHUTDOWN_ABORT_SECONDS", 0.3)
+        cancel_release = threading.Event()
+        runner = window._cluster_runner._runner
+
+        def stuck_cancel(_job_id, remote_job_id, _cluster_name):
+            cluster_worker.events.append(("cancel", remote_job_id))
+            cancel_release.wait(5.0)
+            raise ConnectionError("the SSH connection was closed")
+
+        monkeypatch.setattr(runner, "cancel", stuck_cancel)
+        monkeypatch.setattr(runner, "abort_connection", cancel_release.set)
 
     def cancel_then_close(jobs):
-        window._jobs.cancel_jobs([jobs["b"]])
+        if route == "window":
+            _press_cancel_in_submission_window(window)
+        else:
+            window._jobs.cancel_jobs([jobs["b"]])
         # The submit answers while the window waits for the worker to stop.
         threading.Timer(0.05, slow_submission.gate.set).start()
         window.close()
 
-    jobs = slow_submission.run(("b",), held="b", release=False, during=cancel_then_close)
+    jobs = slow_submission.run(("a", "b", "c"), held="b", release=False, during=cancel_then_close)
 
     assert window._cluster_runner.closing
-    # Nothing is handed to the stopped worker.
+    # Nothing is handed to the stopped worker after close.
     assert requested == []
-    assert _cancels(cluster_worker) == []
+    assert _cancels(cluster_worker) == [("cancel", "4242")]
     assert opened == [] and slow_submission.warnings == []
     reopened = slow_submission.service.load_project(slow_submission.doc.project_root)
-    saved = reopened.jobs[jobs["b"].id]
-    assert job_status_word(saved) == "queued"
-    assert saved.remote_job_id == "4242"
+    saved_a, saved_b, saved_c = (reopened.jobs[jobs[label].id] for label in ("a", "b", "c"))
+    assert (job_status_word(saved_a), saved_a.remote_job_id) == ("queued", "1001")
+    assert (saved_b.status, saved_b.end_reason, saved_b.remote_job_id) == (
+        JobStatus.ENDED,
+        EndReason.CANCELLED,
+        "4242",
+    )
+    if cancel_outcome == "confirmed":
+        assert not cancel_not_sent_to_cluster(saved_b)
+    else:
+        assert cancel_not_sent_to_cluster(saved_b)
+        assert saved_b.last_status_source == CANCEL_NOT_SENT_SOURCE
+    if route == "window":
+        assert (saved_c.status, saved_c.end_reason, saved_c.error_message) == (
+            JobStatus.ENDED,
+            EndReason.CANCELLED,
+            None,
+        )
+    else:
+        assert (saved_c.status, saved_c.end_reason, saved_c.error_message) == (
+            JobStatus.ENDED,
+            EndReason.SUBMISSION,
+            CLOSED_BEFORE_SUBMITTING,
+        )
 
 
 def _release_once_closing_waits(monkeypatch, window, release: threading.Event) -> None:
