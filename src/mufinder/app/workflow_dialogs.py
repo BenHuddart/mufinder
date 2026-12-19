@@ -259,7 +259,9 @@ def run_row_parameter_dialog(
         advanced_names=advanced,
         row_values=resolved_row_values,
         row_advanced={
-            key: merge_batch_advanced(advanced, request.row_advanced.get(key, ()), untouched)
+            key: merge_batch_advanced(
+                advanced, request.row_advanced.get(key, ()), untouched - reset
+            )
             for key in request.row_values
         },
         extras=extras,

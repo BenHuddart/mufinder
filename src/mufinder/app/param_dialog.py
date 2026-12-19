@@ -1683,8 +1683,13 @@ class ParameterDialog(QDialog):
                 return
             self._values[chosen] = row.editor.value()
         # Resetting is a deliberate choice of the default for every row, even
-        # when the editor already showed it and so emitted no change.
+        # when the editor already showed it and so emitted no change. When the
+        # chosen member has per-row defaults, include its exclusive partners
+        # (e.g. a previously removed kpoints_list) so callers drop those
+        # conflicting overrides instead of restoring them from untouched mixed.
         self._reset_names.update(members)
+        if chosen in self._mixed_defaults:
+            self._reset_names.update(self._exclusive_partners(chosen))
         self._refresh_reset_buttons()
 
     def _build_exclusive_groups(self, visible_names: list[str]) -> None:
@@ -1749,6 +1754,21 @@ class ParameterDialog(QDialog):
                 selected = just_added
             elif had_unselected:
                 selected = None
+            elif (
+                overlapping and self._defaults_given and self._preferred_exclusive not in group_key
+            ):
+                # Removing the active member of an exclusive group (such as
+                # clicking Remove on kpoints_list) falls back to the group's
+                # default rather than a pre-filled inactive sibling. When the
+                # default itself varies across rows, leave the group unselected
+                # so each row restores its own default on accept.
+                default_member = self._default_member(group_key)
+                if default_member is None or default_member in self._mixed_defaults:
+                    selected = None
+                else:
+                    if default_member not in self._values and default_member in self._reset_values:
+                        self._values[default_member] = self._reset_values[default_member]
+                    selected = default_member
             else:
                 selected = self._default_selection_for_group(group_key)
 
@@ -1757,19 +1777,31 @@ class ParameterDialog(QDialog):
         self._exclusive_selection = new_selection
 
     def _default_selection_for_group(self, group_key: tuple[str, ...]) -> str | None:
-        # Caller-provided hint takes priority. When both halves of a mutually
-        # exclusive pair are pre-filled for UX toggling convenience, the caller
+        # Caller-provided hint takes priority. When members of a mutually
+        # exclusive group are pre-filled for UX toggling convenience, the caller
         # uses preferred_exclusive to name the true active choice so that the
         # built-in preference order (kpoint_mp_grid over kpoint_mp_spacing)
-        # does not override the user's actual selection.
+        # does not override the user's actual selection — including when every
+        # row uses that choice with different values (so it is in _mixed_names).
         hint = self._preferred_exclusive
         if (
             hint is not None
             and hint in group_key
-            and hint in self._values
-            and gui_value_is_active(self._specs_by_name[hint], self._values[hint])
+            and (
+                (
+                    hint in self._values
+                    and gui_value_is_active(self._specs_by_name[hint], self._values[hint])
+                )
+                or hint in self._mixed_names
+            )
         ):
             return hint
+
+        # When rows disagree on this group and no uniform active choice was
+        # hinted above, leave the group unselected so pre-filled inactive toggle
+        # seeds (e.g. a suggested grid or spacing) are not checked on open.
+        if any(self._is_untouched_mixed(member) for member in group_key):
+            return None
 
         for preferred in _PREFERRED_EXCLUSIVE_NAMES:
             if preferred not in group_key or preferred not in self._values:

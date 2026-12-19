@@ -109,10 +109,11 @@ Where spacings appear
   and UEP configure dialogs, rows set by grid or an explicit k-point list have
   their inactive spacing editor seeded from the project grid and its reference
   lattice through ``spacing_from_grid`` (and rows set by spacing or an explicit
-  k-point list have their inactive grid editor seeded from the row's rescaled
-  project grid), so switching the k-point choice starts from a value that
-  reproduces the project grid. A ``1×1×1`` grid, one with no reference lattice,
-  or a read-only row seeds no spacing.
+  k-point list have their inactive grid editor seeded from the rescaled project
+  grid when every selected row shares the same default grid), so switching the
+  k-point choice starts from a value that reproduces the project grid. A
+  ``1×1×1`` grid, one with no reference lattice, or a read-only row seeds no
+  spacing.
 
 Supercells
 ----------

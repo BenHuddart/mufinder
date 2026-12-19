@@ -1901,9 +1901,8 @@ class RowTableWidget(QWidget):
     def _common_params_for_rows(self, row_ids: tuple[int, ...]) -> dict[str, object]:
         if not row_ids:
             return dict(self._default_params)
-        common = shared_parameter_values(
-            self._effective_params_for_row(row_id) for row_id in row_ids
-        )
+        effective_rows = [self._effective_params_for_row(row_id) for row_id in row_ids]
+        common = shared_parameter_values(effective_rows)
         common.update(self._pinned_params())
         if any(
             self._row_is_read_only(row_id) or self._row_uses_recorded_settings(row_id)
@@ -1917,20 +1916,28 @@ class RowTableWidget(QWidget):
         # Configure-dialog seeding only: pre-fill inactive members of the
         # kpoint_mp_grid / kpoint_mp_spacing / kpoints_list group so the editor
         # for whichever radio the user toggles to shows a value derived from
-        # the project default. The dialog drops inactive choices in
-        # collect_values(), so this never reaches the rendered .cell or
-        # validation.
-        has_grid = common.get("kpoint_mp_grid") is not None
-        has_spacing = common.get("kpoint_mp_spacing") is not None
-        has_list = common.get("kpoints_list") is not None
-        if (has_grid or has_list) and not has_spacing:
+        # the project default. Only seed kpoint_mp_grid when every selected row
+        # shares the same default grid so multi-cell edits never turn one row's
+        # rescaled grid into an override for another. The dialog drops inactive
+        # choices in collect_values(), so this never reaches the rendered .cell
+        # or validation.
+        all_grid = all(row.get("kpoint_mp_grid") is not None for row in effective_rows)
+        all_spacing = all(row.get("kpoint_mp_spacing") is not None for row in effective_rows)
+        any_grid = any(row.get("kpoint_mp_grid") is not None for row in effective_rows)
+        any_spacing = any(row.get("kpoint_mp_spacing") is not None for row in effective_rows)
+        any_list = any(row.get("kpoints_list") is not None for row in effective_rows)
+        if not all_spacing and (any_grid or any_list) and common.get("kpoint_mp_spacing") is None:
             suggested_spacing = self._supercells.suggested_spacing()
             if suggested_spacing is not None:
                 common["kpoint_mp_spacing"] = suggested_spacing
-        if (has_spacing or has_list) and not has_grid:
-            suggested_grid = self._supercells.suggested_grid(row_ids[0])
-            if suggested_grid is not None:
-                common["kpoint_mp_grid"] = suggested_grid
+        if not all_grid and (any_spacing or any_list) and common.get("kpoint_mp_grid") is None:
+            default_grids = {
+                self._draft_params_for_row(row_id, {}).get("kpoint_mp_grid") for row_id in row_ids
+            }
+            if len(default_grids) == 1:
+                suggested_grid = next(iter(default_grids))
+                if suggested_grid is not None:
+                    common["kpoint_mp_grid"] = suggested_grid
         return common
 
     def _dialog_row_names(self, row_ids: tuple[int, ...]) -> list[str]:
