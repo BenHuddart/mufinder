@@ -332,12 +332,16 @@ class _ResizableMessageBoxFilter(QObject):
         area.setObjectName(_MESSAGE_TEXT_SCROLL_NAME)
         area.setAccessibleName("Message")
         area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setMinimumHeight(min(3 * box.fontMetrics().lineSpacing(), max(1, room // 3)))
+        scroll_bar = area.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, area)
+        gutter = area.viewportMargins()
         frame_w = box.frameGeometry().width() - box_width
         non_text_w = max(0, box_width - text_width)
-        max_area_w = max(120, avail_width - frame_w - non_text_w)
-        area.setMinimumWidth(min(text_width, max_area_w))
+        max_box_w = max(1, avail_width - frame_w)
+        max_area_w = max(1, max_box_w - non_text_w)
+        area.setMinimumWidth(
+            min(text_width + scroll_bar + gutter.left() + gutter.right(), max_area_w)
+        )
         content = QWidget(area)
         vbox = QVBoxLayout(content)
         vbox.setContentsMargins(0, 0, 0, 0)
@@ -427,7 +431,15 @@ class _ResizableMessageBoxFilter(QObject):
                 layout.setRowStretch(3, 1 if details_open else 0)
             if layout is not None:
                 layout.activate()
-                needed = layout.minimumSize().height()
+                min_size = layout.minimumSize()
+                needed = min_size.height()
+                frame_w = box.frameGeometry().width() - box.width()
+                max_box_w = max(1, avail.width() - frame_w)
+                box.setMinimumWidth(min(box.minimumWidth(), max(min_size.width(), 1), max_box_w))
+                target_w = min(max(box.width(), min_size.width()), max_box_w)
+                if target_w != box.width():
+                    box.resize(target_w, box.height())
+                    layout.activate()
 
         box.setMinimumHeight(min(box.minimumHeight(), needed, room))
         if box.height() > room:
@@ -478,7 +490,7 @@ class _ResizableMessageBoxFilter(QObject):
                 and self._settled
                 and not self._settling
                 and watched.isVisible()
-                and watched.width() != self._settled_width
+                and (self._user_width is not None or watched.width() != self._settled_width)
             ):
                 self._user_width = watched.width()
         elif kind == QEvent.Type.LayoutRequest:

@@ -899,6 +899,76 @@ def test_resized_message_box_keeps_user_width_through_details_toggle(qapp) -> No
     ]
 
 
+def test_resizing_message_box_back_to_initial_width_is_kept_across_toggle(qapp) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
+        pump_until(lambda: box.maximumWidth() > box.width())
+        initial = box.width()
+        box.resize(initial + 150, box.height())
+        qapp.processEvents()
+        box.resize(initial, box.height())
+        qapp.processEvents()
+        (toggle,) = [b for b in box.buttons() if b.text().startswith(("Show", "Hide"))]
+        toggle.click()
+        pump_until(lambda: toggle.text() == "Hide details" and box.maximumWidth() > box.width())
+        seen["initial"] = initial
+        seen["after_open"] = box.width()
+
+    seen = _drive_modal_box(_warn_with_details, _inspect)
+    assert "error" not in seen
+    assert seen["after_open"] == seen["initial"]
+
+
+@pytest.mark.parametrize(
+    "screen_width", [1200, 260], ids=["wide-short-screen", "narrow-short-screen"]
+)
+def test_long_unbroken_labels_stay_readable_in_scrolled_message_box(
+    qapp, monkeypatch, screen_width: int
+) -> None:
+    from PySide6.QtWidgets import QMessageBox, QScrollArea
+
+    screen = _ShortScreen(320)
+    screen._area = QRect(0, 0, screen_width, 320)
+    monkeypatch.setattr(QMessageBox, "screen", lambda _box: screen)
+    labels = "\n".join(f"job_{index:02d}_{'a' * 40}" for index in range(20))
+
+    def _show() -> None:
+        _real_confirm_destructive(
+            None,
+            "Remove jobs",
+            "Remove 20 jobs?",
+            labels,
+            accept_label="Remove",
+        )
+
+    def _inspect(box: QMessageBox, seen: dict[str, object]) -> None:
+        pump_until(lambda: box.frameGeometry().height() <= 320)
+        scroll = box.findChild(QScrollArea)
+        assert scroll is not None
+        content = scroll.widget()
+        assert content is not None
+        viewport_w = scroll.viewport().width()
+        content_w = content.sizeHint().width()
+        hbar = scroll.horizontalScrollBar()
+        seen["inside_height"] = box.frameGeometry().height() <= 320
+        seen["inside_width"] = box.frameGeometry().width() <= screen_width
+        seen["policy"] = scroll.horizontalScrollBarPolicy()
+        # Every character is either already visible in the viewport or reachable by a visible
+        # horizontal scroll bar.
+        seen["reachable"] = viewport_w >= content_w or (
+            hbar.isVisible() and viewport_w + hbar.maximum() >= content_w
+        )
+
+    seen = _drive_modal_box(_show, _inspect)
+    assert seen == {
+        "inside_height": True,
+        "inside_width": True,
+        "policy": Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+        "reachable": True,
+    }
+
+
 @pytest.mark.parametrize(
     "show_box",
     [

@@ -513,6 +513,7 @@ def test_enter_on_details_toggle_presses_close_even_under_gtk_button_keys(
 
         QTest.keyClick(dialog.details_toggle, Qt.Key.Key_Return)
         restore_app_theme.processEvents()
+        assert not dialog.isVisible()
         assert dialog.result() == FailedJobDialog.DialogCode.Rejected
         # Enter pressed Close rather than toggling Details back closed.
         assert dialog.details_toggle.isChecked()

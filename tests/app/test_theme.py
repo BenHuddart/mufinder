@@ -3000,6 +3000,7 @@ failed.details_toggle.setFocus()
 QTest.keyClick(failed.details_toggle, Qt.Key.Key_Return)
 app.processEvents()
 results["failed_job_details_open"] = failed.details_toggle.isChecked()
+results["failed_job_visible"] = failed.isVisible()
 results["failed_job_closed"] = failed.result() == QDialog.DialogCode.Rejected
 failed.close()
 
@@ -3040,6 +3041,7 @@ def test_enter_on_a_focused_button_presses_the_default_under_the_gtk_theme(tmp_p
     assert results["browse"] == ["OK"]
     # Enter on FailedJobDialog's Details QToolButton presses Close, not the toggle.
     assert results["failed_job_details_open"] is False
+    assert results["failed_job_visible"] is False
     assert results["failed_job_closed"] is True
     # A dialog with no default keeps the platform's behaviour.
     assert results["no_default_has_default"] is False
