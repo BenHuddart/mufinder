@@ -747,6 +747,7 @@ def reserve_button_width(button: QPushButton, *sample_labels: str) -> None:
     than hardcoding pixel widths.
     """
 
+    button.setMinimumWidth(0)
     current = button.text()
     widest = button.sizeHint().width()
     for label in sample_labels:
@@ -2637,6 +2638,7 @@ class SelectionFeedback(QObject):
         self._run_blocked_reason = run_blocked_reason
 
         self._released = False
+        self._reserving_run_widths = False
         # A change to the rows is followed by many more while a page rebuilds
         # its table, and the rows settle only once it is done, so the run
         # buttons follow them once, when control returns to the event loop.
@@ -2646,6 +2648,10 @@ class SelectionFeedback(QObject):
         self._run_buttons_timer.timeout.connect(self._on_rows_settled)
         if run_cluster_button is not None:
             mark_main_action(run_cluster_button)
+        self._reserve_run_button_widths()
+        for button in (run_local_button, run_cluster_button):
+            if button is not None:
+                button.installEventFilter(self)
         self._connections: list[QMetaObject.Connection] = []
         selection_model = table.selectionModel()
         if selection_model is not None:
@@ -2682,6 +2688,9 @@ class SelectionFeedback(QObject):
             # Row controls marked as acting on the selection lose the mark.
             self._refresh_row_controls(set())
         self._released = True
+        for button in (self._run_local_button, self._run_cluster_button):
+            if button is not None and shiboken6.isValid(button):
+                button.removeEventFilter(self)
         for connection in self._connections:
             QObject.disconnect(connection)
         self._connections.clear()
@@ -2732,6 +2741,33 @@ class SelectionFeedback(QObject):
         if self._is_active is None or self._is_active():
             self._refresh_run_buttons(list(selected_table_rows(self._table)))
 
+    def _reserve_run_button_widths(self) -> None:
+        """Keep the run buttons wide enough for ``Run selected…`` so selection never grows them."""
+
+        if self._reserving_run_widths:
+            return
+        self._reserving_run_widths = True
+        try:
+            if self._run_local_button is not None and shiboken6.isValid(self._run_local_button):
+                reserve_button_width(
+                    self._run_local_button, RUN_ALL_LOCAL_TEXT, RUN_SELECTED_LOCAL_TEXT
+                )
+            if self._run_cluster_button is not None and shiboken6.isValid(self._run_cluster_button):
+                reserve_button_width(
+                    self._run_cluster_button, RUN_ALL_CLUSTER_TEXT, RUN_SELECTED_CLUSTER_TEXT
+                )
+        finally:
+            self._reserving_run_widths = False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        if (
+            not self._released
+            and watched in (self._run_local_button, self._run_cluster_button)
+            and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange)
+        ):
+            self._reserve_run_button_widths()
+        return super().eventFilter(watched, event)
+
     def _refresh_run_buttons(self, selected: Sequence[int]) -> None:
         buttons = [
             button
@@ -2747,6 +2783,12 @@ class SelectionFeedback(QObject):
             page_reason=self._run_blocked_reason,
             selected=bool(selected),
         )
+        if reason and QApplication.focusWidget() in buttons:
+            # Disabling a focused run button otherwise advances Qt focus onto the
+            # next control in the window (the Job Dashboard tray toggle); keep it
+            # on this page's table instead.
+            if self._table.isVisible() and self._table.isEnabled():
+                self._table.setFocus(Qt.FocusReason.OtherFocusReason)
         for button in buttons:
             button.setEnabled(not reason)
             button.setToolTip(reason)

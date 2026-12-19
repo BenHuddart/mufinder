@@ -13,13 +13,13 @@ makes an exclusive group's chosen option its one stop.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import itertools
 import sys
 
 import shiboken6
-from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QRect, Qt
-from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QRect, QSignalBlocker, Qt
+from PySide6.QtGui import QFocusEvent, QInputMethodEvent, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -577,6 +577,12 @@ class TabStopTable(QTableWidget):
             return True
         return self._tab_out_of_row(row, column, next)
 
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API naming.
+        if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            self._keeping_selection(lambda: super(TabStopTable, self).focusInEvent(event))
+            return
+        super().focusInEvent(event)
+
     def _focus_row_control(self, control: QWidget, reason: Qt.FocusReason) -> None:
         """Scroll ``control``'s cell into view, leaving the selection, and focus it."""
 
@@ -587,7 +593,34 @@ class TabStopTable(QTableWidget):
             else self.currentIndex()
         )
         self.scrollTo(index)
-        control.setFocus(reason)
+
+        def focus_and_keep_current() -> None:
+            control.setFocus(reason)
+            selection_model = self.selectionModel()
+            if selection_model is not None and index.isValid():
+                selection_model.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+        self._keeping_selection(focus_and_keep_current)
+
+    def _keeping_selection(self, action: Callable[[], None]) -> None:
+        """Run ``action`` without letting Qt mutate the table's row selection."""
+
+        selection_model = self.selectionModel()
+        if selection_model is None:
+            action()
+            return
+        prior_selection = selection_model.selection()
+        prior_current = selection_model.currentIndex()
+        with QSignalBlocker(selection_model):
+            action()
+            changed = selection_model.selection() != prior_selection
+            if changed:
+                selection_model.select(
+                    prior_selection,
+                    QItemSelectionModel.SelectionFlag.ClearAndSelect,
+                )
+        if changed or selection_model.currentIndex() != prior_current:
+            self.viewport().update()
 
     def edit(self, *args) -> bool:
         # Qt edits the current cell when it changes and when its delayed edit after a

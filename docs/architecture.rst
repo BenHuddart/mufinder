@@ -973,7 +973,9 @@ defined by two of these modules, and a pinned count may only fall.
        summary, the selection hint and ``Show dismissed``), the summary's count
        toggles and ``Show all`` (``JobSummary``), which ask the dashboard for a
        state filter and expand a collapsed tray on a tick, the collapsed and
-       expanded states with Ctrl+J, starting each project at strip height, fitting the
+       expanded states with Ctrl+J (keeping a user-dragged height across folds,
+       unfolds and emptying/reopening, and distinguishing app-initiated page
+       reveals from user folds), starting each project at strip height, fitting the
        expanded tray to its rows under a share of the window's height, and
        ``ClippablePageArea``, the page stack's frame that lets the page be
        clipped while the tray needs its room without changing the window's

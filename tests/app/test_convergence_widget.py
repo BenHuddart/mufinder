@@ -270,6 +270,41 @@ def test_sweep_page_fits_the_default_page_and_the_table_takes_the_spare_height(
     )
 
 
+@pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
+def test_selecting_rows_does_not_raise_sweep_page_minimum_width(
+    restore_app_theme, qapp, widget_type: type[SweepConvergenceWidget]
+) -> None:
+    """Selecting rows on Cutoff or K-point keeps the page's minimum width steady and unclipped."""
+
+    widget = widget_type()
+    if widget_type is CutoffConvergenceWidget:
+        widget.set_form_state({"cutoff_energies": [float(300 + 20 * i) for i in range(15)]})
+    else:
+        widget.set_form_state({"kpoint_grids": [[i + 1, i + 1, i + 1] for i in range(15)]})
+    qapp.processEvents()
+    table = widget._tab().table
+    table.clearSelection()
+    qapp.processEvents()
+
+    base_width = widget.minimumSizeHint().width()
+    assert base_width <= 780
+
+    table.selectRow(0)
+    qapp.processEvents()
+    assert widget.minimumSizeHint().width() == base_width
+
+    table.selectAll()
+    qapp.processEvents()
+    assert widget.minimumSizeHint().width() == base_width
+    assert widget._selection_count_label.text() == "15 selected"
+    assert widget._run_local_button.width() >= 0
+    assert widget._run_local_button.minimumWidth() >= widget._run_local_button.sizeHint().width()
+    assert (
+        widget._run_cluster_button.minimumWidth() >= widget._run_cluster_button.sizeHint().width()
+    )
+    widget.close()
+
+
 def test_cutoff_range_dialog_validates_and_returns_values(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:

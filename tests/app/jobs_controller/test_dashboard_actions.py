@@ -3612,3 +3612,60 @@ def test_opening_a_project_redraws_job_dashboard_once_and_batches_pristine_rows(
     assert view._table.rowCount() == n_rows
     assert widget_counts == {"refresh_row": n_rows, "batch_button": 1, "prefix_warning": 1}
     window.close()
+
+
+def test_rapid_second_dismiss_refreshes_immediately_without_spurious_dialog(
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dismissing refreshes the table synchronously so a rapid second click never hits a stale row."""
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from tests.support.dashboard import dismiss_button
+
+    harness = jobs_harness
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "rapid_dismiss.mufinder", "RapidDismiss")
+    harness._document = doc
+    first = add_dashboard_job(service, doc, "j0", "failed")
+    second = add_dashboard_job(service, doc, "j1", "failed")
+    harness._job_dashboard.refresh()
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    info_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda _parent, title, text, *_a, **_k: info_calls.append((title, text)),
+    )
+
+    # First click: even before the coalesced flush fires, row 0 is already removed.
+    btn0 = dismiss_button(harness._job_dashboard, 0)
+    btn0.click()
+    assert first.dismissed_at is not None
+    assert harness._dashboard_flush_pending
+    assert harness._job_dashboard.table.rowCount() == 1
+    assert harness._job_dashboard.job_id_at_row(0) == second.id
+
+    # A stale click delivered to the already-dismissed job does nothing and shows no dialog.
+    harness._job_dashboard.dispatch_action(btn0, first.id, "dismiss")
+    assert info_calls == []
+
+    # An immediate second click on row 0 dismisses the next job cleanly.
+    dismiss_button(harness._job_dashboard, 0).click()
+    assert second.dismissed_at is not None
+    assert harness._job_dashboard.table.rowCount() == 0
+    assert info_calls == []
+
+    # With Show dismissed checked, dismissing a row hides its Dismiss button right away.
+    third = add_dashboard_job(service, doc, "j2", "failed")
+    harness._job_dashboard.show_dismissed_box.setChecked(True)
+    harness._job_dashboard.refresh()
+    row = job_row(harness._job_dashboard, third.id)
+    btn2 = dismiss_button(harness._job_dashboard, row)
+    assert not btn2.isHidden()
+    btn2.click()
+    assert third.dismissed_at is not None
+    assert btn2.isHidden()
+    assert info_calls == []
+    harness.close()

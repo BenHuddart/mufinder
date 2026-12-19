@@ -1959,3 +1959,55 @@ def test_set_screen_tab_order_does_not_reparent_siblings_under_transient_buttons
     assert all(shiboken6.isValid(item) for item in controls._items)
     assert controls.heightForWidth(200) >= 0
     window.close()
+
+
+def test_tab_into_and_through_table_with_cell_widgets_does_not_select_a_row(qapp) -> None:
+    """Tab and Shift+Tab through a job table leave empty and existing selections untouched."""
+
+    from mufinder.app.selection_snapshot import (
+        SelectionSnapshotPushButton,
+        SelectionSnapshotToolButton,
+    )
+
+    table = create_workflow_table(("Name", "Configure", "Remove"), accessible_name="Jobs")
+    table.setRowCount(3)
+    for row in range(3):
+        table.setItem(row, 0, QTableWidgetItem(f"row {row}"))
+        table.setCellWidget(row, 1, SelectionSnapshotPushButton(f"Configure {row}"))
+        table.setCellWidget(row, 2, SelectionSnapshotToolButton())
+    form = _Form(table)
+    _show(form)
+    try:
+        table.clearSelection()
+        table.selectionModel().clearCurrentIndex()
+        selection_events: list[int] = []
+        table.selectionModel().selectionChanged.connect(lambda *_a: selection_events.append(1))
+
+        # Forward Tab into the table, through row 0's cell buttons, and out.
+        _focus(form.before)
+        assert _tab() is table
+        assert table.selectionModel().selectedRows() == []
+        assert _tab() is table.cellWidget(0, 1)
+        assert table.selectionModel().selectedRows() == []
+        assert _tab() is table.cellWidget(0, 2)
+        assert table.selectionModel().selectedRows() == []
+        assert _tab() is form.after
+        assert table.selectionModel().selectedRows() == []
+        assert selection_events == []
+
+        # Backtab into the table also leaves the selection empty.
+        assert _shift_tab() is table
+        assert table.selectionModel().selectedRows() == []
+        assert selection_events == []
+
+        # Pre-existing selection on row 2 survives Tabbing through row 0's cell controls.
+        table.selectRow(2)
+        table.set_current_cell_keeping_selection(0, 0)
+        selection_events.clear()
+        _focus(form.before)
+        assert _tab() is table
+        assert _tab() is table.cellWidget(0, 1)
+        assert [idx.row() for idx in table.selectionModel().selectedRows()] == [2]
+        assert selection_events == []
+    finally:
+        form.close()

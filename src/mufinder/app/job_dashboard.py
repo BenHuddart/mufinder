@@ -1265,6 +1265,7 @@ class JobDashboard(QWidget):
             return
 
         snapshot_keys = self._job_ids_at_rows(button.selection_snapshot_rows)
+        clicked_job = document.jobs.get(job_id)
 
         # Asked of every selected job before any prompt, in one read of each page's rows.
         with self._deps.job_rows().answering_rows_once():
@@ -1273,6 +1274,16 @@ class JobDashboard(QWidget):
                 for uid in (snapshot_keys if job_id in snapshot_keys else ())
                 if (job := document.jobs.get(uid)) is not None and self.action_applies(kind, job)
             }
+            clicked_applies = (
+                job_id in eligible
+                if job_id in snapshot_keys
+                else (clicked_job is not None and self.action_applies(kind, clicked_job))
+            )
+
+        if not clicked_applies:
+            button.selection_snapshot_rows = ()
+            button.selection_snapshot_key = None
+            return
 
         def eligibility(uid: UUID) -> bool:
             return uid in eligible
@@ -1288,7 +1299,6 @@ class JobDashboard(QWidget):
         # Cancel and Dismiss act immediately, so a single-row click is confirmed
         # here; on a multi-row selection the three-way prompt is the
         # confirmation.
-        clicked_job = document.jobs.get(job_id)
         clicked_row = self._row_for_job_id(job_id)
         clicked_label = (
             self._row_label(clicked_job, clicked_row, badge=True) if clicked_job is not None else ""

@@ -11,10 +11,12 @@ of two states:
 - expanded: as tall as the table needs to show every row, at most
   :data:`TRAY_HEIGHT_SHARE` of the height the tray shares with the page area,
   the table scrolling beyond that. A height the user drags the tray's edge to
-  is kept until the tray is collapsed or expanded again.
+  is kept within the open project across folds, unfolds and emptying/reopening,
+  clamped to the cap if the window shrinks.
 
 Every project starts with the strip alone. If the project starts empty,
-the first job opens the tray. A fold lasts only within the open project.
+the first job opens the tray. A user fold lasts only within the open project;
+a fold the application makes to reveal the page does not count as a user fold.
 
 When the rows need more height than the page's minimum leaves, the page is
 clipped rather than covered: the page stack sits in :class:`ClippablePageArea`,
@@ -509,8 +511,9 @@ class JobDashboardTray(QObject):
         self._folded = False
         # The dashboard lists no jobs; it starts with none until a project is read.
         self._empty = True
-        # The user dragged the tray's edge since it was last collapsed or expanded.
-        self._manual_height = False
+        self._listed_count = 0
+        # The height the user dragged the tray's edge to, kept within this project.
+        self._dragged_height: int | None = None
         # The dock's height when a press on the window's own area (a dock edge) began.
         self._press_height: int | None = None
         # The window's minimum height is held explicitly while the page gives up its own.
@@ -609,6 +612,14 @@ class JobDashboardTray(QObject):
     def reset_for_project(self) -> None:
         """Collapse before showing the dock or filling its rows."""
         self._opening_project = True
+        self._listed_count = 0
+        self._dragged_height = None
+        self._apply_collapsed(True)
+
+    def _collapse_for_page(self) -> None:
+        """Collapse to reveal the page without recording a user fold."""
+        if self._empty or self._collapsed:
+            return
         self._apply_collapsed(True)
 
     def set_dock_seen(self, seen: bool) -> None:
@@ -623,7 +634,6 @@ class JobDashboardTray(QObject):
 
     def _apply_collapsed(self, collapsed: bool) -> None:
         self._collapsed = collapsed
-        self._manual_height = False
         table = self._dashboard.table
         if collapsed:
             focus = QApplication.focusWidget()
@@ -686,17 +696,23 @@ class JobDashboardTray(QObject):
     def refit(self) -> None:
         """Fit the expanded tray to its rows, under the cap, clipping the page if it must.
 
-        After a drag of its edge the tray keeps the dragged height, held under the cap,
-        and while its rows need the room it can still be dragged up to the cap.
+        After a drag of its edge the tray keeps the dragged height (held under
+        the cap) across folds, unfolds and emptying/reopening, and while its
+        rows need the room it can still be dragged up to the cap.
         """
 
         self._refit_timer.stop()
         if self._collapsed or self.dock.isHidden() or not self._window.isVisible():
             return
+        strip = self.dock.minimumSizeHint().height()
         cap = self.height_cap()
         self.dock.setMaximumHeight(cap)
         fitted = min(self.fitted_height(), cap)
-        target = min(self.dock.height(), cap) if self._manual_height else fitted
+        target = (
+            max(strip, min(self._dragged_height, cap))
+            if self._dragged_height is not None
+            else fitted
+        )
         # While the rows need more than the page leaves, the page stays free to be
         # clipped even under a shorter dragged height, so a drag can take the tray
         # back up to its fit: Qt holds a drag to the page's minimum as it happens.
@@ -714,6 +730,8 @@ class JobDashboardTray(QObject):
     def _keep_focus_in_sight(self) -> None:
         """Move focus to the toggle when the tray has come to hide the focused control."""
 
+        if self._collapsed or self.dock.isHidden():
+            return
         focus = QApplication.focusWidget()
         if focus is not None and self._page_area.hides(focus):
             self._focus_strip()
@@ -818,29 +836,41 @@ class JobDashboardTray(QObject):
     def _on_summary_changed(self, counts: Sequence[tuple[str, int]]) -> None:
         # The counts are those of the listed jobs, whatever the state filter shows:
         # a filter that hides every job leaves the tray as it is.
-        empty = sum(count for _word, count in counts) == 0
+        total = sum(count for _word, count in counts)
+        empty = total == 0
         if self._opening_project:
             # Jobs already in the project must not trigger first-job expansion.
             self._opening_project = False
             self._folded = not empty
-        if empty == self._empty:
+            self._empty = empty
+            self._listed_count = total
+            self._sync_toggle()
             return
+        prev_count = self._listed_count
+        self._listed_count = total
+        was_empty = self._empty
         self._empty = empty
-        if (self._folded or empty) != self._collapsed:
-            self._apply_collapsed(self._folded or empty)
-        else:
+        if empty:
+            if not self._collapsed:
+                self._apply_collapsed(True)
+            elif not was_empty:
+                self._sync_toggle()
+            return
+        if not self._folded and self._collapsed and (was_empty or total > prev_count):
+            self._apply_collapsed(False)
+        elif was_empty:
             self._sync_toggle()
 
     def _on_dashboard_action(self, kind: str, _job_ids: object) -> None:
         # Opening a job's page shows the page: all of it, if the tray was cutting it off.
         if kind == "open" and self._page_area.is_clipped():
-            self.set_collapsed(True)
+            self._collapse_for_page()
 
     def _on_focus_changed(self, _old: QWidget | None, new: QWidget | None) -> None:
         # The page does not scroll, so focus on a control the tray hides shows it
         # by collapsing the tray, as opening a job's page does.
         if new is not None and not self._collapsed and self._page_area.hides(new):
-            self.set_collapsed(True)
+            self._collapse_for_page()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
         if watched is self._window:
@@ -854,7 +884,7 @@ class JobDashboardTray(QObject):
                 dragged = self.dock.height() != self._press_height
                 self._press_height = None
                 if dragged and not self._collapsed:
-                    self._manual_height = True
+                    self._dragged_height = self.dock.height()
                 # Also the fit a change during the press was waiting for.
                 self._refit_timer.start()
         return super().eventFilter(watched, event)
