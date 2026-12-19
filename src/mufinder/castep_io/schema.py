@@ -66,7 +66,374 @@ _RETIRED_HELP_RE = re.compile(
 )
 _ENUM_TOKEN_RE = re.compile(r"[A-Za-z0-9_+\-*/.]+")
 _VECTOR_WIDGET_HINTS = frozenset({"int_triplet", "real_vector"})
-_NUMERIC_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_NUMERIC_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$")
+_POWER_OF_TEN_RE = re.compile(r"^10(?:\*\*|\^)[+-]?\d+$")
+_UNIT_TRAILING_PUNCTUATION = ".,;:)]"
+
+#: Case-sensitive physical unit tokens mapped to the UI display form in
+#: ``docs/ui_text.rst``. Kept separate from :data:`CASTEP_UNIT_DISPLAY_TEXT` so
+#: symbols whose casing changes their meaning (``G`` gauss vs ``g`` grams, ``S``
+#: siemens vs ``s`` seconds, ``m`` metres vs ``M``, ``mbar`` vs ``Mbar``, ``A``
+#: angstrom vs the article ``a``) are never aliased across cases.
+CASTEP_EXACT_UNIT_DISPLAY_TEXT: dict[str, str] = {
+    # Single-letter symbols
+    "A": "Å",
+    "m": "m",
+    "s": "s",
+    "S": "S",
+    "g": "g",
+    "G": "G",
+    "K": "K",
+    "N": "N",
+    "J": "J",
+    "V": "V",
+    "C": "C",
+    "T": "T",
+    "D": "D",
+    "e": "e",
+    # Case-sensitive SI prefixes and A/m/s compounds
+    "me": "mₑ",
+    "mm": "mm",
+    "mbar": "mbar",
+    "Mbar": "Mbar",
+    "ms": "ms",
+    "mS": "mS",
+    "MPa": "MPa",
+    "mPa": "mPa",
+    "MHz": "MHz",
+    "mHz": "mHz",
+    "mT": "mT",
+    "mV": "mV",
+    "mN/m": "mN/m",
+    "mJ/m**2": "mJ/m²",
+    "mJ/m^2": "mJ/m²",
+    "m/s": "m/s",
+    "m/s**2": "m/s²",
+    "m/s^2": "m/s²",
+    "m**2/s": "m²/s",
+    "m^2/s": "m²/s",
+    "S/m": "S/m",
+    "A/m": "A/m",
+    "1/m": "m⁻¹",
+    "m-1": "m⁻¹",
+    "m**-1": "m⁻¹",
+    "m^-1": "m⁻¹",
+    "m**2": "m²",
+    "m^2": "m²",
+    "m**3": "m³",
+    "m^3": "m³",
+    "1/m**3": "m⁻³",
+    "1/m^3": "m⁻³",
+    "m**-3": "m⁻³",
+    "m^-3": "m⁻³",
+    "m-3": "m⁻³",
+    "1/s": "s⁻¹",
+    "s-1": "s⁻¹",
+    "s**-1": "s⁻¹",
+    "s^-1": "s⁻¹",
+    "1/A": "Å⁻¹",
+    "A**-1": "Å⁻¹",
+    "A^-1": "Å⁻¹",
+    "A-1": "Å⁻¹",
+    "A**2": "Å²",
+    "A^2": "Å²",
+    "A**3": "Å³",
+    "A^3": "Å³",
+    "1/A**2": "Å⁻²",
+    "A**-2": "Å⁻²",
+    "A^-2": "Å⁻²",
+    "1/A**3": "Å⁻³",
+    "A**-3": "Å⁻³",
+    "A^-3": "Å⁻³",
+    "eV/A": "eV/Å",
+    "meV/A": "meV/Å",
+    "eV/A**2": "eV/Å²",
+    "eV/A^2": "eV/Å²",
+    "eV/A2": "eV/Å²",
+    "eV/A/A": "eV/Å²",
+    "eV/A**3": "eV/Å³",
+    "eV/A^3": "eV/Å³",
+    "eV/A3": "eV/Å³",
+    "V/A": "V/Å",
+    "A/ps": "Å/ps",
+    "A/fs": "Å/fs",
+    "J/m": "J/m",
+    "J/m**2": "J/m²",
+    "J/m^2": "J/m²",
+    "J/m**3": "J/m³",
+    "J/m^3": "J/m³",
+    "N/m": "N/m",
+    "N/m**2": "N/m²",
+    "N/m^2": "N/m²",
+    "V/m": "V/m",
+    "V/m**2": "V/m²",
+    "V/m^2": "V/m²",
+    "C*m": "C·m",
+    "C/m**2": "C/m²",
+    "C/m^2": "C/m²",
+    "J/T": "J/T",
+    "J/mol": "J/mol",
+    "J/mol/K": "J/(mol·K)",
+}
+
+#: Case-insensitive CASTEP physical unit tokens (in lower case) mapped to the UI
+#: display form in ``docs/ui_text.rst``. Shared between :func:`_infer_unit`
+#: (which accepts only tokens listed here or in
+#: :data:`CASTEP_EXACT_UNIT_DISPLAY_TEXT`, leaving unrecognised or dimensionless
+#: tokens unset) and ``mufinder.castep_io.gui_metadata``.
+CASTEP_UNIT_DISPLAY_TEXT: dict[str, str] = {
+    # Length
+    "ang": "Å",
+    "angstrom": "Å",
+    "angstroms": "Å",
+    "bohr": "bohr",
+    "bohrs": "bohr",
+    "a0": "bohr",
+    "cm": "cm",
+    "um": "μm",
+    "nm": "nm",
+    "pm": "pm",
+    # Area and volume
+    "ang**2": "Å²",
+    "ang^2": "Å²",
+    "ang2": "Å²",
+    "ang**3": "Å³",
+    "ang^3": "Å³",
+    "ang3": "Å³",
+    "bohr**2": "bohr²",
+    "bohr^2": "bohr²",
+    "bohr2": "bohr²",
+    "a0**2": "bohr²",
+    "a0^2": "bohr²",
+    "bohr**3": "bohr³",
+    "bohr^3": "bohr³",
+    "bohr3": "bohr³",
+    "a0**3": "bohr³",
+    "a0^3": "bohr³",
+    "cm**2": "cm²",
+    "cm^2": "cm²",
+    "cm**3": "cm³",
+    "cm^3": "cm³",
+    "nm**2": "nm²",
+    "nm^2": "nm²",
+    "nm**3": "nm³",
+    "nm^3": "nm³",
+    # Inverse length, area and volume
+    "1/ang": "Å⁻¹",
+    "ang**-1": "Å⁻¹",
+    "ang^-1": "Å⁻¹",
+    "ang-1": "Å⁻¹",
+    "1/angstrom": "Å⁻¹",
+    "angstrom**-1": "Å⁻¹",
+    "angstrom^-1": "Å⁻¹",
+    "angstrom-1": "Å⁻¹",
+    "invang": "Å⁻¹",
+    "1/bohr": "bohr⁻¹",
+    "bohr**-1": "bohr⁻¹",
+    "bohr^-1": "bohr⁻¹",
+    "bohr-1": "bohr⁻¹",
+    "1/a0": "bohr⁻¹",
+    "a0**-1": "bohr⁻¹",
+    "a0^-1": "bohr⁻¹",
+    "a0-1": "bohr⁻¹",
+    "invbohr": "bohr⁻¹",
+    "cm-1": "cm⁻¹",
+    "cm**-1": "cm⁻¹",
+    "cm^-1": "cm⁻¹",
+    "1/cm": "cm⁻¹",
+    "nm-1": "nm⁻¹",
+    "nm**-1": "nm⁻¹",
+    "nm^-1": "nm⁻¹",
+    "1/nm": "nm⁻¹",
+    "pm-1": "pm⁻¹",
+    "pm**-1": "pm⁻¹",
+    "pm^-1": "pm⁻¹",
+    "1/pm": "pm⁻¹",
+    "1/ang**2": "Å⁻²",
+    "1/ang^2": "Å⁻²",
+    "ang**-2": "Å⁻²",
+    "ang^-2": "Å⁻²",
+    "ang-2": "Å⁻²",
+    "1/bohr**2": "bohr⁻²",
+    "1/bohr^2": "bohr⁻²",
+    "bohr**-2": "bohr⁻²",
+    "bohr^-2": "bohr⁻²",
+    "bohr-2": "bohr⁻²",
+    "1/ang**3": "Å⁻³",
+    "1/ang^3": "Å⁻³",
+    "ang**-3": "Å⁻³",
+    "ang^-3": "Å⁻³",
+    "ang-3": "Å⁻³",
+    "1/bohr**3": "bohr⁻³",
+    "1/bohr^3": "bohr⁻³",
+    "bohr**-3": "bohr⁻³",
+    "bohr^-3": "bohr⁻³",
+    "bohr-3": "bohr⁻³",
+    "1/a0**3": "bohr⁻³",
+    "a0**-3": "bohr⁻³",
+    "a0^-3": "bohr⁻³",
+    "1/cm**3": "cm⁻³",
+    "1/cm^3": "cm⁻³",
+    "cm**-3": "cm⁻³",
+    "cm^-3": "cm⁻³",
+    "cm-3": "cm⁻³",
+    # Energy
+    "ev": "eV",
+    "mev": "meV",
+    "kev": "keV",
+    "ha": "Ha",
+    "hartree": "Ha",
+    "hartrees": "Ha",
+    "mha": "mHa",
+    "ry": "Ry",
+    "rydberg": "Ry",
+    "rydbergs": "Ry",
+    "mry": "mRy",
+    "kj": "kJ",
+    "erg": "erg",
+    "kcal/mol": "kcal/mol",
+    "kj/mol": "kJ/mol",
+    "ev/atom": "eV/atom",
+    "mev/atom": "meV/atom",
+    "ha/atom": "Ha/atom",
+    # Force (energy per length)
+    "ev/ang": "eV/Å",
+    "ev/angstrom": "eV/Å",
+    "mev/ang": "meV/Å",
+    "ha/bohr": "Ha/bohr",
+    "hartree/bohr": "Ha/bohr",
+    "ha/a0": "Ha/bohr",
+    "ry/bohr": "Ry/bohr",
+    "ev/bohr": "eV/bohr",
+    "nn": "nN",
+    "pn": "pN",
+    "dyn": "dyn",
+    # Energy per area / force constant / spring constant
+    "ev/ang**2": "eV/Å²",
+    "ev/ang^2": "eV/Å²",
+    "ev/ang2": "eV/Å²",
+    "ev/ang/ang": "eV/Å²",
+    "ev/angstrom**2": "eV/Å²",
+    "ev/angstrom^2": "eV/Å²",
+    "mev/ang**2": "meV/Å²",
+    "mev/ang^2": "meV/Å²",
+    "ha/bohr**2": "Ha/bohr²",
+    "ha/bohr^2": "Ha/bohr²",
+    "ha/bohr/bohr": "Ha/bohr²",
+    "hartree/bohr**2": "Ha/bohr²",
+    "hartree/bohr^2": "Ha/bohr²",
+    "ry/bohr**2": "Ry/bohr²",
+    "ry/bohr^2": "Ry/bohr²",
+    "erg/cm**2": "erg/cm²",
+    "erg/cm^2": "erg/cm²",
+    "dyn/cm": "dyn/cm",
+    # Pressure / stress / energy density
+    "gpa": "GPa",
+    "kpa": "kPa",
+    "pa": "Pa",
+    "bar": "bar",
+    "kbar": "kbar",
+    "atm": "atm",
+    "ev/ang**3": "eV/Å³",
+    "ev/ang^3": "eV/Å³",
+    "ev/ang3": "eV/Å³",
+    "ha/bohr**3": "Ha/bohr³",
+    "ha/bohr^3": "Ha/bohr³",
+    "hartree/bohr**3": "Ha/bohr³",
+    "hartree/bohr^3": "Ha/bohr³",
+    "ry/bohr**3": "Ry/bohr³",
+    "ry/bohr^3": "Ry/bohr³",
+    "dyn/cm**2": "dyn/cm²",
+    "dyn/cm^2": "dyn/cm²",
+    # Time, frequency and kinematics
+    "fs": "fs",
+    "ps": "ps",
+    "ns": "ns",
+    "us": "μs",
+    "aut": "aut",
+    "hz": "Hz",
+    "khz": "kHz",
+    "ghz": "GHz",
+    "thz": "THz",
+    "1/ps": "ps⁻¹",
+    "ps-1": "ps⁻¹",
+    "ps**-1": "ps⁻¹",
+    "ps^-1": "ps⁻¹",
+    "1/fs": "fs⁻¹",
+    "fs-1": "fs⁻¹",
+    "fs**-1": "fs⁻¹",
+    "fs^-1": "fs⁻¹",
+    "1/us": "μs⁻¹",
+    "us-1": "μs⁻¹",
+    "us**-1": "μs⁻¹",
+    "us^-1": "μs⁻¹",
+    "1/aut": "aut⁻¹",
+    "aut-1": "aut⁻¹",
+    "aut**-1": "aut⁻¹",
+    "aut^-1": "aut⁻¹",
+    "ang/ps": "Å/ps",
+    "ang/fs": "Å/fs",
+    "bohr/aut": "bohr/aut",
+    "bohr/ps": "bohr/ps",
+    "bohr/fs": "bohr/fs",
+    "cm/s": "cm/s",
+    "ang/ps**2": "Å/ps²",
+    "ang/ps^2": "Å/ps²",
+    "ang/fs**2": "Å/fs²",
+    "ang/fs^2": "Å/fs²",
+    "ang**2/ps": "Å²/ps",
+    "ang^2/ps": "Å²/ps",
+    "ang**2/fs": "Å²/fs",
+    "ang^2/fs": "Å²/fs",
+    "cm**2/s": "cm²/s",
+    "cm^2/s": "cm²/s",
+    # Mass, temperature and angle
+    "amu": "amu",
+    "da": "Da",
+    "m_e": "mₑ",
+    "kg": "kg",
+    "kelvin": "K",
+    "ev/k": "eV/K",
+    "cal/mol/k": "cal/(mol·K)",
+    "deg": "°",
+    "degree": "°",
+    "degrees": "°",
+    "rad": "rad",
+    "radian": "rad",
+    "radians": "rad",
+    # Electric, magnetic and spectroscopy
+    "v/ang": "V/Å",
+    "v/cm": "V/cm",
+    "v/ang**2": "V/Å²",
+    "v/ang^2": "V/Å²",
+    "ev/ang/e": "eV/(Å·e)",
+    "ha/bohr/e": "Ha/(bohr·e)",
+    "debye": "D",
+    "e*ang": "e·Å",
+    "e*bohr": "e·bohr",
+    "e/ang**2": "e/Å²",
+    "e/ang^2": "e/Å²",
+    "e/ang**3": "e/Å³",
+    "e/ang^3": "e/Å³",
+    "e/bohr**2": "e/bohr²",
+    "e/bohr^2": "e/bohr²",
+    "e/bohr**3": "e/bohr³",
+    "e/bohr^3": "e/bohr³",
+    "ev*ang**6": "eV·Å⁶",
+    "ev*ang^6": "eV·Å⁶",
+    "ha*bohr**6": "Ha·bohr⁶",
+    "ha*bohr^6": "Ha·bohr⁶",
+    "ut": "μT",
+    "gauss": "G",
+    "oe": "Oe",
+    "mub": "μB",
+    "mu_b": "μB",
+    "bohr_mag": "μB",
+    "hbar": "ħ",
+    "ppm": "ppm",
+    "%": "%",
+    "percent": "%",
+}
 
 #: Acronyms and single-letter scientific symbols kept uppercase in CASTEP
 #: keyword display labels (both generated by :func:`_humanize` and checked
@@ -361,11 +728,11 @@ def _parse_default_value(docstring: str, *, value_type: str, option_type: str) -
         token = line.split()[0].strip(".,")
         return token.upper()
     if value_type in {"int", "float", "physical"}:
-        token = line.split()[0].strip(".,")
+        token = line.split()[0].rstrip(".,")
         if _NUMERIC_RE.match(token):
             if value_type == "int" and token.lstrip("+-").isdigit():
                 return int(token)
-            return float(token)
+            return float(token.replace("d", "e").replace("D", "e"))
     if option_type == "String" and value_type == "text":
         if line.startswith("("):
             # A tuple such as "(0, 0, 0)" is no single word to start a text editor at.
@@ -375,16 +742,79 @@ def _parse_default_value(docstring: str, *, value_type: str, option_type: str) -
     return None
 
 
+def _recognized_unit_token(raw: str) -> str | None:
+    """Return a clean CASTEP unit token when ``raw`` is a recognised unit, else ``None``.
+
+    Strips trailing sentence punctuation (or matching parentheses around a
+    multi-character unit), matches case-sensitive symbols before case-insensitive
+    aliases, and rejects dimensionless markers, keyword names and prose words.
+    """
+
+    token = raw.strip()
+    if token.startswith("(") and token.endswith(")"):
+        inner = token[1:-1].strip(_UNIT_TRAILING_PUNCTUATION)
+        if len(inner) < 2:
+            return None
+        token = inner
+    else:
+        token = token.rstrip(_UNIT_TRAILING_PUNCTUATION)
+    if not token:
+        return None
+    if token in CASTEP_EXACT_UNIT_DISPLAY_TEXT or token.lower() in CASTEP_UNIT_DISPLAY_TEXT:
+        return token
+    return None
+
+
+def _unit_after_number(tokens: list[str], *, start_index: int = 0) -> str | None:
+    """Return the recognised unit immediately following a numeric value in ``tokens``."""
+
+    index = start_index
+    if index >= len(tokens):
+        return None
+    if not (_NUMERIC_RE.match(tokens[index]) or _POWER_OF_TEN_RE.match(tokens[index])):
+        return None
+    next_index = index + 1
+    if (
+        next_index + 1 < len(tokens)
+        and tokens[next_index].lower() in {"x", "*", "×"}
+        and _POWER_OF_TEN_RE.match(tokens[next_index + 1])
+    ):
+        next_index += 2
+    if next_index >= len(tokens):
+        return None
+    return _recognized_unit_token(tokens[next_index])
+
+
+def _split_assignment_tokens(line: str) -> list[str]:
+    """Tokenise an ``Example:`` line, splitting a ``KEY:value`` or ``KEY=value`` lead."""
+
+    tokens: list[str] = []
+    for raw in line.strip().split():
+        if not tokens and (":" in raw or "=" in raw):
+            parts = [part for part in re.split(r"[:=]", raw) if part]
+            tokens.extend(parts)
+        else:
+            tokens.append(raw)
+    return tokens
+
+
 def _infer_unit(docstring: str, option_type: str) -> str | None:
     if option_type != "Physical":
         return None
-    for line in docstring.splitlines():
-        if "Default value" in line or "Example:" in line:
-            tokens = line.strip().split()
-            if len(tokens) >= 2:
-                candidate = tokens[-1].strip(".,")
-                if candidate and any(char.isalpha() for char in candidate):
-                    return candidate
+    default_match = _DEFAULT_VALUE_RE.search(docstring)
+    if default_match:
+        default_line = default_match.group(1).strip().splitlines()[0].strip()
+        unit = _unit_after_number(default_line.split())
+        if unit is not None:
+            return unit
+    example = _extract_example(docstring)
+    if example:
+        for line in example.splitlines():
+            tokens = _split_assignment_tokens(line)
+            for index in range(len(tokens)):
+                unit = _unit_after_number(tokens, start_index=index)
+                if unit is not None:
+                    return unit
     return None
 
 

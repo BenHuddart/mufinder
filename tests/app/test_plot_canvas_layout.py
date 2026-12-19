@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QDialog, QSizePolicy, QVBoxLayout, QWidget
 import pytest
 
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
+from mufinder.app.convergence_overview_widget import ConvergenceOverviewWidget
 from mufinder.app.convergence_types import SweepPointRunState
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.energy_barriers_hop_card import HopCardLine, HopCardModel
@@ -258,6 +259,56 @@ def _convergence_examiner() -> QDialog:
     return ConvergenceExaminerDialog(states, num_atoms=2)
 
 
+def _convergence_overview() -> QDialog:
+    dialog = QDialog()
+    page = ConvergenceOverviewWidget(dialog)
+    QVBoxLayout(dialog).addWidget(page)
+    lattice = [[4.695, 0.0, 0.0], [0.0, 4.695, 0.0], [0.0, 0.0, 3.179]]
+    page.set_cutoff_panel(
+        summary_rows=[
+            ("Project default", "600 eV"),
+            ("Functional", "PBE"),
+            ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
+        ],
+        snapshot={
+            "default_value": 600.0,
+            "sweep_name": "Sweep 1",
+            "plot_data": {
+                "cutoffs": [300.0, 400.0, 500.0, 600.0, 700.0],
+                "energies": [-100.0, -101.5, -101.8, -101.85, -101.86],
+                "forces": [0.61, 0.21, 0.08, 0.03, 0.01],
+                "energy_threshold": 0.001,
+                "force_threshold": 0.05,
+                "num_atoms": 6,
+            },
+        },
+        placeholder_message="unused",
+    )
+    page.set_kpoint_panel(
+        summary_rows=[
+            ("Project default", "4×4×6"),
+            ("Cutoff default", "600 eV"),
+            ("Functional", "PBE"),
+            ("Criteria", "ΔE ≤ 0.001 eV/atom, ΔF ≤ 0.05 eV/Å"),
+        ],
+        snapshot={
+            "default_value": [4, 4, 6],
+            "sweep_name": "Sweep 1",
+            "lattice_vectors": lattice,
+            "plot_data": {
+                "cutoffs": [12.0, 36.0, 96.0, 180.0, 288.0],
+                "energies": [-100.0, -100.2, -100.23, -100.231, -100.2311],
+                "forces": [0.045, 0.01, 0.002, 0.001, 0.001],
+                "energy_threshold": 0.001,
+                "force_threshold": 0.05,
+                "num_atoms": 6,
+            },
+        },
+        placeholder_message="unused",
+    )
+    return dialog
+
+
 def _geometry_progress() -> QDialog:
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "geometry" / "Si2_bfgs.castep"
     return GeometryProgressDialog("Si2", parse_geometry_progress(fixture))
@@ -414,6 +465,7 @@ PLOT_DIALOGS: dict[str, Callable[[], QWidget]] = {
     "magnetic-field-results-distribution": _field_results_distribution,
     "magnetic-texture-magnitude-map": _texture_magnitude_map,
     "convergence-examiner": _convergence_examiner,
+    "convergence-overview": _convergence_overview,
     "geometry-progress": _geometry_progress,
     "polarisation-results": _polarisation_results_dialog,
     "uep-potential": _uep_potential,
