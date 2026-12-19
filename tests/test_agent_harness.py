@@ -5407,8 +5407,7 @@ def _has_time_sleep_call(tree: ast.Module) -> bool:
 
 
 _TIME_SLEEP_CALL_RE = re.compile(r"\btime\s*\.\s*sleep\s*\(")
-_FROM_TIME_IMPORT_RE = re.compile(r"\bfrom\s+time\s+import\b")
-_IMPORT_TIME_AS_RE = re.compile(r"\bimport\s+time\s+as\b")
+_TIME_IDENT_RE = re.compile(r"\btime\b")
 
 
 def _source_calls_time_sleep(
@@ -5423,7 +5422,7 @@ def _source_calls_time_sleep(
         return False
     if _TIME_SLEEP_CALL_RE.search(cleaned):
         return True
-    if _FROM_TIME_IMPORT_RE.search(cleaned) or _IMPORT_TIME_AS_RE.search(cleaned):
+    if _TIME_IDENT_RE.search(cleaned):
         tree = _parse_file(path) if path is not None else _parse(source)
         return _has_time_sleep_call(tree)
     return False
@@ -5433,6 +5432,7 @@ def test_time_sleep_scanner_flags_direct_and_imported_sleep_and_ignores_strings(
     assert _source_calls_time_sleep("import time\ntime.sleep(0.01)\n") is True
     assert _source_calls_time_sleep("from time import sleep as snooze\nsnooze(0.1)\n") is True
     assert _source_calls_time_sleep("import time as clock\nclock.sleep(0.1)\n") is True
+    assert _source_calls_time_sleep("import os, time as clock\nclock.sleep(0.1)\n") is True
     assert _source_calls_time_sleep('script = "import time; time.sleep(10)"\n') is False
     assert _source_calls_time_sleep("from time import sleep as snooze\n# snooze(0.1)\n") is False
 

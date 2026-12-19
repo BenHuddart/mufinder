@@ -87,7 +87,9 @@ def test_constants_are_codata_2022() -> None:
         "MUON_MASS_AMU",
         "MUON_MASS_KG",
     ):
-        assert getattr(constants, name) == pytest.approx(getattr(codata, name), rel=1e-12), name
+        assert getattr(constants, name) == pytest.approx(
+            getattr(codata, name), rel=1e-12, abs=0.0
+        ), name
 
 
 def test_modules_derive_their_factors_from_the_home() -> None:
