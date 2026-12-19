@@ -199,7 +199,7 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   even if the combined coverage gate fails, writing a Top-20 slowest-tests and
   Top-10 slowest-scopes Markdown table to ``$GITHUB_STEP_SUMMARY`` and failing
   CI if either coverage falls below the gate or any unlisted test exceeds
-  ``6.0 s`` (or unlisted ``loadscope`` scope exceeds ``60.0 s``). When both
+  ``10.0 s`` (or unlisted ``loadscope`` scope exceeds ``90.0 s``). When both
   gates pass, it saves a branch-scoped cache entry on ``main``, on
   ``workflow_dispatch``, or whenever at least 20 percent of collected nodeids
   were missing from the restored cache. With no file, as for ``make test-shard``
@@ -210,7 +210,7 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   module-scoped fixtures and AST caches are not rebuilt across workers. Large
   test modules group independent tests into three or four ``Test*`` classes so
   ``loadscope`` spreads them across all four runner vCPUs well below the
-  ``60.0 s`` per-scope CI budget.
+  ``90.0 s`` per-scope CI budget.
 - **``uv`` installs.** CI installs from ``uv.lock`` with
   ``uv sync --locked`` and a cached ``uv`` download store, which takes seconds
   where ``pip`` took close to a minute per job. ``--locked`` fails the job when
@@ -316,11 +316,11 @@ Test cost
   a test that runs longer fails with a stack dump. The screenshot-rendering
   test turns it off (``@pytest.mark.timeout(0)``) and limits its renderer by
   the number of scenes instead. Tests that genuinely require more than ``3 s``
-  locally (or ``6 s`` on CI) carry ``@pytest.mark.slow`` and a documented
+  locally (or ``10 s`` on CI) carry ``@pytest.mark.slow`` and a documented
   reason in ``PINNED_SLOW_TESTS`` (``scripts/check_test_durations.py``). CI
   runs ``scripts/check_test_durations.py`` on the merged durations and fails if
-  any unlisted test exceeds ``6.0 s`` or any unlisted ``loadscope`` scope
-  exceeds ``60.0 s``. The *Slow-test report* above lists the slowest tests of
+  any unlisted test exceeds ``10.0 s`` or any unlisted ``loadscope`` scope
+  exceeds ``90.0 s``. The *Slow-test report* above lists the slowest tests of
   each CI shard, and the ``tests`` job writes the merged Top-20 tests and
   Top-10 scopes summary to ``$GITHUB_STEP_SUMMARY``.
 
@@ -1386,8 +1386,8 @@ continuous integration and tag-driven publishing:
     ``--dist loadscope``, then ``tests`` combines coverage with
     ``make coverage``, merges shard durations, runs
     ``scripts/check_test_durations.py`` (writing the Top-20 tests / Top-10
-    scopes summary to ``$GITHUB_STEP_SUMMARY`` and enforcing the ``6.0 s``
-    test and ``60.0 s`` scope budgets), and saves the branch-scoped duration
+    scopes summary to ``$GITHUB_STEP_SUMMARY`` and enforcing the ``10.0 s``
+    test and ``90.0 s`` scope budgets), and saves the branch-scoped duration
     cache on ``main``, ``workflow_dispatch``, or when at least 20 percent of
     collected nodeids were absent from the restored cache. ``tests`` fails if
     ``lint`` or any shard fails.

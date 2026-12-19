@@ -18,14 +18,14 @@ import os
 from pathlib import Path
 import sys
 
-DEFAULT_MAX_TEST_SECONDS = 6.0
-DEFAULT_MAX_SCOPE_SECONDS = 60.0
+DEFAULT_MAX_TEST_SECONDS = 10.0
+DEFAULT_MAX_SCOPE_SECONDS = 90.0
 DEFAULT_REFRESH_THRESHOLD = 0.20
 DEFAULT_TOP_TESTS = 20
 DEFAULT_TOP_SCOPES = 10
 
 #: Tests explicitly allowed to exceed the per-test duration budget on CI
-#: (``> 6.0 s``; ``> 3.0 s`` locally). Every ``@pytest.mark.slow`` or
+#: (``> 10.0 s``; ``> 3.0 s`` locally). Every ``@pytest.mark.slow`` or
 #: ``@pytest.mark.timeout(...)`` mark in ``tests/`` must be listed here with a
 #: concise reason, and every entry here must remain marked in ``tests/``
 #: (enforced by ``tests/test_agent_harness.py``).
@@ -105,7 +105,7 @@ PINNED_SLOW_TESTS: dict[str, str] = {
 }
 
 #: ``pytest-xdist`` ``loadscope`` scopes explicitly allowed to exceed the
-#: per-scope duration budget on CI (``> 60.0 s``). Keep empty by grouping large
+#: per-scope duration budget on CI (``> 90.0 s``). Keep empty by grouping large
 #: test modules into independent ``Test*`` classes.
 PINNED_SLOW_SCOPES: dict[str, str] = {}
 

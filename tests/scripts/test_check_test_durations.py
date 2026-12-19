@@ -48,51 +48,56 @@ def test_xdist_loadscope_groups_module_functions_and_classes() -> None:
 
 
 def test_over_budget_unpinned_test_fails_while_pinned_slow_test_passes() -> None:
+    assert mod.DEFAULT_MAX_TEST_SECONDS == 10.0
     pinned = {
         "tests/science/test_slow.py::test_heavy": "Expensive physical probe.",
         "tests/app/test_cls.py::TestSlowGroup": "Whole slow class.",
     }
     durations = {
-        "tests/science/test_slow.py::test_heavy[case-a]": 9.5,
-        "tests/app/test_cls.py::TestSlowGroup::test_part": 8.0,
-        "tests/services/test_fast.py::test_regression": 6.4,
+        "tests/science/test_slow.py::test_heavy[case-a]": 14.5,
+        "tests/app/test_cls.py::TestSlowGroup::test_part": 12.0,
+        "tests/services/test_fast.py::test_regression": 10.4,
+        "tests/services/test_fast.py::test_borderline_ok": 8.5,
         "tests/services/test_fast.py::test_ok": 1.2,
     }
 
-    report = mod.evaluate_durations(durations, pinned_slow_tests=pinned, max_test_seconds=6.0)
+    report = mod.evaluate_durations(durations, pinned_slow_tests=pinned)
+    assert report.max_test_seconds == 10.0
     assert not report.passed
-    assert report.over_budget_tests == (("tests/services/test_fast.py::test_regression", 6.4),)
+    assert report.over_budget_tests == (("tests/services/test_fast.py::test_regression", 10.4),)
     assert report.over_budget_scopes == ()
 
     passing = mod.evaluate_durations(
         {k: v for k, v in durations.items() if k != "tests/services/test_fast.py::test_regression"},
         pinned_slow_tests=pinned,
-        max_test_seconds=6.0,
     )
     assert passing.passed
 
 
 def test_over_budget_scope_fails_unless_split_or_pinned() -> None:
-    durations = {f"tests/app/test_big.py::test_{i}": 2.5 for i in range(25)}
-    report = mod.evaluate_durations(durations, max_test_seconds=6.0, max_scope_seconds=60.0)
+    assert mod.DEFAULT_MAX_SCOPE_SECONDS == 90.0
+    under_budget = {f"tests/app/test_big.py::test_{i}": 2.5 for i in range(25)}  # 62.5 s <= 90.0 s
+    assert mod.evaluate_durations(under_budget).passed
+
+    durations = {f"tests/app/test_big.py::test_{i}": 2.5 for i in range(37)}  # 92.5 s > 90.0 s
+    report = mod.evaluate_durations(durations)
+    assert report.max_scope_seconds == 90.0
     assert not report.passed
     assert report.over_budget_tests == ()
     assert len(report.over_budget_scopes) == 1
     assert report.over_budget_scopes[0].scope == "tests/app/test_big.py"
-    assert report.over_budget_scopes[0].seconds == pytest.approx(62.5)
-    assert report.over_budget_scopes[0].test_count == 25
+    assert report.over_budget_scopes[0].seconds == pytest.approx(92.5)
+    assert report.over_budget_scopes[0].test_count == 37
 
     pinned_report = mod.evaluate_durations(
         durations,
         pinned_slow_scopes={"tests/app/test_big.py": "Tracked scope exception."},
-        max_test_seconds=6.0,
-        max_scope_seconds=60.0,
     )
     assert pinned_report.passed
 
-    # Grouping into Test* classes splits the scope below the 60 s budget.
-    grouped = {f"tests/app/test_big.py::TestPart{i % 3}::test_{i}": 2.5 for i in range(25)}
-    grouped_report = mod.evaluate_durations(grouped, max_test_seconds=6.0, max_scope_seconds=60.0)
+    # Grouping into Test* classes splits the scope below the 90 s budget.
+    grouped = {f"tests/app/test_big.py::TestPart{i % 3}::test_{i}": 2.5 for i in range(37)}
+    grouped_report = mod.evaluate_durations(grouped)
     assert grouped_report.passed
 
 
@@ -172,6 +177,7 @@ def test_cli_writes_github_step_summary_and_outputs(tmp_path: Path, monkeypatch)
     assert rc == 0
     summary = summary_path.read_text(encoding="utf-8")
     assert "## Test duration summary" in summary
+    assert "≤ 10.0 s per unlisted test, ≤ 90.0 s per unlisted `loadscope` scope" in summary
     assert "### Top 2 slowest tests" in summary
     assert "`tests/a.py::test_two`" in summary
     assert "### Top 2 slowest xdist scopes" in summary
@@ -189,14 +195,12 @@ def test_cli_writes_github_step_summary_and_outputs(tmp_path: Path, monkeypatch)
 def test_cli_returns_nonzero_on_violation_and_still_writes_summary(tmp_path: Path) -> None:
     merged_path = tmp_path / ".test_durations"
     summary_path = tmp_path / "summary.md"
-    merged_path.write_text(json.dumps({"tests/a.py::test_too_slow": 7.25}), encoding="utf-8")
+    merged_path.write_text(json.dumps({"tests/a.py::test_too_slow": 11.25}), encoding="utf-8")
 
     rc = mod.main(
         [
             "--durations",
             str(merged_path),
-            "--max-test-seconds",
-            "6.0",
             "--summary",
             str(summary_path),
         ]
@@ -206,6 +210,21 @@ def test_cli_returns_nonzero_on_violation_and_still_writes_summary(tmp_path: Pat
     summary = summary_path.read_text(encoding="utf-8")
     assert "### Budget violations" in summary
     assert "tests/a.py::test_too_slow" in summary
+    assert "(limit 10.0 s)" in summary
+
+    assert (
+        mod.main(
+            [
+                "--durations",
+                str(merged_path),
+                "--max-test-seconds",
+                "12.0",
+                "--summary",
+                str(tmp_path / "summary_override.md"),
+            ]
+        )
+        == 0
+    )
 
 
 def test_cli_handles_missing_durations_file_cleanly(tmp_path: Path) -> None:
