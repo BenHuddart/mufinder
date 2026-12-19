@@ -998,22 +998,39 @@ class TestConvergenceExaminerHoverAndPopOut:
         assert hover_at(pixel(125.0) + 10) == "Grid: 5×5×5"
 
     def test_convergence_examiner_hover_note_keeps_its_place_beside_the_point(self, qapp) -> None:
-        """A note with room sits 10 points up and right of its point, at either end of the axis."""
+        """A note with room sits 10 points up and right; near the legend it flips left."""
 
         dialog = _six_grid_kpoint_sweep()
-        dialog.show()
-        dialog._run_analysis()
-        plotted = dialog._plotted["energy"]
-        for count in (1.0, 216.0):
-            _move_mouse(dialog, dialog._energy_ax, count)
+        try:
+            dialog.show()
+            dialog._run_analysis()
+            plotted = dialog._plotted["energy"]
+            legend = dialog._energy_ax.get_legend()
+
+            _move_mouse(dialog, dialog._energy_ax, 1.0)
             dialog._canvas.draw()
             note = dialog._hover_annotation
             assert note.get_visible()
             assert note.axes is dialog._energy_ax
-            assert note.xy == (count, plotted[count])
+            assert note.xy == (1.0, plotted[1.0])
             assert note.get_anncoords() == "offset points"
             assert tuple(note.get_position()) == HOVER_NOTE_OFFSET == (10, 10)
             assert note.get_horizontalalignment() == "left"
+
+            _move_mouse(dialog, dialog._energy_ax, 216.0)
+            dialog._canvas.draw()
+            renderer = dialog._canvas.get_renderer()
+            note = dialog._hover_annotation
+            note_box = hover_note_box(note, renderer)
+            legend_box = legend.get_window_extent(renderer)
+            point_x, _point_y = dialog._energy_ax.transData.transform((216.0, plotted[216.0]))
+            assert note.get_visible()
+            assert note.xy == (216.0, plotted[216.0])
+            assert note_box.x1 < point_x
+            assert note_box.x1 < legend_box.x0
+            assert not note_box.overlaps(legend_box)
+        finally:
+            dialog.close()
 
     @pytest.mark.parametrize(
         ("kind", "stress"),
@@ -1105,41 +1122,45 @@ class TestConvergenceExaminerHoverAndPopOut:
         finally:
             dialog.close()
 
-    def test_convergence_examiner_last_kpoint_note_is_drawn_over_the_legend(
-        self, qapp, monkeypatch
+    @pytest.mark.parametrize(
+        ("kind", "stress"),
+        [("cutoff", False), ("cutoff", True), ("kpoint", False)],
+        ids=["cutoff", "cutoff-stress", "kpoint"],
+    )
+    def test_convergence_examiner_rightmost_hover_note_clears_the_legend(
+        self, designed_text_scale, kind, stress
     ) -> None:
-        """At the minimum size the finest grid's note reaches the legend and is drawn over it."""
+        """Hovering the rightmost point flips the tooltip left so it never overlaps the legend."""
 
-        dialog = _cof2_examiner("kpoint")
+        qapp = designed_text_scale
+        dialog = _cof2_examiner(kind, stress=stress)
         try:
             dialog.show()
             dialog.resize(880, 646)
             _settle(qapp)
+            dialog._include_stress.setChecked(stress)
             dialog._run_button.click()
             _settle(qapp)
-            axes = dialog._energy_ax
-            line, _index, _count, x, y = _series_points(axes)[-1]
-            _hover_point(dialog, axes, x, y)
-            note = dialog._hover_annotation
-            legend = axes.get_legend()
-            dialog._canvas.draw()
-            renderer = dialog._canvas.get_renderer()
-            assert hover_note_box(note, renderer).overlaps(legend.get_window_extent(renderer))
-
-            drawn: list[object] = []
-            for artist in (note, legend):
-                original = artist.draw
-                monkeypatch.setattr(
-                    artist,
-                    "draw",
-                    lambda renderer, _artist=artist, _draw=original: (
-                        drawn.append(_artist),
-                        _draw(renderer),
-                    ),
-                )
-            dialog._canvas.draw()
-
-            assert drawn == [legend, note]
+            for axes, legend_axes in (
+                (dialog._energy_ax, dialog._energy_ax),
+                (dialog._force_ax, dialog._force_ax),
+                *(
+                    ((dialog._stress_ax, dialog._force_ax),)
+                    if dialog._stress_ax is not None
+                    else ()
+                ),
+            ):
+                _line, _index, _count, x, y = _series_points(axes)[-1]
+                _hover_point(dialog, axes, x, y)
+                note = dialog._hover_annotation
+                legend = legend_axes.get_legend()
+                dialog._canvas.draw()
+                renderer = dialog._canvas.get_renderer()
+                note_box = hover_note_box(note, renderer)
+                legend_box = legend.get_window_extent(renderer)
+                assert box_inside(note_box, dialog._figure.bbox)
+                assert note_box.x1 < legend_box.x0
+                assert not note_box.overlaps(legend_box)
         finally:
             dialog.close()
 

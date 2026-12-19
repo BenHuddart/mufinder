@@ -38,7 +38,12 @@ from mufinder.app.convergence_display import (
     format_default_criteria,
     format_kpoint_grid,
 )
-from mufinder.app.theme import refresh_widget_style, style_hint_text, style_warning_text
+from mufinder.app.theme import (
+    form_spacing,
+    refresh_widget_style,
+    style_hint_text,
+    style_warning_text,
+)
 
 _NOT_SET = "Not set"
 
@@ -234,6 +239,8 @@ class ProjectDefaultsDialog(QDialog):
         if summary.cutoff_energy is not None:
             self._cutoff_value.setText(f"{float(summary.cutoff_energy):.8g}")
         cutoff_row = QHBoxLayout()
+        cutoff_row.setContentsMargins(0, 0, 0, 0)
+        cutoff_row.setSpacing(form_spacing())
         cutoff_row.addWidget(self._cutoff_value, 1)
         cutoff_row.addWidget(QLabel("eV"))
         self._cutoff_detail = QLabel()

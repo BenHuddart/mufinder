@@ -82,6 +82,9 @@ HOVER_NOTE_OFFSET: tuple[float, float] = (10.0, 10.0)
 HOVER_NOTE_ZORDER = 1000.0
 """Drawing order of a hover note: after every panel, legend and other figure artist."""
 
+_HOVER_LEGEND_GAP_POINTS = 2.0
+"""Minimum clear gap (points) between a hover note and a legend placed outside the right of a panel."""
+
 _HOVER_NOTE_PLACEMENT_KEYWORDS = frozenset(
     {"xytext", "textcoords", "xycoords", "annotation_clip", "zorder", "in_layout"}
 )
@@ -115,6 +118,36 @@ class _HoverNote(Annotation):
             boxes.append(patch.get_window_extent(renderer).padded(border))
         return Bbox.union(boxes)
 
+    def _placement_bounds(self, renderer) -> Bbox:
+        """Return the display-pixel bounds the note stays within.
+
+        Starts from the whole figure so a note may cross into a neighbouring
+        panel, then stops ahead of any visible legend placed outside the right
+        edge of its panel so the note flips left instead of covering the legend.
+        """
+
+        figure = self.figure
+        bounds = figure.bbox
+        right = bounds.x1
+        panel = self.axes.bbox
+        gap = _HOVER_LEGEND_GAP_POINTS * figure.dpi / 72.0
+        for axes in figure.axes:
+            legend = axes.get_legend()
+            if legend is None or not legend.get_visible():
+                continue
+            legend_box = legend.get_window_extent(renderer)
+            if legend_box.x0 >= axes.bbox.x1 - 1.0 and legend_box.x0 >= panel.x1 - 1.0:
+                right = min(right, legend_box.x0 - gap)
+        for legend in figure.legends:
+            if not legend.get_visible():
+                continue
+            legend_box = legend.get_window_extent(renderer)
+            if legend_box.x0 >= panel.x1 - 1.0:
+                right = min(right, legend_box.x0 - gap)
+        if bounds.x0 < right < bounds.x1:
+            return Bbox([[bounds.x0, bounds.y0], [right, bounds.y1]])
+        return bounds
+
     def _place(self, renderer) -> None:
         figure = self.figure
         if figure is None or self.axes is None:
@@ -122,7 +155,7 @@ class _HoverNote(Annotation):
         self.xyann = HOVER_NOTE_OFFSET
         box = self._drawn_box(renderer)
         point_x, point_y = self.axes.transData.transform(self.xy)
-        dx, dy = _hover_note_shift(box, figure.bbox, point_x, point_y)
+        dx, dy = _hover_note_shift(box, self._placement_bounds(renderer), point_x, point_y)
         if dx or dy:
             # A shift in display pixels, as an offset in points from the point.
             scale = 72.0 / figure.dpi
@@ -168,9 +201,11 @@ def add_hover_annotation(
     :data:`HOVER_NOTE_OFFSET` points right of and above it. When there is no
     room on that side within the figure, it flips to the opposite side of the
     point; if it still does not fit, it slides along that side until it does.
-    The boundary is the whole figure, not the note's panel: the note may cover a
-    neighbouring panel, and it is drawn above everything, legends included. It
-    takes no part in the layout, so showing it never moves a panel.
+    The boundary is the whole figure, except that any visible legend placed
+    outside the right edge of its panel caps the right boundary so the note
+    flips left instead of covering it. The note may still cover a neighbouring
+    panel, and it is drawn above everything, legends included. It takes no part
+    in the layout, so showing it never moves a panel.
 
     Other keyword arguments style the text, as for
     :meth:`matplotlib.axes.Axes.annotate`; where the note goes is this rule's

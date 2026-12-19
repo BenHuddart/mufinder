@@ -24,7 +24,7 @@ from pathlib import Path
 from uuid import UUID
 
 import numpy as np
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QMargins, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -693,7 +693,7 @@ class MagneticFieldResultsDialog(QDialog):
         # Top-left: grouped unique-|B| table
         group_panel = QWidget(top_splitter)
         group_layout = QVBoxLayout(group_panel)
-        group_layout.setContentsMargins(0, 0, 0, 0)
+        group_layout.setContentsMargins(QMargins(0, 0, SPACING.xs, SPACING.sm))
         group_layout.setSpacing(SPACING.xs)
         group_heading = QLabel("Grouped fields", group_panel)
         style_subsection_title(group_heading)
@@ -717,7 +717,7 @@ class MagneticFieldResultsDialog(QDialog):
         # Top-right: term-by-term field breakdown
         breakdown_panel = QWidget(top_splitter)
         breakdown_layout = QVBoxLayout(breakdown_panel)
-        breakdown_layout.setContentsMargins(0, 0, 0, 0)
+        breakdown_layout.setContentsMargins(QMargins(SPACING.xs, 0, 0, SPACING.sm))
         breakdown_layout.setSpacing(SPACING.xs)
         breakdown_heading = QLabel("Field breakdown", breakdown_panel)
         style_subsection_title(breakdown_heading)
@@ -747,7 +747,7 @@ class MagneticFieldResultsDialog(QDialog):
         # Bottom: per-image vectors table
         image_panel = QWidget(v_splitter)
         image_layout = QVBoxLayout(image_panel)
-        image_layout.setContentsMargins(0, 0, 0, 0)
+        image_layout.setContentsMargins(QMargins(0, SPACING.sm, 0, 0))
         image_layout.setSpacing(SPACING.xs)
         image_heading = QLabel("Per-image vectors", image_panel)
         style_subsection_title(image_heading)
@@ -786,7 +786,7 @@ class MagneticFieldResultsDialog(QDialog):
         # Left pane: summary table + breakdown table + convergence checks
         left_panel = QWidget(splitter)
         left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setContentsMargins(QMargins(0, 0, SPACING.xs, 0))
         left_layout.setSpacing(SPACING.sm)
 
         summary_heading = QLabel("Distribution summary", left_panel)
@@ -839,7 +839,7 @@ class MagneticFieldResultsDialog(QDialog):
         right_panel.setMinimumWidth(400)
         self._dist_right_panel = right_panel
         right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setContentsMargins(QMargins(SPACING.xs, 0, 0, 0))
         right_layout.setSpacing(SPACING.sm)
 
         palette = current_palette()

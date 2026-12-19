@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog, QLabel
 
 from mufinder.app import project_defaults_widget as module
 from mufinder.app.convergence_types import ConvergenceConfig, convergence_config_xc_functional
@@ -13,6 +13,7 @@ from mufinder.app.project_defaults_widget import (
     ProjectDefaultsSummary,
     xc_functional_choices,
 )
+from mufinder.app.theme import form_spacing
 from mufinder.domain.models import Project
 
 
@@ -280,3 +281,20 @@ def test_strip_requests_cutoff_and_grid_changes(qapp, monkeypatch) -> None:
     assert cutoffs == [pytest.approx(800.0)]
     assert grids == [None]
     assert functionals == []
+
+
+def test_dialog_keeps_clear_gap_between_cutoff_input_and_unit_label(designed_text_scale) -> None:
+    qapp = designed_text_scale
+    dialog = ProjectDefaultsDialog(_summary())
+    try:
+        dialog.show()
+        qapp.processEvents()
+        unit_labels = [label for label in dialog.findChildren(QLabel) if label.text() == "eV"]
+        assert len(unit_labels) == 1
+        unit_label = unit_labels[0]
+        cutoff_rect = dialog._cutoff_value.geometry()
+        unit_rect = unit_label.geometry()
+        assert not cutoff_rect.intersects(unit_rect)
+        assert unit_rect.left() - cutoff_rect.right() - 1 >= form_spacing()
+    finally:
+        dialog.close()

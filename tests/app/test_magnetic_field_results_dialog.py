@@ -7,6 +7,8 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QSplitter
 
 import mufinder.app.magnetic_field_results_dialog as results_dialog_module
 from mufinder.app.magnetic_field_results_dialog import (
@@ -14,7 +16,7 @@ from mufinder.app.magnetic_field_results_dialog import (
     render_field_results_csv,
     render_field_results_markdown,
 )
-from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme, current_palette
+from mufinder.app.theme import SPACING, THEME_DARK, THEME_LIGHT, apply_theme, current_palette
 from mufinder.domain.models import (
     CalculationRun,
     Job,
@@ -820,5 +822,42 @@ def test_results_dialog_distribution_panes_stay_unclipped_at_minimum_size(qapp, 
         fig_bbox = dialog._dist_figure.bbox
         ylabel_bbox = axis.yaxis.label.get_window_extent(renderer=renderer)
         assert ylabel_bbox.x0 >= fig_bbox.x0 - 1.0
+    finally:
+        dialog.close()
+
+
+def test_results_dialog_commensurate_group_note_clears_vertical_splitter_handle(
+    designed_text_scale, tmp_path
+) -> None:
+    """The multi-site group note leaves a clear gap above the vertical splitter grip."""
+
+    qapp = designed_text_scale
+    _service, doc, _host, mag_struct, sample = _setup_project(tmp_path, "SplitterGap")
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Equivalent pair",
+        magnetic_structure_id=mag_struct.id,
+        sample_id=sample.id,
+    )
+    store_row_field_result(doc, row.id, kind="commensurate", results=[_commensurate_group_result()])
+
+    dialog = MagneticFieldResultsDialog(doc, row.id)
+    try:
+        dialog.show()
+        qapp.processEvents()
+        hint = dialog._comm_hint_label
+        assert hint.isVisible()
+        assert "equivalent" in hint.text()
+        vertical_splitters = [
+            splitter
+            for splitter in dialog._commensurate_page.findChildren(QSplitter)
+            if splitter.orientation() == Qt.Orientation.Vertical
+        ]
+        assert len(vertical_splitters) == 1
+        handle = vertical_splitters[0].handle(1)
+        hint_bottom = hint.mapTo(dialog, QPoint(0, hint.height())).y()
+        handle_top = handle.mapTo(dialog, QPoint(0, 0)).y()
+        assert handle_top - hint_bottom >= SPACING.sm
     finally:
         dialog.close()

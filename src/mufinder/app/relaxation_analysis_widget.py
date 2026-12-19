@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidgetItem,
     QTabWidget,
     QTreeWidget,
@@ -145,6 +147,14 @@ class _EqualInitialHorizontalSplitter(QSplitter):
         self._schedule_equal_initial_sizes()
 
 
+class _CheckboxColumnDelegate(QStyledItemDelegate):
+    """Hide Fusion's empty-text focus sliver beside a check-only table indicator."""
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802 - Qt API naming.
+        super().initStyleOption(option, index)
+        option.state &= ~QStyle.StateFlag.State_HasFocus
+
+
 class RelaxationAnalysisJobDialog(QDialog):
     """Select completed relaxations to add to one analysis workspace."""
 
@@ -178,6 +188,9 @@ class RelaxationAnalysisJobDialog(QDialog):
             default_resize_mode=QHeaderView.ResizeMode.Interactive,
             stretch_last_section=False,
             accessible_name=title,
+        )
+        self._table.setItemDelegateForColumn(
+            self._CHECK_COLUMN, _CheckboxColumnDelegate(self._table)
         )
         self._build_layout()
         self._populate()

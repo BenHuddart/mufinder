@@ -2062,3 +2062,68 @@ def test_relaxation_analysis_tree_foregrounds_follow_theme_preserving_selection_
     finally:
         widget.shutdown()
         widget.close()
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_add_dialog_checkbox_cell_shows_no_focus_sliver_on_initial_focus(
+    designed_text_scale, restore_app_theme, mode: str
+) -> None:
+    """Cell (0, 0) paints no highlight focus sliver beside the Add checkbox on initial focus."""
+
+    from PySide6.QtGui import QColor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+
+    qapp = designed_text_scale
+    theme_module.apply_theme(qapp, mode)
+    sources = [
+        CompletedRelaxationAnalysisSource(
+            job_id=uuid4(),
+            job_label=label,
+            charge_state="positive_muon",
+            structure_id=uuid4(),
+            site_id=None,
+            folded_fractional_position=pos,
+            total_energy_ev=energy,
+        )
+        for label, pos, energy in (
+            ("mu_site_1", (0.25, 0.25, 0.25), -100.5),
+            ("mu_site_2", (0.50, 0.50, 0.50), -100.2),
+        )
+    ]
+    dialog = RelaxationAnalysisJobDialog(
+        title="Add completed relaxations",
+        sources=sources,
+    )
+    try:
+        dialog.show()
+        qapp.processEvents()
+        table = dialog._table
+        index = table.model().index(0, dialog._CHECK_COLUMN)
+        delegate = table.itemDelegateForColumn(dialog._CHECK_COLUMN)
+        option = QStyleOptionViewItem()
+        option.state = QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_HasFocus
+        delegate.initStyleOption(option, index)
+        assert not (option.state & QStyle.StateFlag.State_HasFocus)
+
+        cell_rect = table.visualRect(index)
+        image = table.viewport().grab(cell_rect).toImage()
+        surface = QColor(theme_module.current_palette().bg_surface)
+        # Inspect the empty strip to the right of the 16 px checkbox indicator;
+        # every pixel there should match the cell surface, not a focus highlight.
+        strip_left = max(0, image.width() - 8)
+        for y in range(2, max(2, image.height() - 2)):
+            for x in range(strip_left, image.width() - 1):
+                color = image.pixelColor(x, y)
+                assert abs(color.red() - surface.red()) <= 8
+                assert abs(color.green() - surface.green()) <= 8
+                assert abs(color.blue() - surface.blue()) <= 8
+
+        # Keyboard Space still toggles row 0's checkbox.
+        table.setFocus()
+        qapp.processEvents()
+        QTest.keyClick(table, Qt.Key.Key_Space)
+        qapp.processEvents()
+        assert table.item(0, dialog._CHECK_COLUMN).checkState() == Qt.CheckState.Checked
+    finally:
+        dialog.close()
