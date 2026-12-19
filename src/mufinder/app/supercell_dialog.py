@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from itertools import chain
 from uuid import UUID
 
+import shiboken6
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
@@ -42,7 +43,7 @@ from mufinder.app.help_bubble import help_button
 from mufinder.app.magnetic_component_dialogs import q_vector_text
 from mufinder.app.supercell_suggestion_dialog import SupercellSuggestionDialog
 from mufinder.app.theme import style_section_subtitle, style_section_title, style_warning_text
-from mufinder.app.viewer_dialog import StructureViewerDialog
+from mufinder.app.viewer_dialog import StructureViewerDialog, release_viewer_dialog
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
@@ -591,7 +592,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         super().showEvent(event)
         # QDialog gives the opening focus after this event, and that selects the name;
         # a stray key press must not replace it.
-        QTimer.singleShot(0, self._name_edit.deselect)
+        QTimer.singleShot(0, self._name_edit, self._name_edit.deselect)
 
     def _on_asset_selection_changed(self) -> None:
         if self._updating_table:
@@ -914,3 +915,54 @@ class SupercellEditorDialog(StructureViewerDialog):
         self._show_propagation_fit(matrix, k_vector)
         # A message about an earlier cell does not describe this one.
         self._status_label.setText("")
+
+
+def run_supercell_editor(
+    *,
+    document: ProjectDocument,
+    project_service: ProjectService,
+    source_structure: Structure,
+    workflow_stage: WorkflowStage | None,
+    initial_matrix: Sequence[Sequence[int]] | None = None,
+    initiating_row_matrix: object = _UNSET_ROW_MATRIX,
+    select_mode: bool = False,
+    parent: QWidget | None = None,
+    after_exec: Callable[[], None] | None = None,
+) -> SupercellEditorDialog | None:
+    """Open the modal Supercell Editor and release it unless returning a selection.
+
+    When ``select_mode`` is true and the dialog is accepted, the dialog stays alive
+    so the caller can read its selection and release it with
+    :func:`~mufinder.app.viewer_dialog.consume_viewer_dialog` or
+    :func:`~mufinder.app.viewer_dialog.release_viewer_dialog`. In every other case —
+    manage-only mode, cancellation, or an error in ``exec`` or ``after_exec`` — the
+    dialog's viewers are shut down and its deferred deletion is scheduled before
+    returning or raising.
+    """
+
+    dialog = SupercellEditorDialog(
+        document=document,
+        project_service=project_service,
+        source_structure=source_structure,
+        workflow_stage=workflow_stage,
+        initial_matrix=initial_matrix,
+        initiating_row_matrix=initiating_row_matrix,
+        select_mode=select_mode,
+        parent=parent,
+    )
+    handed_off = False
+    try:
+        result = dialog.exec()
+        if after_exec is not None:
+            after_exec()
+        if (
+            not select_mode
+            or result != QDialog.DialogCode.Accepted
+            or not shiboken6.isValid(dialog)
+        ):
+            return None
+        handed_off = True
+        return dialog
+    finally:
+        if not handed_off:
+            release_viewer_dialog(dialog)
