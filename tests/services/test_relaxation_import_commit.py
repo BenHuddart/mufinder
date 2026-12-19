@@ -36,7 +36,6 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.source_candidates import (
     eligible_energy_barrier_endpoint_candidates,
     eligible_quantum_source_candidates,
-    source_relaxation_parameter_values,
 )
 from mufinder.workflow.quantum import quantum_source_eligibility
 
@@ -480,6 +479,7 @@ class TestFiles:
     ) -> None:
         from mufinder.castep_io.param_parser import parse_param_file
         from mufinder.castep_io.types import ValueWithUnit
+        from mufinder.services.source_candidates import source_relaxation_parameter_values
         from tests.services.test_relaxation_import_scan import _castep
         from tests.support.keyword_catalogs import (
             catalog_entry,
