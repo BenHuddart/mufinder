@@ -47,11 +47,39 @@ def test_create_asset_rejects_an_unknown_host(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("matrix", "expected"),
+    [
+        ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], "1x1x1 supercell"),
+        ([[2, 0, 0], [0, 2, 0], [0, 0, 2]], "2x2x2 supercell"),
+        ([[-2, 0, 0], [0, -1, 0], [0, 0, 1]], "[-2 0 0; 0 -1 0; 0 0 1] supercell"),
+        ([[0, 0, 0], [0, 1, 0], [0, 0, 1]], "[0 0 0; 0 1 0; 0 0 1] supercell"),
+        ([[1, 1, 0], [0, 1, 0], [0, 0, 1]], "[1 1 0; 0 1 0; 0 0 1] supercell"),
+    ],
+)
+def test_default_supercell_asset_label_formats_positive_signed_and_general_matrices(
+    matrix: list[list[int]], expected: str
+) -> None:
+    assert supercell_assets.default_supercell_asset_label(matrix) == expected
+
+
 def test_create_asset_labels_diagonal_and_general_matrices(tmp_path: Path) -> None:
     document, host = _document_with_host(tmp_path)
 
     diagonal = supercell_assets.create_workflow_supercell_asset(
         document, workflow_stage=_STAGE, host_structure_id=host.id, matrix=_DOUBLE_A
+    )
+    cubic = supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=_STAGE,
+        host_structure_id=host.id,
+        matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+    )
+    signed_diagonal = supercell_assets.create_workflow_supercell_asset(
+        document,
+        workflow_stage=_STAGE,
+        host_structure_id=host.id,
+        matrix=[[-2, 0, 0], [0, -1, 0], [0, 0, 1]],
     )
     general = supercell_assets.create_workflow_supercell_asset(
         document,
@@ -61,6 +89,8 @@ def test_create_asset_labels_diagonal_and_general_matrices(tmp_path: Path) -> No
     )
 
     assert diagonal.label == "2x1x1 supercell"
+    assert cubic.label == "2x2x2 supercell"
+    assert signed_diagonal.label == "[-2 0 0; 0 -1 0; 0 0 1] supercell"
     assert general.label == "[1 1 0; 0 1 0; 0 0 1] supercell"
     assert len(diagonal.species) == 2 * len(host.species)
     assert diagonal.parent_structure_id == host.id
