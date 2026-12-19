@@ -553,6 +553,8 @@ def test_catalog_docstrings_set_typed_defaults_and_units(
         # Case-sensitive single-letter symbols: exact symbols match, ambiguous uppercase does not.
         ("Magnetic field in gauss.\nDefault value: 100 G", "G"),
         ("Mass in grams.\nDefault value: 2.0 g", "g"),
+        ("Electron mass unit.\nDefault value: 1.0 me", "me"),
+        ("Unsupported uppercase ME.\nDefault value: 1.0 ME", None),
         ("Unsupported single uppercase letter.\nDefault value: 1.0 M", None),
         ("Unsupported lowercase kelvin.\nDefault value: 300 k", None),
         ("Unsupported uppercase F.\nDefault value: 1.0 F", None),

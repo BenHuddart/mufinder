@@ -92,6 +92,7 @@ CASTEP_EXACT_UNIT_DISPLAY_TEXT: dict[str, str] = {
     "D": "D",
     "e": "e",
     # Case-sensitive SI prefixes and A/m/s compounds
+    "me": "mₑ",
     "mm": "mm",
     "mbar": "mbar",
     "Mbar": "Mbar",

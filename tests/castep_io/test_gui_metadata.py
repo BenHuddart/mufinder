@@ -406,6 +406,8 @@ def test_a_keyword_left_out_runs_with_its_metadata_default() -> None:
         ("mS", "mS"),
         ("MPa", "MPa"),
         ("mPa", "mPa"),
+        ("me", "mₑ"),
+        ("ME", "ME"),
         # CASTEP's geometry table writes the angstrom as ``A``.
         ("eV/A", "eV/Å"),
         ("furlong", "furlong"),
