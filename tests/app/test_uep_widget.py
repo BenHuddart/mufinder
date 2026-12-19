@@ -404,7 +404,7 @@ def test_the_uep_page_has_no_3d_potential_column(qapp) -> None:
         "Label",
         "Supercell",
         "Status",
-        "Total Energy (eV)",
+        "Total energy (eV)",
         "Parameters",
         "Analysis",
         "",
@@ -1401,7 +1401,7 @@ def test_uep_widget_source_structure_selector_is_inline_and_shown_only_for_multi
     try:
         group_titles = [group.title() for group in widget.findChildren(QGroupBox)]
         assert "Source Structure" not in group_titles
-        assert group_titles == ["UEP Source Jobs", "Run Jobs"]
+        assert group_titles == ["UEP source jobs", "Run jobs"]
 
         # Hidden initially with 0 options.
         assert widget._source_structure_container.isVisible() is False

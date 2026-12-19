@@ -1,4 +1,4 @@
-"""The navigator's page stack, page headers and a job page's ``Run Jobs`` box.
+"""The navigator's page stack, page headers and a job page's ``Run jobs`` box.
 
 A page lays its content out with ``page_margins()`` and puts :class:`PageHeader`
 first, so every page's title and subtitle sit at the same place. The title is
@@ -33,7 +33,7 @@ from mufinder.app.theme import (
     style_section_title,
 )
 
-RUN_JOBS_TITLE = "Run Jobs"
+RUN_JOBS_TITLE = "Run jobs"
 JOB_NAME_PREFIX_TEXT = "Job name prefix"
 
 _Page = TypeVar("_Page", bound=QWidget)
@@ -135,7 +135,7 @@ def run_jobs_box(
     below: Sequence[QWidget] = (),
     parent: QWidget | None = None,
 ) -> QGroupBox:
-    """Return a job page's ``Run Jobs`` box: its run ``buttons`` on the right of one row.
+    """Return a job page's ``Run jobs`` box: its run ``buttons`` on the right of one row.
 
     ``name_prefix``, when the page names its jobs, takes the rest of the row with
     its ``Job name prefix`` label on the left. ``below`` (a warning about the

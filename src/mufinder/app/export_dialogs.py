@@ -63,8 +63,8 @@ class ExportFormat:
         return f"{self.name} ({self.suffix})…"
 
 
-CIF_FORMAT = ExportFormat("CIF", "CIF Files", ".cif")
-CASTEP_CELL_FORMAT = ExportFormat("CASTEP cell", "CASTEP Cell Files", ".cell")
+CIF_FORMAT = ExportFormat("CIF", "CIF files", ".cif")
+CASTEP_CELL_FORMAT = ExportFormat("CASTEP cell", "CASTEP cell files", ".cell")
 #: The formats a relaxed structure exports to, in menu order.
 STRUCTURE_FORMATS = (CIF_FORMAT, CASTEP_CELL_FORMAT)
 #: Plain text: a data export's columns, or the Journal's text layout.

@@ -554,7 +554,7 @@ def test_muon_relaxation_widget_runtime_states_are_charge_aware(qapp) -> None:
 
     assert (
         widget._table.horizontalHeaderItem(widget._TOTAL_ENERGY_COLUMN).text()
-        == "Total Energy\n(eV)"
+        == "Total energy\n(eV)"
     )
     assert widget._table.item(0, widget._STATUS_COLUMN).text() == "completed"
     assert widget._table.item(0, widget._FINAL_FX_COLUMN).text() == "0.700"

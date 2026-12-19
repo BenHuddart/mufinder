@@ -40,7 +40,7 @@ def _button(page: HomePage, text: str) -> QPushButton:
 def test_the_welcome_page_shows_its_three_cards_until_a_project_opens(page: HomePage) -> None:
     titles = [label.text() for label in page.welcome_page.findChildren(QLabel, "cardTitle")]
 
-    assert titles == ["New Project", "Open Project", "Recent Projects"]
+    assert titles == ["New project", "Open project", "Recent projects"]
     assert page.content_stack.currentWidget() is page.welcome_page
     assert page.findChild(QLabel, "homeHeroTitle").text() == "Welcome to MuFinder"
 

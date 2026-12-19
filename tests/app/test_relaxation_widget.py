@@ -499,8 +499,8 @@ def test_relaxation_widget_comparison_button_sits_with_the_table_controls(qapp) 
     button = widget._generate_comparison_button
 
     groups = {group.title(): group for group in widget.findChildren(QGroupBox)}
-    assert groups["Relaxation Jobs"].isAncestorOf(button)
-    assert not groups["Run Jobs"].isAncestorOf(button)
+    assert groups["Relaxation jobs"].isAncestorOf(button)
+    assert not groups["Run jobs"].isAncestorOf(button)
 
     requests: list[bool] = []
     widget.generate_comparison_requested.connect(lambda: requests.append(True))
@@ -2358,7 +2358,7 @@ def test_relaxation_widget_row_controls_are_named_after_their_row(qapp) -> None:
     widget._add_row()
     label = widget._label_at_row(0)
 
-    assert widget._table.accessibleName() == "Relaxation Jobs"
+    assert widget._table.accessibleName() == "Relaxation jobs"
     assert widget._table.cellWidget(0, widget._REMOVE_COLUMN).accessibleName() == f"Remove {label}"
     assert (
         widget._table.cellWidget(0, widget._SUPERCELL_COLUMN).accessibleName()

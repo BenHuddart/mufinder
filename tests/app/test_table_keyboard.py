@@ -739,20 +739,20 @@ TABLES = {
     ),
     "pristine relaxation": (
         _page("relaxation_widget", "PristineRelaxationWidget", rows=2),
-        ("Relaxation Jobs",),
+        ("Relaxation jobs",),
     ),
     "muon relaxation": (
         _muon_relaxation_page,
         ("Muonium Relaxation Jobs", "Positive muon Relaxation Jobs"),
     ),
-    "uep": (_page("uep_widget", "UEPWidget", rows=2), ("UEP Source Jobs",)),
+    "uep": (_page("uep_widget", "UEPWidget", rows=2), ("UEP source jobs",)),
     "quantum corrections": (
         _page("quantum_corrections_widget", "QuantumCorrectionsWidget"),
-        ("Phonon Jobs",),
+        ("Phonon jobs",),
     ),
     "hyperfine coupling": (
         _page("hyperfine_coupling_widget", "HyperfineCouplingWidget"),
-        ("Hyperfine Jobs",),
+        ("Hyperfine jobs",),
     ),
     "polarisation tab": (
         _polarisation_tab_page,

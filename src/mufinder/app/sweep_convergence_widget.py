@@ -1016,8 +1016,8 @@ class SweepConvergenceWidget(QWidget):
             (
                 self._KEY_COLUMN_LABEL,
                 "Status",
-                "Total Energy (eV)",
-                "Max |Force| (eV/Å)",
+                "Total energy (eV)",
+                "Max force (eV/Å)",
                 "Parameters",
                 "",
             ),

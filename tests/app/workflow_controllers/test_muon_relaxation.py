@@ -3619,7 +3619,7 @@ def test_muon_controller_continue_locks_spin_polarized_when_symmetry_locus_depen
     # Continue seed locks spin_polarized=FALSE and keeps False in parameter_values.
     seed = controller.continue_relaxation_dialog_seed("muonium:AFM Line")
     assert seed is not None
-    assert seed["locked_values"]["spin_polarized"] == "FALSE (locked by Muon constraint)"
+    assert seed["locked_values"]["spin_polarized"] == "FALSE (locked by 'Muon constraint')"
     assert seed["parameter_values"]["spin_polarized"] is False
 
     # Flipping spin_polarized to True is rejected by both render_row_inputs and update_row_parameters.

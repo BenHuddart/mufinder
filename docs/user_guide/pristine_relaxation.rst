@@ -66,7 +66,7 @@ The Pristine Relaxation page
    A pristine relaxation of CoF₂, from a synthetic CASTEP output
    (:doc:`/user_guide/examples/cof2`).
 
-In a new project the ``Relaxation Jobs`` group holds a hint to add a job. Once
+In a new project the ``Relaxation jobs`` group holds a hint to add a job. Once
 there is a job, its table has one row per job. Its columns follow the rule
 every table shares (:doc:`/user_guide/overview`): ``Label`` takes the spare
 width, and the lattice lengths are right-aligned; drag a header's edge to set
@@ -234,7 +234,7 @@ button.
    the completed pristine-relaxation jobs with ``Include`` ticked for each; clear
    any you want to leave out (by clicking the checkbox or pressing Space on a
    selected row). Each row is read-only and shows the job's ``Label``,
-   ``Supercell``, ``Cell`` (``Free`` or ``Fixed``), ``Total Energy (eV)``, and
+   ``Supercell``, ``Cell`` (``Free`` or ``Fixed``), ``Total energy (eV)``, and
    relaxed ``a (Å)``, ``b (Å)`` and ``c (Å)`` lengths with their signed
    percent changes against the source host. Leaving nothing ticked is refused.
 3. **Name the table.** Edit the ``Comparison table label`` if needed (it

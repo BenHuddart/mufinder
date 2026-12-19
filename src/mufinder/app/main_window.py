@@ -1988,7 +1988,7 @@ class MainWindow(QMainWindow):
 
         file_path, _selected_filter = self._file_dialogs.get_open_file_name(
             title="Select structure file",
-            file_filter="Structure Files (*.cif *.CIF *.mcif *.MCIF *.cell *.CELL);;All Files (*)",
+            file_filter="Structure files (*.cif *.CIF *.mcif *.MCIF *.cell *.CELL);;All files (*)",
             context="load_structure",
         )
         if not file_path:

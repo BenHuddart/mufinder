@@ -7,7 +7,7 @@ Displays a row's latest dipolar-field calculation:
   out-of-date inputs, contact-shell tie warnings).
 - Commensurate mode: grouped unique-``|B|`` table, per-image vector table, term-by-term
   field breakdown, and group hints.
-- Incommensurate distribution mode: summary table (``Mean |B|``, ``RMS |B|``, ``Min–Max |B|``),
+- Incommensurate distribution mode: summary table (``Mean |B|``, ``RMS |B|``, ``Min–max |B|``),
   term-by-term breakdown, convergence checks, embedded :class:`~mufinder.app.plot_canvas.PlotFrame`
   rendering ``p(|B|)`` via :func:`~mufinder.app.magnetic_field_distribution_dialog.draw_distribution_plot`,
   and ``Export plot data…``.
@@ -112,15 +112,15 @@ from mufinder.services.magnetic_field_sites import CUSTOM_SITE_SOURCE
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.tabular_export import export_provenance, write_table_export
 
-_COMMENSURATE_GROUP_HEADERS = ("Group / Site", "Count", "|B| (T)")
+_COMMENSURATE_GROUP_HEADERS = ("Group / site", "Count", "|B| (T)")
 _PER_IMAGE_HEADERS = ("Site", "Position", "Bx (T)", "By (T)", "Bz (T)", "|B| (T)")
 _COMMENSURATE_BREAKDOWN_HEADERS = ("Term", "Bx (T)", "By (T)", "Bz (T)", "|B| (T)")
 _DISTRIBUTION_SUMMARY_HEADERS = (
-    "Group / Site",
+    "Group / site",
     "Count",
     "Mean |B| (T)",
     "RMS |B| (T)",
-    "Min–Max |B| (T)",
+    "Min–max |B| (T)",
 )
 _DISTRIBUTION_BREAKDOWN_HEADERS = (
     "Term",

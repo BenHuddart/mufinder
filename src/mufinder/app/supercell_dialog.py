@@ -199,7 +199,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         self._advanced_toggle.toggled.connect(self._on_advanced_toggled)
 
         self._advanced_cells: list[list[QSpinBox]] = []
-        self._advanced_group = QGroupBox("Supercell Matrix")
+        self._advanced_group = QGroupBox("Supercell matrix")
         self._build_advanced_matrix_grid()
 
         self._facts_card = FactCard(accessible_name="Previewed supercell")
@@ -291,7 +291,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         library_panel = QWidget()
         library_layout = QVBoxLayout(library_panel)
         library_layout.setContentsMargins(0, 0, 8, 0)
-        library_title = QLabel("Saved Supercells")
+        library_title = QLabel("Saved supercells")
         style_section_subtitle(library_title)
         library_layout.addWidget(library_title)
         library_layout.addWidget(self._asset_table)

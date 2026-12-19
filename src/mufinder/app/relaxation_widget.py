@@ -87,7 +87,7 @@ class PristineRelaxationWidget(RelaxationRowTableWidget):
                 "Relax the host without a muon, to check the settings against experiment "
                 "and give the later stages a reference structure."
             ),
-            table_group_title="Relaxation Jobs",
+            table_group_title="Relaxation jobs",
             control_extras=(self._generate_comparison_button,),
         )
         self._connect_signals()

@@ -89,7 +89,7 @@ coupling of the muon to the spin density at its position.
          tetrahedral rows with their assigned magnetic structure, sphere
          sample, and grouped |B| (T) values.
 
-   The ``Field Calculations`` table for bcc iron with a spherical sample. The
+   The ``Field calculations`` table for bcc iron with a spherical sample. The
    octahedral row reports ``2.0360 (×4), 0.7420 (×2)`` T and the tetrahedral row
    reports ``0.8473 (×8), 1.6350 (×4)`` T.
 
@@ -235,7 +235,7 @@ contact field and the energies of the two sites.
 Comparing the two calculations
 ------------------------------
 
-Both sites live side by side as rows in ``Field Calculations``, each with its
+Both sites live side by side as rows in ``Field calculations``, each with its
 own sample, parameters, and persisted results restored when the project is
 reopened. Double-click any completed row (or click ``Open results``) to open
 its non-modal results window for inspection alongside the table.

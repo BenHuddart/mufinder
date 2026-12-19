@@ -1191,7 +1191,7 @@ def test_uep_wizard_isosurface_muon_dialog_places_include_checkbox_in_clustered_
         muon_dialog._candidate_table.headerItem().text(index)
         for index in range(muon_dialog._candidate_table.columnCount())
     ] == [
-        "Site / Start",
+        "Site / start",
         "fX",
         "fY",
         "fZ",
@@ -1238,7 +1238,7 @@ def test_uep_wizard_batch_search_default_split_and_headers_are_compact(qapp) -> 
         dialog._batch_table.headerItem().text(index)
         for index in range(dialog._batch_table.columnCount())
     ] == [
-        "Site / Start",
+        "Site / start",
         "Size",
         "fX",
         "fY",
@@ -3160,7 +3160,7 @@ def test_export_cif_writes_the_host_and_one_mu_per_listed_site_where_the_table_s
         (
             "Export UEP sites as CIF",
             str(_fixture_path("Si2_uep_sites.cif")),
-            "CIF Files (*.cif)",
+            "CIF files (*.cif)",
         )
     ]
     assert shown["information"] == [("Export complete", f"Saved to:\n{output}")]

@@ -89,7 +89,7 @@ Open ``UEP`` in the project navigator, then:
    project default cutoff changes; a row left at ``FINE`` takes a project
    cutoff adopted later. ``Generate symmetry`` is on by default;
    unchecking it leaves ``SYMMETRY_GENERATE`` out of that row's ``.cell`` file.
-4. **Run the job.** In the ``Run Jobs`` box at the bottom of the page, set the
+4. **Run the job.** In the ``Run jobs`` box at the bottom of the page, set the
    ``Job name prefix`` if you like and click ``Run all locally`` or ``Run all on
    cluster`` (the ``Run selected …`` variants appear when rows are selected) and track the
    job through the ``Job Dashboard``.
@@ -115,11 +115,11 @@ The UEP page
    A completed UEP source job on CoF₂, from a model density rather than a
    CASTEP one (see :doc:`/user_guide/examples/cof2`).
 
-The page has a ``UEP Source Jobs`` group, with the ``Run Jobs`` box (the
+The page has a ``UEP source jobs`` group, with the ``Run jobs`` box (the
 ``Job name prefix`` and the run buttons) under it at the bottom of the page, as
 on the relaxation pages. Before any job is added, an empty-state
 hint prompts you to add a job; once rows exist, the table shows these columns:
-``Label``, ``Supercell``, ``Status``, ``Total Energy (eV)``, ``Parameters``,
+``Label``, ``Supercell``, ``Status``, ``Total energy (eV)``, ``Parameters``,
 ``Analysis`` (with ``Open analysis``) and an unlabelled column with an ``x``
 button that removes the row. When completed, converged pristine relaxations
 exist alongside the active host, an inline ``Structure`` selector appears
@@ -205,7 +205,7 @@ The window offers:
   ``Advanced`` is open when a saved window holds other values for these, and a
   saved window keeps its values. ``Run batch search`` relaxes the starts, with one progress bar, and fills the
   table when they finish. Over sites already listed it asks first, and ``Cancel``, the
-  default, keeps them. The ``Search Log`` gives the starts requested and generated,
+  default, keeps them. The ``Search log`` gives the starts requested and generated,
   the settings the search ran with, including the ``Gaussian width factor``, how many
   starts ended on minima and on other stationary points, how many failed to converge,
   and the sites found;
@@ -280,12 +280,12 @@ The starts of one site end on different symmetry images of it, so MuFinder group
 the results as soon as the search ends:
 
 - **Only converged minima are grouped.** A failed optimization or a result on a
-  saddle point, maximum or flat point is left out, and the ``Search Log`` counts
+  saddle point, maximum or flat point is left out, and the ``Search log`` counts
   them.
 - **Symmetry.** The distance between two minima is the shortest minimum-image
   Cartesian distance from one to any member of the other's symmetry orbit under
   the host's space group. If the host's symmetry cannot be detected, the
-  ``Search Log`` says so and the distance is the plain minimum-image distance.
+  ``Search log`` says so and the distance is the plain minimum-image distance.
 - **Distance.** Two minima are linked when that distance is under ``Grouping
   tolerance (Å)``, 0.25 Å by default, well under the 0.8 Å minimum muon-muon
   distance of the starts. Links chain, so a group is a connected set of minima
@@ -313,7 +313,7 @@ down the table is a real difference between the sites. ``Generation`` takes the
 representative's ``ZPE`` and ``Total energy``. In ``Add / remove muons`` a ``Site`` row
 is a heading with no values, and each ``Start`` row and the muon made from it carry
 that start's own. A search saved
-without zero-point energies shows those two columns blank, and the ``Search Log``
+without zero-point energies shows those two columns blank, and the ``Search log``
 says to run it again.
 
 The tolerance is a length and the energy limit is an energy, so a group does not
@@ -330,7 +330,7 @@ A search that finds minima adds a ``UEP minima found`` entry to the
 :doc:`/user_guide/journal` when it is grouped. A tolerance that changes the groups
 adds another once the edit settles; one that gives the same groups adds nothing. A
 search that finds none adds no entry: the table stays empty, the progress bar reads
-``No minima found`` and the ``Search Log`` counts what was left out.
+``No minima found`` and the ``Search log`` counts what was left out.
 
 A tolerance outside 0.001 to 10 Å is set to the nearest limit when you leave the
 field, and a blank field goes back to the tolerance in use. Other number fields keep

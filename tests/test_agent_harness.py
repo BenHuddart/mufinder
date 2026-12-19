@@ -18,7 +18,7 @@ import pytest
 
 from scripts.check_test_durations import PINNED_SLOW_SCOPES, PINNED_SLOW_TESTS
 from tests.support import codata
-from tests.support.ui_text import title_case_words
+from tests.support.ui_text import filter_descriptions, title_case_words
 
 pytestmark = pytest.mark.xdist_group("harness")
 
@@ -2372,6 +2372,12 @@ def test_dialog_titles_are_in_sentence_case() -> None:
     assert not fallen, f"Fewer title-case titles; lower their pins (0 removes one): {fallen}"
 
 
+#: Receiver-name markers whose ``.setTitle(...)`` sets a ``QGroupBox`` title.
+UI_GROUP_BOX_RECEIVER_WORDS = ("group", "box")
+
+#: Keyword arguments on helper calls that supply a group-box title.
+UI_GROUP_TITLE_KEYWORDS = frozenset({"jobs_group_title", "table_group_title"})
+
 #: Receiver-name markers whose ``.setText(...)`` sets a button or menu-action label.
 UI_CONTROL_RECEIVER_WORDS = ("button", "btn", "action", "toggle")
 
@@ -2400,6 +2406,20 @@ def _is_control_set_text_receiver(node: ast.AST) -> bool:
         called = _called_name(node)
         return called in ("button", "toggleViewAction")
     return False
+
+
+def _is_group_box_receiver(
+    node: ast.AST, enclosing_class: ast.ClassDef | None, group_classes: frozenset[str]
+) -> bool:
+    """Whether ``node`` is a ``QGroupBox`` receiver (by name, or ``self`` in a subclass)."""
+
+    name = _simple_name(node)
+    if name is None:
+        return False
+    if name == "self" and enclosing_class is not None and enclosing_class.name in group_classes:
+        return True
+    lower = name.lower()
+    return any(word in lower for word in UI_GROUP_BOX_RECEIVER_WORDS)
 
 
 def _is_menu_receiver(
@@ -2471,29 +2491,61 @@ def _assigned_string_literals(body: Sequence[ast.stmt]) -> dict[str, list[str]]:
     return bindings
 
 
+def _assigned_string_sequences(body: Sequence[ast.stmt]) -> dict[str, list[str]]:
+    """Collect direct ``NAME = ("a", "b")`` / ``["a", "b"]`` sequence bindings in ``body``."""
+
+    bindings: dict[str, list[str]] = {}
+    for stmt in body:
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            targets = list(stmt.targets)
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+            value = stmt.value
+        if not isinstance(value, (ast.Tuple, ast.List)):
+            continue
+        literals = [text for elt in value.elts for text in _literal_title(elt) if text]
+        if not literals and value.elts:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                slot = bindings.setdefault(target.id, [])
+                for text in literals:
+                    if text not in slot:
+                        slot.append(text)
+    return bindings
+
+
 def _scoped_constant_bindings(
     trees: Sequence[tuple[str, ast.Module]],
 ) -> tuple[
     dict[str, dict[str, list[str]]],
     dict[str, dict[str, str]],
     dict[str, dict[str, list[str]]],
+    dict[str, dict[str, list[str]]],
+    dict[str, dict[str, list[str]]],
 ]:
     """Collect module-scoped constants, imported module aliases and per-class attributes.
 
-    Only top-level module statements contribute to ``module_constants`` and
-    ``module_aliases`` so function-local imports never leak to sibling functions.
-    ``from ... import`` bindings (including relative imports and re-exports) are
-    resolved to a fixed point.
+    Only top-level module statements contribute to ``module_constants``,
+    ``module_sequences`` and ``module_aliases`` so function-local imports never
+    leak to sibling functions. ``from ... import`` bindings (including relative
+    imports and re-exports) are resolved to a fixed point.
     """
 
     dotted_to_where: dict[str, str] = {}
     module_constants: dict[str, dict[str, list[str]]] = {}
+    module_sequences: dict[str, dict[str, list[str]]] = {}
     module_aliases: dict[str, dict[str, str]] = {}
     class_attributes: dict[str, dict[str, list[str]]] = {}
+    class_sequences: dict[str, dict[str, list[str]]] = {}
 
     for where, tree in trees:
         dotted_to_where[_module_dotted_name(where)] = where
         module_constants[where] = _assigned_string_literals(tree.body)
+        module_sequences[where] = _assigned_string_sequences(tree.body)
         module_aliases[where] = {}
         for node in _scan_app_tree(tree).class_nodes:
             cls_slot = class_attributes.setdefault(node.name, {})
@@ -2502,6 +2554,12 @@ def _scoped_constant_bindings(
                 for text in vals:
                     if text not in attr_slot:
                         attr_slot.append(text)
+            cls_seq_slot = class_sequences.setdefault(node.name, {})
+            for attr, vals in _assigned_string_sequences(node.body).items():
+                attr_seq_slot = cls_seq_slot.setdefault(attr, [])
+                for text in vals:
+                    if text not in attr_seq_slot:
+                        attr_seq_slot.append(text)
 
     from_imports: list[tuple[str, str, str, str]] = []
     for where, tree in trees:
@@ -2529,16 +2587,23 @@ def _scoped_constant_bindings(
     while changed:
         changed = False
         for where, target_where, orig_name, local_name in from_imports:
-            vals = module_constants[target_where].get(orig_name)
-            if not vals:
-                continue
-            slot = module_constants[where].setdefault(local_name, [])
-            for text in vals:
-                if text not in slot:
-                    slot.append(text)
-                    changed = True
+            for table in (module_constants, module_sequences):
+                vals = table[target_where].get(orig_name)
+                if not vals:
+                    continue
+                slot = table[where].setdefault(local_name, [])
+                for text in vals:
+                    if text not in slot:
+                        slot.append(text)
+                        changed = True
 
-    return module_constants, module_aliases, class_attributes
+    return (
+        module_constants,
+        module_aliases,
+        class_attributes,
+        module_sequences,
+        class_sequences,
+    )
 
 
 def _ordered_class_bases(trees: Sequence[tuple[str, ast.Module]]) -> dict[str, list[str]]:
@@ -2804,10 +2869,97 @@ def _positional_arg(call: ast.Call, index: int) -> ast.AST | None:
     return None
 
 
+def _extract_ui_sequence_strings(
+    node: ast.AST | None,
+    resolve_fn,
+    *,
+    resolve_sequence_fn=None,
+    pair_first_only: bool = False,
+) -> list[str]:
+    """Extract literal strings from a tuple/list/concatenation/conditional of UI strings."""
+
+    if node is None:
+        return []
+    if isinstance(node, ast.IfExp):
+        return _extract_ui_sequence_strings(
+            node.body,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        ) + _extract_ui_sequence_strings(
+            node.orelse,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _extract_ui_sequence_strings(
+            node.left,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        ) + _extract_ui_sequence_strings(
+            node.right,
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        )
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("list", "tuple")
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return _extract_ui_sequence_strings(
+            node.args[0],
+            resolve_fn,
+            resolve_sequence_fn=resolve_sequence_fn,
+            pair_first_only=pair_first_only,
+        )
+    if isinstance(node, (ast.Tuple, ast.List)):
+        elts = node.elts
+        if (
+            pair_first_only
+            and elts
+            and all(isinstance(elt, (ast.Tuple, ast.List)) and len(elt.elts) == 2 for elt in elts)
+        ):
+            found: list[str] = []
+            for elt in elts:
+                assert isinstance(elt, (ast.Tuple, ast.List))
+                found.extend(resolve_fn(elt.elts[0]))
+            return found
+        found = []
+        for elt in elts:
+            if isinstance(elt, ast.Starred):
+                found.extend(
+                    _extract_ui_sequence_strings(
+                        elt.value,
+                        resolve_fn,
+                        resolve_sequence_fn=resolve_sequence_fn,
+                        pair_first_only=pair_first_only,
+                    )
+                )
+            else:
+                found.extend(resolve_fn(elt))
+        return found
+    if resolve_sequence_fn is not None:
+        seq_vals = resolve_sequence_fn(node)
+        if seq_vals:
+            return seq_vals
+    return resolve_fn(node)
+
+
+def _is_mathtext_label(text: str) -> bool:
+    """Whether ``text`` contains Matplotlib mathtext (``$`` or ``\\mathrm``)."""
+
+    return "$" in text or "\\mathrm" in text
+
+
 def _ui_control_labels_from_trees(
     trees: Sequence[tuple[str, ast.Module]],
 ) -> list[tuple[str, str, str]]:
-    """``(where, kind, label)`` for every menu entry, button and tab label in ``trees``."""
+    """``(where, kind, label)`` for every menu, button, tab, group, header, plot and filter."""
 
     scans = [(where, tree, _scan_app_tree(tree)) for where, tree in trees]
     definitions: list[tuple[str, set[str | None]]] = []
@@ -2822,21 +2974,41 @@ def _ui_control_labels_from_trees(
     button_classes = frozenset(_subclasses(definitions, {"QPushButton", "QToolButton"}))
     menu_classes = frozenset(_subclasses(definitions, {"QMenu"}))
     action_classes = frozenset(_subclasses(definitions, {"QAction"}))
-    module_constants, module_aliases, class_attributes = _scoped_constant_bindings(trees)
+    group_classes = frozenset(_subclasses(definitions, {"QGroupBox"}))
+    (
+        module_constants,
+        module_aliases,
+        class_attributes,
+        module_sequences,
+        class_sequences,
+    ) = _scoped_constant_bindings(trees)
     labels: list[tuple[str, str, str]] = []
 
     interesting_calls = (
         {"addMenu", "setTitle", "__init__", "addAction", "RowMenuAction", "addButton", "setText"}
         | {"addTab", "insertTab", "setTabText", "_add_lazy_tab", "add_table"}
         | {"confirm_destructive", "confirm_choice"}
+        | {"create_workflow_table", "setHorizontalHeaderLabels", "setHeaderLabels"}
+        | {"set_xlabel", "set_ylabel", "set_title", "suptitle"}
+        | {
+            "getOpenFileName",
+            "getOpenFileNames",
+            "getSaveFileName",
+            "setNameFilter",
+            "setNameFilters",
+            "get_open_file_name",
+            "get_save_file_name",
+            "ExportFormat",
+        }
         | button_classes
         | menu_classes
         | action_classes
+        | group_classes
     )
 
     Attribute = ast.Attribute
     Name = ast.Name
-    for where, _tree, scan in scans:
+    for where, tree, scan in scans:
         fn_locals_cache: dict[ast.FunctionDef | ast.AsyncFunctionDef, set[str]] = {}
         tuple_locals_cache: dict[
             tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], frozenset[str]
@@ -2876,10 +3048,35 @@ def _ui_control_labels_from_trees(
                 local_names=_current_locals(),
             )
 
+        def _resolve_sequence(node: ast.AST | None) -> list[str]:
+            if not isinstance(node, (ast.Name, ast.Attribute)):
+                return []
+            return _resolve_control_strings(
+                node,
+                where=where,
+                module_constants=module_sequences,
+                module_aliases=module_aliases,
+                class_attributes=class_sequences,
+                definitions=definitions,
+                bases_by_name=bases_by_name,
+                enclosing_class=enclosing,
+                local_names=_current_locals(),
+            )
+
         def _record(lineno: int, kind: str, node: ast.AST | None) -> None:
             for text in _resolve(node):
                 if text:
                     labels.append((f"{where}:{lineno}", kind, text))
+
+        def _record_filters(lineno: int, node: ast.AST | None, *, sequence: bool = False) -> None:
+            raw = (
+                _extract_ui_sequence_strings(node, _resolve, resolve_sequence_fn=_resolve_sequence)
+                if sequence
+                else _resolve(node)
+            )
+            for text in raw:
+                for description in filter_descriptions(text):
+                    labels.append((f"{where}:{lineno}", "filter", description))
 
         def _first_string_arg(
             call: ast.Call, indices: Sequence[int], keyword: str = "text"
@@ -2893,6 +3090,43 @@ def _ui_control_labels_from_trees(
             kw_node = next((kw.value for kw in call.keywords if kw.arg == keyword), None)
             return _resolve(kw_node)
 
+        def _scan_named_constants(body: Sequence[ast.stmt], cls_node: ast.ClassDef | None) -> None:
+            nonlocal enclosing, current_fn_tuple
+            enclosing = cls_node
+            current_fn_tuple = ()
+            for stmt in body:
+                targets: list[ast.expr] = []
+                value: ast.expr | None = None
+                if isinstance(stmt, ast.Assign):
+                    targets = list(stmt.targets)
+                    value = stmt.value
+                elif isinstance(stmt, ast.AnnAssign):
+                    targets = [stmt.target]
+                    value = stmt.value
+                if value is None:
+                    continue
+                for target in targets:
+                    if not isinstance(target, ast.Name):
+                        continue
+                    target_name = target.id
+                    if target_name.endswith("_GROUP_TITLE") or target_name == "RUN_JOBS_TITLE":
+                        _record(stmt.lineno, "group", value)
+                    elif (
+                        target_name.endswith(("_HEADERS", "_COLUMNS"))
+                        or target_name == "_KEY_COLUMN_LABEL"
+                    ) and "CSV" not in target_name.upper():
+                        for text in _extract_ui_sequence_strings(
+                            value,
+                            _resolve,
+                            pair_first_only=target_name.endswith("_COLUMNS"),
+                        ):
+                            if text:
+                                labels.append((f"{where}:{stmt.lineno}", "header", text))
+
+        _scan_named_constants(tree.body, None)
+        for cls_node in scan.class_nodes:
+            _scan_named_constants(cls_node.body, cls_node)
+
         for node, call_class, call_fns, _scope_str, _in_wiring in scan.scoped_calls:
             func = node.func
             func_type = type(func)
@@ -2900,7 +3134,8 @@ def _ui_control_labels_from_trees(
             has_interesting_name = name in interesting_calls
             kws = node.keywords
             has_button_kw = bool(kws) and any(kw.arg in UI_BUTTON_LABEL_KEYWORDS for kw in kws)
-            if not has_interesting_name and not has_button_kw:
+            has_group_kw = bool(kws) and any(kw.arg in UI_GROUP_TITLE_KEYWORDS for kw in kws)
+            if not has_interesting_name and not has_button_kw and not has_group_kw:
                 continue
             enclosing = call_class
             current_fn_tuple = call_fns
@@ -2909,13 +3144,14 @@ def _ui_control_labels_from_trees(
                 if name == "addMenu" or name in menu_classes:
                     for text in _first_string_arg(node, (0, 1), keyword="title"):
                         labels.append((f"{where}:{line}", "menu", text))
-                elif (
-                    name == "setTitle"
-                    and isinstance(node.func, ast.Attribute)
-                    and _is_menu_receiver(node.func.value, enclosing, menu_classes)
-                    and node.args
-                ):
-                    _record(line, "menu", node.args[0])
+                elif name in group_classes:
+                    for text in _first_string_arg(node, (0,), keyword="title"):
+                        labels.append((f"{where}:{line}", "group", text))
+                elif name == "setTitle" and isinstance(node.func, ast.Attribute) and node.args:
+                    if _is_menu_receiver(node.func.value, enclosing, menu_classes):
+                        _record(line, "menu", node.args[0])
+                    elif _is_group_box_receiver(node.func.value, enclosing, group_classes):
+                        _record(line, "group", node.args[0])
                 elif (
                     name == "__init__"
                     and isinstance(node.func, ast.Attribute)
@@ -2927,6 +3163,9 @@ def _ui_control_labels_from_trees(
                     if enclosing_name in menu_classes:
                         for text in _first_string_arg(node, (0,), keyword="title"):
                             labels.append((f"{where}:{line}", "menu", text))
+                    elif enclosing_name in group_classes:
+                        for text in _first_string_arg(node, (0,), keyword="title"):
+                            labels.append((f"{where}:{line}", "group", text))
                     elif enclosing_name in action_classes:
                         for text in _first_string_arg(node, (0, 1)):
                             labels.append((f"{where}:{line}", "menu action", text))
@@ -2974,10 +3213,63 @@ def _ui_control_labels_from_trees(
                         for item in choices_node.elts:
                             if isinstance(item, (ast.List, ast.Tuple)) and len(item.elts) >= 2:
                                 _record(line, "button", item.elts[1])
+                elif name in (
+                    "create_workflow_table",
+                    "setHorizontalHeaderLabels",
+                    "setHeaderLabels",
+                ):
+                    kw_name = "headers" if name == "create_workflow_table" else "labels"
+                    headers_node = _positional_arg(node, 0) or next(
+                        (kw.value for kw in node.keywords if kw.arg == kw_name), None
+                    )
+                    for text in _extract_ui_sequence_strings(
+                        headers_node, _resolve, resolve_sequence_fn=_resolve_sequence
+                    ):
+                        if text:
+                            labels.append((f"{where}:{line}", "header", text))
+                elif name in ("set_xlabel", "set_ylabel", "set_title", "suptitle"):
+                    kw_name = {
+                        "set_xlabel": "xlabel",
+                        "set_ylabel": "ylabel",
+                        "set_title": "label",
+                        "suptitle": "t",
+                    }[name]
+                    for text in _first_string_arg(node, (0,), keyword=kw_name):
+                        if text and not _is_mathtext_label(text):
+                            labels.append((f"{where}:{line}", "plot", text))
+                elif name in ("getOpenFileName", "getOpenFileNames", "getSaveFileName"):
+                    filter_node = _positional_arg(node, 3) or next(
+                        (kw.value for kw in node.keywords if kw.arg == "filter"), None
+                    )
+                    _record_filters(line, filter_node)
+                elif name == "setNameFilter":
+                    filter_node = _positional_arg(node, 0) or next(
+                        (kw.value for kw in node.keywords if kw.arg == "filter"), None
+                    )
+                    _record_filters(line, filter_node)
+                elif name == "setNameFilters":
+                    filter_node = _positional_arg(node, 0) or next(
+                        (kw.value for kw in node.keywords if kw.arg == "filters"), None
+                    )
+                    _record_filters(line, filter_node, sequence=True)
+                elif name in ("get_open_file_name", "get_save_file_name"):
+                    filter_node = _positional_arg(node, 1) or next(
+                        (kw.value for kw in node.keywords if kw.arg == "file_filter"), None
+                    )
+                    _record_filters(line, filter_node)
+                elif name == "ExportFormat":
+                    desc_node = _positional_arg(node, 1) or next(
+                        (kw.value for kw in node.keywords if kw.arg == "description"), None
+                    )
+                    _record_filters(line, desc_node)
             if has_button_kw:
                 for kw in node.keywords:
                     if kw.arg in UI_BUTTON_LABEL_KEYWORDS:
                         _record(line, "button", kw.value)
+            if has_group_kw:
+                for kw in node.keywords:
+                    if kw.arg in UI_GROUP_TITLE_KEYWORDS:
+                        _record(line, "group", kw.value)
 
     return labels
 
@@ -3109,8 +3401,116 @@ def test_ui_control_label_check_reads_menus_buttons_and_tabs() -> None:
     assert title_case_words("&Job Dashboard", controls=True) == []
 
 
+def test_ui_control_label_check_reads_groups_headers_plots_and_filters() -> None:
+    shared = 'SHARED_LABELS = ("Imported Header",)\n'
+    source = (
+        "from mufinder.app.shared import SHARED_LABELS\n"
+        'RUN_JOBS_TITLE = "Run Jobs"\n'
+        'PHOTO_FILTER = "Images (*.png);;All Files (*)"\n'
+        'AXIS_LABEL = "Cutoff Energy (eV)"\n'
+        '_CSV_HEADERS = ("Group / Site", "Mean |B| (T)")\n'
+        '_TABLE_HEADERS = ("Group / Site", "Mean Bx (T)")\n'
+        '_PAIR_COLUMNS = (("Total Energy (eV)", "Tooltip with Title Case"), ("Wyckoff", "Site"))\n'
+        "_NUMBER_COLUMNS = (1, 2)\n"
+        'LABELS = ("Total Energy",)\n'
+        'FILTERS = ["All Files (*)"]\n'
+        'SHADOWED = ("Should Not Leak",)\n'
+        "class Page(QWidget):\n"
+        '    _SWEEP_GROUP_TITLE = "Cutoff Sweeps"\n'
+        '    _KEY_COLUMN_LABEL = "K-Point Grid"\n'
+        '    _CLASS_LABELS = ("Class Header",)\n'
+        "    def build(self, table, tree, ax, fig, dlg, file_dialogs, SHADOWED):\n"
+        '        QGroupBox("Field Calculations")\n'
+        '        self._saved_group.setTitle("Saved Supercells")\n'
+        '        self._build_layout(table_group_title="Relaxation Jobs")\n'
+        '        self._build_unified(jobs_group_title="Phonon Jobs")\n'
+        '        create_workflow_table(("Label", "Max |Force| (eV/Å)"))\n'
+        "        create_workflow_table(SHARED_LABELS)\n"
+        "        create_workflow_table(SHADOWED)\n"
+        '        table.setHorizontalHeaderLabels(["Site / Start", "Min–Max |B| (T)"])\n'
+        "        table.setHorizontalHeaderLabels(LABELS)\n"
+        "        table.setHorizontalHeaderLabels(list(self._CLASS_LABELS))\n"
+        '        tree.setHeaderLabels(["Column One"])\n'
+        "        ax.set_xlabel(AXIS_LABEL)\n"
+        '        ax.set_ylabel("Radial Displacement (Å)")\n'
+        '        ax.set_title("Energy Profile")\n'
+        '        fig.suptitle("Band Structure")\n'
+        '        ax.set_xlabel(r"$B$ (T)")\n'
+        '        ax.set_ylabel(r"$p(B)$ ($\\mathrm{T}^{-1}$)")\n'
+        '        QFileDialog.getOpenFileName(self, "Open", "", "JSON Files (*.json);;All Files (*)")\n'
+        '        QFileDialog.getSaveFileName(self, "Save", "", PHOTO_FILTER)\n'
+        '        dlg.setNameFilter("Shell Scripts (*.sh)")\n'
+        '        dlg.setNameFilters(["Text Files (*.txt)", "All Files (*)"])\n'
+        "        dlg.setNameFilters(FILTERS)\n"
+        '        file_dialogs.get_open_file_name("Open", "Structure Files (*.cif);;All Files (*)", "x")\n'
+        '        ExportFormat("CIF", "CIF Files", ".cif")\n'
+    )
+
+    found = sorted(
+        (kind, text)
+        for _where, kind, text in _ui_control_labels(
+            [("app/shared.py", shared), ("app/p.py", source)]
+        )
+    )
+
+    assert found == sorted(
+        [
+            ("group", "Run Jobs"),
+            ("header", "Group / Site"),
+            ("header", "Mean Bx (T)"),
+            ("header", "Total Energy (eV)"),
+            ("header", "Wyckoff"),
+            ("group", "Cutoff Sweeps"),
+            ("header", "K-Point Grid"),
+            ("group", "Field Calculations"),
+            ("group", "Saved Supercells"),
+            ("group", "Relaxation Jobs"),
+            ("group", "Phonon Jobs"),
+            ("header", "Label"),
+            ("header", "Max |Force| (eV/Å)"),
+            ("header", "Imported Header"),
+            ("header", "Site / Start"),
+            ("header", "Min–Max |B| (T)"),
+            ("header", "Total Energy"),
+            ("header", "Class Header"),
+            ("header", "Column One"),
+            ("plot", "Cutoff Energy (eV)"),
+            ("plot", "Radial Displacement (Å)"),
+            ("plot", "Energy Profile"),
+            ("plot", "Band Structure"),
+            ("filter", "JSON Files"),
+            ("filter", "All Files"),
+            ("filter", "Images"),
+            ("filter", "All Files"),
+            ("filter", "Shell Scripts"),
+            ("filter", "Text Files"),
+            ("filter", "All Files"),
+            ("filter", "All Files"),
+            ("filter", "Structure Files"),
+            ("filter", "All Files"),
+            ("filter", "CIF Files"),
+        ]
+    )
+    assert title_case_words("Mean Bx (T)", controls=True) == []
+    assert title_case_words("Mean By (T)", controls=True) == []
+    assert title_case_words("Mean Bz (T)", controls=True) == []
+    assert title_case_words("Total Re part", controls=True) == []
+    assert title_case_words("Total Im part", controls=True) == []
+    assert title_case_words("Energy (Ha)", controls=True) == []
+    assert title_case_words("Host Wyckoff site", controls=True) == []
+    assert title_case_words("Show Cartesian axes", controls=True) == []
+    assert title_case_words("Export Markdown", controls=True) == []
+    assert title_case_words("Reset to 'Auto'", controls=True) == []
+    assert title_case_words("Reset to Auto", controls=True) == ["Auto"]
+    assert title_case_words("Managed by 'Muon constraint'", controls=True) == []
+    assert title_case_words("Field Calculations", controls=True) == ["Calculations"]
+    assert title_case_words("Total Energy (eV)", controls=True) == ["Energy"]
+    assert title_case_words("Radial Displacement (Å)", controls=True) == ["Displacement"]
+    assert title_case_words("CIF Files", controls=True) == ["Files"]
+
+
 def test_menus_buttons_and_tabs_are_in_sentence_case() -> None:
-    """Menu entries, buttons and tabs follow sentence case (``docs/ui_text.rst``)."""
+    """Menus, buttons, tabs, group boxes, table headers, plots and filters follow sentence case."""
 
     labels = _ui_control_labels_from_trees(list(_app_module_trees().items()))
     breaking: dict[tuple[str, str], list[str]] = {}
@@ -3119,8 +3519,8 @@ def test_menus_buttons_and_tabs_are_in_sentence_case() -> None:
             breaking.setdefault((kind, text), []).append(where)
 
     assert not breaking, (
-        "Menu, button or tab labels in title case; write them in sentence case "
-        "(docs/ui_text.rst): "
+        "UI control, group-box, table-header, plot or filter labels in title case; "
+        "write them in sentence case (docs/ui_text.rst): "
         + "; ".join(
             f"{kind} {text!r} at {', '.join(places)}"
             for (kind, text), places in sorted(breaking.items())

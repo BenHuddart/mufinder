@@ -74,7 +74,7 @@ Structure`` page's selector names it (``Supercells of Original — CoF2``).
 Saved supercells are kept per host, so after a switch to another host the list
 shows that host's cells.
 
-The ``Saved Supercells`` table on the left lists each saved cell of that host,
+The ``Saved supercells`` table on the left lists each saved cell of that host,
 in name order, with its ``Name``, ``Matrix``, ``Atoms`` count, and ``Usage``.
 The ``Name`` column takes the spare width, so the columns reach the table's
 right edge, and hovering over a name that does not fit shows it in full.
@@ -263,7 +263,7 @@ What MuFinder stores
 --------------------
 
 Saved supercells are stored in the project and are listed in the editor's
-``Saved Supercells`` table. A calculation's input files are rendered from the
+``Saved supercells`` table. A calculation's input files are rendered from the
 frozen structure of the cell it was configured with, not from the live saved
 supercell.
 

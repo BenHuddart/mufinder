@@ -83,7 +83,7 @@ class UEPWidget(RowTableWidget):
         "Label",
         "Supercell",
         "Status",
-        "Total Energy (eV)",
+        "Total energy (eV)",
         "Parameters",
         "Analysis",
         "",
@@ -145,7 +145,7 @@ class UEPWidget(RowTableWidget):
                 "Find candidate muon sites cheaply from the host's electrostatic potential: "
                 "one CASTEP calculation, then a search of the potential's minima."
             ),
-            table_group_title="UEP Source Jobs",
+            table_group_title="UEP source jobs",
             control_extras=(self._source_structure_container,),
         )
         self._connect_signals()

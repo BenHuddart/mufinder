@@ -32,7 +32,7 @@ Calculate fields
 ----------------
 
 .. figure:: ../_generated/screenshots/fe_magnetic_fields_page.webp
-   :alt: The Magnetic Fields page for bcc iron showing the Field Calculations
+   :alt: The Magnetic Fields page for bcc iron showing the Field calculations
          table with octahedral and tetrahedral calculation rows, their assigned
          magnetic structure and sample, status, and inline |B| (T) summary.
 
@@ -41,7 +41,7 @@ Calculate fields
    sample, and reports its grouped ``|B| (T)`` summary inline.
 
 All local-field calculations for the active host live in the unified
-``Field Calculations`` table (``Label``, ``Site``, ``Magnetic structure``,
+``Field calculations`` table (``Label``, ``Site``, ``Magnetic structure``,
 ``Sample``, ``Status``, ``|B| (T)``, ``Parameters``, and a per-row remove
 button). A typical pass through the page is:
 
@@ -50,7 +50,7 @@ button). A typical pass through the page is:
    the host (see `Define magnetic structures`_). Optionally click ``Samples…``
    to create reusable demagnetizing sample geometries (see `Set the
    demagnetizing field`_).
-2. Add calculation rows to the ``Field Calculations`` table:
+2. Add calculation rows to the ``Field calculations`` table:
 
    - Click ``Add sites…`` to pick one or more sites from the shared Site
      catalogue (relaxed sites and unrelaxed UEP estimates are both available,
@@ -72,7 +72,7 @@ button). A typical pass through the page is:
    ``Fill from Hyperfine Coupling…`` when a matching result exists), contact
    shell ``nnn`` and ``rcont``, or measured bulk magnetisation (see `Set the
    calculation parameters`_).
-5. Click ``Calculate all`` in the ``Run Calculations`` card (or select specific
+5. Click ``Calculate all`` in the ``Run calculations`` card (or select specific
    rows and click ``Calculate selected``). Calculations run off the GUI thread
    with a progress dialog whose ``Cancel`` stops after confirmation and keeps
    any rows already completed.
@@ -651,7 +651,7 @@ catalogue or a manual fractional coordinate in the active host cell:
    :alt: The Site catalogue opened from Magnetic Fields showing relaxed and
          UEP stopping sites available for selection.
 
-   Adding candidate stopping sites to ``Field Calculations`` from the shared
+   Adding candidate stopping sites to ``Field calculations`` from the shared
    Site catalogue.
 
 .. figure:: ../_generated/screenshots/fe_select_muon_site.webp
@@ -1387,10 +1387,10 @@ a particular magnetic structure or moment direction. MuFinder therefore reuses
 the selected muon site from the Magnetic Fields page and lets you choose which
 host atoms should be treated as magnetic ions.
 
-1. Right-click a calculation row in ``Field Calculations`` and choose
+1. Right-click a calculation row in ``Field calculations`` and choose
    ``Dipolar tensor…`` (or click ``Dipolar tensor…`` in the footer of that
    row's results window).
-2. In the ``Magnetic Ions`` group choose the magnetic ions: ``Atoms with
+2. In the ``Magnetic ions`` group choose the magnetic ions: ``Atoms with
    assigned moments``, ``All atoms``, ``Element``, ``Equivalent site`` or
    ``Atom indices`` (counted from 1 in the host's atom order, like the
    magnetic-structure builder and the ``Equivalent site`` labels). When the
@@ -1401,7 +1401,7 @@ host atoms should be treated as magnetic ions.
    magnetic ions.
 3. Optionally tick ``Include equivalent muon sites``.
 4. Click ``Calculate``.
-5. Read the ``Most Recent Result`` group and choose the ``Units``: ``T/μB``,
+5. Read the ``Most recent result`` group and choose the ``Units``: ``T/μB``,
    ``MHz/μB``, or ``Å⁻³``, matching the hyperfine-coupling unit choices.
 
 .. figure:: ../_generated/screenshots/dipolar_tensor_dialog.webp
@@ -1442,7 +1442,7 @@ at the muon (J. H. Van Vleck, Phys. Rev. **74**, 1168 (1948), DOI:
 ``10.1103/PhysRev.74.1168``) over the natural-abundance isotopes of each
 element, from bundled isotope data.
 
-1. Right-click a calculation row in ``Field Calculations`` and choose
+1. Right-click a calculation row in ``Field calculations`` and choose
    ``Nuclear widths…`` (or click ``Nuclear widths…`` in the footer of that
    row's results window).
 2. In the ``Mode`` group choose the ``Field regime`` (``Zero field`` or
@@ -1553,7 +1553,7 @@ Results and persistence
          beside the table.
 
    Comparing multiple candidate sites of bcc iron
-   (:doc:`/user_guide/examples/fe`) side by side in ``Field Calculations`` with
+   (:doc:`/user_guide/examples/fe`) side by side in ``Field calculations`` with
    a row's non-modal results window open.
 
 Each host stores its own durable ``SavedMagneticStructure`` models

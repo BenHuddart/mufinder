@@ -585,7 +585,7 @@ jobs leaves the tray as it was: the jobs are still there, and ``Show all`` in
 the strip lists them again.
 
 At the window's smallest size the page has no height to spare, so an expanded
-tray with jobs covers the bottom of the page, the ``Run Jobs`` box included.
+tray with jobs covers the bottom of the page, the ``Run jobs`` box included.
 Moving focus to a run button with Tab collapses the tray, and the
 ``Job Dashboard`` button or Ctrl+J shows the whole page again.
 

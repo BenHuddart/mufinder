@@ -2899,7 +2899,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         title, accept = (
             ("Unlink transition state", "Unlink")
             if route == "direct"
-            else ("Reset NEB seed", "Reset to Auto")
+            else ("Reset NEB seed", "Reset to 'Auto'")
         )
         if not workflow_table_utils.confirm_destructive(
             self.dialog_parent(),

@@ -420,7 +420,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         "fX",
         "fY",
         "fZ",
-        "Total Energy\n(eV)",
+        "Total energy\n(eV)",
         "Status",
         "Parameters",
         "",
@@ -488,7 +488,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._build_layout(
             title=stage_spec(WorkflowStage.MUON_RELAXATION).title,
             subtitle="Configure and run geometry optimization calculations from staged initial muon positions.",
-            table_group_title="Relaxation Jobs",
+            table_group_title="Relaxation jobs",
             table_view=self._charge_tabs,
             control_leading=self._create_analysis_button,
         )
@@ -1020,8 +1020,8 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 for row_id in row_ids
             )
         ):
-            locked["fix_com"] = "FALSE (managed by Muon constraint)"
-            locked["ionic_constraints"] = "Managed by Muon constraint"
+            locked["fix_com"] = "FALSE (managed by 'Muon constraint')"
+            locked["ionic_constraints"] = "Managed by 'Muon constraint'"
         return locked
 
     def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
@@ -1041,8 +1041,8 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         enriched["constraint_note"] = constraint_continue_note(mode, summary)
         if mode != "free" or self._row_owns_ionic_constraints.get(row_id, False):
             locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
-            locked["fix_com"] = "FALSE (managed by Muon constraint)"
-            locked["ionic_constraints"] = "Managed by Muon constraint"
+            locked["fix_com"] = "FALSE (managed by 'Muon constraint')"
+            locked["ionic_constraints"] = "Managed by 'Muon constraint'"
             raw_params = enriched.get("parameter_values")
             cleaned_params = (
                 {
@@ -1074,7 +1074,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 if spin_polarized_changes_symmetry_locus(self._host_structure, probe_row):
                     spin_val = cleaned_params.get("spin_polarized")
                     spin_label = "FALSE" if spin_val is False else "TRUE"
-                    locked["spin_polarized"] = f"{spin_label} (locked by Muon constraint)"
+                    locked["spin_polarized"] = f"{spin_label} (locked by 'Muon constraint')"
             enriched["locked_values"] = locked
             if isinstance(raw_params, Mapping):
                 enriched["parameter_values"] = cleaned_params

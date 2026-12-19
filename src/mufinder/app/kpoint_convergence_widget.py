@@ -214,9 +214,9 @@ class KPointConvergenceWidget(SweepConvergenceWidget):
 
     _TITLE = stage_spec(WorkflowStage.CONVERGENCE_KPOINT).title
     _SUBTITLE = "Refine k-point sampling so energies and forces are stable."
-    _SWEEP_GROUP_TITLE = "K-Point Grid Sweeps"
+    _SWEEP_GROUP_TITLE = "K-point grid sweeps"
     _TABLE_NOUN = "K-Point Grids"
-    _KEY_COLUMN_LABEL = "K-Point Grid"
+    _KEY_COLUMN_LABEL = "K-point grid"
     _ADD_BUTTON_TEXT = "Add grid"
     _GENERATE_BUTTON_TEXT = "Generate from spacing…"
     _EXAMINE_BUTTON_TEXT = "Examine K-point convergence"

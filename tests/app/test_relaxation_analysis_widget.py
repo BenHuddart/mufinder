@@ -571,7 +571,7 @@ def test_relaxation_analysis_export_cif_writes_all_relaxed_sites(
         output_path = tmp_path / "sites.cif"
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
-            lambda *args, **kwargs: (str(output_path), "CIF Files (*.cif)"),
+            lambda *args, **kwargs: (str(output_path), "CIF files (*.cif)"),
         )
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QMessageBox.information",
@@ -622,7 +622,7 @@ def test_relaxation_analysis_export_cif_warns_when_site_coincides_with_host_atom
         output_path = tmp_path / "sites.cif"
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
-            lambda *args, **kwargs: (str(output_path), "CIF Files (*.cif)"),
+            lambda *args, **kwargs: (str(output_path), "CIF files (*.cif)"),
         )
         warned: list[str] = []
         monkeypatch.setattr(

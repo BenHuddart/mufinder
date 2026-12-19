@@ -427,7 +427,7 @@ class CastepSetupDialog(QDialog):
             self,
             "Select CASTEP executable",
             start_dir,
-            "All Files (*)",
+            "All files (*)",
         )
         if path:
             self._executable_edit.setText(path)
@@ -438,7 +438,7 @@ class CastepSetupDialog(QDialog):
             self,
             "Select an existing CASTEP keyword catalog",
             self._start_dir(self._executable_edit.text()),
-            "JSON Files (*.json);;All Files (*)",
+            "JSON files (*.json);;All files (*)",
         )
         if path:
             self._install_catalog(Path(path), action="imported")
@@ -481,7 +481,7 @@ class CastepSetupDialog(QDialog):
             self,
             "Select MPI launcher",
             start_dir,
-            "All Files (*)",
+            "All files (*)",
         )
         if path:
             self._mpirun_edit.setText(path)

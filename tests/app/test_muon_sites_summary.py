@@ -346,7 +346,7 @@ def test_summary_export_cif_writes_host_and_muon_sites(qapp, tmp_path: Path, mon
         output_path = tmp_path / "sites.cif"
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
-            lambda *args, **kwargs: (str(output_path), "CIF Files (*.cif)"),
+            lambda *args, **kwargs: (str(output_path), "CIF files (*.cif)"),
         )
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QMessageBox.information",
@@ -384,7 +384,7 @@ def test_summary_export_cif_warns_when_site_coincides_with_host_atom(
         output_path = tmp_path / "sites.cif"
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
-            lambda *args, **kwargs: (str(output_path), "CIF Files (*.cif)"),
+            lambda *args, **kwargs: (str(output_path), "CIF files (*.cif)"),
         )
         warned: list[str] = []
         monkeypatch.setattr(
@@ -728,7 +728,7 @@ def test_pinned_summary_shows_and_exports_how_the_sites_were_grouped(
         output_path = tmp_path / "pinned.cif"
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
-            lambda *args, **kwargs: (str(output_path), "CIF Files (*.cif)"),
+            lambda *args, **kwargs: (str(output_path), "CIF files (*.cif)"),
         )
         monkeypatch.setattr(
             "mufinder.app.export_dialogs.QMessageBox.information", lambda *args, **kwargs: None

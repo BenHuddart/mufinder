@@ -164,7 +164,7 @@ class HomePage(QWidget):
         actions_grid.setVerticalSpacing(12)
 
         new_card, new_layout = self.make_card(
-            "New Project",
+            "New project",
             "Start a fresh MuFinder workspace with guided defaults.",
         )
         new_button = QPushButton("Create new project", new_card)
@@ -174,7 +174,7 @@ class HomePage(QWidget):
         self._new_project_button = new_button
 
         open_card, open_layout = self.make_card(
-            "Open Project",
+            "Open project",
             "Continue from an existing .mufinder folder.",
         )
         open_button = QPushButton("Open existing project", open_card)
@@ -187,7 +187,7 @@ class HomePage(QWidget):
         layout.addLayout(actions_grid)
 
         recent_card, recent_layout = self.make_card(
-            "Recent Projects",
+            "Recent projects",
             "Jump back into your recent work.",
         )
         self.recent_projects_layout = QVBoxLayout()

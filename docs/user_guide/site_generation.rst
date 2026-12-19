@@ -36,13 +36,13 @@ Running the workflow
 --------------------
 
 1. **Choose a method.** Open ``Muon Sites -> Generation`` and choose a
-   ``Method`` in ``Generation Setup``: ``Random generation``, ``Attach muon to
+   ``Method`` in ``Generation setup``: ``Random generation``, ``Attach muon to
    element``, ``Custom coordinates``, or ``UEP sites``.
 2. **Set its parameters and generate.** Fill in the method's fields (see
    `Generation methods`_) and click ``Generate sites``. The progress bar under
    the buttons follows the generation, and the new rows appear in the table.
 3. **Check the rows.** Select rows in the table to overlay their positions on
-   the host structure in the ``Preview Muon Sites`` viewer.
+   the host structure in the ``Preview muon sites`` viewer.
 4. **Optionally tidy the rows.** Click ``Cluster positions…`` to give
    symmetry-equivalent starts one common representative, or ``Remove
    selected`` to delete rows you do not want (see `Tidying generated rows`_).
@@ -66,12 +66,12 @@ The Generation page
    F-attached and random candidate sites in CoF₂ (:doc:`/user_guide/examples/cof2`),
    selected in the table.
 
-The page has the ``Generation Setup`` group on the left, with the ``Method``
+The page has the ``Generation setup`` group on the left, with the ``Method``
 drop-down and the fields for the chosen method, the buttons ``Generate sites``,
 ``Cluster positions…``, ``Remove selected`` and ``Create relaxation jobs…``
 (which switches to ``Create jobs from selected…`` when rows are selected), a
 progress bar that appears while background generation is running, and the
-generated-site table. The ``Preview Muon Sites`` viewer on the right (see
+generated-site table. The ``Preview muon sites`` viewer on the right (see
 :doc:`/user_guide/structure_viewer`) shows the host structure with the selected
 positions overlaid. The table has the columns ``Site``, ``Method``
 (``Random``, ``Near element``, ``Manual`` or ``UEP site``), ``State``
@@ -495,7 +495,7 @@ Running the relaxations
    geometry-optimisation progress.
 4. **Read the results.** The table shows the staged host-cell fractional
    coordinates under ``Initial`` and, once completed, the relaxed muon
-   coordinates under ``Final`` and the energy under ``Total Energy (eV)``.
+   coordinates under ``Final`` and the energy under ``Total energy (eV)``.
    Final coordinates are folded back into the single host unit cell when the
    CASTEP job was run in a supercell.
 5. **Create an analysis workspace.** Select one or more ``completed`` rows on

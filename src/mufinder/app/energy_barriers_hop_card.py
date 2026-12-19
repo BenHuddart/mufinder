@@ -170,7 +170,7 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     "seed": (
         ("choose_seed", "Choose saddle / seed…", "Choose saddle or NEB seed"),
-        ("reset_auto", "Reset to Auto", "Reset NEB seed to Auto (IDPP)"),
+        ("reset_auto", "Reset to 'Auto'", "Reset NEB seed to Auto (IDPP)"),
     ),
     "band": (
         ("configure", "Configure…", "Configure NEB for this hop"),

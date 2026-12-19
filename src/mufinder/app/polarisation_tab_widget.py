@@ -283,7 +283,7 @@ class PolarisationTabWidget(QWidget):
         root.setContentsMargins(card_margins())
         root.setSpacing(form_spacing())
 
-        sim_group = QGroupBox("Polarisation Simulations", self)
+        sim_group = QGroupBox("Polarisation simulations", self)
         sim_layout = QVBoxLayout(sim_group)
         sim_layout.setContentsMargins(card_margins())
         sim_layout.setSpacing(form_spacing())
