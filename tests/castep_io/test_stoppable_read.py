@@ -145,7 +145,9 @@ class TestStoppingARead:
     def test_a_parse_asks_throughout_a_file_not_once(self, tmp_path: Path) -> None:
         """The asks grow with the file, so no part of a large file goes unasked."""
 
-        source = OUTPUTS[0].read_text()
+        # Grow one run with short SCF summaries. Repeating a restart banner
+        # or a long final summary would leave that part of the parse fixed.
+        source = "".join(f"SCF iteration {i}\n" for i in range(1, 101)) + "Final energy = -10 eV\n"
         once, eight_times = tmp_path / "once.castep", tmp_path / "eight.castep"
         once.write_text(source)
         eight_times.write_text(source * 8)

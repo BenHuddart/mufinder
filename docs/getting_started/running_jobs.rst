@@ -2041,14 +2041,30 @@ as the job's result. The parser extracts:
 
 - the completion and failure markers (see *What counts as completion* under
   :ref:`re-completing-continued-job`);
-- the final total energy, preferring, in order, the finite-basis-corrected
-  total energy, the dispersion-corrected ``NB est. 0K`` energy, and the
-  ``NB est. 0K energy``;
-- the enthalpy, where available;
+- the final total energy and, separately, the enthalpy of the last run,
+  where available;
 - the latest force and stress blocks, and the maximum force magnitude and
   maximum stress component magnitude;
 - the SCF cycle count and wall time;
 - warnings, error markers and geometry-convergence markers.
+
+For a geometry optimisation, MuFinder takes the last ``finished iteration``
+line to accept the most recent trial. It uses that trial's last SCF summary,
+ignoring unfinished later trials. If the optimiser returns to an earlier
+trial without repeating its SCF summary, check the selected energy against
+the output. Without geometry step markers MuFinder uses the final
+SCF summary. Within that summary, MuFinder prefers the finite-basis-corrected
+total energy, then the dispersion-corrected 0 K estimate, then
+``NB est. 0K energy``. The remaining choices, in order, are ``Final energy``,
+``Final free energy`` and ``Total energy``. If the selected step has no energy,
+the value is unavailable. A correction printed only at iteration zero cannot
+be applied to a later geometry.
+
+Opening a project leaves saved energies unchanged. To check a saved value,
+compare it with the lines above in the original ``.castep`` file or read the
+file with :func:`~mufinder.castep_io.output_parser.parse_castep_output` as in
+:doc:`/api/using_mufinder`. If the value differs, check relative energies and
+site rankings before using them.
 
 The convergence tables show the total energy and maximum force with enough
 precision to compare small differences.

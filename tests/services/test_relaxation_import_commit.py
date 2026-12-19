@@ -20,6 +20,7 @@ import pytest
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import Project, Structure
+from mufinder.services.job_results import total_energy_for_job
 from mufinder.services.relaxation_import import scan_relaxation_folder
 from mufinder.services.relaxation_import_commit import (
     SOURCE_DIRNAME,
@@ -36,6 +37,7 @@ from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.source_candidates import (
     eligible_energy_barrier_endpoint_candidates,
     eligible_quantum_source_candidates,
+    quantum_source_relative_energies,
 )
 from mufinder.workflow.quantum import quantum_source_eligibility
 
@@ -357,11 +359,28 @@ class TestEntities:
         """The relaxations table reads its energy column from here, and the
         completed-source list sorts on it."""
 
-        folder = build_folder(tmp_path / "runs", sites=(1,))
-        _scan, outcome = _commit(document, folder, host_structure)
+        folder = build_folder(tmp_path / "runs", sites=(1, 2))
+        path = folder / "results" / "Host_1.castep"
+        text = path.read_text(encoding="utf-8").replace(
+            " Geometry optimization completed",
+            " Total energy corrected for finite basis set = -1234.5 eV\n"
+            " LBFGS: finished iteration 0 with enthalpy= -1234.5 eV\n"
+            " LBFGS: starting iteration 1 with trial guess\n"
+            " NB est. 0K energy = -1234.7 eV\n"
+            " LBFGS: finished iteration 1 with enthalpy= -1234.6 eV\n"
+            " Geometry optimization completed",
+        )
+        path.write_text(text, encoding="utf-8")
+        scan, outcome = _commit(document, folder, host_structure)
 
-        data = document.results[outcome.imported[0].result_id].data
-        assert data["total_energy"] == pytest.approx(-1234.5678)
+        assert scan.importable_runs[0].total_energy == -1234.7
+        first = outcome.imported[0]
+        assert total_energy_for_job(document, first.job_id) == -1234.7
+        candidates = eligible_quantum_source_candidates(document)
+        relative = quantum_source_relative_energies(candidates)
+        assert sorted(relative.values()) == pytest.approx([0.0, 0.1322])
+        data = document.results[first.result_id].data
+        assert data["total_energy"] == -1234.7
         assert data["geom_converged"] is True
         assert data["imported"] is True
         assert data["lattice_a"] == pytest.approx(8.0)

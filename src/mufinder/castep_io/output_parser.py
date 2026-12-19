@@ -135,7 +135,13 @@ _GEOM_STEP_START_RE = re.compile(
     r"|Starting\s+(?:BFGS|LBFGS|TPSD|DI)\s+iteration\b)",
     re.IGNORECASE,
 )
+_GEOM_STEP_FINISHED_RE = re.compile(
+    rf"^\s*(?P<method>BFGS|LBFGS|TPSD|DI):\s+finished\s+iteration\s+(?P<iteration>\d+)\s+"
+    rf"with\s+(?:enthalpy|energy)\s*=\s*(?P<enthalpy>{_FLOAT_RE})\s*(?P<unit>\S+)?",
+    re.IGNORECASE,
+)
 _FINAL_CONFIG_RE = re.compile(r"\bFinal\s+Configuration\b", re.IGNORECASE)
+_SCF_SUMMARY_START_RE = re.compile(r"^\s*Final\s+energy\b", re.IGNORECASE)
 _SCF_STEP_BOUNDARY_RE = re.compile(
     r"^\s*SCF(?:\s+cycle|\s+iteration)?\s*[:#=]?\s*\d+\b",
     re.IGNORECASE,
@@ -364,10 +370,10 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     continued calculation's output holds every restart end to end. The fields
     divide into two groups, and the split is deliberate:
 
-    - ``completed``, ``geom_converged`` and ``error_message`` describe **the
-      most recent restart only**. They are read from the segment after the last
-      ``Run started:`` banner, so an earlier restart's transient failure cannot
-      shadow a later success (and vice versa).
+    - ``completed``, ``geom_converged``, ``error_message``, ``total_energy`` and
+      ``enthalpy`` describe **the most recent restart only**. The energy comes from the final
+      SCF summary of the last finished geometry iteration, or the final SCF
+      summary when no geometry steps are marked. Enthalpy is read separately.
     - ``num_scf_cycles`` is the ``max()`` over the whole file and ``warnings``
       accumulates every ``WARNING`` line in it, so both span all restarts. A
       continued job therefore reports its highest SCF count and its warnings
@@ -376,7 +382,7 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
       history a user continuing a calculation wants to see. Do not read them as
       "what the last run did".
 
-    The remaining numeric fields (energies, forces, stress, lattice) take the
+    The force, stress and lattice tables take the
     *last* match in the file, which for an appended output is the last restart
     that reported one.
 
@@ -400,8 +406,6 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     text = read_text(output_path, should_stop)
     lines = split_lines(text, should_stop)
 
-    total_energy = _last_numeric_match(text, _ENERGY_PATTERNS, should_stop)
-    enthalpy = _last_numeric_match(text, _ENTHALPY_PATTERNS, should_stop)
     warnings = tuple(
         line.strip() for line in checked_lines(lines, should_stop) if _WARNING_RE.search(line)
     )
@@ -435,6 +439,7 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
         _extract_unconstrained_muon_force(final_run_force_blocks, final_step_index)
     )
     final_run_text = "\n".join(final_run_lines)
+    total_energy, enthalpy = _final_energies(final_run_lines, should_stop)
 
     geom_converged = None
     if search(_GEOM_SUCCESS_RE, final_run_text, should_stop):
@@ -520,6 +525,52 @@ def _mulliken_atomic_spins(
     if not saw_spin:
         return None
     return tuple(spins)
+
+
+def _final_energies(
+    lines: list[str], should_stop: StopCheck | None
+) -> tuple[float | None, float | None]:
+    """Apply energy preference only to the last accepted SCF summary in this run."""
+
+    start = 0
+    enthalpy = None
+    geometry = False
+    accepted: tuple[int, int] | None = None
+    for index, line in enumerate(checked_lines(lines, should_stop)):
+        folded = line.casefold()
+        if "welcome" in folded and _RUN_WELCOME_RE.search(line):
+            # An appended run can stop before its Run started: line.
+            start = index + 1
+            geometry = False
+            accepted = enthalpy = None
+            continue
+        if "enthalpy" in folded:
+            value = _last_numeric_match(line, _ENTHALPY_PATTERNS, should_stop)
+            if value is not None:
+                enthalpy = value
+        if "iteration" in folded and _GEOM_STEP_START_RE.match(line):
+            # Starting or improving a trial supersedes its predecessor. Only a
+            # finished iteration commits it, even if the next trial prints energies.
+            geometry = True
+            start = index + 1
+        elif "iteration" in folded and _GEOM_STEP_FINISHED_RE.match(line):
+            geometry = True
+            accepted = start, index
+            start = index + 1
+        elif "scf" in folded and (
+            _SCF_STEP_BOUNDARY_RE.match(line) or _SCF_TABLE_ROW_RE.match(line)
+        ):
+            start = index + 1
+        elif "energy" in folded and _SCF_SUMMARY_START_RE.match(line):
+            # Some outputs omit the SCF table. A dispersion-corrected final
+            # energy belongs to the same summary as the plain Final energy.
+            start = index
+
+    if geometry and accepted is None:
+        return None, enthalpy
+    first, end = accepted if accepted is not None else (start, len(lines))
+    energy = _last_numeric_match("\n".join(lines[first:end]), _ENERGY_PATTERNS, should_stop)
+    return energy, enthalpy
 
 
 def _last_numeric_match(
