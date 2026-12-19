@@ -21,6 +21,7 @@ from mufinder.science.spglib_compat import (
     get_crystal_symmetry,
     get_crystal_symmetry_dataset,
     operation_images,
+    point_stabiliser_operations,
     species_element_symbol,
     species_to_atomic_numbers,
     spglib_cell,
@@ -226,6 +227,28 @@ def test_operation_images_apply_every_operation() -> None:
     ]
     assert images == pytest.approx(np.asarray(expected), abs=1e-15)
     assert operation_images(point, [], []).shape == (0, 3)
+
+
+def test_point_stabiliser_keeps_original_operations_in_order_at_the_nearest_image_limit() -> None:
+    lattice = np.array([[4.0, 0.0, 0.0], [-4.0, 1.0, 0.0], [0.0, 0.0, 4.0]])
+    identity = np.eye(3)
+    rotations = np.stack([identity, identity, -identity, identity])
+    translations = np.array(
+        [
+            [0.0, 0.0, 0.25],  # Exactly 1 Å along c.
+            [0.0, 0.0, 0.3125],  # Outside the tolerance.
+            [1.5, -1.0, 0.0],  # Inversion fixes the point up to a lattice translation.
+            [7 / 16, -7 / 16, 0.0],  # Subtracting a leaves (-0.5, -7/16, 0) Å.
+        ]
+    )
+
+    kept = point_stabiliser_operations(
+        (0.25, 0.0, 0.0), (rotations, translations), lattice, tolerance_ang=1.0
+    )
+
+    for (rotation, translation), index in zip(kept, (0, 2, 3), strict=True):
+        np.testing.assert_array_equal(rotation, rotations[index])
+        np.testing.assert_array_equal(translation, translations[index])
 
 
 # Orbits: one equivalence test per migrated caller

@@ -6,8 +6,8 @@ project's definitions. :func:`job_output_directory` returns that directory,
 :func:`job_seed_name` the CASTEP seed inside it and :func:`job_output_files`
 the standard output files present there.
 
-Layering: this lives in ``mufinder.services`` and imports ``domain`` and
-``workflow`` only.
+Only the latest run of each job can claim an output in
+:func:`conflicting_relaxation_outputs`.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Job
+from mufinder.domain.models import CalculationDefinition, Job
 from mufinder.domain.workflows import (
     DEFINITION_JOB_MAPPINGS,
     JOB_IDS_BY_LABEL,
@@ -38,6 +38,7 @@ from mufinder.domain.workflows import (
     SWEEP_JOB_MAPPING_KEYS,
     stage_spec,
 )
+from mufinder.services.job_results import latest_runs_by_job
 from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, compact_suffixed_job_name, job_name
 
 if TYPE_CHECKING:
@@ -493,16 +494,8 @@ def conflicting_relaxation_outputs(document: ProjectDocument) -> dict[str, set[U
     separate output must not disqualify the current result.
     """
 
-    latest: dict[UUID, CalculationRun] = {}
-    for run in document.runs.values():
-        if run.job_id is None:
-            continue
-        previous = latest.get(run.job_id)
-        if previous is None or run.run_index > previous.run_index:
-            latest[run.job_id] = run
-
     claims: dict[str, dict[UUID, Job]] = {}
-    for job_id, run in latest.items():
+    for job_id, run in latest_runs_by_job(document).items():
         job = document.jobs.get(job_id)
         if job is None or not is_muon_relaxation_calc_type(job.calc_type) or run.result_id is None:
             continue

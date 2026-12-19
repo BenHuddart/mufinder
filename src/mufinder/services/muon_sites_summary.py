@@ -31,6 +31,7 @@ from mufinder.domain.workflows import stage_spec
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
 from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, host_symmetry
+from mufinder.services.job_results import latest_runs_by_job
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_summary import muon_relaxation_job_for_row
 from mufinder.services.study_findings import FINGERPRINT_KEY, SUBJECT_KEY, input_fingerprint
@@ -53,17 +54,6 @@ class MuonSitesEmptyState:
     route: str
     button_label: str
     placeholder: str
-
-
-def _latest_runs_by_job(document: ProjectDocument) -> dict[UUID, CalculationRun]:
-    latest: dict[UUID, CalculationRun] = {}
-    for run in document.runs.values():
-        if run.job_id is None:
-            continue
-        previous = latest.get(run.job_id)
-        if previous is None or run.run_index > previous.run_index:
-            latest[run.job_id] = run
-    return latest
 
 
 def _row_has_usable_completed_relaxation(
@@ -181,7 +171,7 @@ def muon_sites_summary_empty_states(
                 if job is None or job.status != JobStatus.COMPLETED:
                     continue
                 if latest_runs is None:
-                    latest_runs = _latest_runs_by_job(document)
+                    latest_runs = latest_runs_by_job(document)
                 if _row_has_usable_completed_relaxation(document, latest_runs, job.id, entry):
                     completed_states.add(row_charge_state)
                     pending.discard(row_charge_state)

@@ -417,6 +417,11 @@ def test_empty_state_tracks_generation_relaxations_and_analysis_per_charge_state
     mu_result.data["muon_final_fractional_position_host"] = [0.5, 0.25, 0.25]
     assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_analysis"
 
+    # A retry without a result supersedes the usable result of the earlier attempt.
+    retry = CalculationRun(job_id=mu_job.id, run_index=mu_run.run_index + 1)
+    doc.runs[retry.id] = retry
+    assert muon_sites_summary_empty_state(doc, MUONIUM_CHARGE_STATE).route == "muon_relaxations"
+
     # An unconverged relaxation does not advance to Analysis.
     doc.runs[relaxed.relaxation_run_id].convergence_achieved = False
     assert muon_sites_summary_empty_state(doc, POSITIVE_MUON_CHARGE_STATE).route == (

@@ -57,6 +57,7 @@ from mufinder.science.site_symmetry import (
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
     SymmetryOperations,
+    point_stabiliser_operations,
     spglib_cell,
     symmetry_operations,
     symmetry_orbit,
@@ -2539,27 +2540,6 @@ def _segment_distance_ang(point: np.ndarray, r_start: np.ndarray, r_end: np.ndar
     return float(np.linalg.norm(point - (r_start + t * hop)))
 
 
-def _point_stabiliser_operations(
-    point_fractional: Sequence[float] | np.ndarray,
-    operations: SymmetryOperations,
-    lattice: np.ndarray,
-    *,
-    tolerance_ang: float,
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    rotations, translations = operations
-    point = np.asarray(point_fractional, dtype=float).reshape(3)
-    images = rotations @ point + translations
-    distances = nearest_image_distance_matrix(images, point.reshape(1, 3), lattice)[:, 0]
-    indices = np.flatnonzero(distances <= tolerance_ang)
-    return [
-        (
-            np.asarray(rotations[int(index)], dtype=float),
-            np.asarray(translations[int(index)], dtype=float),
-        )
-        for index in indices
-    ]
-
-
 def _locus_interval_1d(
     anchor_cart: np.ndarray,
     direction: np.ndarray,
@@ -3143,7 +3123,7 @@ def _make_ts_candidate(
     path_length, reaction_coord, lateral = _hop_metrics(unwrapped_cartesian, r_start, r_end)
 
     stab_tol = max(float(symprec) * 10.0, 1e-3)
-    stab_ops = _point_stabiliser_operations(
+    stab_ops = point_stabiliser_operations(
         f_wrapped, path_operations, lattice, tolerance_ang=stab_tol
     )
     stabilizer_order = max(1, len(stab_ops))
@@ -3701,7 +3681,7 @@ def discover_transition_state_candidates(
                 continue
             # Re-anchor the SymmetryLocus at the optimised position while keeping its subspace.
             f_opt_wrapped = _wrap_fractional_clean(r_opt @ inv_lattice)
-            stab_opt = _point_stabiliser_operations(
+            stab_opt = point_stabiliser_operations(
                 f_opt_wrapped, path_ops, lattice, tolerance_ang=max(float(symprec) * 10.0, 1e-3)
             )
             refined_locus = project_to_symmetry_locus(r_opt @ inv_lattice, stab_opt, lattice)
@@ -3741,7 +3721,7 @@ def discover_transition_state_candidates(
     ) -> None:
         f_pt = r_point @ inv_lattice
         stab_tol = max(float(symprec) * 10.0, 1e-3)
-        stab_ops = _point_stabiliser_operations(f_pt, path_ops, lattice, tolerance_ang=stab_tol)
+        stab_ops = point_stabiliser_operations(f_pt, path_ops, lattice, tolerance_ang=stab_tol)
         locus = project_to_symmetry_locus(f_pt, stab_ops, lattice)
         if locus is None:
             basis = np.eye(3, dtype=float)
@@ -4107,7 +4087,7 @@ def catalogue_site_candidates(
             if listed is not None:
                 merged.add(listed)
                 continue
-            stab_ops = _point_stabiliser_operations(
+            stab_ops = point_stabiliser_operations(
                 _wrap_fractional_clean(f_point),
                 builder.path_operations,
                 lattice,

@@ -68,7 +68,6 @@ from mufinder.domain.models import (
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
-    CalculationRun,
     Job,
     MuonSite,
     ProvenanceRecord,
@@ -130,7 +129,7 @@ from mufinder.services.job_paths import (
     job_seed_name,
     normalized_dir_key,
 )
-from mufinder.services.job_results import extract_total_energy
+from mufinder.services.job_results import extract_total_energy, latest_runs_by_job
 from mufinder.services.muon_sites_summary import (
     SUMMARY_CHARGE_STATES,
     grouping_method_text,
@@ -1238,19 +1237,8 @@ class _Context:
     host_by_job: dict[UUID, UUID]
 
 
-def _latest_runs(document: ProjectDocument) -> dict[UUID, CalculationRun]:
-    latest: dict[UUID, CalculationRun] = {}
-    for run in document.runs.values():
-        if run.job_id is None:
-            continue
-        previous = latest.get(run.job_id)
-        if previous is None or run.run_index > previous.run_index:
-            latest[run.job_id] = run
-    return latest
-
-
 def _context(document: ProjectDocument) -> _Context:
-    latest = _latest_runs(document)
+    latest = latest_runs_by_job(document)
 
     def total_energy(job_id: UUID) -> float | None:
         run = latest.get(job_id)
@@ -4453,7 +4441,7 @@ def _resolve_record_muon_site(document: ProjectDocument, record: StoppingSite) -
         if site_id is not None and site_id in document.sites:
             return document.sites[site_id]
     if record.representative_job_id is not None:
-        latest = _latest_runs(document)
+        latest = latest_runs_by_job(document)
         run = latest.get(record.representative_job_id)
         if run is not None:
             for site in document.sites.values():

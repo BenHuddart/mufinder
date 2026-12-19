@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -13,6 +13,7 @@ from mufinder.services.job_results import (
     extract_max_stress,
     extract_total_energy,
     latest_result_for_job,
+    latest_runs_by_job,
     max_force_for_job,
     max_stress_for_job,
     parse_numeric,
@@ -54,7 +55,9 @@ def _document(tmp_path: Path) -> ProjectDocument:
     return ProjectDocument(project_root=tmp_path, project=Project())
 
 
-def _add_run(document: ProjectDocument, job_id, run_index: int, data: dict | None) -> None:
+def _add_run(
+    document: ProjectDocument, job_id: UUID | None, run_index: int, data: dict | None
+) -> CalculationRun:
     result_id = None
     if data is not None:
         result = Result(data=data)
@@ -62,15 +65,21 @@ def _add_run(document: ProjectDocument, job_id, run_index: int, data: dict | Non
         result_id = result.id
     run = CalculationRun(job_id=job_id, run_index=run_index, result_id=result_id)
     document.runs[run.id] = run
+    return run
 
 
 def test_readers_use_the_highest_index_run(tmp_path: Path) -> None:
     document = _document(tmp_path)
     job_id = uuid4()
-    _add_run(document, job_id, 2, {"total_energy": -20.0, "max_force": 0.01, "max_stress": 0.3})
+    latest = _add_run(
+        document, job_id, 2, {"total_energy": -20.0, "max_force": 0.01, "max_stress": 0.3}
+    )
     _add_run(document, job_id, 1, {"total_energy": -10.0, "max_force": 0.9, "max_stress": 0.9})
-    _add_run(document, uuid4(), 5, {"total_energy": -99.0})
+    _add_run(document, job_id, 2, {"total_energy": -30.0})
+    _add_run(document, None, 6, None)
+    other = _add_run(document, uuid4(), 5, {"total_energy": -99.0})
 
+    assert latest_runs_by_job(document) == {job_id: latest, other.job_id: other}
     assert total_energy_for_job(document, job_id) == -20.0
     assert max_force_for_job(document, job_id) == 0.01
     assert max_stress_for_job(document, job_id) == 0.3
@@ -84,7 +93,8 @@ def test_readers_return_none_without_a_latest_result(tmp_path: Path) -> None:
     assert latest_result_for_job(document, job_id) is None
 
     _add_run(document, job_id, 1, {"total_energy": -10.0})
-    _add_run(document, job_id, 2, None)
+    incomplete = _add_run(document, job_id, 2, None)
 
+    assert latest_runs_by_job(document)[job_id] is incomplete
     assert latest_result_for_job(document, job_id) is None
     assert total_energy_for_job(document, job_id) is None

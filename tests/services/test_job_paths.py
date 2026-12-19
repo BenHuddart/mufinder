@@ -8,8 +8,9 @@ import pytest
 
 from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job, Project
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Project, Result
 from mufinder.services.job_paths import (
+    conflicting_relaxation_outputs,
     definition_output_directory,
     free_job_seed,
     job_directory_foreign,
@@ -43,6 +44,24 @@ def _add_definition(document: ProjectDocument, **fields) -> CalculationDefinitio
     definition = CalculationDefinition(**fields)
     document.calculations[definition.id] = definition
     return definition
+
+
+def test_only_latest_attempts_claim_shared_relaxation_outputs(document: ProjectDocument) -> None:
+    calc_type = MUON_RELAXATION_CALC_TYPES["positive_muon"]
+    first = make_job("first", calc_type=calc_type)
+    second = make_job("second", calc_type=calc_type, created_at=first.created_at)
+    for job in (first, second):
+        document.jobs[job.id] = job
+        result = Result(output_files=["shared.castep"])
+        document.results[result.id] = result
+        run = CalculationRun(job_id=job.id, result_id=result.id)
+        document.runs[run.id] = run
+
+    assert list(conflicting_relaxation_outputs(document).values()) == [{first.id, second.id}]
+
+    retry = CalculationRun(job_id=second.id, run_index=2)
+    document.runs[retry.id] = retry
+    assert conflicting_relaxation_outputs(document) == {}
 
 
 def test_definition_output_directory_resolves_relative_paths(
