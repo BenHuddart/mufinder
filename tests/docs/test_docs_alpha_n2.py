@@ -62,14 +62,14 @@ def phonon():
 @pytest.mark.parametrize(
     ("name", "md5"),
     [
-        ("aN2_mu_phonon.castep", "5e8bc7ed145a58775768be408cc52b84"),
+        ("aN2_mu_phonon.castep", "3b23f5a2c94a4a9b10fe866790c82dd8"),
         ("aN2_mu_phonon.cell", "3c01bb5df02790abf3942a05ee2eb595"),
         ("aN2_mu_phonon-out.cell", "7455ac9332b7553f3f48a9160a406385"),
         ("aN2_mu_phonon.param", "55c867c6f745903471b2a1abe2d83e79"),
         ("aN2_mu_phonon.phonon", "6a3ff3a24f88c5b1cb85a30aa724abdd"),
     ],
 )
-def test_the_fixtures_are_the_data_set_files_unchanged(name: str, md5: str) -> None:
+def test_fixture_checksums_after_documented_changes(name: str, md5: str) -> None:
     assert hashlib.md5((FIXTURES / name).read_bytes()).hexdigest() == md5
 
 
@@ -180,6 +180,8 @@ def test_the_phonon_run_finished_and_used_the_muon_mass(phonon) -> None:
 
     assert result.completed is True
     assert result.error_message is None
+    assert len(result.warnings) == 5
+    assert result.warnings.count("Warning in [redacted]") == 3
     assert muon.mass_amu == pytest.approx(0.113429)
     assert muon_mass_warning(phonon) is None
 
