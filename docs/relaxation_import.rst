@@ -80,8 +80,8 @@ optimisation (``This is a <TASK> run, not a geometry optimisation.``).
 The muon is the last ``H:mu`` in the cell or, failing that, a bare ``H`` when the
 cell holds exactly one. A cell that is exactly the host tiled, with nothing added,
 holds no muon even when the host's own ``H`` would otherwise qualify. A muon
-that is a bare ``H`` in both cells is relabelled ``H:mu`` on import, with a
-warning.
+labelled as a bare ``H`` in the relaxed cell is relabelled ``H:mu`` on import,
+with a warning.
 
 Supercell and host match
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -357,10 +357,6 @@ Limits
 - Values listed in ``ambiguous_with`` are not recorded in provenance.
 - A variable-cell relaxation is not detected: the matrix comes from the input
   cell and the structure takes the relaxed cell's lattice, with no warning.
-- A run whose input cell labels the muon ``H:mu`` and whose relaxed cell labels
-  it a bare ``H`` is accepted, but the structure keeps the bare ``H`` although
-  the scan warns that it will be relabelled, so the site is not eligible
-  downstream.
 - Importing the same folder again creates new entries; earlier imports are not
   detected.
 - Spin-polarised, muonium and ``HUBBARD_U`` file shapes are tested only against

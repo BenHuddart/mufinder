@@ -43,6 +43,7 @@ import shutil
 from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID, uuid4
 
+from mufinder.castep_io.cell_parser import ParsedCell, parse_cell_file
 from mufinder.castep_io.cell_writer import write_cell
 from mufinder.castep_io.param_writer import write_param
 from mufinder.castep_io.schema import canonical_keyword_name, get_keyword_spec
@@ -81,6 +82,7 @@ from mufinder.services.relaxation_import import (
     DetectedRun,
     RelaxationFolderScan,
     file_digest,
+    muon_index,
     seed_is_usable,
 )
 
@@ -159,25 +161,20 @@ def _fold_to_host(
     return tuple(wrap_fractional(folded))  # type: ignore[return-value]
 
 
-def _relabelled(species: Sequence[str], muon_label: str | None) -> list[str]:
-    """Return species with the muon relabelled to ``H:mu``.
+def _relabelled(parsed: ParsedCell) -> list[str]:
+    """Return ``parsed.species`` with the detected muon relabelled to ``H:mu``.
 
-    The eligibility gate hard-requires ``H:mu``. A run may have used a
-    bare ``H``, so the label is normalised here and the change is recorded as a
-    warning rather than applied silently.
+    The eligibility gate hard-requires ``H:mu``. Identifying the muon directly
+    from ``parsed`` through :func:`muon_index` relabels only the detected muon
+    atom (never a host ``H`` atom) and normalises both bare ``H`` and case
+    variants of ``H:mu`` to ``H:mu``.
     """
 
-    if muon_label is None or muon_label == MUON_SPECIES:
-        return [str(item) for item in species]
-    relabelled: list[str] = []
-    replaced = False
-    for item in reversed([str(value) for value in species]):
-        if not replaced and item == muon_label:
-            relabelled.append(MUON_SPECIES)
-            replaced = True
-        else:
-            relabelled.append(item)
-    return list(reversed(relabelled))
+    species = [str(item).strip() for item in parsed.species]
+    found = muon_index(parsed)
+    if found is not None:
+        species[found[0]] = MUON_SPECIES
+    return species
 
 
 def _cell_for_seed(
@@ -778,8 +775,6 @@ def stage_relaxation_import(
                     "imported as a positive muon."
                 )
 
-            from mufinder.castep_io.cell_parser import parse_cell_file
-
             try:
                 relaxed = parse_cell_file(run.out_cell_path, geometry_only=True)
             except Exception as exc:  # noqa: BLE001
@@ -788,7 +783,13 @@ def stage_relaxation_import(
                 )
                 continue
 
-            species = _relabelled(relaxed.species, run.muon_label)
+            species = _relabelled(relaxed)
+            initial_geometry = _initial_geometry(run)
+            seed_species, seed_positions = (
+                initial_geometry
+                if initial_geometry is not None
+                else (species, relaxed.fractional_positions)
+            )
             label = _unique_label(f"{label_prefix} {run.seed_name}", taken)
             prefix = muon_charge_state_prefix(charge_state)
             # Runs in different folders often share a seed. Writing into an occupied folder
@@ -800,8 +801,8 @@ def stage_relaxation_import(
                 run=run,
                 job_directory=job_directory,
                 seed_name=seed_name,
-                species=species,
-                positions=_initial_positions(run) or relaxed.fractional_positions,
+                species=seed_species,
+                positions=seed_positions,
                 lattice_vectors=relaxed.lattice_vectors,
                 parameters=run.parameters,
                 charge_state=charge_state,
@@ -1093,24 +1094,29 @@ def commit_relaxation_import(
     return build_relaxation_import(document, staged, host_structure=host_structure)
 
 
-def _initial_positions(run: DetectedRun) -> list[list[float]]:
-    """Return the run's initial positions, read back from its input cell.
+def _initial_geometry(run: DetectedRun) -> tuple[list[str], list[list[float]]] | None:
+    """Return the run's initial species (muon relabelled to ``H:mu``) and positions.
 
     The rendered ``.cell`` must hold the structure the run *started* from, so
-    initial-versus-relaxed comparison stays truthful. Returns an empty list when
-    the input cell cannot be re-read, so the caller can fall back to the relaxed
+    initial-versus-relaxed comparison stays truthful, with its own species order
+    paired to its own positions and its muon labelled ``H:mu`` to match the
+    ``SPECIES_MASS`` and ``SPECIES_GAMMA`` blocks. Returns ``None`` when the
+    input cell cannot be re-read, so the caller can fall back to the relaxed
     geometry rather than emitting a cell with no atoms.
     """
 
-    from mufinder.castep_io.cell_parser import parse_cell_file
-
     if run.input_cell_path is None:
-        return []
+        return None
     try:
         parsed = parse_cell_file(run.input_cell_path, geometry_only=True)
     except Exception:  # noqa: BLE001
-        return []
-    return [[float(value) for value in row] for row in parsed.fractional_positions]
+        return None
+    if not parsed.fractional_positions:
+        return None
+    return (
+        _relabelled(parsed),
+        [[float(value) for value in row] for row in parsed.fractional_positions],
+    )
 
 
 __all__ = [

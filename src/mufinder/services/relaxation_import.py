@@ -483,7 +483,9 @@ def _same_atoms(input_cell: ParsedCell, out_cell: ParsedCell) -> bool:
 
     def atoms(cell: ParsedCell) -> Counter[str]:
         return Counter(
-            "H" if str(item).strip().casefold() == MUON_SPECIES.casefold() else str(item).strip()
+            "H"
+            if str(item).strip().casefold() in (MUON_SPECIES.casefold(), "h")
+            else str(item).strip()
             for item in cell.species
         )
 
@@ -619,7 +621,7 @@ def _detect_run(
         else:
             index, relaxed_label = found
             final_position = _fractional(out_cell, index)
-            muon_label = muon_label or relaxed_label
+            muon_label = relaxed_label
             if relaxed_label != MUON_SPECIES:
                 warnings.append(
                     f"The muon is labelled {relaxed_label!r} rather than {MUON_SPECIES!r}; "

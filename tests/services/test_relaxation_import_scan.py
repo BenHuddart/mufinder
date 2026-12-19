@@ -133,11 +133,13 @@ def build_folder(
     castep_kwargs: dict | None = None,
     param_text: str | None = None,
     muon_label: str = "H:mu",
+    out_muon_label: str | None = None,
 ) -> Path:
     """Write a tree that keeps inputs, results and run folders apart."""
 
     (root / "input").mkdir(parents=True, exist_ok=True)
     (root / "results").mkdir(parents=True, exist_ok=True)
+    relaxed_label = muon_label if out_muon_label is None else out_muon_label
 
     for index in sites:
         stem = f"{seed}_{index}"
@@ -148,7 +150,7 @@ def build_folder(
             _castep(**(castep_kwargs or {})), encoding="utf-8"
         )
         (root / "results" / f"{stem}-out.cell").write_text(
-            _out_cell(muon_label=muon_label), encoding="utf-8"
+            _out_cell(muon_label=relaxed_label), encoding="utf-8"
         )
         run_site = root / "run" / f"site{index}"
         run_site.mkdir(parents=True, exist_ok=True)
@@ -211,6 +213,10 @@ class TestMuonIndex:
 
         text = _input_cell(muon_label="H").replace("Si 0.000000 0.000000 0.000000", "H 0.0 0.0 0.0")
         assert muon_index(parse_cell_text(text)) is None
+
+    @pytest.mark.parametrize("label", ["H:mu1", "Mu"])
+    def test_ignores_unrecognised_custom_muon_labels(self, label: str) -> None:
+        assert muon_index(parse_cell_text(_input_cell(muon_label=label))) is None
 
 
 class TestMergeParameters:
@@ -357,14 +363,61 @@ class TestScanFolder:
         assert run.initial_muon_fractional_supercell == pytest.approx((0.1, 0.2, 0.3))
         assert run.final_muon_fractional_supercell == pytest.approx((0.11, 0.21, 0.31))
 
-    def test_a_bare_hydrogen_muon_warns_about_relabelling(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("input_label", "out_label", "expected_label", "expects_warning"),
+        [
+            ("H", "H", "H", True),
+            ("H:mu", "H", "H", True),
+            ("H:mu", "h", "H", True),
+            ("H", "H:mu", "H:mu", False),
+            ("H:mu", "h:mu", "H:mu", False),
+        ],
+    )
+    def test_a_bare_hydrogen_muon_warns_about_relabelling(
+        self,
+        tmp_path: Path,
+        input_label: str,
+        out_label: str,
+        expected_label: str,
+        expects_warning: bool,
+    ) -> None:
         run = scan_relaxation_folder(
-            build_folder(tmp_path, sites=(1,), muon_label="H"), host_lattice=HOST_LATTICE
+            build_folder(tmp_path, sites=(1,), muon_label=input_label, out_muon_label=out_label),
+            host_lattice=HOST_LATTICE,
+            host_species=["Si"],
         ).runs[0]
 
-        assert run.muon_label == "H"
-        assert run.importable
-        assert any("relabelled" in item for item in run.warnings)
+        assert run.muon_label == expected_label
+        assert run.importable, run.blockers
+        assert any("relabelled" in item for item in run.warnings) is expects_warning
+
+    def test_hydrogen_bearing_host_blocks_ambiguous_bare_hydrogen_in_relaxed_cell(
+        self, tmp_path: Path
+    ) -> None:
+        """When the host carries ``H`` and ``-out.cell`` drops ``:mu``, the muon is ambiguous."""
+
+        input_text = """%BLOCK LATTICE_CART
+ang
+4.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.0 0.0 0.0
+H 0.5 0.5 0.5
+H:mu 0.1 0.2 0.3
+%ENDBLOCK POSITIONS_FRAC
+"""
+        out_text = input_text.replace("H:mu 0.1 0.2 0.3", "H 0.11 0.21 0.31")
+        write_run(tmp_path, input_text=input_text, out_text=out_text)
+
+        run = scan_relaxation_folder(
+            tmp_path, host_lattice=HOST_LATTICE, host_species=["Si", "H"]
+        ).runs[0]
+
+        assert not run.importable
+        assert "The relaxed cell contains no muon." in run.blockers
 
     def test_an_unconverged_run_is_importable_but_not_preselected(self, tmp_path: Path) -> None:
         """The wizard offers every run and pre-ticks only the converged ones."""
