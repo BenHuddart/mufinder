@@ -16,13 +16,13 @@ Continuing keeps the run's inputs: an unedited dialog writes ``kept_inputs``
 them), and an edit takes only the edited keywords from a fresh rendering
 (:func:`mufinder.castep_io.input_diff.overlay_job_inputs`).
 
-Only the settings a continuation applies can be edited
+Only settings MuFinder allows on continuation can be edited
 (:func:`mufinder.castep_io.continuation.continuation_settings`); the rest are
 locked. ``Continue`` is disabled while the files it would write differ from the
-run's in a setting the continuation would not apply
+run's in a setting that requires a fresh run
 (:func:`mufinder.castep_io.continuation.settings_kept_from_checkpoint`), such as
 a cutoff changed on the row since the run, and a line names those settings.
-With no checkpoint the run starts afresh, so nothing is locked or compared.
+With no checkpoint the run starts afresh, so the continuation restrictions do not apply.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ from mufinder.castep_io.input_diff import (
 )
 from mufinder.castep_io.param_parser import parse_param_value
 from mufinder.castep_io.schema import KeywordSpec
-from mufinder.domain.text import listed, plural
+from mufinder.domain.text import listed, plural, quote_control
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
 
@@ -66,15 +66,15 @@ from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointPr
 RenderJobInputs = Callable[[Mapping[str, object], tuple[str, ...]], JobInputTexts | None]
 
 _CHECKPOINT_MESSAGES: dict[CheckpointProbeStatus, str] = {
-    CheckpointProbeStatus.FOUND: "Checkpoint found — the relaxation will resume from it.",
+    CheckpointProbeStatus.FOUND: f"Checkpoint found. {quote_control('Continue')} resumes the relaxation from it.",
     CheckpointProbeStatus.ABSENT: "No checkpoint found — the run will start from the initial positions.",
 }
 
 _NO_CHANGES_TEXT = "No parameter changes."
 _NOT_COMPARED_TEXT = "Could not compare the input files."
 _LOCKED_TEXT = (
-    "Locked settings keep the previous run's values: CASTEP takes them from the checkpoint. "
-    "Changing one needs 'Start again'."
+    "CASTEP may reuse settings from the checkpoint. "
+    "MuFinder requires a fresh run to change locked settings."
 )
 
 #: A block of one line up to this long is shown in full; longer or multi-line
@@ -270,7 +270,7 @@ class ContinueRelaxationDialog(ParameterDialog):
             values=dict(initial_values),
             preferred_exclusive=kpoint_exclusive_hint([initial_values]),
             advanced_names=initial_advanced,
-            # With no checkpoint the run starts afresh and applies every setting.
+            # With no checkpoint the run starts afresh without continuation restrictions.
             editable_names=(
                 None
                 if checkpoint_absent
@@ -509,18 +509,14 @@ class ContinueRelaxationDialog(ParameterDialog):
     def _blocked_text(self, names: Sequence[str]) -> str:
         if not names:
             return ""
-        values = "value" if len(names) == 1 else "values"
-        text = (
-            f"Cannot continue: CASTEP would keep the checkpoint's {listed(list(names))} "
-            f"instead of the new {values}."
-        )
+        text = f"MuFinder requires a fresh run for changes to the {listed(list(names))}."
         if not self._can_start_again:
             return text
         if self._opening_kept is not None and set(names) <= self._opening_kept:
-            return f"{text} To use the new {values}, run the row and choose 'Start again'."
+            return f"{text} Run the row and choose {quote_control('Start again')}."
         return (
-            f"{text} To make this change, cancel, make it on the row, then run the row and "
-            "choose 'Start again'."
+            f"{text} Cancel, make the change on the row, then run it and choose "
+            f"{quote_control('Start again')}."
         )
 
     # -- result -------------------------------------------------------------

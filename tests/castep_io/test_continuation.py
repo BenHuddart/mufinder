@@ -1,4 +1,4 @@
-"""Tests for which input changes a continuation from a checkpoint applies."""
+"""Tests for input changes MuFinder permits on continuation."""
 
 from __future__ import annotations
 
@@ -55,21 +55,22 @@ def _edit(text: str, old: str, new: str) -> str:
 @pytest.mark.parametrize(
     ("param", "cell", "expected"),
     [
-        # Settings shown to apply, changed or added with a value.
+        # Allowed settings changed or added with a value.
         (_edit(_RELAX_PARAM, "GEOM_MAX_ITER : 120", "GEOM_MAX_ITER : 300"), _CELL, ()),
         (_RELAX_PARAM + "GEOM_FORCE_TOL : 0.01 eV/ang\nMIXING_SCHEME : PULAY\n", _CELL, ()),
         (_edit(_RELAX_PARAM, "SMEARING_WIDTH : 0.1 eV", "SMEARING_WIDTH : 0.2 eV"), _CELL, ()),
         (_RELAX_PARAM, _edit(_CELL, "FIX_ALL_CELL : TRUE", "FIX_ALL_CELL : FALSE"), ()),
-        # Not applied: the checkpoint's value stays.
+        # The cutoff and grid both require a fresh run.
         (
             _edit(_RELAX_PARAM, "500 eV", "600 eV"),
             _edit(_CELL, "3 3 3", "4 4 4"),
             ("k-point grid", "cutoff energy"),
         ),
-        # Removed, although the setting applies when given: CASTEP keeps the checkpoint's.
+        # Removing even an allowed setting requires a fresh run.
         (_edit(_RELAX_PARAM, "SMEARING_WIDTH : 0.1 eV\n", ""), _CELL, ("smearing width",)),
-        # Never tried, so never taken to apply.
+        # Changes outside the list require a fresh run, including unknown keywords.
         (_RELAX_PARAM + "IPRINT : 2\n", _CELL, ("iprint",)),
+        (_RELAX_PARAM + "NOT_A_KEYWORD : 2\n", _CELL, ("not a keyword",)),
         (_RELAX_PARAM + "XC_FUNCTIONAL : PBE\n", _CELL, ("functional",)),
         # Formatting, case, comments, order, aliases and units are no difference.
         (
@@ -91,7 +92,7 @@ def _edit(text: str, old: str, new: str) -> str:
             _edit(_CELL, "KPOINT_MP_GRID : 3 3 3", "KPOINT_MP_SPACING : 0.05 1/ang"),
             ("k-point spacing",),
         ),
-        # The structure is the checkpoint's.
+        # Structural changes require a fresh run.
         (
             _RELAX_PARAM,
             _edit(_CELL, "H:mu 0.1 0.2 0.3 SPIN=1", "H:mu 0.1 0.25 0.3 SPIN=1"),
@@ -113,6 +114,7 @@ def _edit(text: str, old: str, new: str) -> str:
         "cutoff-and-grid",
         "removed",
         "untested",
+        "unknown",
         "functional",
         "formatting-units-aliases",
         "grid-to-spacing",
@@ -122,7 +124,7 @@ def _edit(text: str, old: str, new: str) -> str:
         "lattice-formatting",
     ],
 )
-def test_a_relaxation_continues_only_with_settings_shown_to_apply(
+def test_a_relaxation_continues_only_with_permitted_changes(
     param: str, cell: str, expected: tuple[str, ...]
 ) -> None:
     assert settings_kept_from_checkpoint(_relaxation(), _relaxation(cell, param)) == expected
@@ -132,8 +134,12 @@ def test_a_relaxation_continues_only_with_settings_shown_to_apply(
     ("param", "expected"),
     [
         (_edit(_PHONON_PARAM, "MAX_SCF_CYCLES : 30", "MAX_SCF_CYCLES : 60"), ()),
-        (_PHONON_PARAM + "MIX_CHARGE_AMP : 0.3\nMIX_HISTORY_LENGTH : 12\n", ()),
-        # Smearing applies to a continued relaxation; a phonon job's list leaves it out.
+        (
+            _PHONON_PARAM
+            + "MIX_CHARGE_AMP : 0.3\nMIX_HISTORY_LENGTH : 12\nMIXING_SCHEME : BROYDEN\n",
+            (),
+        ),
+        # Only relaxation jobs permit changes to smearing.
         (
             _edit(_PHONON_PARAM, "SMEARING_WIDTH : 0.1 eV", "SMEARING_WIDTH : 0.2 eV"),
             ("smearing width",),
@@ -151,7 +157,7 @@ def test_a_phonon_job_continues_only_with_scf_cycles_and_mixing(
     assert settings_kept_from_checkpoint(old, JobInputTexts(cell=_CELL, param=param)) == expected
 
 
-def test_a_run_of_another_task_applies_no_change() -> None:
+def test_a_run_of_another_task_permits_no_change() -> None:
     old = JobInputTexts(cell=_CELL, param="TASK : SINGLEPOINT\nMAX_SCF_CYCLES : 30\n")
     new = JobInputTexts(cell=_CELL, param="TASK : SINGLEPOINT\nMAX_SCF_CYCLES : 60\n")
 
