@@ -900,7 +900,7 @@ class ConvergenceExaminerDialog(QDialog):
         else:
             groups = self._parse_result_groups(state.get("results_rows"))
             if groups:
-                self._show_results(groups)
+                self._show_results(groups, restored=True)
 
         plot_data = ConvergencePlotData.from_mapping(
             state.get("plot_data"),
@@ -948,7 +948,9 @@ class ConvergenceExaminerDialog(QDialog):
             return []
         return [[("Notes", self._notes)]]
 
-    def _show_results(self, groups: Sequence[Sequence[ResultRow]]) -> None:
+    def _show_results(
+        self, groups: Sequence[Sequence[ResultRow]], *, restored: bool = False
+    ) -> None:
         """Show labelled rows: the label in bold on the left, each line beside it.
 
         The first line of a row is the result; any further lines explain it in
@@ -960,6 +962,18 @@ class ConvergenceExaminerDialog(QDialog):
         self._result_groups = sorted(
             (list(group) for group in groups if group), key=self._result_group_rank
         )
+        # Saved result text can contain a rounded spacing. Refresh just
+        # the displayed annotation, leaving the saved analysis untouched.
+        # Match the grid itself because different grids can share a count.
+        refresh_spacing = restored and self._sweep_kind == "kpoint"
+        spacings = (
+            {
+                format_kpoint_grid(self._point_grids[point]): spacing
+                for point, spacing in self._point_spacings.items()
+            }
+            if refresh_spacing
+            else {}
+        )
         palette = current_palette()
         cells: list[str] = []
         for index, group in enumerate(self._result_groups):
@@ -967,6 +981,17 @@ class ConvergenceExaminerDialog(QDialog):
                 cells.append('<tr><td colspan="2" style="font-size:6px">&nbsp;</td></tr>')
             for label, lines in group:
                 for line_index, line in enumerate(lines or ("",)):
+                    if (
+                        refresh_spacing
+                        and line_index == 0
+                        and label in {"Recommended k-point grid", "Energy", "Force", "Stress"}
+                    ):
+                        base, marker, suffix = line.rpartition(" (spacing ")
+                        if marker and suffix.endswith(" Å⁻¹)"):
+                            line = base
+                        spacing = spacings.get(line.removeprefix("converged at "))
+                        if spacing is not None:
+                            line += f" (spacing {spacing:.12g} Å⁻¹)"
                     label_cell = f"<b>{escape(label)}</b>" if line_index == 0 else ""
                     color = palette.text_primary if line_index == 0 else palette.text_muted
                     if line_index == 0 and self._is_warning_row(label, line):
@@ -1080,7 +1105,7 @@ class ConvergenceExaminerDialog(QDialog):
                 grid = self._point_grids.get(float(self._recommended_value))
                 spacing = self._point_spacings.get(float(self._recommended_value))
                 if spacing is not None and grid is not None and grid != (1, 1, 1):
-                    value += f" (spacing {spacing:.4g} Å⁻¹)"
+                    value += f" (spacing {spacing:.12g} Å⁻¹)"
             groups.append([(label, (value,))])
         else:
             unconverged = analysis.unconverged

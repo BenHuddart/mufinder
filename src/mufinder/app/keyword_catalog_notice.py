@@ -66,9 +66,8 @@ def catalog_source_description(status: KeywordCatalogStatus) -> str:
 def catalog_status_line(status: KeywordCatalogStatus) -> str:
     """Return the one-line catalog summary shown in ``Setup > CASTEP``.
 
-    An installed catalog reads ``CASTEP 26.11 · 118 cell, 449 param keywords``;
-    when the developer override is in force the line says so. Without a catalog
-    it is the starter-set sentence.
+    Show the version, keyword counts and any active developer override,
+    or the starter-set message if no catalog is loaded.
     """
 
     if status.is_starter:

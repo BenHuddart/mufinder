@@ -1279,13 +1279,13 @@ A failed, stopped or cancelled job runs again from its workflow row: the row's
 ``Run`` (or ``Run all``), or the dashboard's ``Resubmit…``, which runs the same
 row. The job's inputs are rebuilt from the row's current settings, and the job
 keeps its identity and its row. A row whose job ended can also be edited
-first, in its table or its ``Configure…`` dialog, and the edit takes effect
-when the row runs, from its ``Run`` or from ``Resubmit…`` on the failed job.
+first, in its table or its ``Configure…`` dialog. Both ``Run`` and ``Resubmit…``
+use the row's edits to build the new inputs.
 An edited relaxation or UEP row runs as a new job in the same folder (a
 relaxation row reads ``ready`` until then), and the failed job keeps its record
-on the dashboard; a convergence sweep's row keeps its job. Either way the edit takes effect on this run; a
-continued relaxation keeps the project defaults its run used, and an edit a
-continuation would not apply means starting again (see ``Continue`` below).
+on the dashboard. A convergence sweep's row keeps its job. A continued
+relaxation keeps the project defaults its run used. Some edits require a
+fresh run (see ``Continue`` below).
 
 Before that, ``Resubmit…`` checks what the submission needs. Local jobs need a
 CASTEP executable: without one, ``CASTEP executable missing`` offers ``Open
@@ -1342,34 +1342,35 @@ gives ``Continue`` and ``Start again`` a line each saying what they keep, delete
 and rebuild, and says how many other jobs in the selection start again whatever
 the answer.
 
-A job continues only when continuing would apply every difference between the
-inputs it is about to be given and the inputs its run used. CASTEP takes many
-settings from the checkpoint and ignores new values for them, mostly without a
-warning: the cutoff, the k-points, the functional and the structure among them
-(see :ref:`continued-settings`). A relaxation continues with changes to the SCF
-cycles and tolerance, the mixing, the metals method, the smearing, the
-geometry optimisation settings and the cell and ionic constraints; a Quantum
-Corrections phonon job only with changes to the SCF cycles and the mixing. Any
-other difference, a setting removed since the run included, means the job
-cannot continue, and so does a run whose ``.cell`` or ``.param`` cannot be read
-(nothing to compare with). So does a job run locally whose folder's checkpoint
-is from a local run before its row's last cluster run: that submission
-rewrote the ``.cell`` and ``.param`` beside it, so they are not the
-checkpoint's. A setting the row set for the run and now leaves to the project
+CASTEP can reuse checkpoint data even when it reports a new setting.
+MuFinder compares the proposed inputs with the run's inputs before offering
+``Continue``. For a relaxation, MuFinder allows changes to selected SCF,
+metals method, smearing, geometry optimisation and constraint settings
+(see :ref:`continued-settings`). For a Quantum Corrections phonon job,
+MuFinder allows changes only to the maximum number of SCF cycles and the
+mixing settings. MuFinder requires a fresh run for any other change,
+including a removed or unknown setting. For example, changing the cutoff,
+k-point grid or functional requires ``Start again``.
+
+A job whose ``.cell`` or ``.param`` cannot be read needs a fresh run because
+MuFinder cannot compare the inputs. A local run also needs a fresh start
+if its checkpoint predates the row's last cluster run. That submission
+rewrote the ``.cell`` and ``.param`` beside the local checkpoint.
+A setting the row set for the run and now leaves to the project
 default, or the reverse, is compared with the run's value like any setting on
 the row. The values compare as CASTEP reads them, so
-formatting, keyword aliases, units and order are never differences, and an
-unedited job always continues.
+formatting, keyword aliases, units and order alone do not count as changes.
 
-A job that cannot continue starts again whatever the answer, and the question
-names it with the settings responsible, for example ``'Site 1 (muonium)'
-cannot continue: its cutoff energy changed since its run, and CASTEP would keep
-the checkpoint's values.`` A muon job is named with its charge state whenever
+When you proceed, each job that cannot continue starts again. The question
+names the affected jobs and settings, for example ``'Site 1 (muonium)'
+cannot continue. MuFinder requires a fresh run for changes to the cutoff
+energy.`` A muon job is named with its charge state whenever
 it is known, in words in these lines and with its badge when the question is
 about that one job; for several jobs each group (those that continue, those
-that cannot and the others) is counted by charge state. Since that deletes its
-checkpoint, ``Cancel`` is then the default; with several such jobs, ``Show
-details`` lists each one's settings. When no job can continue, the question is ``Start again`` or
+that cannot and the others) is counted by charge state. Starting again deletes
+the checkpoint, so ``Cancel`` is the default if any job cannot continue
+because of a change. With several such jobs, ``Show details`` lists each
+one's settings. When no job can continue, the question is ``Start again`` or
 ``Cancel``, with ``Cancel`` the default. A job ``Continue relaxation…`` left
 ready to continue (its submission cancelled) continues without a question
 while its inputs are unchanged.
@@ -2042,14 +2043,33 @@ as the job's result. The parser extracts:
 
 - the completion and failure markers (see *What counts as completion* under
   :ref:`re-completing-continued-job`);
-- the final total energy, preferring, in order, the finite-basis-corrected
-  total energy, the dispersion-corrected ``NB est. 0K`` energy, and the
-  ``NB est. 0K energy``;
-- the enthalpy, where available;
+- the final total energy and, separately, the enthalpy of the last run,
+  where available;
 - the latest force and stress blocks, and the maximum force magnitude and
   maximum stress component magnitude;
 - the SCF cycle count and wall time;
 - warnings, error markers and geometry-convergence markers.
+
+If a restart stops between the welcome banner and ``Run started:``, energy
+and enthalpy are unavailable. The status still describes the preceding run.
+
+For a geometry optimisation, MuFinder takes the last ``finished iteration``
+line to accept the most recent trial. It uses that trial's last SCF summary,
+ignoring unfinished later trials. If the optimiser returns to an earlier
+trial without repeating its SCF summary, check the selected energy against
+the output. Without geometry step markers MuFinder uses the final
+SCF summary. Within that summary, MuFinder prefers the finite-basis-corrected
+total energy, then the dispersion-corrected 0 K estimate, then
+``NB est. 0K energy``. The remaining choices, in order, are ``Final energy``,
+``Final free energy`` and ``Total energy``. If the selected step has no energy,
+the value is unavailable. A correction printed only at iteration zero cannot
+be applied to a later geometry.
+
+Opening a project leaves saved energies unchanged. To check a saved value,
+compare it with the lines above in the original ``.castep`` file or read the
+file with :func:`~mufinder.castep_io.output_parser.parse_castep_output` as in
+:doc:`/api/using_mufinder`. If the value differs, check relative energies and
+site rankings before using them.
 
 The convergence tables show the total energy and maximum force with enough
 precision to compare small differences.

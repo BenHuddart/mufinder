@@ -4,9 +4,8 @@ Through the real ``Continue relaxation…`` dialog and through ``Run`` or the Jo
 Dashboard's ``Resubmit…`` answered ``Continue``: an untouched continuation
 writes the job's own ``.cell`` and ``.param`` again, whatever the project's
 defaults are now; only an edit in the dialog, or a setting the row itself
-stores, changes what is written. A setting CASTEP would take from the
-checkpoint instead never reaches a continuation: the job starts again, or does
-not run.
+stores, changes what is written. Changes outside MuFinder's continuation
+policy require a fresh run.
 """
 
 from __future__ import annotations
@@ -390,7 +389,7 @@ def _continue_through_run(monkeypatch: pytest.MonkeyPatch, ran: _Ran, entry: str
     # The comparison uses the inputs the submission planned rather than
     # expanding the whole configuration again for each job.
     assert rebuilt == []
-    # A continuation that applies everything it changes asks the ordinary question.
+    # A continuation with only permitted changes asks the ordinary question.
     assert question["default"] == "continue"
     assert "cannot continue" not in str(question["detail"])
     return submitted
@@ -689,7 +688,7 @@ def _edit_on_page(monkeypatch: pytest.MonkeyPatch, ran: _Ran, field: str) -> Non
 @pytest.mark.parametrize(
     ("workflow", "key", "where"),
     [(workflow, key, where) for workflow, key in _WORKFLOWS for where in ("dialog", "configure")]
-    # Fix cell is a setting a continuation applies, as Run's question says.
+    # MuFinder allows a change to Fix cell on continuation.
     + [("pristine", "row_1", "fix-cell")],
 )
 def test_an_edit_in_the_continue_dialog_is_written_and_only_that_edit(
@@ -738,7 +737,7 @@ def test_an_edit_in_the_continue_dialog_is_written_and_only_that_edit(
     ],
     ids=["cutoff-over-basis", "spacing-over-grid"],
 )
-def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
+def test_the_continue_dialog_locks_settings_that_require_a_fresh_run(
     qapp,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -763,9 +762,8 @@ def test_the_continue_dialog_locks_what_a_continuation_does_not_apply(
 
     assert not seen["can_continue"]
     assert seen["blocked"] == (
-        f"Cannot continue: CASTEP would keep the checkpoint's {named} instead of the new value. "
-        "To make this change, cancel, make it on the row, then run the row and choose "
-        "'Start again'."
+        f"MuFinder requires a fresh run for changes to the {named}. "
+        f"Cancel, make the change on the row, then run it and choose {quote_control('Start again')}."
     )
     assert seen["submitted"] == []
     assert ran.inputs() == before
@@ -833,16 +831,12 @@ def test_continue_relaxation_will_not_continue_a_row_edited_since_its_run(
     seen = _continue_through_dialog(monkeypatch, ran)
 
     assert not seen["can_continue"]
-    value = "values" if " and " in named else "value"
     advice = (
-        f" To use the new {value}, run the row and choose 'Start again'."
+        f" Run the row and choose {quote_control('Start again')}."
         if status is JobStatus.ENDED
         else ""
     )
-    assert seen["blocked"] == (
-        f"Cannot continue: CASTEP would keep the checkpoint's {named} instead of the new "
-        f"{value}.{advice}"
-    )
+    assert seen["blocked"] == f"MuFinder requires a fresh run for changes to the {named}.{advice}"
     assert seen["submitted"] == []
     assert ran.inputs() == before
     assert ran.controller().active_definition().parameters["configuration"] == stored
@@ -1016,9 +1010,9 @@ def _capture_warnings_shown(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 _EDITS = {
-    # A setting CASTEP takes from the checkpoint, changed on the row.
+    # A change outside the allowed list.
     "cutoff": ({}, {"cut_off_energy": ValueWithUnit(700.0, "eV")}, (), "cutoff energy"),
-    # A setting the run used, removed from the row: the checkpoint's value would stay.
+    # Removing a setting requires a fresh run even when changing its value is allowed.
     "smearing-removed": (_case("advanced-added"), {}, ("smearing_width",), "smearing width"),
 }
 
@@ -1041,7 +1035,7 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
     From its ``Run`` or from ``Resubmit…`` on the Job Dashboard, which runs the row as shown.
 
     The edit gives the row a new job in the same folder, which would resume from
-    that checkpoint and keep its values, so Continue is not offered.
+    that checkpoint. Neither edit is allowed on continuation.
     """
 
     setup, change, remove, named = _EDITS[edit]
@@ -1066,8 +1060,7 @@ def test_run_after_configure_starts_the_row_again_or_not_at_all(
     assert prompt == (
         "Run again",
         f"Start '{subject}' again?",
-        f"'{label}' cannot continue: its {named} changed since its run, and CASTEP would keep "
-        "the checkpoint's values.\n\n"
+        f"'{label}' cannot continue. MuFinder requires a fresh run for changes to the {named}.\n\n"
         f"{quote_control('Start again')} deletes the previous output, including the checkpoint, "
         "and rebuilds the inputs from the row.",
         "Start again",
@@ -1113,9 +1106,8 @@ def test_run_after_configure_between_a_row_setting_and_the_project_default_start
 ) -> None:
     """A setting the row set for its run and no longer sets, or the reverse, is a row edit.
 
-    Continuing would keep the checkpoint's value whatever the inputs say, so the
-    run's value is not written over the new one: the row is compared, and the
-    setting named.
+    MuFinder compares the row with the run's inputs and names the setting
+    that requires a fresh run.
     """
 
     ran_values, change, named = _DEFAULT_EDITS[edit]
@@ -1133,7 +1125,7 @@ def test_run_after_configure_between_a_row_setting_and_the_project_default_start
 
     ((prompt, _kwargs),) = asked
     assert prompt[2].startswith(
-        f"'{_names(ran)[1]}' cannot continue: its {named} changed since its run"
+        f"'{_names(ran)[1]}' cannot continue. MuFinder requires a fresh run for changes to the {named}."
     )
     assert submitted == []
     assert ran.inputs() == before
@@ -1174,7 +1166,7 @@ def test_a_row_edited_again_after_starting_again_starts_again_in_its_folder(
 
 @pytest.mark.parametrize(("workflow", "key"), _WORKFLOWS)
 @pytest.mark.parametrize("cancelled", [None, "run", "resubmit"])
-def test_run_after_configure_continues_a_change_a_continuation_applies(
+def test_run_after_configure_continues_with_an_allowed_change(
     qapp,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1275,7 +1267,7 @@ def test_a_job_left_ready_to_continue_and_then_edited_starts_again_or_not_at_all
 
     ((prompt, _kwargs),) = asked
     assert prompt[2].startswith(
-        "'pristine_relax_row_1' cannot continue: its cutoff energy changed since its run"
+        "'pristine_relax_row_1' cannot continue. MuFinder requires a fresh run for changes to the cutoff energy."
     )
     if start_again:
         assert len(submitted) == 1
@@ -1311,7 +1303,7 @@ def test_a_local_run_after_a_cluster_run_cannot_continue_from_the_older_checkpoi
     ran = _run_rows(tmp_path, "pristine")["row_1"]
     _ran_again_on_a_cluster(ran)
     if route == "edited":
-        # A change a continuation applies: only the older checkpoint blocks it.
+        # An allowed change. Only the older checkpoint blocks it.
         _configure_on_page(monkeypatch, ran, {"geom_max_iter": 250})
     elif route == "left-ready":
         # Continue relaxation… made it ready to continue on its cluster; that submission was cancelled.
@@ -1645,7 +1637,9 @@ def test_a_row_returned_to_its_first_runs_settings_is_compared_with_the_last_run
     _run_on_page(ran)
 
     ((prompt, _kwargs),) = asked
-    assert prompt[2].startswith(f"'{_names(ran)[1]}' cannot continue: its {named} changed")
+    assert prompt[2].startswith(
+        f"'{_names(ran)[1]}' cannot continue. MuFinder requires a fresh run for changes to the {named}."
+    )
     assert ran.inputs() == last_run
     ran.window.close()
 
@@ -1786,9 +1780,8 @@ def test_run_continues_the_jobs_that_can_and_says_which_start_again(
         f"'{subject}' did not finish. Continue from the previous run's files, or start again?"
     )
     assert (
-        "'Site 1 (muonium)' cannot continue: its functional changed since its run, and CASTEP "
-        "would keep "
-        f"the checkpoint's values. 'Continue' and {quote_control('Start again')} both start it "
+        "'Site 1 (muonium)' cannot continue. MuFinder requires a fresh run for changes to the "
+        f"functional. 'Continue' and {quote_control('Start again')} both start it "
         "again, deleting its checkpoint."
     ) in str(question["detail"])
     # A checkpoint would be deleted, so Cancel is the default.
@@ -1891,8 +1884,8 @@ def test_the_run_again_question_counts_each_groups_charge_states(
     detail = str(question["detail"]).split("\n\n")
     assert detail[0] == "1 μ⁺, 1 Mu"
     assert detail[3] == (
-        "2 jobs cannot continue: settings changed since their runs (cutoff energy and functional), "
-        f"and CASTEP would keep the checkpoints' values. 'Continue' and "
+        "2 jobs cannot continue. MuFinder requires a fresh run for changes to the cutoff energy "
+        "and functional. 'Continue' and "
         f"{quote_control('Start again')} both start them "
         "again, deleting their checkpoints. 1 μ⁺, 1 Mu"
     )
@@ -1919,7 +1912,9 @@ def test_the_run_again_question_says_a_continued_relaxation_keeps_its_inputs(
 
     (detail,) = details
     assert "'Continue' keeps the previous run's files and inputs" in detail
-    assert "a changed project default does not" in detail
+    assert (
+        "The inputs include permitted row edits and keep the original project defaults." in detail
+    )
     ran.window.close()
 
 

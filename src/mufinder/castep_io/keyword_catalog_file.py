@@ -18,15 +18,11 @@ import tempfile
 from typing import Any
 
 
-#: Smallest keyword counts a complete catalog can plausibly have. CASTEP 26.11
-#: reports 118 ``cell`` and 449 ``param`` keywords; releases back to CASTEP 16
-#: stay well above these floors, while a generation run that lost most of its
-#: ``-help`` calls falls below them.
+#: MuFinder uses minimum counts to catch incomplete catalog generation.
 MIN_COMPLETE_CELL_KEYWORDS = 40
 MIN_COMPLETE_PARAM_KEYWORDS = 150
 
-#: Keywords every real CASTEP catalog documents. Their absence means the file is
-#: not a CASTEP keyword catalog, whatever its shape.
+#: Require these entries as well as the expected file structure.
 _SENTINEL_KEYWORDS: dict[str, tuple[str, ...]] = {
     "cell": ("lattice_cart", "positions_frac", "species_pot"),
     "param": ("task", "cut_off_energy", "xc_functional"),

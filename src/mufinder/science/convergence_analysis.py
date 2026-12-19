@@ -253,7 +253,7 @@ def _spacing_annotation(
     spacing = point_spacings.get(float(converged_value))
     if spacing is None or grid == (1, 1, 1):
         return ""
-    return f"spacing {spacing:.4g} Å⁻¹"
+    return f"spacing {spacing:.12g} Å⁻¹"
 
 
 def _reference_result(
