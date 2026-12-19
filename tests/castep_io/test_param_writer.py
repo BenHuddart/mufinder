@@ -7,14 +7,29 @@ from pathlib import Path
 import pytest
 
 from mufinder.castep_io import (
+    CastepValidationError,
     KeywordAssignment,
     ParamFile,
     ValueWithUnit,
     geometry_optimization,
+    parse_param_text,
     write_param,
 )
 from mufinder.castep_io.param_writer import _render_value
 from mufinder.castep_io.types import BlockSection
+
+
+@pytest.mark.parametrize("cap", [0, 1, 2, 3])
+def test_geometry_iteration_limit_uses_default_convergence_window(cap: int) -> None:
+    parsed = parse_param_text(f"TASK : GEOMOPT\nGEOM_MAX_ITER : {cap}\n")
+    assert KeywordAssignment("geom_max_iter", cap) in parsed.param_file.keywords
+    if cap < 2:
+        with pytest.raises(
+            CastepValidationError, match="GEOM_MAX_ITER.*at least 2.*GEOM_CONVERGENCE_WIN"
+        ):
+            write_param(parsed.param_file)
+    else:
+        assert f"GEOM_MAX_ITER : {cap}\n" in write_param(parsed.param_file)
 
 
 def test_write_param_serializes_ordered_keywords() -> None:

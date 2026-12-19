@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 
 from .schema import (
     CASTEP_EXACT_UNIT_DISPLAY_TEXT,
@@ -15,7 +15,7 @@ from .schema import (
     keyword_specs,
 )
 from .types import BlockSection, KeywordAssignment, ValueWithUnit
-from .validators import CastepValidationError, validate_keyword_value
+from .validators import CastepValidationError, validate_geometry_iterations, validate_keyword_value
 
 
 WORKFLOW_TASK_MAP: dict[str, str] = {
@@ -390,12 +390,14 @@ def validate_gui_values(
     specs_by_name: Mapping[str, KeywordSpec],
     *,
     task: str,
+    mixed_names: Collection[str] = (),
 ) -> list[str]:
     """Validate a dictionary of GUI-collected keyword values."""
 
     errors: list[str] = []
     normalized_task = task.strip().upper()
     active_names: set[str] = set()
+    normalized: dict[str, object] = {}
 
     for name, raw_value in values.items():
         if name == "task":
@@ -414,6 +416,7 @@ def validate_gui_values(
         try:
             normalized_value = normalize_gui_value(spec, raw_value)
             validate_keyword_value(spec.file, spec.name, normalized_value)
+            normalized[spec.name] = normalized_value
         except (TypeError, ValueError, CastepValidationError) as exc:
             errors.append(str(exc))
             continue
@@ -439,6 +442,19 @@ def validate_gui_values(
             joined = " or ".join(spec.requires_any_of)
             errors.append(f"{spec.name} requires {joined}.")
 
+    # A mixed window is absent from the shared edit. Only the per-row
+    # submission check knows which window each row will use.
+    if (
+        not errors
+        and normalized_task == "GEOMETRYOPTIMIZATION"
+        and "geom_convergence_win" not in mixed_names
+    ):
+        try:
+            validate_geometry_iterations(
+                normalized.get("geom_max_iter"), normalized.get("geom_convergence_win")
+            )
+        except CastepValidationError as exc:
+            errors.append(str(exc))
     return errors
 
 

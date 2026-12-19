@@ -38,6 +38,21 @@ Validation and rendering
 A new keyword is added by extending the catalog and schema, then the validator,
 with small, focused changes rather than logic in the writer.
 
+Use either ``BASIS_PRECISION`` or ``CUT_OFF_ENERGY`` to set the basis. When
+different workflow layers choose different controls, the higher-priority
+layer supplies the one written. A single file containing both fails
+validation in either order.
+
+For ``TASK : GEOMETRYOPTIMIZATION``, an explicit ``GEOM_MAX_ITER`` must be at
+least the convergence window. The `CASTEP parameter table
+<https://castep-docs.github.io/castep-docs/documentation/Input_Files/param_keywords/>`_
+gives a default window of 2. A full catalog that includes
+``GEOM_CONVERGENCE_WIN`` allows an explicit non-negative window, including 0.
+The starter catalog does not include this keyword. The reader keeps short
+iteration limits so they can be inspected and corrected before writing.
+CASTEP 26.11 dry runs with LBFGS on silicon checked input acceptance only.
+This check does not predict convergence or inspect checkpoint contents.
+
 Starter subset
 --------------
 
@@ -74,8 +89,16 @@ unmapped observation: it is reported, not carried into the parsed
 ``ParamFile``, and validating or writing a ``ParamFile`` that holds it raises
 ``UnknownKeywordError`` pointing at ``Setup > CASTEP``.
 
-Example
--------
+Examples
+--------
+
+The silicon examples let CASTEP supply its default potential. Download both
+files of a pair into the same directory.
+
+- For a single point, use :download:`singlepoint.cell <examples/singlepoint.cell>` and
+  :download:`singlepoint.param <examples/singlepoint.param>`.
+- For geometry optimization, use :download:`geom_opt.cell <examples/geom_opt.cell>` and
+  :download:`geom_opt.param <examples/geom_opt.param>`.
 
 ``write_param`` renders a geometry optimization as:
 

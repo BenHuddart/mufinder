@@ -175,6 +175,13 @@ is not accepted, a message (``Invalid parameters``) lists every problem and the
 dialog stays open. ``Cancel`` closes the dialog and changes nothing. The values
 take effect the next time the row runs.
 
+For pristine and muon relaxations, set ``Geometry max iterations`` to at
+least 2 for the default convergence window. If your catalogue includes
+``GEOM_CONVERGENCE_WIN`` and you set it, the iteration limit must be at
+least that value. A saved limit below the window stays visible for you to
+correct. When either setting is mixed and left unchanged, MuFinder checks
+the pair for each row at submission.
+
 Continuing a relaxation
 -----------------------
 

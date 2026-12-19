@@ -135,7 +135,11 @@ def test_info_for_an_exclusive_keyword_names_the_alternative(qapp) -> None:
     assert f"Use either this or {cutoff.label}." in _summary(precision_dialog)
     # The catalog note says what happens in plain words, once.
     cutoff_details = _details(cutoff_dialog)
-    assert cutoff_details.count("Overrides BASIS_PRECISION when both are set.") == 1
+    for details in (cutoff_details, _details(precision_dialog)):
+        assert (
+            details.count("Use only one of BASIS_PRECISION and CUT_OFF_ENERGY in a .param file.")
+            == 1
+        )
     assert "Direct CASTEP docs" not in cutoff_details
     cutoff_dialog.close()
     precision_dialog.close()

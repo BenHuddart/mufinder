@@ -11,6 +11,8 @@ from mufinder.assets import starter_keyword_catalog_path
 from mufinder.castep_io import (
     AtomicPosition,
     CellFile,
+    CastepValidationError,
+    ConflictingKeywordError,
     KEYWORD_LABEL_ACRONYMS,
     KEYWORD_LABEL_PROPER_NOUNS,
     KeywordAssignment,
@@ -56,6 +58,52 @@ def test_packaged_starter_catalog_matches_docs_copy() -> None:
 
     assert packaged_catalog.name == "keyword_catalog.yaml"
     assert packaged_catalog.read_text(encoding="utf-8") == docs_catalog.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("seed", ["singlepoint", "geom_opt"])
+def test_starter_examples_round_trip_without_external_potentials(seed, monkeypatch) -> None:
+    from mufinder.castep_io import parse_cell_file, parse_param_file
+
+    isolate_catalog_sources(monkeypatch)
+    example = Path("docs/castep/examples") / seed
+    cell = parse_cell_file(example.with_suffix(".cell")).cell_file
+    param = parse_param_file(example.with_suffix(".param"))
+    assert not param.unmapped
+    assert write_param(param.param_file) == example.with_suffix(".param").read_text(
+        encoding="utf-8"
+    )
+    assert not cell.species_pot
+    assert write_cell(cell) == example.with_suffix(".cell").read_text(encoding="utf-8")
+
+
+def test_geometry_window_only_applies_when_in_catalog(tmp_path, monkeypatch) -> None:
+    from mufinder.castep_io import parse_param_text
+
+    isolate_catalog_sources(monkeypatch)
+    assert get_keyword_spec("param", "geom_convergence_win") is None
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={
+            "geom_max_iter": catalog_entry("Integer"),
+            "geom_convergence_win": catalog_entry("Integer", "Default value: 2"),
+        },
+    )
+    assert _param("geom_convergence_win").default_value == 2
+    # CASTEP 26.11 dry runs of Si with LBFGS accepted equality, including zero.
+    for window, cap in [(0, 0), (1, 1), (3, 3), (3, 2), (-1, 3)]:
+        parsed = parse_param_text(
+            f"TASK : GEOMETRYOPTIMIZATION\nGEOM_MAX_ITER : {cap}\nGEOM_CONVERGENCE_WIN : {window}\n"
+        )
+        assert not parsed.unmapped
+        if window < 0 or window > cap:
+            with pytest.raises(CastepValidationError, match="GEOM_CONVERGENCE_WIN"):
+                write_param(parsed.param_file)
+        else:
+            rendered = write_param(parsed.param_file)
+            assert f"GEOM_MAX_ITER : {cap}\n" in rendered
+            assert f"GEOM_CONVERGENCE_WIN : {window}\n" in rendered
 
 
 def test_runtime_schema_covers_every_keyword_from_source_catalog() -> None:
@@ -953,7 +1001,7 @@ def test_full_catalog_validates_phonon_sum_rule_method_even_without_docstring_en
         validate_keyword_value("param", "phonon_sum_rule_method", "BOGUS")
 
 
-def test_hidden_keywords_still_parse_and_write() -> None:
+def test_hidden_keywords_still_parse_but_unit_cell_is_read_only() -> None:
     from mufinder.castep_io.cell_parser import parse_cell_text
     from mufinder.castep_io.param_parser import parse_param_text
 
@@ -975,6 +1023,8 @@ def test_hidden_keywords_still_parse_and_write() -> None:
         "UNIT_CELL 0.0 0.0 0.0\n"
     )
     assert any(item.name == "unit_cell" for item in cell.cell_file.scalars)
+    with pytest.raises(ConflictingKeywordError, match="UNIT_CELL.*lattice.*positions"):
+        write_cell(cell.cell_file)
 
 
 def _refresh_with_retired_keywords(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

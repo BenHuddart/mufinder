@@ -2558,6 +2558,23 @@ def test_restoring_an_unlabeled_row_preserves_its_exact_bound_key_beside_a_seed_
     assert [row["label"] for row in widget.collect_state()["rows"]] == ["relax 2", "relax_2"]
 
 
+def test_saved_short_iteration_limit_survives_restore_and_is_checked_on_submission(
+    qapp, monkeypatch
+) -> None:
+    widget = PristineRelaxationWidget()
+    widget.set_form_state(
+        {"rows": [{"label": "saved", "params": {"geom_max_iter": 0}}, {"label": "ready"}]}
+    )
+    warnings = record_warnings(monkeypatch)
+    assert widget.collect_state()["rows"][0]["params"]["geom_max_iter"] == 0
+    assert widget.submission_config(["saved"]) is None
+    assert "saved" in warnings[0][1] and "GEOM_MAX_ITER" in warnings[0][1]
+    widget.set_runtime_states({"saved": RelaxationRunState(status="completed")})
+    assert widget.submission_config(["ready"]) is not None
+    assert widget.collect_state()["rows"][0]["params"]["geom_max_iter"] == 0
+    widget.close()
+
+
 def test_build_config_allows_two_locked_legacy_colliding_rows_but_refuses_unlocked_collisions(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
