@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 
 from matplotlib.backend_bases import MouseEvent
@@ -1590,16 +1591,15 @@ class TestConvergenceExaminerAnalysisAndDifferences:
         assert states[-1].get("recommended_cutoff") == pytest.approx(400.0)
 
     def test_convergence_examiner_kpoint_mode_emits_default(self, qapp) -> None:
+        sweep = {
+            1.0: _completed_state(-10.0, 0.30),
+            100.0: _completed_state(-10.01, 0.20),
+            125.0: _completed_state(-10.0105, 0.19),
+        }
+        grids = {1.0: (1, 1, 1), 100.0: (5, 4, 5), 125.0: (5, 5, 5)}
+        lattice = [[5.43, 0, 0], [0, 5.43005, 0], [0, 0, 5.43]]
         dialog = ConvergenceExaminerDialog(
-            {
-                1.0: _completed_state(-10.0, 0.30),
-                100.0: _completed_state(-10.01, 0.20),
-                125.0: _completed_state(-10.0105, 0.19),
-            },
-            num_atoms=2,
-            sweep_kind="kpoint",
-            point_grids={1.0: (1, 1, 1), 100.0: (5, 4, 5), 125.0: (5, 5, 5)},
-            lattice_vectors=[[5.43, 0, 0], [0, 5.43005, 0], [0, 0, 5.43]],
+            sweep, num_atoms=2, sweep_kind="kpoint", point_grids=grids, lattice_vectors=lattice
         )
 
         dialog._run_analysis()
@@ -1611,6 +1611,29 @@ class TestConvergenceExaminerAnalysisAndDifferences:
         labels = [fragment.split()[0] for fragment in text.split("(spacing ")[1:]]
         assert len(labels) == 3 and len(set(labels)) == 1
         assert 1 / (4 * 5.43005) < float(labels[0]) <= 1 / (4 * 5.43)
+
+        # Reopen the same analysis with its saved, rounded four-digit labels.
+        saved = json.dumps(to_jsonable(dialog.state_snapshot())).replace(labels[0], "0.04604")
+        snapshot = json.loads(saved)
+        without_spacing = text.replace(f" (spacing {labels[0]} Å⁻¹)", "")
+        for cell, points, expected in (
+            (lattice, grids, text),
+            ([[5.43, 0, 0], [0, 5.43, 0], [0, 0, 5.43]], grids, without_spacing),
+            (lattice, {}, without_spacing),
+        ):
+            restored = ConvergenceExaminerDialog(
+                sweep,
+                num_atoms=2,
+                sweep_kind="kpoint",
+                point_grids=points,
+                lattice_vectors=cell,
+                initial_state=snapshot,
+            )
+            assert restored._results.toPlainText() == expected
+            assert restored._recommended_value == 100.0
+            assert restored.state_snapshot()["results_rows"] == snapshot["results_rows"]
+            assert json.dumps(snapshot) == saved
+            restored.close()
 
         adopted: list[tuple[object, str, float, float, object]] = []
         dialog.default_adopted.connect(

@@ -92,7 +92,9 @@ Where spacings appear
 - **Convergence examiner results.** The per-quantity results and the
   recommendation use the same compact spacing for each grid on the swept
   cell (see :doc:`/user_guide/convergence_criteria`). Only grids with a safe
-  suggestion receive a spacing. The series decreases strictly.
+  suggestion receive a spacing. The series decreases strictly. Reopening
+  an analysis refreshes the displayed spacings from the current grids and
+  lattice without rerunning the analysis or rewriting the saved results.
 - **Overview snapshots.** The adopted k-point snapshot stored in the project
   carries per-point spacings. Before the overview displays it, the spacings are
   recomputed from the cell the sweep ran on (the host when the snapshot does
