@@ -455,7 +455,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
     _NO_ROWS_MESSAGE = "Create one or more jobs from generated muon sites first."
     _EMPTY_ROWS_TEXT = (
         "No muon relaxations are staged yet. Generate starting positions under "
-        "Muon Sites > Generation and choose Create relaxation jobs…."
+        "Muon Sites > Generation and choose Create relaxation jobs…"
     )
     _READ_ONLY_ROW_TOOLTIP = _IMPORTED_ROW_TOOLTIP
 

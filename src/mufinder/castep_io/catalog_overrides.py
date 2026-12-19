@@ -504,6 +504,10 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         "tssearch_neb_max_iter": {"label": "Max iterations"},
         "tssearch_neb_normed": {"label": "Normed"},
         "tssearch_neb_climbing": {"label": "Climbing image"},
+        # Label-only overrides for the remaining transition-state search keywords.
+        "tssearch_disp_tol": {"label": "TS search displacement tolerance"},
+        "tssearch_energy_tol": {"label": "TS search energy tolerance"},
+        "tssearch_qst_max_iter": {"label": "TS search max QST iterations"},
         "cut_off_energy": {
             "label": "Cutoff energy",
             "description": "Plane-wave cutoff energy.",
@@ -519,6 +523,7 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
             "exclusive_group": "basis_control",
             "mutually_exclusive_with": ("basis_precision",),
         },
+        "fine_cut_off_energy": {"label": "Fine grid cutoff energy"},
         "max_scf_cycles": {
             "label": "Max SCF cycles",
             "description": "Maximum number of SCF iterations.",
@@ -708,6 +713,9 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         "devel_code": {"user_visible": False},
         # Obsolete in CASTEP; the starter catalog keeps it so older stored
         # configurations still parse, without CASTEP's OBSOLETE marker.
-        "tssearch_lst_max_iter": {"user_visible": False},
+        "tssearch_lst_max_iter": {
+            "label": "TS search max LST iterations",
+            "user_visible": False,
+        },
     },
 }
