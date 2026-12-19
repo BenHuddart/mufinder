@@ -901,91 +901,128 @@ def _walk_without_nested_classes(root: ast.AST) -> Iterator[ast.AST]:
         stack.extend(ast.iter_child_nodes(node))
 
 
-def _class_builds_button_box_with_ok(cls: ast.ClassDef) -> bool:
-    for node in _walk_without_nested_classes(cls):
-        if not isinstance(node, ast.Call):
-            continue
-        called = _called_name(node)
-        if called == "QDialogButtonBox":
-            args = list(node.args) + [kw.value for kw in node.keywords if kw.arg == "buttons"]
-            if any(_is_dialog_button_box_ok(arg) for arg in args):
-                return True
-        elif called in {"addButton", "setStandardButtons"} and node.args:
-            if _is_dialog_button_box_ok(node.args[0]):
-                return True
-    return False
+_CLASS_HEADER_RE = re.compile(r"^[ \t]*class[ \t]+(\w+)(?:[ \t]*\(([^)]*)\))?[ \t]*:", re.MULTILINE)
 
 
-def _class_renames_ok_button(cls: ast.ClassDef) -> bool:
+def _iter_class_defs(root: ast.AST) -> Iterator[ast.ClassDef]:
+    """Yield every ``ClassDef`` under ``root`` without walking expression subtrees."""
+
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef):
+            yield node
+        for attr in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, attr, None)
+            if isinstance(stmts, list):
+                stack.extend(stmts)
+        handlers = getattr(node, "handlers", None)
+        if isinstance(handlers, list):
+            stack.extend(handlers)
+
+
+def _inspect_class_ok_button(cls: ast.ClassDef) -> tuple[bool, bool]:
+    """Return ``(builds_ok, renames_ok)`` for ``cls`` in a single pass over its methods."""
+
+    builds_ok = False
+    renames_ok = False
     self_ok_attrs: set[str] = set()
-    method_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    for node in _walk_without_nested_classes(cls):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            method_nodes.append(node)
-        if isinstance(node, ast.Assign) and _is_ok_button_lookup(node.value):
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "self"
-                ):
-                    self_ok_attrs.add(target.attr)
-        elif (
-            isinstance(node, ast.AnnAssign)
-            and node.value is not None
-            and _is_ok_button_lookup(node.value)
-            and isinstance(node.target, ast.Attribute)
-            and isinstance(node.target.value, ast.Name)
-            and node.target.value.id == "self"
-        ):
-            self_ok_attrs.add(node.target.attr)
+    deferred_self_settext_attrs: set[str] = set()
 
-    for method in method_nodes:
+    def _visit_method(method: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal builds_ok, renames_ok
         local_ok_vars: set[str] = set()
+        pending_local_settext: set[str] = set()
         for node in _walk_without_nested_classes(method):
-            if isinstance(node, ast.Assign) and _is_ok_button_lookup(node.value):
+            if isinstance(node, ast.Call):
+                called = _called_name(node)
+                if not builds_ok:
+                    if called == "QDialogButtonBox":
+                        args = list(node.args) + [
+                            kw.value for kw in node.keywords if kw.arg == "buttons"
+                        ]
+                        if any(_is_dialog_button_box_ok(arg) for arg in args):
+                            builds_ok = True
+                    elif called in {"addButton", "setStandardButtons"} and node.args:
+                        if _is_dialog_button_box_ok(node.args[0]):
+                            builds_ok = True
+                if (
+                    not renames_ok
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "setText"
+                    and node.args
+                    and _is_non_ok_label_expr(node.args[0])
+                ):
+                    receiver = node.func.value
+                    if _is_ok_button_lookup(receiver):
+                        renames_ok = True
+                    elif isinstance(receiver, ast.Name):
+                        pending_local_settext.add(receiver.id)
+                    elif (
+                        isinstance(receiver, ast.Attribute)
+                        and isinstance(receiver.value, ast.Name)
+                        and receiver.value.id == "self"
+                    ):
+                        deferred_self_settext_attrs.add(receiver.attr)
+            elif isinstance(node, ast.Assign) and _is_ok_button_lookup(node.value):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         local_ok_vars.add(target.id)
+                    elif (
+                        isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "self"
+                    ):
+                        self_ok_attrs.add(target.attr)
             elif (
                 isinstance(node, ast.AnnAssign)
                 and node.value is not None
                 and _is_ok_button_lookup(node.value)
-                and isinstance(node.target, ast.Name)
             ):
-                local_ok_vars.add(node.target.id)
+                if isinstance(node.target, ast.Name):
+                    local_ok_vars.add(node.target.id)
+                elif (
+                    isinstance(node.target, ast.Attribute)
+                    and isinstance(node.target.value, ast.Name)
+                    and node.target.value.id == "self"
+                ):
+                    self_ok_attrs.add(node.target.attr)
             elif (
                 isinstance(node, ast.NamedExpr)
                 and _is_ok_button_lookup(node.value)
                 and isinstance(node.target, ast.Name)
             ):
                 local_ok_vars.add(node.target.id)
+        if not renames_ok and (pending_local_settext & local_ok_vars):
+            renames_ok = True
 
-        for node in _walk_without_nested_classes(method):
-            if not isinstance(node, ast.Call):
-                continue
-            if not isinstance(node.func, ast.Attribute) or node.func.attr != "setText":
-                continue
-            if not node.args or not _is_non_ok_label_expr(node.args[0]):
-                continue
-            receiver = node.func.value
-            if _is_ok_button_lookup(receiver):
-                return True
-            if isinstance(receiver, ast.Name) and receiver.id in local_ok_vars:
-                return True
-            if (
-                isinstance(receiver, ast.Attribute)
-                and isinstance(receiver.value, ast.Name)
-                and receiver.value.id == "self"
-                and receiver.attr in self_ok_attrs
-            ):
-                return True
-    return False
+    for stmt in cls.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _visit_method(stmt)
+        elif not isinstance(stmt, ast.ClassDef):
+            for node in _walk_without_nested_classes(stmt):
+                if isinstance(node, ast.Call):
+                    called = _called_name(node)
+                    if called == "QDialogButtonBox":
+                        args = list(node.args) + [
+                            kw.value for kw in node.keywords if kw.arg == "buttons"
+                        ]
+                        if any(_is_dialog_button_box_ok(arg) for arg in args):
+                            builds_ok = True
+                    elif called in {"addButton", "setStandardButtons"} and node.args:
+                        if _is_dialog_button_box_ok(node.args[0]):
+                            builds_ok = True
+    if not renames_ok and (deferred_self_settext_attrs & self_ok_attrs):
+        renames_ok = True
+    return builds_ok, renames_ok
 
 
 def _dialog_ok_button_findings(
     trees: Mapping[str, ast.Module],
     keep_ok: Mapping[str, str],
+    *,
+    extra_bases: Mapping[str, set[str]] | None = None,
+    sources: Mapping[str, list[str]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return ``(offenders, stale)`` for dialogs keeping ``QDialogButtonBox`` ``OK``."""
 
@@ -994,12 +1031,23 @@ def _dialog_ok_button_findings(
     builds_ok_by_name: dict[str, bool] = {}
     renames_ok_by_name: dict[str, bool] = {}
 
+    if extra_bases:
+        for name, bases in extra_bases.items():
+            bases_by_name.setdefault(name, set()).update(bases)
+            builds_ok_by_name.setdefault(name, False)
+            renames_ok_by_name.setdefault(name, False)
+
     for rel, tree in trees.items():
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
-                continue
-            builds_ok = _class_builds_button_box_with_ok(node)
-            renames_ok = _class_renames_ok_button(node)
+        file_lines = sources.get(rel) if sources is not None else None
+        for node in _iter_class_defs(tree):
+            if (
+                file_lines is not None
+                and node.end_lineno is not None
+                and "Ok" not in "\n".join(file_lines[node.lineno - 1 : node.end_lineno])
+            ):
+                builds_ok, renames_ok = False, False
+            else:
+                builds_ok, renames_ok = _inspect_class_ok_button(node)
             class_records.append((rel, node, builds_ok, renames_ok))
             bases = {
                 base_name for base in node.bases if (base_name := _simple_name(base)) is not None
@@ -1054,19 +1102,19 @@ def _static_input_dialog_findings(trees: Mapping[str, ast.Module]) -> list[str]:
         if rel == _PROMPT_TEXT_HOME:
             continue
         input_dialog_names = {"QInputDialog"}
+        calls: list[ast.Call] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     if alias.name == "QInputDialog":
                         input_dialog_names.add(alias.asname or alias.name)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if (
-                not isinstance(node.func, ast.Attribute)
-                or node.func.attr not in _STATIC_INPUT_DIALOG_METHODS
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _STATIC_INPUT_DIALOG_METHODS
             ):
-                continue
+                calls.append(node)
+        for node in calls:
             receiver = node.func.value
             if (isinstance(receiver, ast.Name) and receiver.id in input_dialog_names) or (
                 isinstance(receiver, ast.Attribute) and receiver.attr == "QInputDialog"
@@ -1175,7 +1223,25 @@ def test_dialog_ok_button_rule_catches_unlisted_ok_honours_inheritance_and_flags
 def test_action_dialogs_name_their_accept_button_instead_of_ok() -> None:
     """Every action dialog with ``StandardButton.Ok`` renames it; only value/settings dialogs keep ``OK``."""
 
-    offenders, stale = _dialog_ok_button_findings(_app_module_trees(), VALUE_DIALOGS_KEEP_OK)
+    ok_trees: dict[str, ast.Module] = {}
+    ok_sources: dict[str, list[str]] = {}
+    extra_bases: dict[str, set[str]] = {}
+    for path in _app_source_files():
+        text = _read_text(path)
+        if "Ok" in text:
+            rel = path.relative_to(PROJECT_ROOT).as_posix()
+            ok_trees[rel] = _parse_file(path)
+            ok_sources[rel] = text.splitlines()
+        elif "class " in text:
+            for match in _CLASS_HEADER_RE.finditer(text):
+                raw_bases = match.group(2) or ""
+                bases = {
+                    part.strip().rsplit(".", 1)[-1] for part in raw_bases.split(",") if part.strip()
+                }
+                extra_bases.setdefault(match.group(1), set()).update(bases)
+    offenders, stale = _dialog_ok_button_findings(
+        ok_trees, VALUE_DIALOGS_KEEP_OK, extra_bases=extra_bases, sources=ok_sources
+    )
     assert not offenders, (
         "Dialog(s) keep QDialogButtonBox StandardButton.Ok without naming their action: "
         f"{offenders}. Rename the Ok button with button(StandardButton.Ok).setText(...) "
@@ -1230,7 +1296,12 @@ def test_text_prompts_go_through_the_shared_helper() -> None:
     action-named accept button instead.
     """
 
-    offenders = _static_input_dialog_findings(_app_module_trees())
+    trees = {
+        path.relative_to(PROJECT_ROOT).as_posix(): _parse_file(path)
+        for path in _app_source_files()
+        if "QInputDialog" in _read_text(path)
+    }
+    offenders = _static_input_dialog_findings(trees)
     assert not offenders, (
         f"Static QInputDialog.getText/getItem found at {offenders}. Use "
         "workflow_table_utils.prompt_text with an action-named accept_label instead."
