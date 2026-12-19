@@ -9,9 +9,11 @@ from mufinder.castep_io.types import (
     KPoint,
     KeywordAssignment,
     LatticeABC,
+    ParamFile,
     PositionBlock,
     ValueWithUnit,
 )
+from mufinder.castep_io.validators import ConflictingKeywordError, validate_param_file
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
 from mufinder.workflow.bridge import structure_to_spec
@@ -144,3 +146,113 @@ def test_resolve_job_includes_atomic_spins_only_for_spin_polarized() -> None:
 
     assert spin_job.cell_file.atomic_spins == pytest.approx((2.0, -2.0))
     assert non_spin_job.cell_file.atomic_spins is None
+
+
+@pytest.mark.parametrize(
+    ("lower", "higher", "expected_name", "dropped_name"),
+    [
+        pytest.param(
+            KeywordAssignment("cut_off_energy", ValueWithUnit(500.0, "eV")),
+            KeywordAssignment("basis_precision", "FINE"),
+            "basis_precision",
+            "cut_off_energy",
+            id="basis_precision_overrides_cutoff",
+        ),
+        pytest.param(
+            KeywordAssignment("basis_precision", "FINE"),
+            KeywordAssignment("cut_off_energy", ValueWithUnit(500.0, "eV")),
+            "cut_off_energy",
+            "basis_precision",
+            id="cutoff_overrides_basis_precision",
+        ),
+    ],
+)
+def test_merge_with_precedence_drops_mutually_exclusive_param_from_lower_layer(
+    lower: KeywordAssignment,
+    higher: KeywordAssignment,
+    expected_name: str,
+    dropped_name: str,
+) -> None:
+    merged = merge_with_precedence(
+        global_defaults=InputTemplate(
+            param=ParamTemplate(
+                keywords=(
+                    KeywordAssignment("xc_functional", "PBE"),
+                    lower,
+                )
+            )
+        ),
+        sweep_overrides=InputTemplate(param=ParamTemplate(keywords=(higher,))),
+    )
+
+    assert merged.param is not None
+    names = [assignment.name for assignment in merged.param.keywords]
+    assert expected_name in names
+    assert dropped_name not in names
+    assert "xc_functional" in names
+    validate_param_file(ParamFile(keywords=merged.param.keywords))
+
+
+def test_merge_with_precedence_preserves_same_layer_param_conflict_for_validation() -> None:
+    merged = merge_with_precedence(
+        user_overrides=InputTemplate(
+            param=ParamTemplate(
+                keywords=(
+                    KeywordAssignment("cut_off_energy", ValueWithUnit(500.0, "eV")),
+                    KeywordAssignment("basis_precision", "FINE"),
+                )
+            )
+        )
+    )
+
+    assert merged.param is not None
+    with pytest.raises(ConflictingKeywordError, match="cannot be used together"):
+        validate_param_file(ParamFile(keywords=merged.param.keywords))
+
+
+@pytest.mark.parametrize(
+    ("lower_cell", "higher_cell", "expected_field"),
+    [
+        pytest.param(
+            CellTemplate(kpoint_mp_grid=(4, 4, 4)),
+            CellTemplate(kpoint_mp_spacing=ValueWithUnit(0.05, "1/ang")),
+            "kpoint_mp_spacing",
+            id="spacing_overrides_grid",
+        ),
+        pytest.param(
+            CellTemplate(kpoint_mp_spacing=ValueWithUnit(0.05, "1/ang")),
+            CellTemplate(kpoint_mp_grid=(4, 4, 4)),
+            "kpoint_mp_grid",
+            id="grid_overrides_spacing",
+        ),
+        pytest.param(
+            CellTemplate(kpoint_mp_grid=(4, 4, 4)),
+            CellTemplate(kpoints_list=(KPoint((0.0, 0.0, 0.0), 1.0),)),
+            "kpoints_list",
+            id="list_overrides_grid",
+        ),
+        pytest.param(
+            CellTemplate(kpoints_list=(KPoint((0.0, 0.0, 0.0), 1.0),)),
+            CellTemplate(kpoint_mp_spacing=ValueWithUnit(0.05, "1/ang")),
+            "kpoint_mp_spacing",
+            id="spacing_overrides_list",
+        ),
+    ],
+)
+def test_merge_with_precedence_clears_mutually_exclusive_kpoint_fields_both_ways(
+    lower_cell: CellTemplate,
+    higher_cell: CellTemplate,
+    expected_field: str,
+) -> None:
+    merged = merge_with_precedence(
+        global_defaults=InputTemplate(cell=lower_cell),
+        sweep_overrides=InputTemplate(cell=higher_cell),
+    )
+
+    assert merged.cell is not None
+    present = {
+        field
+        for field in ("kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list")
+        if getattr(merged.cell, field) not in (None, ())
+    }
+    assert present == {expected_field}

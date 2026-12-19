@@ -268,7 +268,10 @@ Every CASTEP job MuFinder runs is generated the same way:
 - Parameters are layered as ``InputTemplate`` objects in one explicit
   precedence order: global defaults, workflow defaults, structure-derived
   values, sweep-generated overrides, explicit user overrides (see
-  ``mufinder.workflow`` under Package layers).
+  ``mufinder.workflow`` under Package layers). A higher-precedence layer
+  clears any lower-layer keyword or block that is mutually exclusive with one
+  it sets (such as ``basis_precision`` against ``cut_off_energy``, or
+  ``kpoint_mp_grid``, ``kpoint_mp_spacing`` and ``kpoints_list``).
 - Per-job variation is modelled with ``JobPatch``, which carries structure,
   cell and param overrides.
 - ``mufinder.workflow`` has one keyword-only ``expand_*`` function per
@@ -3831,8 +3834,10 @@ hooks above:
   settings of its source relaxation
   (``source_relaxation_parameter_values``, combined by
   ``workflow_config_codecs.source_row_parameter_values``, which also drops the
-  keywords the workflow writes itself); an energy-barrier path also
-  starts from the project defaults and rounds its image count up to an odd
+  keywords the workflow writes itself and clears inherited mutually exclusive
+  partners via ``workflow_parameters.drop_explicit_conflicts``); an
+  energy-barrier path also starts from the project defaults (clearing
+  conflicting defaults at each layer) and rounds its image count up to an odd
   number.
 
 Their deps hold only what needs the window: the host-mismatch dialogs

@@ -470,6 +470,21 @@ def test_drop_explicit_conflicts_lets_a_rows_own_choice_win() -> None:
     )
     assert values == {"kpoint_mp_grid": (2, 2, 2), "kpoint_mp_spacing": 0.05}
 
+    # Without an explicit spec map, conflicts resolve against the CASTEP keyword schema
+    # in both directions for basis control and k-point sampling.
+    for inherited_key, inherited_value, explicit_key, explicit_value in (
+        ("cut_off_energy", ValueWithUnit(500.0, "eV"), "basis_precision", "FINE"),
+        ("basis_precision", "FINE", "cut_off_energy", ValueWithUnit(500.0, "eV")),
+        ("CUT_OFF_ENERGY", ValueWithUnit(500.0, "eV"), "basis_precision", "FINE"),
+        ("kpoint_mp_grid", (4, 4, 4), "kpoint_mp_spacing", ValueWithUnit(0.05, "1/ang")),
+        ("kpoint_mp_spacing", ValueWithUnit(0.05, "1/ang"), "kpoint_mp_grid", (4, 4, 4)),
+        ("kpoint_mp_grid", (4, 4, 4), "kpoints_list", "list_block"),
+        ("kpoints_list", "list_block", "kpoint_mp_grid", (4, 4, 4)),
+    ):
+        layered = {inherited_key: inherited_value, explicit_key: explicit_value}
+        drop_explicit_conflicts(layered, explicit_names={explicit_key})
+        assert layered == {explicit_key: explicit_value}
+
 
 def test_geometry_relaxation_parameter_specs_shape_the_relaxation_surface() -> None:
     specs = geometry_relaxation_parameter_specs(

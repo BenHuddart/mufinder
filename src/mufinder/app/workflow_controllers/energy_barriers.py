@@ -273,7 +273,7 @@ from mufinder.workflow.energy_barriers import (
     replace_serialized_sources_for_pair,
     strip_legacy_energy_barrier_params,
 )
-from mufinder.workflow.types import InputTemplate, JobSpec
+from mufinder.workflow.types import JobSpec
 
 from mufinder.app import muon_sites_dialog, workflow_table_utils
 from mufinder.app.adapter_common import (
@@ -348,6 +348,7 @@ from mufinder.app.workflow_dialogs import (
 )
 from mufinder.app.workflow_parameters import (
     build_workflow_parameter_surface,
+    drop_explicit_conflicts,
     merge_species_options,
     shared_parameter_values,
     with_parameter_defaults,
@@ -3647,12 +3648,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             return {}
         return project_convergence_parameter_values(document.project, target_lattice=target_lattice)
 
-    def _project_input_defaults(self) -> InputTemplate | None:
-        values = self._project_parameter_values()
-        if not values:
-            return None
-        return build_workflow_settings_template(values)
-
     def row_configuration(
         self,
         definition: CalculationDefinition | None,
@@ -3690,6 +3685,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             candidate, source_defaults_cache, source=effective_source
         )
         values.update(reactant_defaults)
+        drop_explicit_conflicts(values, explicit_names=reactant_defaults)
         effective_reactant = (
             candidate.reactant.structure if candidate is not None else reactant_structure
         )
@@ -3706,6 +3702,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             values["spin_polarized"] = spin_default
         values.setdefault("tssearch_max_path_points", _DEFAULT_IMAGES)
         values.update(params)
+        drop_explicit_conflicts(values, explicit_names=params)
         try:
             image_count = int(values.get("tssearch_max_path_points"))
         except (TypeError, ValueError):
@@ -4227,7 +4224,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         specs = expand_nudged_elastic_band_jobs(
             jobs=configs,
             name_prefix="barrier",
-            global_defaults=self._project_input_defaults(),
         )
         spec_by_key = {str(spec.provenance.get("source_key", "")): spec for spec in specs}
         rows = [

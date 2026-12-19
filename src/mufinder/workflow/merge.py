@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mufinder.castep_io.schema import canonical_keyword_name, keyword_sort_key
+from mufinder.castep_io.schema import canonical_keyword_name, get_keyword_spec, keyword_sort_key
 from mufinder.castep_io.types import CellFile, KeywordAssignment, ParamFile
 from mufinder.domain.enums import WorkflowStage
 
@@ -19,6 +19,44 @@ MERGE_PRECEDENCE_ORDER: tuple[str, ...] = (
 )
 
 
+def _are_mutually_exclusive(file_kind: str, left: str, right: str) -> bool:
+    """Return whether canonical keywords ``left`` and ``right`` cannot appear together."""
+
+    if left == right:
+        return False
+    left_spec = get_keyword_spec(file_kind, left)
+    right_spec = get_keyword_spec(file_kind, right)
+    if (
+        left_spec is not None
+        and right_spec is not None
+        and left_spec.exclusive_group
+        and left_spec.exclusive_group == right_spec.exclusive_group
+    ):
+        return True
+    if left_spec is not None and any(
+        canonical_keyword_name(file_kind, partner) == right
+        for partner in left_spec.mutually_exclusive_with
+    ):
+        return True
+    return right_spec is not None and any(
+        canonical_keyword_name(file_kind, partner) == left
+        for partner in right_spec.mutually_exclusive_with
+    )
+
+
+def _drop_superseded_exclusive(
+    file_kind: str, merged: dict[str, Any], incoming_keys: set[str]
+) -> None:
+    if not merged or not incoming_keys:
+        return
+    for existing_key in tuple(merged):
+        if any(
+            _are_mutually_exclusive(file_kind, existing_key, incoming_key)
+            for incoming_key in incoming_keys
+        ):
+            merged.pop(existing_key, None)
+
+
 def _merge_assignments(
     file_kind: str,
     current: tuple[KeywordAssignment, ...],
@@ -27,8 +65,12 @@ def _merge_assignments(
     merged: dict[str, KeywordAssignment] = {
         canonical_keyword_name(file_kind, assignment.name): assignment for assignment in current
     }
-    for assignment in incoming:
-        merged[canonical_keyword_name(file_kind, assignment.name)] = assignment
+    incoming_pairs = [
+        (canonical_keyword_name(file_kind, assignment.name), assignment) for assignment in incoming
+    ]
+    _drop_superseded_exclusive(file_kind, merged, {key for key, _assignment in incoming_pairs})
+    for key, assignment in incoming_pairs:
+        merged[key] = assignment
     ordered_keys = sorted(merged, key=lambda name: keyword_sort_key(file_kind, name))
     return tuple(merged[key] for key in ordered_keys)
 
@@ -39,8 +81,10 @@ def _merge_blocks(
     merged: dict[str, Any] = {
         canonical_keyword_name(file_kind, block.name): block for block in current
     }
-    for block in incoming:
-        merged[canonical_keyword_name(file_kind, block.name)] = block
+    incoming_pairs = [(canonical_keyword_name(file_kind, block.name), block) for block in incoming]
+    _drop_superseded_exclusive(file_kind, merged, {key for key, _block in incoming_pairs})
+    for key, block in incoming_pairs:
+        merged[key] = block
     ordered_keys = sorted(merged, key=lambda name: keyword_sort_key(file_kind, name))
     return tuple(merged[key] for key in ordered_keys)
 

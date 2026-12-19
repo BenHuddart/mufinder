@@ -47,6 +47,7 @@ from mufinder.app.relaxation_types import (
 )
 from mufinder.app.uep_types import UepConfig, UepSourceRow
 from mufinder.app.workflow_parameters import (
+    drop_explicit_conflicts,
     merge_batch_advanced,
     merge_batch_values,
     restore_structured_value,
@@ -560,9 +561,10 @@ def source_row_parameter_values(
     """Return a source row's effective parameter values.
 
     The row's stored parameter values sit over ``inherited`` (the settings of
-    its source relaxation); the ``dropped`` names, which the workflow writes
-    itself, are removed from the result, and ``defaults`` fill what is still
-    unset.
+    its source relaxation), dropping any inherited keyword that is mutually
+    exclusive with an explicit row choice; the ``dropped`` names, which the
+    workflow writes itself, are removed from the result, and ``defaults`` fill
+    what is still unset unless they conflict with an inherited or row value.
     """
 
     params, _advanced, _extras = workflow_row_configuration(definition, key)
@@ -575,8 +577,12 @@ def source_row_parameter_values(
             for name, value in values.items()
             if str(name).strip().lower() not in dropped_names
         }
-    for name, value in (defaults or {}).items():
-        values.setdefault(name, value)
+    drop_explicit_conflicts(values, explicit_names=params)
+    if defaults:
+        existing = tuple(values)
+        for name, value in defaults.items():
+            values.setdefault(name, value)
+        drop_explicit_conflicts(values, explicit_names=existing)
     return values
 
 

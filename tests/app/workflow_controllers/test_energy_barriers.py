@@ -27,7 +27,7 @@ from mufinder.app.workflow_dialogs import (
 )
 from mufinder.app.workflow_parameters import mixed_parameter_names
 from mufinder.app.workflow_controllers.energy_barrier_card import hop_card_model
-from mufinder.castep_io.types import ValueWithUnit
+from mufinder.castep_io.types import BlockSection, ValueWithUnit
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
@@ -2483,6 +2483,130 @@ class TestEnergyBarriersControllerSubmissionAndResults:
 
         values = controller.row_configuration(definition, "source-key")[0]
         assert values["tssearch_max_path_points"] == effective
+
+    @pytest.mark.parametrize(
+        (
+            "project_cutoff",
+            "project_grid",
+            "reactant_defaults",
+            "row_params",
+            "expected_cell",
+            "absent_cell",
+            "expected_param",
+            "absent_param",
+        ),
+        [
+            pytest.param(
+                500.0,
+                (4, 4, 4),
+                {},
+                {
+                    "basis_precision": "FINE",
+                    "kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang"),
+                },
+                "KPOINT_MP_SPACING 0.05 1/ang",
+                "KPOINT_MP_GRID",
+                "BASIS_PRECISION : FINE",
+                "CUT_OFF_ENERGY",
+                id="basis_and_spacing_override_project_cutoff_and_grid",
+            ),
+            pytest.param(
+                None,
+                None,
+                {
+                    "basis_precision": "FINE",
+                    "kpoint_mp_spacing": ValueWithUnit(0.05, "1/ang"),
+                },
+                {
+                    "cut_off_energy": ValueWithUnit(600.0, "eV"),
+                    "kpoint_mp_grid": (2, 2, 2),
+                },
+                "KPOINT_MP_GRID 2 2 2",
+                "KPOINT_MP_SPACING",
+                "CUT_OFF_ENERGY : 600 eV",
+                "BASIS_PRECISION",
+                id="cutoff_and_grid_override_inherited_basis_and_spacing",
+            ),
+            pytest.param(
+                500.0,
+                (4, 4, 4),
+                {
+                    "basis_precision": "MEDIUM",
+                    "kpoint_mp_spacing": ValueWithUnit(0.08, "1/ang"),
+                },
+                {
+                    "cut_off_energy": ValueWithUnit(600.0, "eV"),
+                    "kpoint_mp_grid": (2, 2, 2),
+                },
+                "KPOINT_MP_GRID 2 2 2",
+                "KPOINT_MP_SPACING",
+                "CUT_OFF_ENERGY : 600 eV",
+                "BASIS_PRECISION",
+                id="three_layer_grid_override_not_clobbered_by_dict_order",
+            ),
+            pytest.param(
+                500.0,
+                (4, 4, 4),
+                {},
+                {
+                    "basis_precision": "FINE",
+                    "kpoints_list": BlockSection("kpoints_list", ((0.0, 0.0, 0.0, 1.0),)),
+                },
+                "%BLOCK KPOINTS_LIST",
+                "KPOINT_MP_GRID",
+                "BASIS_PRECISION : FINE",
+                "CUT_OFF_ENERGY",
+                id="basis_and_kpoints_list_override_project_cutoff_and_grid",
+            ),
+        ],
+    )
+    def test_energy_barriers_mutually_exclusive_row_choices_drop_inherited_partners(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        project_cutoff: float | None,
+        project_grid: tuple[int, int, int] | None,
+        reactant_defaults: dict[str, object],
+        row_params: dict[str, object],
+        expected_cell: str,
+        absent_cell: str,
+        expected_param: str,
+        absent_param: str,
+    ) -> None:
+        """Choosing basis precision/cutoff or k-point spacing/grid drops the inherited partner."""
+
+        from mufinder.workflow.renderer import render_job
+
+        service = ProjectService()
+        document, definition, _source, output_root = _seed_energy_barriers_document(
+            service, tmp_path
+        )
+        document.project.recommended_cutoff_energy = project_cutoff
+        document.project.recommended_kpoint_grid = project_grid
+        controller = _neb_controller(service, document, output_root)
+        if reactant_defaults:
+            monkeypatch.setattr(
+                controller,
+                "_reactant_defaults_for_candidate",
+                lambda *_args, **_kwargs: dict(reactant_defaults),
+            )
+        controller.apply_configuration(["source-key"], configure_result(row_params), {})
+
+        values = controller.row_configuration(definition, "source-key")[0]
+        assert absent_param.lower() not in values
+        assert absent_cell.lower() not in values
+
+        described = controller.describe_rows(["source-key"])
+        assert described is not None
+        _active, _root, rows = described
+        assert len(rows) == 1
+        spec = rows[0][1]
+        assert spec is not None
+        cell_text, param_text = render_job(spec)
+        assert expected_cell in cell_text
+        assert absent_cell not in cell_text
+        assert expected_param in param_text
+        assert absent_param not in param_text
 
     def test_energy_barriers_controller_path_preview(self, tmp_path: Path) -> None:
         service = ProjectService()
