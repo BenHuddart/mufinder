@@ -1032,6 +1032,78 @@ def test_resizable_message_box_size_grip_does_not_overlap_buttons(qapp, show_box
     assert seen == {"closed_overlaps": [], "open_overlaps": []}
 
 
+@pytest.mark.parametrize(
+    "detailed_text",
+    ["", "Line 1\nLine 2\nLine 3"],
+    ids=["standard", "detailed"],
+)
+def test_message_box_filter_tears_down_without_reference_cycle_or_gc_errors(
+    qapp, monkeypatch, detailed_text: str
+) -> None:
+    import gc
+    import weakref
+
+    from PySide6.QtWidgets import QMessageBox
+
+    errors: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _t, exc, _tb: errors.append(exc))
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: errors.append(args.exc_value))
+
+    def _show_and_close() -> tuple[weakref.ref[QMessageBox], weakref.ref[QObject]]:
+        box = workflow_table_utils._message_box(
+            None,
+            QMessageBox.Icon.Warning,
+            "Confirm action",
+            "Remove the selected item?",
+            "This cannot be undone.",
+            detailed_text,
+        )
+        event_filter = box.findChild(workflow_table_utils._ResizableMessageBoxFilter)
+        assert event_filter is not None
+        box.show()
+        qapp.processEvents()
+        box.close()
+        qapp.processEvents()
+        return weakref.ref(box), weakref.ref(event_filter)
+
+    box_ref, filter_ref = _show_and_close()
+    box_kept_alive = box_ref() is not None
+    filter_kept_alive = filter_ref() is not None
+    gc.collect()
+    qapp.processEvents()
+    assert errors == []
+    assert not box_kept_alive
+    assert not filter_kept_alive
+
+    # DeferredDelete detaches the filter cleanly, and clearing __dict__ (as cyclic GC
+    # would do for an external cycle) never raises AttributeError in eventFilter/_settle.
+    for clear_dict in (False, True):
+        box = workflow_table_utils._message_box(
+            None,
+            QMessageBox.Icon.Warning,
+            "Confirm action",
+            "Remove the selected item?",
+            "This cannot be undone.",
+            detailed_text,
+        )
+        event_filter = box.findChild(workflow_table_utils._ResizableMessageBoxFilter)
+        assert event_filter is not None
+        box.show()
+        qapp.processEvents()
+        if clear_dict:
+            event_filter.__dict__.clear()
+            assert event_filter.eventFilter(box, QEvent(QEvent.Type.ChildRemoved)) is False
+            assert event_filter.eventFilter(box, QEvent(QEvent.Type.Show)) is False
+            event_filter._settle()
+        box.close()
+        box.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        del event_filter, box
+        gc.collect()
+        qapp.processEvents()
+        assert errors == []
+
+
 def test_a_confirmations_detail_shows_a_label_as_typed_beside_a_rich_subject(
     qapp, monkeypatch
 ) -> None:
