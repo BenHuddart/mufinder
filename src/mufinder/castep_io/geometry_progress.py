@@ -38,6 +38,7 @@ import re
 from .output_parser import (
     _FLOAT_RE,
     _GEOM_FAILURE_RE,
+    _GEOM_STEP_FINISHED_RE,
     _GEOM_SUCCESS_RE,
     _RUN_STARTED_RE,
     _last_run_segment,
@@ -47,11 +48,6 @@ from .output_parser import (
 GEOMETRY_METHODS = ("BFGS", "LBFGS", "TPSD", "DI")
 
 _ROW_MARKERS = tuple(f"<-- {method}" for method in GEOMETRY_METHODS)
-_FINISHED_RE = re.compile(
-    rf"^\s*(?P<method>BFGS|LBFGS|TPSD|DI):\s+finished\s+iteration\s+(?P<iteration>\d+)\s+"
-    rf"with\s+(?:enthalpy|energy)\s*=\s*(?P<enthalpy>{_FLOAT_RE})\s*(?P<unit>\S+)?",
-    re.IGNORECASE,
-)
 # The quantity names themselves contain bars (``|F|max``), so they are spelt out.
 _ROW_RE = re.compile(
     rf"^\s*\|\s*(?P<name>dE/ion|Smax|\|[A-Za-z]+\|max)\s*\|\s*(?P<value>{_FLOAT_RE})\s*\|"
@@ -160,7 +156,7 @@ def parse_geometry_progress_lines(lines: Iterable[str]) -> GeometryProgress | No
     open_criteria: list[ConvergenceCriterion] = []
 
     for line in segment:
-        finished = _FINISHED_RE.match(line)
+        finished = _GEOM_STEP_FINISHED_RE.match(line)
         if finished is not None:
             method = method or finished.group("method").upper()
             open_iteration = (
