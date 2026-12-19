@@ -42,17 +42,12 @@ from mufinder.services.source_candidates import (
 from mufinder.workflow.quantum import quantum_source_eligibility
 
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder, write_run
+from tests.support.structures import relaxation_import_host
 
 
 @pytest.fixture()
 def host_structure() -> Structure:
-    return Structure(
-        label="Host",
-        origin="imported",
-        lattice_vectors=[list(row) for row in HOST_LATTICE],
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
+    return relaxation_import_host(HOST_LATTICE)
 
 
 @pytest.fixture()

@@ -30,6 +30,7 @@ from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder
 from tests.support.controllers import make_context, muon_host_document
 from tests.support.qt import pump_until
+from tests.support.structures import relaxation_import_host
 
 _CONTROLLER = "mufinder.app.workflow_controllers.imported_relaxations"
 
@@ -65,16 +66,6 @@ def _harness(parent: QWidget) -> _Harness:
     return _Harness(parent, controller, import_enabled, statuses, cleared)
 
 
-def _host() -> Structure:
-    return Structure(
-        label="Host",
-        origin="imported",
-        lattice_vectors=[list(row) for row in HOST_LATTICE],
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-
-
 def test_importing_without_a_project_says_so(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     shown: list[str] = []
     monkeypatch.setattr(
@@ -108,7 +99,7 @@ def test_a_scan_ending_after_its_window_is_gone_leaves_it_alone(qapp, tmp_path: 
     parent = QWidget()
     harness = _harness(parent)
     root = build_folder(tmp_path, sites=(1,))
-    harness.controller._begin_scan(root, _host())
+    harness.controller._begin_scan(root, relaxation_import_host(HOST_LATTICE))
     assert harness.statuses == [f"Scanning {root.name} for CASTEP relaxations…"]
     assert harness.import_enabled == [False]
 

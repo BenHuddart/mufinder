@@ -302,10 +302,9 @@ change that creates a home. ``tests/test_agent_harness.py`` checks that every
 workflow widget modules define, how many define it. The modules are the job
 workflow pages and the Magnetic Fields page and dialog modules. A module counts
 once per name, however many of its classes define it. The only pinned names are
-five that the Magnetic Fields page and dialogs share in name alone
-(``_build_layout``, ``_load_component``, ``_refresh_preview``,
-``_set_selector``, ``_sync_enabled_state``), so no other private method may be
-defined by two of these modules, and a pinned count may only fall.
+three that the Magnetic Fields page and dialogs share in name alone
+(``_build_layout``, ``_load_component``, ``_refresh_preview``). No other private
+method may be defined by two of these modules, and a pinned count may only fall.
 
 .. list-table::
    :header-rows: 1
@@ -451,6 +450,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``asks_for_context_menu``, ``KEYBOARD_MENU_ECHO`` and the run rule; the
        harness names it, each menu that is not on a job table and each run
        button that runs no job table's rows in ``JOB_TABLE_WIRING_EXCEPTIONS``.
+       For asset tables, ``selected_table_asset_id`` reads the selected UUID
+       and ``restore_asset_selection`` selects its row or clears the selection
+       if the row is missing. The dialogs handle signals and discard prompts.
    * - ``mufinder.app.export_dialogs``
      - Exporting a file from a results view: the save dialog with a suggested
        name and per-format filters that guarantees an offered extension

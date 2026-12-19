@@ -39,6 +39,7 @@ from mufinder.services.project_service import ProjectDocument
 
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, _run_param, build_folder
 from tests.support.qt import pump_until, shown_text
+from tests.support.structures import relaxation_import_host
 
 
 @pytest.fixture()
@@ -48,13 +49,7 @@ def window(qapp) -> MainWindow:
 
 @pytest.fixture()
 def host_structure() -> Structure:
-    return Structure(
-        label="Host",
-        origin="imported",
-        lattice_vectors=[list(row) for row in HOST_LATTICE],
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
+    return relaxation_import_host(HOST_LATTICE)
 
 
 def _document(tmp_path: Path, host: Structure) -> ProjectDocument:

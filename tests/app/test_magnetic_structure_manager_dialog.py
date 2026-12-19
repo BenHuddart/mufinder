@@ -309,6 +309,7 @@ def test_manager_protects_unsaved_edits_before_leaving_draft(qapp, tmp_path, mon
         # Declining discard blocks switching rows, New, Duplicate, From host spins, Escape, and Close.
         dialog._asset_table.selectRow(1)
         assert dialog.current_structure_id() == first.id
+        assert workflow_table_utils.selected_table_rows(dialog._asset_table) == (0,)
         assert dialog._name_edit.text() == "Alpha edited"
 
         dialog._new_button.click()

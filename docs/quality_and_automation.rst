@@ -948,7 +948,8 @@ the call site or binds them once with ``functools.partial``.
 - ``tests/support/structures.py``: ``host_structure(...)`` builds a
   ``Structure`` from a lattice (cubic edge or explicit vectors), species and
   fractional positions, returning fresh lists on every call. Presets:
-  ``si_pair_host`` (two Si atoms, 4.0 Å cube by default), ``silicon_oxide_host``
+  ``si_pair_host`` (two Si atoms, 4.0 Å cube by default),
+  ``relaxation_import_host`` (one Si atom at the origin), ``silicon_oxide_host``
   (O-Si-O in a 10 Å cube), ``hydrogen_host`` (one H atom),
   ``magnetic_silicon_oxide_host`` (Si and O in an orthorhombic box with spins
   and a propagation vector) and ``hexagonal_magnesium_oxide_host`` (Mg and O in

@@ -43,17 +43,12 @@ from tests.app.test_relaxation_import_wizard import _document, _scan, _tree
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder
 from tests.support.controllers import RecordingSweepWindow, stub_muon_deps
 from tests.support.jobs_controller import StandaloneJobsHarness, standalone_jobs_controller
+from tests.support.structures import relaxation_import_host
 
 
 @pytest.fixture()
 def host() -> Structure:
-    return Structure(
-        label="Host",
-        origin="imported",
-        lattice_vectors=[list(row) for row in HOST_LATTICE],
-        species=["Si"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
+    return relaxation_import_host(HOST_LATTICE)
 
 
 class _Project:

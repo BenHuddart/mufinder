@@ -6288,7 +6288,6 @@ PINNED_LOCAL_TEST_FACTORIES: dict[str, tuple[str, ...]] = {
     "tests/app/test_plot_canvas_layout.py": ("_cubic_host",),
     "tests/app/test_structure_render_guard.py": ("_host",),
     "tests/app/test_transition_state_explorer_widget.py": ("_cubic_host",),
-    "tests/app/workflow_controllers/test_imported_relaxations.py": ("_host",),
     "tests/app/workflow_controllers/test_site_generation.py": ("_cubic_host",),
     "tests/domain/test_magnetic_properties.py": ("_structure",),
     "tests/science/test_ase_bridge.py": ("_structure",),
