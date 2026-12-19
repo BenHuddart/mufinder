@@ -403,7 +403,7 @@ def test_supercell_columns_show_host_cell_values_and_can_win_the_highlight(qapp)
             False,
         ]
     banner = widget._warning_banner.text()
-    assert "2x2x2: 2 × 2 × 2 supercell; its lattice parameters are shown per host cell." in banner
+    assert "2x2x2: 2×2×2 supercell; its lattice parameters are shown per host cell." in banner
     assert "rotated: Supercell of 2 host cells" in banner
 
 

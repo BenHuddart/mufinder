@@ -133,7 +133,7 @@ chooses its own k-point sampling. For a supercell row MuFinder rescales the grid
 reciprocal-space sampling density of the reference lattice the grid was
 converged on: each component scales with the change in the matching reciprocal
 axis and always rounds up, so the cell is never undersampled. For example, a
-``4x4x4`` default becomes ``2x2x2`` for diagonal ``2x2x2`` and ``2x2x3``
+``4×4×4`` default becomes ``2×2×2`` for diagonal ``2×2×2`` and ``2×2×3``
 supercells. When you run such rows the status bar adds how many of them were
 rescaled to its report of the submission, ``rescaled 4 k-point grids``.
 

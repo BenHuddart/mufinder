@@ -3,16 +3,20 @@ from __future__ import annotations
 import pytest
 
 from mufinder.domain.text import (
+    UNIT_CELL_TEXT,
     KeptFolder,
+    dimensions_text,
     file_stem,
     folder_outcome_status,
     folder_phrase,
-    listed,
+    grid_text,
     kept_folders_message,
-    submission_failures_summary,
+    listed,
     natural_sort_key,
     plural,
     space_group_text,
+    submission_failures_summary,
+    supercell_text,
 )
 
 
@@ -192,3 +196,52 @@ def test_kept_folders_message_with_a_reason_only_for_one_folder() -> None:
 )
 def test_file_stem_keeps_letters_digits_dashes_and_dots(text: str, expected: str) -> None:
     assert file_stem(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ((4, 4, 6), "4×4×6"),
+        ([1, 1, 1], "1×1×1"),
+        ((32, 64), "32×64"),
+    ],
+)
+def test_grid_text_joins_integers_with_multiplication_sign_and_no_spaces(
+    values, expected: str
+) -> None:
+    assert grid_text(values) == expected
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ((2, 3, 4), "2×3×4"),
+        ((1.5, 2.0, 0.25), "1.5×2×0.25"),
+        ((5.0, 5.0, 0.2), "5×5×0.2"),
+    ],
+)
+def test_dimensions_text_formats_numbers_without_spaces(values, expected: str) -> None:
+    assert dimensions_text(values) == expected
+
+
+@pytest.mark.parametrize(
+    ("matrix", "kwargs", "expected"),
+    [
+        (None, {}, UNIT_CELL_TEXT),
+        (((1, 0, 0), (0, 1, 0), (0, 0, 1)), {}, UNIT_CELL_TEXT),
+        ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], {"unit_cell": "unit cell"}, "unit cell"),
+        (((2, 0, 0), (0, 2, 0), (0, 0, 3)), {}, "2×2×3"),
+        (((1, 1, 0), (0, 1, 0), (0, 0, 1)), {}, "Custom 3×3"),
+        (((1, 1, 0), (0, 1, 0), (0, 0, 1)), {"custom": "custom"}, "custom"),
+        (
+            ((1, 1, 0), (0, 1, 0), (0, 0, 1)),
+            {"spell_out_custom": True},
+            "[1 1 0; 0 1 0; 0 0 1]",
+        ),
+        (((-1, 0, 0), (0, 1, 0), (0, 0, 1)), {}, "Custom 3×3"),
+    ],
+)
+def test_supercell_text_formats_unit_diagonal_and_custom_matrices(
+    matrix, kwargs: dict[str, object], expected: str
+) -> None:
+    assert supercell_text(matrix, **kwargs) == expected

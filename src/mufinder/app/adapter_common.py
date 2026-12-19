@@ -39,7 +39,7 @@ from mufinder.castep_io.types import (
     ValueWithUnit,
 )
 from mufinder.domain.models import Project, Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import UNIT_CELL_TEXT, plural, supercell_text
 from mufinder.science.kpoint_grids import equivalent_grid_for_supercell
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.science.supercell_matching import detect_supercell_matrix_from_lattices
@@ -69,7 +69,7 @@ class KpointAdjustment:
     """One row whose project k-point grid was rescaled to its own cell.
 
     ``row_key`` is the key the row is submitted under, ``cell_label`` names its
-    cell (``unit cell``, ``2x2x2`` or a spelled-out custom matrix);
+    cell (``unit cell``, ``2×2×2`` or a spelled-out custom matrix);
     ``project_grid`` is the project default and ``adjusted_grid`` the grid at
     equivalent reciprocal-space density.
     """
@@ -521,24 +521,18 @@ def is_diagonal_scaling(matrix: SupercellMatrix | None) -> bool:
 def supercell_label(
     matrix: SupercellMatrix | None,
     *,
-    unit_cell: str = "Unit cell",
+    unit_cell: str = UNIT_CELL_TEXT,
     spell_out_custom: bool = False,
 ) -> str:
     """Return a short label for a supercell matrix.
 
     The unit cell reads ``unit_cell``, a diagonal scaling
-    (:func:`is_diagonal_scaling`) reads ``AxBxC``, and any other matrix reads
-    ``Custom 3x3`` or, with ``spell_out_custom``, its rows as
+    (:func:`is_diagonal_scaling`) reads ``A×B×C``, and any other matrix reads
+    ``Custom 3×3`` or, with ``spell_out_custom``, its rows as
     ``[a b c; d e f; g h i]``.
     """
 
-    if matrix is None or is_identity_supercell(matrix):
-        return unit_cell
-    if is_diagonal_scaling(matrix):
-        return f"{matrix[0][0]}x{matrix[1][1]}x{matrix[2][2]}"
-    if not spell_out_custom:
-        return "Custom 3x3"
-    return "[" + "; ".join(" ".join(str(value) for value in row) for row in matrix) + "]"
+    return supercell_text(matrix, unit_cell=unit_cell, spell_out_custom=spell_out_custom)
 
 
 def seed_workflow_defaults(

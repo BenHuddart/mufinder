@@ -7,6 +7,8 @@ import math
 
 import numpy as np
 
+from mufinder.domain.text import grid_text
+
 
 def _dot(a: Sequence[float], b: Sequence[float]) -> float:
     return (float(a[0]) * float(b[0])) + (float(a[1]) * float(b[1])) + (float(a[2]) * float(b[2]))
@@ -256,7 +258,7 @@ def _rotation_group(
 
 
 def format_kpoint_grid(grid: tuple[int, int, int]) -> str:
-    return f"{int(grid[0])} x {int(grid[1])} x {int(grid[2])}"
+    return grid_text(grid)
 
 
 def most_uniform_grid(

@@ -43,7 +43,7 @@ from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
 from mufinder.app.transition_state_explorer_widget import CatalogueSiteNote
-from mufinder.domain.text import format_whole_mev, listed, plural
+from mufinder.domain.text import UNIT_CELL_TEXT, dimensions_text, format_whole_mev, listed, plural
 from mufinder.services.energy_barrier_hops import (
     CatalogueSiteReadout,
     EnergyBarrierHopProjection,
@@ -393,7 +393,7 @@ def _settings_text(setting: str, value: object) -> str:
             rows = "; ".join(" ".join(str(item) for item in line) for line in matrix)
             return f"the [{rows}] supercell"
         label = supercell_matrix_label(matrix)
-        return "the unit cell" if label == "unit cell" else f"a {label} supercell"
+        return "the unit cell" if label == UNIT_CELL_TEXT else f"a {label} supercell"
     if setting in ("cut_off_energy", "kpoint_mp_spacing"):
         default = "ev" if setting == "cut_off_energy" else "1/ang"
         quantity = relaxation_quantity(value, default)
@@ -410,16 +410,11 @@ def _settings_text(setting: str, value: object) -> str:
     if setting == "basis_precision":
         return f"{str(value).upper()} basis precision"
     grid = value.split() if isinstance(value, str) else value
-    return f"a {'×'.join(_whole(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
-
-
-def _whole(part: object) -> str:
-    """A k-point grid's division as written: ``5``, not the ``5.0`` it may be stored as."""
-
     try:
-        return f"{float(part):g}"  # type: ignore[arg-type]
+        rendered = dimensions_text(tuple(float(part) for part in grid))  # type: ignore[union-attr]
     except (TypeError, ValueError):
-        return str(part)
+        rendered = " ".join(str(part) for part in grid)  # type: ignore[union-attr]
+    return f"a {rendered} k-point grid"
 
 
 #: How the comparison starts, by where the relaxation's row stands.

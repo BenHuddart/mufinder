@@ -77,7 +77,7 @@ from mufinder.app.workflow_submission import (
     UNSUBMITTED_WORKFLOW_ROW_STATUSES,
 )
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.domain.text import format_whole_mev, plural
+from mufinder.domain.text import format_whole_mev, grid_text, plural
 from mufinder.science.kpoint_grids import spacing_from_grid
 from mufinder.services.quantum_results import WARNING_MARK
 
@@ -2801,7 +2801,7 @@ class SupercellColumn:
         """Return the project grid expressed as a k-point spacing, or ``None``.
 
         Seeds the configure dialog's spacing field when the user toggles to
-        "Use spacing". A 1x1x1 grid or one without a reference lattice has no
+        "Use spacing". A 1×1×1 grid or one without a reference lattice has no
         meaningful spacing.
         """
 
@@ -2825,9 +2825,8 @@ class SupercellColumn:
             return ""
         reference = self.reference_grid
         return (
-            "K-point grid adjusted from "
-            f"{reference[0]}x{reference[1]}x{reference[2]} to "
-            f"{suggested[0]}x{suggested[1]}x{suggested[2]} for equivalent density."
+            f"K-point grid adjusted from {grid_text(reference)} to "
+            f"{grid_text(suggested)} for equivalent density."
         )
 
     def update_kpoint_message(self, row_id: int, message: str | None = None) -> None:

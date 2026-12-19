@@ -1582,6 +1582,229 @@ def test_keyword_units_are_shown_through_the_display_map() -> None:
     )
 
 
+#: The one home for user-facing grid, dimension and supercell formatting
+#: (``grid_text``, ``dimensions_text``, ``supercell_text``).
+GRID_FORMAT_HOME = "domain/text.py"
+
+#: Persisted or matched ASCII grid strings that must stay unchanged for saved
+#: projects, sweep keys and job names, pinned by ``module -> (scopes, reason)``.
+#: Each entry must point to ``docs/compatibility_policy.rst`` and may only shrink.
+PINNED_GRID_FORMAT_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
+    "app/convergence_adapter.py": (
+        frozenset({"_sweep_label_suffix"}),
+        "Persisted k-point convergence job names (kgrid_4x4x6); see docs/compatibility_policy.rst.",
+    ),
+    "app/convergence_pages.py": (
+        frozenset({"grid_key"}),
+        "Persisted k-point sweep mapping keys (4x4x6); see docs/compatibility_policy.rst.",
+    ),
+    "services/convergence_sweeps.py": (
+        frozenset({"_SweepStage.mapping_key", "kpoint_job_by_label"}),
+        "Persisted k-point sweep mapping keys and fallback job names; see docs/compatibility_policy.rst.",
+    ),
+    "services/project_service.py": (
+        frozenset({"ProjectService.set_recommended_kpoint_grid"}),
+        "Persisted journal provenance description for recommended k-point grids; see docs/compatibility_policy.rst.",
+    ),
+    "services/supercell_assets.py": (
+        frozenset({"default_supercell_asset_label"}),
+        "Persisted default supercell asset labels (2x2x2 supercell); see docs/compatibility_policy.rst.",
+    ),
+    "workflow/convergence.py": (
+        frozenset({"_patch_for_value"}),
+        "Persisted k-point convergence job names (kgrid_4x4x6); see docs/compatibility_policy.rst.",
+    ),
+}
+
+_GRID_SEPARATOR_RE = re.compile(r"\s*[x×]\s*")
+_GRID_SEP_SOURCE = r"(?:[x×]|\\N\{MULTIPLICATION SIGN\}|\\u00[dD]7|\\U000000[dD]7|\\x[dD]7)"
+_GRID_FORMAT_PREFILTER = re.compile(rf"(?:\}}|['\"])\s*{_GRID_SEP_SOURCE}\s*(?:\{{|['\"])")
+
+
+def _is_grid_fstring(node: ast.JoinedStr) -> bool:
+    """Whether ``node`` formats three fields separated by ``x`` or ``×`` (with or without spaces)."""
+
+    values = node.values
+    for index in range(len(values) - 4):
+        if (
+            isinstance(values[index], ast.FormattedValue)
+            and isinstance(values[index + 1], ast.Constant)
+            and isinstance(values[index + 1].value, str)
+            and _GRID_SEPARATOR_RE.fullmatch(values[index + 1].value)
+            and isinstance(values[index + 2], ast.FormattedValue)
+            and isinstance(values[index + 3], ast.Constant)
+            and isinstance(values[index + 3].value, str)
+            and _GRID_SEPARATOR_RE.fullmatch(values[index + 3].value)
+            and isinstance(values[index + 4], ast.FormattedValue)
+        ):
+            return True
+    return False
+
+
+def _is_grid_join_call(node: ast.Call) -> bool:
+    """Whether ``node`` is ``"<sep>".join(...)`` with an ``x`` or ``×`` separator."""
+
+    return (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "join"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+        and bool(_GRID_SEPARATOR_RE.fullmatch(node.func.value.value))
+    )
+
+
+def _grid_format_sites_from_tree(tree: ast.Module) -> list[tuple[int, str, str]]:
+    """Return ``(line, scope, kind)`` for hand-formatted grid f-strings and ``x``/``×`` joins."""
+
+    sites: list[tuple[int, str, str]] = []
+
+    def visit(node: ast.AST, scope_parts: tuple[str, ...]) -> None:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            next_scope = (*scope_parts, node.name)
+            for decorator in node.decorator_list:
+                visit(decorator, scope_parts)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for default in (*node.args.defaults, *node.args.kw_defaults):
+                    if default is not None:
+                        visit(default, scope_parts)
+            for child in node.body:
+                visit(child, next_scope)
+            return
+        if isinstance(node, ast.JoinedStr) and _is_grid_fstring(node):
+            scope = ".".join(scope_parts) or "<module>"
+            sites.append((node.lineno, scope, "f-string grid"))
+        elif isinstance(node, ast.Call) and _is_grid_join_call(node):
+            scope = ".".join(scope_parts) or "<module>"
+            sites.append((node.lineno, scope, "x/× join"))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope_parts)
+
+    visit(tree, ())
+    return sites
+
+
+def _grid_format_findings(
+    trees: Mapping[str, ast.Module],
+    exceptions: Mapping[str, tuple[frozenset[str], str]],
+) -> tuple[list[str], list[str]]:
+    """Check ``trees`` against the shared grid-formatting rule and pinned ``exceptions``."""
+
+    offenders: list[str] = []
+    seen_by_module: dict[str, set[str]] = {}
+    for module, tree in sorted(trees.items()):
+        if module == GRID_FORMAT_HOME:
+            continue
+        sites = _grid_format_sites_from_tree(tree)
+        if not sites:
+            continue
+        allowed = exceptions.get(module, (frozenset(), ""))[0]
+        seen = seen_by_module.setdefault(module, set())
+        for line, scope, kind in sites:
+            seen.add(scope)
+            if scope not in allowed:
+                offenders.append(f"src/mufinder/{module}:{line} ({scope}): {kind}")
+    stale = [
+        f"src/mufinder/{module} ({scope})"
+        for module, (allowed, _reason) in sorted(exceptions.items())
+        for scope in sorted(allowed - seen_by_module.get(module, set()))
+    ]
+    return offenders, stale
+
+
+def test_grid_format_check_catches_forbidden_shapes_and_respects_home_and_pins() -> None:
+    bad_source = (
+        "def bad_fstrings(a, b, c):\n"
+        '    s1 = f"{a}x{b}x{c}"\n'
+        '    s2 = f"{a} x {b} x {c}"\n'
+        '    s3 = f"{a} × {b} × {c}"\n'
+        '    s4 = f"{a}×{b}×{c}"\n'
+        "    return s1, s2, s3, s4\n"
+        "def bad_joins(vals):\n"
+        '    j1 = "x".join(vals)\n'
+        '    j2 = " x ".join(vals)\n'
+        '    j3 = "×".join(vals)\n'
+        '    j4 = " × ".join(vals)\n'
+        "    return j1, j2, j3, j4\n"
+        "def allowed_prose(n, m):\n"
+        '    return f"{n} × {m} nodes", f"{n}x{m}"\n'
+        "class Persisted:\n"
+        "    def key(self, g):\n"
+        '        return f"{g[0]}x{g[1]}x{g[2]}"\n'
+    )
+    trees = {
+        GRID_FORMAT_HOME: _parse('def grid_text(v): return "×".join(v)\n'),
+        "app/sample.py": _parse(bad_source),
+    }
+    pins = {
+        "app/sample.py": (
+            frozenset({"Persisted.key", "Stale.scope"}),
+            "Persisted test key; see docs/compatibility_policy.rst.",
+        )
+    }
+
+    offenders, stale = _grid_format_findings(trees, pins)
+
+    assert offenders == [
+        "src/mufinder/app/sample.py:2 (bad_fstrings): f-string grid",
+        "src/mufinder/app/sample.py:3 (bad_fstrings): f-string grid",
+        "src/mufinder/app/sample.py:4 (bad_fstrings): f-string grid",
+        "src/mufinder/app/sample.py:5 (bad_fstrings): f-string grid",
+        "src/mufinder/app/sample.py:8 (bad_joins): x/× join",
+        "src/mufinder/app/sample.py:9 (bad_joins): x/× join",
+        "src/mufinder/app/sample.py:10 (bad_joins): x/× join",
+        "src/mufinder/app/sample.py:11 (bad_joins): x/× join",
+    ]
+    assert stale == ["src/mufinder/app/sample.py (Stale.scope)"]
+    # Each forbidden form (including split implicit concatenation and escaped
+    # multiplication-sign spellings) must pass both the prefilter and AST check.
+    for snippet in (
+        'f"{a}x{b}x{c}"',
+        'f"{a} x {b} x {c}"',
+        'f"{a} × {b} × {c}"',
+        'f"{a}" " x " f"{b}" " x " f"{c}"',
+        '"x".join(v)',
+        '" x ".join(v)',
+        '"×".join(v)',
+        r'"\N{MULTIPLICATION SIGN}".join(v)',
+        r'" \N{MULTIPLICATION SIGN} ".join(v)',
+        r'"\u00d7".join(v)',
+        r'"\u00D7".join(v)',
+        r'"\U000000d7".join(v)',
+        r'"\U000000D7".join(v)',
+        r'"\xd7".join(v)',
+        r'"\xD7".join(v)',
+        r'f"{a}\N{MULTIPLICATION SIGN}{b}\N{MULTIPLICATION SIGN}{c}"',
+        r'f"{a}\u00d7{b}\u00d7{c}"',
+        r'f"{a}\xd7{b}\xd7{c}"',
+    ):
+        assert _GRID_FORMAT_PREFILTER.search(snippet), snippet
+        snippet_offenders, _ = _grid_format_findings({"app/snippet.py": _parse(snippet)}, {})
+        assert len(snippet_offenders) == 1, snippet
+
+
+def test_grids_and_supercells_are_formatted_through_domain_text() -> None:
+    """All display grids and supercells format through ``mufinder.domain.text`` (``docs/ui_text.rst``)."""
+
+    for module, (_scopes, reason) in PINNED_GRID_FORMAT_EXCEPTIONS.items():
+        assert "docs/compatibility_policy.rst" in reason, (
+            f"PINNED_GRID_FORMAT_EXCEPTIONS[{module!r}] must cite docs/compatibility_policy.rst."
+        )
+
+    trees = {
+        path.relative_to(SOURCE_ROOT).as_posix(): _parse_file(path)
+        for path in _all_source_files()
+        if _GRID_FORMAT_PREFILTER.search(_read_text(path))
+    }
+    offenders, stale = _grid_format_findings(trees, PINNED_GRID_FORMAT_EXCEPTIONS)
+    assert not offenders, (
+        "Hand-formatted grid/supercell strings found outside mufinder.domain.text; use "
+        "grid_text, dimensions_text or supercell_text instead:\n" + "\n".join(offenders)
+    )
+    assert not stale, "Remove stale entries from PINNED_GRID_FORMAT_EXCEPTIONS:\n" + "\n".join(
+        stale
+    )
+
+
 #: Qt calls that set a window's title from a literal: method -> the title's
 #: argument index, for calls on the class named. ``"__init__"`` is the class's
 #: own constructor (``QMessageBox(icon, title, text)``).

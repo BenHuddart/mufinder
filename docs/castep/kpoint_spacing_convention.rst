@@ -109,7 +109,7 @@ Where spacings appear
   and UEP configure dialogs, rows set by grid have their spacing editor seeded
   from the project grid and its reference lattice through
   ``spacing_from_grid``, so switching the k-point choice to a spacing starts
-  from a value that reproduces the grid. A ``1 x 1 x 1`` grid, one with no
+  from a value that reproduces the grid. A ``1×1×1`` grid, one with no
   reference lattice, or a read-only row seeds nothing.
 
 Supercells

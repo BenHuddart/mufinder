@@ -46,7 +46,7 @@ from mufinder.app.theme import (
 from mufinder.app.workflow_table_utils import create_workflow_table
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
 from mufinder.domain.models import Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.persistence.codec import float_triplet, float_triplet_or_none, to_jsonable
 from mufinder.science.lattice import LatticeError, sphere_summation_cells
 from mufinder.science.magnetic_fields import (
@@ -465,7 +465,7 @@ class DipolarTensorDialog(QDialog):
             cells = sphere_summation_cells(structure.lattice_vectors, DEFAULT_SPHERE_RADIUS_ANG)
             sphere_summary = (
                 f"New calculations use a {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere "
-                f"({cells[0]} × {cells[1]} × {cells[2]} cells)."
+                f"({grid_text(cells)} cells)."
             )
         except LatticeError:
             sphere_summary = f"New calculations use a {DEFAULT_SPHERE_RADIUS_ANG:g} Å sphere."

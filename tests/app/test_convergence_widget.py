@@ -1614,7 +1614,7 @@ _COUNT_MESSAGES = {
         lambda label: label.show_values(((1, 1, 1),)),
         lambda label: label.show_problem("Type a minimum spacing between 0.001 and 10 Å⁻¹."),
         lambda label: label.show_problem(
-            "Grids up to 10000001 x 10000001 x 10000001: too many to count here."
+            "Grids up to 10000001×10000001×10000001: too many to count here."
         ),
         lambda label: label.show_problem("spacing must be a positive finite value in Å⁻¹."),
     ),
@@ -2161,8 +2161,9 @@ def test_a_row_saved_while_its_value_is_text_is_not_saved_with_its_old_value(
         (CutoffConvergenceWidget, "500.0", "500", 500.0),
         (CutoffConvergenceWidget, "0500", "500", 500.0),
         (CutoffConvergenceWidget, "5e2", "500", 500.0),
-        (KPointConvergenceWidget, "  5   5  5 ", "5 x 5 x 5", (5, 5, 5)),
-        (KPointConvergenceWidget, "05x05x005", "5 x 5 x 5", (5, 5, 5)),
+        (KPointConvergenceWidget, "  5   5  5 ", "5×5×5", (5, 5, 5)),
+        (KPointConvergenceWidget, "05x05x005", "5×5×5", (5, 5, 5)),
+        (KPointConvergenceWidget, "4×4×6", "4×4×6", (4, 4, 6)),
     ],
 )
 def test_a_value_typed_with_extra_digits_keeps_its_parameters_after_reopening(

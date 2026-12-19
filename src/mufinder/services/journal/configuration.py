@@ -12,7 +12,7 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import MANUAL_DEFAULT_METHOD, ProvenanceRecord
 from mufinder.domain.routes import comparison_route
 from mufinder.domain.workflows import CONVERGENCE_SECTION
-from mufinder.domain.text import folder_phrase, plural
+from mufinder.domain.text import UNIT_CELL_TEXT, folder_phrase, plural, supercell_text
 from mufinder.services.journal.model import JournalEntry
 from mufinder.services.journal.formatting import (
     _entry,
@@ -415,16 +415,17 @@ def _quantity_text(value: object, default_unit: str) -> str | None:
 
 
 def _supercell_text(matrix: object) -> str | None:
-    """A supercell matrix as ``Supercell 2×2×2``, or by its rows when it is not diagonal."""
+    """A supercell matrix as ``Unit cell``, ``Supercell 2×2×2``, or by its rows when not diagonal."""
 
     if not isinstance(matrix, list) or len(matrix) != 3:
         return None
     if not all(isinstance(row, list) and len(row) == 3 for row in matrix):
         return None
-    if all(matrix[i][j] == 0 for i in range(3) for j in range(3) if i != j):
-        return f"Supercell {matrix[0][0]}×{matrix[1][1]}×{matrix[2][2]}"
-    rows = "; ".join(" ".join(str(item) for item in row) for row in matrix)
-    return f"Supercell [{rows}]"
+    try:
+        label = supercell_text(matrix, spell_out_custom=True)
+    except (TypeError, ValueError):
+        return None
+    return label if label == UNIT_CELL_TEXT else f"Supercell {label}"
 
 
 def _shared_value(
@@ -473,7 +474,7 @@ def _configuration_parameters_line(
     if rows:
         parts.append(_supercell_text(_shared_value(rows, lambda row: row.get("supercell_matrix"))))
     elif record.parameters.get("simulation_cell_mode") == "unit_cell":
-        parts.append("Unit cell")
+        parts.append(UNIT_CELL_TEXT)
     spin = parameters.get("spin_polarized")
     if isinstance(spin, bool):
         parts.append("spin polarized" if spin else "not spin polarized")

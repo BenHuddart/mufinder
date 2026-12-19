@@ -349,7 +349,7 @@ def test_main_window_remove_kpoint_grids_updates_definition_configuration(
         window._kpoint_convergence_view._table.item(
             0, window._kpoint_convergence_view._KEY_COLUMN
         ).text()
-        == "3 x 3 x 2"
+        == "3×3×2"
     )
     window.close()
 
@@ -445,7 +445,7 @@ def test_main_window_kpoint_examine_button_opens_the_examiner_and_adopts_through
     (adopted,) = dialog.adopted
     adopted((2, 2, 2), "converged", 0.001, 0.05, None)
     assert doc.project.recommended_kpoint_grid == (2, 2, 2)
-    assert window.statusBar().currentMessage() == "Project default k-point grid set to 2x2x2"
+    assert window.statusBar().currentMessage() == "Project default k-point grid set to 2×2×2"
     window.close()
 
 
@@ -461,12 +461,12 @@ def test_main_window_adopted_kpoint_grid_refreshes_the_window(main_window, tmp_p
 
     for strip in window._project_defaults_strips():
         assert strip.summary().kpoint_grid == (2, 2, 2)
-        assert strip._kpoint_value.text() == "2 x 2 x 2"
+        assert strip._kpoint_value.text() == "2×2×2"
     assert window._convergence_overview_view._kpoint_card._plot._placeholder.isHidden() is True
     loaded = ProjectService().load_project(doc.project_root)
     assert loaded.project.recommended_kpoint_grid == (2, 2, 2)
     assert CONVERGENCE_OVERVIEW_SNAPSHOTS_KEY in loaded.ui_state
-    assert "2x2x2" in window.statusBar().currentMessage()
+    assert "2×2×2" in window.statusBar().currentMessage()
     assert window._main_stack.currentWidget() is window._kpoint_convergence_view
     window.close()
 

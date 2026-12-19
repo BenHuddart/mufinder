@@ -2318,7 +2318,7 @@ class MainWindow(QMainWindow):
             cell_id=str(host.id) if host is not None else None,
         )
         self._finish_project_default_edit(
-            f"Project default k-point grid set to {grid[0]}x{grid[1]}x{grid[2]}"
+            f"Project default k-point grid set to {format_kpoint_grid(grid)}"
         )
 
     def _finish_project_default_edit(self, message: str) -> None:

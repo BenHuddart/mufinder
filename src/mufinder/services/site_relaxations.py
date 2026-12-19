@@ -33,6 +33,7 @@ from mufinder.domain.charge_states import (
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure, as_aware_utc
+from mufinder.domain.text import UNIT_CELL_TEXT, grid_text
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
@@ -163,7 +164,7 @@ def integer_supercell_matrix(
 
 
 def relaxed_supercell_label(host: Structure | None, relaxed: Structure) -> str:
-    """Name the cell ``relaxed`` tiles ``host`` into: ``2×2×2``, ``unit cell``, ``4× supercell``."""
+    """Name the cell ``relaxed`` tiles ``host`` into: ``2×2×2``, ``Unit cell``, ``4× supercell``."""
 
     if host is None:
         return ""
@@ -174,17 +175,17 @@ def relaxed_supercell_label(host: Structure | None, relaxed: Structure) -> str:
 
 
 def supercell_matrix_label(matrix: Sequence[Sequence[int]] | None) -> str:
-    """Name an integer supercell matrix: ``2×2×2``, ``unit cell`` (also for ``None``), ``4× supercell``."""
+    """Name an integer supercell matrix: ``2×2×2``, ``Unit cell`` (also for ``None``), ``4× supercell``."""
 
     if matrix is None:
-        return "unit cell"
+        return UNIT_CELL_TEXT
     arr = np.asarray(matrix, dtype=int)
     if np.array_equal(arr, np.eye(3, dtype=int)):
-        return "unit cell"
+        return UNIT_CELL_TEXT
     if np.array_equal(arr, np.diag(np.diag(arr))) and np.all(np.diag(arr) > 0):
-        return f"{arr[0, 0]}×{arr[1, 1]}×{arr[2, 2]}"
+        return grid_text((int(arr[0, 0]), int(arr[1, 1]), int(arr[2, 2])))
     det = abs(int(round(float(np.linalg.det(arr)))))
-    return f"{det}× supercell" if det > 1 else "unit cell"
+    return f"{det}× supercell" if det > 1 else UNIT_CELL_TEXT
 
 
 #: The settings of a relaxation row compared with another relaxation's, in the order they

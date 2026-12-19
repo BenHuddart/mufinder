@@ -1501,7 +1501,7 @@ def test_completed_pristine_relaxation_jobs_describe_completed_rows(
     assert [job.job_label for job in completed] == ["orphan", "super", "unit"]
     orphan_job, super_job, unit_job = completed
     assert orphan_job.fix_all_cell is None
-    assert super_job.supercell_label == "2x2x1"
+    assert super_job.supercell_label == "2×2×1"
     assert super_job.fix_all_cell is False
     assert super_job.host_lattice_lengths is None
     assert unit_job.supercell_label == "Unit cell"

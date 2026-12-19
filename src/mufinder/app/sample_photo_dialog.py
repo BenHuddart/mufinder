@@ -38,7 +38,7 @@ from mufinder.app.theme import (
     style_slider,
     type_scale,
 )
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.science.demagnetization import (
     DemagnetizationError,
     DemagnetizingSample,
@@ -564,7 +564,7 @@ class SamplePhotoDialog(QDialog):
         source = "Otsu threshold" if self._threshold is None else "threshold"
         polarity = "bright" if self._segmentation.sample_is_bright else "dark"
         self._status.setText(
-            f"The outline is {c1 - c0} x {r1 - r0} pixels, a {polarity} sample at the {source}."
+            f"The outline is {grid_text((c1 - c0, r1 - r0))} pixels, a {polarity} sample at the {source}."
         )
         self._schedule_render(self._grey, self._segmentation.mask)
         self._check_box()

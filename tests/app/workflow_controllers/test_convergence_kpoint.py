@@ -646,11 +646,11 @@ def test_kpoint_adopt_sets_the_grid_with_its_lattice_and_pins_the_snapshot(
     assert snapshot["simulation_cell_structure_id"] == str(host.id)
     assert snapshot["default_value"] == [2, 2, 2]
     # The snapshot stores the examined grids as the labels the overview shows.
-    assert snapshot["point_labels"] == {"8.0": "Grid: 2 x 2 x 2", "27.0": "Grid: 3 x 3 x 3"}
+    assert snapshot["point_labels"] == {"8.0": "Grid: 2×2×2", "27.0": "Grid: 3×3×3"}
     assert document.provenance[-1].action == "set_recommended_kpoint_grid"
     assert window.refreshes == 1
     assert persisted == ["Could not persist k-point convergence overview snapshot to disk"]
-    assert statuses == ["Project default k-point grid set to 2x2x2"]
+    assert statuses == ["Project default k-point grid set to 2×2×2"]
 
 
 def test_kpoint_examiner_and_adoption_use_the_sweep_supercell(
@@ -712,14 +712,14 @@ def test_kpoint_examiner_points_keep_one_grid_per_count_and_explain_the_rest() -
     # Each note gives the reason that actually decided which grid was kept.
     assert any(
         note.startswith(
-            "2 x 2 x 4 left out: same k-point count (16) as 4 x 2 x 2, which is examined instead "
+            "2×2×4 left out: same k-point count (16) as 4×2×2, which is examined instead "
             "because it samples the cell most uniformly."
         )
         for note in notes
     )
     assert any(
         note.startswith(
-            "2 x 2 x 1 left out: same k-point count (4) as 4 x 1 x 1, which is examined instead "
+            "2×2×1 left out: same k-point count (4) as 4×1×1, which is examined instead "
             "because it is the only one with a completed result."
         )
         for note in notes

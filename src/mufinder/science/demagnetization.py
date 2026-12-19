@@ -29,6 +29,7 @@ import numpy as np
 from scipy import fft as scipy_fft
 from scipy.special import elliprd
 
+from mufinder.domain.text import grid_text
 from mufinder.science.lattice import lattice_frac_to_cart, reciprocal_to_cartesian
 from mufinder.science.sample_image import extrude_plate, fit_mask, resample_mask
 
@@ -907,7 +908,7 @@ def _checked_result(
 
 
 def _out_of_memory(box: tuple[int, int, int]) -> DemagnetizationError:
-    size = " x ".join(str(n) for n in box)
+    size = grid_text(box)
     return DemagnetizationError(f"there is not enough memory for the {size} FFT box")
 
 

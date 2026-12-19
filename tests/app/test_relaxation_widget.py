@@ -523,7 +523,7 @@ def test_relaxation_widget_supercell_tooltip_names_the_rescaled_grid(qapp) -> No
 
     widget.set_row_supercell(row_id, ((2, 0, 0), (0, 1, 0), (0, 0, 1)))
     assert combo.toolTip() == (
-        f"{combo.currentText()}\nK-point grid adjusted from 4x4x4 to 2x4x4 for equivalent density."
+        f"{combo.currentText()}\nK-point grid adjusted from 4×4×4 to 2×4×4 for equivalent density."
     )
 
     # A row that pins its own k-points does not take the rescaled grid.

@@ -300,7 +300,7 @@ def test_a_relaxed_site_is_usable_in_the_cell_it_relaxed_in(tmp_path: Path) -> N
 
     assert line.disposition is OwnerDisposition.USABLE
     assert line.job_id == job.id
-    assert line.supercell_label == "unit cell"
+    assert line.supercell_label == "Unit cell"
 
     structure.lattice_vectors = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
     supercell = site_relaxation_line(
@@ -415,7 +415,7 @@ def test_an_energy_in_another_unit_is_compared_as_written() -> None:
 
 @pytest.mark.parametrize(
     ("matrix", "label"),
-    [(None, "unit cell"), (((1, 0, 0), (0, 1, 0), (0, 0, 1)), "unit cell"), (_CUBE, "2×2×2")],
+    [(None, "Unit cell"), (((1, 0, 0), (0, 1, 0), (0, 0, 1)), "Unit cell"), (_CUBE, "2×2×2")],
 )
 def test_a_supercell_matrix_is_named(matrix, label: str) -> None:
     assert supercell_matrix_label(matrix) == label

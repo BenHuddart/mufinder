@@ -16,6 +16,61 @@ from typing import NamedTuple
 from mufinder.domain.constants import MEV_PER_EV
 
 
+#: The one wording for a 1×1×1 / identity supercell in UI text.
+UNIT_CELL_TEXT = "Unit cell"
+
+_IDENTITY_SUPERCELL = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+
+def grid_text(values: Sequence[int]) -> str:
+    """Return integer grid or repeat counts in one form: ``4×4×6``."""
+
+    return "\N{MULTIPLICATION SIGN}".join(str(int(value)) for value in values)
+
+
+def dimensions_text(values: Sequence[int | float]) -> str:
+    """Return numeric dimensions joined with ``×`` and no spaces: ``2×3×4`` or ``1.5×2×3``."""
+
+    return "\N{MULTIPLICATION SIGN}".join(
+        str(value)
+        if isinstance(value, int) and not isinstance(value, bool)
+        else f"{float(value):g}"
+        for value in values
+    )
+
+
+def supercell_text(
+    matrix: Sequence[Sequence[int]] | None,
+    *,
+    unit_cell: str = UNIT_CELL_TEXT,
+    spell_out_custom: bool = False,
+    custom: str = "Custom 3×3",
+) -> str:
+    """Return a supercell matrix in one form: ``Unit cell``, ``4×4×6``, or a custom label.
+
+    ``None`` and the 3×3 identity matrix read ``unit_cell`` (``"Unit cell"`` by
+    default). A positive diagonal scaling matrix reads ``grid_text((n1, n2, n3))``.
+    Any other 3×3 integer matrix reads ``custom`` (``"Custom 3×3"`` by default),
+    or its rows as ``[a b c; d e f; g h i]`` when ``spell_out_custom`` is true.
+    """
+
+    if matrix is None:
+        return unit_cell
+    rows = tuple(tuple(int(value) for value in row) for row in matrix)
+    if rows == _IDENTITY_SUPERCELL:
+        return unit_cell
+    if (
+        len(rows) == 3
+        and all(len(row) == 3 for row in rows)
+        and all(rows[i][j] == 0 for i in range(3) for j in range(3) if i != j)
+        and all(rows[i][i] > 0 for i in range(3))
+    ):
+        return grid_text((rows[0][0], rows[1][1], rows[2][2]))
+    if not spell_out_custom:
+        return custom
+    return "[" + "; ".join(" ".join(str(value) for value in row) for row in rows) + "]"
+
+
 def format_whole_mev(energy_ev: float | None, *, signed: bool = False, missing: str = "—") -> str:
     """Format an energy in eV as whole meV, returning ``missing`` for ``None`` or non-finite values.
 

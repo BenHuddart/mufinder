@@ -8,7 +8,7 @@ from uuid import UUID
 import numpy as np
 
 from mufinder.domain.models import Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.science.atom_matching import AtomMatching, match_structures
 from mufinder.science.structure_metrics import (
     MetricValue,
@@ -54,7 +54,7 @@ def _per_host_cell_note(normalization: NormalizedStructurePair) -> str:
     matrix = normalization.supercell_matrix
     diagonal = all(matrix[i][j] == 0 for i in range(3) for j in range(3) if i != j)
     if diagonal and all(matrix[i][i] > 0 for i in range(3)):
-        supercell = f"{matrix[0][0]} × {matrix[1][1]} × {matrix[2][2]} supercell"
+        supercell = f"{grid_text((matrix[0][0], matrix[1][1], matrix[2][2]))} supercell"
     else:
         host_cells = round(abs(float(np.linalg.det(np.asarray(matrix, dtype=float)))))
         supercell = f"Supercell of {plural(host_cells, 'host cell')}"

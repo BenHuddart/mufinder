@@ -991,7 +991,7 @@ class ConvergenceExaminerDialog(QDialog):
         )
 
     def _recommended_point_text(self) -> str:
-        """Return the recommended k-point grid as ``4 x 4 x 4`` (or a count fallback)."""
+        """Return the recommended k-point grid as ``4×4×4`` (or a count fallback)."""
 
         value = float(self._recommended_value)  # type: ignore[arg-type]
         grid = self._point_grids.get(value)

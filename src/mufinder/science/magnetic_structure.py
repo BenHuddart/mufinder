@@ -16,7 +16,7 @@ from mufinder.domain.magnetic_properties import (
     propagation_vector_from_structure,
 )
 from mufinder.domain.models import Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import dimensions_text, grid_text, plural
 from mufinder.science.ase_bridge import structure_to_ase_atoms
 from mufinder.science.lattice import (
     cartesian_to_reciprocal,
@@ -1009,7 +1009,7 @@ def magnetic_builder_checklist(
         for term in component.terms
         if not np.allclose(term.coefficient.to_array(), 0.0, atol=_Q_COEFF_TOLERANCE)
     ]
-    repeat_text = "×".join(str(value) for value in repeats)
+    repeat_text = grid_text(repeats)
     if not wavevectors:
         items.append(
             BuilderChecklistItem(
@@ -1042,9 +1042,11 @@ def magnetic_builder_checklist(
                 )
             )
         elif short:
-            target = "×".join(
-                str(repeats[axis] if count is None else max(repeats[axis], count))
-                for axis, count in enumerate(needed)
+            target = grid_text(
+                tuple(
+                    repeats[axis] if count is None else max(repeats[axis], count)
+                    for axis, count in enumerate(needed)
+                )
             )
             goal = "The largest preview needs" if partial else "One magnetic cell needs"
             items.append(
@@ -2142,8 +2144,8 @@ def topological_charge_magnetic_unit_cell(
                 break
         if 2 * max(nu, nv) > limit:
             raise MagneticStructureError(
-                f"the {nu} × {nv} grid is too coarse for this texture: it needs more than "
-                f"{2.0 * highest_u:g} × {2.0 * highest_v:g} points to resolve every Fourier "
+                f"the {grid_text((nu, nv))} grid is too coarse for this texture: it needs more than "
+                f"{dimensions_text((2.0 * highest_u, 2.0 * highest_v))} points to resolve every Fourier "
                 "term, with neighbouring moments under 90° apart; increase the resolution"
             )
         nu, nv = 2 * nu, 2 * nv
@@ -2208,9 +2210,9 @@ def topological_density_2d(
     highest_v = float(np.max(np.abs(q_cartesian @ v))) if texture.terms else 0.0
     if nu - 1 <= 2.0 * highest_u or nv - 1 <= 2.0 * highest_v:
         raise MagneticStructureError(
-            f"the {nu} × {nv} slice grid is too coarse for this texture: it needs more than "
-            f"{2.0 * highest_u:.4g} × {2.0 * highest_v:.4g} intervals to resolve every "
-            "Fourier term; increase the resolution"
+            f"the {grid_text((nu, nv))} slice grid is too coarse for this texture: it needs more than "
+            f"{dimensions_text((float(f'{2.0 * highest_u:.4g}'), float(f'{2.0 * highest_v:.4g}')))} "
+            "intervals to resolve every Fourier term; increase the resolution"
         )
     phases = points @ basis.T
     moments = np.zeros(points.shape, dtype=complex)
@@ -2224,7 +2226,7 @@ def topological_density_2d(
     fourth = directions[:-1, 1:]
     if not _directions_resolved(first, second, third, fourth):
         raise MagneticStructureError(
-            f"the {nu} × {nv} slice grid is too coarse for this texture: neighbouring "
+            f"the {grid_text((nu, nv))} slice grid is too coarse for this texture: neighbouring "
             "moments are 90° or more apart; increase the resolution"
         )
     solid_angle = _triangle_solid_angles(first, second, third) + _triangle_solid_angles(
@@ -2730,7 +2732,7 @@ def tiled_supercell_structure(
     lattice[1] *= repeats[1]
     lattice[2] *= repeats[2]
     preview = Structure(
-        label=f"{structure.label or 'structure'} preview {repeats[0]}x{repeats[1]}x{repeats[2]}",
+        label=f"{structure.label or 'structure'} preview {grid_text(repeats)}",
         origin=structure.origin,
         lattice_vectors=lattice.tolist(),
         species=[structure.species[int(index)] for index in atom_indices],

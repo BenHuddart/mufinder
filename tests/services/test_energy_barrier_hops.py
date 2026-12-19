@@ -612,7 +612,7 @@ def test_a_linked_saddle_reads_its_relaxation_and_hessian_from_their_owners(
     assert relaxation is not None
     assert relaxation.disposition is OwnerDisposition.USABLE
     assert relaxation.job_id == job.id
-    assert relaxation.supercell_label == "unit cell"
+    assert relaxation.supercell_label == "Unit cell"
     hessian = projection.saddle_hessian
     assert hessian is not None and phonon is not None
     assert hessian.disposition is OwnerDisposition.USABLE

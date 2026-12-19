@@ -108,9 +108,9 @@ def test_table_has_three_columns_with_no_blank_header(qapp) -> None:
 def test_table_marks_recommended_row_in_scaling_cell(qapp) -> None:
     dialog = SupercellSuggestionDialog(suggestion=_three_candidate_suggestion())
     assert dialog._table is not None
-    assert dialog._table.item(1, dialog._SCALING_COLUMN).text() == "4x4x4 (Recommended)"
-    assert dialog._table.item(0, dialog._SCALING_COLUMN).text() == "3x3x3"
-    assert dialog._table.item(2, dialog._SCALING_COLUMN).text() == "5x5x5"
+    assert dialog._table.item(1, dialog._SCALING_COLUMN).text() == "4×4×4 (Recommended)"
+    assert dialog._table.item(0, dialog._SCALING_COLUMN).text() == "3×3×3"
+    assert dialog._table.item(2, dialog._SCALING_COLUMN).text() == "5×5×5"
     dialog.close()
 
 
@@ -219,6 +219,7 @@ def test_primitive_exceeds_budget_table_has_one_row(qapp) -> None:
     dialog = SupercellSuggestionDialog(suggestion=_single_suggestion())
     assert dialog._table is not None
     assert dialog._table.rowCount() == 1
+    assert dialog._table.item(0, dialog._SCALING_COLUMN).text() == "Unit cell (Recommended)"
     dialog.close()
 
 

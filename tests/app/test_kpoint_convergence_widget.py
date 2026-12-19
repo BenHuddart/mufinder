@@ -222,8 +222,11 @@ def test_kpoint_spacing_saved_in_a_project_outlives_the_default(qapp) -> None:
 
 
 def test_kpoint_grid_dialog_enforces_integer_triplet(qapp) -> None:
+    from PySide6.QtWidgets import QLabel
+
     dialog = KPointGridDialog((2, 3, 4))
 
+    assert [label.text() for label in dialog.findChildren(QLabel)].count("×") == 2
     assert dialog.grid() == (2, 3, 4)
     ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
     assert ok_button is not None

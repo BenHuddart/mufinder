@@ -73,7 +73,7 @@ def test_photo_dialog_segments_a_dark_plate_and_matches_its_aspect(qapp, tmp_pat
     dialog._thickness.setValue(0.1)
 
     assert dialog._use_button.isEnabled()
-    assert "60 x 30 pixels, a dark sample at the Otsu threshold" in dialog._status.text()
+    assert "60×30 pixels, a dark sample at the Otsu threshold" in dialog._status.text()
     assert "(auto)" in dialog._threshold_value.text()
     assert dialog._height.value() == pytest.approx(3.0)
     assert dialog._image.pixmap() is not None
@@ -181,7 +181,7 @@ def test_photo_dialog_threshold_invert_and_holes_change_the_outline(qapp, tmp_pa
     assert inverted.photo is not None and inverted.photo.invert
     assert inverted.photo.threshold is None
     # The background frame is the outline now, spanning the whole photo.
-    assert "100 x 80 pixels, a bright sample" in dialog._status.text()
+    assert "100×80 pixels, a bright sample" in dialog._status.text()
     dialog.close()
 
 

@@ -300,7 +300,7 @@ def test_magnetic_texture_dialog_magnitude_pruning_help_uses_current_values(qapp
     html = dialog._magnitude_pruning_help_html()
 
     assert "inverse magnitude field" in html
-    assert "16 × 24 × 2" in html
+    assert "16×24×2" in html
     assert "0.0005" in html
     assert "Keep strongest N" in html
     assert "12 largest" in html

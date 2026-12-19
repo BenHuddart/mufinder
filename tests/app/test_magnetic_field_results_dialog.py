@@ -196,7 +196,7 @@ def test_results_dialog_commensurate_grouped_per_image_and_breakdown(qapp, tmp_p
         assert "(distortion-corrected)" in facts["Site"]
         assert facts["Magnetic structure"] == "Fe FM"
         assert facts["Sample"] == "Sphere"
-        assert facts["Lattice sum"] == "Sphere 100 Å (35 × 35 × 35 cells)"
+        assert facts["Lattice sum"] == "Sphere 100 Å (35×35×35 cells)"
 
         # Grouped table: 1 group, count 2.
         assert dialog._comm_group_table.rowCount() == 1
@@ -275,7 +275,7 @@ def test_results_dialog_distribution_plot_breakdown_and_plot_export(
     dialog = MagneticFieldResultsDialog(doc, row.id)
     try:
         facts = dict(item for group in dialog._fact_card.facts() for item in group)
-        assert facts["Lattice sum"] == "Sphere 100 Å (35 × 35 × 35 cells)"
+        assert facts["Lattice sum"] == "Sphere 100 Å (35×35×35 cells)"
         assert facts["Phase sampling"] == "Sobol (10,000 samples)"
         assert facts["Histogram bins"] == "40"
 

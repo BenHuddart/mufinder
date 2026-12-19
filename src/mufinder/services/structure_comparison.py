@@ -26,7 +26,7 @@ from mufinder.castep_io.param_parser import parse_param_value
 from mufinder.castep_io.schema import KeywordSpec, canonical_keyword_name, get_keyword_spec
 from mufinder.castep_io.types import BlockSection, ValueWithUnit
 from mufinder.domain.models import ComparisonTable, Job, Structure
-from mufinder.domain.text import plural
+from mufinder.domain.text import grid_text, plural
 from mufinder.science.structure_comparison import (
     ComparisonResult,
     DftComparisonInput,
@@ -115,7 +115,7 @@ def _format_scalar_value(
     if isinstance(value, (list, tuple)):
         if spec is not None and spec.value_type == "int_triplet":
             try:
-                return "×".join(str(int(entry)) for entry in value)
+                return grid_text(value)
             except (TypeError, ValueError):
                 pass
         return ", ".join(str(entry) for entry in value)

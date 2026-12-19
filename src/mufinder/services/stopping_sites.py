@@ -83,7 +83,7 @@ from mufinder.domain.models import (
     site_transition_state_charges,
     utc_now,
 )
-from mufinder.domain.text import plural
+from mufinder.domain.text import dimensions_text, grid_text, plural
 from mufinder.persistence.codec import (
     float_or_none,
     float_triplet_or_none,
@@ -3826,7 +3826,11 @@ def _settings_value_text(value: object, unit: str = "") -> str | None:
     if isinstance(value, (int, float)):
         return f"{value:g} {unit}".strip()
     if isinstance(value, (list, tuple)):
-        return "×".join(str(item) for item in value)
+        if all(isinstance(item, int) and not isinstance(item, bool) for item in value):
+            return grid_text(value)
+        if all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value):
+            return dimensions_text(value)
+        return ", ".join(str(item) for item in value)
     return str(value).strip() or None
 
 
@@ -3840,7 +3844,7 @@ def site_relaxed_with_text(
     The simulation cell its row stores, named by ``supercell_display_label``,
     then the functional, cut-off energy, k-point grid and spin treatment read
     from the relaxation's own ``.param`` and ``.cell``
-    (``"Supercell 2x2x2 · PBE · 700 eV · 4×4×4 k-points"``). The files are
+    (``"Supercell 2×2×2 · PBE · 700 eV · 4×4×4 k-points"``). The files are
     read only while they are still the relaxation's: when a newer job wrote
     the same seed in its folder they are not. A setting the files do not give
     is left out; ``"—"`` when none is known.
@@ -3866,7 +3870,7 @@ def site_relaxed_with_text(
             document, host_structure_id=document.project.host_structure_id, matrix=matrix
         )
         # A saved supercell's own name stands alone, even one starting with a digit; an
-        # unsaved matrix (its generated label, ``2x2x2`` or ``[…]``) says what it is.
+        # unsaved matrix (its generated label, ``2×2×2`` or ``[…]``) says what it is.
         generated = supercell_display_label(None, host_structure_id=None, matrix=matrix)
         bare = label == generated and (label[:1].isdigit() or label.startswith("["))
         parts.append(f"Supercell {label}" if bare else label)

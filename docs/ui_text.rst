@@ -133,6 +133,16 @@ Units and terms
   as ``dE/ion`` in the geometry table; their units follow the rule above.
 - Terms are spelled one way: ``k-point``, ``cutoff``, ``supercell`` and
   ``cluster`` (the menu is ``Setup > HPC clusters``).
+- **Grids and supercells** are written in one form: ``4×4×6`` (the
+  multiplication sign ``×``, with no spaces) for k-point grids, supercell
+  scalings, repeat counts and box dimensions, and ``Unit cell`` for an
+  identity (1×1×1) supercell. Build display strings through ``grid_text``,
+  ``dimensions_text`` and ``supercell_text`` in ``mufinder.domain.text``.
+  Fields where a grid is typed still accept ``4 4 6``, ``4x4x6`` and ``4×4×6``.
+  Persisted identifiers and names — k-point sweep mapping keys (``4x4x6``),
+  convergence job names (``kgrid_4x4x6``), default supercell asset labels
+  (``2x2x2 supercell``), saved journal provenance descriptions and CASTEP
+  input files — keep their existing ASCII form.
 
 Messages about jobs and clusters
 --------------------------------
@@ -175,7 +185,12 @@ on ``dE``, ``dF`` and ``dS``, and on `` <= `` and `` >= ``;
 ``PINNED_UI_TEXT_EXCEPTIONS`` holds the literals that are file text or CASTEP's
 own names (``dE/ion``, a CIF's ``Angstrom``). It fails, too, when a widget
 under ``src/mufinder/app`` shows a keyword spec's ``unit`` without
-``unit_display_text``. It also reads every
+``unit_display_text``. It fails when any module outside
+``mufinder.domain.text`` formats a three-axis grid with an f-string
+(``{a}x{b}x{c}``, ``{a} x {b} x {c}``, ``{a} × {b} × {c}``, ``{a}×{b}×{c}``)
+or an ``x`` / ``×`` ``.join(...)`` call; ``PINNED_GRID_FORMAT_EXCEPTIONS``
+pins the persisted names that must keep their ASCII form, each citing
+``docs/compatibility_policy.rst``. It also reads every
 literal dialog title under ``src/mufinder/app`` (window titles, message boxes,
 Qt's file, input and colour dialogs, and the app's helpers that pass a
 ``title`` on to them) and every literal menu entry, button and tab label

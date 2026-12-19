@@ -2645,7 +2645,7 @@ def test_tiled_supercell_lists_atoms_in_the_order_of_the_moments() -> None:
     tiled, atom_indices = tiled_supercell_structure(structure, (2, 1, 3))
     positions, _moments, moment_indices = moments_in_supercell(structure, model, (2, 1, 3))
 
-    assert tiled.label == "Fe preview 2x1x3"
+    assert tiled.label == "Fe preview 2×1×3"
     assert tiled.parent_structure_id == structure.id
     assert len(tiled.species) == 12
     np.testing.assert_array_equal(atom_indices, moment_indices)

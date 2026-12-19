@@ -28,9 +28,9 @@ def _scaling_matrix(scaling: tuple[int, int, int]) -> list[list[int]]:
 
 
 def _scaling_label(scaling: tuple[int, int, int]) -> str:
-    """``2x2x3``, as the Supercell Editor and the workflow pages write a scaling."""
+    """``Unit cell`` or ``2×2×3``, as the Supercell Editor and workflow pages write a scaling."""
 
-    return supercell_label(coerce_supercell_matrix(_scaling_matrix(scaling)), unit_cell="1x1x1")
+    return supercell_label(coerce_supercell_matrix(_scaling_matrix(scaling)))
 
 
 def _distance_label(distance: float, reaches_target: bool) -> str:
