@@ -287,7 +287,7 @@ def test_selecting_rows_does_not_raise_sweep_page_minimum_width(
     qapp.processEvents()
 
     base_width = widget.minimumSizeHint().width()
-    assert base_width <= 780
+    assert base_width <= _DEFAULT_PAGE_SIZE.width()
 
     table.selectRow(0)
     qapp.processEvents()
