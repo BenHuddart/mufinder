@@ -20,7 +20,11 @@ from ase.data import atomic_numbers
 import numpy as np
 import spglib
 
-from mufinder.science.lattice import deduplicate_periodic_positions, wrap_fractional
+from mufinder.science.lattice import (
+    deduplicate_periodic_positions,
+    nearest_image_distance_matrix,
+    wrap_fractional,
+)
 
 #: The symmetry tolerance (spglib ``symprec``, Angstrom) every symmetry caller uses.
 #: It is loose enough for coordinates entered to four decimals, as in most CIF files
@@ -366,6 +370,32 @@ def operation_images(
     rotation_stack = np.asarray(rotations[:count], dtype=float).reshape(count, 3, 3)
     translation_stack = np.asarray(translations[:count], dtype=float).reshape(count, 3)
     return rotation_stack @ np.asarray(position, dtype=float) + translation_stack
+
+
+def point_stabiliser_operations(
+    point_fractional: Sequence[float] | np.ndarray,
+    operations: SymmetryOperations,
+    lattice: np.ndarray,
+    *,
+    tolerance_ang: float,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Keep operations moving the point by at most ``tolerance_ang`` to its nearest image.
+
+    Preserve input order and the original, unwrapped translations.
+    """
+
+    rotations, translations = operations
+    point = np.asarray(point_fractional, dtype=float).reshape(3)
+    images = rotations @ point + translations
+    distances = nearest_image_distance_matrix(images, point.reshape(1, 3), lattice)[:, 0]
+    indices = np.flatnonzero(distances <= tolerance_ang)
+    return [
+        (
+            np.asarray(rotations[int(index)], dtype=float),
+            np.asarray(translations[int(index)], dtype=float),
+        )
+        for index in indices
+    ]
 
 
 def symmetry_orbit(

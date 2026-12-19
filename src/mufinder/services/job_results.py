@@ -1,4 +1,4 @@
-"""Scalar readings from a job's stored result.
+"""Latest job runs and scalar readings from their stored results.
 
 A completed run stores its parsed CASTEP result as ``Result.data``. The readers
 here take the result of a job's latest run (highest ``run_index``) and pull
@@ -17,7 +17,7 @@ from math import isnan
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from mufinder.domain.models import Job, Result, Structure
+from mufinder.domain.models import CalculationRun, Job, Result, Structure
 
 if TYPE_CHECKING:
     from mufinder.services.project_service import ProjectDocument
@@ -92,6 +92,22 @@ def extract_max_stress(payload: object) -> float | None:
     """Return the maximum stress in a stored result payload, or ``None``."""
 
     return _extract(payload, _MAX_STRESS_KEYS, _MAX_STRESS_GROUP)
+
+
+def latest_runs_by_job(document: ProjectDocument) -> dict[UUID, CalculationRun]:
+    """Index each job's highest-index run in one pass, keeping the first on ties.
+
+    Skip unbound runs and include attempts without a result.
+    """
+
+    latest: dict[UUID, CalculationRun] = {}
+    for run in document.runs.values():
+        if run.job_id is None:
+            continue
+        previous = latest.get(run.job_id)
+        if previous is None or run.run_index > previous.run_index:
+            latest[run.job_id] = run
+    return latest
 
 
 def latest_result_for_job(document: ProjectDocument | None, job_id: UUID) -> Result | None:

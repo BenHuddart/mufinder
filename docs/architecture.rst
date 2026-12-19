@@ -1343,9 +1343,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        and cluster files through the cluster runner's SSH worker). Parsing the
        convergence tables is ``mufinder.castep_io.geometry_progress``.
    * - ``mufinder.services.job_results``
-     - Scalar readings from the result of a job's latest run
-       (``total_energy_for_job``, ``max_force_for_job``,
-       ``max_stress_for_job``) and the payload extractors behind them, and the
+     - ``latest_runs_by_job`` scans the runs once, skipping those without a job.
+       It keeps the first run with the highest ``run_index`` for each job,
+       even if that run has no result. The module also reads scalars from
+       the latest run (``total_energy_for_job``, ``max_force_for_job``,
+       ``max_stress_for_job`` and their payload extractors) and finds the
        structure a job's completion derived (``find_job_derived_structure``).
    * - ``mufinder.services.relaxed_structure_spins``
      - The ``SPIN=`` values a relaxation leaves on its relaxed structure:
@@ -2239,7 +2241,10 @@ method may be defined by two of these modules, and a pinned count may only fall.
        element), the reason a host's symmetry cannot be detected
        (``symmetry_detection_warning``), cached symmetry operations
        (``symmetry_operations``) and symmetry orbits (``symmetry_orbit``), with
-       deduplication tolerances passed by each caller.
+       deduplication tolerances passed by each caller. Relaxation constraints
+       and energy barriers use ``point_stabiliser_operations`` to keep operations
+       whose nearest image of a point lies at or within the supplied tolerance
+       in angstroms. The operations retain their order and original translations.
    * - ``mufinder.science.spin_symmetry``
      - The spin-aware symmetry policy: which crystal operations a muon in a
        given charge state may use in a host with collinear spins

@@ -70,16 +70,13 @@ from mufinder.science.kpoint_grids import (
     equivalent_grid_for_supercell,
     supercell_lattice_vectors,
 )
-from mufinder.science.lattice import (
-    lattice_frac_to_cart,
-    nearest_image_distance_matrix,
-    wrap_fractional,
-)
+from mufinder.science.lattice import lattice_frac_to_cart, wrap_fractional
 from mufinder.science.muon_distortion import pair_seed_host_ions_to_base
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
     SpglibCell,
     SymmetryOperations,
+    point_stabiliser_operations,
     species_element_symbol,
     species_to_atomic_numbers,
     symmetry_operations,
@@ -618,27 +615,6 @@ def _spin_polarized_disabled(parameter_values: Mapping[str, object]) -> bool:
     return False
 
 
-def _point_stabiliser_operations(
-    point_fractional: Sequence[float] | np.ndarray,
-    operations: SymmetryOperations,
-    lattice: np.ndarray,
-    *,
-    tolerance_ang: float,
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    rotations, translations = operations
-    point = np.asarray(point_fractional, dtype=float).reshape(3)
-    images = rotations @ point + translations
-    distances = nearest_image_distance_matrix(images, point.reshape(1, 3), lattice)[:, 0]
-    indices = np.flatnonzero(distances <= tolerance_ang)
-    return [
-        (
-            np.asarray(rotations[int(index)], dtype=float),
-            np.asarray(translations[int(index)], dtype=float),
-        )
-        for index in indices
-    ]
-
-
 def _normals_as_tuples(normals: np.ndarray) -> tuple[tuple[float, float, float], ...]:
     arr = np.asarray(normals, dtype=float).reshape(-1, 3)
     return tuple(
@@ -813,7 +789,7 @@ def _analyze_muon_symmetry_locus(
     diamagnetic_locus: SymmetryLocus | None = None
 
     for stab_tol in tolerances:
-        raw_stab_ops = _point_stabiliser_operations(
+        raw_stab_ops = point_stabiliser_operations(
             muon_super_frac,
             crystal_ops,
             supercell_lattice,
