@@ -188,3 +188,156 @@ def test_collect_garbage_unfreezes_on_count_bounded_interval(monkeypatch) -> Non
     tests_conftest._collect_garbage(incremental=False)
     assert events == ["unfreeze", "collect"]
     assert tests_conftest._gc_incremental_count == 0
+
+
+def test_the_per_test_clean_up_detaches_hooks_and_closes_children_before_parent(
+    restore_app_theme,
+) -> None:
+    """Cleanup detaches theme/mouse/threads and closes child dialogs before hiding/closing a main window."""
+
+    from PySide6.QtCore import Qt, QThread
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QMainWindow, QTableWidget
+    import shiboken6
+
+    from mufinder.app import theme
+
+    qapp = restore_app_theme
+    theme.apply_theme(qapp, theme.THEME_LIGHT)
+    events: list[str] = []
+    states_at_close_or_hide: dict[str, tuple[object, object, object, bool]] = {}
+    visible_at_close: dict[str, bool] = {}
+    dialog_finished: list[int] = []
+
+    class _TrackedMainWindow(QMainWindow):
+        def hideEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("parent:hide")
+            states_at_close_or_hide["parent:hide"] = (
+                theme._FOCUS_RING_TRACKER,
+                theme._TABLE_CORNER_STYLER,
+                QGuiApplication.mouseButtons(),
+                worker.isRunning(),
+            )
+            super().hideEvent(event)
+
+        def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("parent:close")
+            visible_at_close["parent"] = self.isVisible()
+            super().closeEvent(event)
+
+    class _TrackedChildDialog(QDialog):
+        def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+            events.append("child:close")
+            visible_at_close["child"] = self.isVisible()
+            states_at_close_or_hide["child:close"] = (
+                theme._FOCUS_RING_TRACKER,
+                theme._TABLE_CORNER_STYLER,
+                QGuiApplication.mouseButtons(),
+                worker.isRunning(),
+            )
+            super().closeEvent(event)
+
+    parent = _TrackedMainWindow()
+    parent.resize(160, 120)
+    table = QTableWidget(2, 2, parent)
+    parent.setCentralWidget(table)
+    theme.track_item_view_corners(table)
+    child = _TrackedChildDialog(parent)
+    child.resize(80, 60)
+    child.finished.connect(dialog_finished.append)
+    worker = QThread(parent)
+    worker.start()
+
+    parent.show()
+    child.show()
+    qapp.processEvents()
+    QTest.mousePress(parent, Qt.MouseButton.LeftButton)
+    assert QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton
+    assert worker.isRunning()
+
+    tests_conftest._cleanup_qt_application(qapp)
+
+    assert states_at_close_or_hide["child:close"] == (None, None, Qt.MouseButton.NoButton, False)
+    assert states_at_close_or_hide["parent:hide"] == (None, None, Qt.MouseButton.NoButton, False)
+    assert events.index("child:close") < events.index("parent:hide")
+    assert events.index("parent:hide") < events.index("parent:close")
+    assert visible_at_close == {"child": True, "parent": False}
+    assert dialog_finished == [QDialog.DialogCode.Rejected]
+    assert not shiboken6.isValid(child)
+    assert not shiboken6.isValid(parent)
+
+
+def test_the_per_test_clean_up_closes_dialogs_before_delivering_queued_worker_errors(
+    qapp, monkeypatch
+) -> None:
+    """A shown dialog closes (setting its closed guard) before queued worker errors are delivered."""
+
+    from uuid import uuid4
+
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    import shiboken6
+
+    from mufinder.app import relaxation_clustering_dialog as clustering_module
+    from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
+    from mufinder.science.relaxation_analysis import RelaxedMuonSite
+    from mufinder.services.analysis_workspaces import default_workspace_state
+    from tests.support.structures import host_structure
+
+    warnings_shown: list[tuple[str, str]] = []
+    finished_results: list[int] = []
+
+    def broken_scan(*_args, **_kwargs):
+        raise ArithmeticError("singular cell")
+
+    monkeypatch.setattr(clustering_module, "scan_connected_component_tolerances", broken_scan)
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_args, **_kwargs: warnings_shown.append((title, text)),
+    )
+
+    host = host_structure()
+    sites = [
+        RelaxedMuonSite(
+            job_id=uuid4(),
+            job_label=label,
+            charge_state="positive_muon",
+            structure_id=uuid4(),
+            site_id=None,
+            folded_fractional_position=pos,
+            cartesian_position_ang=(
+                pos[0] * host.lattice_vectors[0][0],
+                pos[1] * host.lattice_vectors[1][1],
+                pos[2] * host.lattice_vectors[2][2],
+            ),
+            total_energy_ev=energy,
+        )
+        for label, pos, energy in (
+            ("Site A", (0.10, 0.10, 0.10), -10.0),
+            ("Site B", (0.25, 0.25, 0.25), -9.8),
+        )
+    ]
+    dialog = RelaxationClusteringDialog(
+        workspace=default_workspace_state(
+            name="Relaxation analysis",
+            charge_state="positive_muon",
+            host_structure_id=host.id,
+            job_ids=[],
+        ),
+        host_structure=host,
+        sites=sites,
+    )
+    dialog.finished.connect(finished_results.append)
+    dialog.show()
+    qapp.processEvents()
+
+    dialog._scan_tolerances()
+    assert dialog._scan_thread is not None
+    assert dialog._scan_thread.wait(5000)
+
+    tests_conftest._cleanup_qt_application(qapp)
+
+    assert finished_results == [QDialog.DialogCode.Rejected]
+    assert warnings_shown == []
+    assert not shiboken6.isValid(dialog)

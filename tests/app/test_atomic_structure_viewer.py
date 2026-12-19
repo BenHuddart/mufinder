@@ -1940,7 +1940,8 @@ def test_atomic_structure_viewer_pyvista_zoom_only_poll_updates_camera_snapshot(
     widget.close()
 
 
-def test_atomic_structure_viewer_style_tracks_theme_palette() -> None:
+def test_atomic_structure_viewer_style_tracks_theme_palette(qapp) -> None:
+    del qapp
     palette = current_palette()
     style = _viewer_style()
 

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QWidget
 
     from mufinder.app.gui_garbage_collector import GuiGarbageCollector
 
@@ -245,11 +245,14 @@ def _stop_qt_threads(app: QApplication) -> None:
     """Ask any QThreads parented into the widget tree to stop before teardown."""
 
     from PySide6.QtCore import QThread
+    import shiboken6
 
     seen: set[int] = set()
     threads: list[QThread] = []
     for owner in [app, *list(app.topLevelWidgets()), *list(app.allWidgets())]:
         try:
+            if not shiboken6.isValid(owner):
+                continue
             children = owner.findChildren(QThread)
         except (RuntimeError, SystemError):
             continue
@@ -262,11 +265,53 @@ def _stop_qt_threads(app: QApplication) -> None:
 
     for thread in threads:
         try:
-            if thread.isRunning():
+            if shiboken6.isValid(thread) and thread.isRunning():
                 thread.quit()
                 thread.wait(5000)
         except (RuntimeError, SystemError):
             continue
+
+
+def _widget_parent_depth(widget: QWidget) -> int:
+    """Return how many parent widgets sit above ``widget``."""
+
+    depth = 0
+    seen: set[int] = set()
+    current: QWidget | None = widget
+    while current is not None:
+        try:
+            parent = current.parentWidget()
+        except (RuntimeError, SystemError):
+            break
+        if parent is None:
+            break
+        marker = id(parent)
+        if marker in seen:
+            break
+        seen.add(marker)
+        depth += 1
+        current = parent
+    return depth
+
+
+def _ordered_top_level_widgets(app: QApplication) -> list[QWidget]:
+    """Return live non-Desktop top-level widgets, deepest-parented children first."""
+
+    from PySide6.QtCore import Qt
+    import shiboken6
+
+    widgets: list[QWidget] = []
+    for widget in list(app.topLevelWidgets()):
+        try:
+            if not shiboken6.isValid(widget):
+                continue
+            if widget.windowType() == Qt.WindowType.Desktop:
+                continue
+            widgets.append(widget)
+        except (RuntimeError, SystemError):
+            continue
+    widgets.sort(key=_widget_parent_depth, reverse=True)
+    return widgets
 
 
 #: Number of incremental GUI-test teardowns between full GC unfreeze+collect passes.
@@ -314,19 +359,39 @@ def _cleanup_qt_application(
     """Close, delete, and flush leaked widgets from the shared QApplication."""
 
     from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMainWindow
+    import shiboken6
 
     from mufinder.app.theme import cleanup_theme_runtime
 
     cleanup_theme_runtime(app)
     _release_mouse_buttons(app)
     _stop_qt_threads(app)
-    for widget in list(app.topLevelWidgets()):
+    # Close non-Desktop top-level windows deepest-parent-first without spinning
+    # the event loop in between: QDialog.closeEvent runs reject()/finished only
+    # while the dialog is still visible, so dialogs must close before any queued
+    # worker signal is delivered (and before hiding or closing their parent).
+    # Hiding QMainWindow immediately before close (and marking dirty dialogs as
+    # discard-confirmed) skips modal save/discard prompts during teardown.
+    for widget in _ordered_top_level_widgets(app):
         try:
+            if not shiboken6.isValid(widget):
+                continue
+            if isinstance(widget, QMainWindow):
+                if widget.isVisible():
+                    widget.hide()
+            elif hasattr(widget, "_discard_confirmed"):
+                widget._discard_confirmed = True
             widget.close()
         except (RuntimeError, SystemError):
             continue
-    for widget in [w for w in list(app.allWidgets()) if w.parent() is None]:
+    # Deliver Enter/Leave and queued worker events after windows have closed
+    # (so late worker results are dropped) and before deleteLater destroys them.
+    app.processEvents()
+    for widget in list(app.allWidgets()):
         try:
+            if not shiboken6.isValid(widget) or widget.parent() is not None:
+                continue
             # Qt makes a desktop widget of its own once the pointer leaves a child
             # with a cursor, and keeps a plain pointer to it for the life of the
             # application: deleting it leaves that pointer dangling, and a later
@@ -546,15 +611,15 @@ def main_window(qapp: QApplication):
 
 @pytest.fixture
 def shown_main_window(main_window):
-    """The ``main_window`` for a test that shows it: hidden again before the clean-up closes it.
+    """The ``main_window`` for a test that shows it.
 
-    A shown window with a project open asks to save when it closes.
+    Per-test Qt cleanup detaches theme hooks, releases mouse buttons, asks
+    parented worker threads to quit, closes child top-level windows first, and
+    hides the main window immediately before closing it so a shown window with
+    a project open skips the save prompt without premature teardown races.
     """
 
-    try:
-        yield main_window
-    finally:
-        main_window.hide()
+    return main_window
 
 
 @pytest.fixture

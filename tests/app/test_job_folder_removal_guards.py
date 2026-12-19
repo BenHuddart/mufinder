@@ -1059,7 +1059,8 @@ class TestTheBoxAndTheBarFit:
             folder_outcome_status("Removed 999 energy-barrier paths", deleted=999, kept=999),
         ],
     )
-    def test_the_longest_status_fits(self, qapp, text: str) -> None:
+    def test_the_longest_status_fits(self, designed_text_scale, text: str) -> None:
+        del designed_text_scale
         metrics = QStatusBar().fontMetrics()
 
         assert metrics.horizontalAdvance(text) <= self.FREE_STATUS_WIDTH

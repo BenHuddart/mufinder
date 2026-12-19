@@ -40,8 +40,9 @@ def test_status_bar_shows_the_catalog_indicator(qapp) -> None:
 
 
 def test_the_longest_submission_summary_fits_the_status_bar_at_minimum_width(
-    qapp, monkeypatch: pytest.MonkeyPatch
+    designed_text_scale, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    del designed_text_scale
     # Every clause a cluster submission's summary can have, with two-digit counts,
     # beside an installed catalog's indicator and a connected cluster's widgets.
     from PySide6.QtWidgets import QApplication

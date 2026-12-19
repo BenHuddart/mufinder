@@ -980,7 +980,8 @@ def test_themed_progress_bar_text_reads_in_every_state(palette) -> None:
 
 
 @pytest.mark.parametrize("palette", [theme_module.light_palette(), theme_module.dark_palette()])
-def test_the_themed_progress_bar_rules_use_those_colours(palette) -> None:
+def test_the_themed_progress_bar_rules_use_those_colours(qapp, palette) -> None:
+    del qapp
     sheet = theme_module._build_stylesheet(palette)
     colours = theme_module.progress_bar_colours(palette)
 

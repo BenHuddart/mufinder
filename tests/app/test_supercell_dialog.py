@@ -99,7 +99,10 @@ def test_supercell_editor_asset_table_gives_the_spare_width_to_the_name(qapp, tm
 _LONG_NAME = "CoF2 production 3x3x3 for muon relaxation"
 
 
-def test_supercell_editor_shows_a_long_name_whole_at_the_default_size(qapp, tmp_path) -> None:
+def test_supercell_editor_shows_a_long_name_whole_at_the_default_size(
+    designed_text_scale, tmp_path
+) -> None:
+    qapp = designed_text_scale
     service = ProjectService()
     doc = service.create_project(tmp_path / "editor_long_name.mufinder", "EditorLongName")
     host = _host_structure()

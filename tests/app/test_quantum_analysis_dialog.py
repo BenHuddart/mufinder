@@ -462,7 +462,8 @@ def test_distance_order_is_the_nearest_atom_order_for_every_count(qapp, phonon_p
 
 @pytest.mark.parametrize("phonon_path", [ALPHA_N2_PHONON, GDRU2SI2_SITE2_PHONON])
 @pytest.mark.parametrize("size", ["minimum", "default"])
-def test_the_sort_arrow_never_covers_a_header_label(qapp, phonon_path, size) -> None:
+def test_the_sort_arrow_never_covers_a_header_label(designed_text_scale, phonon_path, size) -> None:
+    del designed_text_scale
     dialog = _open_shown_coupling(phonon_path)
     if size == "minimum":
         dialog.resize(dialog.minimumSizeHint())
