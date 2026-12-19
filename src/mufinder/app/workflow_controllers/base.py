@@ -2292,12 +2292,57 @@ class WorkflowJobController:
             if started_document is not None and current_doc is not started_document:
                 return None
             states: Mapping[object, object] | None = None
+            bound_planned_keys: set[object] | None = None
 
             def row_states() -> Mapping[object, object]:
                 nonlocal states
                 if states is None:
                     states = self.build_states()
                 return states
+
+            def planned_row_has_bound_job(key: object, state: object | None) -> bool:
+                nonlocal bound_planned_keys
+                if getattr(state, "job_id", None) is not None:
+                    return True
+                if bound_planned_keys is None:
+                    current_states = row_states()
+                    unchecked: list[object] = []
+                    seen_unchecked: set[object] = set()
+                    for item in pending:
+                        if item.id not in startable_before or item.id not in self._planned:
+                            continue
+                        item_key = initial_keys.get(item.id) if initial_keys is not None else None
+                        if (
+                            item_key is None
+                            or item_key in seen_unchecked
+                            or item_key not in current_states
+                            or getattr(current_states.get(item_key), "job_id", None) is not None
+                        ):
+                            continue
+                        seen_unchecked.add(item_key)
+                        unchecked.append(item_key)
+                    bound_planned_keys = set()
+                    if unchecked:
+                        bound_jobs = self.jobs_for_keys(unchecked)
+                        if bound_jobs:
+                            if len(unchecked) == 1:
+                                bound_planned_keys.add(unchecked[0])
+                            else:
+                                unmatched = False
+                                for bound_job in bound_jobs:
+                                    bound_key = self.key_for_job(bound_job.id)
+                                    if bound_key is not None:
+                                        bound_planned_keys.add(bound_key)
+                                    else:
+                                        unmatched = True
+                                if unmatched:
+                                    for candidate_key in unchecked:
+                                        if (
+                                            candidate_key not in bound_planned_keys
+                                            and self.jobs_for_keys([candidate_key])
+                                        ):
+                                            bound_planned_keys.add(candidate_key)
+                return key in bound_planned_keys
 
             remaining: list[Job] = []
             skipped: list[tuple[Job, Job | None, bool, object | None, bool, bool, bool]] = []
@@ -2341,9 +2386,8 @@ class WorkflowJobController:
                             row_present = initial_key in current_states
                             state = current_states.get(initial_key)
                             ready = row_present and self.is_ready(current_states, initial_key)
-                            bound_jobs = self.jobs_for_keys([initial_key]) if row_present else []
-                            has_bound_job = getattr(state, "job_id", None) is not None or bool(
-                                bound_jobs
+                            has_bound_job = row_present and planned_row_has_bound_job(
+                                initial_key, state
                             )
                             if not row_present or not ready or has_bound_job:
                                 skipped.append(

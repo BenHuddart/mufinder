@@ -2204,3 +2204,137 @@ def test_multi_group_submit_rejects_planned_row_that_becomes_not_converged_or_bo
     assert errors == []
     assert submitted_groups == [["planned_1"]]
     assert infos == [("Jobs not started", expected_text)]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["all_unbound", "one_bound_in_state", "one_bound_hidden_from_state"],
+)
+def test_multi_group_submit_batches_planned_row_binding_checks(
+    tmp_path: Path, scenario: str
+) -> None:
+    """Re-checking a later planned group queries ``jobs_for_keys`` in bulk, not once per row."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"batch_{scenario}.mufinder", "BatchPlanned")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    later_keys = [f"r{i}" for i in range(2, 7)]
+    states: dict[str, FakeRowState] = {
+        "r1": FakeRowState("ready"),
+        **{key: FakeRowState("ready") for key in later_keys},
+    }
+    bound: dict[str, Job] = {}
+    submitted_groups: list[list[str]] = []
+    infos: list[tuple[str, str]] = []
+    revalidation_lookups: list[list[str]] = []
+    counting_revalidation = False
+
+    def backend(jobs: list[Job], **_kwargs: object) -> int:
+        nonlocal counting_revalidation
+        submitted_groups.append([job.label for job in jobs])
+        if len(submitted_groups) == 1:
+            counting_revalidation = True
+            if scenario != "all_unbound":
+                existing = service.add_job(
+                    document,
+                    label="existing_r3",
+                    workflow_stage=WorkflowStage.MUON_RELAXATION,
+                    calc_type="c2",
+                )
+                set_job_state(existing, "failed")
+                bound["r3"] = existing
+                if scenario == "one_bound_in_state":
+                    states["r3"] = FakeRowState("failed", job_id=existing.id)
+        return len(jobs)
+
+    class _BatchedPlannedController(WorkflowJobController):
+        calc_types = frozenset({"c1", "c2"})
+
+        def normalize(self, value: object) -> str:
+            return str(value)
+
+        def build_states(self) -> dict[str, FakeRowState]:
+            return dict(states)
+
+        def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+            if counting_revalidation:
+                revalidation_lookups.append([str(key) for key in keys])
+            return [bound[str(key)] for key in keys if str(key) in bound]
+
+        def plan_jobs(self, keys: list[object]) -> list[Job]:
+            planned: list[Job] = []
+            structure = structure_to_spec(host)
+            for key in keys:
+                key_str = str(key)
+                calc = "c1" if key_str == "r1" else "c2"
+                spec = resolve_job(
+                    name=f"planned_{key_str}",
+                    base_structure=structure,
+                    workflow_stage=WorkflowStage.MUON_RELAXATION,
+                    patch=JobPatch(label_suffix=key_str, structure=structure),
+                )
+                planned.append(
+                    self.plan_new_job(
+                        spec,
+                        tmp_path / "files" / "muon_relaxation",
+                        key_str,
+                        calc_type=calc,
+                        definition=None,
+                    )
+                )
+            return planned
+
+        def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
+            first = [job for job in jobs if job.calc_type == "c1"]
+            second = [job for job in jobs if job.calc_type == "c2"]
+            return [(g, {}) for g in (first, second) if g]
+
+    errors: list[tuple[str, BaseException]] = []
+    context = dataclasses.replace(
+        make_context(
+            document=document,
+            project_service=service,
+            local_backend=backend,
+            infos=infos,
+        ),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _BatchedPlannedController(context)
+    controller.submit(["r1", *later_keys], target="local")
+
+    assert errors == []
+    if scenario == "all_unbound":
+        assert revalidation_lookups == [later_keys]
+        assert submitted_groups == [["planned_r1"], [f"planned_{key}" for key in later_keys]]
+        assert infos == []
+    elif scenario == "one_bound_in_state":
+        expected_remaining = [key for key in later_keys if key != "r3"]
+        # One bulk lookup on the initial revalidation pass, plus one bulk recheck after the notice.
+        assert revalidation_lookups == [expected_remaining, expected_remaining]
+        assert submitted_groups == [
+            ["planned_r1"],
+            [f"planned_{key}" for key in expected_remaining],
+        ]
+        assert infos == [
+            (
+                "Jobs not started",
+                "'planned_r3' was not started because its row already has another job.",
+            )
+        ]
+    else:
+        expected_remaining = [key for key in later_keys if key != "r3"]
+        assert submitted_groups == [
+            ["planned_r1"],
+            [f"planned_{key}" for key in expected_remaining],
+        ]
+        assert infos == [
+            (
+                "Jobs not started",
+                "'planned_r3' was not started because its row already has another job.",
+            )
+        ]
