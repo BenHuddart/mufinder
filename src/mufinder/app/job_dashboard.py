@@ -342,6 +342,8 @@ class JobDashboard(QWidget):
         self._cluster_elapsed_by_job: dict[UUID, tuple[int, datetime | None]] = {}
         # The status words the table is filtered by, in the summary's order; none lists all.
         self._state_filter: tuple[str, ...] = ()
+        # The ids of the jobs currently listed by the dashboard (before state filtering).
+        self._listed_job_ids: frozenset[UUID] = frozenset()
 
         self.runtime_timer = QTimer(self)
         self.runtime_timer.setInterval(1000)
@@ -434,12 +436,18 @@ class JobDashboard(QWidget):
 
     # ------------------------------------------------------------------ table
 
+    def listed_job_ids(self) -> frozenset[UUID]:
+        """Return the ids of the jobs listed by the dashboard on its latest refresh."""
+
+        return self._listed_job_ids
+
     def refresh(self) -> None:
         """Redraw the rows from the open project, or empty the table when none is open."""
 
         document = self._deps.document()
         if document is None:
             self._charges.clear()
+            self._listed_job_ids = frozenset()
             self._progress.follow(())
             had_rows = self.table.rowCount() > 0
             self.table.setRowCount(0)
@@ -457,6 +465,7 @@ class JobDashboard(QWidget):
             if job.status in VISIBLE_DASHBOARD_STATES
             and (job.dismissed_at is None or self.show_dismissed_box.isChecked())
         ]
+        self._listed_job_ids = frozenset(job.id for job in listed_jobs)
         # Progress is followed for every listed job: an open progress dialog shows
         # it whether or not the filter shows the job's row.
         self._progress.follow(listed_jobs)

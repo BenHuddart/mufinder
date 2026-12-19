@@ -687,12 +687,25 @@ def test_focus_on_a_control_hidden_behind_the_tray_collapses_it(window, service)
     assert QApplication.focusWidget() is hidden[0]
     assert not area.hides(hidden[0])
 
-    # Because the app made that fold (not the user), a newly submitted job opens the tray again.
+    # Because the app made that fold (not the user), a newly submitted job opens the tray again,
+    # even when another job leaves in the same refresh so the total count stays unchanged.
     shown[0].setFocus(Qt.FocusReason.OtherFocusReason)
     _settle()
+    leaving = next(iter(window._document.jobs.values()))
+    set_job_state(leaving, "completed")
     _add_jobs(window, service, ["queued"], start=60)
     assert not _tray(window).is_collapsed()
     assert not _tray(window).is_folded()
+
+    # By contrast, an explicit user fold stays folded when a job leaves and a new one arrives.
+    _toggle(window).click()
+    _settle()
+    assert _tray(window).is_collapsed() and _tray(window).is_folded()
+    leaving_next = next(job for job in window._document.jobs.values() if job.id != leaving.id)
+    set_job_state(leaving_next, "completed")
+    _add_jobs(window, service, ["queued"], start=61)
+    assert _tray(window).is_collapsed()
+    assert _tray(window).is_folded()
 
 
 def test_focus_inside_the_tray_never_collapses_it(window, service) -> None:

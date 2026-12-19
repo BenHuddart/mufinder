@@ -28,6 +28,7 @@ resizes the window.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from uuid import UUID
 
 from PySide6.QtCore import (
     QCoreApplication,
@@ -511,7 +512,7 @@ class JobDashboardTray(QObject):
         self._folded = False
         # The dashboard lists no jobs; it starts with none until a project is read.
         self._empty = True
-        self._listed_count = 0
+        self._listed_job_ids: frozenset[UUID] = frozenset()
         # The height the user dragged the tray's edge to, kept within this project.
         self._dragged_height: int | None = None
         # The dock's height when a press on the window's own area (a dock edge) began.
@@ -612,7 +613,7 @@ class JobDashboardTray(QObject):
     def reset_for_project(self) -> None:
         """Collapse before showing the dock or filling its rows."""
         self._opening_project = True
-        self._listed_count = 0
+        self._listed_job_ids = frozenset()
         self._dragged_height = None
         self._apply_collapsed(True)
 
@@ -838,16 +839,17 @@ class JobDashboardTray(QObject):
         # a filter that hides every job leaves the tray as it is.
         total = sum(count for _word, count in counts)
         empty = total == 0
+        current_ids = self._dashboard.listed_job_ids()
         if self._opening_project:
             # Jobs already in the project must not trigger first-job expansion.
             self._opening_project = False
             self._folded = not empty
             self._empty = empty
-            self._listed_count = total
+            self._listed_job_ids = current_ids
             self._sync_toggle()
             return
-        prev_count = self._listed_count
-        self._listed_count = total
+        prev_ids = self._listed_job_ids
+        self._listed_job_ids = current_ids
         was_empty = self._empty
         self._empty = empty
         if empty:
@@ -856,7 +858,8 @@ class JobDashboardTray(QObject):
             elif not was_empty:
                 self._sync_toggle()
             return
-        if not self._folded and self._collapsed and (was_empty or total > prev_count):
+        has_new_job = bool(current_ids - prev_ids)
+        if not self._folded and self._collapsed and (was_empty or has_new_job):
             self._apply_collapsed(False)
         elif was_empty:
             self._sync_toggle()
