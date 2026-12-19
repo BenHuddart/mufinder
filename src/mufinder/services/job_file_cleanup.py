@@ -246,6 +246,92 @@ class JobCleanupOutcome:
         return not self.cancelled and not self.failures
 
 
+def _is_detached_cutoff_job(job: Job, bound: Collection[UUID]) -> bool:
+    """Return whether ``job`` is an unbound ``defined`` cutoff job.
+
+    Such a job finds by name whichever folder later ran that cutoff, with
+    nothing there of its own, so it does not claim or block that exact folder.
+    """
+
+    return (
+        job.workflow_stage == WorkflowStage.CONVERGENCE_CUTOFF
+        and job.status == JobStatus.DEFINED
+        and job.id not in bound
+        and IMPORTED_JOB_TAG not in (job.tags or ())
+    )
+
+
+class _FolderOverlapIndex:
+    """Path-prefix index answering folder-overlap queries in O(path depth).
+
+    Two resolved ``Path`` objects overlap iff they are equal or one is an
+    ancestor of the other (``other in folder.parents`` or
+    ``folder in other.parents``). Keying dictionaries by ``Path`` reuses
+    ``pathlib``'s platform-native equality and hashing (case-insensitive on
+    Windows, exact on POSIX), matching ``Path.is_relative_to`` without an
+    O(N × M) pair scan.
+    """
+
+    __slots__ = ("_bound", "_exact_all", "_exact_blocking", "_strict_descendants")
+
+    def __init__(
+        self,
+        folders_in_use: Iterable[tuple[Job, Path]],
+        bound: Collection[UUID],
+    ) -> None:
+        self._bound = bound if isinstance(bound, (set, frozenset)) else frozenset(bound)
+        self._exact_all: dict[Path, set[UUID]] = {}
+        self._exact_blocking: dict[Path, set[UUID]] = {}
+        self._strict_descendants: dict[Path, set[UUID]] = {}
+        for job, resolved in folders_in_use:
+            self.add(job, resolved)
+
+    def add(self, job: Job, resolved: Path) -> None:
+        """Index ``job`` at its resolved folder ``resolved``."""
+
+        job_id = job.id
+        self._exact_all.setdefault(resolved, set()).add(job_id)
+        if not _is_detached_cutoff_job(job, self._bound):
+            self._exact_blocking.setdefault(resolved, set()).add(job_id)
+        for ancestor in resolved.parents:
+            self._strict_descendants.setdefault(ancestor, set()).add(job_id)
+
+    def another_job_uses(
+        self,
+        folder: Path,
+        *,
+        together: Collection[UUID] = (),
+        extra_together: Callable[[], Collection[UUID]] | None = None,
+    ) -> bool:
+        """Return whether an indexed job outside ``together`` overlaps ``folder``.
+
+        ``extra_together`` is evaluated at most once and only when a job outside
+        ``together`` actually overlaps ``folder``.
+        """
+
+        base = together if isinstance(together, (set, frozenset)) else set(together)
+        resolved_together: set[UUID] | frozenset[UUID] | None = None
+
+        def has_outsider(owners: set[UUID] | None) -> bool:
+            nonlocal resolved_together
+            if not owners or owners.issubset(base):
+                return False
+            if extra_together is None:
+                return True
+            if resolved_together is None:
+                resolved_together = base | set(extra_together())
+            return not owners.issubset(resolved_together)
+
+        if has_outsider(self._exact_blocking.get(folder)):
+            return True
+        if has_outsider(self._strict_descendants.get(folder)):
+            return True
+        for ancestor in folder.parents:
+            if has_outsider(self._exact_all.get(ancestor)):
+                return True
+        return False
+
+
 @dataclass(slots=True)
 class FolderOwnershipSnapshot:
     """Snapshot of job folder claims taken once for a batch submission."""
@@ -253,12 +339,18 @@ class FolderOwnershipSnapshot:
     _folders_in_use: list[tuple[Job, Path]]
     _bound: frozenset[UUID]
     _children_by_parent: dict[Path, dict[str, set[UUID]]] = field(default_factory=dict)
+    _overlap_index: _FolderOverlapIndex | None = field(default=None, init=False, repr=False)
 
     @property
     def bound(self) -> frozenset[UUID]:
         """Return the job IDs bound by any definition in this snapshot."""
 
         return self._bound
+
+    def _index(self) -> _FolderOverlapIndex:
+        if self._overlap_index is None:
+            self._overlap_index = _FolderOverlapIndex(self._folders_in_use, self._bound)
+        return self._overlap_index
 
     def _child_owners(self, parent: Path) -> dict[str, set[UUID]]:
         parent_resolved = resolved_path(parent)
@@ -267,12 +359,7 @@ class FolderOwnershipSnapshot:
             return cached
         owners: dict[str, set[UUID]] = {}
         for other, resolved in self._folders_in_use:
-            if (
-                other.workflow_stage == WorkflowStage.CONVERGENCE_CUTOFF
-                and other.status == JobStatus.DEFINED
-                and other.id not in self._bound
-                and IMPORTED_JOB_TAG not in (other.tags or ())
-            ):
+            if _is_detached_cutoff_job(other, self._bound):
                 continue
             if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
                 child = resolved.relative_to(parent_resolved).parts[0]
@@ -289,6 +376,8 @@ class FolderOwnershipSnapshot:
 
         resolved = resolved_path(directory)
         self._folders_in_use.append((job, resolved))
+        if self._overlap_index is not None:
+            self._overlap_index.add(job, resolved)
         for parent_resolved, owners in self._children_by_parent.items():
             if resolved != parent_resolved and resolved.is_relative_to(parent_resolved):
                 child = resolved.relative_to(parent_resolved).parts[0]
@@ -308,9 +397,7 @@ class FolderOwnershipSnapshot:
     ) -> bool:
         """Return whether a job outside ``together`` uses ``directory`` in this snapshot."""
 
-        return JobFileCleanup._another_job_uses(
-            resolved_path(directory), self._folders_in_use, together, self._bound
-        )
+        return self._index().another_job_uses(resolved_path(directory), together=together)
 
 
 class JobFileCleanup:
@@ -429,14 +516,30 @@ class JobFileCleanup:
                 return None
             return target, posixpath.normpath(directory)
 
-        others = [
-            (other.id, local_directory(other), remote_directory(other))
-            for other in document.jobs.values()
-        ]
+        shared_set = (
+            shared_with if isinstance(shared_with, (set, frozenset)) else frozenset(shared_with)
+        )
+        local_by_id: dict[UUID, Path | None] = {}
+        local_at_or_below: dict[Path, set[UUID]] = {}
+        remote_others: list[tuple[UUID, tuple[str, str]]] = []
+        for other in document.jobs.values():
+            other_local = local_directory(other)
+            local_by_id[other.id] = other_local
+            if other_local is not None:
+                local_at_or_below.setdefault(other_local, set()).add(other.id)
+                for ancestor in other_local.parents:
+                    local_at_or_below.setdefault(ancestor, set()).add(other.id)
+            if check_remote and (other_remote := remote_directory(other)) is not None:
+                remote_others.append((other.id, other_remote))
         refusals: dict[UUID, str] = {}
         for job in jobs:
             seed = self._job_seed_name(job)
-            local = local_directory(job)
+            raw_local = self._job_output_directory(job)
+            local = (
+                local_by_id[job.id]
+                if job.id in local_by_id
+                else (resolved_path(raw_local) if raw_local is not None else None)
+            )
             remote = remote_directory(job)
             reason = ""
             if local is not None:
@@ -445,22 +548,14 @@ class JobFileCleanup:
                     or len(local.relative_to(files_root).parts) < 2
                 ):
                     reason = f"its output folder is outside the project's job folders ({local})"
-                elif unsafe := job_directory_refusal(
-                    document.project_root, job, self._job_output_directory(job)
-                ):
+                elif unsafe := job_directory_refusal(document.project_root, job, raw_local):
                     reason = unsafe
-                elif foreign := job_directory_foreign(
-                    document.project_root, job, self._job_output_directory(job)
-                ):
+                elif foreign := job_directory_foreign(document.project_root, job, raw_local):
                     reason = foreign
                 elif local.name != seed:
                     reason = f"its output folder is not named after the job ({local})"
-                elif any(
-                    other_id != job.id
-                    and other_id not in shared_with
-                    and other_local is not None
-                    and other_local.is_relative_to(local)
-                    for other_id, other_local, _other_remote in others
+                elif (owners := local_at_or_below.get(local)) and any(
+                    owner_id != job.id and owner_id not in shared_set for owner_id in owners
                 ):
                     reason = f"another job uses the same output folder ({local})"
             if not reason and check_remote and remote is not None:
@@ -469,14 +564,13 @@ class JobFileCleanup:
                     reason = f"its cluster directory is not named after the job ({path})"
                 elif any(
                     other_id != job.id
-                    and other_id not in shared_with
-                    and other_remote is not None
+                    and other_id not in shared_set
                     and other_remote[0] == cluster
                     and (
                         other_remote[1] == path
                         or other_remote[1].startswith(path.rstrip("/") + "/")
                     )
-                    for other_id, _other_local, other_remote in others
+                    for other_id, other_remote in remote_others
                 ):
                     reason = f"another job uses the same cluster directory ({path})"
             if reason:
@@ -851,12 +945,7 @@ class JobFileCleanup:
         for other, resolved in folders_in_use:
             if other.id in together:
                 continue
-            if resolved == folder and (
-                other.workflow_stage == WorkflowStage.CONVERGENCE_CUTOFF
-                and other.status == JobStatus.DEFINED
-                and other.id not in bound
-                and IMPORTED_JOB_TAG not in (other.tags or ())
-            ):
+            if resolved == folder and _is_detached_cutoff_job(other, bound):
                 continue
             if resolved.is_relative_to(folder) or folder.is_relative_to(resolved):
                 return True
@@ -898,13 +987,23 @@ class JobFileCleanup:
     ) -> list[Job]:
         """Return those of ``jobs`` whose folder a job outside ``together(job)`` uses."""
 
+        if not jobs:
+            return []
         folders_in_use = self._folders_in_use()
-        bound = self._bound_job_ids()
+        index = _FolderOverlapIndex(folders_in_use, self._bound_job_ids())
+        resolved_by_job = {job.id: resolved for job, resolved in folders_in_use}
         refused: list[Job] = []
         for job in jobs:
-            directory = self._job_output_directory(job)
-            if directory is not None and self._another_job_uses(
-                resolved_path(directory), folders_in_use, {job.id, *together(job)}, bound
+            folder = resolved_by_job.get(job.id)
+            if folder is None:
+                directory = self._job_output_directory(job)
+                if directory is None:
+                    continue
+                folder = resolved_path(directory)
+            if index.another_job_uses(
+                folder,
+                together=(job.id,),
+                extra_together=partial(together, job),
             ):
                 refused.append(job)
         return refused

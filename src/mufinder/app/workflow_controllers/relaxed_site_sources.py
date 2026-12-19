@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
@@ -160,6 +161,20 @@ def _candidate_input_structure_id(
     return candidate.structure.id
 
 
+@dataclass
+class _ListedRowIndex:
+    """One read of a relaxed-site page's listed rows for an ``answering_rows_once`` block."""
+
+    #: First listed row key holding each job in the active definition.
+    bound: dict[UUID, str]
+    #: Eligible source candidates by key, for ``orphan_job_row_key`` lookups.
+    candidates_by_key: dict[str, PhononSourceCandidate] | None = None
+    #: Newest result per job id, built lazily on the first completed unlisted job.
+    newest_by_job: dict[UUID, Result] | None = None
+    #: First ``(definition, key)`` binding each job across ``definitions()`` and ``job_mapping_names``.
+    def_and_key_by_job: dict[str, tuple[CalculationDefinition, str]] | None = None
+
+
 class RelaxedSiteSourceController(CompletedRowEditsController):
     """A workflow with one row, and one job, per eligible relaxed muon site."""
 
@@ -198,6 +213,53 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self._view_handle = view
         self._orphan_removal_bindings: dict[str, tuple[UUID, str]] = {}
         self._scoped_candidates_by_key: dict[str, PhononSourceCandidate] | None = None
+        self._listed_row_index: _ListedRowIndex | None = None
+
+    def _clear_row_index(self) -> None:
+        super()._clear_row_index()
+        self._listed_row_index = None
+
+    def _open_listed_row_index(self) -> _ListedRowIndex | None:
+        """Return the open ``answering_rows_once`` block's listed-row index, or ``None`` outside one."""
+
+        if self._row_lookup_depth == 0:
+            return None
+        if self._listed_row_index is None:
+            bound: dict[UUID, str] = {}
+            candidates_by_key: dict[str, PhononSourceCandidate] | None = None
+            active_def = self.active_definition()
+            if active_def is not None:
+                all_candidates = list(self.candidates())
+                candidates_by_key = {candidate.key: candidate for candidate in all_candidates}
+                for row in self.listed_rows(candidates=all_candidates, definition=active_def):
+                    listed_job = self.row_job(active_def, row.key)
+                    if listed_job is not None:
+                        bound.setdefault(listed_job.id, row.key)
+            self._listed_row_index = _ListedRowIndex(
+                bound=bound,
+                candidates_by_key=candidates_by_key,
+            )
+        return self._listed_row_index
+
+    def definition_and_key_for_job(
+        self, job: Job
+    ) -> tuple[CalculationDefinition, str] | tuple[None, None]:
+        """Return the definition and row key binding ``job``, reusing the open row index when active."""
+
+        index = self._listed_row_index
+        if index is None:
+            return super().definition_and_key_for_job(job)
+        if index.def_and_key_by_job is None:
+            lookup: dict[str, tuple[CalculationDefinition, str]] = {}
+            for definition in self.definitions():
+                for mapping_name in self.job_mapping_names:
+                    mapping = definition.parameters.get(mapping_name, {})
+                    if not isinstance(mapping, dict):
+                        continue
+                    for key, value in mapping.items():
+                        lookup.setdefault(str(value), (definition, str(key)))
+            index.def_and_key_by_job = lookup
+        return index.def_and_key_by_job.get(str(job.id), (None, None))
 
     def _current_view(self) -> Any:
         return current_view(self._view_handle)
@@ -866,13 +928,37 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         return jobs
 
     def key_for_job(self, job_id: UUID) -> object | None:
-        """Return the table key of ``job_id``, including historical and orphaned results when opted in."""
+        """Return the table key of ``job_id``, including historical and orphaned results when opted in.
+
+        Inside :meth:`answering_rows_once`, listed rows, eligible candidates,
+        newest results and orphan-job bindings are each read at most once per
+        block.
+        """
 
         if not self.supports_orphan_result_rows:
             return super().key_for_job(job_id)
         document = self._context.document()
         if document is None or (job := document.jobs.get(job_id)) is None:
             return None
+        if (index := self._open_listed_row_index()) is not None:
+            if (row_key := index.bound.get(job_id)) is not None:
+                return row_key
+            if job.status == JobStatus.COMPLETED:
+                if index.newest_by_job is None:
+                    index.newest_by_job, _standalone = self.newest_results(document)
+                result = index.newest_by_job.get(job_id)
+                if result is not None:
+                    return result_row_key(result.id)
+            if index.candidates_by_key is None:
+                index.candidates_by_key = {
+                    candidate.key: candidate for candidate in self.candidates()
+                }
+            previous = self._scoped_candidates_by_key
+            self._scoped_candidates_by_key = index.candidates_by_key
+            try:
+                return self.orphan_job_row_key(job)
+            finally:
+                self._scoped_candidates_by_key = previous
         active_def = self.active_definition()
         if active_def is not None:
             for row in self.listed_rows(definition=active_def):
@@ -891,6 +977,13 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
         del job
         return None
+
+    def is_orphan_row_key(self, key: object) -> bool:
+        """Return whether ``key`` names a read-only orphaned ``result:<id>`` or ``job:<id>`` row."""
+
+        return self.supports_orphan_result_rows and str(key).startswith(
+            (RESULT_ROW_PREFIX, JOB_ROW_PREFIX)
+        )
 
     def _job_for_orphan_row_key(self, key: str) -> Job | None:
         document = self._context.document()

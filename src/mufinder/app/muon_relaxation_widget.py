@@ -568,11 +568,13 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
 
     def _refresh_batch_button_state(self) -> None:
         super()._refresh_batch_button_state()
-        self._refresh_create_analysis_button_state()
+        if self._batch_depth == 0:
+            self._refresh_create_analysis_button_state()
 
     def _refresh_all_rows(self) -> None:
         super()._refresh_all_rows()
-        self._refresh_create_analysis_button_state()
+        if self._batch_depth == 0:
+            self._refresh_create_analysis_button_state()
 
     def set_host_structure(self, structure: Structure | None) -> None:
         """Record the active host structure used for live symmetry-locus summaries."""

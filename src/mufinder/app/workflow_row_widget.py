@@ -354,6 +354,10 @@ class RowTableWidget(QWidget):
         self.job_files_menu = JobFilesMenu()
         self._restoring_form_state = False
         self._suppress_state_emission = False
+        self._batch_depth = 0
+        self._pending_normalize = False
+        self._pending_row_refresh = False
+        self._pending_batch_button_refresh = False
         #: Removes labelled rows with their jobs (:meth:`set_row_remover`);
         #: ``None``: the table removes them itself after ``remove_requested``.
         self._row_remover: LabelledRowRemover | None = None
@@ -554,8 +558,17 @@ class RowTableWidget(QWidget):
     def _normalize_all_row_parameter_values(self) -> None:
         """Re-derive every row's stored values after the implicit defaults moved.
 
-        Nothing to do while rows store the dialog's full values.
+        Deferred while :meth:`batch_updates` is open; subclasses override
+        :meth:`_normalize_all_row_parameter_values_now`.
         """
+
+        if self._batch_depth > 0:
+            self._pending_normalize = True
+            return
+        self._normalize_all_row_parameter_values_now()
+
+    def _normalize_all_row_parameter_values_now(self) -> None:
+        """Apply parameter normalisation immediately; nothing to do on base tables."""
 
     def _row_is_read_only(self, row_id: int) -> bool:
         """Return whether the row records a run that already happened (never edited)."""
@@ -1044,14 +1057,64 @@ class RowTableWidget(QWidget):
         self._row_added_advanced[row_id] = set()
         return row_id
 
-    def _insert_row(self, row_id: int, label: str, *, table: QTableWidget | None = None) -> int:
-        """Append the row for ``row_id`` to ``table`` and return its index."""
+    @contextmanager
+    def batch_updates(self) -> Iterator[None]:
+        """Coalesce repeated normalisations and full-table refreshes inside the block.
+
+        Suspends table painting while open; any deferred normalisation, row
+        refresh and selection-feedback refresh run once as the outermost block
+        exits.
+        """
+
+        self._batch_depth += 1
+        previous_updates: list[tuple[QTableWidget, bool]] = []
+        if self._batch_depth == 1:
+            for table in self._all_tables():
+                previous_updates.append((table, table.updatesEnabled()))
+                table.setUpdatesEnabled(False)
+        failed = False
+        try:
+            yield
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                try:
+                    if not failed:
+                        if self._pending_normalize:
+                            self._pending_normalize = False
+                            self._normalize_all_row_parameter_values()
+                        if self._pending_row_refresh:
+                            self._pending_row_refresh = False
+                            self._refresh_all_rows()
+                        if self._pending_batch_button_refresh:
+                            self._pending_batch_button_refresh = False
+                            self._refresh_batch_button_state()
+                finally:
+                    self._pending_normalize = False
+                    self._pending_row_refresh = False
+                    self._pending_batch_button_refresh = False
+                    for table, enabled in previous_updates:
+                        table.setUpdatesEnabled(enabled)
+
+    def _insert_row(
+        self,
+        row_id: int,
+        label: str,
+        *,
+        table: QTableWidget | None = None,
+        row: int | None = None,
+    ) -> int:
+        """Populate row ``row`` (or append a new row) for ``row_id`` in ``table`` and return its index."""
 
         target = table or self._table
-        row = target.rowCount()
         previous = target.blockSignals(True)
         try:
-            target.insertRow(row)
+            if row is None:
+                row = target.rowCount()
+                target.insertRow(row)
             label_item = QTableWidgetItem(label)
             label_item.setData(Qt.ItemDataRole.UserRole, row_id)
             label_item.setData(_ACCEPTED_LABEL_ROLE, label.strip())
@@ -1097,11 +1160,13 @@ class RowTableWidget(QWidget):
             )
             target.setCellWidget(row, self._REMOVE_COLUMN, remove_button)
 
-            self._refresh_row(row, table=target)
+            if not self._restoring_form_state:
+                self._refresh_row(row, table=target)
         finally:
             target.blockSignals(previous)
-        self._refresh_batch_button_state()
-        self._refresh_name_prefix_warning()
+        if not self._restoring_form_state:
+            self._refresh_batch_button_state()
+            self._refresh_name_prefix_warning()
         return row
 
     def _add_row(self) -> None:
@@ -1295,13 +1360,18 @@ class RowTableWidget(QWidget):
         return self._supercells.kpoint_adjustment_text(row_id)
 
     def _refresh_all_rows(self) -> None:
+        if self._batch_depth > 0:
+            self._pending_row_refresh = True
+            return
         self._rows_by_label_cache = {}
         try:
             for table in self._all_tables():
                 previous = table.blockSignals(True)
-                for row in range(table.rowCount()):
-                    self._refresh_row(row, table=table)
-                table.blockSignals(previous)
+                try:
+                    for row in range(table.rowCount()):
+                        self._refresh_row(row, table=table)
+                finally:
+                    table.blockSignals(previous)
         finally:
             self._rows_by_label_cache = None
         self._refresh_name_prefix_warning()
@@ -1544,6 +1614,9 @@ class RowTableWidget(QWidget):
         self._empty_rows_label.setVisible(not has_rows)
 
     def _refresh_batch_button_state(self) -> None:
+        if self._batch_depth > 0:
+            self._pending_batch_button_refresh = True
+            return
         self._refresh_empty_rows_state()
         self._batch_configure_button.setEnabled(bool(self._selected_row_ids()))
         for feedback in self._selection_feedbacks:
@@ -2118,24 +2191,45 @@ class RowTableWidget(QWidget):
             rows.append(entry)
         # Refuse an unlocked row whose restored label collides with a hidden
         # bound job in a definition (no visible row shows that label).
-        for entry in rows:
-            if self._row_is_read_only(entry.row_id) or workflow_row_is_locked(
-                self._row_status(entry.row, table=entry.table)
-            ):
-                continue
-            own_key = self._key_for_label(entry.label, table=entry.table)
-            colliding_bound = self._colliding_bound_label(
-                entry.label, table=entry.table, ignore_key=own_key
-            )
-            if colliding_bound is not None:
-                current_name = self._row_display_label(entry.row, table=entry.table, quoted=True)
-                QMessageBox.warning(
-                    self,
-                    "Duplicate label",
-                    f"The job label {current_name} uses the same CASTEP seed name as "
-                    f"an existing job ('{colliding_bound}').",
-                )
-                return None
+        if self._row_remover is not None:
+            unlocked = [
+                (entry, self._key_for_label(entry.label, table=entry.table))
+                for entry in rows
+                if not self._row_is_read_only(entry.row_id)
+                and not workflow_row_is_locked(self._row_status(entry.row, table=entry.table))
+            ]
+            batch_collision = getattr(self._row_remover, "first_colliding_bound_label", None)
+            if callable(batch_collision):
+                hit = batch_collision([key for _entry, key in unlocked])
+                if hit is not None:
+                    hit_key, colliding_bound = hit
+                    hit_entry = next(entry for entry, key in unlocked if key == hit_key)
+                    current_name = self._row_display_label(
+                        hit_entry.row, table=hit_entry.table, quoted=True
+                    )
+                    QMessageBox.warning(
+                        self,
+                        "Duplicate label",
+                        f"The job label {current_name} uses the same CASTEP seed name as "
+                        f"an existing job ('{colliding_bound}').",
+                    )
+                    return None
+            else:
+                for entry, own_key in unlocked:
+                    colliding_bound = self._colliding_bound_label(
+                        entry.label, table=entry.table, ignore_key=own_key
+                    )
+                    if colliding_bound is not None:
+                        current_name = self._row_display_label(
+                            entry.row, table=entry.table, quoted=True
+                        )
+                        QMessageBox.warning(
+                            self,
+                            "Duplicate label",
+                            f"The job label {current_name} uses the same CASTEP seed name as "
+                            f"an existing job ('{colliding_bound}').",
+                        )
+                        return None
         return self.config_for_rows(tuple(rows))
 
     def _run_local_selected_rows(self) -> None:
@@ -2207,7 +2301,8 @@ class RowTableWidget(QWidget):
         previous = self._name_prefix.blockSignals(True)
         self._name_prefix.setText(text)
         self._name_prefix.blockSignals(previous)
-        self._refresh_name_prefix_warning()
+        if not self._restoring_form_state:
+            self._refresh_name_prefix_warning()
 
     def _supercell_matrix_state(self, row_id: int) -> list[list[int]] | None:
         matrix = self._supercells.matrices.get(row_id)
@@ -2253,16 +2348,18 @@ class RowTableWidget(QWidget):
 
         self._restoring_form_state = True
         previous = [table.blockSignals(True) for table in self._all_tables()]
-        try:
-            self._clear_rows()
-            yield
-            self._normalize_all_row_parameter_values()
-            self._refresh_all_rows()
-            self._refresh_batch_button_state()
-        finally:
-            for table, blocked in zip(self._all_tables(), previous, strict=True):
-                table.blockSignals(blocked)
-            self._restoring_form_state = False
+        with self.batch_updates():
+            try:
+                self._clear_rows()
+                yield
+                self._pending_normalize = False
+                self._normalize_all_row_parameter_values_now()
+                self._pending_row_refresh = True
+                self._pending_batch_button_refresh = True
+            finally:
+                for table, blocked in zip(self._all_tables(), previous, strict=True):
+                    table.blockSignals(blocked)
+                self._restoring_form_state = False
         self._emit_state()
 
     @contextmanager
@@ -2619,9 +2716,32 @@ class RelaxationRowTableWidget(RowTableWidget):
         key = self._labelled_key_at_row(row, table=table)
         return key is not None and bool(check(key))
 
-    def _normalize_all_row_parameter_values(self) -> None:
-        for row_id in tuple(self._row_parameter_values):
-            if not self._row_is_editable(row_id) or self._row_has_locked_job_elsewhere(row_id):
+    def _normalize_all_row_parameter_values_now(self) -> None:
+        candidates: list[tuple[int, str | None]] = []
+        for entry in self._row_entries():
+            row_id = entry.row_id
+            if not self._row_parameter_values.get(row_id) or self._row_is_read_only(row_id):
+                continue
+            status = self._runtime_status(self._runtime_state_at(entry.row, table=entry.table))
+            if workflow_row_is_locked(status):
+                continue
+            key = self._key_for_label(entry.label, table=entry.table) if entry.label else None
+            candidates.append((row_id, key))
+        if not candidates:
+            return
+        locked_keys: set[str] = set()
+        remover = self._row_remover
+        candidate_keys = {key for _row_id, key in candidates if key is not None}
+        if remover is not None and candidate_keys:
+            batch_check = getattr(remover, "locked_job_keys", None)
+            if callable(batch_check):
+                locked_keys = set(batch_check(candidate_keys))
+            else:
+                single_check = getattr(remover, "has_locked_job", None)
+                if callable(single_check):
+                    locked_keys = {key for key in candidate_keys if single_check(key)}
+        for row_id, key in candidates:
+            if key is not None and key in locked_keys:
                 continue
             self._row_parameter_values[row_id] = self._stored_row_values(
                 row_id,

@@ -393,14 +393,19 @@ class UEPWidget(RowTableWidget):
         with self._restoring_form():
             self._set_name_prefix(_normalize_uep_name_prefix(state.get("name_prefix", "uep")))
             rows_payload = state.get("rows", [])
-            for entry in rows_payload if isinstance(rows_payload, list) else []:
-                if not isinstance(entry, dict):
-                    continue
+            entries = (
+                [entry for entry in rows_payload if isinstance(entry, dict)]
+                if isinstance(rows_payload, list)
+                else []
+            )
+            if entries:
+                self._table.setRowCount(len(entries))
+            for row_index, entry in enumerate(entries):
                 row_id = self._allocate_row_id()
                 default_label = self._new_row_label(row_id)
                 label = str(entry.get("label", default_label)).strip() or default_label
                 self._restore_row_fields(row_id, entry, params_key="parameter_values")
-                self._insert_row(row_id, label)
+                self._insert_row(row_id, label, row=row_index)
 
             selected_source_structure_id = state.get("selected_source_structure_id")
             if isinstance(selected_source_structure_id, str) and selected_source_structure_id:

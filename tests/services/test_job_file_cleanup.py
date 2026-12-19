@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+from uuid import UUID
 
 import pytest
 
@@ -1612,3 +1613,172 @@ def test_a_project_opened_again_has_no_waiting_removals(tmp_path: Path) -> None:
     service.end_job(reopened.jobs[job.id], EndReason.CANCELLED)
     assert cleanup.settle_removal(job.id) is False
     assert job.id in reopened.jobs
+
+
+def test_jobs_in_another_jobs_folder_indexes_paths_linearly_and_preserves_overlap_semantics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Folder-overlap checks avoid O(N x M) Path.is_relative_to scans and keep exact path rules."""
+
+    service, document = _project(tmp_path)
+    root = document.project_root / "files" / "pristine_relaxation"
+    root.mkdir(parents=True)
+    directories: dict[str, Path] = {}
+
+    # 30 disjoint sibling jobs, including prefix-sharing names (relax_1 vs relax_10).
+    disjoint: list[Job] = []
+    for index in range(1, 31):
+        job = _job(service, document, f"relax_{index}")
+        folder = root / f"relax_{index}"
+        folder.mkdir()
+        directories[job.label] = folder
+        disjoint.append(job)
+
+    # Exact collision (two jobs sharing one folder).
+    shared_a = _job(service, document, "shared_a")
+    shared_b = _job(service, document, "shared_b")
+    shared_dir = root / "shared"
+    shared_dir.mkdir()
+    directories[shared_a.label] = shared_dir
+    directories[shared_b.label] = shared_dir
+
+    # Parent/child nested folders.
+    parent_job = _job(service, document, "parent")
+    child_job = _job(service, document, "child")
+    parent_dir = root / "nested"
+    child_dir = parent_dir / "child"
+    child_dir.mkdir(parents=True)
+    directories[parent_job.label] = parent_dir
+    directories[child_job.label] = child_dir
+
+    # Symlink alias pointing to relax_2's folder.
+    alias_job = _job(service, document, "alias_of_2")
+    alias_dir = root / "alias_of_2"
+    alias_dir.symlink_to(directories[disjoint[1].label], target_is_directory=True)
+    directories[alias_job.label] = alias_dir
+
+    # Unbound DEFINED cutoff job in cutoff_300: must not block exact match on cutoff_300,
+    # but still blocks a strict child inside cutoff_300.
+    cutoff_root = document.project_root / "files" / "convergence_cutoff"
+    cutoff_dir = cutoff_root / "cutoff_300"
+    cutoff_child_dir = cutoff_dir / "inner"
+    cutoff_child_dir.mkdir(parents=True)
+    detached_cutoff = service.add_job(
+        document,
+        label="detached_cutoff",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    bound_cutoff = service.add_job(
+        document,
+        label="bound_cutoff",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    cutoff_child = service.add_job(
+        document,
+        label="cutoff_child",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    directories[detached_cutoff.label] = cutoff_dir
+    directories[bound_cutoff.label] = cutoff_dir
+    directories[cutoff_child.label] = cutoff_child_dir
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff_set",
+        parameters={"job_ids_by_cutoff": {"300.0": str(bound_cutoff.id)}},
+    )
+    document.calculations[definition.id] = definition
+
+    cleanup = _cleanup(document, directories)
+
+    # Guard against O(N x M) Path.is_relative_to regressions.
+    is_relative_calls = 0
+    real_is_relative_to = Path.is_relative_to
+
+    def counted_is_relative_to(self: Path, *other: object) -> bool:
+        nonlocal is_relative_calls
+        is_relative_calls += 1
+        return real_is_relative_to(self, *other)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "is_relative_to", counted_is_relative_to)
+
+    calls_after_folders_in_use: int | None = None
+    real_folders_in_use = cleanup._folders_in_use
+
+    def tracked_folders_in_use() -> list[tuple[Job, Path]]:
+        nonlocal calls_after_folders_in_use
+        result = real_folders_in_use()
+        calls_after_folders_in_use = is_relative_calls
+        return result
+
+    monkeypatch.setattr(cleanup, "_folders_in_use", tracked_folders_in_use)
+
+    together_calls: list[UUID] = []
+
+    def together(job: Job) -> set[UUID]:
+        together_calls.append(job.id)
+        if job.id in {shared_a.id, shared_b.id}:
+            return {shared_a.id, shared_b.id}
+        return {job.id}
+
+    all_jobs = [*disjoint, shared_a, shared_b, parent_job, child_job, alias_job]
+    refused = cleanup.jobs_in_another_jobs_folder(all_jobs, together=together)
+
+    # _folders_in_use validates each job's folder once (O(N); ~2-4 is_relative_to calls per job
+    # across Python 3.12/3.13); _FolderOverlapIndex construction and overlap lookups perform 0.
+    assert calls_after_folders_in_use is not None
+    assert is_relative_calls == calls_after_folders_in_use
+    assert is_relative_calls <= 5 * len(document.jobs)
+    # Shared_a/shared_b are allowed via together(); relax_2 collides with alias_job;
+    # parent_job and child_job collide with each other; all other disjoint jobs pass cleanly.
+    assert {job.id for job in refused} == {
+        disjoint[1].id,
+        alias_job.id,
+        parent_job.id,
+        child_job.id,
+    }
+    # together() is evaluated lazily — only for jobs that actually overlap another job's folder.
+    assert set(together_calls) == {
+        disjoint[1].id,
+        alias_job.id,
+        shared_a.id,
+        shared_b.id,
+        parent_job.id,
+        child_job.id,
+    }
+
+    # Detached cutoff job does not block bound_cutoff in the exact same folder when no child exists.
+    del document.jobs[cutoff_child.id]
+    assert cleanup.jobs_in_another_jobs_folder([bound_cutoff], together=lambda j: {j.id}) == []
+    # Re-add cutoff_child: detached_cutoff is a strict ancestor of cutoff_child, so it DOES block.
+    document.jobs[cutoff_child.id] = cutoff_child
+    assert cleanup.jobs_in_another_jobs_folder([cutoff_child], together=lambda j: {j.id}) == [
+        cutoff_child
+    ]
+
+    # FolderOwnershipSnapshot uses the same index (0 Path.is_relative_to calls on queries)
+    # and updates incrementally on record_claim.
+    snapshot = cleanup.snapshot_folder_ownership()
+    calls_before_snapshot_queries = is_relative_calls
+    assert (
+        snapshot.folder_used_by_another_job(
+            directories[disjoint[0].label], together={disjoint[0].id}
+        )
+        is False
+    )
+    assert (
+        snapshot.folder_used_by_another_job(
+            directories[disjoint[1].label], together={disjoint[1].id}
+        )
+        is True
+    )
+    claimed = _job(service, document, "claimed_new")
+    claimed_dir = root / "claimed_new"
+    claimed_dir.mkdir()
+    assert snapshot.folder_used_by_another_job(claimed_dir) is False
+    snapshot.record_claim(claimed, claimed_dir)
+    assert snapshot.folder_used_by_another_job(claimed_dir) is True
+    assert snapshot.folder_used_by_another_job(claimed_dir, together={claimed.id}) is False
+    assert is_relative_calls == calls_before_snapshot_queries

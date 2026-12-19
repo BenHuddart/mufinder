@@ -3495,3 +3495,119 @@ def test_closing_during_the_first_charge_state_of_a_muon_submission_sends_no_sec
     # The second charge state was never accepted: no job of it was sent.
     second = by_calc.get("castep_muonium_relaxation")
     assert second is None or (second.status, second.remote_job_id) == (JobStatus.DEFINED, None)
+
+
+def test_opening_a_project_redraws_job_dashboard_once_and_batches_pristine_rows(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening a project redraws the Job Dashboard once and refreshes built Pristine rows once."""
+
+    from mufinder.app.job_dashboard import JobDashboard
+    from mufinder.app.relaxation_widget import PristineRelaxationWidget
+    from mufinder.domain.models import Structure
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "open_counts.mufinder", "OpenCounts")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[5.43, 0.0, 0.0], [0.0, 5.43, 0.0], [0.0, 0.0, 5.43]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+    )
+    service.add_structure(doc, host)
+    n_rows = 15
+    rows = []
+    job_ids_by_label: dict[str, str] = {}
+    for index in range(1, n_rows + 1):
+        label = f"relax_{index}"
+        rows.append(
+            {
+                "label": label,
+                "fix_all_cell": False,
+                "supercell_matrix": None,
+                "params": {},
+                "added_advanced": [],
+            }
+        )
+        job = service.add_job(
+            doc,
+            label=f"pristine_relax_{label}",
+            workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+            calc_type="castep_pristine_relaxation",
+            execution_target="local",
+        )
+        set_job_state(job, "failed")
+        job_ids_by_label[label] = str(job.id)
+    definition = service.register_pristine_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={
+            "name_prefix": "pristine_relax",
+            "rows": [
+                {
+                    "label": row["label"],
+                    "fix_all_cell": False,
+                    "supercell_matrix": None,
+                    "parameter_values": {},
+                    "added_advanced": [],
+                }
+                for row in rows
+            ],
+        },
+        output_directory=doc.project_root / "files" / "pristine_relaxation",
+    )
+    definition.parameters["job_ids_by_label"] = job_ids_by_label
+    doc.ui_state["active_pristine_relaxation_definition_id"] = str(definition.id)
+    doc.ui_state["pristine_relaxation_form"] = {"name_prefix": "pristine_relax", "rows": rows}
+    service.save_project(doc)
+
+    window = main_window
+    dashboard_refreshes = 0
+    real_refresh = JobDashboard.refresh
+
+    def counted_refresh(self):
+        nonlocal dashboard_refreshes
+        dashboard_refreshes += 1
+        return real_refresh(self)
+
+    monkeypatch.setattr(JobDashboard, "refresh", counted_refresh)
+
+    # First open (Pristine Relaxation page stays lazy/unbuilt): Job Dashboard redraws once.
+    assert window.open_project(doc.project_root)
+    assert dashboard_refreshes == 1
+
+    # Visit Pristine Relaxation so the page is built, then re-open the project.
+    window.show_page("pristine_relaxation")
+    view = window._pages.pristine_relaxation
+    assert view is not None
+
+    dashboard_refreshes = 0
+    widget_counts = {"refresh_row": 0, "batch_button": 0, "prefix_warning": 0}
+    real_refresh_row = PristineRelaxationWidget._refresh_row
+    real_batch_btn = PristineRelaxationWidget._refresh_batch_button_state
+    real_prefix_warn = PristineRelaxationWidget._refresh_name_prefix_warning
+
+    def counted_refresh_row(self, *args, **kwargs):
+        widget_counts["refresh_row"] += 1
+        return real_refresh_row(self, *args, **kwargs)
+
+    def counted_batch_btn(self, *args, **kwargs):
+        if self._batch_depth == 0:
+            widget_counts["batch_button"] += 1
+        return real_batch_btn(self, *args, **kwargs)
+
+    def counted_prefix_warn(self, *args, **kwargs):
+        widget_counts["prefix_warning"] += 1
+        return real_prefix_warn(self, *args, **kwargs)
+
+    monkeypatch.setattr(PristineRelaxationWidget, "_refresh_row", counted_refresh_row)
+    monkeypatch.setattr(PristineRelaxationWidget, "_refresh_batch_button_state", counted_batch_btn)
+    monkeypatch.setattr(
+        PristineRelaxationWidget, "_refresh_name_prefix_warning", counted_prefix_warn
+    )
+
+    assert window.open_project(doc.project_root)
+    assert dashboard_refreshes == 1
+    assert view._table.rowCount() == n_rows
+    assert widget_counts == {"refresh_row": n_rows, "batch_button": 1, "prefix_warning": 1}
+    window.close()

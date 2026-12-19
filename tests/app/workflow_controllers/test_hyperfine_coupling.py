@@ -2244,3 +2244,70 @@ def test_hyperfine_stays_strictly_relaxed_equilibrium_stopping_sites_only(
     assert len(captured_requests) == 1
     assert captured_requests[0].accepted_kinds == "stopping_sites"
     assert captured_requests[0].allow_unrelaxed is False
+
+
+def test_answering_rows_once_reads_hyperfine_listed_rows_and_results_once_per_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside answering_rows_once, Hyperfine key_for_job reads listed rows and results once."""
+
+    from mufinder.services.source_candidates import result_row_key
+    from tests.support.jobs import set_job_state
+
+    document, controller, _view, first_key, _output_root = _setup(tmp_path)
+    second_site = add_relaxed_muon_site(document, label="Site 2", species=("Fe", "Fe", "H:mu"))
+    third_site = add_relaxed_muon_site(document, label="Site 3", species=("Fe", "Fe", "H:mu"))
+    keys = [first_key, str(second_site.id), str(third_site.id)]
+    listed_jobs = controller.materialize(keys)
+    for job in listed_jobs:
+        set_job_state(job, "failed")
+
+    # Add a completed orphan hyperfine result not bound to any listed row.
+    orphan_job = ProjectService().add_job(
+        document,
+        label="hyperfine_orphan",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_CALC_TYPE,
+    )
+    orphan_job.status = JobStatus.COMPLETED
+    orphan_run = CalculationRun(job_id=orphan_job.id, status=JobStatus.COMPLETED)
+    document.runs[orphan_run.id] = orphan_run
+    orphan_result = Result(
+        calculation_run_id=orphan_run.id,
+        result_type=HYPERFINE_CALC_TYPE,
+        data={"isotropic_MHz": 12.3},
+    )
+    document.results[orphan_result.id] = orphan_result
+    orphan_run.result_id = orphan_result.id
+
+    counts = {"listed_rows": 0, "candidates": 0, "newest_results": 0}
+    orig_listed = controller.listed_rows
+    orig_candidates = controller.candidates
+    orig_newest = controller.newest_results
+
+    def counted_listed(*args, **kwargs):
+        counts["listed_rows"] += 1
+        return orig_listed(*args, **kwargs)
+
+    def counted_candidates(*args, **kwargs):
+        counts["candidates"] += 1
+        return orig_candidates(*args, **kwargs)
+
+    def counted_newest(*args, **kwargs):
+        counts["newest_results"] += 1
+        return orig_newest(*args, **kwargs)
+
+    monkeypatch.setattr(controller, "listed_rows", counted_listed)
+    monkeypatch.setattr(controller, "candidates", counted_candidates)
+    monkeypatch.setattr(controller, "newest_results", counted_newest)
+
+    with controller.answering_rows_once():
+        for _pass in range(2):
+            assert [controller.key_for_job(job.id) for job in listed_jobs] == keys
+            assert controller.key_for_job(orphan_job.id) == result_row_key(orphan_result.id)
+
+    assert counts == {"listed_rows": 1, "candidates": 1, "newest_results": 1}
+
+    # Outside the block the index is dropped so subsequent lookups read fresh state.
+    assert controller.key_for_job(listed_jobs[0].id) == keys[0]
+    assert counts["listed_rows"] == 2

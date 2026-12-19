@@ -900,13 +900,18 @@ class TestJobTableRunConfigureAndRegistry:
             monkeypatch.setattr(controller, "run_rows", lambda *_a, **_k: None)
         reads: Counter[tuple[int, str]] = Counter()
         for controller in window._workflow_controllers:
-            for method in ("build_states", "jobs_for_keys"):
+            for method in ("build_states", "jobs_for_keys", "listed_rows"):
+                if not hasattr(controller, method):
+                    continue
 
                 def counted(
-                    *args, _real=getattr(controller, method), _key=(id(controller), method)
+                    *args,
+                    _real=getattr(controller, method),
+                    _key=(id(controller), method),
+                    **kwargs,
                 ):
                     reads[_key] += 1
-                    return _real(*args)
+                    return _real(*args, **kwargs)
 
                 monkeypatch.setattr(controller, method, counted)
         rows = scene.table.rowCount()
@@ -937,6 +942,7 @@ class TestJobTableRunConfigureAndRegistry:
                 assert reads[(id(controller), "jobs_for_keys")] <= rows + 1, type(
                     controller
                 ).__name__
+                assert reads[(id(controller), "listed_rows")] <= 2, type(controller).__name__
             _assert_unchanged(before, snapshot(scene), when=via)
 
         each_variant(subtests, "dashboard_redraw_reads_rows_once", name, check)

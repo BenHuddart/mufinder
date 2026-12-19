@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from functools import partial
 import logging
 from pathlib import Path
@@ -380,6 +381,7 @@ class MainWindow(QMainWindow):
         # finishing in one poll otherwise rebuilds every view and rewrites the
         # whole document to disk once per job, which freezes the GUI.
         self._dashboard_flush_pending = False
+        self._deferring_dashboard_refresh = False
         self._dashboard_autosave_failure_message = ""
         # Monotonic timestamp (time.monotonic(), never wall-clock) of the last
         # completed flush, and of the deadline currently armed on
@@ -1162,6 +1164,7 @@ class MainWindow(QMainWindow):
             return
         self._close_save_failed = False
         self._dashboard_flush_pending = False
+        self._deferring_dashboard_refresh = False
         self._dashboard_flush_timer.stop()
         self._dashboard_flush_deadline = None
         self._dashboard_last_flush_at = time.monotonic()
@@ -1230,54 +1233,33 @@ class MainWindow(QMainWindow):
         # Each only marks it stale here; it is rebuilt once at the end, and only
         # if it is the page showing.
         self._deferring_relaxation_analysis_refresh = True
+        self._deferring_dashboard_refresh = True
         try:
-            with trace.stage("cluster and local job tracking"):
-                self._jobs.reset_tracking_for_project_change()
-            with trace.stage("project titles"):
-                self._apply_project_change_titles()
-            with trace.stage("comparison views"):
-                self._comparison_tables_controller.sync_view()
-            with trace.stage("_refresh_navigator"):
-                self._refresh_navigator(preserve_selection=False)
-            with trace.stage("_refresh_jobs_table"):
-                self._refresh_jobs_table()
-            with trace.stage("_refresh_host_structure_view"):
-                self._refresh_host_structure_view(force=True)
-            with trace.stage("_refresh_muon_generation_table"):
-                self._refresh_muon_generation_table()
-            with trace.stage("convergence views"):
-                self._refresh_convergence_project_defaults()  # before the rows
-                for controller, view in (
-                    (self._convergence_controller, self._pages.cutoff),
-                    (self._kpoint_convergence_controller, self._pages.kpoint),
-                ):
-                    controller.restore_view()
-                    controller.refresh_simulation_cell()
-                    controller.refresh_view()
-                    if view is not None:
-                        self._pages.order_before_dashboard(view)
-            with trace.stage("workflow forms"):
-                if self._pages.pristine_relaxation is not None:
-                    self._pages.pristine_relaxation.set_form_state(
-                        self._document.ui_state.get("pristine_relaxation_form", {})
-                    )
-                if self._pages.uep is not None:
-                    self._pages.uep.set_form_state(self._document.ui_state.get("uep_form", {}))
-                self._pages.restore_generation_form(self._document)
-                if self._pages.muon_relaxation is not None:
-                    self._pages.muon_relaxation.set_form_state(
-                        self._document.ui_state.get("muon_relaxation_form", {})
-                    )
-            with trace.stage("relaxation rows"):
-                self._pristine_relaxation_controller.refresh_view()
-                self._refresh_workflow_defaults(self._pages.pristine_relaxation)
-                self._refresh_workflow_defaults(self._pages.muon_relaxation)
-                self._refresh_muon_relaxation_rows()
-            with trace.stage("uep rows"):
-                self._uep_controller.sync_to_source_structures()
-            with trace.stage("_refresh_convergence_overview"):
-                self._refresh_convergence_overview()
+            with self._pages.batch_row_tables():
+                with trace.stage("cluster and local job tracking"):
+                    self._jobs.reset_tracking_for_project_change()
+                with trace.stage("project titles"):
+                    self._apply_project_change_titles()
+                with trace.stage("comparison views"):
+                    self._comparison_tables_controller.sync_view()
+                with trace.stage("_refresh_navigator"):
+                    self._refresh_navigator(preserve_selection=False)
+                with trace.stage("_refresh_host_structure_view"):
+                    self._refresh_host_structure_view(force=True)
+                with trace.stage("_refresh_muon_generation_table"):
+                    self._refresh_muon_generation_table()
+                with trace.stage("convergence views"):
+                    self._refresh_convergence_project_defaults()  # before the rows
+                    self._pages.restore_convergence_views()
+                with trace.stage("workflow forms"):
+                    self._pages.restore_built_workflow_forms(self._document)
+                with trace.stage("_refresh_convergence_overview"):
+                    self._refresh_convergence_overview()
+                self._deferring_dashboard_refresh = False
+                with trace.stage("_refresh_jobs_table"):
+                    self._refresh_jobs_table()
         finally:
+            self._deferring_dashboard_refresh = False
             self._deferring_relaxation_analysis_refresh = False
         with trace.stage("_refresh_relaxation_analysis_context"):
             self._refresh_relaxation_analysis_context()
@@ -1402,8 +1384,8 @@ class MainWindow(QMainWindow):
     def _refresh_jobs_table(self) -> None:
         """Redraw the Job Dashboard and the workflow rows and badges that follow job state."""
 
-        self._job_dashboard.refresh()
         if self._document is None:
+            self._job_dashboard.refresh()
             self._jobs.close_progress_dialogs()
             self._close_workflow_dialogs()
             for controller in self._workflow_controllers:
@@ -1413,8 +1395,15 @@ class MainWindow(QMainWindow):
             return
 
         self._jobs.sync_cluster_status_widgets()
-        for controller in self._workflow_controllers:
-            controller.refresh_job_states()
+        previous = self._deferring_dashboard_refresh
+        self._deferring_dashboard_refresh = True
+        try:
+            for controller in self._workflow_controllers:
+                controller.refresh_job_states()
+        finally:
+            self._deferring_dashboard_refresh = previous
+        if not self._deferring_dashboard_refresh:
+            self._job_dashboard.refresh()
         self._refresh_relaxation_analysis_context()
         if self._main_stack.currentWidget() is self._pages.summary:
             self._refresh_muon_sites_summary()
@@ -1490,6 +1479,7 @@ class MainWindow(QMainWindow):
         if not self._dashboard_flush_pending:
             return
         self._dashboard_flush_pending = False
+        self._deferring_dashboard_refresh = False
         if self._document is None:
             return
         self._dashboard_last_flush_at = time.monotonic()
@@ -1801,7 +1791,9 @@ class MainWindow(QMainWindow):
             "refresh_after_default_adopted": lambda: self._refresh_after_convergence_default(),
             "select_simulation_cell_in_editor": self._select_simulation_cell_in_editor,
             "refresh_journal_view": lambda: self._refresh_journal_view(),
-            "refresh_job_dashboard": lambda: self._job_dashboard.refresh(),
+            "refresh_job_dashboard": lambda: (
+                None if self._deferring_dashboard_refresh else self._job_dashboard.refresh()
+            ),
         }
 
     def _run_convergence_examiner(
@@ -2355,29 +2347,31 @@ class MainWindow(QMainWindow):
 
         if view is None:
             return
-        if self._document is None:
-            view.set_host_lattice(None)
-            view.set_project_defaults(
-                cutoff_energy=None,
-                kpoint_grid=None,
-                kpoint_reference_lattice=None,
-            )
-            view.set_parameter_species_options(())
-        else:
-            structure = self._workflow_source_structure(view)
-            view.set_parameter_species_options(structure_species_options(structure))
-            view.set_host_lattice(
-                None if structure is None else [list(row) for row in structure.lattice_vectors]
-            )
-            project = self._document.project
-            view.set_project_defaults(
-                cutoff_energy=project.recommended_cutoff_energy,
-                kpoint_grid=project.recommended_kpoint_grid,
-                kpoint_reference_lattice=project.recommended_kpoint_lattice,
-                xc_functional=project.recommended_xc_functional,
-            )
-        if supercells:
-            self._refresh_workflow_supercell_options(view)
+        batch = view.batch_updates() if hasattr(view, "batch_updates") else nullcontext()
+        with batch:
+            if self._document is None:
+                view.set_host_lattice(None)
+                view.set_project_defaults(
+                    cutoff_energy=None,
+                    kpoint_grid=None,
+                    kpoint_reference_lattice=None,
+                )
+                view.set_parameter_species_options(())
+            else:
+                structure = self._workflow_source_structure(view)
+                view.set_parameter_species_options(structure_species_options(structure))
+                view.set_host_lattice(
+                    None if structure is None else [list(row) for row in structure.lattice_vectors]
+                )
+                project = self._document.project
+                view.set_project_defaults(
+                    cutoff_energy=project.recommended_cutoff_energy,
+                    kpoint_grid=project.recommended_kpoint_grid,
+                    kpoint_reference_lattice=project.recommended_kpoint_lattice,
+                    xc_functional=project.recommended_xc_functional,
+                )
+            if supercells:
+                self._refresh_workflow_supercell_options(view)
 
     def _refresh_workflow_supercell_options(self, view, *, sync_rows: bool = False) -> None:
         """Offer a workflow view the saved supercells of its source structure."""

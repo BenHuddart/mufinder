@@ -1867,3 +1867,474 @@ def test_concrete_controllers_expose_lifecycle_hooks(main_window) -> None:
     for controller in window._workflow_controllers:
         controller.close_dialogs()
     assert closed == ["uep", "quantum"]
+
+
+@pytest.mark.parametrize(
+    ("change", "via_run_rows", "expected_title", "expected_text"),
+    [
+        (
+            "row_removed",
+            True,
+            "Jobs not resubmitted",
+            "'job_2' was not resubmitted because its row was removed.",
+        ),
+        (
+            "row_removed",
+            False,
+            "Jobs not started",
+            "'job_2' was not started because its row was removed.",
+        ),
+        (
+            "job_running",
+            True,
+            "Jobs not resubmitted",
+            "'job_2' was not resubmitted because it is already running.",
+        ),
+        (
+            "job_completed",
+            True,
+            "Jobs not resubmitted",
+            "'job_2' was not resubmitted because it has already completed.",
+        ),
+        (
+            "mixed",
+            True,
+            "Jobs not resubmitted",
+            "2 jobs were not resubmitted because their rows or jobs changed:\n\n"
+            "- job_2: its row was removed\n"
+            "- job_3: it is already queued",
+        ),
+    ],
+)
+def test_multi_group_submit_reports_plain_refusal_when_later_group_row_changed(
+    tmp_path: Path,
+    change: str,
+    via_run_rows: bool,
+    expected_title: str,
+    expected_text: str,
+) -> None:
+    """When a later submission group's row changes during group 0, state plainly what happened."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"changed_{change}.mufinder", "Changed")
+    j1 = service.add_job(
+        document, label="job_1", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c1"
+    )
+    j2 = service.add_job(
+        document, label="job_2", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c2"
+    )
+    j3 = service.add_job(
+        document, label="job_3", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c2"
+    )
+    for job in (j1, j2, j3):
+        set_job_state(job, "failed")
+
+    rows: dict[str, Job] = {"r1": j1, "r2": j2}
+    if change == "mixed":
+        rows["r3"] = j3
+    submitted_groups: list[list[str]] = []
+    infos: list[tuple[str, str]] = []
+
+    def mutate_during_group_0(jobs: list[Job], **_kwargs: object) -> int:
+        submitted_groups.append([job.label for job in jobs])
+        if len(submitted_groups) == 1:
+            if change == "row_removed":
+                rows.pop("r2", None)
+                document.jobs.pop(j2.id, None)
+            elif change == "job_running":
+                set_job_state(j2, "running")
+            elif change == "job_completed":
+                set_job_state(j2, "completed")
+            elif change == "mixed":
+                rows.pop("r2", None)
+                document.jobs.pop(j2.id, None)
+                set_job_state(j3, "queued")
+        return len(jobs)
+
+    class _TwoGroupController(WorkflowJobController):
+        calc_types = frozenset({"c1", "c2"})
+
+        def normalize(self, value: object) -> str:
+            return str(value)
+
+        def build_states(self) -> dict[str, FakeRowState]:
+            return {key: FakeRowState("failed", job_id=job.id) for key, job in rows.items()}
+
+        def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+            return [rows[str(key)] for key in keys if str(key) in rows]
+
+        def plan_jobs(self, keys: list[object]) -> list[Job]:
+            del keys
+            return []
+
+        def store_shown_configuration(self, keys: object) -> bool:
+            del keys
+            return True
+
+        def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
+            first = [job for job in jobs if job.calc_type == "c1"]
+            second = [job for job in jobs if job.calc_type == "c2"]
+            return [(g, {}) for g in (first, second) if g]
+
+    context = make_context(
+        document=document,
+        project_service=service,
+        local_backend=mutate_during_group_0,
+        infos=infos,
+        prepare_jobs_for_resubmission=lambda jobs, **_where: RunAgainPlan(
+            start_again_job_ids=frozenset(job.id for job in jobs)
+        ),
+    )
+    controller = _TwoGroupController(context)
+    keys = list(rows)
+    if via_run_rows:
+        controller.run_rows(keys, target="local")
+    else:
+        controller.submit(keys, target="local")
+
+    assert submitted_groups == [["job_1"]]
+    assert infos == [(expected_title, expected_text)]
+    if change == "job_completed":
+        assert j2.status == JobStatus.COMPLETED
+
+
+@pytest.mark.parametrize("during_notice", ["surviving_completes", "project_switches"])
+def test_multi_group_submit_rechecks_surviving_jobs_after_refusal_notice_closes(
+    tmp_path: Path, during_notice: str
+) -> None:
+    """Surviving jobs are re-validated after a refusal notice's nested event loop closes."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"recheck_{during_notice}.mufinder", "Recheck")
+    other_doc = service.create_project(tmp_path / f"other_{during_notice}.mufinder", "Other")
+    active_doc = [document]
+    j1 = service.add_job(
+        document, label="job_1", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c1"
+    )
+    j2 = service.add_job(
+        document, label="job_2", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c2"
+    )
+    j3 = service.add_job(
+        document, label="job_3", workflow_stage=WorkflowStage.MUON_RELAXATION, calc_type="c2"
+    )
+    for job in (j1, j2, j3):
+        set_job_state(job, "failed")
+    rows = {"r1": j1, "r2": j2, "r3": j3}
+    submitted_groups: list[list[str]] = []
+    infos: list[tuple[str, str]] = []
+
+    def backend(jobs: list[Job], **_kwargs: object) -> int:
+        submitted_groups.append([job.label for job in jobs])
+        if len(submitted_groups) == 1:
+            set_job_state(j2, "completed")
+        return len(jobs)
+
+    def show_info(title: str, text: str) -> None:
+        infos.append((title, text))
+        if len(infos) == 1:
+            if during_notice == "surviving_completes":
+                set_job_state(j3, "completed")
+            else:
+                active_doc[0] = other_doc
+
+    class _TwoGroupController(WorkflowJobController):
+        calc_types = frozenset({"c1", "c2"})
+
+        def normalize(self, value: object) -> str:
+            return str(value)
+
+        def build_states(self) -> dict[str, FakeRowState]:
+            return {key: FakeRowState("failed", job_id=job.id) for key, job in rows.items()}
+
+        def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+            return [rows[str(key)] for key in keys if str(key) in rows]
+
+        def plan_jobs(self, keys: list[object]) -> list[Job]:
+            del keys
+            return []
+
+        def store_shown_configuration(self, keys: object) -> bool:
+            del keys
+            return True
+
+        def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
+            first = [job for job in jobs if job.calc_type == "c1"]
+            second = [job for job in jobs if job.calc_type == "c2"]
+            return [(g, {}) for g in (first, second) if g]
+
+    base_ctx = make_context(
+        document=document,
+        project_service=service,
+        local_backend=backend,
+        prepare_jobs_for_resubmission=lambda jobs, **_where: RunAgainPlan(
+            start_again_job_ids=frozenset(job.id for job in jobs)
+        ),
+    )
+    context = dataclasses.replace(base_ctx, document=lambda: active_doc[0], show_info=show_info)
+    controller = _TwoGroupController(context)
+    controller.run_rows(["r1", "r2", "r3"], target="local")
+
+    assert submitted_groups == [["job_1"]]
+    if during_notice == "surviving_completes":
+        assert j3.status == JobStatus.COMPLETED
+        assert infos == [
+            (
+                "Jobs not resubmitted",
+                "'job_2' was not resubmitted because it has already completed.",
+            ),
+            (
+                "Jobs not resubmitted",
+                "'job_3' was not resubmitted because it has already completed.",
+            ),
+        ]
+    else:
+        assert infos == [
+            (
+                "Jobs not resubmitted",
+                "'job_2' was not resubmitted because it has already completed.",
+            ),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected_text"),
+    [
+        (
+            "not_converged",
+            "'planned_2' was not started because its row has already completed.",
+        ),
+        (
+            "bound_another_job",
+            "'planned_2' was not started because its row already has another job.",
+        ),
+    ],
+)
+def test_multi_group_submit_rejects_planned_row_that_becomes_not_converged_or_bound(
+    tmp_path: Path, change: str, expected_text: str
+) -> None:
+    """A planned later-group row that becomes locked (not converged) or bound is not dispatched."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"planned_{change}.mufinder", "Planned")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    states: dict[str, FakeRowState] = {
+        "r1": FakeRowState("ready"),
+        "r2": FakeRowState("ready"),
+    }
+    bound: dict[str, Job] = {}
+    submitted_groups: list[list[str]] = []
+    infos: list[tuple[str, str]] = []
+
+    def backend(jobs: list[Job], **_kwargs: object) -> int:
+        submitted_groups.append([job.label for job in jobs])
+        if len(submitted_groups) == 1:
+            existing = service.add_job(
+                document,
+                label="existing_r2",
+                workflow_stage=WorkflowStage.MUON_RELAXATION,
+                calc_type="c2",
+            )
+            bound["r2"] = existing
+            if change == "not_converged":
+                set_job_state(existing, "completed")
+                states["r2"] = FakeRowState("not converged", job_id=existing.id)
+            else:
+                set_job_state(existing, "failed")
+                states["r2"] = FakeRowState("failed", job_id=existing.id)
+        return len(jobs)
+
+    class _PlannedTwoGroupController(WorkflowJobController):
+        calc_types = frozenset({"c1", "c2"})
+
+        def normalize(self, value: object) -> str:
+            return str(value)
+
+        def build_states(self) -> dict[str, FakeRowState]:
+            return dict(states)
+
+        def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+            return [bound[str(key)] for key in keys if str(key) in bound]
+
+        def plan_jobs(self, keys: list[object]) -> list[Job]:
+            planned: list[Job] = []
+            for key in keys:
+                name = "planned_1" if str(key) == "r1" else "planned_2"
+                calc = "c1" if str(key) == "r1" else "c2"
+                structure = structure_to_spec(host)
+                spec = resolve_job(
+                    name=name,
+                    base_structure=structure,
+                    workflow_stage=WorkflowStage.MUON_RELAXATION,
+                    patch=JobPatch(label_suffix=str(key), structure=structure),
+                )
+                planned.append(
+                    self.plan_new_job(
+                        spec,
+                        tmp_path / "files" / "muon_relaxation",
+                        str(key),
+                        calc_type=calc,
+                        definition=None,
+                    )
+                )
+            return planned
+
+        def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
+            first = [job for job in jobs if job.calc_type == "c1"]
+            second = [job for job in jobs if job.calc_type == "c2"]
+            return [(g, {}) for g in (first, second) if g]
+
+    errors: list[tuple[str, BaseException]] = []
+    context = dataclasses.replace(
+        make_context(
+            document=document,
+            project_service=service,
+            local_backend=backend,
+            infos=infos,
+        ),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _PlannedTwoGroupController(context)
+    controller.submit(["r1", "r2"], target="local")
+
+    assert errors == []
+    assert submitted_groups == [["planned_1"]]
+    assert infos == [("Jobs not started", expected_text)]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["all_unbound", "one_bound_in_state", "one_bound_hidden_from_state"],
+)
+def test_multi_group_submit_batches_planned_row_binding_checks(
+    tmp_path: Path, scenario: str
+) -> None:
+    """Re-checking a later planned group queries ``jobs_for_keys`` in bulk, not once per row."""
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / f"batch_{scenario}.mufinder", "BatchPlanned")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    later_keys = [f"r{i}" for i in range(2, 7)]
+    states: dict[str, FakeRowState] = {
+        "r1": FakeRowState("ready"),
+        **{key: FakeRowState("ready") for key in later_keys},
+    }
+    bound: dict[str, Job] = {}
+    submitted_groups: list[list[str]] = []
+    infos: list[tuple[str, str]] = []
+    revalidation_lookups: list[list[str]] = []
+    counting_revalidation = False
+
+    def backend(jobs: list[Job], **_kwargs: object) -> int:
+        nonlocal counting_revalidation
+        submitted_groups.append([job.label for job in jobs])
+        if len(submitted_groups) == 1:
+            counting_revalidation = True
+            if scenario != "all_unbound":
+                existing = service.add_job(
+                    document,
+                    label="existing_r3",
+                    workflow_stage=WorkflowStage.MUON_RELAXATION,
+                    calc_type="c2",
+                )
+                set_job_state(existing, "failed")
+                bound["r3"] = existing
+                if scenario == "one_bound_in_state":
+                    states["r3"] = FakeRowState("failed", job_id=existing.id)
+        return len(jobs)
+
+    class _BatchedPlannedController(WorkflowJobController):
+        calc_types = frozenset({"c1", "c2"})
+
+        def normalize(self, value: object) -> str:
+            return str(value)
+
+        def build_states(self) -> dict[str, FakeRowState]:
+            return dict(states)
+
+        def jobs_for_keys(self, keys: list[object]) -> list[Job]:
+            if counting_revalidation:
+                revalidation_lookups.append([str(key) for key in keys])
+            return [bound[str(key)] for key in keys if str(key) in bound]
+
+        def plan_jobs(self, keys: list[object]) -> list[Job]:
+            planned: list[Job] = []
+            structure = structure_to_spec(host)
+            for key in keys:
+                key_str = str(key)
+                calc = "c1" if key_str == "r1" else "c2"
+                spec = resolve_job(
+                    name=f"planned_{key_str}",
+                    base_structure=structure,
+                    workflow_stage=WorkflowStage.MUON_RELAXATION,
+                    patch=JobPatch(label_suffix=key_str, structure=structure),
+                )
+                planned.append(
+                    self.plan_new_job(
+                        spec,
+                        tmp_path / "files" / "muon_relaxation",
+                        key_str,
+                        calc_type=calc,
+                        definition=None,
+                    )
+                )
+            return planned
+
+        def submission_groups(self, jobs: list[Job]) -> list[tuple[list[Job], dict[str, object]]]:
+            first = [job for job in jobs if job.calc_type == "c1"]
+            second = [job for job in jobs if job.calc_type == "c2"]
+            return [(g, {}) for g in (first, second) if g]
+
+    errors: list[tuple[str, BaseException]] = []
+    context = dataclasses.replace(
+        make_context(
+            document=document,
+            project_service=service,
+            local_backend=backend,
+            infos=infos,
+        ),
+        report_action_error=lambda action, exc: errors.append((action, exc)),
+    )
+    controller = _BatchedPlannedController(context)
+    controller.submit(["r1", *later_keys], target="local")
+
+    assert errors == []
+    if scenario == "all_unbound":
+        assert revalidation_lookups == [later_keys]
+        assert submitted_groups == [["planned_r1"], [f"planned_{key}" for key in later_keys]]
+        assert infos == []
+    elif scenario == "one_bound_in_state":
+        expected_remaining = [key for key in later_keys if key != "r3"]
+        # One bulk lookup on the initial revalidation pass, plus one bulk recheck after the notice.
+        assert revalidation_lookups == [expected_remaining, expected_remaining]
+        assert submitted_groups == [
+            ["planned_r1"],
+            [f"planned_{key}" for key in expected_remaining],
+        ]
+        assert infos == [
+            (
+                "Jobs not started",
+                "'planned_r3' was not started because its row already has another job.",
+            )
+        ]
+    else:
+        expected_remaining = [key for key in later_keys if key != "r3"]
+        assert submitted_groups == [
+            ["planned_r1"],
+            [f"planned_{key}" for key in expected_remaining],
+        ]
+        assert infos == [
+            (
+                "Jobs not started",
+                "'planned_r3' was not started because its row already has another job.",
+            )
+        ]
