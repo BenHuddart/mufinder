@@ -710,7 +710,7 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
     "setContentsMargins": 43,
     "setSpacing": 75,
-    "setPixelSize": 4,
+    "setPixelSize": 3,
 }
 
 
