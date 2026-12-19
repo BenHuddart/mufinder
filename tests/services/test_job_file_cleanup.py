@@ -1704,6 +1704,17 @@ def test_jobs_in_another_jobs_folder_indexes_paths_linearly_and_preserves_overla
 
     monkeypatch.setattr(Path, "is_relative_to", counted_is_relative_to)
 
+    calls_after_folders_in_use: int | None = None
+    real_folders_in_use = cleanup._folders_in_use
+
+    def tracked_folders_in_use() -> list[tuple[Job, Path]]:
+        nonlocal calls_after_folders_in_use
+        result = real_folders_in_use()
+        calls_after_folders_in_use = is_relative_calls
+        return result
+
+    monkeypatch.setattr(cleanup, "_folders_in_use", tracked_folders_in_use)
+
     together_calls: list[UUID] = []
 
     def together(job: Job) -> set[UUID]:
@@ -1715,8 +1726,11 @@ def test_jobs_in_another_jobs_folder_indexes_paths_linearly_and_preserves_overla
     all_jobs = [*disjoint, shared_a, shared_b, parent_job, child_job, alias_job]
     refused = cleanup.jobs_in_another_jobs_folder(all_jobs, together=together)
 
-    # _folders_in_use calls job_directory_refusal once per job (O(N)); overlap lookup itself does 0.
-    assert is_relative_calls <= 3 * len(document.jobs)
+    # _folders_in_use validates each job's folder once (O(N); ~2-4 is_relative_to calls per job
+    # across Python 3.12/3.13); _FolderOverlapIndex construction and overlap lookups perform 0.
+    assert calls_after_folders_in_use is not None
+    assert is_relative_calls == calls_after_folders_in_use
+    assert is_relative_calls <= 5 * len(document.jobs)
     # Shared_a/shared_b are allowed via together(); relax_2 collides with alias_job;
     # parent_job and child_job collide with each other; all other disjoint jobs pass cleanly.
     assert {job.id for job in refused} == {
