@@ -32,6 +32,7 @@ from mufinder.castep_io.catalog_overrides import KEYWORD_OVERRIDES
 from mufinder.castep_io.cell_writer import write_cell
 from mufinder.castep_io.param_writer import write_param
 from mufinder.castep_io.schema import (
+    CASTEP_EXACT_UNIT_DISPLAY_TEXT,
     CASTEP_UNIT_DISPLAY_TEXT,
     KeywordSpec,
     get_keyword_spec,
@@ -386,6 +387,25 @@ def test_a_keyword_left_out_runs_with_its_metadata_default() -> None:
         ("deg", "°"),
         ("muB", "μB"),
         ("hbar", "ħ"),
+        # Case-sensitive physical symbols keep their meaning and unsupported
+        # uppercase/lowercase variants stay unchanged rather than aliasing.
+        ("G", "G"),
+        ("g", "g"),
+        ("gauss", "G"),
+        ("S", "S"),
+        ("s", "s"),
+        ("M", "M"),
+        ("m", "m"),
+        ("A", "Å"),
+        ("a", "a"),
+        ("K", "K"),
+        ("k", "k"),
+        ("mbar", "mbar"),
+        ("Mbar", "Mbar"),
+        ("ms", "ms"),
+        ("mS", "mS"),
+        ("MPa", "MPa"),
+        ("mPa", "mPa"),
         # CASTEP's geometry table writes the angstrom as ``A``.
         ("eV/A", "eV/Å"),
         ("furlong", "furlong"),
@@ -403,7 +423,7 @@ def test_every_unit_mufinder_writes_has_a_ui_form() -> None:
         if entry.get("unit")
     }
     assert {"1/ang", "eV/ang", "ang", "cm-1"} <= units
-    for unit in units | set(CASTEP_UNIT_DISPLAY_TEXT):
+    for unit in units | set(CASTEP_EXACT_UNIT_DISPLAY_TEXT) | set(CASTEP_UNIT_DISPLAY_TEXT):
         shown = unit_display_text(unit)
         assert shown, unit
         assert "ang" not in shown.lower() and "**" not in shown and "^" not in shown, unit

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from .schema import (
+    CASTEP_EXACT_UNIT_DISPLAY_TEXT,
     CASTEP_UNIT_DISPLAY_TEXT,
     FileKind,
     KeywordSpec,
@@ -130,10 +131,11 @@ def exclusive_partner_labels(spec: KeywordSpec) -> tuple[str, ...]:
     return tuple(labels)
 
 
-#: How the app shows a CASTEP unit, by the unit in lower case as an input file
-#: or CASTEP's output tables write it (``A`` and ``eV/A`` in the geometry
-#: table), following ``docs/ui_text.rst``. Display only: inputs, parsed values
-#: and saved projects keep the unit as CASTEP writes it.
+#: How the app shows a CASTEP unit, following ``docs/ui_text.rst``. Case-sensitive
+#: symbols (such as ``G`` vs ``g``, ``S`` vs ``s``, ``A`` and ``eV/A`` in the
+#: geometry table) are matched before case-insensitive aliases. Display only:
+#: inputs, parsed values and saved projects keep the unit as CASTEP writes it.
+_EXACT_UNIT_DISPLAY_TEXT: dict[str, str] = CASTEP_EXACT_UNIT_DISPLAY_TEXT
 _UNIT_DISPLAY_TEXT: dict[str, str] = CASTEP_UNIT_DISPLAY_TEXT
 
 
@@ -144,6 +146,8 @@ def unit_display_text(unit: str) -> str:
     """
 
     cleaned = unit.strip()
+    if cleaned in _EXACT_UNIT_DISPLAY_TEXT:
+        return _EXACT_UNIT_DISPLAY_TEXT[cleaned]
     return _UNIT_DISPLAY_TEXT.get(cleaned.lower(), cleaned)
 
 
