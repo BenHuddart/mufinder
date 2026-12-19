@@ -62,6 +62,16 @@ def starter_catalog() -> Iterator[None]:
         yield
 
 
+def test_iteration_window_error_is_reported_alongside_unrelated_errors(starter_catalog) -> None:
+    errors = validate_gui_values(
+        {"geom_force_tol": 0, "geom_max_iter": 1},
+        keyword_specs("param"),
+        task="GEOMETRYOPTIMIZATION",
+    )
+    assert any("GEOM_FORCE_TOL" in error for error in errors)
+    assert any("GEOM_MAX_ITER" in error for error in errors)
+
+
 def test_get_gui_keyword_specs_respects_basic_vs_advanced() -> None:
     basic_specs = get_gui_keyword_specs(
         file="param",

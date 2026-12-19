@@ -43,6 +43,7 @@ from mufinder.castep_io.input_diff import (
 )
 from mufinder.castep_io.continuation import inputs_differ, settings_kept_from_checkpoint
 from mufinder.castep_io.output_parser import CastepMemoryReport, CastepResult
+from mufinder.castep_io.validators import CastepValidationError, validate_geometry_iterations
 from mufinder.services.cluster_status import (
     ClusterConnectionTone,
     cluster_status,
@@ -3465,16 +3466,25 @@ class JobsController(QObject):
         # Configure… or to the row's supercell, Fix cell or muon constraint, is
         # compared with the run, and continued or refused, as one stored is.
         shown = controller.shown_row_settings(key)
+        rendered = None
+        if shown is not None and old_inputs is not None:
+            rendered = controller.render_row_inputs(key, *shown, already_stored=True, as_shown=True)
+            if rendered is None:
+                # An older row can have a short limit or a negative window.
+                # Keep the run's defaults until the row can be rendered after an edit.
+                values, _ = shown
+                try:
+                    validate_geometry_iterations(
+                        values.get("geom_max_iter"), values.get("geom_convergence_win")
+                    )
+                except CastepValidationError:
+                    rendered = old_inputs
         kept = (
             self._kept_row_inputs(
                 controller,
                 key,
                 old_inputs,
-                rendered=(
-                    controller.render_row_inputs(key, *shown, already_stored=True, as_shown=True)
-                    if shown is not None
-                    else None
-                ),
+                rendered=rendered,
                 job=job,
                 settings=shown,
             )

@@ -20,6 +20,7 @@ from mufinder.castep_io import (
     ParamFile,
     PositionBlock,
     ValueWithUnit,
+    parse_param_text,
     validate_cell_file,
     validate_param_file,
 )
@@ -384,19 +385,15 @@ def test_phonon_sum_rule_method_enforces_phonon_tasks() -> None:
         )
 
 
-def test_validate_param_rejects_basis_precision_and_cutoff_combination() -> None:
-    param_file = ParamFile(
-        keywords=(
-            KeywordAssignment("task", "SINGLEPOINT"),
-            KeywordAssignment("basis_precision", "FINE"),
-            KeywordAssignment("cut_off_energy", ValueWithUnit(340.0, "eV")),
-        )
-    )
-
-    with pytest.raises(
-        ConflictingKeywordError, match="BASIS_PRECISION cannot be used together with CUT_OFF_ENERGY"
-    ):
-        validate_param_file(param_file)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_validate_param_rejects_basis_precision_and_cutoff_combination(reverse: bool) -> None:
+    pair = ["BASIS_PRECISION : FINE", "CUT_OFF_ENERGY : 340 eV"]
+    if reverse:
+        pair.reverse()
+    parsed = parse_param_text("\n".join(["TASK : SINGLEPOINT", *pair]))
+    assert len(parsed.param_file.keywords) == 3
+    with pytest.raises(ConflictingKeywordError, match="cannot be used together"):
+        validate_param_file(parsed.param_file)
 
 
 def test_validate_param_rejects_elec_energy_tol_per_atom_units() -> None:

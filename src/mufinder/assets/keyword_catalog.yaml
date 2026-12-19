@@ -323,7 +323,7 @@ keywords:
     mutually_exclusive_with: []
     requires: []
     example: UNIT_CELL 0.0 0.0 0.0
-    notes: Opaque text-valued cell keyword retained for parser compatibility.
+    notes: Read as opaque text for compatibility. Remove `UNIT_CELL` before writing a cell with explicit lattice and positions.
 
   - name: WRITE_CELL_STRUCTURE
     canonical_name: write_cell_structure
@@ -540,7 +540,7 @@ keywords:
     mutually_exclusive_with: [CUT_OFF_ENERGY]
     requires: []
     example: BASIS_PRECISION : FINE
-    notes: `CUT_OFF_ENERGY` may still be supplied and overrides it.
+    notes: Use only one of `BASIS_PRECISION` and `CUT_OFF_ENERGY` in a .param file.
     gui:
       label: Basis precision
       category: electronic
@@ -560,7 +560,7 @@ keywords:
     locked_in_workflows: [convergence_cutoff]
     requires: []
     example: CUT_OFF_ENERGY : 340 eV
-    notes: Overrides `BASIS_PRECISION` when both are set.
+    notes: Use only one of `BASIS_PRECISION` and `CUT_OFF_ENERGY` in a .param file.
     gui:
       label: Cutoff energy
       category: electronic
@@ -752,7 +752,7 @@ keywords:
     mutually_exclusive_with: []
     requires: [TASK=GEOMETRYOPTIMIZATION]
     example: GEOM_MAX_ITER : 30
-    notes: A whole number of iterations.
+    notes: Set the iteration limit at least as high as the convergence window (default 2). A full catalog can supply `GEOM_CONVERGENCE_WIN` to set a different window.
     gui:
       label: Geometry max iterations
       category: geometry

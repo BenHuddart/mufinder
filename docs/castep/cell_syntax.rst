@@ -109,7 +109,10 @@ The ``.cell`` entries in the starter catalog are:
   uniquely numbered ``1 1 1`` row).
 - Scalars and flags: ``KPOINT_MP_GRID``, ``KPOINT_MP_SPACING``,
   ``PHONON_KPOINT_MP_GRID``, ``SYMMETRY_GENERATE``, ``SYMMETRY_TOL``,
-  ``FIX_ALL_CELL``, ``FIX_COM``, and the opaque text-valued ``UNIT_CELL``.
+  ``FIX_ALL_CELL`` and ``FIX_COM``.
+- The parser retains ``UNIT_CELL`` as opaque text alongside the
+  explicit geometry. Remove it before writing. MuFinder requires lattice
+  and position blocks, and CASTEP 26.11 rejects the combination.
 - Spin decoration (structure-driven): the optional inline ``SPIN=<value>``
   token on ``POSITIONS_FRAC`` rows for spin-polarized workflows.
 - DFT+U setup: ``HUBBARD_U`` is a ``.cell`` block with an optional ``eV`` or

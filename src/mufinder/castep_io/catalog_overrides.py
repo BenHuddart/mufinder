@@ -634,6 +634,8 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
             "unit": "GPa",
             "allowed_tasks": ("GEOMETRYOPTIMIZATION",),
         },
+        # Refine the type only when a full catalog supplies the window.
+        "geom_convergence_win": {"value_type": "non_negative_int"},
         "geom_max_iter": {
             "label": "Geometry max iterations",
             "description": "Maximum ionic optimisation iterations.",

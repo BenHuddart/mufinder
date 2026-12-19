@@ -724,10 +724,11 @@ def _parse_default_value(docstring: str, *, value_type: str, option_type: str) -
     if value_type == "enum":
         token = line.split()[0].strip(".,")
         return token.upper()
-    if value_type in {"int", "float", "physical"}:
+    integer = value_type in {"int", "non_negative_int", "positive_int"}
+    if integer or value_type in {"float", "physical"}:
         token = line.split()[0].rstrip(".,")
         if _NUMERIC_RE.match(token):
-            if value_type == "int" and token.lstrip("+-").isdigit():
+            if integer and token.lstrip("+-").isdigit():
                 return int(token)
             return float(token.replace("d", "e").replace("D", "e"))
     if option_type == "String" and value_type == "text":

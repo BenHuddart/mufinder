@@ -174,7 +174,7 @@ def parse_cell_text(text: str, *, geometry_only: bool = False) -> ParsedCell:
     )
 
     try:
-        validate_cell_file(cell_file)
+        validate_cell_file(cell_file, for_read=True)
     except ValueError as exc:
         raise CellParseError(str(exc)) from exc
 

@@ -716,7 +716,7 @@ def test_parameter_dialog_search_keeps_hidden_values_and_validation(qapp, monkey
     monkeypatch.setattr(
         param_dialog_module,
         "validate_gui_values",
-        lambda values, _specs, task: seen.append(dict(values)) or ["checked"],
+        lambda values, _specs, task, mixed_names: seen.append(dict(values)) or ["checked"],
     )
     dialog = ParameterDialog(specs=_dialog_specs(), workflow_stage="convergence_kpoint")
     dialog.set_values({"xc_functional": "LDA"})
@@ -894,6 +894,43 @@ def _spy_on_accept(dialog: ParameterDialog) -> dict[str, bool]:
 
     dialog.accept = _record  # type: ignore[method-assign]
     return calls
+
+
+def test_geometry_editor_preserves_short_limits_and_checks_the_selected_window(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    from mufinder.app.workflow_parameters import geometry_relaxation_parameter_specs
+
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={
+            "geom_max_iter": catalog_entry("Integer"),
+            "geom_convergence_win": catalog_entry("Integer", "Default value: 2"),
+        },
+    )
+    specs = geometry_relaxation_parameter_specs(
+        workflow_stage="pristine_relaxation", excluded_names={"task"}, default_overrides={}
+    )
+    dialog = ParameterDialog(
+        specs=specs, workflow_stage="pristine_relaxation", values={"geom_max_iter": 1}
+    )
+    assert dialog.collect_values()["geom_max_iter"] == 1
+    assert any("GEOM_MAX_ITER" in error and "at least 2" in error for error in dialog.validate())
+    dialog.set_advanced_names({"geom_convergence_win"})
+    dialog._rows["geom_convergence_win"].editor.set_value(-1)
+    errors = dialog.validate()
+    assert len(errors) == 1 and "GEOM_CONVERGENCE_WIN" in errors[0]
+    dialog._rows["geom_convergence_win"].editor.set_value(1)
+    assert dialog.validate() == []
+    dialog._rows["geom_convergence_win"].editor.set_value(3)
+    assert any("at least 3" in error for error in dialog.validate())
+    for mixed in ("geom_convergence_win", "geom_max_iter"):
+        dialog.set_mixed_names({mixed})
+        assert mixed not in dialog.collect_values()
+        assert dialog.validate() == []
+    dialog.close()
 
 
 def test_parameter_dialog_ok_blocks_accept_when_invalid(qapp, monkeypatch) -> None:
@@ -1243,7 +1280,7 @@ def test_parameter_dialog_validation_ignores_untouched_mixed_parameters(qapp, mo
     monkeypatch.setattr(
         param_dialog_module,
         "validate_gui_values",
-        lambda values, _specs, task: seen.append(dict(values)) or [],
+        lambda values, _specs, task, mixed_names: seen.append(dict(values)) or [],
     )
     dialog = _mixed_dialog("xc_functional")
 

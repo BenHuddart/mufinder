@@ -978,7 +978,12 @@ class ParameterDialog(QDialog):
     def validate(self) -> list[str]:
         """Validate field-level and cross-field constraints."""
 
-        return validate_gui_values(self.collect_values(), self._specs_by_name, task=self._task)
+        return validate_gui_values(
+            self.collect_values(),
+            self._specs_by_name,
+            task=self._task,
+            mixed_names=self._mixed_names,
+        )
 
     def set_advanced_names(self, names: Iterable[str]) -> None:
         """Set the advanced rows that should be visible in the dialog."""

@@ -63,8 +63,8 @@ _SPECIES_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_.+-]+)?$")
 _ATOMIC_NUMBER_RE = re.compile(r"^[0-9]+$")
 
 
-def validate_cell_file(cell_file: CellFile) -> None:
-    """Validate a structured ``.cell`` payload."""
+def validate_cell_file(cell_file: CellFile, *, for_read: bool = False) -> None:
+    """Validate a structured ``.cell`` payload, retaining legacy UNIT_CELL on read."""
 
     present_names = _cell_present_names(cell_file)
     _validate_known_names("cell", present_names)
@@ -79,6 +79,11 @@ def validate_cell_file(cell_file: CellFile) -> None:
     if cell_file.positions_frac is None and cell_file.positions_abs is None:
         raise MissingRequiredKeywordError(
             "A CASTEP .cell file requires either POSITIONS_FRAC or POSITIONS_ABS."
+        )
+
+    if not for_read and "unit_cell" in _ordered_canonical_names("cell", present_names):
+        raise ConflictingKeywordError(
+            "Remove UNIT_CELL before writing a .cell file with explicit lattice and positions."
         )
 
     if cell_file.lattice_cart is not None:
@@ -162,6 +167,25 @@ def validate_param_file(param_file: ParamFile) -> None:
                 f"{', '.join(task.upper() for task in spec.allowed_tasks)}; "
                 f"received TASK={normalized_task.upper()}."
             )
+
+    if normalized_task == "geometryoptimization":
+        validate_geometry_iterations(
+            _find_param_value(param_file, "geom_max_iter"),
+            _find_param_value(param_file, "geom_convergence_win"),
+        )
+
+
+def validate_geometry_iterations(limit: object, window: object) -> None:
+    """Check the recovered or edited window and its relation to the limit."""
+    if window is None:
+        window = 2
+    else:
+        validate_keyword_value("param", "geom_convergence_win", window)
+    if isinstance(limit, int) and isinstance(window, int) and limit < window:
+        raise CastepValidationError(
+            f"Set GEOM_MAX_ITER to at least {window} to cover the convergence window "
+            "(GEOM_CONVERGENCE_WIN)."
+        )
 
 
 def validate_keyword_value(file: FileKind, name: str, value: object) -> None:
@@ -743,7 +767,7 @@ def _validate_numeric_tuple(
 
 def _find_param_value(param_file: ParamFile, name: str) -> ScalarValue | ValueWithUnit | None:
     for assignment in param_file.keywords:
-        if assignment.name.strip().lower() == name:
+        if canonical_keyword_name("param", assignment.name) == name:
             value = assignment.value
             if isinstance(value, ValueWithUnit):
                 return value.value

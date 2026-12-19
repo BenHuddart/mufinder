@@ -2187,7 +2187,12 @@ class RowTableWidget(QWidget):
                 if not entry_locked:
                     values = self._draft_params_for_row(entry.row_id)
                     try:
-                        errors = validate_gui_values(values, self._specs_by_name, task=task)
+                        errors = validate_gui_values(
+                            values,
+                            self._specs_by_name,
+                            task=task,
+                            check_geometry_iterations=in_target,
+                        )
                     except ValueError as exc:
                         errors = [str(exc)]
                     if errors:

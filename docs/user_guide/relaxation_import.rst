@@ -196,6 +196,15 @@ they describe the same atoms, with the k-point grid and cutoff that actually
 ran. The rendered ``.cell`` contains the **initial** structure, not the relaxed
 one, so that initial-versus-relaxed comparisons stay truthful.
 
+A short geometry iteration limit can require a convergence window that the
+output does not report or the loaded catalogue does not support. If the
+window is negative or MuFinder cannot reconstruct a valid pair,
+``Import complete`` warns that the rendered
+``.param`` omits ``GEOM_MAX_ITER`` and ``GEOM_CONVERGENCE_WIN``. You can still
+inspect the recovered limit on the read-only row. Downstream jobs can still
+inherit the cutoff and functional, and ``original_inputs/`` keeps any supplied
+``.param`` unchanged.
+
 Removing an import
 ------------------
 
