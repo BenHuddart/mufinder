@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFrame,
+    QGridLayout,
     QHeaderView,
     QLabel,
     QLayout,
@@ -41,6 +42,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizeGrip,
+    QSizePolicy,
     QStatusBar,
     QStyle,
     QStyleOptionHeader,
@@ -69,6 +73,7 @@ from mufinder.app.screen_utils import available_screen_area, clamp_to_screen
 from mufinder.app.selection_snapshot import SelectionSnapshotComboBox, resolve_target_keys
 from mufinder.app.theme import (
     mark_main_action,
+    reading_scroll_area,
     scaled_to_text,
     status_brush,
     use_square_top_table_corners,
@@ -192,14 +197,78 @@ def bind_delete_shortcuts(
 #: Qt's ``QWIDGETSIZE_MAX``, used to clear ``QMessageBox``'s fixed-size lock.
 _UNCONSTRAINED_WIDGET_SIZE = QSize(16_777_215, 16_777_215)
 _RESIZABLE_FILTER_PROPERTY = "mufinderResizableMessageBoxFilter"
+_MESSAGE_TEXT_SCROLL_NAME = "mufinderMessageTextScrollArea"
+
+#: The details toggle of a message box, closed and open (Qt's own reads ``Show Details...``).
+SHOW_DETAILS_TEXT = "Show details…"
+HIDE_DETAILS_TEXT = "Hide details"
+_DETAILS_TOGGLE_PROPERTY = "mufinderDetailsToggle"
+
+
+def _reserve_size_grip_margin(box: QMessageBox) -> int:
+    """Keep a resizable box's size grip below its bottom row; return any added margin."""
+
+    if not box.isSizeGripEnabled():
+        return 0
+    layout = box.layout()
+    grip = box.findChild(QSizeGrip)
+    if layout is None or grip is None:
+        return 0
+    margins = layout.contentsMargins()
+    grip_height = grip.sizeHint().height()
+    if grip.isVisible():
+        grip_height = max(grip_height, grip.height())
+    if margins.bottom() >= grip_height:
+        return 0
+    added = grip_height - margins.bottom()
+    margins.setBottom(grip_height)
+    layout.setContentsMargins(margins)
+    return added
 
 
 class _ResizableMessageBoxFilter(QObject):
-    """Undo ``QMessageBox``'s fixed-size lock after ``Show`` and Details toggles."""
+    """Manage a ``QMessageBox``'s sizing, grip clearance, details toggle and screen fit.
 
-    def __init__(self, box: QMessageBox) -> None:
+    Qt's ``QMessageBox`` re-locks ``minimumSize == maximumSize`` and snaps back
+    to its default width when shown and whenever its Details pane is toggled.
+    This filter releases that lock when resizing is enabled, reserves bottom
+    margin so the size grip never overlaps a button, keeps a user-chosen width
+    through Details toggles, names the Details toggle in MuFinder's words, and
+    keeps every box — even one whose main and informative text exceed a short
+    screen — inside the screen's available area with its buttons reachable.
+    """
+
+    def __init__(self, box: QMessageBox, *, resizable: bool) -> None:
         super().__init__(box)
+        self._box = box
+        self._resizable = resizable
         self._pending = False
+        self._settled = False
+        self._settling = False
+        self._settled_width: int | None = None
+        self._user_width: int | None = None
+        self._details_toggle: QPushButton | None = None
+
+    def enable_resizing(self) -> None:
+        self._resizable = True
+
+    def attach_details_toggle(self, toggle: QPushButton) -> None:
+        if self._details_toggle is toggle:
+            return
+        self._details_toggle = toggle
+        toggle.clicked.connect(self._after_toggle_press)
+        self.name_toggle()
+
+    def _details_open(self) -> bool:
+        view = self._box.findChild(QTextEdit)
+        holder = view.parentWidget() if view is not None else None
+        return holder is not None and not holder.isHidden()
+
+    def name_toggle(self) -> None:
+        if self._details_toggle is not None and shiboken6.isValid(self._details_toggle):
+            text = HIDE_DETAILS_TEXT if self._details_open() else SHOW_DETAILS_TEXT
+            self._details_toggle.setText(text)
+            self._details_toggle.setAccessibleName(text)
 
     def _unlock_text_edits(self, box: QMessageBox) -> None:
         for text_edit in box.findChildren(QTextEdit):
@@ -209,40 +278,261 @@ class _ResizableMessageBoxFilter(QObject):
             ):
                 text_edit.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
 
-    def _schedule_unlock(self, box: QMessageBox) -> None:
+    def _schedule_settle(self) -> None:
         if not self._pending:
             self._pending = True
-            QTimer.singleShot(0, self, lambda b=box: self._unlock(b))
+            QTimer.singleShot(0, self, self._settle)
 
-    def _unlock(self, box: QMessageBox) -> None:
-        self._pending = False
-        if not (shiboken6.isValid(self) and shiboken6.isValid(box)):
+    def _after_toggle_press(self) -> None:
+        self.name_toggle()
+        self._schedule_settle()
+
+    def _restore_user_width(self, box: QMessageBox) -> None:
+        if not self._resizable or self._user_width is None:
             return
-        self._unlock_text_edits(box)
+        target_width = self._user_width
+        screen = box.screen()
+        if screen is not None:
+            frame_w = box.frameGeometry().width() - box.width()
+            max_width = max(1, available_screen_area(screen).width() - frame_w)
+            target_width = min(target_width, max_width)
+        target_width = max(target_width, box.minimumWidth())
+        if box.width() != target_width:
+            box.resize(target_width, box.height())
+            layout = box.layout()
+            if layout is not None:
+                layout.activate()
+
+    def _make_message_text_scrollable(
+        self, box: QMessageBox, avail_width: int, room: int
+    ) -> QScrollArea | None:
+        existing = box.findChild(QScrollArea, _MESSAGE_TEXT_SCROLL_NAME)
+        if existing is not None:
+            return existing
+        grid = box.layout()
+        if not isinstance(grid, QGridLayout):
+            return None
+        labels = [
+            label
+            for name in ("qt_msgbox_label", "qt_msgbox_informativelabel")
+            if (label := box.findChild(QLabel, name)) is not None
+        ]
+        positions = [
+            grid.getItemPosition(index) for label in labels if (index := grid.indexOf(label)) >= 0
+        ]
+        if not positions:
+            return None
+        top_row = min(pos[0] for pos in positions)
+        bottom_row = max(pos[0] + pos[2] for pos in positions)
+        col = positions[0][1]
+        col_span = max(pos[3] for pos in positions)
+        text_width = max(label.width() for label in labels)
+        box_width = box.width()
+        area = reading_scroll_area(box)
+        area.setObjectName(_MESSAGE_TEXT_SCROLL_NAME)
+        area.setAccessibleName("Message")
+        area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        area.setMinimumHeight(min(3 * box.fontMetrics().lineSpacing(), max(1, room // 3)))
+        scroll_bar = area.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, area)
+        gutter = area.viewportMargins()
+        frame_w = box.frameGeometry().width() - box_width
+        non_text_w = max(0, box_width - text_width)
+        max_box_w = max(1, avail_width - frame_w)
+        max_area_w = max(1, max_box_w - non_text_w)
+        area.setMinimumWidth(
+            min(text_width + scroll_bar + gutter.left() + gutter.right(), max_area_w)
+        )
+        content = QWidget(area)
+        vbox = QVBoxLayout(content)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        if grid.verticalSpacing() >= 0:
+            vbox.setSpacing(grid.verticalSpacing())
+        for label in labels:
+            grid.removeWidget(label)
+            label.setParent(content)
+            label.setWordWrap(True)
+            vbox.addWidget(label)
+        vbox.addStretch(1)
+        area.setWidget(content)
+        grid.addWidget(area, top_row, col, bottom_row - top_row, col_span)
+        grid.setRowStretch(top_row, 1)
+        # Show the newly added scroll area immediately so layout.minimumSize() includes
+        # its minimum width on the very first pass instead of ignoring a hidden child.
+        if box.isVisible():
+            area.show()
+        return area
+
+    def _fit_screen_height(self, box: QMessageBox) -> None:
+        """Keep ``box`` no taller than the screen's available area."""
+
+        screen = box.screen()
+        if screen is None:
+            return
+        avail = available_screen_area(screen)
+        frame_h = box.frameGeometry().height() - box.height()
+        room = max(1, avail.height() - frame_h)
+
         layout = box.layout()
+        view = box.findChild(QTextEdit)
+        details_open = view is not None and self._details_open()
+        area = box.findChild(QScrollArea, _MESSAGE_TEXT_SCROLL_NAME)
+        if isinstance(layout, QGridLayout) and area is not None and layout.rowCount() > 3:
+            # Give the details row stretch only while open; a hidden row with stretch
+            # still claims vertical space in QGridLayout.
+            layout.setRowStretch(3, 1 if details_open else 0)
+        if area is not None and box.height() < room:
+            # After Qt's updateSize() collapses a scrolled message box down to the
+            # scroll area's minimum height, expand back up to the screen limit so
+            # the message text uses the available vertical room.
+            if layout is not None:
+                layout.activate()
+            content = area.widget()
+            viewport_w = area.viewport().width()
+            content_h = (
+                content.heightForWidth(viewport_w)
+                if content is not None and content.hasHeightForWidth() and viewport_w > 0
+                else (content.sizeHint().height() if content is not None else 0)
+            )
+            gutter = area.viewportMargins()
+            wanted_area_h = content_h + gutter.top() + gutter.bottom() + 2 * area.frameWidth()
+            extra = wanted_area_h - area.height()
+            if extra > 0:
+                box.resize(box.width(), min(room, box.height() + extra))
+                if layout is not None:
+                    layout.activate()
+
+        if max(box.height(), box.minimumHeight()) <= room:
+            return
+
         if layout is not None:
             layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        box.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+        if not self._resizable:
+            box.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+
+        if details_open and view is not None:
+            # The details scroll, so they give up height first, down to a few lines.
+            excess = max(box.height(), box.minimumHeight()) - room
+            lines = 3 * view.fontMetrics().lineSpacing()
+            current = max(view.minimumHeight(), view.height())
+            view.setMinimumHeight(max(lines, current - excess))
+
+        if layout is not None:
+            layout.activate()
+            height_for_width = layout.totalHeightForWidth(box.width())
+            if details_open and view is not None:
+                # totalHeightForWidth counts the details view at its preferred sizeHint;
+                # subtract what it can give up down to its minimumHeight.
+                spare_details = max(0, view.sizeHint().height() - view.minimumHeight())
+                needed = max(layout.minimumSize().height(), height_for_width - spare_details)
+            else:
+                needed = max(layout.minimumSize().height(), height_for_width)
+        else:
+            needed = box.minimumHeight()
+
+        if needed > room:
+            area = self._make_message_text_scrollable(box, avail.width(), room)
+            if isinstance(layout, QGridLayout) and area is not None and layout.rowCount() > 3:
+                layout.setRowStretch(3, 1 if details_open else 0)
+            if layout is not None:
+                layout.invalidate()
+                layout.activate()
+                min_size = layout.minimumSize()
+                needed = min_size.height()
+                frame_w = box.frameGeometry().width() - box.width()
+                max_box_w = max(1, avail.width() - frame_w)
+                box.setMinimumWidth(min(box.minimumWidth(), max(min_size.width(), 1), max_box_w))
+                target_w = min(max(box.width(), min_size.width()), max_box_w)
+                if target_w != box.width():
+                    box.resize(target_w, box.height())
+                    layout.activate()
+
+        box.setMinimumHeight(min(box.minimumHeight(), needed, room))
+        if box.height() > room:
+            box.resize(box.width(), room)
+            if layout is not None:
+                layout.activate()
+
+    def _settle(self) -> None:
+        self._pending = False
+        box = self._box
+        if not (shiboken6.isValid(self) and shiboken6.isValid(box)):
+            return
+        self._settling = True
+        try:
+            self.name_toggle()
+            added_margin = 0
+            if self._resizable:
+                added_margin = _reserve_size_grip_margin(box)
+                self._unlock_text_edits(box)
+                layout = box.layout()
+                if layout is not None:
+                    layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+                box.setMaximumSize(_UNCONSTRAINED_WIDGET_SIZE)
+                if added_margin > 0 and box.isVisible():
+                    box.resize(box.width(), box.height() + added_margin)
+            if box.isVisible():
+                self._restore_user_width(box)
+                self._fit_screen_height(box)
+                clamp_to_screen(box)
+                self._settled = True
+                self._settled_width = box.width()
+        finally:
+            self._settling = False
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
-        if isinstance(watched, QMessageBox):
-            kind = event.type()
-            if kind == QEvent.Type.Show:
-                self._schedule_unlock(watched)
-            elif kind == QEvent.Type.Resize and watched.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
-                self._schedule_unlock(watched)
-            elif kind == QEvent.Type.LayoutRequest:
+        if watched is not self._box:
+            return False
+        kind = event.type()
+        if kind == QEvent.Type.Show:
+            if self._resizable:
+                _reserve_size_grip_margin(watched)
+            self._schedule_settle()
+        elif kind == QEvent.Type.Resize:
+            if self._resizable and watched.maximumSize() != _UNCONSTRAINED_WIDGET_SIZE:
+                self._schedule_settle()
+            elif (
+                self._resizable
+                and self._settled
+                and not self._settling
+                and watched.isVisible()
+                and (self._user_width is not None or watched.width() != self._settled_width)
+            ):
+                self._user_width = watched.width()
+        elif kind == QEvent.Type.LayoutRequest:
+            if self._resizable:
                 self._unlock_text_edits(watched)
-                if watched.maximumSize() == _UNCONSTRAINED_WIDGET_SIZE:
-                    # While already unlocked (e.g. a user resize re-wraps informative
-                    # text), activate the layout directly so QMessageBox::event() does
-                    # not run updateSize() and snap the dialog back to a fixed size.
-                    layout = watched.layout()
-                    if layout is not None:
-                        layout.activate()
-                    return True
-                self._schedule_unlock(watched)
+            if watched.maximumSize() == _UNCONSTRAINED_WIDGET_SIZE:
+                # While already unlocked (e.g. a user resize re-wraps informative
+                # text, or a short screen put long text in a scroll area), activate
+                # the layout directly so QMessageBox::event() does not run
+                # updateSize() and snap the dialog back to a fixed size.
+                layout = watched.layout()
+                if layout is not None:
+                    layout.activate()
+                return True
+            if self._resizable:
+                self._schedule_settle()
+        elif kind in (QEvent.Type.Move, QEvent.Type.WindowActivate):
+            if self._settled and not self._settling and watched.isVisible():
+                screen = watched.screen()
+                if (
+                    screen is not None
+                    and watched.frameGeometry().height() > available_screen_area(screen).height()
+                ):
+                    self._schedule_settle()
         return False
+
+
+def _message_box_filter(box: QMessageBox, *, resizable: bool) -> _ResizableMessageBoxFilter:
+    existing = box.findChild(_ResizableMessageBoxFilter)
+    if existing is not None:
+        if resizable:
+            existing.enable_resizing()
+        return existing
+    event_filter = _ResizableMessageBoxFilter(box, resizable=resizable)
+    box.installEventFilter(event_filter)
+    box.setProperty(_RESIZABLE_FILTER_PROPERTY, True)
+    return event_filter
 
 
 def make_message_box_resizable(box: QMessageBox) -> QMessageBox:
@@ -250,84 +540,17 @@ def make_message_box_resizable(box: QMessageBox) -> QMessageBox:
 
     Qt's ``QMessageBox`` re-locks ``minimumSize == maximumSize`` when shown and
     whenever its Details pane is toggled; the installed filter releases that
-    lock afterwards so the size grip and window edges resize the dialog freely.
+    lock afterwards so the size grip and window edges resize the dialog freely,
+    keeps the size grip clear of the buttons, and keeps a user-chosen width
+    through Details toggles.
     """
 
     box.setSizeGripEnabled(True)
     box.setWindowFlag(Qt.WindowType.MSWindowsFixedSizeDialogHint, False)
-    if isinstance(box, QMessageBox) and not box.property(_RESIZABLE_FILTER_PROPERTY):
-        event_filter = _ResizableMessageBoxFilter(box)
-        box.installEventFilter(event_filter)
-        box.setProperty(_RESIZABLE_FILTER_PROPERTY, True)
+    if isinstance(box, QMessageBox):
+        _reserve_size_grip_margin(box)
+        _message_box_filter(box, resizable=True)
     return box
-
-
-#: The details toggle of a message box, closed and open (Qt's own reads ``Show Details...``).
-SHOW_DETAILS_TEXT = "Show details…"
-HIDE_DETAILS_TEXT = "Hide details"
-_DETAILS_TOGGLE_PROPERTY = "mufinderDetailsToggle"
-
-
-class _DetailsToggleFilter(QObject):
-    """Name a box's details toggle in MuFinder's words, and keep the open box on screen.
-
-    Qt names the toggle again each time it is pressed, and grows the box downwards
-    without moving it, so both are put right once Qt has finished: after the box is
-    shown and after each press.
-    """
-
-    def __init__(self, box: QMessageBox, toggle: QPushButton) -> None:
-        super().__init__(box)
-        self._box = box
-        self._toggle = toggle
-        toggle.clicked.connect(self._after_press)
-
-    def _details_open(self) -> bool:
-        view = self._box.findChild(QTextEdit)
-        holder = view.parentWidget() if view is not None else None
-        return holder is not None and not holder.isHidden()
-
-    def name_toggle(self) -> None:
-        if shiboken6.isValid(self._toggle):
-            text = HIDE_DETAILS_TEXT if self._details_open() else SHOW_DETAILS_TEXT
-            self._toggle.setText(text)
-            self._toggle.setAccessibleName(text)
-
-    def _settle(self) -> None:
-        if not (shiboken6.isValid(self) and shiboken6.isValid(self._box)):
-            return
-        self.name_toggle()
-        if self._box.isVisible():
-            self._fit_screen_height()
-            clamp_to_screen(self._box)
-
-    def _fit_screen_height(self) -> None:
-        """Let the box be no taller than the screen: the details give up the height."""
-
-        box = self._box
-        screen = box.screen()
-        if screen is None:
-            return
-        frame = box.frameGeometry().height() - box.height()
-        room = available_screen_area(screen).height() - frame
-        excess = box.minimumHeight() - room
-        view = box.findChild(QTextEdit)
-        if excess <= 0 or view is None or not self._details_open():
-            return
-        # The details scroll, so they shrink, down to a few lines; the box follows.
-        lines = 3 * view.fontMetrics().lineSpacing()
-        view.setMinimumHeight(max(lines, view.minimumHeight() - excess))
-        box.setMinimumHeight(max(room, box.minimumHeight() - excess))
-
-    def _after_press(self) -> None:
-        self.name_toggle()
-        # Qt resizes the box after the press; keep it on screen once it has.
-        QTimer.singleShot(0, self, self._settle)
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API.
-        if watched is self._box and event.type() == QEvent.Type.Show:
-            QTimer.singleShot(0, self, self._settle)
-        return False
 
 
 def set_message_box_details(box: QMessageBox, text: str) -> None:
@@ -336,8 +559,9 @@ def set_message_box_details(box: QMessageBox, text: str) -> None:
     The toggle reads ``Show details…`` and ``Hide details``. It is never the
     default button, so Enter presses the box's default from it and Space opens
     and closes the details. The details wrap at the box's width and scroll in an
-    area of bounded height; the box can be resized, and opening the details
-    never takes it past the screen's available area.
+    area of bounded height; the box can be resized, keeps a user-chosen width
+    through toggles, and never opens or expands taller than the screen's
+    available area.
     """
 
     before = set(box.buttons())
@@ -350,10 +574,9 @@ def set_message_box_details(box: QMessageBox, text: str) -> None:
     if not isinstance(toggle, QPushButton):
         return
     toggle.setAutoDefault(False)
-    details_filter = _DetailsToggleFilter(box, toggle)
-    box.installEventFilter(details_filter)
+    box_filter = _message_box_filter(box, resizable=True)
+    box_filter.attach_details_toggle(toggle)
     box.setProperty(_DETAILS_TOGGLE_PROPERTY, True)
-    details_filter.name_toggle()
 
 
 def _message_box(
@@ -380,6 +603,8 @@ def _message_box(
             informative.setTextFormat(Qt.TextFormat.PlainText)
     if detailed_text:
         set_message_box_details(box, detailed_text)
+    else:
+        _message_box_filter(box, resizable=False)
     return box
 
 

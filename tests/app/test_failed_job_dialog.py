@@ -8,8 +8,9 @@ from uuid import uuid4
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractScrollArea, QLabel
+from PySide6.QtWidgets import QAbstractScrollArea, QLabel, QToolButton
 
+from mufinder.app import failed_job_dialog as failed_job_dialog_module
 from mufinder.app.failed_job_dialog import (
     CAUSES_SHOWN,
     JOB_LINES_IN_ALL,
@@ -18,6 +19,7 @@ from mufinder.app.failed_job_dialog import (
     FailedJobDialog,
     failure_title,
 )
+from mufinder.app.theme import THEME_LIGHT, apply_theme
 from mufinder.domain.cluster import SLURM_MEMORY_FIELD
 from mufinder.services.failure_diagnosis import FailedJobReport, out_of_memory_steps
 
@@ -480,3 +482,89 @@ def test_a_fact_label_is_level_with_the_first_line_of_a_wrapped_value(qapp) -> N
         name.alignment() & Qt.AlignmentFlag.AlignTop
     )
     dialog.close()
+
+
+class _GnomeToolButton(QToolButton):
+    """A tool button that, as under the GTK platform theme, clicks itself on Enter."""
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
+def test_enter_on_details_toggle_presses_close_even_under_gtk_button_keys(
+    restore_app_theme, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_theme(restore_app_theme, THEME_LIGHT)
+    monkeypatch.setattr(failed_job_dialog_module, "QToolButton", _GnomeToolButton)
+
+    dialog = _dialog([_report(details=_DETAILS)])
+    dialog.show()
+    restore_app_theme.processEvents()
+    try:
+        assert dialog.details_toggle is not None
+        dialog.details_toggle.setFocus()
+        QTest.keyClick(dialog.details_toggle, Qt.Key.Key_Space)
+        restore_app_theme.processEvents()
+        assert dialog.details_toggle.isChecked()
+        assert dialog.details_view.isVisible()
+
+        QTest.keyClick(dialog.details_toggle, Qt.Key.Key_Return)
+        restore_app_theme.processEvents()
+        assert not dialog.isVisible()
+        assert dialog.result() == FailedJobDialog.DialogCode.Rejected
+        # Enter pressed Close rather than toggling Details back closed.
+        assert dialog.details_toggle.isChecked()
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("reports", "screen_height"),
+    [
+        ([_report(facts=_LONG_FACTS * 40, details=_DETAILS)], 400),
+        (_many_causes(), 320),
+    ],
+    ids=["tall-single-job", "many-jobs-short-screen"],
+)
+def test_a_tall_dialog_opens_no_taller_than_the_screen(
+    qapp, monkeypatch: pytest.MonkeyPatch, reports, screen_height: int
+) -> None:
+    screen = _ShortScreen()
+    screen.height = screen_height
+    monkeypatch.setattr(FailedJobDialog, "screen", lambda _self: screen)
+
+    dialog = _dialog(reports)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert dialog.frameGeometry().height() <= screen_height
+        close_rect = QRect(
+            dialog.close_button.mapTo(dialog, QPoint(0, 0)), dialog.close_button.size()
+        )
+        assert dialog.rect().contains(close_rect)
+    finally:
+        dialog.close()
+
+
+def test_toggling_details_keeps_a_user_chosen_width(qapp) -> None:
+    dialog = _dialog([_long_report(details=_DETAILS)])
+    dialog.show()
+    qapp.processEvents()
+    try:
+        wider = dialog.width() + 180
+        dialog.resize(wider, dialog.height())
+        qapp.processEvents()
+
+        assert dialog.details_toggle is not None
+        dialog.details_toggle.click()
+        qapp.processEvents()
+        assert dialog.width() == wider
+
+        dialog.details_toggle.click()
+        qapp.processEvents()
+        assert dialog.width() == wider
+    finally:
+        dialog.close()
