@@ -734,8 +734,15 @@ class MagneticComponentDialog(QDialog):
         layout.addWidget(self._scroll_area, 1)
 
         self._button_box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            self,
         )
+        ok_button = self._button_box.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setText(
+                "Save component" if self._editing_component_id is not None else "Add component"
+            )
+            ok_button.setDefault(True)
         self._button_box.accepted.connect(self.accept)
         self._button_box.rejected.connect(self.reject)
         layout.addWidget(self._button_box)

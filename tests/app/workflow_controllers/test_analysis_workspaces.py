@@ -132,11 +132,13 @@ def warnings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 def _name(monkeypatch: pytest.MonkeyPatch, name: str, accepted: bool = True) -> list[str]:
     defaults: list[str] = []
 
-    def get_text(_parent, _title, _label, _mode, default):
-        defaults.append(default)
+    def _prompt(_parent, title, _label, *, accept_label, text="", **_kwargs):
+        assert title == "Create analysis workspace"
+        assert accept_label == "Create workspace"
+        defaults.append(text)
         return name, accepted
 
-    monkeypatch.setattr(controller_module.QInputDialog, "getText", get_text)
+    monkeypatch.setattr(controller_module.workflow_table_utils, "prompt_text", _prompt)
     return defaults
 
 

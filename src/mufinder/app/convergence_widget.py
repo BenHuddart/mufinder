@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
 from mufinder.app.convergence_types import CUTOFF_KEY_CODEC, CUTOFF_RANGE_EV
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.sweep_convergence_widget import GeneratorCountLabel, SweepConvergenceWidget
+from mufinder.app.workflow_table_utils import reserve_button_width
 from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.text import plural
 from mufinder.domain.workflows import stage_spec
 from mufinder.castep_io.gui_metadata import infer_task
 
@@ -70,11 +72,28 @@ class CutoffRangeDialog(QDialog):
         self._step.setRange(1.0, 5000.0)
         self._step.setValue(step)
 
-        self._count = GeneratorCountLabel(("cutoff", "cutoffs"), listed, self)
-
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
+        )
+        ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setText("Generate cutoffs")
+            ok_button.setDefault(True)
+            reserve_button_width(ok_button, "Generate cutoffs", "Generate 9999 cutoffs")
+
+        def _update_accept_button(count: int | None) -> None:
+            if ok_button is None:
+                return
+            ok_button.setText(
+                f"Generate {plural(count, 'cutoff')}" if count else "Generate cutoffs"
+            )
+
+        self._count = GeneratorCountLabel(
+            ("cutoff", "cutoffs"),
+            listed,
+            self,
+            on_new_count=_update_accept_button,
         )
 
         layout = QVBoxLayout(self)

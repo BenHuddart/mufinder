@@ -8,6 +8,7 @@ import gc
 import math
 import re
 import subprocess
+import textwrap
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
@@ -816,6 +817,393 @@ def test_message_box_details_go_through_the_shared_home() -> None:
     assert not offenders, (
         f"Message box details set directly at {offenders}. Use "
         "workflow_table_utils.set_message_box_details."
+    )
+
+
+#: Dialog classes in ``src/mufinder/app/`` that build a ``QDialogButtonBox`` with
+#: ``StandardButton.Ok`` and intentionally keep ``OK``: pure value-entry editors
+#: and the five settings-like dialog families. Every other dialog class that adds
+#: ``StandardButton.Ok`` to a ``QDialogButtonBox`` must rename it to its action.
+VALUE_DIALOGS_KEEP_OK: dict[str, str] = {
+    "AtomPhaseDialog": "Value-entry dialog (Per-atom phases); edits per-atom phase offsets.",
+    "BlockParameterDialog": "Value-entry dialog; edits one CASTEP %BLOCK parameter value.",
+    "ClusterSetupDialog": "Settings dialog (Remote cluster connections); edits cluster profiles.",
+    "ContactShellDialog": "Value-entry dialog (Contact shell); edits contact-shell parameters.",
+    "HubbardUDialog": "Value-entry dialog (Hubbard U); edits per-species Hubbard U values.",
+    "MagneticFieldConfigureDialog": (
+        "Settings dialog (Configure Magnetic Fields); edits field calculation settings."
+    ),
+    "ParameterDialog": "Settings dialog (Configure … parameters); edits CASTEP workflow parameters.",
+    "ProjectDefaultsDialog": (
+        "Settings dialog (Project defaults); edits project-wide default settings."
+    ),
+    "QBasisDialog": "Value-entry dialog (Edit propagation-vector basis); edits q-basis vectors.",
+    "TemplateEditorDialog": "Settings dialog (Job script template); edits one cluster template.",
+}
+
+_STATIC_INPUT_DIALOG_METHODS = frozenset({"getText", "getItem"})
+_PROMPT_TEXT_HOME = "src/mufinder/app/workflow_table_utils.py"
+
+
+def _root_attr_name(node: ast.AST) -> str | None:
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _is_dialog_button_box_ok(node: ast.AST) -> bool:
+    """Return whether ``node`` references ``QDialogButtonBox.StandardButton.Ok`` (or a bitmask with it)."""
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_dialog_button_box_ok(node.left) or _is_dialog_button_box_ok(node.right)
+    if not isinstance(node, ast.Attribute) or node.attr != "Ok":
+        return False
+    if _root_attr_name(node.value) == "QMessageBox":
+        return False
+    if isinstance(node.value, ast.Attribute) and node.value.attr == "StandardButton":
+        return True
+    return isinstance(node.value, ast.Name) and node.value.id in {
+        "StandardButton",
+        "QDialogButtonBox",
+    }
+
+
+def _is_ok_button_lookup(node: ast.AST) -> bool:
+    """Return whether ``node`` is ``<box>.button(...StandardButton.Ok)``."""
+
+    if not isinstance(node, ast.Call):
+        return False
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "button":
+        return False
+    return bool(node.args) and _is_dialog_button_box_ok(node.args[0])
+
+
+def _walk_without_nested_classes(root: ast.AST) -> Iterator[ast.AST]:
+    """Yield AST nodes under ``root`` without descending into nested ``ClassDef`` bodies."""
+
+    stack: list[ast.AST] = list(ast.iter_child_nodes(root))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _class_builds_button_box_with_ok(cls: ast.ClassDef) -> bool:
+    for node in _walk_without_nested_classes(cls):
+        if not isinstance(node, ast.Call):
+            continue
+        called = _called_name(node)
+        if called == "QDialogButtonBox":
+            args = list(node.args) + [kw.value for kw in node.keywords if kw.arg == "buttons"]
+            if any(_is_dialog_button_box_ok(arg) for arg in args):
+                return True
+        elif called in {"addButton", "setStandardButtons"} and node.args:
+            if _is_dialog_button_box_ok(node.args[0]):
+                return True
+    return False
+
+
+def _class_renames_ok_button(cls: ast.ClassDef) -> bool:
+    self_ok_attrs: set[str] = set()
+    method_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for node in _walk_without_nested_classes(cls):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            method_nodes.append(node)
+        if isinstance(node, ast.Assign) and _is_ok_button_lookup(node.value):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                ):
+                    self_ok_attrs.add(target.attr)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and node.value is not None
+            and _is_ok_button_lookup(node.value)
+            and isinstance(node.target, ast.Attribute)
+            and isinstance(node.target.value, ast.Name)
+            and node.target.value.id == "self"
+        ):
+            self_ok_attrs.add(node.target.attr)
+
+    for method in method_nodes:
+        local_ok_vars: set[str] = set()
+        for node in _walk_without_nested_classes(method):
+            if isinstance(node, ast.Assign) and _is_ok_button_lookup(node.value):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        local_ok_vars.add(target.id)
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and node.value is not None
+                and _is_ok_button_lookup(node.value)
+                and isinstance(node.target, ast.Name)
+            ):
+                local_ok_vars.add(node.target.id)
+            elif (
+                isinstance(node, ast.NamedExpr)
+                and _is_ok_button_lookup(node.value)
+                and isinstance(node.target, ast.Name)
+            ):
+                local_ok_vars.add(node.target.id)
+
+        for node in _walk_without_nested_classes(method):
+            if not isinstance(node, ast.Call):
+                continue
+            if not isinstance(node.func, ast.Attribute) or node.func.attr != "setText":
+                continue
+            receiver = node.func.value
+            if _is_ok_button_lookup(receiver):
+                return True
+            if isinstance(receiver, ast.Name) and receiver.id in local_ok_vars:
+                return True
+            if (
+                isinstance(receiver, ast.Attribute)
+                and isinstance(receiver.value, ast.Name)
+                and receiver.value.id == "self"
+                and receiver.attr in self_ok_attrs
+            ):
+                return True
+    return False
+
+
+def _dialog_ok_button_findings(
+    trees: Mapping[str, ast.Module],
+    keep_ok: Mapping[str, str],
+) -> tuple[list[str], list[str]]:
+    """Return ``(offenders, stale)`` for dialogs keeping ``QDialogButtonBox`` ``OK``."""
+
+    class_records: list[tuple[str, ast.ClassDef, bool, bool]] = []
+    bases_by_name: dict[str, set[str]] = {}
+    builds_ok_by_name: dict[str, bool] = {}
+    renames_ok_by_name: dict[str, bool] = {}
+
+    for rel, tree in trees.items():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            builds_ok = _class_builds_button_box_with_ok(node)
+            renames_ok = _class_renames_ok_button(node)
+            class_records.append((rel, node, builds_ok, renames_ok))
+            bases = {
+                base_name for base in node.bases if (base_name := _simple_name(base)) is not None
+            }
+            bases_by_name.setdefault(node.name, set()).update(bases)
+            builds_ok_by_name[node.name] = builds_ok_by_name.get(node.name, False) or builds_ok
+            renames_ok_by_name[node.name] = renames_ok_by_name.get(node.name, False) or renames_ok
+
+    def _ancestors(name: str) -> set[str]:
+        seen: set[str] = set()
+        queue = list(bases_by_name.get(name, ()))
+        while queue:
+            current = queue.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            queue.extend(bases_by_name.get(current, ()))
+        return seen
+
+    def _inherits_rename(name: str, self_renames: bool) -> bool:
+        return self_renames or any(renames_ok_by_name.get(base, False) for base in _ancestors(name))
+
+    def _inherits_keep_ok(name: str) -> bool:
+        return name in keep_ok or any(base in keep_ok for base in _ancestors(name))
+
+    offenders: list[str] = []
+    for rel, cls, builds_ok, renames_ok in class_records:
+        if not builds_ok:
+            continue
+        if _inherits_rename(cls.name, renames_ok) or _inherits_keep_ok(cls.name):
+            continue
+        offenders.append(f"{rel}:{cls.lineno} ({cls.name})")
+
+    stale: list[str] = []
+    for name in sorted(keep_ok):
+        if name not in builds_ok_by_name:
+            stale.append(f"{name}: class not found in src/mufinder/app")
+        elif not builds_ok_by_name[name] and not any(
+            builds_ok_by_name.get(base, False) for base in _ancestors(name)
+        ):
+            stale.append(f"{name}: no longer builds a QDialogButtonBox with StandardButton.Ok")
+        elif _inherits_rename(name, renames_ok_by_name.get(name, False)):
+            stale.append(f"{name}: renames StandardButton.Ok and no longer keeps OK")
+    return sorted(offenders), stale
+
+
+def _static_input_dialog_findings(trees: Mapping[str, ast.Module]) -> list[str]:
+    """Return calls to static ``QInputDialog.getText`` / ``getItem`` outside the shared prompt helper."""
+
+    offenders: list[str] = []
+    for rel, tree in trees.items():
+        if rel == _PROMPT_TEXT_HOME:
+            continue
+        input_dialog_names = {"QInputDialog"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name == "QInputDialog":
+                        input_dialog_names.add(alias.asname or alias.name)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if (
+                not isinstance(node.func, ast.Attribute)
+                or node.func.attr not in _STATIC_INPUT_DIALOG_METHODS
+            ):
+                continue
+            receiver = node.func.value
+            if (isinstance(receiver, ast.Name) and receiver.id in input_dialog_names) or (
+                isinstance(receiver, ast.Attribute) and receiver.attr == "QInputDialog"
+            ):
+                offenders.append(f"{rel}:{node.lineno} (QInputDialog.{node.func.attr})")
+    return sorted(offenders)
+
+
+def test_dialog_ok_button_rule_catches_unlisted_ok_honours_inheritance_and_flags_stale() -> None:
+    trees = {
+        "src/mufinder/app/sample.py": _parse(
+            textwrap.dedent(
+                """\
+                class ActionDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(
+                            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+                        )
+
+                class StandardButtonsActionDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox()
+                        buttons.setStandardButtons(QDialogButtonBox.StandardButton.Ok)
+
+                class DirectRenameDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(
+                            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+                        )
+                        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Run")
+
+                class AttrRenameDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox()
+                        buttons.addButton(QDialogButtonBox.StandardButton.Ok)
+                        self._ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+                    def _label(self):
+                        self._ok.setText("Apply")
+
+                class ValueBaseDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(
+                            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+                        )
+
+                class LookupOnlyWidget(QWidget):
+                    def tweak(self, dialog):
+                        box = dialog.findChild(QDialogButtonBox)
+                        box.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+
+                class CloseOnlyDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+                """
+            )
+        ),
+        "src/mufinder/app/subclasses.py": _parse(
+            textwrap.dedent(
+                """\
+                class ValueChildDialog(ValueBaseDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+
+                class RenamedChildDialog(DirectRenameDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+                """
+            )
+        ),
+    }
+    keep_ok = {
+        "ValueBaseDialog": "Value dialog.",
+        "DirectRenameDialog": "Stale because renamed.",
+        "CloseOnlyDialog": "Stale because no Ok button.",
+        "MissingDialog": "Stale because deleted.",
+    }
+    offenders, stale = _dialog_ok_button_findings(trees, keep_ok)
+    assert offenders == [
+        "src/mufinder/app/sample.py:1 (ActionDialog)",
+        "src/mufinder/app/sample.py:7 (StandardButtonsActionDialog)",
+    ]
+    assert stale == [
+        "CloseOnlyDialog: no longer builds a QDialogButtonBox with StandardButton.Ok",
+        "DirectRenameDialog: renames StandardButton.Ok and no longer keeps OK",
+        "MissingDialog: class not found in src/mufinder/app",
+    ]
+
+
+def test_action_dialogs_name_their_accept_button_instead_of_ok() -> None:
+    """Every action dialog with ``StandardButton.Ok`` renames it; only value/settings dialogs keep ``OK``."""
+
+    offenders, stale = _dialog_ok_button_findings(_app_module_trees(), VALUE_DIALOGS_KEEP_OK)
+    assert not offenders, (
+        "Dialog(s) keep QDialogButtonBox StandardButton.Ok without naming their action: "
+        f"{offenders}. Rename the Ok button with button(StandardButton.Ok).setText(...) "
+        "or, for a pure value-entry or settings dialog, list it in VALUE_DIALOGS_KEEP_OK."
+    )
+    assert not stale, f"Stale VALUE_DIALOGS_KEEP_OK entries: {stale}"
+
+
+def test_static_input_dialog_rule_catches_get_text_and_get_item_outside_shared_helper() -> None:
+    trees = {
+        "src/mufinder/app/bad.py": _parse(
+            textwrap.dedent(
+                """\
+                from PySide6.QtWidgets import QInputDialog as InputBox
+                def ask(parent):
+                    QInputDialog.getText(parent, "Title", "Label")
+                    InputBox.getItem(parent, "Pick", "Item", ["a"])
+                """
+            )
+        ),
+        "src/mufinder/app/ok.py": _parse(
+            textwrap.dedent(
+                '''\
+                """Not ``QInputDialog.getItem``, which keeps OK."""
+                def ask(parent):
+                    return workflow_table_utils.prompt_text(
+                        parent, "Rename site", "Name", accept_label="Rename"
+                    )
+                '''
+            )
+        ),
+        _PROMPT_TEXT_HOME: _parse(
+            textwrap.dedent(
+                """\
+                def prompt_text(parent):
+                    return QInputDialog.getText(parent, "Title", "Label")
+                """
+            )
+        ),
+    }
+    assert _static_input_dialog_findings(trees) == [
+        "src/mufinder/app/bad.py:3 (QInputDialog.getText)",
+        "src/mufinder/app/bad.py:4 (QInputDialog.getItem)",
+    ]
+
+
+def test_text_prompts_go_through_the_shared_helper() -> None:
+    """Forbid static ``QInputDialog.getText`` / ``getItem`` in ``src/mufinder/app/``.
+
+    Static Qt input dialogs keep ``OK`` as their accept button; ask through
+    ``workflow_table_utils.prompt_text`` (or a dedicated dialog) with an
+    action-named accept button instead.
+    """
+
+    offenders = _static_input_dialog_findings(_app_module_trees())
+    assert not offenders, (
+        f"Static QInputDialog.getText/getItem found at {offenders}. Use "
+        "workflow_table_utils.prompt_text with an action-named accept_label instead."
     )
 
 

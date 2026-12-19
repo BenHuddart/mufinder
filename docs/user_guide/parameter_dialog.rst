@@ -116,7 +116,7 @@ The table opens with the parameters the workflow shows by default and any you
 have added to the row. ``+ Add parameter`` opens ``Add advanced parameters``,
 which lists the other parameters the workflow allows, grouped by kind, with a
 description beside each and a search box above. Tick one or more and click
-``OK``; a parameter you have not set before starts at its default. The button is disabled when
+``Add <N> parameters``; a parameter you have not set before starts at its default. The button is disabled when
 there is nothing left to add.
 
 A parameter you added has a remove button beside its value. Removing it takes

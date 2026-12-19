@@ -305,33 +305,49 @@ def test_cutoff_range_dialog_has_no_replace_box(qapp) -> None:
 
 
 @pytest.mark.parametrize(
-    ("listed", "expected"),
+    ("listed", "expected", "expected_button"),
     [
-        ((), "Adds 3 cutoffs."),
-        ((200.0, 330.0), "Adds 2 cutoffs; 1 is already listed."),
-        ((300.0, 330.0), "Adds 1 cutoff; 2 are already listed."),
-        ((300.0, 330.0, 360.0, 400.0), "Adds nothing: 3 cutoffs are already listed."),
+        ((), "Adds 3 cutoffs.", "Generate 3 cutoffs"),
+        ((200.0, 330.0), "Adds 2 cutoffs; 1 is already listed.", "Generate 2 cutoffs"),
+        ((300.0, 330.0), "Adds 1 cutoff; 2 are already listed.", "Generate 1 cutoff"),
+        (
+            (300.0, 330.0, 360.0, 400.0),
+            "Adds nothing: 3 cutoffs are already listed.",
+            "Generate cutoffs",
+        ),
     ],
 )
-def test_cutoff_range_dialog_counts_new_and_listed_cutoffs(qapp, listed, expected) -> None:
+def test_cutoff_range_dialog_counts_new_and_listed_cutoffs(
+    qapp, listed, expected, expected_button
+) -> None:
     dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=listed)
+    ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
 
     assert dialog._count.text() == expected
     assert dialog._count.accessibleName() == expected
+    assert ok_button is not None
+    assert ok_button.text() == expected_button
+    assert ok_button.isDefault() is True
 
 
 def test_cutoff_range_dialog_count_follows_the_fields(qapp) -> None:
     dialog = CutoffRangeDialog({"start": 300.0, "stop": 360.0, "step": 30.0}, listed=(300.0,))
+    ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert ok_button is not None
+    assert ok_button.text() == "Generate 2 cutoffs"
 
     dialog._stop.setText("300")
     assert dialog._count.text() == "Adds nothing: 1 cutoff is already listed."
+    assert ok_button.text() == "Generate cutoffs"
 
     dialog._stop.setText("420")
     assert dialog._count.text() == "Adds 4 cutoffs; 1 is already listed."
+    assert ok_button.text() == "Generate 4 cutoffs"
 
     dialog._stop.setText("200")
     assert dialog._count.text() == "Stop must be greater than or equal to start."
     assert dialog._count.accessibleName() == dialog._count.text()
+    assert ok_button.text() == "Generate cutoffs"
 
 
 def test_convergence_widget_generator_counts_the_listed_cutoffs(
@@ -1637,14 +1653,19 @@ def test_a_generator_dialog_keeps_one_size_and_shows_every_count_message_whole(
         )
     dialog.show()
     label = dialog._count
+    cancel_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Cancel)
+    assert cancel_button is not None
     sizes = set()
+    cancel_positions = set()
     for show in _COUNT_MESSAGES[kind]:
         show(label)
         size, whole, inside = _count_layout(dialog, label, qapp)
         sizes.add((size.width(), size.height()))
+        cancel_positions.add(cancel_button.geometry().x())
         assert whole, label.text()
         assert inside, label.text()
     assert len(sizes) == 1
+    assert len(cancel_positions) == 1
     dialog.close()
 
 

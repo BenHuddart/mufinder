@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QDialog,
+    QDialogButtonBox,
     QLabel,
     QMessageBox,
     QScrollArea,
@@ -1021,7 +1022,8 @@ def test_magnetic_texture_dialog_atom_target_selection_and_zero_atom_rejection(
 
 
 def test_magnetic_texture_dialog_uses_unit_suffix_and_sentence_case_headings(qapp) -> None:
-    dialog = MagneticTextureDialog(coo_structure())
+    structure = coo_structure()
+    dialog = MagneticTextureDialog(structure)
 
     labels = {label.text() for label in dialog.findChildren(QLabel)}
     assert "Add magnetic texture" in labels
@@ -1032,4 +1034,21 @@ def test_magnetic_texture_dialog_uses_unit_suffix_and_sentence_case_headings(qap
         "Bloch",
         "Néel",
     ]
+    add_buttons = dialog.findChild(QDialogButtonBox)
+    assert add_buttons is not None
+    add_ok = add_buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert add_ok is not None
+    assert add_ok.text() == "Add texture"
+    assert add_ok.isDefault() is True
+    q_basis = dialog.q_basis_vectors()
+    component = dialog.component(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)), q_basis)
     dialog.close()
+
+    edit_dialog = MagneticTextureDialog(structure, component=component)
+    edit_buttons = edit_dialog.findChild(QDialogButtonBox)
+    assert edit_buttons is not None
+    edit_ok = edit_buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert edit_ok is not None
+    assert edit_ok.text() == "Save texture"
+    assert edit_ok.isDefault() is True
+    edit_dialog.close()

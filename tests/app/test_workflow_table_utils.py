@@ -521,6 +521,100 @@ def test_confirm_destructive_puts_a_long_list_behind_show_details(qapp, monkeypa
     }
 
 
+def test_prompt_text_names_accept_button_supports_echo_mode_and_keys(
+    restore_app_theme, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QPushButton
+
+    from mufinder.app.theme import apply_theme
+    from mufinder.app.workflow_table_utils import _TextPromptDialog, prompt_text
+    from tests.support.qt import open_and_take_focus, press_key
+
+    apply_theme(restore_app_theme, "light")
+
+    # Accepted with initial text edited, password echo mode, Enter accepts, Escape cancels.
+    dialog = _TextPromptDialog(
+        None,
+        "SCARF password",
+        "Enter SCARF password:",
+        accept_label="Connect",
+        text="initial",
+        echo_mode=QLineEdit.EchoMode.Password,
+    )
+    ok_button = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert ok_button is not None
+    assert ok_button.text() == "Connect"
+    assert ok_button.isDefault() is True
+    assert dialog._input.echoMode() == QLineEdit.EchoMode.Password
+    assert dialog._input.text() == "initial"
+    assert dialog._input.selectedText() == "initial"
+
+    # A helper button added to the dialog does not steal Enter from the default accept button.
+    helper = QPushButton("Help", dialog)
+    dialog.layout().insertWidget(1, helper)
+    open_and_take_focus(dialog)
+    try:
+        helper.setFocus()
+        restore_app_theme.processEvents()
+        assert ok_button.isDefault() is True
+        press_key(Qt.Key.Key_Return)
+        assert dialog.result() == QDialog.DialogCode.Accepted
+    finally:
+        dialog.close()
+
+    # Escape cancels.
+    escape_dialog = _TextPromptDialog(
+        None, "Rename site", "Name:", accept_label="Rename", text="site 1"
+    )
+    open_and_take_focus(escape_dialog)
+    try:
+        press_key(Qt.Key.Key_Escape)
+        assert escape_dialog.result() == QDialog.DialogCode.Rejected
+    finally:
+        escape_dialog.close()
+
+    # Module-level prompt_text returns (text, True) on accept and ("", False) on cancel.
+    def _accept_exec(dlg: _TextPromptDialog) -> int:
+        assert dlg.windowTitle() == "Create analysis workspace"
+        assert dlg._buttons.button(QDialogButtonBox.StandardButton.Ok).text() == "Create workspace"
+        dlg._input.setText("My workspace")
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(_TextPromptDialog, "exec", _accept_exec)
+    assert prompt_text(
+        None,
+        "Create analysis workspace",
+        "Workspace name",
+        accept_label="Create workspace",
+        text="default",
+    ) == ("My workspace", True)
+
+    monkeypatch.setattr(_TextPromptDialog, "exec", lambda _dlg: int(QDialog.DialogCode.Rejected))
+    assert prompt_text(
+        None,
+        "Rename site",
+        "Name:",
+        accept_label="Rename",
+        text="site 1",
+    ) == ("", False)
+
+
+def test_reserve_button_width_keeps_button_width_stable(qapp) -> None:
+    from PySide6.QtWidgets import QPushButton
+
+    from mufinder.app.workflow_table_utils import reserve_button_width
+
+    button = QPushButton("Generate cutoffs")
+    reserve_button_width(button, "Generate cutoffs", "Generate 9999 cutoffs")
+    width_initial = button.minimumWidth()
+    assert width_initial >= button.sizeHint().width()
+
+    button.setText("Generate 1 cutoff")
+    assert button.minimumWidth() == width_initial
+    button.setText("Generate 123 cutoffs")
+    assert button.sizeHint().width() <= width_initial
+
+
 def _long_details() -> str:
     sentence = "The scheduler refused the job because /scratch/user/" + "very_long_folder_" * 12
     return "\n".join(f"{index}: {sentence} and gave no further reason." for index in range(300))

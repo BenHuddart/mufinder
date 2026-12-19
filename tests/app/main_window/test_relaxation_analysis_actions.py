@@ -68,7 +68,9 @@ def window(qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MainWindow:
     window = MainWindow()
     assert window.open_project(document.project_root)
     monkeypatch.setattr(
-        controller_module.QInputDialog, "getText", lambda *args, **kwargs: ("Sites", True)
+        controller_module.workflow_table_utils,
+        "prompt_text",
+        lambda *args, **kwargs: ("Sites", True),
     )
     return window
 

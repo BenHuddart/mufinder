@@ -1449,10 +1449,30 @@ def test_add_parameter_search_hides_empty_groups_and_returns_checked_names(qapp)
     assert visible_groups == ["Input and output"]
 
     picker._search.setText("")
+    picker.show()
+    qapp.processEvents()
+    buttons = picker.findChild(QDialogButtonBox)
+    assert buttons is not None
+    ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+    assert ok_button is not None and cancel_button is not None
+    cancel_x_initial = cancel_button.geometry().x()
+    assert ok_button.text() == "Add parameters"
+    assert ok_button.isDefault() is True
+    assert ok_button.isEnabled() is True
+
     tree.topLevelItem(0).child(2).setCheckState(0, Qt.CheckState.Checked)
+    qapp.processEvents()
+    assert ok_button.text() == "Add 1 parameter"
+    assert cancel_button.geometry().x() == cancel_x_initial
+
     tree.topLevelItem(2).child(0).setCheckState(0, Qt.CheckState.Checked)
+    qapp.processEvents()
+    assert ok_button.text() == "Add 2 parameters"
+    assert cancel_button.geometry().x() == cancel_x_initial
 
     assert picker.selected_names() == ("zeta_count", "output_level")
+    picker.close()
 
 
 def test_add_parameter_rows_fit_the_check_box_and_the_wrapped_description(qapp) -> None:

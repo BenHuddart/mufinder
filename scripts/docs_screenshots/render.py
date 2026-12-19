@@ -800,7 +800,7 @@ def cluster_and_pin(window: MainWindow, charge_state: str, name: str) -> None:
     window._set_active_route("muon_relaxations")
     relaxations._charge_tabs.setCurrentWidget(relaxations._table_for_charge_state(charge_state))
     relaxations._active_table().selectAll()
-    when_modal("QInputDialog", lambda dialog: (dialog.setTextValue(name), dialog.accept()))
+    when_modal("_TextPromptDialog", lambda dialog: (dialog._input.setText(name), dialog.accept()))
     relaxations._create_analysis_button.click()
     workspace_id = str(analysis_workspaces(window._document)[-1]["id"])
     when_modal("RelaxationClusteringDialog", lambda dialog: dialog._apply_button.click())

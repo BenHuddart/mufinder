@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QHeaderView,
     QLabel,
@@ -50,6 +52,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTextEdit,
     QToolTip,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -465,6 +468,105 @@ def confirm_choice(
         if clicked is button:
             return key
     return escape
+
+
+def reserve_button_width(button: QPushButton, *sample_labels: str) -> None:
+    """Fix ``button``'s minimum width to fit every label in ``sample_labels``.
+
+    Keeps a dialog's dynamic accept button (such as ``Generate 6 cutoffs``)
+    from shifting neighbouring buttons or resizing the dialog as its count
+    changes. Measures ``sizeHint()`` under the active style and font rather
+    than hardcoding pixel widths.
+    """
+
+    current = button.text()
+    widest = button.sizeHint().width()
+    for label in sample_labels:
+        button.setText(label)
+        widest = max(widest, button.sizeHint().width())
+    button.setText(current)
+    button.setMinimumWidth(widest)
+
+
+class _TextPromptDialog(QDialog):
+    """Single-line text prompt whose accept button names its action."""
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        title: str,
+        label: str,
+        *,
+        accept_label: str,
+        text: str = "",
+        echo_mode: QLineEdit.EchoMode = QLineEdit.EchoMode.Normal,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        layout = QVBoxLayout(self)
+
+        prompt_label = QLabel(label, self)
+        prompt_label.setWordWrap(True)
+        self._input = QLineEdit(text, self)
+        self._input.setEchoMode(echo_mode)
+        self._input.setMinimumWidth(scaled_to_text(280))
+        prompt_label.setBuddy(self._input)
+        layout.addWidget(prompt_label)
+        layout.addWidget(self._input)
+
+        self._buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setText(accept_label)
+            ok_button.setDefault(True)
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
+        layout.addWidget(self._buttons)
+
+        self._input.selectAll()
+        self._input.setFocus()
+
+    def text_value(self) -> str:
+        """Return the text currently entered in the prompt field."""
+
+        return self._input.text()
+
+
+def prompt_text(
+    parent: QWidget | None,
+    title: str,
+    label: str,
+    *,
+    accept_label: str,
+    text: str = "",
+    echo_mode: QLineEdit.EchoMode = QLineEdit.EchoMode.Normal,
+) -> tuple[str, bool]:
+    """Ask for one line of text with an action-named accept button.
+
+    Replaces ``QInputDialog.getText``, whose accept button reads ``OK``.
+    ``accept_label`` names the action (``Rename``, ``Create workspace``,
+    ``Connect``) and stays the dialog's default button so Enter accepts and
+    Escape cancels. Returns ``(text, accepted)``.
+
+    Kept as a module-level function so tests replace it instead of driving a
+    modal dialog; callers must look it up on the module at call time.
+    """
+
+    dialog = _TextPromptDialog(
+        parent,
+        title,
+        label,
+        accept_label=accept_label,
+        text=text,
+        echo_mode=echo_mode,
+    )
+    accepted = dialog.exec() == QDialog.DialogCode.Accepted
+    value = dialog.text_value() if accepted else ""
+    dialog.deleteLater()
+    return value, accepted
 
 
 def cancelled_jobs_text(count: int) -> str:

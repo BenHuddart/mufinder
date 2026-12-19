@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QDialog, QLabel, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QDialog, QDialogButtonBox, QLabel, QMessageBox
 
 from mufinder.app.comparison_job_dialog import (
     ComparisonJobDialog,
@@ -48,6 +48,12 @@ def _job(
 def test_comparison_job_dialog_starts_with_every_job_ticked(qapp) -> None:
     jobs = [_job("job-a"), _job("job-b")]
     dialog = ComparisonJobDialog(jobs=jobs, default_label="Comparison 1")
+    buttons = dialog.findChild(QDialogButtonBox)
+    assert buttons is not None
+    ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert ok_button is not None
+    assert ok_button.text() == "Generate table"
+    assert ok_button.isDefault() is True
 
     assert dialog.selected_job_ids() == [jobs[0].job_id, jobs[1].job_id]
     assert dialog.table_label() == "Comparison 1"
