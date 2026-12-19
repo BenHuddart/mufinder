@@ -599,6 +599,23 @@ def test_prompt_text_names_accept_button_supports_echo_mode_and_keys(
     ) == ("", False)
 
 
+def test_prompt_text_returns_cancelled_when_parent_destroyed_during_exec(qapp) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+
+    from mufinder.app.workflow_table_utils import prompt_text
+
+    parent = QWidget()
+    QTimer.singleShot(1, parent.deleteLater)
+    assert prompt_text(
+        parent,
+        "Rename site",
+        "Name:",
+        accept_label="Rename",
+        text="site 1",
+    ) == ("", False)
+
+
 def test_reserve_button_width_keeps_button_width_stable(qapp) -> None:
     from PySide6.QtWidgets import QPushButton
 

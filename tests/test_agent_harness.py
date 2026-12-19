@@ -869,13 +869,24 @@ def _is_dialog_button_box_ok(node: ast.AST) -> bool:
 
 
 def _is_ok_button_lookup(node: ast.AST) -> bool:
-    """Return whether ``node`` is ``<box>.button(...StandardButton.Ok)``."""
+    """Return whether ``node`` returns the ``Ok`` button from ``button(...)`` or ``addButton(...)``."""
 
     if not isinstance(node, ast.Call):
         return False
-    if not isinstance(node.func, ast.Attribute) or node.func.attr != "button":
+    if not isinstance(node.func, ast.Attribute) or node.func.attr not in {"button", "addButton"}:
         return False
     return bool(node.args) and _is_dialog_button_box_ok(node.args[0])
+
+
+def _is_non_ok_label_expr(node: ast.AST) -> bool:
+    """Return False when ``node`` is a literal ``OK`` (with optional ``&``) or empty string."""
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        normalised = node.value.replace("&", "").strip().casefold()
+        return normalised not in {"", "ok"}
+    if isinstance(node, ast.IfExp):
+        return _is_non_ok_label_expr(node.body) and _is_non_ok_label_expr(node.orelse)
+    return True
 
 
 def _walk_without_nested_classes(root: ast.AST) -> Iterator[ast.AST]:
@@ -954,6 +965,8 @@ def _class_renames_ok_button(cls: ast.ClassDef) -> bool:
             if not isinstance(node, ast.Call):
                 continue
             if not isinstance(node.func, ast.Attribute) or node.func.attr != "setText":
+                continue
+            if not node.args or not _is_non_ok_label_expr(node.args[0]):
                 continue
             receiver = node.func.value
             if _is_ok_button_lookup(receiver):
@@ -1078,6 +1091,22 @@ def test_dialog_ok_button_rule_catches_unlisted_ok_honours_inheritance_and_flags
                         buttons = QDialogButtonBox()
                         buttons.setStandardButtons(QDialogButtonBox.StandardButton.Ok)
 
+                class LiteralOkRenameDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox(
+                            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+                        )
+                        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+                        ok.setText("OK")
+                        ok.setText("&Ok")
+                        ok.setText("")
+
+                class AddButtonRenameDialog(QDialog):
+                    def __init__(self):
+                        buttons = QDialogButtonBox()
+                        ok = buttons.addButton(QDialogButtonBox.StandardButton.Ok)
+                        ok.setText("Run")
+
                 class DirectRenameDialog(QDialog):
                     def __init__(self):
                         buttons = QDialogButtonBox(
@@ -1133,6 +1162,7 @@ def test_dialog_ok_button_rule_catches_unlisted_ok_honours_inheritance_and_flags
     offenders, stale = _dialog_ok_button_findings(trees, keep_ok)
     assert offenders == [
         "src/mufinder/app/sample.py:1 (ActionDialog)",
+        "src/mufinder/app/sample.py:12 (LiteralOkRenameDialog)",
         "src/mufinder/app/sample.py:7 (StandardButtonsActionDialog)",
     ]
     assert stale == [

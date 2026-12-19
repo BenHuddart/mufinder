@@ -563,7 +563,10 @@ def prompt_text(
         text=text,
         echo_mode=echo_mode,
     )
-    accepted = dialog.exec() == QDialog.DialogCode.Accepted
+    result = dialog.exec()
+    if not shiboken6.isValid(dialog):
+        return "", False
+    accepted = result == QDialog.DialogCode.Accepted
     value = dialog.text_value() if accepted else ""
     dialog.deleteLater()
     return value, accepted
