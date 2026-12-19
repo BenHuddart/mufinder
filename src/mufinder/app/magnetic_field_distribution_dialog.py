@@ -546,15 +546,6 @@ class MagneticFieldDistributionDialog(QDialog):
             self._results, estimate=self._estimate, older_method=self._older_method
         )
 
-    def _distribution_series_with_multiplicities(
-        self,
-    ) -> tuple[list[DistributionSeries], list[int]]:
-        return distribution_series_with_multiplicities(self._results)
-
-    def _distribution_series(self) -> list[DistributionSeries]:
-        series, _multiplicities = self._distribution_series_with_multiplicities()
-        return series
-
     def _export_data(self) -> None:
         path = ask_save_path(
             self, "Export field distribution", "field_distribution.dat", DATA_TEXT_FORMATS
@@ -575,24 +566,4 @@ class MagneticFieldDistributionDialog(QDialog):
             estimate=self._estimate,
             older_method=self._older_method,
             provenance=self._provenance,
-        )
-
-    def _export_notes(
-        self,
-        series: Sequence[DistributionSeries],
-        *,
-        single_valued: Sequence[tuple[float, str]] = (),
-        single_valued_multiplicities: Sequence[int] = (),
-        continuous_columns: Sequence[tuple[str, str, int]] = (),
-        total_sites: int = 0,
-    ) -> list[str]:
-        return _distribution_export_notes(
-            self._results,
-            series,
-            estimate=self._estimate,
-            older_method=self._older_method,
-            single_valued=single_valued,
-            single_valued_multiplicities=single_valued_multiplicities,
-            continuous_columns=continuous_columns,
-            total_sites=total_sites,
         )

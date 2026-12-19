@@ -888,14 +888,6 @@ class RelaxationClusteringDialog(StructureViewerDialog):
             for cluster in result.clusters
         ]
 
-    @classmethod
-    def _connected_graph_positions(
-        cls,
-        result: ConnectedComponentsResult,
-        target_aspect: float = 1.6,
-    ) -> dict[int, tuple[float, float]]:
-        return pack_graph_components(cls._graph_component_layouts(result), target_aspect)
-
     def _graph_target_aspect(self) -> float:
         box = self._graph_figure.bbox
         return float(box.width) / float(box.height) if box.height > 0 else 1.6

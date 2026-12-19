@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from functools import partial
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -32,6 +33,7 @@ from mufinder.app.atomic_structure_viewer import (
     _CameraState,
     _configure_transparent_pyvista_background,
     _PyVistaCanvas,
+    _PyVistaTriadCanvas,
     _shutdown_pyvista_widget,
     _viewer_background_color,
     _viewer_style,
@@ -40,7 +42,7 @@ from mufinder.app.atomic_structure_viewer import (
 )
 from mufinder.app.host_structure_widget import HostStructureWidget
 from mufinder.app.supercell_dialog import SupercellEditorDialog
-from mufinder.app.theme import body_font_family, current_palette
+from mufinder.app.theme import current_palette
 from mufinder.domain.models import Structure
 from mufinder.science.lattice import fractional_to_cartesian
 from mufinder.science.supercell import build_supercell_structure
@@ -461,6 +463,8 @@ def test_a_viewer_closed_before_it_is_shown_creates_no_render_window(qapp, monke
     viewer.close()
     viewer.show()
 
+    assert viewer._canvas.ensure_plotter() is None
+    assert viewer._triad_canvas.ensure_plotter() is None
     assert interactors == []
 
 
@@ -1771,6 +1775,36 @@ def test_viewer_background_helpers_and_color_blending_are_stable(qapp) -> None:
     assert captured["color"] == style.background
 
 
+@pytest.mark.parametrize("canvas_type", [_PyVistaCanvas, _PyVistaTriadCanvas])
+def test_canvas_shutdown_releases_the_interactor_once_even_if_finalize_fails(
+    qapp, canvas_type
+) -> None:
+    canvas = canvas_type()
+    plotter = Mock()
+    plotter.ren_win.Finalize.side_effect = RuntimeError("render window already gone")
+    canvas._plotter = plotter
+    try:
+        canvas.shutdown()
+        canvas.shutdown()
+
+        assert canvas.signalsBlocked()
+        assert not canvas.updatesEnabled()
+        assert canvas.ensure_plotter() is None
+        assert plotter.mock_calls == [
+            call.blockSignals(True),
+            call.setUpdatesEnabled(False),
+            call.hide(),
+            call.render_timer.stop(),
+            call.ren_win.SetAbortRender(1),
+            call.ren_win.Finalize(),
+            call.close(),
+            call.setParent(None),
+            call.deleteLater(),
+        ]
+    finally:
+        canvas.deleteLater()
+
+
 def test_shutdown_pyvista_widget_stops_render_timer_and_closes_plotter() -> None:
     events: list[str] = []
 
@@ -1954,7 +1988,7 @@ def test_atomic_structure_viewer_style_tracks_theme_palette(qapp) -> None:
     )
     assert style.isosurface == palette.status_submitting
     assert style.selection_stroke == palette.accent_pressed
-    assert style.triad_label_font_family == body_font_family()
+    assert style.triad_hub_mid == _blend_hex_colors(palette.bg_surface_alt, palette.bg_surface, 0.5)
 
 
 def test_viewer_style_signature_changes_with_active_theme(qapp) -> None:

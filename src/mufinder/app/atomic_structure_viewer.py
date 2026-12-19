@@ -17,17 +17,9 @@ from ase.data import atomic_numbers, covalent_radii
 from ase.data.colors import jmol_colors
 from ase.neighborlist import NeighborList
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import (
-    QColor,
-    QLinearGradient,
-    QPainter,
-    QPen,
-    QPolygonF,
-    QRadialGradient,
-    Qt as GuiQt,
-)
+from PySide6.QtGui import QColor, Qt as GuiQt
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -86,14 +78,11 @@ class _ViewerStyle:
     success: str
     info: str
     triad_axis_colors: tuple[str, str, str]
-    triad_hub_inner: str
     triad_hub_mid: str
-    triad_hub_outer: str
     unit_cell: str
     isosurface: str
     selection_fill: str
     selection_stroke: str
-    triad_label_font_family: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,11 +263,6 @@ def _compact_text_button_width(button: QPushButton) -> int:
     """
 
     return button.fontMetrics().horizontalAdvance(button.text()) + 28
-
-
-def _set_axis_box_aspect_from_spans(axis, spans: np.ndarray) -> None:
-    span_x, span_y, span_z = np.maximum(np.asarray(spans, dtype=float), 1e-6)
-    axis.set_box_aspect((span_x, span_y, span_z))
 
 
 def _unit_cell_geometry(cell: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
@@ -484,61 +468,6 @@ def _compute_limits(
     )
 
 
-def _set_equal_limits(
-    axis,
-    positions: np.ndarray,
-    *,
-    atom_radii: np.ndarray | None = None,
-    extra_points: np.ndarray | None = None,
-    margin: float = 0.12,
-) -> None:
-    limits = _compute_limits(
-        positions, atom_radii=atom_radii, extra_points=extra_points, margin=margin
-    )
-    axis.set_xlim(*limits[0])
-    axis.set_ylim(*limits[1])
-    axis.set_zlim(*limits[2])
-    spans = np.array(
-        [limits[0][1] - limits[0][0], limits[1][1] - limits[1][0], limits[2][1] - limits[2][0]]
-    )
-    _set_axis_box_aspect_from_spans(axis, spans)
-
-
-def _draw_atom_spheres(
-    axis,
-    positions: np.ndarray,
-    radii: np.ndarray,
-    colors: np.ndarray,
-    *,
-    alpha: float = 0.95,
-    resolution: int = 12,
-) -> list[object]:
-    artists: list[object] = []
-    u = np.linspace(0.0, 2.0 * np.pi, resolution)
-    v = np.linspace(0.0, np.pi, resolution)
-    cos_u = np.cos(u)
-    sin_u = np.sin(u)
-    sin_v = np.sin(v)
-    cos_v = np.cos(v)
-
-    for position, radius, color in zip(positions, radii, colors):
-        x = position[0] + radius * np.outer(cos_u, sin_v)
-        y = position[1] + radius * np.outer(sin_u, sin_v)
-        z = position[2] + radius * np.outer(np.ones_like(u), cos_v)
-        surface = axis.plot_surface(
-            x,
-            y,
-            z,
-            color=color,
-            linewidth=0.0,
-            antialiased=True,
-            shade=True,
-            alpha=alpha,
-        )
-        artists.append(surface)
-    return artists
-
-
 def _normalized_vector(vector: np.ndarray, fallback: np.ndarray) -> np.ndarray:
     norm = float(np.linalg.norm(vector))
     if norm <= 1e-12:
@@ -577,14 +506,11 @@ def _viewer_style() -> _ViewerStyle:
         success=palette.success,
         info=palette.status_submitting,
         triad_axis_colors=triad_axis_colors,
-        triad_hub_inner=_blend_hex_colors(palette.bg_surface, "white", 0.24),
         triad_hub_mid=_blend_hex_colors(palette.bg_surface_alt, palette.bg_surface, 0.5),
-        triad_hub_outer=_blend_hex_colors(palette.border, palette.text_muted, 0.35),
         unit_cell=_blend_hex_colors(palette.text_muted, palette.border, 0.45),
         isosurface=palette.status_submitting,
         selection_fill=_blend_hex_colors(palette.accent, palette.bg_surface, 0.58),
         selection_stroke=palette.accent_pressed,
-        triad_label_font_family=body_font_family(),
     )
 
 
@@ -621,14 +547,12 @@ def _viewer_style_signature() -> tuple[str, ...]:
         style.success,
         style.info,
         *style.triad_axis_colors,
-        style.triad_hub_inner,
         style.triad_hub_mid,
-        style.triad_hub_outer,
         style.unit_cell,
         style.isosurface,
         style.selection_fill,
         style.selection_stroke,
-        style.triad_label_font_family,
+        body_font_family(),
     )
 
 
@@ -663,245 +587,10 @@ def _shutdown_pyvista_widget(widget: object | None) -> None:
                 pass
 
 
-def _plot_cylinder_segment(
-    axis,
-    start: np.ndarray,
-    end: np.ndarray,
-    *,
-    radius: float,
-    color: np.ndarray,
-    alpha: float,
-    resolution: int,
-) -> bool:
-    direction = np.asarray(end, dtype=float) - np.asarray(start, dtype=float)
-    length = float(np.linalg.norm(direction))
-    if length <= 1e-10:
-        return False
-
-    axis_dir = direction / length
-    reference = np.array([0.0, 0.0, 1.0], dtype=float)
-    if abs(float(np.dot(axis_dir, reference))) > 0.92:
-        reference = np.array([0.0, 1.0, 0.0], dtype=float)
-
-    basis_u = _normalized_vector(
-        np.cross(axis_dir, reference), np.array([1.0, 0.0, 0.0], dtype=float)
-    )
-    basis_v = _normalized_vector(
-        np.cross(axis_dir, basis_u), np.array([0.0, 1.0, 0.0], dtype=float)
-    )
-
-    theta = np.linspace(0.0, 2.0 * np.pi, resolution)
-    axial = np.array([0.0, length], dtype=float)
-    cos_t = np.cos(theta)
-    sin_t = np.sin(theta)
-
-    x = (
-        start[0]
-        + np.outer(cos_t, np.full_like(axial, radius * basis_u[0]))
-        + np.outer(sin_t, np.full_like(axial, radius * basis_v[0]))
-        + np.outer(np.ones_like(theta), axial * axis_dir[0])
-    )
-    y = (
-        start[1]
-        + np.outer(cos_t, np.full_like(axial, radius * basis_u[1]))
-        + np.outer(sin_t, np.full_like(axial, radius * basis_v[1]))
-        + np.outer(np.ones_like(theta), axial * axis_dir[1])
-    )
-    z = (
-        start[2]
-        + np.outer(cos_t, np.full_like(axial, radius * basis_u[2]))
-        + np.outer(sin_t, np.full_like(axial, radius * basis_v[2]))
-        + np.outer(np.ones_like(theta), axial * axis_dir[2])
-    )
-
-    axis.plot_surface(
-        x,
-        y,
-        z,
-        color=color,
-        linewidth=0.0,
-        antialiased=True,
-        shade=True,
-        alpha=alpha,
-    )
-    return True
-
-
-def _draw_split_bond_cylinder(
-    axis,
-    start: np.ndarray,
-    end: np.ndarray,
-    start_color: np.ndarray,
-    end_color: np.ndarray,
-    *,
-    radius: float,
-    alpha: float,
-    resolution: int = 14,
-) -> int:
-    midpoint = 0.5 * (np.asarray(start, dtype=float) + np.asarray(end, dtype=float))
-    segments = 0
-    if _plot_cylinder_segment(
-        axis,
-        np.asarray(start, dtype=float),
-        midpoint,
-        radius=radius,
-        color=np.asarray(start_color, dtype=float),
-        alpha=alpha,
-        resolution=resolution,
-    ):
-        segments += 1
-    if _plot_cylinder_segment(
-        axis,
-        midpoint,
-        np.asarray(end, dtype=float),
-        radius=radius,
-        color=np.asarray(end_color, dtype=float),
-        alpha=alpha,
-        resolution=resolution,
-    ):
-        segments += 1
-    return segments
-
-
 _SPIN_ARROW_RESOLUTION = 18
 _SPIN_SHAFT_OPACITY = 0.88
 _SPIN_HEAD_OPACITY = 0.9
 _LINE_OVERLAY_ARROW_RESOLUTION = 20
-
-
-def _draw_spin_arrows(
-    axis,
-    positions: np.ndarray,
-    radii: np.ndarray,
-    spins: np.ndarray,
-    *,
-    length_scale: float = 0.85,
-    head_fraction: float = 0.38,
-) -> np.ndarray:
-    """Draw high-visibility 3D spin arrows."""
-
-    if len(positions) == 0:
-        return np.empty((0, 3), dtype=float)
-
-    theta = np.linspace(0.0, 2.0 * np.pi, 18)
-    cos_t = np.cos(theta)
-    sin_t = np.sin(theta)
-
-    extent_points: list[np.ndarray] = []
-    for position, radius, spin in zip(positions, radii, spins):
-        spin_array = np.asarray(spin, dtype=float)
-        is_vector = spin_array.shape == (3,)
-        spin_vector = (
-            spin_array if is_vector else np.array([0.0, 0.0, float(spin_array)], dtype=float)
-        )
-        magnitude = float(np.linalg.norm(spin_vector))
-        if magnitude <= 1e-10:
-            continue
-
-        direction_vector = spin_vector / magnitude
-        direction = 1.0 if direction_vector[2] >= 0.0 else -1.0
-        sphere_radius = float(radius)
-        arrow_length = max(0.3, magnitude * length_scale) + 0.4 * sphere_radius
-        half_length = 0.5 * arrow_length
-        head_length = min(max(0.12, arrow_length * head_fraction), half_length * 0.9)
-        shaft_tip_offset = max(half_length - head_length, 0.05)
-        shaft_radius = max(0.055, 0.12 * sphere_radius)
-        head_radius = max(0.12, 0.2 * sphere_radius)
-
-        center_z = position[2]
-        tail_z = center_z - direction * half_length
-        shaft_end_z = center_z + direction * shaft_tip_offset
-        tip_z = center_z + direction * half_length
-
-        color = (
-            STRUCTURE_OVERLAY_COLOURS.spin_up
-            if direction > 0
-            else STRUCTURE_OVERLAY_COLOURS.spin_down
-        )
-
-        if is_vector:
-            tail = np.asarray(position, dtype=float) - direction_vector * half_length
-            tip = np.asarray(position, dtype=float) + direction_vector * half_length
-            axis.quiver(
-                tail[0],
-                tail[1],
-                tail[2],
-                direction_vector[0] * arrow_length,
-                direction_vector[1] * arrow_length,
-                direction_vector[2] * arrow_length,
-                color=color,
-                linewidth=max(1.0, shaft_radius * 12.0),
-                arrow_length_ratio=head_fraction,
-                normalize=False,
-            )
-            extent_points.append(tip)
-            extent_points.append(tail)
-            continue
-
-        z_line = np.linspace(tail_z, shaft_end_z, 2)
-        shaft_x = position[0] + shaft_radius * np.outer(cos_t, np.ones_like(z_line))
-        shaft_y = position[1] + shaft_radius * np.outer(sin_t, np.ones_like(z_line))
-        shaft_z = np.outer(np.ones_like(theta), z_line)
-        axis.plot_surface(
-            shaft_x,
-            shaft_y,
-            shaft_z,
-            color=color,
-            linewidth=0.0,
-            antialiased=True,
-            shade=True,
-            alpha=0.88,
-            zorder=18,
-        )
-
-        cone_z = np.linspace(shaft_end_z, tip_z, 12)
-        if abs(tip_z - shaft_end_z) > 1e-12:
-            taper = np.abs((tip_z - cone_z) / (tip_z - shaft_end_z))
-        else:
-            taper = np.zeros_like(cone_z)
-        cone_r = head_radius * taper
-        cone_x = position[0] + np.outer(cos_t, cone_r)
-        cone_y = position[1] + np.outer(sin_t, cone_r)
-        cone_z_grid = np.outer(np.ones_like(theta), cone_z)
-        axis.plot_surface(
-            cone_x,
-            cone_y,
-            cone_z_grid,
-            color=color,
-            linewidth=0.0,
-            antialiased=True,
-            shade=True,
-            alpha=0.9,
-            zorder=19,
-        )
-        extent_points.append(np.array([position[0], position[1], tip_z], dtype=float))
-        extent_points.append(np.array([position[0], position[1], tail_z], dtype=float))
-
-    if not extent_points:
-        return np.empty((0, 3), dtype=float)
-    return np.vstack(extent_points)
-
-
-def _rotation_matrix_z(angle_deg: float) -> np.ndarray:
-    angle = math.radians(float(angle_deg))
-    cos_a = math.cos(angle)
-    sin_a = math.sin(angle)
-    return np.array([[cos_a, -sin_a, 0.0], [sin_a, cos_a, 0.0], [0.0, 0.0, 1.0]], dtype=float)
-
-
-def _rotation_matrix_x(angle_deg: float) -> np.ndarray:
-    angle = math.radians(float(angle_deg))
-    cos_a = math.cos(angle)
-    sin_a = math.sin(angle)
-    return np.array([[1.0, 0.0, 0.0], [0.0, cos_a, -sin_a], [0.0, sin_a, cos_a]], dtype=float)
-
-
-def _camera_rotation_matrix(state: _CameraState) -> np.ndarray:
-    return (
-        _rotation_matrix_z(state.roll)
-        @ _rotation_matrix_x(state.elev)
-        @ _rotation_matrix_z(state.azim)
-    )
 
 
 def _camera_state_from_vectors(
@@ -975,175 +664,6 @@ def _camera_vectors_from_state(state: _CameraState) -> tuple[np.ndarray, np.ndar
             + view_direction * np.dot(view_direction, up) * (1.0 - math.cos(angle))
         )
     return position, focal_point, up
-
-
-def _camera_screen_basis(
-    camera_position: np.ndarray | tuple[float, float, float],
-    focal_point: np.ndarray | tuple[float, float, float],
-    view_up: np.ndarray | tuple[float, float, float],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    position = np.asarray(camera_position, dtype=float)
-    focal = np.asarray(focal_point, dtype=float)
-    up_hint = _normalized_vector(
-        np.asarray(view_up, dtype=float), np.array([0.0, 0.0, 1.0], dtype=float)
-    )
-    view = _normalized_vector(focal - position, np.array([0.0, 0.0, -1.0], dtype=float))
-    right = _normalized_vector(np.cross(view, up_hint), np.array([1.0, 0.0, 0.0], dtype=float))
-    up = _normalized_vector(np.cross(right, view), np.array([0.0, 0.0, 1.0], dtype=float))
-    return view, right, up
-
-
-class _CrystallographicTriadCanvas(QWidget):
-    """Small renderer-neutral crystallographic axis triad."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._cell = np.eye(3, dtype=float)
-        self._camera_position = np.array([0.0, 0.0, 4.0], dtype=float)
-        self._camera_focal_point = np.zeros(3, dtype=float)
-        self._camera_up = np.array([0.0, 0.0, 1.0], dtype=float)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        style_transparent_surface(self)
-        self.setFixedWidth(132)
-        self.setFixedHeight(130)
-
-    def set_scene(
-        self,
-        *,
-        cell: np.ndarray | None,
-        camera_position: np.ndarray | tuple[float, float, float],
-        focal_point: np.ndarray | tuple[float, float, float],
-        view_up: np.ndarray | tuple[float, float, float],
-    ) -> None:
-        if cell is not None and np.asarray(cell).shape == (3, 3):
-            self._cell = np.asarray(cell, dtype=float)
-        self._camera_position = np.asarray(camera_position, dtype=float)
-        self._camera_focal_point = np.asarray(focal_point, dtype=float)
-        self._camera_up = _normalized_vector(
-            np.asarray(view_up, dtype=float), np.array([0.0, 0.0, 1.0], dtype=float)
-        )
-        self.update()
-
-    def draw_idle(self) -> None:
-        self.update()
-
-    def refresh_theme(self, *, draw: bool = True) -> None:
-        if draw:
-            self.update()
-
-    def _project_axis(self, direction: np.ndarray) -> tuple[float, float, float]:
-        view = _normalized_vector(
-            self._camera_focal_point - self._camera_position,
-            np.array([0.0, 0.0, -1.0], dtype=float),
-        )
-        right = _normalized_vector(
-            np.cross(view, self._camera_up), np.array([1.0, 0.0, 0.0], dtype=float)
-        )
-        up = _normalized_vector(np.cross(right, view), np.array([0.0, 0.0, 1.0], dtype=float))
-        return (
-            float(np.dot(direction, right)),
-            float(np.dot(direction, up)),
-            float(np.dot(direction, -view)),
-        )
-
-    @staticmethod
-    def _darken(color: QColor, factor: float) -> QColor:
-        return color.darker(int(max(100.0, factor * 100.0)))
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API.
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
-        style = _viewer_style()
-
-        extent = np.linalg.norm(self._cell, axis=1)
-        if float(np.max(extent)) <= 1e-12:
-            painter.end()
-            return
-
-        rect = self.rect().adjusted(10, 8, -10, -10)
-        origin = QPointF(rect.left() + 46.0, rect.bottom() - 28.0)
-        scale = min(float(rect.width()), float(rect.height())) * 0.36
-        directions = (
-            _normalized_vector(self._cell[0], np.array([1.0, 0.0, 0.0], dtype=float)),
-            _normalized_vector(self._cell[1], np.array([0.0, 1.0, 0.0], dtype=float)),
-            _normalized_vector(self._cell[2], np.array([0.0, 0.0, 1.0], dtype=float)),
-        )
-        payloads: list[tuple[float, tuple[float, float, float], str, QColor]] = []
-        for direction, label, color in zip(directions, ("a", "b", "c"), style.triad_axis_colors):
-            projected = self._project_axis(direction)
-            payloads.append((projected[2], projected, label, QColor(color)))
-
-        shaft_radius = 4.8
-        cone_length = 15.0
-        cone_half_width = 7.8
-
-        for _depth, projected, label, color in sorted(
-            payloads, key=lambda item: item[0], reverse=True
-        ):
-            vector_2d = QPointF(float(projected[0] * scale), float(-projected[1] * scale))
-            length = math.hypot(vector_2d.x(), vector_2d.y())
-            if length <= 1e-6:
-                continue
-            direction_2d = QPointF(vector_2d.x() / length, vector_2d.y() / length)
-            perpendicular = QPointF(-direction_2d.y(), direction_2d.x())
-            shaft_end = QPointF(
-                origin.x() + direction_2d.x() * max(length - cone_length, length * 0.68),
-                origin.y() + direction_2d.y() * max(length - cone_length, length * 0.68),
-            )
-            tip = QPointF(origin.x() + vector_2d.x(), origin.y() + vector_2d.y())
-
-            shaft_gradient = QLinearGradient(origin, shaft_end)
-            shaft_gradient.setColorAt(0.0, self._darken(color, 170.0))
-            shaft_gradient.setColorAt(0.5, color)
-            shaft_gradient.setColorAt(1.0, color.lighter(125))
-            pen = QPen()
-            pen.setBrush(shaft_gradient)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setWidthF(shaft_radius)
-            painter.setPen(pen)
-            painter.drawLine(origin, shaft_end)
-
-            base = shaft_end
-            left = QPointF(
-                base.x() + perpendicular.x() * cone_half_width,
-                base.y() + perpendicular.y() * cone_half_width,
-            )
-            right = QPointF(
-                base.x() - perpendicular.x() * cone_half_width,
-                base.y() - perpendicular.y() * cone_half_width,
-            )
-            cone = QPolygonF([tip, left, right])
-            cone_gradient = QLinearGradient(base, tip)
-            cone_gradient.setColorAt(0.0, color)
-            cone_gradient.setColorAt(1.0, color.lighter(145))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(cone_gradient)
-            painter.drawPolygon(cone)
-
-            label_pos = QPointF(
-                tip.x() + direction_2d.x() * 12.0 + perpendicular.x() * 3.0,
-                tip.y() + direction_2d.y() * 12.0 + perpendicular.y() * 3.0,
-            )
-            label_rect = QRectF(label_pos.x() - 12.0, label_pos.y() - 12.0, 24.0, 24.0)
-            painter.setPen(QColor(style.text_primary))
-            font = painter.font()
-            font.setFamily(style.triad_label_font_family)
-            font.setBold(True)
-            font.setPixelSize(12)
-            painter.setFont(font)
-            painter.drawText(label_rect, int(Qt.AlignmentFlag.AlignCenter), label)
-
-        sphere_radius = 7.0
-        sphere_gradient = QRadialGradient(origin.x() - 3.0, origin.y() - 3.0, sphere_radius)
-        sphere_gradient.setColorAt(0.0, QColor(style.triad_hub_inner))
-        sphere_gradient.setColorAt(0.45, QColor(style.triad_hub_mid))
-        sphere_gradient.setColorAt(1.0, QColor(style.triad_hub_outer))
-        painter.setPen(QPen(QColor(style.border), 0.8))
-        painter.setBrush(sphere_gradient)
-        painter.drawEllipse(origin, sphere_radius, sphere_radius)
-
-        painter.end()
 
 
 def _pyvista_modules():
@@ -1859,6 +1379,56 @@ def _add_interactor_to_layout(container: QWidget, plotter) -> None:
         plotter.show()
 
 
+def _shutdown_pyvista_canvas(canvas: _PyVistaCanvas | _PyVistaTriadCanvas) -> None:
+    """Release the scene or triad interactor once, even if shutdown precedes first show."""
+
+    if canvas._closed:
+        return
+    canvas._closed = True
+    plotter = canvas._plotter
+    canvas._plotter = None
+    canvas.blockSignals(True)
+    canvas.setUpdatesEnabled(False)
+    if plotter is None:
+        return
+    try:
+        plotter.blockSignals(True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        plotter.setUpdatesEnabled(False)
+        plotter.hide()
+    except Exception:  # noqa: BLE001
+        pass
+    render_timer = getattr(plotter, "render_timer", None)
+    if render_timer is not None:
+        try:
+            render_timer.stop()
+        except Exception:  # noqa: BLE001
+            pass
+    render_window = getattr(plotter, "ren_win", None)
+    if render_window is not None:
+        try:
+            render_window.SetAbortRender(1)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            render_window.Finalize()
+        except Exception:  # noqa: BLE001
+            pass
+    close = getattr(plotter, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        plotter.setParent(None)
+        plotter.deleteLater()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class _PyVistaCanvas(QWidget):
     """Small Qt wrapper that gives ``QtInteractor`` a ``draw_idle`` API.
 
@@ -1914,51 +1484,7 @@ class _PyVistaCanvas(QWidget):
             self._refreshing_theme = False
 
     def shutdown(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        plotter = self._plotter
-        self._plotter = None
-        self.blockSignals(True)
-        self.setUpdatesEnabled(False)
-        if plotter is None:
-            return
-        try:
-            plotter.blockSignals(True)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            plotter.setUpdatesEnabled(False)
-            plotter.hide()
-        except Exception:  # noqa: BLE001
-            pass
-        render_timer = getattr(plotter, "render_timer", None)
-        if render_timer is not None:
-            try:
-                render_timer.stop()
-            except Exception:  # noqa: BLE001
-                pass
-        render_window = getattr(plotter, "ren_win", None)
-        if render_window is not None:
-            try:
-                render_window.SetAbortRender(1)
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                render_window.Finalize()
-            except Exception:  # noqa: BLE001
-                pass
-        close = getattr(plotter, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            plotter.setParent(None)
-            plotter.deleteLater()
-        except Exception:  # noqa: BLE001
-            pass
+        _shutdown_pyvista_canvas(self)
 
 
 class _PyVistaTriadCanvas(QWidget):
@@ -2185,51 +1711,7 @@ class _PyVistaTriadCanvas(QWidget):
         self._plotter.render()
 
     def shutdown(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        plotter = self._plotter
-        self._plotter = None
-        self.blockSignals(True)
-        self.setUpdatesEnabled(False)
-        if plotter is None:
-            return
-        try:
-            plotter.blockSignals(True)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            plotter.setUpdatesEnabled(False)
-            plotter.hide()
-        except Exception:  # noqa: BLE001
-            pass
-        render_timer = getattr(plotter, "render_timer", None)
-        if render_timer is not None:
-            try:
-                render_timer.stop()
-            except Exception:  # noqa: BLE001
-                pass
-        render_window = getattr(plotter, "ren_win", None)
-        if render_window is not None:
-            try:
-                render_window.SetAbortRender(1)
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                render_window.Finalize()
-            except Exception:  # noqa: BLE001
-                pass
-        close = getattr(plotter, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            plotter.setParent(None)
-            plotter.deleteLater()
-        except Exception:  # noqa: BLE001
-            pass
+        _shutdown_pyvista_canvas(self)
 
 
 class AtomicStructureViewer(QWidget):
@@ -3560,11 +3042,6 @@ class AtomicStructureViewer(QWidget):
     def selected_atom_indices(self) -> tuple[int, ...]:
         """Return currently selected atom indices."""
         return tuple(int(index) for index in self._selected_indexes)
-
-    def _set_selected_atom(self, atom_index: int | None, *, emit_signal: bool) -> None:
-        self._set_selected_atoms(
-            [] if atom_index is None else [int(atom_index)], emit_signal=emit_signal
-        )
 
     def _set_selected_atoms(self, atom_indexes: Iterable[int], *, emit_signal: bool) -> None:
         normalized: list[int] = []
