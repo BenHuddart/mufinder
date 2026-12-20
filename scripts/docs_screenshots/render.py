@@ -931,8 +931,8 @@ def scratch_directory(prefix: str) -> Path:
 # A writer that recreates the scratch directory (Qt makes the settings path
 # with its parents), or a file still open in it, is outlasted by this many
 # attempts, this far apart.
-_REMOVE_ATTEMPTS = 5
-_REMOVE_RETRY_S = 0.1
+_REMOVE_ATTEMPTS = 50
+_REMOVE_RETRY_S = 0.01
 
 
 def remove_scratch() -> None:
@@ -951,6 +951,13 @@ def remove_scratch() -> None:
             renamed = _SCRATCH.with_name(f"{_SCRATCH.name}-removing-{attempt}")
             try:
                 _SCRATCH.rename(renamed)
+            except PermissionError:
+                # Windows can deny the rename while a child file is open.
+                # Try between writes before walking a tree that is still filling.
+                if attempt + 1 < _REMOVE_ATTEMPTS:
+                    time.sleep(_REMOVE_RETRY_S)
+                    continue
+                renamed = _SCRATCH
             except OSError:
                 renamed = _SCRATCH
             if renamed not in doomed:

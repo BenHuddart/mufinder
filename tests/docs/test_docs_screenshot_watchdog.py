@@ -252,10 +252,12 @@ def write():
 
 writer = threading.Thread(target=write)
 writer.start()
-time.sleep(0.2)
-render.remove_scratch()
-stop.set()
-writer.join()
+try:
+    time.sleep(0.2)
+    render.remove_scratch()
+finally:
+    stop.set()
+    writer.join()
 left = sorted(path.name for path in render._SCRATCH.parent.glob(render._SCRATCH.name + "*"))
 print(left)
 """
@@ -282,14 +284,23 @@ def test_the_scratch_directory_is_removed_while_a_scene_still_writes_into_it() -
 
 
 def test_a_renamed_scratch_tree_that_resists_deletion_is_tried_again() -> None:
-    # The first deletion leaves everything in place, as an open file on
-    # Windows makes it; the renamed tree must not be forgotten.
+    # Windows can deny the rename while a file is open. Once the tree
+    # moves, a failed deletion must not leave it behind either.
     patch = "\n".join(
         [
             "import shutil",
+            "_real_rename = type(render._SCRATCH).rename",
+            "_busy = [1] * 5",
+            "def _rename(path, target):",
+            "    if _busy:",
+            "        _busy.pop()",
+            "        raise PermissionError('file open')",
+            "    return _real_rename(path, target)",
+            "type(render._SCRATCH).rename = _rename",
             "_real_rmtree = shutil.rmtree",
             "_failures = [1]",
             "def _rmtree(path, ignore_errors=False):",
+            "    assert path != render._SCRATCH, 'still writing to this tree'",
             "    if _failures:",
             "        _failures.pop()",
             "        return",

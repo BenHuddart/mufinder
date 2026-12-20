@@ -595,7 +595,9 @@ The package
 - ``watchdog.py`` gives each scene a time limit (``scene_deadline``). A scene
   that runs past it ends the renderer with exit status 3: stderr names the
   scene and holds the stack of every thread, and the renderer's scratch
-  directory is removed first. A hang that holds the GIL is caught 30 seconds
+  directory is cleaned up first. If an open file blocks renaming the scratch
+  directory, cleanup retries between writes before attempting to remove it
+  in place. A hang that holds the GIL is caught 30 seconds
   later by ``faulthandler``, which dumps the same stacks under a ``Timeout``
   heading and leaves the scratch directory behind. It imports no Qt, so tests
   import it directly.
