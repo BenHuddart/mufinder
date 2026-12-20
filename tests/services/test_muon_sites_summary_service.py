@@ -850,7 +850,6 @@ def _add_completed_row_spec(
     label: str,
     charge_state: str,
     include_site_id: bool = True,
-    superseded_site_id: str | None = None,
     mark_transition_state: bool = False,
     transition_state_charge: str | None = None,
     result_data: dict[str, object] | None = None,
@@ -887,8 +886,6 @@ def _add_completed_row_spec(
     }
     if include_site_id:
         row["site_id"] = str(site.id)
-    if superseded_site_id is not None:
-        row["superseded_site_id"] = superseded_site_id
     job_key = (
         site.label if bare_job_key else f"{muon_charge_state_prefix(charge_state)}:{site.label}"
     )
