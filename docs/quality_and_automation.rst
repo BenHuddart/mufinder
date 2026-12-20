@@ -59,12 +59,16 @@ release after each exact sync. From PowerShell in the checkout run::
     .venv/Scripts/python.exe -c "import lfclib, mulfc, muesr"
 
 Use GNU Make with POSIX find and Bash on the path. Keep the checkout and
-temporary directory paths short to leave room for nested job files. Run
-the targets below with the Windows interpreter, including when Make runs
+Windows temporary directory short. On systems with the 260-character path
+limit, allow room for pytest's worker and test folders, nested project
+entities and temporary files for atomic saves. Aim for a private Windows
+``TEMP`` and ``TMP`` path of 30 characters or fewer. A deep temporary directory
+can cause a save to fail even when the project folder itself fits.
+
+Run the targets below with the Windows interpreter, including when Make runs
 under WSL. In a WSL shell in the mounted checkout use
-``make PYTHON=.venv/Scripts/python.exe test PYTEST_WORKERS=2``. The Windows
-Python process needs a Windows temporary directory. Use a desktop session
-with working OpenGL for the documentation render.
+``make PYTHON=.venv/Scripts/python.exe test PYTEST_WORKERS=2``. Use a desktop
+session with working OpenGL for the documentation render.
 
 Local commands
 --------------

@@ -116,9 +116,9 @@ def test_empty_state_and_header_buttons(qapp) -> None:
 
 
 def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
-    struct_a = (uuid4(), "AFM")
+    struct_a = (uuid4(), "AFM " + "long magnetic structure name " * 5 + "A")
     struct_b = (uuid4(), "Helix")
-    sample_a = (uuid4(), "Plate")
+    sample_a = (uuid4(), "Plate " + "long sample name " * 6 + "B")
     r1 = _row(
         "Site 1",
         magnetic_structure_id=struct_a[0],
@@ -159,6 +159,10 @@ def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
         assert _button_at(widget, 1, 6).text() == "Configure…"
         # No horizontal scrollbar overflow at 1160px width.
         assert widget.table.horizontalScrollBar().maximum() == 0
+        for column, asset in ((2, struct_a), (3, sample_a)):
+            combo = _combo_at(widget, 0, column)
+            assert combo.currentText() == combo.toolTip() == asset[1]
+            assert combo.displayed_text().endswith("…")
 
         # Inline label edit emits row_renamed.
         renamed: list[tuple[UUID, str]] = []

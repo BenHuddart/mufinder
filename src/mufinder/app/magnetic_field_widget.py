@@ -622,6 +622,10 @@ class MagneticFieldWidget(QWidget):
         is_sample: bool,
     ) -> SelectionSnapshotComboBox:
         combo = SelectionSnapshotComboBox(self._table)
+        # Size the closed fields independently of the longer management actions.
+        # The full selection remains available in the tooltip.
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(8 if is_sample else 12)
         combo.selection_snapshot_key = row.row_id
         name_row_control(combo, control_name, row.label, row=row_index)
         self._populate_asset_combo(
