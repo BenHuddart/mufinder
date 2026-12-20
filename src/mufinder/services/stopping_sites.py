@@ -68,6 +68,7 @@ from mufinder.domain.models import (
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
+    CalculationRun,
     Job,
     MuonSite,
     ProvenanceRecord,
@@ -125,6 +126,7 @@ from mufinder.science.wyckoff_analysis import (
 from mufinder.services.analysis_grouping import cleared_clustering_state, grouping_settings
 from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    conflicting_relaxation_outputs,
     folder_seed_owners,
     job_seed_name,
     normalized_dir_key,
@@ -159,6 +161,7 @@ from mufinder.services.source_candidates import (
     charge_state_for_job,
     compare_relaxation_comparability,
     completed_muon_relaxation_sources,
+    conflicted_relaxation_jobs_by_site_charge,
     eligible_phonon_source_candidates,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
@@ -214,6 +217,11 @@ LOGGER = logging.getLogger(__name__)
 
 #: Why a cluster's record is stale while its cluster is still in the grouping.
 STALE_REPRESENTATIVE_REASON = "Its representative relaxation was started again or removed."
+#: Why a cluster's record is stale while its cluster is still in the grouping and
+#: its representative relaxation shares a CASTEP output with another relaxation.
+STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON = (
+    "Its representative relaxation output conflicts with another relaxation."
+)
 #: Why a kept record is stale once its analysis is gone.
 STALE_ANALYSIS_DELETED_REASON = "Its analysis was deleted."
 #: Why a kept record is stale once its analysis's grouping was cleared while its
@@ -230,6 +238,9 @@ STALE_GROUPED_REASON = "Its relaxation was grouped in an analysis."
 #: a single relaxation's, or a cluster's representative even after its analysis
 #: has been cleared or regrouped.
 STALE_RELAXATION_REASON = "Its relaxation was started again or removed."
+#: Why a kept record is stale while its relaxation shares a CASTEP output with
+#: another relaxation (:func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`).
+STALE_OUTPUT_CONFLICT_REASON = "Its relaxation output conflicts with another relaxation."
 #: Why a kept UEP record is stale once its UEP search or source job is gone.
 STALE_UEP_SEARCH_REMOVED_REASON = "Its UEP search was removed."
 #: Why a kept UEP record is stale once its UEP search was regrouped without it.
@@ -243,7 +254,8 @@ STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON = "Reclassified as a transition st
 #: Why an unsubmitted saddle link is stale after reclassification back to a stopping site.
 STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON = "Reclassified as a stopping site."
 
-#: The reasons of a record kept only because a downstream row uses it.
+#: The reasons of an orphaned record kept for downstream uses (or preserved
+#: annotations on a conflicted single-relaxation record).
 _ORPHAN_REASONS = frozenset(
     {
         STALE_ANALYSIS_DELETED_REASON,
@@ -251,6 +263,7 @@ _ORPHAN_REASONS = frozenset(
         STALE_REGROUPED_REASON,
         STALE_GROUPED_REASON,
         STALE_RELAXATION_REASON,
+        STALE_OUTPUT_CONFLICT_REASON,
         STALE_UEP_SEARCH_REMOVED_REASON,
         STALE_UEP_REGROUPED_REASON,
         STALE_UEP_SITE_REMOVED_REASON,
@@ -1056,10 +1069,49 @@ def _usage_index(
     return _UsageIndex(document, tuple(entries))
 
 
-def _kept_record_stays(record: StoppingSite, usage: _UsageIndex) -> bool:
-    """Whether a record no grouping or relaxation backs stays: while a downstream row uses it."""
+def _conflicted_relaxation_job_ids(
+    document: ProjectDocument,
+    *,
+    latest_runs: Mapping[UUID, CalculationRun] | None = None,
+) -> frozenset[UUID]:
+    return frozenset(
+        job_id
+        for ids in conflicting_relaxation_outputs(document, latest_runs=latest_runs).values()
+        for job_id in ids
+    )
 
-    return usage.uses(record)
+
+def _is_annotated_single_relaxation(record: StoppingSite) -> bool:
+    return (
+        record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+        and record.representative_job_id is not None
+        and _has_custom_annotation(record)
+    )
+
+
+def _is_preserved_conflicted_record(
+    record: StoppingSite,
+    conflicted_job_ids: Collection[UUID],
+) -> bool:
+    return (
+        _is_annotated_single_relaxation(record)
+        and record.representative_job_id in conflicted_job_ids
+    )
+
+
+def _kept_record_stays(
+    record: StoppingSite,
+    usage: _UsageIndex,
+    conflicted_job_ids: Collection[UUID] = (),
+) -> bool:
+    """Whether a record no grouping or relaxation backs stays.
+
+    A record stays while a downstream row uses it, or when it is a
+    custom-annotated single-relaxation record whose relaxation is disqualified
+    by :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`.
+    """
+
+    return usage.uses(record) or _is_preserved_conflicted_record(record, conflicted_job_ids)
 
 
 def keys_leaving_catalogue_for_rows(
@@ -1090,11 +1142,19 @@ def keys_leaving_catalogue_for_rows(
         for record in document.stopping_sites.values()
         if record.source_key in wanted and record.stale_reason not in _ORPHAN_REASONS
     }
+    candidates = [record for record in kept if record.source_key not in backed]
+    if not candidates:
+        return set()
     usage = _usage_index(document, without_pairs=dropped)
+    conflicted_job_ids = (
+        _conflicted_relaxation_job_ids(document)
+        if any(_is_annotated_single_relaxation(record) for record in candidates)
+        else frozenset()
+    )
     return {
         record.source_key
-        for record in kept
-        if record.source_key not in backed and not _kept_record_stays(record, usage)
+        for record in candidates
+        if not _kept_record_stays(record, usage, conflicted_job_ids)
     }
 
 
@@ -1119,10 +1179,16 @@ def sites_leaving_catalogue_for_magnetic_rows(
     if not candidate_ids:
         return []
     usage = _usage_index(document, without_magnetic_row_ids=row_ids)
+    candidate_records = [document.stopping_sites[site_id] for site_id in candidate_ids]
+    conflicted_job_ids = (
+        _conflicted_relaxation_job_ids(document)
+        if any(_is_annotated_single_relaxation(record) for record in candidate_records)
+        else frozenset()
+    )
     return [
-        document.stopping_sites[site_id]
-        for site_id in candidate_ids
-        if not _kept_record_stays(document.stopping_sites[site_id], usage)
+        record
+        for record in candidate_records
+        if not _kept_record_stays(record, usage, conflicted_job_ids)
     ]
 
 
@@ -1228,6 +1294,7 @@ class _Context:
     candidates: list[QuantumSourceCandidate]
     ts_candidates: list[QuantumSourceCandidate]
     ts_candidates_by_site_charge: dict[tuple[UUID, str], QuantumSourceCandidate]
+    ts_conflicted_jobs_by_site_charge: dict[tuple[UUID, str], Job]
     ts_row_jobs_by_site_charge: dict[tuple[UUID, str], Job]
     ts_staged_site_charges: set[tuple[UUID, str]]
     sites_with_relaxation_rows: set[UUID]
@@ -1235,10 +1302,12 @@ class _Context:
     completed: list[CompletedRelaxationAnalysisSource]
     completed_by_job: dict[UUID, CompletedRelaxationAnalysisSource]
     host_by_job: dict[UUID, UUID]
+    conflicted_job_ids: frozenset[UUID]
 
 
 def _context(document: ProjectDocument) -> _Context:
     latest = latest_runs_by_job(document)
+    conflicted_job_ids = _conflicted_relaxation_job_ids(document, latest_runs=latest)
 
     def total_energy(job_id: UUID) -> float | None:
         run = latest.get(job_id)
@@ -1289,11 +1358,15 @@ def _context(document: ProjectDocument) -> _Context:
         charge = charge_state_for_job(candidate.job)
         if charge is not None:
             ts_by_site_charge.setdefault((candidate.site.id, charge), candidate)
+    ts_conflicted_jobs_by_site_charge = conflicted_relaxation_jobs_by_site_charge(
+        document, latest_runs=latest, excluded_job_ids=conflicted_job_ids
+    )
     return _Context(
         candidates_by_job={candidate.job.id: candidate for candidate in equilibrium_candidates},
         candidates=equilibrium_candidates,
         ts_candidates=ts_candidates,
         ts_candidates_by_site_charge=ts_by_site_charge,
+        ts_conflicted_jobs_by_site_charge=ts_conflicted_jobs_by_site_charge,
         ts_row_jobs_by_site_charge=ts_row_jobs_by_site_charge,
         ts_staged_site_charges=ts_staged_site_charges,
         sites_with_relaxation_rows=sites_with_relaxation_rows,
@@ -1301,6 +1374,7 @@ def _context(document: ProjectDocument) -> _Context:
         completed=completed,
         completed_by_job={source.job_id: source for source in completed},
         host_by_job=host_by_job,
+        conflicted_job_ids=conflicted_job_ids,
     )
 
 
@@ -1954,7 +2028,15 @@ def _cluster_records(
             ),
             member_job_ids=list(member_job_ids),
             position_spread_ang=_position_spread(position, member_job_ids, context, lattice),
-            stale_reason="" if candidate is not None else STALE_REPRESENTATIVE_REASON,
+            stale_reason=(
+                ""
+                if candidate is not None
+                else (
+                    STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                    if job_id is not None and job_id in context.conflicted_job_ids
+                    else STALE_REPRESENTATIVE_REASON
+                )
+            ),
         )
         records.append(record)
     return records, ungrouped
@@ -2644,6 +2726,7 @@ class _LiveTransitionState:
     representative_job_id: UUID | None
     member_job_ids: tuple[UUID, ...]
     grouping: dict[str, object]
+    stale_reason: str = ""
 
 
 def _transition_state_records(
@@ -2653,12 +2736,28 @@ def _transition_state_records(
 ) -> list[StoppingSite]:
     """Reconcile unrelaxed, staged, and relaxed transition-state ``MuonSite`` records."""
 
+    ordered_previous = sorted(previous, key=lambda rec: rec.stale_reason in _ORPHAN_REASONS)
+    by_key: dict[str, StoppingSite] = {}
+    by_site_charge: dict[tuple[UUID, str], StoppingSite] = {}
+    by_job: dict[UUID, StoppingSite] = {}
+    for rec in ordered_previous:
+        if rec.source_key:
+            by_key.setdefault(rec.source_key, rec)
+        if rec.representative_site_id is not None and rec.charge_state:
+            rec_charge = canonical_charge_state(rec.charge_state) or rec.charge_state
+            by_site_charge.setdefault((rec.representative_site_id, rec_charge), rec)
+        if rec.representative_job_id is not None:
+            by_job.setdefault(rec.representative_job_id, rec)
+
     rows_by_job = muon_relaxation_rows_by_job(document)
     live_items: list[_LiveTransitionState] = []
     for site in document.sites.values():
         for charge_state in site_transition_state_charges(site):
             relaxed_cand = context.ts_candidates_by_site_charge.get((site.id, charge_state))
+            conflicted_job = context.ts_conflicted_jobs_by_site_charge.get((site.id, charge_state))
             staged_job = context.ts_row_jobs_by_site_charge.get((site.id, charge_state))
+            prev_for_job: StoppingSite | None = None
+            stale_reason = ""
             if relaxed_cand is not None:
                 ts_stage = "relaxed"
                 source_key = relaxed_cand.key
@@ -2667,6 +2766,19 @@ def _transition_state_records(
                 host_id = (
                     context.host_by_job.get(relaxed_cand.job.id)
                     or _resolve_host_id(document, relaxed_cand.structure.parent_structure_id)
+                    or _resolve_host_id(document, site.source_structure_id)
+                    or document.project.host_structure_id
+                )
+            elif conflicted_job is not None:
+                ts_stage = "relaxed"
+                source_key = site_source_key_for_charge(document, site, charge_state)
+                rep_job_id = conflicted_job.id
+                member_jobs = ()
+                stale_reason = STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                prev_for_job = by_job.get(conflicted_job.id)
+                host_id = (
+                    (prev_for_job.host_structure_id if prev_for_job is not None else None)
+                    or context.host_by_job.get(conflicted_job.id)
                     or _resolve_host_id(document, site.source_structure_id)
                     or document.project.host_structure_id
                 )
@@ -2686,15 +2798,34 @@ def _transition_state_records(
                     or document.project.host_structure_id
                 )
             host = document.structures.get(host_id) if host_id is not None else None
-            position = _transition_state_host_position(
-                document,
-                site,
-                host,
-                relaxed_cand,
-                rows_by_job,
-                charge_state=charge_state,
+            prev_position = (
+                float_triplet_or_none(prev_for_job.fractional_position)
+                if prev_for_job is not None
+                else None
             )
+            if (
+                stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                and prev_position is not None
+                and all(math.isfinite(value) for value in prev_position)
+            ):
+                position = prev_position
+            else:
+                position = _transition_state_host_position(
+                    document,
+                    site,
+                    host,
+                    relaxed_cand,
+                    rows_by_job,
+                    charge_state=charge_state,
+                )
             wyckoff_label, multiplicity = _position_wyckoff(host, position)
+            if (
+                stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                and prev_for_job is not None
+                and host is None
+            ):
+                wyckoff_label = prev_for_job.wyckoff_label
+                multiplicity = prev_for_job.multiplicity
             rel_energy = _transition_state_relative_energy(document, relaxed_cand, context)
             meta = _transition_state_metadata_for_charge(site, charge_state)
             grouping: dict[str, object] = {"ts_stage": ts_stage}
@@ -2718,6 +2849,7 @@ def _transition_state_records(
                     representative_job_id=rep_job_id,
                     member_job_ids=member_jobs,
                     grouping=grouping,
+                    stale_reason=stale_reason,
                 )
             )
 
@@ -2733,19 +2865,6 @@ def _transition_state_records(
             str(item.site.id),
         )
     )
-
-    ordered_previous = sorted(previous, key=lambda rec: rec.stale_reason in _ORPHAN_REASONS)
-    by_key: dict[str, StoppingSite] = {}
-    by_site_charge: dict[tuple[UUID, str], StoppingSite] = {}
-    by_job: dict[UUID, StoppingSite] = {}
-    for rec in ordered_previous:
-        if rec.source_key:
-            by_key.setdefault(rec.source_key, rec)
-        if rec.representative_site_id is not None and rec.charge_state:
-            rec_charge = canonical_charge_state(rec.charge_state) or rec.charge_state
-            by_site_charge.setdefault((rec.representative_site_id, rec_charge), rec)
-        if rec.representative_job_id is not None:
-            by_job.setdefault(rec.representative_job_id, rec)
 
     used_ids: set[UUID] = set()
     ranks: dict[tuple[UUID | None, str], int] = {}
@@ -2789,7 +2908,7 @@ def _transition_state_records(
             member_job_ids=list(item.member_job_ids),
             position_spread_ang=None,
             pinned=False,
-            stale_reason="",
+            stale_reason=item.stale_reason,
         )
         records.append(record)
     return records
@@ -2809,7 +2928,10 @@ def _has_live_uep_search(document: ProjectDocument, job_id: UUID | None) -> bool
 
 
 def _orphan_reason(
-    document: ProjectDocument, record: StoppingSite, grouped_job_ids: set[UUID]
+    document: ProjectDocument,
+    record: StoppingSite,
+    grouped_job_ids: set[UUID],
+    conflicted_job_ids: Collection[UUID] = (),
 ) -> str:
     if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
         return STALE_TRANSITION_STATE_REMOVED_REASON
@@ -2824,6 +2946,11 @@ def _orphan_reason(
     if record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN:
         if record.representative_job_id in grouped_job_ids:
             return STALE_GROUPED_REASON
+        if (
+            record.representative_job_id is not None
+            and record.representative_job_id in conflicted_job_ids
+        ):
+            return STALE_OUTPUT_CONFLICT_REASON
         return STALE_RELAXATION_REASON
     workspace = (
         document.analysis_workspaces.get(record.workspace_id)
@@ -2841,6 +2968,11 @@ def _orphan_reason(
     )
     if job is None or job.status != JobStatus.COMPLETED:
         return STALE_RELAXATION_REASON
+    if (
+        record.representative_job_id is not None
+        and record.representative_job_id in conflicted_job_ids
+    ):
+        return STALE_OUTPUT_CONFLICT_REASON
     if _workspace_result(workspace) is None:
         return STALE_GROUPING_CLEARED_REASON
     return STALE_REGROUPED_REASON
@@ -2911,8 +3043,10 @@ def reconcile_stopping_sites(
     known limit. Refreshes default
     names; remembers pruned custom-annotated cluster records on ungrouped
     workspaces while at least one member relaxation remains eligible in the
-    workspace; keeps an unmatched record only while a downstream row uses it and
-    no live record carries its key, marked stale; drops a summary pin whose
+    workspace; keeps an unmatched record while a downstream row uses it (or
+    while it is a custom-annotated single-relaxation record whose relaxation is
+    disqualified by :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`)
+    and no live record carries its key, marked stale; drops a summary pin whose
     analysis is gone or holds no grouping and refreshes each pin's grouping;
     and sets ``pinned`` on the records of each pinned analysis. Returns the
     ids of the records it added or changed. Idempotent.
@@ -3050,13 +3184,15 @@ def reconcile_stopping_sites(
                 # A use by id follows the record; only another use of it needs a copy.
                 usage.uses_other_than_by_id(record)
                 if same_record_in_live
-                else _kept_record_stays(record, usage)
+                else _kept_record_stays(record, usage, context.conflicted_job_ids)
             ):
                 continue
         if same_record_in_live:
             record.id = uuid4()
             record.created_at = utc_now()
-        record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
+        record.stale_reason = _orphan_reason(
+            document, record, grouped_job_ids, context.conflicted_job_ids
+        )
         record.pinned = False
         if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
             workspace = (
@@ -3151,7 +3287,17 @@ def reconcile_after_magnetic_field_change(document: ProjectDocument | None) -> b
         return False
     try:
         used_ids = _usage_index(document).used_record_ids(all_records)
-        stale_to_drop = [record for record in orphans if record.id not in used_ids]
+        unused_orphans = [record for record in orphans if record.id not in used_ids]
+        conflicted_job_ids = (
+            _conflicted_relaxation_job_ids(document)
+            if any(_is_annotated_single_relaxation(record) for record in unused_orphans)
+            else frozenset()
+        )
+        stale_to_drop = [
+            record
+            for record in unused_orphans
+            if not _is_preserved_conflicted_record(record, conflicted_job_ids)
+        ]
         if not stale_to_drop:
             return False
         drop_ids = {record.id for record in stale_to_drop}
@@ -5724,10 +5870,12 @@ __all__ = [
     "STALE_ANALYSIS_DELETED_REASON",
     "STALE_GROUPED_REASON",
     "STALE_GROUPING_CLEARED_REASON",
+    "STALE_OUTPUT_CONFLICT_REASON",
     "STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON",
     "STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON",
     "STALE_REGROUPED_REASON",
     "STALE_RELAXATION_REASON",
+    "STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON",
     "STALE_REPRESENTATIVE_REASON",
     "STALE_TRANSITION_STATE_REMOVED_REASON",
     "STALE_UEP_REGROUPED_REASON",

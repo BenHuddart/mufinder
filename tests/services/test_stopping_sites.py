@@ -5135,3 +5135,348 @@ def test_regrouping_onto_a_new_representative_keeps_what_it_was_given_while_ungr
         "B notes",
     )
     assert reconcile_stopping_sites(doc) == set()
+
+
+def _attach_relaxation_output_claim(doc, site: MuonSite, output_file: str, created_at) -> UUID:
+    job_id = relaxation_job_id(doc, site)
+    job = doc.jobs[job_id]
+    job.created_at = created_at
+    job.submitted_at = None
+    run = doc.runs[site.relaxation_run_id]
+    assert run.result_id is not None
+    doc.results[run.result_id].output_files = [output_file]
+    return job_id
+
+
+@pytest.mark.parametrize(
+    ("custom_name", "custom_notes"),
+    [
+        pytest.param("Custom muon site", "", id="custom-name-only"),
+        pytest.param("", "Measured at 20 K", id="custom-notes-only"),
+        pytest.param("Custom muon site", "Measured at 20 K", id="name-and-notes"),
+    ],
+)
+def test_annotated_ungrouped_stopping_site_survives_output_conflict_and_recovers(
+    project, custom_name: str, custom_notes: str
+) -> None:
+    from datetime import datetime, timezone
+
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.stopping_sites import (
+        STALE_OUTPUT_CONFLICT_REASON,
+        keys_leaving_catalogue_for_rows,
+        reconcile_after_magnetic_field_change,
+        sites_leaving_catalogue_for_magnetic_rows,
+    )
+
+    service, doc, host = project
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    annotated = add_relaxed_muon_site(doc, label="annotated", total_energy=-100.0)
+    plain = add_relaxed_muon_site(doc, label="plain", total_energy=-99.0)
+    _attach_relaxation_output_claim(doc, annotated, "files/shared/annotated.castep", base)
+    _attach_relaxation_output_claim(doc, plain, "files/shared/plain.castep", base)
+    reconcile_stopping_sites(doc)
+
+    annotated_record = next(r for r in _singles(doc) if r.representative_site_id == annotated.id)
+    plain_record = next(r for r in _singles(doc) if r.representative_site_id == plain.id)
+    if custom_name:
+        assert rename_stopping_site(doc, annotated_record.id, custom_name)
+    if custom_notes:
+        assert set_site_notes(doc, annotated_record.id, custom_notes)
+    expected_name = doc.stopping_sites[annotated_record.id].name
+    expected_name_is_custom = doc.stopping_sites[annotated_record.id].name_is_custom
+
+    # Add tied rivals so both relaxations lose output ownership; neither has downstream uses.
+    rival_annotated = add_relaxed_muon_site(doc, label="rival_a", total_energy=-98.0)
+    rival_plain = add_relaxed_muon_site(doc, label="rival_p", total_energy=-97.0)
+    _attach_relaxation_output_claim(doc, rival_annotated, "files/shared/annotated.castep", base)
+    _attach_relaxation_output_claim(doc, rival_plain, "files/shared/plain.castep", base)
+
+    reconcile_stopping_sites(doc, prune_stale=True)
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    # Annotated ungrouped site survives reload as stale; unannotated site is pruned.
+    assert annotated_record.id in reloaded.stopping_sites
+    assert plain_record.id not in reloaded.stopping_sites
+    kept = reloaded.stopping_sites[annotated_record.id]
+    assert kept.stale_reason == STALE_OUTPUT_CONFLICT_REASON
+    assert kept.pinned is False
+    assert (kept.name, kept.name_is_custom, kept.notes) == (
+        expected_name,
+        expected_name_is_custom,
+        custom_notes,
+    )
+    assert eligible_quantum_source_candidates(reloaded) == []
+
+    # Selection rejects the conflicted record with STALE_OUTPUT_CONFLICT_REASON.
+    row = next(item for item in site_browser_rows(reloaded) if item.site_id == kept.id)
+    assert (
+        site_selection_reason(reloaded, row, SiteSelectionRequest("Select sites"))
+        == STALE_OUTPUT_CONFLICT_REASON
+    )
+    assert (
+        site_selection_reason(
+            reloaded,
+            row,
+            SiteSelectionRequest("Select sites", reason=relaxed_site_selection_reason(reloaded)),
+        )
+        == STALE_OUTPUT_CONFLICT_REASON
+    )
+
+    # Removing a Magnetic Fields or Hyperfine row on the annotated conflicted site keeps it.
+    mf_row = MagneticFieldRow(
+        label="Field on conflicted",
+        host_structure_id=host.id,
+        stopping_site_id=kept.id,
+    )
+    reloaded.magnetic_field_rows[mf_row.id] = mf_row
+    assert sites_leaving_catalogue_for_magnetic_rows(reloaded, [mf_row.id]) == []
+    del reloaded.magnetic_field_rows[mf_row.id]
+    assert reconcile_after_magnetic_field_change(reloaded) is False
+    assert kept.id in reloaded.stopping_sites
+
+    hyperfine_def = _use_in_hyperfine(reloaded, kept.source_key)
+    assert keys_leaving_catalogue_for_rows(reloaded, [(hyperfine_def.id, kept.source_key)]) == set()
+    del reloaded.calculations[hyperfine_def.id]
+
+    # Clearing the conflict restores the exact same record live with its annotations intact.
+    remove_relaxation_jobs(reloaded, rival_annotated)
+    restored = reloaded.stopping_sites[annotated_record.id]
+    assert restored.stale_reason == ""
+    assert (restored.name, restored.name_is_custom, restored.notes) == (
+        expected_name,
+        expected_name_is_custom,
+        custom_notes,
+    )
+    assert [cand.key for cand in eligible_quantum_source_candidates(reloaded)] == [
+        str(annotated.id)
+    ]
+
+
+def test_pinned_cluster_reports_output_conflict_and_stays_unresolved_after_reload(project) -> None:
+    from datetime import datetime, timezone
+
+    from mufinder.services.muon_sites_summary import pinned_source_selection
+    from mufinder.services.stopping_sites import (
+        STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON,
+        reconcile_after_magnetic_field_change,
+    )
+    from tests.support.muon_sites import pin_workspace
+
+    service, doc, host = project
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    low = add_relaxed_muon_site(doc, label="low", total_energy=-100.0)
+    high = add_relaxed_muon_site(doc, label="high", total_energy=-99.0)
+    low_job = _attach_relaxation_output_claim(doc, low, "files/shared/low.castep", base)
+    high_job = _attach_relaxation_output_claim(doc, high, "files/unique/high.castep", base)
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, low_job, (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, high_job, (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    pin_workspace(doc, workspace)
+
+    rival = add_relaxed_muon_site(doc, label="rival", total_energy=-98.0)
+    _attach_relaxation_output_claim(doc, rival, "files/shared/low.castep", base)
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    low_cluster = next(r for r in _clusters(reloaded) if r.representative_job_id == low_job)
+    assert low_cluster.stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+    assert low_cluster.pinned is True
+    assert reconcile_after_magnetic_field_change(reloaded) is False
+    assert low_cluster.id in reloaded.stopping_sites
+
+    row = next(item for item in site_browser_rows(reloaded) if item.site_id == low_cluster.id)
+    assert (
+        site_selection_reason(reloaded, row, SiteSelectionRequest("Select sites"))
+        == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+    )
+
+    selection = pinned_source_selection(reloaded)
+    assert selection.keys() == [str(high.id)]
+    assert [(site.cluster_index, site.representative_job_id) for site in selection.unresolved] == [
+        (1, low_job)
+    ]
+
+
+def test_conflicted_relaxed_transition_state_goes_stale_preserves_geometry_and_recovers(
+    project,
+) -> None:
+    from datetime import datetime, timezone
+
+    from mufinder.domain.models import (
+        STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+        MagneticFieldRow,
+    )
+    from mufinder.services.energy_barrier_hops import resolve_energy_barrier_saddle_link
+    from mufinder.services.source_candidates import eligible_phonon_source_candidates
+    from mufinder.services.stopping_sites import (
+        STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON,
+        reconcile_after_magnetic_field_change,
+        set_stopping_site_kind,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
+
+    service, doc, host = project
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    # Build a 2x2x2 supercell relaxed saddle site with distinct pre-relaxation guess vs relaxed position.
+    eq = add_relaxed_muon_site(doc, label="eq", total_energy=-812.0)
+    saddle = add_relaxed_muon_site(doc, label="saddle", total_energy=-811.2)
+    saddle.source_structure_id = host.id
+    saddle.initial_fractional_position = [0.13, 0.41, 0.27]
+    saddle.relaxed_fractional_position = [0.25, 0.0, 0.0]
+    saddle_run = doc.runs[saddle.relaxation_run_id]
+    assert saddle_run.result_id is not None
+    saddle_struct = doc.structures[doc.results[saddle_run.result_id].derived_structure_ids[0]]
+    saddle_struct.lattice_vectors = [
+        [2.0 * value for value in vector] for vector in host.lattice_vectors
+    ]
+    # 2x2x2 host copies of host.species (2 Si atoms -> 16 Si atoms) + H:mu at supercell (0.125, 0, 0) -> host (0.25, 0, 0).
+    super_species: list[str] = []
+    super_positions: list[list[float]] = []
+    for ix in range(2):
+        for iy in range(2):
+            for iz in range(2):
+                for sp, pos in zip(host.species, host.fractional_positions, strict=True):
+                    super_species.append(sp)
+                    super_positions.append(
+                        [(pos[0] + ix) / 2.0, (pos[1] + iy) / 2.0, (pos[2] + iz) / 2.0]
+                    )
+    super_species.append("H:mu")
+    super_positions.append([0.125, 0.0, 0.0])
+    saddle_struct.species = super_species
+    saddle_struct.fractional_positions = super_positions
+    saddle_struct.parent_structure_id = host.id
+
+    saddle_job_id = _attach_relaxation_output_claim(doc, saddle, "files/shared/saddle.castep", base)
+    _attach_relaxation_output_claim(doc, eq, "files/unique/eq.castep", base)
+    bind_muon_relaxation_row(doc, saddle, doc.jobs[saddle_job_id], POSITIVE_MUON_CHARGE_STATE)
+    reconcile_stopping_sites(doc)
+
+    single = next(r for r in _singles(doc) if r.representative_site_id == saddle.id)
+    assert rename_stopping_site(doc, single.id, "Bridge saddle")
+    assert set_site_notes(doc, single.id, "1 imaginary mode")
+    set_stopping_site_kind(doc, single.id, "transition_state")
+
+    ts_record = doc.stopping_sites[single.id]
+    assert ts_record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert ts_record.stale_reason == ""
+    assert ts_record.fractional_position == pytest.approx([0.25, 0.0, 0.0])
+
+    # Unsubmitted Quantum Corrections row, Energy Barriers saddle link, and Magnetic Fields row.
+    qc_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "selected_sources": [ts_record.source_key],
+                "sources": [{"key": ts_record.source_key, "label": "Bridge saddle"}],
+            },
+            "phonon_job_ids_by_label": {},
+        },
+    )
+    doc.calculations[qc_def.id] = qc_def
+    hop_key = f"{eq.id}:{eq.id}:1"
+    doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [
+            {
+                "key": hop_key,
+                "saddle_site_id": str(ts_record.id),
+                "saddle_source_key": ts_record.source_key,
+            }
+        ]
+    }
+    mf_row = MagneticFieldRow(
+        label="Field on TS",
+        host_structure_id=host.id,
+        stopping_site_id=ts_record.id,
+    )
+    doc.magnetic_field_rows[mf_row.id] = mf_row
+
+    # Add a tied rival claiming the saddle's .castep output.
+    rival = add_relaxed_muon_site(doc, label="rival", total_energy=-811.0)
+    _attach_relaxation_output_claim(doc, rival, "files/shared/saddle.castep", base)
+    reconcile_stopping_sites(doc, prune_stale=True)
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    # Record stays preserved and stale with its relaxed geometry & annotations intact.
+    assert ts_record.id in reloaded.stopping_sites
+    stale_ts = reloaded.stopping_sites[ts_record.id]
+    assert stale_ts.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert stale_ts.stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+    assert stale_ts.grouping["ts_stage"] == "relaxed"
+    assert stale_ts.representative_job_id == saddle_job_id
+    assert stale_ts.member_job_ids == []
+    assert stale_ts.relative_energy_ev is None
+    assert (stale_ts.name, stale_ts.name_is_custom, stale_ts.notes) == (
+        "Bridge saddle",
+        True,
+        "1 imaginary mode",
+    )
+    assert stale_ts.fractional_position == pytest.approx([0.25, 0.0, 0.0])
+    assert reconcile_stopping_sites(reloaded) == set()
+
+    # Removing the Magnetic Fields row does not prune the stale transition-state record.
+    del reloaded.magnetic_field_rows[mf_row.id]
+    assert reconcile_after_magnetic_field_change(reloaded) is False
+    assert ts_record.id in reloaded.stopping_sites
+
+    # Picker blocks selection with STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON for both modes.
+    row = next(item for item in site_browser_rows(reloaded) if item.site_id == stale_ts.id)
+    for allow_unrelaxed in (False, True):
+        assert (
+            site_selection_reason(
+                reloaded,
+                row,
+                SiteSelectionRequest(
+                    "Select TS",
+                    reason=relaxed_site_selection_reason(
+                        reloaded, include_unrelaxed_transition_states=allow_unrelaxed
+                    ),
+                    allow_unrelaxed=allow_unrelaxed,
+                    accepted_kinds="transition_states",
+                ),
+            )
+            == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+        )
+
+    # Unsubmitted Quantum Corrections row is marked stale with no candidate.
+    qc_candidates = eligible_phonon_source_candidates(
+        reloaded, include_unrelaxed_transition_states=True
+    )
+    assert all(cand.key != stale_ts.source_key for cand in qc_candidates)
+    (qc_row,) = relaxed_site_rows(reloaded, reloaded.calculations[qc_def.id], qc_candidates)
+    assert qc_row.candidate is None
+    assert qc_row.stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+
+    # Energy Barriers saddle link resolves as stale.
+    linked_rec, linked_cand, link_reason = resolve_energy_barrier_saddle_link(
+        reloaded, None, [], hop_key
+    )
+    assert linked_rec is stale_ts
+    assert linked_cand is None
+    assert link_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+
+    # Clearing the conflict restores the exact same record live with geometry & annotations intact.
+    remove_relaxation_jobs(reloaded, rival)
+    recovered = reloaded.stopping_sites[ts_record.id]
+    assert recovered.stale_reason == ""
+    assert recovered.member_job_ids == [saddle_job_id]
+    assert (recovered.name, recovered.name_is_custom, recovered.notes) == (
+        "Bridge saddle",
+        True,
+        "1 imaginary mode",
+    )
+    assert recovered.fractional_position == pytest.approx([0.25, 0.0, 0.0])
+    linked_rec, linked_cand, link_reason = resolve_energy_barrier_saddle_link(
+        reloaded, None, [], hop_key
+    )
+    assert linked_rec is recovered
+    assert linked_cand is not None
+    assert link_reason == ""
