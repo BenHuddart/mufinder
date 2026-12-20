@@ -1916,26 +1916,155 @@ def test_conflicted_linked_relaxation_is_not_usurped_by_another_row_in_same_char
     ]
 
 
-def test_second_charge_state_conflicts_exclude_superseded_rows_without_shadowing(
+def test_second_charge_state_conflicts_across_sites_keep_only_newest_owner(
     document: ProjectDocument,
 ) -> None:
     base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
     site_a = _add_relaxed_source(document, "A", energy=-10.0)
     site_b = _add_relaxed_source(document, "B", energy=-9.5)
-    site_c = _add_relaxed_source(document, "C", energy=-9.0)
-    for site, path in (
-        (site_a, "files/pos/a.castep"),
-        (site_b, "files/pos/b.castep"),
-        (site_c, "files/pos/c.castep"),
+    site_c = _add_relaxed_source(document, "C", energy=-9.2)
+    site_d = _add_relaxed_source(document, "D", energy=-9.1)
+    site_e = _add_relaxed_source(document, "E", energy=-9.0)
+    site_f = _add_relaxed_source(document, "F", energy=-8.9)
+    site_g = _add_relaxed_source(document, "G", energy=-8.8)
+    site_h = _add_relaxed_source(document, "H", energy=-8.7)
+    for site, path, offset_s in (
+        (site_a, "files/pos/a.castep", 0),
+        (site_b, "files/pos/b.castep", 0),
+        # Site C's linked job loses to Site D's newer second-charge-state row.
+        (site_c, "files/shared/cross_1.castep", 0),
+        (site_d, "files/pos/d.castep", 0),
+        (site_e, "files/pos/e.castep", 0),
+        # Site F's linked job beats Site E's older second-charge-state row.
+        (site_f, "files/shared/cross_2.castep", 60),
+        (site_g, "files/pos/g.castep", 0),
+        (site_h, "files/pos/h.castep", 0),
     ):
         _set_relaxation_output_claim(
             document,
             document.jobs[relaxation_job_id(document, site)],
             path,
-            created_at=base,
+            created_at=base + timedelta(seconds=offset_s),
         )
 
-    # Site A has an older superseded muonium row ahead of the newer winning owner row.
+    # Distinct sites competing on second-charge-state rows: B (newer) beats A (older).
+    mu_a_old = _add_unbound_second_charge_job(
+        document,
+        "A_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-11.0,
+        output_file="files/shared/mu_ab.castep",
+        created_at=base,
+    )
+    mu_b_new = _add_unbound_second_charge_job(
+        document,
+        "B_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.5,
+        output_file="files/shared/mu_ab.castep",
+        created_at=base + timedelta(seconds=60),
+    )
+    # Cross-path: D's muonium row (newer) beats C's linked job (older).
+    mu_d_new = _add_unbound_second_charge_job(
+        document,
+        "D_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.2,
+        output_file="files/shared/cross_1.castep",
+        created_at=base + timedelta(seconds=60),
+    )
+    # Cross-path: E's muonium row (older) loses to F's linked job (newer).
+    mu_e_old = _add_unbound_second_charge_job(
+        document,
+        "E_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.1,
+        output_file="files/shared/cross_2.castep",
+        created_at=base,
+    )
+    # Tied timestamps across G and H muonium rows: both excluded.
+    mu_g_tied = _add_unbound_second_charge_job(
+        document,
+        "G_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.0,
+        output_file="files/shared/mu_gh.castep",
+        created_at=base,
+    )
+    mu_h_tied = _add_unbound_second_charge_job(
+        document,
+        "H_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-11.5,
+        output_file="files/shared/mu_gh.castep",
+        created_at=base,
+    )
+
+    host_id = document.project.host_structure_id
+    assert host_id is not None
+    mu_prefix = muon_charge_state_prefix(MUONIUM_CHARGE_STATE)
+    service = ProjectService()
+    row_specs = [
+        (site_a, "A_mu", mu_a_old),
+        (site_b, "B_mu", mu_b_new),
+        (site_d, "D_mu", mu_d_new),
+        (site_e, "E_mu", mu_e_old),
+        (site_g, "G_mu", mu_g_tied),
+        (site_h, "H_mu", mu_h_tied),
+    ]
+    service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host_id,
+        parameters={
+            "rows": [
+                {
+                    "site_id": str(site.id),
+                    "label": label,
+                    "initial_fractional_position": list(site.initial_fractional_position),
+                    "charge_state": MUONIUM_CHARGE_STATE,
+                }
+                for site, label, _job in row_specs
+            ]
+        },
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={f"{mu_prefix}:{label}": str(job.id) for _site, label, job in row_specs},
+    )
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+
+    candidates = eligible_quantum_source_candidates(reloaded)
+    by_key = {candidate.key: candidate for candidate in candidates}
+    assert set(by_key) == {
+        str(site_a.id),
+        str(site_b.id),
+        str(site_d.id),
+        str(site_e.id),
+        str(site_f.id),
+        str(site_g.id),
+        str(site_h.id),
+        f"{site_b.id}:muonium",
+        f"{site_d.id}:muonium",
+    }
+    assert by_key[f"{site_b.id}:muonium"].job.id == mu_b_new.id
+    assert by_key[f"{site_b.id}:muonium"].total_energy_eV == -12.5
+    assert by_key[f"{site_d.id}:muonium"].job.id == mu_d_new.id
+    assert by_key[f"{site_d.id}:muonium"].total_energy_eV == -12.2
+
+
+def test_duplicate_second_charge_state_row_does_not_hijack_conflicted_source_key(
+    document: ProjectDocument,
+) -> None:
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    site_a = _add_relaxed_source(document, "A", energy=-10.0)
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, site_a)],
+        "files/pos/a.castep",
+        created_at=base,
+    )
+
+    # First muonium row for site A owns f"{site_a.id}:muonium"; a newer duplicate row
+    # sharing its .castep output must not silently hijack that key.
     mu_a_old = _add_unbound_second_charge_job(
         document,
         "A_mu_old",
@@ -1951,23 +2080,6 @@ def test_second_charge_state_conflicts_exclude_superseded_rows_without_shadowing
         energy=-12.5,
         output_file="files/shared/mu_a.castep",
         created_at=base + timedelta(seconds=60),
-    )
-    # Sites B and C share a muonium output with tied timestamps: both must be excluded.
-    mu_b_tied = _add_unbound_second_charge_job(
-        document,
-        "B_mu",
-        MUONIUM_CHARGE_STATE,
-        energy=-12.0,
-        output_file="files/shared/mu_tied.castep",
-        created_at=base,
-    )
-    mu_c_tied = _add_unbound_second_charge_job(
-        document,
-        "C_mu",
-        MUONIUM_CHARGE_STATE,
-        energy=-11.5,
-        output_file="files/shared/mu_tied.castep",
-        created_at=base,
     )
 
     host_id = document.project.host_structure_id
@@ -1991,53 +2103,24 @@ def test_second_charge_state_conflicts_exclude_superseded_rows_without_shadowing
                     "initial_fractional_position": list(site_a.initial_fractional_position),
                     "charge_state": MUONIUM_CHARGE_STATE,
                 },
-                {
-                    "site_id": str(site_b.id),
-                    "label": "B_mu",
-                    "initial_fractional_position": list(site_b.initial_fractional_position),
-                    "charge_state": MUONIUM_CHARGE_STATE,
-                },
-                {
-                    "site_id": str(site_c.id),
-                    "label": "C_mu",
-                    "initial_fractional_position": list(site_c.initial_fractional_position),
-                    "charge_state": MUONIUM_CHARGE_STATE,
-                },
             ]
         },
         output_directory=document.project_root / "files" / "muon_relaxation",
         job_ids_by_label={
             f"{mu_prefix}:A_mu_old": str(mu_a_old.id),
             f"{mu_prefix}:A_mu_new": str(mu_a_new.id),
-            f"{mu_prefix}:B_mu": str(mu_b_tied.id),
-            f"{mu_prefix}:C_mu": str(mu_c_tied.id),
         },
     )
     service.save_project(document)
     reloaded = service.load_project(document.project_root)
 
-    # Without excluded_job_ids, document order still picks the first completed row.
     assert (
         site_charge_state_relaxation_jobs(reloaded)[site_a.id][MUONIUM_CHARGE_STATE].id
         == mu_a_old.id
     )
-    assert (
-        site_charge_state_relaxation_jobs(reloaded, excluded_job_ids={mu_a_old.id})[site_a.id][
-            MUONIUM_CHARGE_STATE
-        ].id
-        == mu_a_new.id
-    )
-
-    candidates = eligible_quantum_source_candidates(reloaded)
-    by_key = {candidate.key: candidate for candidate in candidates}
-    assert set(by_key) == {
-        str(site_a.id),
-        str(site_b.id),
-        str(site_c.id),
-        f"{site_a.id}:muonium",
-    }
-    assert by_key[f"{site_a.id}:muonium"].job.id == mu_a_new.id
-    assert by_key[f"{site_a.id}:muonium"].total_energy_eV == -12.5
+    assert [candidate.key for candidate in eligible_quantum_source_candidates(reloaded)] == [
+        str(site_a.id)
+    ]
 
 
 @pytest.mark.parametrize("rival_offset_s", [0, 60], ids=["tied-rival", "newer-rival"])

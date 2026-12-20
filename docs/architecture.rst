@@ -1758,7 +1758,13 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``STALE_RELAXATION_REASON`` even after its analysis is regrouped), and
        when a
        Magnetic Fields row changes or is deleted while stale orphan sites exist
-       (``reconcile_after_magnetic_field_change``). Downstream use is read from
+       (``reconcile_after_magnetic_field_change``). Custom-annotated ungrouped
+       single-relaxation records whose relaxation is disqualified by
+       ``conflicting_relaxation_outputs`` stay preserved as stale
+       (``STALE_OUTPUT_CONFLICT_REASON``) across reconciles and Magnetic Fields
+       removals until the conflict clears, while live clusters with a
+       conflicted representative keep ``pinned`` and carry
+       ``STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON``. Downstream use is read from
        the stored rows, including ``document.magnetic_field_rows`` for Magnetic
        Fields (linking directly to ``magnetic_fields`` with
        ``row_key=str(row.id)``).

@@ -921,25 +921,16 @@ def phonon_source_geometry_fingerprint(candidate: PhononSourceCandidate) -> str:
     return structure_geometry_fingerprint(candidate.structure)
 
 
-def site_charge_state_relaxation_jobs(
-    document: ProjectDocument,
-    *,
-    excluded_job_ids: Collection[UUID] = (),
-) -> dict[UUID, dict[str, Job]]:
+def site_charge_state_relaxation_jobs(document: ProjectDocument) -> dict[UUID, dict[str, Job]]:
     """Return each site's completed muon-relaxation job per charge state.
 
     Read from the muon-relaxation rows bound to a site: a start relaxed as both
     a positive muon and muonium has one completed job in each charge state,
     while the site's own link records only one of them. The first completed
-    job in document order (skipping any job id in ``excluded_job_ids``) wins
-    when several rows relax a site in the same charge state.
+    job in document order wins when several rows relax a site in the same
+    charge state.
     """
 
-    excluded = (
-        excluded_job_ids
-        if isinstance(excluded_job_ids, (set, frozenset))
-        else frozenset(excluded_job_ids)
-    )
     jobs: dict[UUID, dict[str, Job]] = {}
     for definition in definitions_for_stage(
         document,
@@ -955,7 +946,6 @@ def site_charge_state_relaxation_jobs(
                 or job is None
                 or charge_state is None
                 or job.status != JobStatus.COMPLETED
-                or job.id in excluded
             ):
                 continue
             jobs.setdefault(site_id, {}).setdefault(charge_state, job)
@@ -1000,7 +990,7 @@ def eligible_quantum_source_candidates(
         for ids in conflicting_relaxation_outputs(document, latest_runs=latest_runs).values()
         for job_id in ids
     }
-    row_jobs = site_charge_state_relaxation_jobs(document, excluded_job_ids=excluded_job_ids)
+    row_jobs = site_charge_state_relaxation_jobs(document)
     candidates: list[QuantumSourceCandidate] = []
     for site in document.sites.values():
         run = (
