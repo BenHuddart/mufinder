@@ -1084,15 +1084,20 @@ def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
 ) -> None:
     """Not a job of the row in another folder, nor one that never ran; a continuation counts."""
 
+    from datetime import UTC, datetime, timedelta
+
     controller, document, _root, jobs = _folder_controller(tmp_path, "x", "y")
     service = controller._context.project_service
     ran, ready, unrun = (_folder_job(document, service, "x") for _ in range(3))
     elsewhere = jobs["y"]
-    for job in (jobs["x"], ran, elsewhere):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for job, minute in ((jobs["x"], 0), (ran, 1), (elsewhere, 5)):
         service.submit_job(job)
         service.end_job(job, EndReason.WALLTIME, "walltime reached")
+        job.submitted_at = start + timedelta(minutes=minute)
+        job.completed_at = job.submitted_at + timedelta(seconds=30)
     # Made ready to continue: no submission time, but its run, the latest, is recorded.
-    started = utc_now()
+    started = start + timedelta(minutes=2)
     if naive:
         # An older project's stamp, without a time zone, beside aware ones.
         started = started.replace(tzinfo=None)
@@ -1112,10 +1117,12 @@ def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
     assert controller.last_run_in_folder(jobs["x"]) is ran
     assert controller.last_run_in_folder(elsewhere) is elsewhere
     # The row bound to its first job again, which runs after the later ones.
-    jobs["x"].submitted_at = utc_now()
+    jobs["x"].submitted_at = start + timedelta(minutes=3)
     assert controller.last_run_in_folder(ran) is jobs["x"]
     # A run whose start was never seen still counts by its end.
-    document.runs[uuid4()] = CalculationRun(job_id=ready.id, completed_at=utc_now())
+    document.runs[uuid4()] = CalculationRun(
+        job_id=ready.id, completed_at=start + timedelta(minutes=4)
+    )
     assert controller.last_run_in_folder(ran) is ready
 
 
