@@ -671,6 +671,7 @@ def test_connect_mirrors_state_and_forwards_signal(controller) -> None:
     assert pump_until(lambda: ctrl.is_connected is True)
     assert ctrl.connected_cluster_name == "hpc"
     assert ctrl.connected_username == "alice"
+    assert ctrl.connected_config.name == "hpc"
     assert fake.threads["connect"] is ctrl._thread
     assert received == [True]
 
@@ -692,6 +693,7 @@ def test_connect_async_success_mirrors_and_signals_none(controller) -> None:
     assert ctrl.is_connected is True
     assert ctrl.connected_cluster_name == "hpc"
     assert ctrl.connected_username == "bob"
+    assert ctrl.connected_config.username == "bob"
     assert fake.threads["connect"] is ctrl._thread
 
 
@@ -732,6 +734,7 @@ def test_disconnect_signal_clears_mirror(controller) -> None:
     assert pump_until(lambda: ctrl.is_connected is False)
     assert ctrl.connected_cluster_name is None
     assert ctrl.connected_username is None
+    assert ctrl.connected_config is None
 
 
 def test_bridge_op_delivers_exception_via_completion(controller) -> None:

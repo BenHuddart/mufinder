@@ -269,8 +269,8 @@ class ClusterController(QObject):
         # paramiko transport (which lives on the worker thread).
         self._connected = False
         self._connected_cluster_name: str | None = None
-        self._connected_username: str | None = None
-        self._pending_connect: tuple[str, str | None] | None = None
+        self._connected_config: ClusterConfig | None = None
+        self._pending_connect: ClusterConfig | None = None
         # Batches handed to the worker that have not finished, by batch ID. A
         # job in one of them has no scheduler job ID yet, by design.
         self._batches: dict[int, _Batch] = {}
@@ -343,8 +343,14 @@ class ClusterController(QObject):
         return self._connected_cluster_name if self._connected else None
 
     @property
+    def connected_config(self) -> ClusterConfig | None:
+        """The immutable profile used for the active connection, without secrets."""
+        return self._connected_config if self._connected else None
+
+    @property
     def connected_username(self) -> str | None:
-        return self._connected_username if self._connected else None
+        config = self.connected_config
+        return (config.username.strip() or None) if config else None
 
     # ------------------------------------------------------------------
     # Submissions in flight (GUI thread)
@@ -460,11 +466,12 @@ class ClusterController(QObject):
             # async connect, where there is no eager set to read it from. Consume
             # it so a later status change cannot re-adopt a stale identity.
             if self._pending_connect is not None:
-                self._connected_cluster_name, self._connected_username = self._pending_connect
+                self._connected_config = self._pending_connect
+                self._connected_cluster_name = self._pending_connect.name
                 self._pending_connect = None
         else:
             self._connected_cluster_name = None
-            self._connected_username = None
+            self._connected_config = None
         self.connection_status_changed.emit(bool(connected))
 
     # ------------------------------------------------------------------
@@ -498,7 +505,7 @@ class ClusterController(QObject):
         for the higher-level flow ``main_window`` uses.
         """
 
-        self._pending_connect = (config.name, config.username.strip() or None)
+        self._pending_connect = config
         return self._run_async_op(
             self.OP_CONNECT,
             lambda: self._runner.connect_to_cluster(
@@ -628,7 +635,7 @@ class ClusterController(QObject):
         it — so no cross-thread wait is needed here.
         """
 
-        self._pending_connect = (config.name, config.username.strip() or None)
+        self._pending_connect = config
         self._async_task.emit(lambda: self._run_connect(config, credentials))
 
     def _run_connect(self, config: ClusterConfig, credentials: SSHCredentials) -> None:

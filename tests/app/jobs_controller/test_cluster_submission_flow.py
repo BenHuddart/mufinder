@@ -194,8 +194,9 @@ def test_main_window_submit_jobs_on_cluster_creates_run_and_calls_runner(
     window.close()
 
 
+@pytest.mark.parametrize("retarget", [False, True])
 def test_main_window_submit_jobs_on_cluster_passes_jump_host_credentials(
-    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retarget: bool
 ) -> None:
     window = jobs_harness
     service = ProjectService()
@@ -246,13 +247,17 @@ def test_main_window_submit_jobs_on_cluster_passes_jump_host_credentials(
         jump_hostname="bastion.physics.ox.ac.uk",
         jump_username="physics-user",
         jump_auth_method="password",
+        use_macos_keychain_passwords=True,
     )
 
     class _FakeDialog:
         DialogCode = SimpleNamespace(Accepted=1)
 
         def __init__(self, **_kwargs) -> None:
-            pass
+            assert _kwargs["connected_config"] == active
+
+        def selected_cluster_config(self):
+            return cluster
 
         def exec(self) -> int:
             return 1
@@ -271,11 +276,22 @@ def test_main_window_submit_jobs_on_cluster_passes_jump_host_credentials(
 
     connect_calls: list[tuple[str, SSHCredentials | None, str | None]] = []
     submit_calls: list[dict[str, object]] = []
+    active = dataclasses.replace(cluster, use_macos_keychain_passwords=False)
+    window._cluster_runner._connected = True
+    window._cluster_runner._connected_config = active
+    window._cluster_runner._connected_cluster_name = active.name
+    reloaded = dataclasses.replace(cluster, jump_port=2222) if retarget else cluster
+    warnings = []
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "warning",
+        lambda _p, title, _message: warnings.append(title),
+    )
     monkeypatch.setattr(jobs_controller_module, "ClusterSubmissionDialog", _FakeDialog)
     monkeypatch.setattr(main_window_module, "load_cluster_configs", lambda _settings: [cluster])
     monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _settings: [cluster])
     monkeypatch.setattr(
-        jobs_controller_module, "load_cluster_config", lambda _settings, _name: cluster
+        jobs_controller_module, "load_cluster_config", lambda _settings, _name: reloaded
     )
     monkeypatch.setattr(main_window_module.QApplication, "processEvents", lambda: None)
     monkeypatch.setattr(
@@ -304,6 +320,11 @@ def test_main_window_submit_jobs_on_cluster_passes_jump_host_credentials(
 
     window._jobs.submit_jobs_on_cluster([job])
 
+    if retarget:
+        assert warnings == ["Cluster settings changed"]
+        assert not connect_calls and not submit_calls
+        window.close()
+        return
     assert len(connect_calls) == 1
     assert connect_calls[0][0] == "Redwood"
     assert connect_calls[0][1] == SSHCredentials(

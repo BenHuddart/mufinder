@@ -754,8 +754,12 @@ def _jump_host_redwood_config(**overrides) -> ClusterConfig:
         {"port": 2222},
         {"jump_hostname": "other-gateway.example.org"},
         {"jump_port": 2200},
+        {"use_macos_keychain_passwords": True},
+        {"auth_method": "key"},
+        {"jump_auth_method": "key"},
+        {"hostname": "glamdring.phyſics.ox.ac.uk"},
     ],
-    ids=["hostname", "port", "jump_hostname", "jump_port"],
+    ids=["hostname", "port", "jump_hostname", "jump_port", "store", "auth", "jump_auth", "unicode"],
 )
 def test_cluster_runner_reconnect_does_not_reuse_cached_credentials_after_endpoint_change(
     qapp,

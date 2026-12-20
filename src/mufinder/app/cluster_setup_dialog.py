@@ -85,6 +85,7 @@ from mufinder.services.keychain import (
     credential_store_for_display,
     is_glamdring_keychain_supported,
     keychain_setup_help,
+    uses_stored_passwords,
 )
 from mufinder.services.ssh_client import SSHConnection
 
@@ -347,8 +348,8 @@ class ClusterSetupDialog(QDialog):
         keychain_layout.addWidget(self._keychain_check, 1)
         self._keychain_help_button = QToolButton(self._keychain_row)
         self._keychain_help_button.setIcon(icon("help"))
-        self._keychain_help_button.setToolTip(f"Show {store.name} setup commands.")
-        self._keychain_help_button.setAccessibleName(f"Setup commands for {store.name}")
+        self._keychain_help_button.setToolTip(f"Show setup instructions for {store.name}.")
+        self._keychain_help_button.setAccessibleName(f"Setup instructions for {store.name}")
         style_help_button(self._keychain_help_button)
         keychain_layout.addWidget(self._keychain_help_button)
 
@@ -648,6 +649,8 @@ class ClusterSetupDialog(QDialog):
         self._auth_combo.currentTextChanged.connect(lambda *_: self._refresh_auth_controls())
         self._jump_enabled_check.toggled.connect(lambda *_: self._refresh_jump_host_controls())
         self._hostname_edit.textChanged.connect(lambda *_: self._refresh_keychain_controls())
+        self._port_spin.valueChanged.connect(self._refresh_keychain_controls)
+        self._jump_port_spin.valueChanged.connect(self._refresh_keychain_controls)
         self._auth_combo.currentTextChanged.connect(lambda *_: self._refresh_keychain_controls())
         self._jump_enabled_check.toggled.connect(lambda *_: self._refresh_keychain_controls())
         self._jump_hostname_edit.textChanged.connect(lambda *_: self._refresh_keychain_controls())
@@ -1247,10 +1250,12 @@ class ClusterSetupDialog(QDialog):
             ClusterConfig(
                 name=self._name_edit.text().strip() or "Redwood",
                 hostname=self._hostname_edit.text().strip(),
+                port=self._port_spin.value(),
                 username=self._username_edit.text().strip(),
                 auth_method=str(self._auth_combo.currentData()),
                 jump_host_enabled=self._jump_enabled_check.isChecked(),
                 jump_hostname=self._jump_hostname_edit.text().strip(),
+                jump_port=self._jump_port_spin.value(),
                 jump_username=self._jump_username_edit.text().strip(),
                 jump_auth_method=str(self._jump_auth_combo.currentData()),
             )
@@ -1642,15 +1647,20 @@ class ClusterSetupDialog(QDialog):
             self._set_template_path(path)
 
     def _show_keychain_help(self) -> None:
-        QMessageBox.information(
-            self,
-            f"{credential_store_for_display().sentence_name} setup",
-            keychain_setup_help(
-                self._updated_selected_config()
-                or self._selected_config()
-                or ClusterConfig(name="", hostname="")
-            ),
+        config = self._updated_selected_config()
+        if config is None:
+            return
+        box = workflow_table_utils.make_message_box_resizable(QMessageBox(self))
+        box.setWindowTitle(f"{credential_store_for_display().sentence_name} setup")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
+        box.setText(keychain_setup_help(config))
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Ok))
+        box.exec()
 
     def _config_from_form(self, existing: ClusterConfig) -> ClusterConfig:
         queue_system = self._queue_system_combo.currentText().strip() or "SLURM"
@@ -1740,6 +1750,8 @@ class ClusterSetupDialog(QDialog):
 
         credentials = prompt_for_cluster_credentials(self, config)
         if credentials is None:
+            if uses_stored_passwords(config):
+                return
             QMessageBox.warning(
                 self, "Missing credentials", "Credentials are required for this connection."
             )

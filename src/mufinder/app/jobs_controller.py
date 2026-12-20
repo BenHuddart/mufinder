@@ -141,6 +141,8 @@ from mufinder.app.cluster_controller import (
     ClusterController,
 )
 from mufinder.services.cluster_runner import CheckpointProbeResult, CheckpointProbeStatus
+from mufinder.services.cluster_security import same_credential_target
+from mufinder.services.keychain import credential_store_for_display, uses_stored_passwords
 from mufinder.services.cluster_submission_planner import (
     ClusterSubmissionPlan,
     can_reuse_cluster_connection,
@@ -1834,8 +1836,7 @@ class JobsController(QObject):
             initial_config=last_submission,
             project_name=self._document.project.name,
             workflow_type=workflow_type,
-            connected_cluster_name=self._cluster_runner.connected_cluster_name,
-            connected_username=self._cluster_runner.connected_username,
+            connected_config=self._cluster_runner.connected_config,
             farm_counts=self._farm_counts_for_jobs(eligible_jobs),
             kpoint_counts=self._initial_kpoints_for_jobs(eligible_jobs, run_again=run_again),
             edit_cluster=self._deps.edit_cluster_during_submission,
@@ -1860,6 +1861,22 @@ class JobsController(QObject):
         runtime_username = submission.username.strip()
         if runtime_username and runtime_username != selected_cluster.username:
             selected_cluster = replace(selected_cluster, username=runtime_username)
+        # The dialog may have reloaded profiles through Edit cluster. Never
+        # forward its passwords to a different destination read from settings.
+        shown = (
+            dialog.selected_cluster_config()
+            if hasattr(dialog, "selected_cluster_config")
+            else next((cfg for cfg in cluster_configs if cfg.name == submission.cluster_name), None)
+        )
+        if shown is None or not same_credential_target(
+            replace(shown, username=runtime_username or shown.username), selected_cluster
+        ):
+            QMessageBox.warning(
+                self._parent(),
+                "Cluster settings changed",
+                "The sign-in details changed. Open the submission dialog again to review them.",
+            )
+            return None
         return submission, selected_cluster, dialog_credentials
 
     def _screen_cluster_submission_jobs(
@@ -1984,8 +2001,7 @@ class JobsController(QObject):
         reusing_connection = can_reuse_cluster_connection(
             cluster,
             is_connected=self._cluster_runner.is_connected,
-            connected_cluster_name=self._cluster_runner.connected_cluster_name,
-            connected_username=self._cluster_runner.connected_username,
+            connected_config=self._cluster_runner.connected_config,
         )
         credentials = SSHCredentials() if reusing_connection else dialog_credentials
         if credentials is None:
@@ -4276,6 +4292,13 @@ class JobsController(QObject):
                 return config.name, format_cluster_connection_error(config, exc)
         credentials = prompt_for_cluster_credentials(self._parent(), config)
         if credentials is None:
+            if uses_stored_passwords(config):
+                return config.name, WarningText(
+                    f"Could not reconnect to {config.name}.",
+                    (
+                        f"Check the entries in {credential_store_for_display().name} before retrying.",
+                    ),
+                )
             return config.name, WarningText(
                 f"No credentials were entered for {config.name}.",
                 ("Enter them when prompted to reconnect.",),

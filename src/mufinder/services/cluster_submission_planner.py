@@ -51,6 +51,7 @@ from uuid import UUID
 from mufinder.cluster_setup import ClusterConfig
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
+from mufinder.services.cluster_security import same_credential_target
 from mufinder.services.job_artifacts import RetrievalFlags
 from mufinder.services.script_template import submission_template_problems
 from mufinder.services.job_execution_controller import (
@@ -81,14 +82,18 @@ def can_reuse_cluster_connection(
     cluster: ClusterConfig,
     *,
     is_connected: bool,
-    connected_cluster_name: str | None,
-    connected_username: str | None,
+    connected_config: ClusterConfig | None = None,
+    connected_cluster_name: str | None = None,
+    connected_username: str | None = None,
 ) -> bool:
     """Return whether the open connection already reaches ``cluster`` as its user.
 
-    A connection opened without a recorded username matches any user.
+    The application supplies the full profile. For callers with only a name
+    and user, a connection without a recorded username matches any user.
     """
 
+    if connected_config is not None:
+        return is_connected and same_credential_target(connected_config, cluster)
     connected_name = (connected_cluster_name or "").strip().casefold()
     connected_user = (connected_username or "").strip()
     return (

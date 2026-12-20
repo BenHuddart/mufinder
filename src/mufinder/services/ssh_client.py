@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 import hashlib
 import logging
@@ -32,8 +32,8 @@ class TrustedHostKeyRecord:
 class SSHCredentials:
     """Secrets needed for a target SSH connection and optional jump host."""
 
-    target_secret: str | None = None
-    jump_secret: str | None = None
+    target_secret: str | None = field(default=None, repr=False)
+    jump_secret: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_legacy_password(cls, password: str | None) -> "SSHCredentials":

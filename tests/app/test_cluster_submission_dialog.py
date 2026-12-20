@@ -1237,11 +1237,13 @@ def test_cluster_submission_dialog_asks_again_when_the_cluster_was_renamed(
     dialog.close()
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_cluster_submission_dialog_reads_the_keyring_for_the_typed_username(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
+    platform: str,
 ) -> None:
-    monkeypatch.setattr(keychain_module.sys, "platform", "linux")
+    monkeypatch.setattr(keychain_module.sys, "platform", platform)
     redwood = ClusterConfig(
         name="Redwood",
         hostname="glamdring.physics.ox.ac.uk",
@@ -2388,6 +2390,43 @@ def test_edit_cluster_drops_a_passphrase_when_sign_in_changes_to_password(qapp) 
     dialog._edit_cluster_button.click()
 
     assert dialog._target_secret_edit.text() == ""
+    dialog.close()
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("enable", [False, True])
+def test_changed_password_source_requires_fresh_credentials(qapp, monkeypatch, inline, enable):
+    monkeypatch.setattr(keychain_module.sys, "platform", "win32")
+    active = replace(_jump_password_config(), use_macos_keychain_passwords=not enable)
+    updated = replace(active, use_macos_keychain_passwords=enable)
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"],
+        cluster_configs=[active if inline else updated],
+        connected_config=active,
+        edit_cluster=lambda *_: [updated],
+    )
+    if inline:
+        assert "Active SSH" in dialog._auth_hint.text()
+        dialog._edit_cluster_button.click()
+    assert "Active SSH" not in dialog._auth_hint.text()
+    assert dialog._target_secret_edit.isHidden() == enable
+    assert dialog._jump_secret_edit.isHidden() == enable
+    if enable:
+        assert "Windows Credential Manager" in dialog._auth_hint.text()
+        monkeypatch.setattr(dialog_module, "resolve_cluster_credentials", lambda *_a, **_k: None)
+        dialog._accept_if_valid()
+        assert dialog.result() != dialog.DialogCode.Accepted
+        monkeypatch.setattr(
+            dialog_module,
+            "resolve_cluster_credentials",
+            lambda *_a, **_k: SSHCredentials("new", "jump"),
+        )
+    else:
+        dialog._target_secret_edit.setText("new")
+        dialog._jump_secret_edit.setText("jump")
+    dialog._accept_if_valid()
+    assert dialog.result() == dialog.DialogCode.Accepted
+    assert dialog.credentials() == SSHCredentials("new", "jump")
     dialog.close()
 
 

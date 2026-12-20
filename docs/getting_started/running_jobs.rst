@@ -1807,28 +1807,53 @@ changes are stored only when the editor's ``OK`` is clicked.
 Passwords and the system keyring
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-On macOS and Linux, eligible Redwood/Glamdring password-auth profiles can tick
-``Use macOS Keychain passwords`` (``Use system keyring passwords`` on Linux) to
-use read-only system keyring lookup, so neither password is prompted for.
-MuFinder reads existing entries and never stores passwords.
+To connect to Redwood without typing both passwords each time, open
+``Setup > HPC clusters``, select Redwood and enter your Glamdring username
+and your Physics username under ``Jump host``. Use password authentication
+for both. Select the ``?`` beside the password store option to see instructions
+for this computer. You can copy the details before enabling the option.
 
-- On macOS the entries live in the login Keychain and use the same services as
-  ``glamdring-tools``: ``security add-generic-password -a <physics_username> -s
-  bastion -w`` and ``security add-generic-password -a <glamdring_username> -s
-  glamdring -w``.
-- On Linux they live in the Secret Service keyring (GNOME Keyring or KWallet),
-  are read with ``/usr/bin/secret-tool`` (Ubuntu package ``libsecret-tools``)
-  and are created with ``secret-tool store --label=<label> service bastion
-  account <physics_username>`` and ``secret-tool store --label=<label> service
-  glamdring account <glamdring_username>``; the keyring must be unlocked in the
-  desktop session.
-- The ``?`` button beside the checkbox shows the exact commands for the current
-  platform.
-- The lookup never freezes the window. If it takes noticeably long, a busy
-  dialog appears whose ``Cancel`` button (or Escape) abandons the lookup
-  without connecting. A lookup that fails, finds an empty password or does not
-  finish within 120 seconds stops the connection and lists the missing entries
-  with their setup commands.
+Set up both entries outside MuFinder, even if the usernames are the same.
+MuFinder reads the passwords for SSH and can reuse them in memory for the
+connection. It never writes passwords to the store, settings or project.
+
+**Windows**
+
+1. Keep both SSH ports at 22. Open **Credential Manager > Windows Credentials
+   > Add a generic credential** in Windows.
+2. For Physics, copy the ``Internet or network address`` and ``User name``
+   shown by the ``?`` button. Enter your Physics password in Windows and
+   select ``OK``. Repeat for Glamdring with its own address and password.
+   The addresses start with ``mufinder/bastion/`` and ``mufinder/glamdring/``.
+   Copy the whole address, including any percent signs. The user name must
+   match the profile exactly, including capitals.
+3. Tick ``Use Windows Credential Manager passwords`` in MuFinder.
+
+**macOS**
+
+1. In Terminal, run the two commands shown by the ``?`` button. Each asks
+   for a password and adds a generic password to the login Keychain. The
+   services are ``bastion`` for Physics and ``glamdring`` for Glamdring.
+2. Tick ``Use macOS Keychain passwords``.
+
+**Linux**
+
+1. Unlock the Secret Service keyring in your desktop session. Install
+   ``secret-tool`` if needed (on Ubuntu, ``sudo apt install libsecret-tools``).
+2. In a terminal, run both ``secret-tool store`` commands shown by the ``?``
+   button. Each asks for the password for the displayed service and account.
+3. Tick ``Use system keyring passwords``.
+
+Use ``Test connection`` to check the setup. Host-key checks still apply.
+If a password is missing or unreadable, open ``Details`` for the affected
+account and setup instructions. Correct the entry in the system store or
+clear the checkbox to enter passwords manually. Changing either host, port,
+account, authentication method or the checkbox prevents reuse of the old
+credentials on the next connection.
+
+The lookup runs in the background. If a busy dialog appears, ``Cancel`` or
+Escape abandons the result without connecting. Each macOS or Linux command
+has a 120-second timeout.
 
 Host keys and connection checks
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
