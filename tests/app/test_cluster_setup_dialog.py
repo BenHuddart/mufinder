@@ -786,57 +786,63 @@ def test_cluster_setup_dialog_uses_transparent_inline_rows(qapp) -> None:
     dialog.close()
 
 
-def test_cluster_setup_dialog_shows_keychain_option_for_macos_redwood(
-    qapp,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(keychain_module.sys, "platform", "darwin")
+@pytest.mark.parametrize(
+    ("platform", "store", "marker"),
+    [
+        ("darwin", "macOS Keychain", "security add-generic-password"),
+        ("linux", "system keyring", "secret-tool store"),
+        ("win32", "Windows Credential Manager", "Add a generic credential"),
+    ],
+)
+def test_cluster_setup_dialog_shows_store_instructions_for_redwood(
+    qapp, monkeypatch, platform, store, marker
+):
+    monkeypatch.setattr(keychain_module.sys, "platform", platform)
     dialog = ClusterSetupDialog(settings=_FakeSettings())
     dialog._select_cluster("Redwood")
-
-    assert dialog._keychain_row.isHidden() is False
-    assert dialog._keychain_check.text() == "Use macOS Keychain passwords"
-    assert dialog._keychain_help_button.toolTip() == "Show macOS Keychain setup commands."
-    assert dialog._keychain_help_button.accessibleName() == "Setup commands for macOS Keychain"
-
-    messages: list[str] = []
-    monkeypatch.setattr(
-        dialog_module.QMessageBox,
-        "information",
-        lambda _parent, _title, message: messages.append(message),
-    )
-    dialog._show_keychain_help()
-
-    assert "security add-generic-password -a <username> -s bastion -w" in messages[0]
-    assert "security add-generic-password -a <username> -s glamdring -w" in messages[0]
+    assert not dialog._keychain_row.isHidden()
+    assert not dialog._keychain_check.isChecked()
+    assert dialog._keychain_check.text() == f"Use {store} passwords"
+    assert dialog._keychain_help_button.toolTip() == f"Show setup instructions for {store}."
+    assert dialog._keychain_help_button.accessibleName() == f"Setup instructions for {store}"
+    shown = []
+    monkeypatch.setattr(dialog_module.QMessageBox, "exec", lambda box: shown.append(box))
+    dialog._keychain_help_button.click()
+    assert marker in shown[0].text()
+    assert "username" in shown[0].text()
+    dialog._username_edit.setText("cluster-user")
+    dialog._jump_username_edit.setText("physics-user")
+    dialog._keychain_help_button.click()
+    box = shown[-1]
+    title = "System keyring" if platform == "linux" else store
+    assert box.windowTitle() == f"{title} setup"
+    assert box.textFormat() == Qt.TextFormat.PlainText
+    assert box.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByKeyboard
+    assert "physics-user" in box.text() and "cluster-user" in box.text()
+    if platform == "win32":
+        assert "mufinder/bastion/physics-user" in box.text()
+        assert "mufinder/glamdring/cluster-user" in box.text()
+        for spin in (dialog._port_spin, dialog._jump_port_spin):
+            dialog._keychain_check.setChecked(True)
+            spin.setValue(2222)
+            assert dialog._keychain_row.isHidden() and not dialog._keychain_check.isChecked()
+            spin.setValue(22)
+            assert not dialog._keychain_row.isHidden()
     dialog.close()
 
 
-def test_cluster_setup_dialog_shows_keyring_option_for_linux_redwood(
-    qapp,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(keychain_module.sys, "platform", "linux")
+def test_cancelled_windows_lookup_stops_connection_without_another_warning(qapp, monkeypatch):
+    monkeypatch.setattr(keychain_module.sys, "platform", "win32")
     dialog = ClusterSetupDialog(settings=_FakeSettings())
     dialog._select_cluster("Redwood")
-
-    assert dialog._keychain_row.isHidden() is False
-    assert dialog._keychain_check.text() == "Use system keyring passwords"
-    assert dialog._keychain_help_button.toolTip() == "Show system keyring setup commands."
-    assert dialog._keychain_help_button.accessibleName() == "Setup commands for system keyring"
-
-    shown: list[tuple[str, str]] = []
+    dialog._username_edit.setText("cluster-user")
+    dialog._jump_username_edit.setText("physics-user")
+    dialog._keychain_check.setChecked(True)
+    monkeypatch.setattr(dialog_module, "prompt_for_cluster_credentials", lambda *_: None)
     monkeypatch.setattr(
-        dialog_module.QMessageBox,
-        "information",
-        lambda _parent, title, message: shown.append((title, message)),
+        dialog_module, "ClusterConnectionCheck", lambda *_a, **_k: pytest.fail("SSH attempted")
     )
-    dialog._show_keychain_help()
-
-    assert shown[0][0] == "System keyring setup"
-    assert "secret-tool store" in shown[0][1]
-    assert "service bastion account <username>" in shown[0][1]
-    assert "service glamdring account <username>" in shown[0][1]
+    dialog._test_connection()
     dialog.close()
 
 
@@ -844,7 +850,7 @@ def test_cluster_setup_dialog_hides_keychain_option_without_supported_keyring(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(keychain_module.sys, "platform", "win32")
+    monkeypatch.setattr(keychain_module.sys, "platform", "other")
     dialog = ClusterSetupDialog(settings=_FakeSettings())
     dialog._select_cluster("Redwood")
     dialog._keychain_check.setChecked(True)
@@ -884,7 +890,7 @@ def test_cluster_setup_dialog_saves_jump_host_configuration(qapp) -> None:
     dialog.close()
 
 
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
 def test_cluster_setup_dialog_saves_keychain_setting_for_eligible_redwood(
     qapp,
     monkeypatch: pytest.MonkeyPatch,

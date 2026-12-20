@@ -57,6 +57,7 @@ from mufinder.services.cluster_keyword_generator import (
     ClusterKeywordGenerationWorker,
     validate_cluster_keyword_config,
 )
+from mufinder.services.keychain import uses_stored_passwords
 from mufinder.services.ssh_client import SSHConnection, SSHCredentials
 
 
@@ -542,6 +543,8 @@ class CastepSetupDialog(QDialog):
 
         credentials = prompt_for_cluster_credentials(self, config)
         if credentials is None:
+            if uses_stored_passwords(config):
+                return
             QMessageBox.warning(
                 self, "Missing credentials", "Credentials are required for this cluster."
             )

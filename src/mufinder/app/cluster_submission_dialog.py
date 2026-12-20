@@ -61,14 +61,15 @@ from mufinder.services.cluster_queues import (
     placement_issue,
     walltime_issue,
 )
-from mufinder.services.keychain import credential_store_for_display, is_glamdring_keychain_supported
+from mufinder.services.keychain import credential_store_for_display, uses_stored_passwords
 from mufinder.services.kpoint_parallelism import (
     InitialKpoints,
     JobKpoints,
     balanced_process_counts,
     is_balanced,
 )
-from mufinder.services.cluster_runner import same_credential_target
+from mufinder.services.cluster_security import same_credential_target
+from mufinder.services.cluster_submission_planner import can_reuse_cluster_connection
 from mufinder.services.script_template import (
     SubmissionTemplateNotes,
     mem_per_cpu_request_gb,
@@ -129,6 +130,7 @@ class ClusterSubmissionDialog(QDialog):
         workflow_type: str = "",
         connected_cluster_name: str | None = None,
         connected_username: str | None = None,
+        connected_config: ClusterConfig | None = None,
         farm_counts: Mapping[str, int] | None = None,
         kpoint_counts: Mapping[str, InitialKpoints]
         | Iterable[tuple[str, InitialKpoints]]
@@ -155,6 +157,7 @@ class ClusterSubmissionDialog(QDialog):
         self._initial_config = initial_config
         self._connected_cluster_name = (connected_cluster_name or "").strip().casefold()
         self._connected_username = (connected_username or "").strip()
+        self._connected_config = connected_config
         self._resolved_credentials: SSHCredentials | None = None
         # Opens a cluster's profile and returns the clusters as saved afterwards.
         self._edit_cluster = edit_cluster
@@ -858,14 +861,17 @@ class ClusterSubmissionDialog(QDialog):
         self._target_secret_edit.setText("")
         self._jump_secret_edit.setText("")
         self._resolved_credentials = None
+        self._refresh_scheduler_controls()
+        self._refresh_connection_state()
 
-        if self._has_active_connection_for_selected():
+    def _refresh_auth_hint(self, config: ClusterConfig, reuse_connection: bool) -> None:
+        if reuse_connection:
             active_user = self._username_edit.text().strip() or self._connected_username
             self._set_auth_hint_text(
                 f"Active SSH connection detected for this cluster as '{active_user}'. "
                 "Passwords/passphrases are not required for this submission."
             )
-        elif self._uses_keychain_credentials(config):
+        elif uses_stored_passwords(config):
             store = credential_store_for_display()
             self._set_auth_hint_text(
                 f"{store.sentence_name} passwords are enabled for this cluster. "
@@ -882,8 +888,6 @@ class ClusterSubmissionDialog(QDialog):
             self._set_auth_hint_text(
                 "This cluster uses SSH keys. Enter a passphrase only if your private key is encrypted."
             )
-        self._refresh_scheduler_controls()
-        self._refresh_connection_state()
 
     def _selected_queue_config(self) -> ClusterConfig | None:
         """The selected cluster as it applies to the selected queue."""
@@ -1286,7 +1290,7 @@ class ClusterSubmissionDialog(QDialog):
             self._target_secret_label.setText(self._secret_label(config.name, config.auth_method))
             self._jump_secret_label.setText(self._jump_secret_label_text(config))
 
-        if config is not None and self._uses_keychain_credentials(config):
+        if config is not None and uses_stored_passwords(config):
             target_visible = False
             jump_visible = False
 
@@ -1300,16 +1304,21 @@ class ClusterSubmissionDialog(QDialog):
 
     def _has_active_connection_for_selected(self) -> bool:
         config = self.selected_cluster_config()
-        if config is None or not self._connected_cluster_name:
+        if config is None:
             return False
-        if config.name.strip().casefold() != self._connected_cluster_name:
-            return False
-        if not self._connected_username:
-            return True
-        return self._username_edit.text().strip() == self._connected_username
+        return can_reuse_cluster_connection(
+            replace(config, username=self._username_edit.text().strip()),
+            is_connected=self._connected_config is not None or bool(self._connected_cluster_name),
+            connected_config=self._connected_config,
+            connected_cluster_name=self._connected_cluster_name,
+            connected_username=self._connected_username,
+        )
 
     def _refresh_connection_state(self) -> None:
         reuse_connection = self._has_active_connection_for_selected()
+        config = self.selected_cluster_config()
+        if config is not None:
+            self._refresh_auth_hint(config, reuse_connection)
         self._refresh_credential_rows(not reuse_connection)
 
     @staticmethod
@@ -1357,9 +1366,6 @@ class ClusterSubmissionDialog(QDialog):
             f"Use the {jump_system} {jump_label} and cluster {target_label} fields above."
             f"{optional_note}"
         )
-
-    def _uses_keychain_credentials(self, config: ClusterConfig) -> bool:
-        return config.use_macos_keychain_passwords and is_glamdring_keychain_supported(config)
 
     def _is_addqueue_cluster(self) -> bool:
         config = self.selected_cluster_config()
@@ -1479,14 +1485,9 @@ class ClusterSubmissionDialog(QDialog):
                 self._queue_combo.setEditText("")
             # Typed secrets, and an open connection, serve only the endpoints and
             # sign-in methods they were for; otherwise the secrets are asked again.
-            same_target = (
-                before is not None
-                and same_credential_target(
-                    replace(before, username=typed.username),
-                    replace(after, username=typed.username),
-                )
-                and (before.auth_method, before.jump_auth_method)
-                == (after.auth_method, after.jump_auth_method)
+            same_target = before is not None and same_credential_target(
+                replace(before, username=typed.username),
+                replace(after, username=typed.username),
             )
             if same_target:
                 self._target_secret_edit.setText(target_secret)
@@ -1526,7 +1527,7 @@ class ClusterSubmissionDialog(QDialog):
         selected = self.selected_cluster_config()
         if selected is not None and not self._has_active_connection_for_selected():
             manual_credentials = self._manual_credentials()
-            if self._uses_keychain_credentials(selected):
+            if uses_stored_passwords(selected):
                 resolved = resolve_cluster_credentials(
                     self,
                     replace(selected, username=config.username),
@@ -1548,7 +1549,7 @@ class ClusterSubmissionDialog(QDialog):
                 )
                 return
             if (
-                not self._uses_keychain_credentials(selected)
+                not uses_stored_passwords(selected)
                 and selected.auth_method == "password"
                 and not manual_credentials.target_secret
             ):

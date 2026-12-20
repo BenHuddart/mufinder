@@ -19,6 +19,7 @@ dependencies = [
   "scipy>=1.15",
   "spglib>=2.5",
   "paramiko>=3.0",
+  "pywin32>=306; sys_platform == 'win32'",
   "PyYAML>=6.0",
 ]
 

@@ -1,8 +1,11 @@
-"""Tests for macOS Keychain and Linux Secret Service credential lookup."""
+"""Tests for read-only cluster password lookup."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,10 +34,8 @@ def _config() -> ClusterConfig:
     )
 
 
-def test_keychain_support_covers_macos_and_linux_glamdring_password_profiles() -> None:
-    assert is_glamdring_keychain_supported(_config(), platform="darwin") is True
-    assert is_glamdring_keychain_supported(_config(), platform="linux") is True
-    assert is_glamdring_keychain_supported(_config(), platform="win32") is False
+def test_keychain_support_covers_glamdring_password_profiles() -> None:
+    assert not is_glamdring_keychain_supported(_config(), platform="other")
     non_glamdring = ClusterConfig(name="Other", hostname="other")
     key_auth = ClusterConfig(
         name="Redwood",
@@ -47,7 +48,8 @@ def test_keychain_support_covers_macos_and_linux_glamdring_password_profiles() -
         jump_auth_method="password",
     )
 
-    for platform in ("darwin", "linux"):
+    for platform in ("darwin", "linux", "win32"):
+        assert is_glamdring_keychain_supported(_config(), platform=platform)
         assert is_glamdring_keychain_supported(non_glamdring, platform=platform) is False
         assert is_glamdring_keychain_supported(key_auth, platform=platform) is False
 
@@ -55,8 +57,9 @@ def test_keychain_support_covers_macos_and_linux_glamdring_password_profiles() -
 def test_credential_store_names_the_platform_store() -> None:
     assert credential_store(platform="darwin").name == "macOS Keychain"
     assert credential_store(platform="linux").name == "system keyring"
-    assert credential_store(platform="win32") is None
-    assert credential_store_for_display(platform="win32").name == "system keyring"
+    assert credential_store(platform="win32").name == "Windows Credential Manager"
+    assert credential_store(platform="other") is None
+    assert credential_store_for_display(platform="other").name == "system keyring"
     assert credential_store(platform="linux").sentence_name == "System keyring"
     assert credential_store(platform="darwin").sentence_name == "macOS Keychain"
 
@@ -207,7 +210,7 @@ def test_load_keychain_credentials_requires_usernames() -> None:
     assert all(issue.detail == "Missing username." for issue in exc_info.value.issues)
 
 
-def test_keychain_setup_help_uses_glamdring_tools_service_names() -> None:
+def test_keychain_setup_help_uses_both_keychain_services() -> None:
     help_text = keychain_setup_help(_config(), platform="darwin")
 
     assert (
@@ -244,3 +247,114 @@ def test_keychain_setup_command_quotes_unsafe_account_names() -> None:
         command
         == "secret-tool store --label='MuFinder glamdring (a b;rm)' service glamdring account 'a b;rm'"
     )
+
+
+class _ReadError(Exception):
+    def __init__(self, code):
+        super().__init__("private native detail")
+        self.winerror = code
+
+
+@pytest.fixture
+def windows_store(monkeypatch):
+    entries = {}
+    calls = []
+
+    def read(target, kind, flags):
+        calls.append((target, kind, flags))
+        item = entries.get(target, _ReadError(1168))
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(error=_ReadError))
+    monkeypatch.setitem(
+        sys.modules, "win32cred", SimpleNamespace(CredRead=read, CRED_TYPE_GENERIC=1)
+    )
+    return entries, calls
+
+
+def test_windows_reads_only_the_two_generic_entries_shown_in_help(windows_store):
+    entries, calls = windows_store
+    config = replace(_config(), username=" Alice/%é ", use_macos_keychain_passwords=True)
+    jump = "mufinder/bastion/physics-user"
+    target = "mufinder/glamdring/%41lice%2f%25%c3%a9"
+    entries[jump] = {
+        "UserName": "physics-user",
+        "CredentialBlob": " secret 🔑 ".encode("utf-16-le"),
+    }
+    entries[target] = {
+        "UserName": "Alice/%é",
+        "CredentialBlob": "target-secret".encode("utf-16-le"),
+    }
+    help_text = keychain_setup_help(config, platform="win32")
+    assert jump in help_text and target in help_text
+    assert "User name: Alice/%é" in help_text
+    assert "security add" not in help_text and "secret-tool" not in help_text
+    assert calls == []
+    result = load_keychain_credentials(
+        config, platform="win32", runner=lambda *_a, **_k: pytest.fail("subprocess")
+    )
+    assert calls == [(jump, 1, 0), (target, 1, 0)]
+    assert result.jump_secret == " secret 🔑 " and result.target_secret == "target-secret"
+    assert "secret" not in repr(result)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"use_macos_keychain_passwords": False},
+        {"jump_host_enabled": False},
+        {"port": 2200},
+        {"jump_port": 2222},
+        {"hostname": "glamdring.physics.ox.ac.uK"},
+        {"jump_hostname": "bastion.phyſics.ox.ac.uk"},
+        {"auth_method": "paſsword"},
+        {"jump_auth_method": "key"},
+        {"username": " "},
+        {"jump_username": ""},
+    ],
+)
+def test_windows_checks_both_endpoints_before_reading(windows_store, changes):
+    config = replace(replace(_config(), use_macos_keychain_passwords=True), **changes)
+    with pytest.raises(ConnectionError):
+        load_keychain_credentials(config, platform="win32")
+    assert windows_store[1] == []
+
+
+@pytest.mark.parametrize(
+    ("item", "reason"),
+    [
+        (_ReadError(1168), "No matching entry"),
+        (_ReadError(5), "sign-in session"),
+        ({"UserName": "Glam-user", "CredentialBlob": b"private"}, "user name"),
+        ({"UserName": "glam-user", "CredentialBlob": b""}, "empty"),
+        ({"UserName": "glam-user", "CredentialBlob": b"private"}, "valid password"),
+        ({"UserName": "glam-user", "CredentialBlob": b"\x00\x00"}, "valid password"),
+    ],
+)
+def test_windows_partial_failure_never_reports_secrets(windows_store, item, reason):
+    entries, _ = windows_store
+    entries["mufinder/bastion/physics-user"] = {
+        "UserName": "physics-user",
+        "CredentialBlob": "private password".encode("utf-16-le"),
+    }
+    entries["mufinder/glamdring/glam-user"] = item
+    with pytest.raises(KeychainCredentialError) as caught:
+        load_keychain_credentials(
+            replace(_config(), use_macos_keychain_passwords=True), platform="win32"
+        )
+    (issue,) = caught.value.issues
+    assert issue.endpoint == "target" and reason in issue.detail
+    assert "private" not in str(caught.value) + repr(issue)
+    assert caught.value.__context__ is None
+
+
+def test_windows_missing_backend_reports_safe_issues(monkeypatch):
+    monkeypatch.setitem(sys.modules, "win32cred", None)
+    with pytest.raises(KeychainCredentialError) as caught:
+        load_keychain_credentials(
+            replace(_config(), use_macos_keychain_passwords=True), platform="win32"
+        )
+    assert [issue.endpoint for issue in caught.value.issues] == ["jump", "target"]
+    assert all("unavailable" in issue.detail for issue in caught.value.issues)

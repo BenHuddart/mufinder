@@ -21,7 +21,7 @@ from mufinder.domain.text import listed, plural, quote_control
 from mufinder.services.keychain import (
     KeychainCredentialError,
     credential_store_for_display,
-    is_glamdring_keychain_supported,
+    uses_stored_passwords,
     keychain_setup_help,
     load_keychain_credentials,
 )
@@ -113,7 +113,7 @@ def resolve_cluster_credentials(
 ) -> SSHCredentials | None:
     """Resolve credentials from the system keyring or manual prompts/fields."""
 
-    if config.use_macos_keychain_passwords and is_glamdring_keychain_supported(config):
+    if uses_stored_passwords(config):
         store = credential_store_for_display()
         try:
             # A lookup can wait on a keyring unlock prompt, so it runs off the GUI thread.
@@ -147,21 +147,12 @@ def show_keychain_credentials_missing(
     """Show setup guidance for missing system keyring credentials."""
 
     store = credential_store_for_display()
-    lines: list[str] = []
-    for issue in exc.issues:
-        label = "Physics/bastion" if issue.endpoint == "jump" else "Glamdring"
-        lines.append(f"- {label}: {issue.command}")
-    lines.append("")
-    lines.append(keychain_setup_help(config))
     show_detailed_warning(
         parent,
         f"Missing {store.short_name} passwords",
         f"MuFinder could not read the required {store.name} password entries.",
-        (
-            f"Store them with the setup commands under {quote_control('Details')}, "
-            "then connect again.",
-        ),
-        "\n".join(lines),
+        (f"Check the setup instructions under {quote_control('Details')}, then connect again.",),
+        keychain_setup_help(config, issues=exc.issues),
     )
 
 
@@ -344,6 +335,14 @@ def _sign_in_warning(config: ClusterConfig, exc: SSHAuthenticationError, raw: st
         who = f"{username}@{hostname}"
         where = "in Setup > HPC clusters"
     failed = f"Authentication failed for {who}"
+    if uses_stored_passwords(config):
+        return WarningText(
+            f"{failed}.",
+            (
+                f"Check the username {where} and the password in {credential_store_for_display().name}.",
+            ),
+            raw,
+        )
     if method.strip().lower() == "password":
         return WarningText(f"{failed}.", (f"Check the username and password {where}.",), raw)
     key_file = f"the SSH key file {key_path.strip()}"

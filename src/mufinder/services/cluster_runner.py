@@ -17,7 +17,7 @@ from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.models import utc_now
 from mufinder.services.cluster_retrieval import retrieve_job_outputs
 from mufinder.services.cluster_queues import ProcessPlacement
-from mufinder.services.cluster_security import invalid_remote_job_labels
+from mufinder.services.cluster_security import invalid_remote_job_labels, same_credential_target
 from mufinder.services.job_artifacts import RetrievalFlags
 from mufinder.services.job_progress import GeometryProgressReader, remote_castep_candidates
 from mufinder.services.job_reconcile import JobEvidence, OutputState, SchedulerState, wants_output
@@ -33,31 +33,6 @@ from mufinder.services.ssh_client import SSHConnection, SSHCredentials
 _REPORTED_FINISHED = frozenset(
     {SchedulerState.COMPLETED, SchedulerState.TIMED_OUT, SchedulerState.FAILED}
 )
-
-
-def same_credential_target(previous: ClusterConfig, current: ClusterConfig) -> bool:
-    """Return whether cached credentials for ``previous`` may be offered to ``current``.
-
-    Credentials are reused only when the profile still names the same account on
-    the same target and gateway endpoints, so editing a profile's host or port
-    while keeping its name never sends a cached secret to the new host. Turning
-    the jump host on or off also invalidates the cache, because a direct
-    connection caches its target password as the jump secret too.
-    """
-
-    def _host(value: str) -> str:
-        return value.strip().casefold()
-
-    return (
-        _host(previous.name) == _host(current.name)
-        and _host(previous.hostname) == _host(current.hostname)
-        and previous.port == current.port
-        and previous.username.strip() == current.username.strip()
-        and previous.jump_host_enabled == current.jump_host_enabled
-        and _host(previous.jump_hostname) == _host(current.jump_hostname)
-        and previous.jump_port == current.jump_port
-        and previous.jump_username.strip() == current.jump_username.strip()
-    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -456,7 +456,7 @@ def test_prompt_for_cluster_credentials_uses_keychain_without_prompting(monkeypa
     )
     monkeypatch.setattr(
         ui_module,
-        "is_glamdring_keychain_supported",
+        "uses_stored_passwords",
         lambda _config: True,
     )
     monkeypatch.setattr(
@@ -487,7 +487,7 @@ def test_prompt_for_cluster_credentials_reports_missing_keychain_entry(monkeypat
             ]
         )
 
-    monkeypatch.setattr(ui_module, "is_glamdring_keychain_supported", lambda _config: True)
+    monkeypatch.setattr(ui_module, "uses_stored_passwords", lambda _config: True)
     monkeypatch.setattr(ui_module, "load_keychain_credentials", _raise_missing)
     monkeypatch.setattr(
         ui_module,
@@ -533,7 +533,7 @@ def test_prompt_for_cluster_credentials_returns_none_when_keyring_lookup_cancell
     def _cancelled(*_args, **_kwargs):
         raise ui_module.BlockingCallCancelled("Reading passwords")
 
-    monkeypatch.setattr(ui_module, "is_glamdring_keychain_supported", lambda _config: True)
+    monkeypatch.setattr(ui_module, "uses_stored_passwords", lambda _config: True)
     monkeypatch.setattr(ui_module, "run_blocking_call", _cancelled)
     monkeypatch.setattr(
         ui_module.workflow_table_utils,
@@ -580,9 +580,28 @@ def test_prompt_for_cluster_credentials_reports_missing_linux_keyring_entry(monk
     title, summary, checks, details = warnings[0]
     assert title == "Missing keyring passwords"
     assert summary == "MuFinder could not read the required system keyring password entries."
-    assert checks == ("Store them with the setup commands under 'Details', then connect again.",)
+    assert checks == ("Check the setup instructions under 'Details', then connect again.",)
     assert command in details
     assert "sudo apt install libsecret-tools" in details
+
+
+def test_windows_lookup_recovery_shows_the_failed_account_and_external_setup(monkeypatch):
+    monkeypatch.setattr(keychain_module.sys, "platform", "win32")
+    warnings = []
+    monkeypatch.setattr(ui_module, "show_detailed_warning", lambda *args: warnings.append(args))
+    issue = KeychainCredentialIssue(
+        "jump", "bastion", "phys-user", "", "No matching entry was found."
+    )
+    ui_module.show_keychain_credentials_missing(
+        None, _keychain_config(), KeychainCredentialError([issue])
+    )
+    _, title, summary, checks, details = warnings[0]
+    assert "Credential Manager" in title and "Windows Credential Manager" in summary
+    assert "commands" not in checks[0]
+    assert "Physics/bastion: No matching entry was found." in details
+    assert "Add a generic credential" in details
+    assert details.count("mufinder/bastion/phys-user") == 1
+    assert "mufinder/glamdring/glam-user" in details
 
 
 def test_prompt_to_trust_host_key_names_its_actions_and_defaults_to_cancel(

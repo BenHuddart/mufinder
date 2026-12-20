@@ -1429,6 +1429,16 @@ method may be defined by two of these modules, and a pinned count may only fall.
        and dropping generated paths from the Energy Barriers form state
        (``remove_generated_sources``; see Definition mappings and row
        removal).
+   * - ``mufinder.services.keychain``
+     - Eligibility, platform-specific setup instructions and read-only lookup
+       of the Physics and Glamdring passwords. The setup dialog and credential
+       warnings use the same instructions. Only a connection request reads
+       the store, through ``run_blocking_call``.
+   * - ``mufinder.services.cluster_security``
+     - ``same_credential_target`` compares the profile, both SSH endpoints,
+       accounts, authentication methods and password store preference for
+       credential and connection reuse. The cluster controller mirrors the
+       connected profile on the GUI thread without its SSH credentials.
    * - ``mufinder.services.cluster_submission_planner``
      - The decisions of a cluster submission: connection reuse, each job's
        remote target (start again, continuation, resubmission or a fresh
