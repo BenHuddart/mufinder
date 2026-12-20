@@ -98,7 +98,7 @@ README, the pull-request template and CI refer to its targets. Pass
   ``--splitting-algorithm duration_based_chunks`` and ``--dist loadscope``) and
   writes that group's coverage data to ``.coverage.shard-n`` with no report and
   no gate. ``make coverage`` combines every ``.coverage.shard-*`` file and
-  enforces the gate. Linux CI runs the suite this way, as four shards. The shards
+  enforces the gate. CI uses four Linux and eight Windows shards. All shards
   deselect the tests marked ``screenshots``, which check the rendered
   documentation screenshots. CI renders those in separate jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
@@ -195,7 +195,7 @@ Test-suite performance
 
 CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
 
-- **Fast-fail lint and four-shard CI runs.** The ``lint`` job runs
+- **Fast-fail lint and four-shard Linux CI runs.** The ``lint`` job runs
   ``make lint``, ``make harness`` and the ``.test_durations`` cache lookup
   before ``test-shard`` starts (``needs: lint``), so style, harness and
   test-policy failures report immediately without booting four test runners.
@@ -1477,13 +1477,21 @@ continuous integration and tag-driven publishing:
     HTML build with ``-W`` enabled, over the shares the four jobs uploaded.
     ``docs`` fails if any share fails.
 
-- The same workflow runs ``Windows tests`` independently on Windows Server
-  2025. It uses native Python 3.12, Git Bash, GNU Make and the scientific
-  backend in `Windows development`_. A temporary test passes once and
-  fails once to check that Make propagates assertion failures. Only this
-  probe disables coverage. The full ``make test PYTEST_WORKERS=2`` step
-  enforces 85 percent coverage on Windows separately from Linux. The
-  Windows job has a 60-minute timeout. Check both platforms before merging.
+- Eight ``windows-shard`` jobs run independently of Linux on Windows Server
+  2025 with native Python 3.12, Git Bash, GNU Make and the scientific
+  backend in `Windows development`_. Each runs ``make test-shard`` with two
+  workers and a 30-minute timeout. On shard 1 a temporary test passes once
+  and fails once to check Make's exit status. Only the probe disables coverage.
+  The ``windows-durations`` job selects one Windows timing cache for the run,
+  preferring the current ref and falling back to main. An empty cache gives
+  approximately equal test counts. A missing selected entry fails the shard.
+  Each shard uploads coverage and fresh timings as ``windows-coverage-shard-n``
+  for one day. A retry replaces that shard's pair. The ``Windows tests``
+  check requires a successful lookup and all eight shards, checks for missing
+  data and repeated test IDs, then runs ``make coverage`` on Windows alone.
+  It enforces 85 percent coverage and saves the merged Windows timings on
+  success, except on fork and Dependabot pull requests. Test
+  timing budgets apply only on Linux. Check both platforms before merging.
   Windows screenshot rendering needs a desktop with OpenGL and is checked
   locally.
 
@@ -1520,7 +1528,7 @@ continuous integration and tag-driven publishing:
   artifact so the deploy job can be re-run, and the upload's one-day retention
   removes it otherwise.
 
-Artifacts carry files between the jobs of one run and are not kept after it.
+Artifacts carry files between jobs of one run. Windows shard artifacts expire after one day.
 In ``CI`` the ``tests`` and ``docs`` jobs delete the ``coverage-shard-*`` and
 ``docs-screenshots-*`` artifacts through the composite action
 ``.github/actions/delete-run-artifacts``, which deletes the current run's

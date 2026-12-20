@@ -66,10 +66,33 @@ jobs:
             test-durations-
           lookup-only: true
 
-  windows:
-    name: Windows tests
+  # Pin one Windows snapshot for the entire matrix, including partial retries.
+  # A separate prefix keeps these timings out of Linux's legacy fallback.
+  windows-durations:
     runs-on: windows-2025
-    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.lookup.outputs.cache-matched-key }}
+    steps:
+      - name: Find recorded Windows test durations
+        id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: .test_durations
+          key: windows-test-durations-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-test-durations-${{ github.ref }}-
+            windows-test-durations-refs/heads/main-
+          lookup-only: true
+
+  windows-shard:
+    name: Windows tests (shard ${{ matrix.shard }}/8)
+    runs-on: windows-2025
+    needs: windows-durations
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PYTHONUTF8: "1"
       QT_QPA_PLATFORM: offscreen
@@ -95,6 +118,7 @@ jobs:
           .venv/Scripts/python.exe -c "import lfclib, mulfc, muesr"
 
       - name: Verify that Make propagates a failing test
+        if: matrix.shard == 1
         shell: bash
         run: |
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
@@ -108,10 +132,10 @@ jobs:
           # No coverage for this single assertion. A collection or setup error must fail this check.
           root=$(cygpath -m "$probe")
           args="--no-cov --rootdir=$root --color=no -v $root/test_status.py"
-          PROBE=pass make test PYTEST_WORKERS=2 PYTEST_ARGS="$args" > "$probe/positive.log"
+          PROBE=pass make test-shard SHARDS=1 SHARD=1 PYTEST_WORKERS=2 PYTEST_ARGS="$args" > "$probe/positive.log"
           grep -F '::test_windows_status' "$probe/positive.log"
           grep -F '1 passed' "$probe/positive.log"
-          if PROBE=fail make test PYTEST_WORKERS=2 PYTEST_ARGS="$args" > "$probe/negative.log" 2>&1; then
+          if PROBE=fail make test-shard SHARDS=1 SHARD=1 PYTEST_WORKERS=2 PYTEST_ARGS="$args" > "$probe/negative.log" 2>&1; then
             echo "Make returned success for a failing test"
             exit 1
           fi
@@ -119,13 +143,82 @@ jobs:
           grep -F 'AssertionError' "$probe/negative.log"
           grep -F '1 failed' "$probe/negative.log"
 
-      - name: Run Windows tests and enforce coverage
+      - name: Restore the pinned Windows test durations
+        if: needs.windows-durations.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .test_durations
+          key: ${{ needs.windows-durations.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Run Windows test shard
         shell: bash
         run: |
           # Use Git Bash's find and bash in preference to the Windows system tools.
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP"
-          make test PYTEST_WORKERS=2
+          make test-shard SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=2 PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
+          test -s .coverage.shard-${{ matrix.shard }}
+          test -s .test_durations
+          mv .test_durations .test_durations.shard-${{ matrix.shard }}
+
+      - name: Upload Windows coverage and durations
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-coverage-shard-${{ matrix.shard }}
+          path: |
+            .coverage.shard-${{ matrix.shard }}
+            .test_durations.shard-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  windows:
+    name: Windows tests
+    runs-on: windows-2025
+    needs: [windows-durations, windows-shard]
+    if: always()
+    timeout-minutes: 10
+    steps:
+      - name: Require the Windows timing lookup and every shard to pass
+        if: needs.windows-durations.result != 'success' || needs.windows-shard.result != 'success'
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install GNU Make
+        run: choco install make --yes --no-progress
+
+      - name: Install Python dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Download Windows coverage and durations
+        uses: actions/download-artifact@v7
+        with:
+          pattern: windows-coverage-shard-*
+          merge-multiple: true
+
+      - name: Check all eight Windows shards and enforce combined coverage
+        shell: bash
+        run: |
+          export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
+          python -m scripts.merge_test_shards 8
+          make coverage
+
+      - name: Save Windows test durations
+        if: success() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
+        uses: actions/cache/save@v4
+        with:
+          path: .test_durations
+          key: windows-test-durations-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The Linux suite is split into four contiguous duration-balanced chunks that run on
   # separate runners after `lint` passes. Each shard uploads its coverage data
