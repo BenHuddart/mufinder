@@ -19,6 +19,16 @@ _DARWIN_SF_DATALESS = 0x40000000
 PROJECT_FOLDER_SUFFIX = ".mufinder"
 
 
+def project_folder_name_too_long(folder: Path) -> bool:
+    """Check the Windows component limit, including the project suffix.
+
+    Windows can report an oversized component as missing even with long paths
+    enabled. Other systems report the limit through stat().
+    """
+
+    return os.name == "nt" and len(folder.name.encode("utf-16-le")) > 2 * 255
+
+
 class ProjectStore:
     """Reads and writes MuFinder project metadata and entity files."""
 

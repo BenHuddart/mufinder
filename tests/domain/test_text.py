@@ -73,6 +73,9 @@ def test_plain_error_drops_the_errno_and_the_path() -> None:
     assert plain_error(OSError(errno.ENAMETOOLONG, "File name too long", "/a/b")) == (
         "the path is too long"
     )
+    too_long = FileNotFoundError(errno.ENOENT, "The filename or extension is too long")
+    too_long.winerror = 206
+    assert plain_error(too_long) == "the path is too long"
     assert plain_error(OSError(errno.ENOSPC, "No space left on device", "/a/b")) == (
         "no space left on device"
     )

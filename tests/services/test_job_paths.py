@@ -378,7 +378,10 @@ def test_job_output_files_preserves_standard_suffix_order_and_reexports(tmp_path
     ]
 
 
-def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(tmp_path: Path) -> None:
+@pytest.mark.parametrize("on_disk", [False, True], ids=["missing", "distinct-folders"])
+def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(
+    tmp_path: Path, request: pytest.FixtureRequest, on_disk: bool
+) -> None:
     """Only when that folder exists; otherwise it is trimmed as it always was."""
 
     job = Job(
@@ -402,8 +405,11 @@ def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(tmp_path: P
     charge = tmp_path / "files" / "muon" / "positivemuon"
 
     resolve = lambda: job_output_directory(document, job, quantum_seed_name=_no_quantum_seed)  # noqa: E731
-    assert resolve() == charge / "seed"
+    if not on_disk:
+        assert resolve() == charge / "seed"
+        return
 
+    request.getfixturevalue("distinct_trailing_space_folders")
     (charge / "seed ").mkdir(parents=True)
     (charge / "seed").mkdir()
 
@@ -675,14 +681,14 @@ def test_free_job_seed_skips_names_on_disk_and_reserved_names(tmp_path: Path) ->
     assert free_job_seed("other", tmp_path, reserved={"other"}) == "other_2"
 
 
-def test_free_job_seed_bounds_overlong_collision_suffixes(tmp_path: Path) -> None:
+def test_free_job_seed_bounds_overlong_collision_suffixes(long_tmp_path: Path) -> None:
     from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
 
     long_seed = "hyperfine_" + "s" * (MAX_JOB_NAME_LENGTH - len("hyperfine_"))
-    (tmp_path / long_seed).mkdir()
+    (long_tmp_path / long_seed).mkdir()
 
-    second = free_job_seed(long_seed, tmp_path)
-    third = free_job_seed(long_seed, tmp_path, reserved={second})
+    second = free_job_seed(long_seed, long_tmp_path)
+    third = free_job_seed(long_seed, long_tmp_path, reserved={second})
 
     assert second != long_seed
     assert third not in {long_seed, second}

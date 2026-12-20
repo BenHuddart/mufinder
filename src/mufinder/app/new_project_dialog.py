@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.eliding_label import ElidingLabel, breakable
 from mufinder.app.theme import style_warning_text
-from mufinder.persistence.json_store import PROJECT_FOLDER_SUFFIX
+from mufinder.domain.text import path_too_long
+from mufinder.persistence.json_store import PROJECT_FOLDER_SUFFIX, project_folder_name_too_long
 
 _MINIMUM_WIDTH = 520
 _CHARACTERS_NOT_IN_A_NAME = ("/", "\\", "\0")
@@ -165,10 +166,14 @@ class NewProjectDialog(QDialog):
         try:
             if not location.is_dir():
                 return "The location is not an existing folder."
+            if project_folder_name_too_long(target):
+                return "That folder cannot be used: file name too long."
             # Not exists(), which reports a name too long for a folder as just absent.
             try:
                 target.stat()
-            except FileNotFoundError:
+            except FileNotFoundError as exc:
+                if path_too_long(exc):
+                    return "That folder cannot be used: file name too long."
                 return ""
             if not target.is_dir():
                 return f"{target.name} already exists there and is not a folder."

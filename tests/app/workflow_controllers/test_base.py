@@ -1567,8 +1567,20 @@ def test_submit_refuses_overlong_planned_job_name_with_clear_warning(tmp_path: P
     assert "128-character limit" in warnings[0][1]
 
 
-def test_submit_turns_enametoolong_oserror_into_job_name_warning(tmp_path: Path) -> None:
+@pytest.fixture(params=["ENAMETOOLONG", "WinError 206"])
+def path_too_long_error(request) -> OSError:
     import errno
+
+    if request.param == "WinError 206":
+        error = FileNotFoundError(errno.ENOENT, "The filename or extension is too long")
+        error.winerror = 206
+        return error
+    return OSError(errno.ENAMETOOLONG, "File name too long")
+
+
+def test_submit_turns_enametoolong_oserror_into_job_name_warning(
+    path_too_long_error: OSError,
+) -> None:
 
     warnings: list[tuple[str, str]] = []
     errors: list[tuple[str, BaseException]] = []
@@ -1580,7 +1592,7 @@ def test_submit_turns_enametoolong_oserror_into_job_name_warning(tmp_path: Path)
     controller = _FakeController(context, states={"row": FakeRowState("ready")})
 
     def raise_enametoolong(_keys):
-        raise OSError(errno.ENAMETOOLONG, "File name too long")
+        raise path_too_long_error
 
     controller.plan_jobs = raise_enametoolong  # type: ignore[method-assign]
     controller.submit(["row"], target="local")
@@ -1638,9 +1650,8 @@ def test_submit_and_remove_keys_report_unexpected_errors_and_stay_usable(tmp_pat
 
 def test_accept_submission_turns_enametoolong_into_job_name_warning_and_rolls_back(
     tmp_path: Path,
+    path_too_long_error: OSError,
 ) -> None:
-    import errno
-
     warnings: list[tuple[str, str]] = []
     infos: list[tuple[str, str]] = []
     job = make_job(label="row")
@@ -1650,25 +1661,28 @@ def test_accept_submission_turns_enametoolong_into_job_name_warning_and_rolls_ba
         show_info=lambda title, text: infos.append((title, text)),
     )
     created_folder = tmp_path / "new_job_folder"
+    existing = tmp_path / "previous.castep"
+    existing.write_bytes(b"keep")
 
     class _WriteEnametoolongController(_FakeController):
         def write_jobs(self, keys, *, going=(), run_again_ids=()):
             del keys, going, run_again_ids
             created_folder.mkdir()
             self._made_folders.append(created_folder)
-            raise OSError(errno.ENAMETOOLONG, "File name too long")
+            raise path_too_long_error
 
     controller = _WriteEnametoolongController(context, states={})
     accepted = controller.accept_submission(
         ["row"],
         None,
         [job],
-        set(),
-        lambda jobs: (list(jobs), []),
+        {job.id},
+        lambda _jobs: pytest.fail("A failed write must not clear previous output"),
     )
 
     assert accepted is None
     assert not created_folder.exists()
+    assert existing.read_bytes() == b"keep"
     assert infos == []
     assert len(warnings) == 1
     assert warnings[0][0] == "Job name too long"

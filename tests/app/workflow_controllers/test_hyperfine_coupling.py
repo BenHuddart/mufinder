@@ -2115,7 +2115,7 @@ def test_use_in_magnetic_fields_ignores_missing_result_and_guards_unexpected_err
 
 
 def test_submit_bounds_overlong_imported_labels_including_muonium_and_collisions(
-    tmp_path: Path,
+    long_tmp_path: Path,
 ) -> None:
     from dataclasses import replace
 
@@ -2130,7 +2130,7 @@ def test_submit_bounds_overlong_imported_labels_including_muonium_and_collisions
     warnings: list[tuple[str, str]] = []
     local = RecordingBackend()
     document, controller, _view, first_key, output_root = _setup(
-        tmp_path,
+        long_tmp_path,
         local_backend=local,
     )
     controller._context = replace(

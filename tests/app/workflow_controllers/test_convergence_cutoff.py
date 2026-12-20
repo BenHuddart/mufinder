@@ -1283,7 +1283,7 @@ def test_moving_a_sweep_without_jobs_to_the_configured_cell_moves_its_folder_too
 
     controller.configure(_cutoff_config(300.0))
 
-    assert definition.parameters["output_directory"] == "files/convergence_cutoff"
+    assert definition.parameters["output_directory"] == str(Path("files") / "convergence_cutoff")
     job = make_job(
         "conv_ecut_300",
         service=service,

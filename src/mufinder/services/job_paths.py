@@ -319,6 +319,10 @@ def job_directory_refusal(project_root: Path, job: Job | None, directory: Path) 
     if (link_refusal := job_directory_link_refusal(project_root, directory)) is not None:
         return link_refusal
     resolved = resolved_path(directory)
+    # Win32 can open "seed" for "seed ". Only the exact spelling belongs to
+    # this job when its saved folder name has an end space.
+    if directory.name.endswith(" ") and not resolved.name.endswith(" "):
+        return f"its folder name loses a trailing space on this file system ({directory.name!r})"
     files_root = project_root.resolve() / "files"
     if not resolved.is_relative_to(files_root):
         return f"its folder is outside this project's job folders ({resolved})"

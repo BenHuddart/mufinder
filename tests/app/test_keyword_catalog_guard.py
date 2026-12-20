@@ -324,7 +324,7 @@ def test_catalog_wording_for_each_origin() -> None:
     assert catalog_short_label(setup) == "CASTEP keywords: 26.11"
     assert catalog_source_description(setup) == (
         "Keyword catalogue for CASTEP 26.11 (118 cell and 449 param keywords), "
-        "installed through CASTEP setup:\n/data/castep_keywords.json"
+        f"installed through CASTEP setup:\n{setup.path}"
     )
     assert catalog_detail_text(setup) == catalog_source_description(setup)
     assert catalog_status_line(setup) == "CASTEP 26.11 · 118 cell, 449 param keywords"
@@ -334,7 +334,7 @@ def test_catalog_wording_for_each_origin() -> None:
     assert catalog_source_description(override) == (
         "Keyword catalogue for an unrecorded CASTEP version (118 cell and 449 param keywords), "
         "set by the MUFINDER_CASTEP_KEYWORDS_JSON environment variable, which overrides "
-        "CASTEP setup:\n/data/castep_keywords.json"
+        f"CASTEP setup:\n{override.path}"
     )
     assert catalog_status_line(override) == (
         "Unrecorded CASTEP version · 118 cell, 449 param keywords · "

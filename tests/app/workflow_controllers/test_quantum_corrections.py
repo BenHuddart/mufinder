@@ -2073,13 +2073,13 @@ def test_quantum_controller_resubmits_an_old_dfpt_row_as_finite_displacement_wit
     ids=["written-finite-displacement", "written-dfpt", "no-param-file"],
 )
 def test_quantum_controller_announces_an_existing_job_unless_it_is_finite_displacement(
-    tmp_path: Path, written_method: str | None, notice: bool
+    long_tmp_path: Path, written_method: str | None, notice: bool
 ) -> None:
     """A defined job an older version wrote as DFPT is announced before it is rewritten;
     one already written as finite displacement (a reset row) is not announced again."""
 
     service = ProjectService()
-    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    document, definition, candidates, output_root = _seed_quantum_document(service, long_tmp_path)
     by_label = {candidate.site.label: key for key, candidate in candidates.items()}
     keys = _store_old_phonon_methods(definition, by_label)
     phonon = _bind_phonon(service, document, definition, keys[0], status=JobStatus.DEFINED)
@@ -3187,10 +3187,10 @@ def test_quantum_batch_reset_restores_each_sources_own_spin_default(
 
 
 def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_seed(
-    tmp_path: Path,
+    long_tmp_path: Path,
 ) -> None:
     service = ProjectService()
-    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    document, _definition, candidates, output_root = _seed_quantum_document(service, long_tmp_path)
     key = next(iter(candidates))
     warnings: list[tuple[str, str]] = []
     local = RecordingBackend()
@@ -3220,7 +3220,7 @@ def test_quantum_controller_submits_max_length_120_char_site_label_and_fresh_see
 
     second_service = ProjectService()
     second_doc, _second_def, second_candidates, second_root = _seed_quantum_document(
-        second_service, tmp_path / "fresh_seed"
+        second_service, long_tmp_path / "fresh_seed"
     )
     second_key = next(iter(second_candidates))
     second_warnings: list[tuple[str, str]] = []
@@ -3276,9 +3276,11 @@ def test_quantum_controller_planned_seed_handles_overlong_legacy_seed_without_en
     assert "200-character limit" in warnings[0][1]
 
 
-def test_quantum_controller_allows_suffix_headroom_for_saved_legacy_seed(tmp_path: Path) -> None:
+def test_quantum_controller_allows_suffix_headroom_for_saved_legacy_seed(
+    long_tmp_path: Path,
+) -> None:
     service = ProjectService()
-    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    document, definition, candidates, output_root = _seed_quantum_document(service, long_tmp_path)
     key = next(iter(candidates))
     saved_seed = "quantum_" + "s" * 130  # 138 chars: > 128 base limit, <= 200 suffix headroom
     definition.parameters["job_seed_names_by_label"] = {key: saved_seed}
@@ -3326,14 +3328,14 @@ def test_a_chosen_site_that_goes_stale_before_it_runs_stays_greyed_with_why(
 
 
 def test_quantum_controller_bounds_overlong_imported_labels_muonium_and_fresh_phonon_seeds(
-    tmp_path: Path,
+    long_tmp_path: Path,
 ) -> None:
     from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
     from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
     from tests.support.muon_sites import add_second_charge_state_relaxation
 
     service = ProjectService()
-    document, _definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    document, _definition, candidates, output_root = _seed_quantum_document(service, long_tmp_path)
     first_key, second_key = list(candidates)[:2]
     first_site = document.sites[candidates[first_key].site.id]
     second_site = document.sites[candidates[second_key].site.id]
@@ -3385,7 +3387,7 @@ def test_quantum_controller_bounds_overlong_imported_labels_muonium_and_fresh_ph
 
 
 def test_quantum_controller_preserves_overlong_legacy_singlepoint_dir_and_bounds_new_phonon_seed(
-    tmp_path: Path,
+    long_tmp_path: Path,
 ) -> None:
     from mufinder.services.job_paths import (
         QUANTUM_SINGLEPOINT_JOB_MAPPING,
@@ -3395,7 +3397,7 @@ def test_quantum_controller_preserves_overlong_legacy_singlepoint_dir_and_bounds
     from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
 
     service = ProjectService()
-    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    document, definition, candidates, output_root = _seed_quantum_document(service, long_tmp_path)
     key = next(iter(candidates))
     label = "s" * 121
     document.sites[candidates[key].site.id].label = label

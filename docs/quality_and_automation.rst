@@ -306,6 +306,10 @@ Test cost
 - A regression test goes at the lowest layer that reproduces the bug. A widget
   or main-window test is for a bug in the wiring itself: a signal not
   connected, a control not updated, a confirmation not shown.
+- For tests writing maximum-length or legacy seeds, ``long_tmp_path`` gives
+  the resolved pytest directory an extended-length prefix on Windows. This
+  keeps the full seed and file names under deep temporary directories without
+  changing system settings. Use ``tmp_path`` for ordinary path handling.
 - For a test of one convergence page, ``standalone_sweep`` in
   ``tests/support/convergence_sweeps.py`` connects the real widget and
   controller to a fresh project, recording requests to the surrounding window

@@ -175,6 +175,12 @@ def plural(n: int, singular: str, plural: str | None = None) -> str:
     return f"{n} {word}"
 
 
+def path_too_long(exc: OSError) -> bool:
+    """Recognise path length errors even when Windows reports a missing file."""
+
+    return exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206
+
+
 def plain_error(exc: BaseException) -> str:
     """Return why something failed in words, without an errno, a path or an end stop.
 
@@ -188,7 +194,7 @@ def plain_error(exc: BaseException) -> str:
     if isinstance(exc, UnicodeError):
         return "it is not a text file"
     if isinstance(exc, OSError):
-        if exc.errno == errno.ENAMETOOLONG:
+        if path_too_long(exc):
             return "the path is too long"
         if isinstance(exc, PermissionError):
             return "permission denied"

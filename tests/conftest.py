@@ -955,3 +955,17 @@ def real_muesr() -> None:
         _load_muesr_engines()
     except MagneticFieldDependencyError as exc:
         pytest.skip(str(exc))
+
+
+@pytest.fixture
+def long_tmp_path(tmp_path: Path) -> Path:
+    """Exercise full seed lengths even when Windows limits ordinary paths to MAX_PATH."""
+
+    if os.name != "nt":
+        return tmp_path
+    absolute = str(tmp_path.resolve(strict=True))
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)

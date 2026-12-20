@@ -466,7 +466,7 @@ def test_job_files_export_confirms_before_replacing_and_keeps_files_when_decline
     written = export_job_files_to_folder(None, [_job_files(tmp_path, "Si", "Si.cell")])
 
     assert written == []
-    assert asked == [(f"Replace 1 file in {destination}?", "Si/Si.cell")]
+    assert asked == [(f"Replace 1 file in {destination}?", str(Path("Si") / "Si.cell"))]
     assert (destination / "Si" / "Si.cell").read_text(encoding="utf-8") == "keep"
 
 
@@ -515,7 +515,7 @@ def test_open_containing_folder_opens_the_directory(qapp, monkeypatch, tmp_path:
 
     open_containing_folder(tmp_path)
 
-    assert opened == [str(tmp_path)]
+    assert opened == [tmp_path.as_posix()]
 
 
 def _menu_actions(provider) -> dict[str, object]:
@@ -560,7 +560,7 @@ def test_job_files_menu_opens_one_jobs_folder_and_exports_any_with_files(
     assert not folder.is_enabled(["si", "remote"])
     assert folder.tooltip_for(["si", "remote"]) == "Select one row to open its job folder."
     folder.trigger(["si"])
-    assert opened == [str(with_files.directory)]
+    assert opened == [with_files.directory.as_posix()]
 
     files = actions[EXPORT_JOB_FILES_TEXT]
     assert files.is_enabled(["si", "remote"])

@@ -31,7 +31,6 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-import errno
 from functools import partial
 from datetime import UTC, datetime
 import os
@@ -52,7 +51,7 @@ from mufinder.domain.models import (
     ProvenanceRecord,
     Structure,
 )
-from mufinder.domain.text import plural
+from mufinder.domain.text import path_too_long, plural
 from mufinder.domain.workflows import stage_spec
 from mufinder.services.analysis_workspaces import (
     has_analysis_workspaces,
@@ -1075,7 +1074,7 @@ class WorkflowJobController:
             self._forget_writes()
             if isinstance(exc, JobNameTooLongError):
                 self._context.show_warning("Job name too long", str(exc))
-            elif isinstance(exc, OSError) and exc.errno == errno.ENAMETOOLONG:
+            elif isinstance(exc, OSError) and path_too_long(exc):
                 self._context.show_warning("Job name too long", _ENAMETOOLONG_WARNING)
             else:
                 self._context.show_info(
@@ -2107,7 +2106,7 @@ class WorkflowJobController:
         except JobNameTooLongError as exc:
             self._context.show_warning("Job name too long", str(exc))
         except OSError as exc:
-            if exc.errno == errno.ENAMETOOLONG:
+            if path_too_long(exc):
                 self._context.show_warning("Job name too long", _ENAMETOOLONG_WARNING)
             else:
                 self._context.report_action_error(action, exc)

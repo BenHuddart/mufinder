@@ -16,6 +16,7 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, R
 from mufinder.domain.text import KeptFolder
 from mufinder.services.job_file_cleanup import (
     ARCHIVE_FOLDER_NAME,
+    KEPT_AS_NOT_ITS_OWN,
     KEPT_FOR_ANOTHER_JOB,
     JobCleanupItem,
     JobFileCleanup,
@@ -863,6 +864,41 @@ def test_delete_path_deletes_a_read_only_file_after_making_it_writable(
 
     assert refused
     assert not target.exists()
+
+
+@pytest.mark.parametrize("root", ["tmp_path", "long_tmp_path"] if os.name == "nt" else ["tmp_path"])
+def test_cleanup_of_a_saved_seed_with_an_end_space_keeps_the_trimmed_folder(
+    request: pytest.FixtureRequest, root: str
+) -> None:
+    service, document = _project(request.getfixturevalue(root))
+    job = _job(service, document, "seed ")
+    trimmed = _job_directory(document, "seed")
+    spaced = trimmed.with_name("seed ")
+    distinct = not spaced.exists()
+    if distinct:
+        spaced.mkdir()
+    cleanup = _cleanup(document, {job.label: spaced})
+    asked = []
+    item = cleanup.plan_item([job])
+    assert item.directory == spaced
+    outcome = cleanup.execute(
+        [item],
+        choose_disposition=lambda item: asked.append(item) or "delete",
+        stop_on_error=True,
+    )
+
+    assert (trimmed / "seed.castep").read_text(encoding="utf-8") == "output"
+    assert outcome.completed, outcome.failures
+    assert outcome.cleaned == (item,)
+    assert job.id not in document.jobs
+    if distinct:
+        assert asked == [item]
+        assert outcome.deleted == (spaced,)
+        assert not spaced.exists()
+    else:
+        assert asked == []
+        assert outcome.deleted == ()
+        assert [entry.because for entry in outcome.kept] == [KEPT_AS_NOT_ITS_OWN]
 
 
 def test_a_folder_another_job_uses_is_not_offered_and_only_the_records_go(tmp_path: Path) -> None:

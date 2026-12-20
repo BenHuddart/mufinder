@@ -3096,12 +3096,19 @@ def test_register_uep_definition_stores_a_project_relative_output_directory(tmp_
         doc,
         input_structure_id=host.id,
         parameters={"rows": [{"label": "a"}, {"label": "b"}]},
-        output_directory=doc.project_root / "uep_out",
+        output_directory=doc.project_root / "files" / "uep_out",
     )
 
     assert definition.calc_type == "castep_uep_source"
-    assert definition.parameters["output_directory"] == "uep_out"
+    relative = Path("files") / "uep_out"
+    assert definition.parameters["output_directory"] == str(relative)
     assert doc.provenance[-1].action == "configure_uep"
+
+    service.save_project(doc)
+    reopened = service.load_project(doc.project_root)
+    saved = reopened.calculations[definition.id]
+    assert saved.parameters["output_directory"] == str(relative)
+    assert reopened.provenance[-1].parameters["output_directory"] == str(relative)
 
 
 def test_register_muon_relaxation_definition_keeps_only_valid_site_ids(tmp_path: Path) -> None:
@@ -3246,7 +3253,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
                     "sweep_values": [300.0, 360.0],
                     "shift": {"value": 0.5, "unit": "eV"},
                 },
-                "output_directory": "files/cutoff",
+                "output_directory": str(Path("files/cutoff")),
                 "job_ids_by_cutoff": {"300": "<job>"},
                 "simulation_cell_mode": "saved_supercell",
                 "supercell_source_workflow": "muon_relaxation",
@@ -3266,7 +3273,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
                     "sweep_values": [300.0, 360.0],
                     "shift": {"value": 0.5, "unit": "eV"},
                 },
-                "output_directory": "files/cutoff",
+                "output_directory": str(Path("files/cutoff")),
                 "job_ids_by_cutoff": {"300": "<job>"},
                 "simulation_cell_mode": "saved_supercell",
                 "supercell_source_workflow": "muon_relaxation",
@@ -3282,7 +3289,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
             "calc_type": "castep_convergence_kpoint",
             "parameters": {
                 "configuration": {"sweep_values": [[2, 2, 2], [4, 4, 4], [6, 6, 6]]},
-                "output_directory": "/tmp/definitely/outside/root",
+                "output_directory": str(Path("/tmp/definitely/outside/root")),
                 "job_ids_by_grid": {},
                 "simulation_cell_mode": "unit_cell",
                 "supercell_source_workflow": None,
@@ -3299,7 +3306,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
             "parameters": {
                 "calculation_definition_id": "<definition>",
                 "configuration": {"sweep_values": [[2, 2, 2], [4, 4, 4], [6, 6, 6]]},
-                "output_directory": "/tmp/definitely/outside/root",
+                "output_directory": str(Path("/tmp/definitely/outside/root")),
                 "job_ids_by_grid": {},
                 "simulation_cell_mode": "unit_cell",
                 "supercell_source_workflow": None,
@@ -3373,7 +3380,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
             "calc_type": "castep_uep_source",
             "parameters": {
                 "configuration": {"rows": [{"label": "a"}, {"label": "b"}]},
-                "output_directory": "/tmp/definitely/outside/root",
+                "output_directory": str(Path("/tmp/definitely/outside/root")),
                 "job_ids_by_label": {"a": "<job>"},
             },
             "input_structure_ids": ["<host>"],
@@ -3388,7 +3395,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
             "parameters": {
                 "calculation_definition_id": "<definition>",
                 "configuration": {"rows": [{"label": "a"}, {"label": "b"}]},
-                "output_directory": "/tmp/definitely/outside/root",
+                "output_directory": str(Path("/tmp/definitely/outside/root")),
                 "job_ids_by_label": {"a": "<job>"},
             },
             "input_entity_ids": ["<host>"],
