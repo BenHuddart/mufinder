@@ -707,8 +707,10 @@ def test_empty_states_checks_output_conflicts_lazily_and_at_most_once(
 
     conflict_calls = 0
     latest_run_calls = 0
+    site_by_run_calls = 0
     original_conflicts = job_paths_module.conflicting_relaxation_outputs
     original_latest_runs = latest_runs_by_job
+    original_sites_by_run = summary_module._sites_by_relaxation_run_id
 
     def counted_conflicts(document, **kwargs):
         nonlocal conflict_calls
@@ -720,11 +722,17 @@ def test_empty_states_checks_output_conflicts_lazily_and_at_most_once(
         latest_run_calls += 1
         return original_latest_runs(document)
 
+    def counted_sites_by_run(document):
+        nonlocal site_by_run_calls
+        site_by_run_calls += 1
+        return original_sites_by_run(document)
+
     monkeypatch.setattr(summary_module, "conflicting_relaxation_outputs", counted_conflicts)
     monkeypatch.setattr(summary_module, "latest_runs_by_job", counted_latest_runs)
     monkeypatch.setattr(job_paths_module, "latest_runs_by_job", counted_latest_runs)
+    monkeypatch.setattr(summary_module, "_sites_by_relaxation_run_id", counted_sites_by_run)
 
-    # Without any completed candidate job, neither lookup runs.
+    # Without any completed candidate job, none of the lazy indexes run.
     start = MuonSite(
         label="staged_only",
         status="generated",
@@ -737,8 +745,41 @@ def test_empty_states_checks_output_conflicts_lazily_and_at_most_once(
     assert no_completed[MUONIUM_CHARGE_STATE].route == "muon_relaxations"
     assert conflict_calls == 0
     assert latest_run_calls == 0
+    assert site_by_run_calls == 0
 
-    # With multiple completed rows across both charge states, each lookup runs once.
+    # Rows excluded before run inspection (superseded or TS with site_id) avoid every index.
+    sup_row, sup_map, sup_site = _add_completed_row_spec(
+        doc,
+        host,
+        label="superseded_only",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        include_site_id=False,
+    )
+    sup_row["superseded_site_id"] = str(sup_site.id)
+    ts_row, ts_map, _ts_site = _add_completed_row_spec(
+        doc,
+        host,
+        label="ts_with_site_id",
+        charge_state=MUONIUM_CHARGE_STATE,
+        include_site_id=True,
+        mark_transition_state=True,
+    )
+    service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={"rows": [sup_row, ts_row]},
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=dict([sup_map, ts_map]),
+    )
+    excluded_only = muon_sites_summary_empty_states(doc)
+    assert excluded_only[POSITIVE_MUON_CHARGE_STATE].route == "muon_relaxations"
+    assert excluded_only[MUONIUM_CHARGE_STATE].route == "muon_relaxations"
+    assert conflict_calls == 0
+    assert latest_run_calls == 0
+    assert site_by_run_calls == 0
+
+    # With multiple completed rows that all carry site_id, latest_runs and conflicts run once
+    # and the site_by_run_id fallback is never built.
     base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
     _register_completed_relaxation_rows(
         service,
@@ -757,3 +798,339 @@ def test_empty_states_checks_output_conflicts_lazily_and_at_most_once(
     assert states[MUONIUM_CHARGE_STATE].route == "muon_analysis"
     assert conflict_calls == 1
     assert latest_run_calls == 1
+    assert site_by_run_calls == 0
+
+    # With multiple completed rows omitting site_id, site_by_run_id is built at most once.
+    conflict_calls = 0
+    latest_run_calls = 0
+    site_by_run_calls = 0
+    service2, doc2, host2 = host_project(doc.project_root.parent / "lazy_run_id", "LazyRunId")
+    no_id_ts_a, map_a, _ = _add_completed_row_spec(
+        doc2,
+        host2,
+        label="no_id_ts_a",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        include_site_id=False,
+        mark_transition_state=True,
+    )
+    no_id_ts_b, map_b, _ = _add_completed_row_spec(
+        doc2,
+        host2,
+        label="no_id_ts_b",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        include_site_id=False,
+        mark_transition_state=True,
+    )
+    no_id_ok, map_ok, _ = _add_completed_row_spec(
+        doc2,
+        host2,
+        label="no_id_ok",
+        charge_state=MUONIUM_CHARGE_STATE,
+        include_site_id=False,
+    )
+    service2.register_muon_relaxation_definition(
+        doc2,
+        input_structure_id=host2.id,
+        parameters={"rows": [no_id_ts_a, no_id_ts_b, no_id_ok]},
+        output_directory=doc2.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=dict([map_a, map_b, map_ok]),
+    )
+    no_id_states = muon_sites_summary_empty_states(doc2)
+    assert no_id_states[POSITIVE_MUON_CHARGE_STATE].route == "muon_relaxations"
+    assert no_id_states[MUONIUM_CHARGE_STATE].route == "muon_analysis"
+    assert conflict_calls == 1
+    assert latest_run_calls == 1
+    assert site_by_run_calls == 1
+
+
+def _add_completed_row_spec(
+    doc,
+    host,
+    *,
+    label: str,
+    charge_state: str,
+    include_site_id: bool = True,
+    superseded_site_id: str | None = None,
+    mark_transition_state: bool = False,
+    transition_state_charge: str | None = None,
+    result_data: dict[str, object] | None = None,
+    derived_structure_id=None,
+    bare_job_key: bool = False,
+    job_calc_type_override: str | None = None,
+) -> tuple[dict[str, object], tuple[str, str], object]:
+    """Create a completed relaxation site/job/run/result and return ``(row, job_mapping, site)``."""
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+
+    calc_type = job_calc_type_override or (
+        MUONIUM_RELAXATION_CALC_TYPE
+        if charge_state == MUONIUM_CHARGE_STATE
+        else POSITIVE_RELAXATION_CALC_TYPE
+    )
+    site = add_relaxed_muon_site(doc, label=label, charge_calc_type=calc_type, total_energy=-100.0)
+    site.source_structure_id = host.id
+    if mark_transition_state:
+        set_site_kind_for_charge(
+            site, transition_state_charge or charge_state, SITE_KIND_TRANSITION_STATE
+        )
+    job = doc.jobs[relaxation_job_id(doc, site)]
+    run = doc.runs[site.relaxation_run_id]
+    assert run.result_id is not None
+    result = doc.results[run.result_id]
+    if derived_structure_id is not None:
+        result.derived_structure_ids = [derived_structure_id]
+    if result_data is not None:
+        result.data = dict(result_data)
+    row: dict[str, object] = {
+        "label": site.label,
+        "initial_fractional_position": list(site.initial_fractional_position),
+        "charge_state": charge_state,
+    }
+    if include_site_id:
+        row["site_id"] = str(site.id)
+    if superseded_site_id is not None:
+        row["superseded_site_id"] = superseded_site_id
+    job_key = (
+        site.label if bare_job_key else f"{muon_charge_state_prefix(charge_state)}:{site.label}"
+    )
+    return row, (job_key, str(job.id)), site
+
+
+@pytest.mark.parametrize(
+    "excluded_kind",
+    [
+        "transition_state_site_id",
+        "transition_state_run_id_fallback",
+        "superseded_row",
+    ],
+)
+@pytest.mark.parametrize(
+    ("excluded_charge", "eligible_charge"),
+    [
+        (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+        (MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE),
+    ],
+)
+def test_empty_states_excludes_transition_states_and_superseded_rows_after_reload(
+    project,
+    excluded_kind: str,
+    excluded_charge: str,
+    eligible_charge: str,
+) -> None:
+    service, doc, host = project
+    excluded_row, excluded_map, excluded_site = _add_completed_row_spec(
+        doc,
+        host,
+        label="excluded_site",
+        charge_state=excluded_charge,
+        include_site_id=(excluded_kind == "transition_state_site_id"),
+        mark_transition_state=(excluded_kind != "superseded_row"),
+    )
+    if excluded_kind == "superseded_row":
+        excluded_row["superseded_site_id"] = str(excluded_site.id)
+    eligible_row, eligible_map, _eligible_site = _add_completed_row_spec(
+        doc,
+        host,
+        label="eligible_site",
+        charge_state=eligible_charge,
+    )
+    service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={"rows": [excluded_row, eligible_row]},
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=dict([excluded_map, eligible_map]),
+    )
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    sources = _analysis_sources_for_host(reloaded)
+    assert [source.charge_state for source in sources] == [eligible_charge]
+    states = muon_sites_summary_empty_states(reloaded)
+    assert states[excluded_charge].route == "muon_relaxations"
+    assert states[eligible_charge].route == "muon_analysis"
+
+
+@pytest.mark.parametrize(
+    "excluded_kind",
+    [
+        "transition_state_site_id",
+        "transition_state_run_id_fallback",
+        "superseded_row_without_host_sites",
+    ],
+)
+def test_empty_states_keeps_has_starts_for_only_excluded_row_after_reload(
+    project, excluded_kind: str
+) -> None:
+    service, doc, host = project
+    excluded_row, excluded_map, excluded_site = _add_completed_row_spec(
+        doc,
+        host,
+        label="only_excluded",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        include_site_id=(excluded_kind == "transition_state_site_id"),
+        mark_transition_state=(excluded_kind != "superseded_row_without_host_sites"),
+    )
+    if excluded_kind == "superseded_row_without_host_sites":
+        excluded_row["superseded_site_id"] = str(excluded_site.id)
+        del doc.sites[excluded_site.id]
+    service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={"rows": [excluded_row]},
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=dict([excluded_map]),
+    )
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    assert _analysis_sources_for_host(reloaded) == []
+    states = muon_sites_summary_empty_states(reloaded)
+    assert states[POSITIVE_MUON_CHARGE_STATE].route == "muon_relaxations"
+    assert states[MUONIUM_CHARGE_STATE].route == "muon_relaxations"
+
+
+def test_empty_states_checks_per_charge_transition_state_and_job_charge_fallback_after_reload(
+    project,
+) -> None:
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+    from tests.support.muon_sites import (
+        add_second_charge_state_relaxation,
+        bind_muon_relaxation_row,
+    )
+
+    service, doc, host = project
+    # One site relaxed in both charge states, marked transition state only for positive muon.
+    site = add_relaxed_muon_site(doc, label="shared_site", total_energy=-100.0)
+    site.source_structure_id = host.id
+    set_site_kind_for_charge(site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+    bind_muon_relaxation_row(
+        doc, site, doc.jobs[relaxation_job_id(doc, site)], POSITIVE_MUON_CHARGE_STATE
+    )
+    add_second_charge_state_relaxation(doc, site, charge_state=MUONIUM_CHARGE_STATE)
+
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    assert [source.charge_state for source in _analysis_sources_for_host(reloaded)] == [
+        MUONIUM_CHARGE_STATE
+    ]
+    states = muon_sites_summary_empty_states(reloaded)
+    assert states[POSITIVE_MUON_CHARGE_STATE].route == "muon_relaxations"
+    assert states[MUONIUM_CHARGE_STATE].route == "muon_analysis"
+
+    # Legacy bare-label row whose job calc_type resolves to muonium (marked TS for muonium).
+    service2, doc2, host2 = host_project(doc.project_root.parent / "legacy_charge", "LegacyCharge")
+    legacy_row, legacy_map, _legacy_site = _add_completed_row_spec(
+        doc2,
+        host2,
+        label="legacy_ts",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        mark_transition_state=True,
+        transition_state_charge=MUONIUM_CHARGE_STATE,
+        bare_job_key=True,
+        job_calc_type_override=MUONIUM_RELAXATION_CALC_TYPE,
+    )
+    service2.register_muon_relaxation_definition(
+        doc2,
+        input_structure_id=host2.id,
+        parameters={"rows": [legacy_row]},
+        output_directory=doc2.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=dict([legacy_map]),
+    )
+    service2.save_project(doc2)
+    reloaded2 = service2.load_project(doc2.project_root)
+
+    assert _analysis_sources_for_host(reloaded2) == []
+    assert (
+        muon_sites_summary_empty_state(reloaded2, POSITIVE_MUON_CHARGE_STATE).route
+        == "muon_relaxations"
+    )
+
+
+@pytest.mark.parametrize(
+    ("result_data", "expected_route", "expected_sources", "expect_structure_fallback"),
+    [
+        pytest.param(
+            {"muon_final_fractional_position_host_frame": [0.5, 0.25, 0.25]},
+            "muon_analysis",
+            1,
+            False,
+            id="host-frame-only",
+        ),
+        pytest.param(
+            {
+                "muon_final_fractional_position_host_frame": [0.5, 0.25, 0.25],
+                "muon_final_fractional_position_host": "invalid",
+            },
+            "muon_analysis",
+            1,
+            False,
+            id="host-frame-preferred-before-host",
+        ),
+        pytest.param(
+            {
+                "muon_final_fractional_position_host_frame": "invalid",
+                "muon_final_fractional_position_host": [0.5, 0.25, 0.25],
+            },
+            "muon_analysis",
+            1,
+            False,
+            id="host-fallback-when-host-frame-invalid",
+        ),
+        pytest.param(
+            {
+                "muon_final_fractional_position_host_frame": "invalid",
+                "muon_final_fractional_position_host": "invalid",
+            },
+            "muon_relaxations",
+            0,
+            True,
+            id="structure-fallback-when-both-payload-keys-invalid",
+        ),
+    ],
+)
+def test_empty_state_prefers_host_frame_fractional_position_after_reload(
+    project,
+    monkeypatch: pytest.MonkeyPatch,
+    result_data: dict[str, object],
+    expected_route: str,
+    expected_sources: int,
+    expect_structure_fallback: bool,
+) -> None:
+    from mufinder.services import muon_sites_summary as summary_module
+
+    service, doc, host = project
+    row, job_map, _site = _add_completed_row_spec(
+        doc,
+        host,
+        label="host_frame_site",
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        result_data=result_data,
+        derived_structure_id=host.id,
+    )
+    service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={"rows": [row]},
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=dict([job_map]),
+    )
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    fallback_calls = 0
+    original = summary_module.host_muon_position_from_relaxed_structure
+
+    def counted_fallback(structure, entry):
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return original(structure, entry)
+
+    monkeypatch.setattr(
+        summary_module, "host_muon_position_from_relaxed_structure", counted_fallback
+    )
+
+    assert len(_analysis_sources_for_host(reloaded)) == expected_sources
+    empty = muon_sites_summary_empty_state(reloaded, POSITIVE_MUON_CHARGE_STATE)
+    assert empty.route == expected_route
+    assert fallback_calls == (1 if expect_structure_fallback else 0)

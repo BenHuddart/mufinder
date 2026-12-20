@@ -25,7 +25,13 @@ from mufinder.domain.charge_states import (
     muon_charge_state_label,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationRun, ProvenanceRecord, Structure
+from mufinder.domain.models import (
+    CalculationRun,
+    MuonSite,
+    ProvenanceRecord,
+    Structure,
+    is_transition_state_for_charge,
+)
 from mufinder.domain.text import space_group_text
 from mufinder.domain.workflows import stage_spec
 from mufinder.persistence.codec import to_jsonable, uuid_or_none
@@ -57,14 +63,20 @@ class MuonSitesEmptyState:
     placeholder: str
 
 
+def _sites_by_relaxation_run_id(document: ProjectDocument) -> dict[UUID, MuonSite]:
+    return {
+        site.relaxation_run_id: site
+        for site in document.sites.values()
+        if site.relaxation_run_id is not None
+    }
+
+
 def _row_has_usable_completed_relaxation(
     document: ProjectDocument,
-    latest_runs: Mapping[UUID, CalculationRun],
-    job_id: UUID,
+    run: CalculationRun,
     entry: Mapping[str, object],
 ) -> bool:
-    run = latest_runs.get(job_id)
-    if run is None or run.result_id is None or run.convergence_achieved is False:
+    if run.result_id is None or run.convergence_achieved is False:
         return False
     result = document.results.get(run.result_id)
     if result is None or not result.derived_structure_ids:
@@ -72,12 +84,17 @@ def _row_has_usable_completed_relaxation(
     structure = document.structures.get(result.derived_structure_ids[0])
     if structure is None:
         return False
-    if (
-        isinstance(result.data, dict)
-        and coerce_fractional_triplet(result.data.get("muon_final_fractional_position_host"))
-        is not None
-    ):
-        return True
+    if isinstance(result.data, dict):
+        if (
+            coerce_fractional_triplet(result.data.get("muon_final_fractional_position_host_frame"))
+            is not None
+        ):
+            return True
+        if (
+            coerce_fractional_triplet(result.data.get("muon_final_fractional_position_host"))
+            is not None
+        ):
+            return True
     return host_muon_position_from_relaxed_structure(structure, entry) is not None
 
 
@@ -125,10 +142,16 @@ def muon_sites_summary_empty_states(
 ) -> dict[str, MuonSitesEmptyState]:
     """Return the next-step empty-card state for each charge state in ``charge_states``.
 
-    Indexes latest runs and output-ownership conflicts once in O(N) when the first
-    completed candidate relaxation is reached, and stops checking a charge state as
-    soon as the first usable, non-conflicting completed relaxation (excluding
-    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`) is found.
+    Applies the same equilibrium-Analysis eligibility rules as
+    :func:`~mufinder.services.source_candidates.completed_muon_relaxation_sources`
+    (with ``include_transition_states=False``): excludes
+    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`,
+    ``superseded_site_id`` rows and sites marked as transition states for that
+    charge state, and checks ``muon_final_fractional_position_host_frame`` before
+    ``muon_final_fractional_position_host`` and relaxed-structure extraction.
+    Indexes latest runs, output-ownership conflicts and the run-to-site fallback
+    lazily in O(N) only when needed, stopping per charge state as soon as the
+    first eligible completed relaxation is found.
     """
 
     requested = list(charge_states)
@@ -149,6 +172,7 @@ def muon_sites_summary_empty_states(
         pending = set(canonical_for.values())
         latest_runs: dict[UUID, CalculationRun] | None = None
         excluded_job_ids: set[UUID] | None = None
+        site_by_run_id: dict[UUID, MuonSite] | None = None
         for definition in document.calculations.values():
             if definition.workflow_stage != WorkflowStage.MUON_RELAXATION:
                 continue
@@ -171,9 +195,17 @@ def muon_sites_summary_empty_states(
                 )
                 if row_charge_state not in pending:
                     continue
+                if str(entry.get("superseded_site_id") or "").strip():
+                    continue
                 job = muon_relaxation_job_for_row(document, definition, label, row_charge_state)
                 if job is None or job.status != JobStatus.COMPLETED:
                     continue
+                site_id = uuid_or_none(entry.get("site_id"))
+                resolved_charge = charge_state_for_job(job) or row_charge_state
+                if site_id is not None:
+                    site = document.sites.get(site_id)
+                    if site is not None and is_transition_state_for_charge(site, resolved_charge):
+                        continue
                 if latest_runs is None:
                     latest_runs = latest_runs_by_job(document)
                     excluded_job_ids = {
@@ -185,7 +217,16 @@ def muon_sites_summary_empty_states(
                     }
                 if excluded_job_ids and job.id in excluded_job_ids:
                     continue
-                if _row_has_usable_completed_relaxation(document, latest_runs, job.id, entry):
+                run = latest_runs.get(job.id)
+                if run is None or run.result_id is None or run.convergence_achieved is False:
+                    continue
+                if site_id is None:
+                    if site_by_run_id is None:
+                        site_by_run_id = _sites_by_relaxation_run_id(document)
+                    site = site_by_run_id.get(run.id)
+                    if site is not None and is_transition_state_for_charge(site, resolved_charge):
+                        continue
+                if _row_has_usable_completed_relaxation(document, run, entry):
                     completed_states.add(row_charge_state)
                     pending.discard(row_charge_state)
                     if not pending:
@@ -218,8 +259,9 @@ def muon_sites_summary_empty_state(
     """Return the next-step empty-card action and placeholder for ``charge_state``.
 
     Routes to ``Generation`` when no starting positions exist on the active host,
-    to ``Relaxations`` when starts exist without usable completed relaxations for
-    ``charge_state``, and to ``Analysis`` once a usable completed relaxation exists.
+    to ``Relaxations`` when starts exist without usable equilibrium completed
+    relaxations for ``charge_state``, and to ``Analysis`` once a usable
+    equilibrium completed relaxation exists.
     """
 
     return muon_sites_summary_empty_states(document, (charge_state,))[charge_state]
