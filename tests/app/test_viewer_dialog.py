@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import gc
+
 import pytest
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtWidgets import QWidget
 
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
 from mufinder.app.quantum_analysis_dialog import QuantumPhononAnalysisDialog
 from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.supercell_dialog import SupercellEditorDialog
-from mufinder.app.viewer_dialog import StructureViewerDialog
+from mufinder.app.viewer_dialog import (
+    StructureViewerDialog,
+    consume_viewer_dialog,
+    release_viewer_dialog,
+)
 
 
 class _Viewer:
@@ -88,3 +97,80 @@ def test_the_viewer_dialogs_share_the_shutdown(dialog_class) -> None:
 
 def test_magnetic_structure_manager_inherits_structure_viewer_dialog() -> None:
     assert issubclass(MagneticStructureManagerDialog, StructureViewerDialog)
+
+
+def _drain_deferred_deletes(qapp) -> None:
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
+def test_release_viewer_dialog_shuts_down_viewers_and_removes_parented_child(qapp) -> None:
+    parent = QWidget()
+    dialog = StructureViewerDialog(parent)
+    viewer = dialog.hold_viewer(_Viewer())
+
+    release_viewer_dialog(dialog)
+    assert viewer.calls == 1
+    _drain_deferred_deletes(qapp)
+
+    assert not shiboken6.isValid(dialog)
+    assert parent.findChildren(StructureViewerDialog) == []
+    # Releasing an already-destroyed Qt dialog is a safe no-op.
+    release_viewer_dialog(dialog)
+    parent.close()
+
+
+def test_release_viewer_dialog_handles_test_doubles_and_shutdown_errors(qapp) -> None:
+    release_viewer_dialog(None)
+
+    class _PlainDouble:
+        pass
+
+    release_viewer_dialog(_PlainDouble())
+
+    deleted: list[str] = []
+
+    class _DeleteDouble:
+        def deleteLater(self) -> None:
+            deleted.append("deleted")
+
+    release_viewer_dialog(_DeleteDouble())
+    assert deleted == ["deleted"]
+
+    parent = QWidget()
+    dialog = StructureViewerDialog(parent)
+    dialog.hold_viewer(_Viewer(ValueError("broken viewer")))
+
+    with pytest.raises(ValueError, match="broken viewer"):
+        release_viewer_dialog(dialog)
+    _drain_deferred_deletes(qapp)
+
+    assert parent.findChildren(StructureViewerDialog) == []
+    parent.close()
+
+
+def test_consume_viewer_dialog_releases_after_consumption_and_on_error(qapp) -> None:
+    assert consume_viewer_dialog(None, lambda _d: "never") is None
+
+    parent = QWidget()
+    accepted = StructureViewerDialog(parent)
+    viewer = accepted.hold_viewer(_Viewer())
+    seen: list[bool] = []
+
+    result = consume_viewer_dialog(accepted, lambda d: (seen.append(shiboken6.isValid(d)), "ok")[1])
+    assert result == "ok"
+    assert seen == [True]
+    assert viewer.calls == 1
+    _drain_deferred_deletes(qapp)
+    assert parent.findChildren(StructureViewerDialog) == []
+
+    failing = StructureViewerDialog(parent)
+    failing_viewer = failing.hold_viewer(_Viewer())
+    with pytest.raises(RuntimeError, match="boom"):
+        consume_viewer_dialog(failing, lambda _d: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert failing_viewer.calls == 1
+    _drain_deferred_deletes(qapp)
+    assert parent.findChildren(StructureViewerDialog) == []
+    parent.close()

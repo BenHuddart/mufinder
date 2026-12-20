@@ -1990,3 +1990,119 @@ def test_supercell_editor_saved_list_columns_reach_the_right_edge(qapp, tmp_path
     assert table.verticalScrollBar().isVisible() is False
     assert columns == table.viewport().width()
     dialog.close()
+
+
+def test_run_supercell_editor_releases_dialogs_across_close_accept_and_error_paths(
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+    import sys
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QWidget
+
+    from mufinder.app.supercell_dialog import run_supercell_editor
+    from mufinder.app.viewer_dialog import consume_viewer_dialog
+
+    def drain() -> None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        gc.collect()
+
+    raised: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _t, exc, _tb: raised.append(exc))
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: raised.append(args.exc_value))
+
+    dialog_args = _project_with_saved_cells(tmp_path)
+    saved = dialog_args["project_service"].create_workflow_supercell_asset(
+        dialog_args["document"],
+        workflow_stage=None,
+        host_structure_id=dialog_args["source_structure"].id,
+        matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+        label="Cell 2x2x2",
+    )
+    parent = QWidget()
+
+    # Rapid show + Escape/Close/WM-close releases every dialog and cancels the showEvent timer.
+    for action in ("escape", "close_button", "window_close"):
+
+        def _drive_cancel(dialog: SupercellEditorDialog, mode: str = action) -> int:
+            dialog.show()
+            QCoreApplication.sendPostedEvents(dialog, QEvent.Type.Show)
+            if mode == "escape":
+                QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            elif mode == "close_button":
+                dialog._close_button.click()
+            else:
+                dialog.close()
+            return dialog.DialogCode.Rejected
+
+        monkeypatch.setattr(SupercellEditorDialog, "exec", _drive_cancel)
+        assert (
+            run_supercell_editor(
+                **dialog_args, workflow_stage=None, select_mode=True, parent=parent
+            )
+            is None
+        )
+        assert (
+            run_supercell_editor(
+                **dialog_args, workflow_stage=None, select_mode=False, parent=parent
+            )
+            is None
+        )
+    drain()
+    assert raised == []
+    assert parent.findChildren(SupercellEditorDialog) == []
+
+    # Accepted select_mode returns the live dialog until consume_viewer_dialog releases it.
+    def _drive_accept(dialog: SupercellEditorDialog) -> int:
+        dialog._current_asset_id = saved.id
+        dialog._use_selected()
+        return dialog.DialogCode.Accepted
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", _drive_accept)
+    accepted = run_supercell_editor(
+        **dialog_args, workflow_stage=None, select_mode=True, parent=parent
+    )
+    assert accepted is not None
+    picked = consume_viewer_dialog(
+        accepted, lambda d: (d.selected_structure_id(), d.selected_matrix())
+    )
+    assert picked == (saved.id, [[2, 0, 0], [0, 2, 0], [0, 0, 2]])
+    accepted = None
+    drain()
+    assert parent.findChildren(SupercellEditorDialog) == []
+
+    # Errors in exec or after_exec still shut down viewers and release the parented dialog.
+    seen: list[SupercellEditorDialog] = []
+
+    def _drive_exec_error(dialog: SupercellEditorDialog) -> int:
+        seen.append(dialog)
+        raise RuntimeError("exec failed")
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", _drive_exec_error)
+    with pytest.raises(RuntimeError, match="exec failed"):
+        run_supercell_editor(**dialog_args, workflow_stage=None, select_mode=True, parent=parent)
+    assert seen[-1].viewers_shut_down() is True
+    seen.clear()
+    drain()
+    assert parent.findChildren(SupercellEditorDialog) == []
+
+    monkeypatch.setattr(
+        SupercellEditorDialog, "exec", lambda d: (seen.append(d), d.DialogCode.Accepted)[1]
+    )
+    with pytest.raises(RuntimeError, match="after failed"):
+        run_supercell_editor(
+            **dialog_args,
+            workflow_stage=None,
+            select_mode=True,
+            parent=parent,
+            after_exec=lambda: (_ for _ in ()).throw(RuntimeError("after failed")),
+        )
+    assert seen[-1].viewers_shut_down() is True
+    seen.clear()
+    drain()
+    assert parent.findChildren(SupercellEditorDialog) == []
+    parent.close()

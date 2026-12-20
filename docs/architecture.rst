@@ -650,7 +650,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):
        each viewer registered with ``hold_viewer`` is shut down once, when the
-       dialog finishes or closes.
+       dialog finishes or closes. ``release_viewer_dialog`` and
+       ``consume_viewer_dialog`` shut down any remaining viewers and schedule
+       deferred Qt deletion (``deleteLater``) after a modal caller has consumed
+       the dialog's result, tolerating already-destroyed Qt dialogs and test
+       doubles without those methods.
    * - ``mufinder.app.structure_render_guard``
      - Deciding whether a page's 3D viewer needs a structure again, by content
        rather than identity: the geometry fingerprint, the snapshot of the

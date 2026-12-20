@@ -120,7 +120,8 @@ from mufinder.app.hyperfine_coupling_widget import HyperfineCouplingWidget
 from mufinder.app.recent_projects import RecentProjects, RecentProjectsMenu
 from mufinder.app.quantum_corrections_widget import QuantumCorrectionsWidget
 from mufinder.app.screen_utils import clamp_to_screen, clamped_size
-from mufinder.app.supercell_dialog import SupercellEditorDialog
+from mufinder.app.supercell_dialog import SupercellEditorDialog, run_supercell_editor
+from mufinder.app.viewer_dialog import consume_viewer_dialog
 from mufinder.app.workflow_row_widget import RowTableWidget
 from mufinder.app.theme import (
     THEME_DARK,
@@ -2055,7 +2056,15 @@ class MainWindow(QMainWindow):
     ) -> SupercellEditorDialog | None:
         if self._document is None:
             return None
-        dialog = SupercellEditorDialog(
+
+        def after_exec() -> None:
+            self._refresh_all_supercell_options()
+            self._refresh_navigator()
+            self._persist_document_ui_state(
+                failure_message="Supercells were updated, but autosave failed."
+            )
+
+        return run_supercell_editor(
             document=self._document,
             project_service=self._project_service,
             source_structure=source_structure,
@@ -2064,16 +2073,8 @@ class MainWindow(QMainWindow):
             initiating_row_matrix=initiating_row_matrix,
             select_mode=select_mode,
             parent=self,
+            after_exec=after_exec,
         )
-        result = dialog.exec()
-        self._refresh_all_supercell_options()
-        self._refresh_navigator()
-        self._persist_document_ui_state(
-            failure_message="Supercells were updated, but autosave failed."
-        )
-        if select_mode and result != dialog.DialogCode.Accepted:
-            return None
-        return dialog
 
     def _on_host_supercell_editor_requested(self) -> None:
         self._edit_supercell(
@@ -2118,8 +2119,7 @@ class MainWindow(QMainWindow):
             initiating_row_matrix=initiating_row_matrix,
             select_mode=select_mode,
         )
-        if dialog is not None:
-            apply(dialog)
+        consume_viewer_dialog(dialog, apply)
 
     def _select_simulation_cell_in_editor(
         self,

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import gc
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from PySide6.QtWidgets import QTableWidget
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtWidgets import QApplication, QTableWidget
 from ase import Atoms
 from ase.io import write as ase_write
 
@@ -758,6 +760,14 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     service.save_project(doc)
     assert window.open_project(doc.project_root)
 
+    def _drain_deleted_dialogs() -> None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        gc.collect()
+
+    assert window.findChildren(SupercellEditorDialog) == []
+
     # Drive the real SupercellEditorDialog through the Host Structure button to edit in place.
     def drive_update(dialog: SupercellEditorDialog) -> int:
         dialog._simple_nx.setValue(3)
@@ -768,6 +778,8 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
 
     monkeypatch.setattr(SupercellEditorDialog, "exec", drive_update)
     window._host_structure_view._supercell_button.click()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
 
     assert len(confirmed_destructive_actions) == 1
     assert "Pristine Relaxation, UEP and Relaxations" in confirmed_destructive_actions[0]["text"]
@@ -792,6 +804,8 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
 
     monkeypatch.setattr(SupercellEditorDialog, "exec", drive_delete)
     window._host_structure_view._supercell_button.click()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
 
     assert len(confirmed_destructive_actions) == 1
     assert (
@@ -806,6 +820,108 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     assert window._pristine_relaxation_view.row_supercell_matrix(1) is None
     assert window._uep_view.row_supercell_matrix(1) is None
     assert window._muon_relaxation_view.row_supercell_matrix(1) is None
+
+    # Repeated Escape / reject cycles from Host Structure must not accumulate hidden dialogs.
+    def drive_escape(dialog: SupercellEditorDialog) -> int:
+        dialog.reject()
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_escape)
+    for _ in range(3):
+        window._host_structure_view._supercell_button.click()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
+
+    # Selection routes (convergence cell & row supercell) apply accepted picks, preserve prior
+    # choices on cancel, and release every closed dialog.
+    saved = service.create_workflow_supercell_asset(
+        window._document,
+        workflow_stage=None,
+        host_structure_id=window._document.project.host_structure_id,
+        matrix=two,
+        label="Selectable 2x2x2",
+    )
+
+    def drive_accept(dialog: SupercellEditorDialog) -> int:
+        dialog._current_asset_id = saved.id
+        dialog._use_selected()
+        return dialog.DialogCode.Accepted
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_accept)
+    window._convergence_view.simulation_cell_create_requested.emit()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
+    assert window._document.ui_state["workflow_supercells"]["convergence_cutoff"][
+        "structure_id"
+    ] == str(saved.id)
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_escape)
+    window._convergence_view.simulation_cell_create_requested.emit()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
+    assert window._document.ui_state["workflow_supercells"]["convergence_cutoff"][
+        "structure_id"
+    ] == str(saved.id)
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_accept)
+    window._on_pristine_relaxation_supercell_edit_requested(1)
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
+    assert window._pristine_relaxation_view.row_supercell_matrix(1) == (
+        (2, 0, 0),
+        (0, 2, 0),
+        (0, 0, 2),
+    )
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_escape)
+    window._on_pristine_relaxation_supercell_edit_requested(1)
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
+    assert window._pristine_relaxation_view.row_supercell_matrix(1) == (
+        (2, 0, 0),
+        (0, 2, 0),
+        (0, 0, 2),
+    )
+
+    # Error paths during apply and post-exec refresh still shut down viewers and release dialogs.
+    seen_dialogs: list[SupercellEditorDialog] = []
+
+    def drive_accept_recording(dialog: SupercellEditorDialog) -> int:
+        seen_dialogs.append(dialog)
+        dialog._current_asset_id = saved.id
+        dialog._use_selected()
+        return dialog.DialogCode.Accepted
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_accept_recording)
+    with pytest.raises(RuntimeError, match="apply failed"):
+        window._edit_supercell(
+            None,
+            initial_matrix=lambda _doc: two,
+            apply=lambda _dialog: (_ for _ in ()).throw(RuntimeError("apply failed")),
+            missing_source="missing",
+            select_mode=True,
+        )
+    assert seen_dialogs[-1].viewers_shut_down() is True
+    seen_dialogs.clear()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
+
+    def drive_no_done(dialog: SupercellEditorDialog) -> int:
+        seen_dialogs.append(dialog)
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SupercellEditorDialog, "exec", drive_no_done)
+    monkeypatch.setattr(
+        window,
+        "_refresh_navigator",
+        lambda: (_ for _ in ()).throw(RuntimeError("refresh failed")),
+    )
+    with pytest.raises(RuntimeError, match="refresh failed"):
+        window._on_host_supercell_editor_requested()
+    assert seen_dialogs[-1].viewers_shut_down() is True
+    seen_dialogs.clear()
+    _drain_deleted_dialogs()
+    assert window.findChildren(SupercellEditorDialog) == []
     window.close()
 
 
@@ -845,7 +961,10 @@ def test_uep_locked_row_syncs_draft_supercell_while_keeping_recorded_display(
     assert combo.currentText() == "Unit cell"
     assert window._uep_view.row_supercell_matrix(1) == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
 
+    seen_direct: list[SupercellEditorDialog] = []
+
     def fake_exec_update(dialog: SupercellEditorDialog) -> int:
+        seen_direct.append(dialog)
         service.update_workflow_supercell_asset_matrix(
             window._document, asset_structure_id=asset.id, matrix=three, label="Draft 3x2x2"
         )
@@ -857,6 +976,13 @@ def test_uep_locked_row_syncs_draft_supercell_while_keeping_recorded_display(
         workflow_stage=None,
         initial_matrix=two,
     )
+    assert seen_direct[-1].viewers_shut_down() is True
+    seen_direct.clear()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QApplication.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert window.findChildren(SupercellEditorDialog) == []
 
     # Draft matrix updated to 3x2x2 while the locked row still displays its recorded Unit cell.
     assert window._uep_view.row_supercell_matrix(1) == ((3, 0, 0), (0, 2, 0), (0, 0, 2))
