@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -546,7 +547,9 @@ def test_simulations_are_stored_listed_replaced_and_removed(document) -> None:
     first = run_polarisation_simulation(document, title="A", settings=SETTINGS, sources=source)
     second = run_polarisation_simulation(document, title="B", settings=SETTINGS, sources=source)
     stored = store_polarisation_simulation(document, first)
-    store_polarisation_simulation(document, second)
+    stored_second = store_polarisation_simulation(document, second)
+    # Give A an earlier creation time even when both stores share a clock tick.
+    stored.created_at = stored_second.created_at - timedelta(seconds=1)
 
     assert store_polarisation_simulation(document, first) is stored
     assert [record.title for record in polarisation_simulations(document)] == ["A", "B"]
