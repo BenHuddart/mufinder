@@ -1678,9 +1678,13 @@ method may be defined by two of these modules, and a pinned count may only fall.
        reads the relaxations a workspace groups (``workspace_job_ids``),
        chooses each unpinned charge state's empty-card next step
        (``muon_sites_summary_empty_states``, ``muon_sites_summary_empty_state``)
-       by checking for a usable converged relaxation while applying
-       ``conflicting_relaxation_outputs`` ownership exclusions, and removes a
-       pin (``unpin_muon_sites``).
+       by checking for a usable converged equilibrium relaxation under the same
+       eligibility rules as ``completed_muon_relaxation_sources`` (excluding
+       ``conflicting_relaxation_outputs`` ownership conflicts,
+       ``superseded_site_id`` rows and transition-state sites for that charge
+       state, and checking ``muon_final_fractional_position_host_frame`` before
+       ``muon_final_fractional_position_host`` and relaxed-structure fallback),
+       and removes a pin (``unpin_muon_sites``).
    * - ``mufinder.services.stopping_sites``
      - The project's distinct muon stopping sites, stored as durable
        ``StoppingSite`` entities in ``ProjectDocument.stopping_sites``

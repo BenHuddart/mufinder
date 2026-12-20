@@ -375,9 +375,10 @@ You can navigate from the summary straight into the workflow:
 - When a card is empty, its action button and placeholder adapt to the active
   host's next step: ``Go to Generation →`` when no starting positions exist on
   the active host yet, ``Go to Relaxations →`` when starting positions exist
-  but no usable converged relaxations without output-ownership conflicts exist
-  for that charge state, and ``Go to Analysis →`` once a usable converged
-  relaxation without an output-ownership conflict exists for that charge state.
+  but no usable converged equilibrium relaxation (excluding transition-state,
+  superseded and output-conflicting relaxations) exists for that charge state,
+  and ``Go to Analysis →`` once a usable converged equilibrium relaxation
+  eligible for Analysis exists for that charge state.
 - Clicking a site row in the ranked table, or clicking a muon in the 3D
   preview, opens the source workspace and reveals that specific cluster.
 
