@@ -238,9 +238,11 @@ class GeneratorCountLabel(QLabel):
         metrics = self.fontMetrics()
         margins = self.contentsMargins()
         widest = f"Adds nothing: 9999 {self._plural} are already listed."
+        # Line spacing measures the distance between baselines, not the first line.
+        height = metrics.height() + (self._LINES - 1) * metrics.lineSpacing()
         return QSize(
             metrics.horizontalAdvance(widest) + margins.left() + margins.right() + 2,
-            self._LINES * metrics.lineSpacing() + margins.top() + margins.bottom(),
+            height + margins.top() + margins.bottom(),
         )
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.

@@ -62,7 +62,13 @@ from mufinder.science.energy_barriers import (
 )
 from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import open_and_take_focus, pump_until, shown_alignment
+from tests.support.qt import (
+    focus_widget,
+    open_and_take_focus,
+    press_key,
+    pump_until,
+    shown_alignment,
+)
 from tests.support.row_menu import (
     install_fake_menu,
     open_row_menu,
@@ -785,32 +791,40 @@ class TestEnergyBarriersWidgetTableAndControls:
         widget.close()
 
     @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
-    def test_energy_barriers_delete_keys_on_a_run_button_remove_the_selected_hop(
-        self, qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
+    @pytest.mark.parametrize("on_table", [False, True], ids=["run-button", "table"])
+    def test_energy_barriers_delete_keys_in_hops_confirm_the_selected_hop(
+        self, designed_text_scale, monkeypatch: pytest.MonkeyPatch, key: Qt.Key, on_table: bool
     ) -> None:
+        asked: list[object] = []
         monkeypatch.setattr(
             energy_barriers_widget_module,
             "confirm_removal_with_jobs",
-            lambda *_args, **_kwargs: True,
+            lambda *args, **_kwargs: asked.append(args) or len(asked) == 2,
         )
         widget = EnergyBarriersWidget()
         widget.set_sources([_path_row("path-a"), _path_row("path-b")])
         removed = _remove_through_controller(widget)
         open_and_take_focus(widget)
         widget._sources_table.selectRow(0)
-        button = widget._submit_neb_cluster_button
-        assert widget._sources_group.isAncestorOf(button)
-        button.setFocus()
-        qapp.processEvents()
+        target = widget._sources_table if on_table else widget._submit_neb_cluster_button
+        assert widget._sources_group.isAncestorOf(target)
+        assert focus_widget(target)
 
-        QTest.keyClick(button, key)
+        press_key(key)
 
+        assert len(asked) == 1
+        assert removed == []
+        assert widget.selected_source_keys() == ["path-a"]
+        assert focus_widget(target)
+        press_key(key)
+
+        assert len(asked) == 2
         assert removed == [["path-a"]]
         widget.close()
 
     @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
     def test_energy_barriers_delete_keys_on_the_step_card_remove_nothing(
-        self, qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
+        self, designed_text_scale, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
     ) -> None:
         """The delete keys belong to the Hops table: on the card they remove no hop."""
 
@@ -827,10 +841,13 @@ class TestEnergyBarriersWidgetTableAndControls:
         widget._sources_table.selectRow(0)
         widget.set_hop_card(_card_model("path-a"))
         button = widget.hop_card.button("choose_seed")
-        button.setFocus()
-        qapp.processEvents()
+        assert focus_widget(button)
+        assert widget.selected_source_keys() == ["path-a"]
 
-        QTest.keyClick(button, key)
+        press_key(key)
+
+        assert button.hasFocus()
+        assert widget.selected_source_keys() == ["path-a"]
 
         assert removed == []
         assert asked == []
@@ -3479,7 +3496,7 @@ class TestEnergyBarriersWidgetDiscoveryAndChooser:
     def test_energy_barriers_tab_follows_the_relaxation_link_as_it_moves(self, qapp) -> None:
         widget = EnergyBarriersWidget()
         widget.resize(1400, 640)
-        widget.show()
+        open_and_take_focus(widget)
         widget.set_sources([_path_row("path-a")])
         widget._sources_table.selectRow(0)
         widget.set_hop_card(_staged_relaxation_card("path-a"))
@@ -3515,9 +3532,12 @@ class TestEnergyBarriersWidgetDiscoveryAndChooser:
             return order
 
         placements = set()
+        link = card.button("show_relaxation")
+        assert focus_widget(link)
         for width in (card.minimumWidth(), 1100):
             widget._lower_splitter.setSizes([max(1, widget._lower_splitter.width() - width), width])
             qapp.processEvents()
+            assert link.hasFocus()
             placements.add(tuple(on_screen()))
             assert in_tab_order() == on_screen()
         # The link is under the status at one width and beside it at the other.

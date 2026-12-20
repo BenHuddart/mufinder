@@ -427,7 +427,8 @@ def test_supercell_combo_shows_a_long_name_in_full_at_the_default_width(qapp) ->
     combo = view._table.cellWidget(0, view._SUPERCELL_COLUMN)
 
     assert combo.currentText() == "YBa2Cu3O7 2x2x1"
-    assert combo.displayed_text() == "YBa2Cu3O7 2x2x1"
+    assert pump_until(lambda: combo.displayed_text() == "YBa2Cu3O7 2x2x1")
+    assert view._table.horizontalScrollBar().maximum() == 0
     assert combo.toolTip().splitlines()[0] == "YBa2Cu3O7 2x2x1"
     view.close()
 

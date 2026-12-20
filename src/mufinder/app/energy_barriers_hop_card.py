@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QResizeEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -643,10 +644,14 @@ class HopStepCard(QWidget):
         # What the body is wider than the scroll area shows (an inline status that no
         # longer fits holds it wider) comes off every line's width.
         overflow = max(0, self._body.width() - self._scroll.viewport().width())
+        # Reparenting a focused button hides it briefly and can hand Delete to Hops.
+        focused = QApplication.focusWidget()
         moved = False
         for line in self._lines.values():
             moved = line.place_buttons(line.container.width() - overflow) or moved
         if moved:
+            if focused in self._buttons.values() and focused.isVisible() and focused.isEnabled():
+                focused.setFocus(Qt.FocusReason.OtherFocusReason)
             self.buttons_moved.emit()
 
     def _build_section(

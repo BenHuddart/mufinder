@@ -3084,11 +3084,11 @@ def test_the_symmetry_verdicts_fit_the_chooser_at_its_usual_sizes(
 
 @pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
 @pytest.mark.parametrize(
-    ("size", "rows", "viewer_size"),
-    [((1180, 820), 9, (569, 340)), ((1160, 776), 8, (549, 296))],
+    ("size", "rows", "viewer_height"),
+    [((1180, 820), 9, 340), ((1160, 776), 8, 296)],
 )
 def test_the_chooser_shows_most_candidates_above_the_card(
-    qapp, light_theme_at_text_scale, size, rows, viewer_size
+    qapp, light_theme_at_text_scale, size, rows, viewer_height
 ) -> None:
     from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
 
@@ -3130,9 +3130,15 @@ def test_the_chooser_shows_most_candidates_above_the_card(
             and viewport.contains(table.visualRect(table.model().index(row, 0)))
         ]
         assert len(full) >= rows
-        # The viewer keeps its size, and the saved transition states' actions, the
-        # reclassify action last among them, stay on one line.
-        assert (explorer._viewer.width(), explorer._viewer.height()) == viewer_size
+        # The candidate controls' minimum width depends on the font and style.
+        # The viewer takes the rest, at least half the available width.
+        splitter = explorer._main_splitter
+        available = splitter.width() - splitter.handleWidth()
+        assert explorer._viewer.width() == available - explorer._candidates_pane.minimumWidth()
+        assert explorer._viewer.width() * 2 >= available
+        assert explorer._viewer.height() == viewer_height
+        assert table.horizontalScrollBar().maximum() == 0
+        # The saved transition states' actions stay on one line, reclassify last.
         bar = explorer._reclassify_site_button.parentWidget()
         buttons = bar.findChildren(QPushButton)
         assert buttons[-1] is explorer._reclassify_site_button

@@ -2708,7 +2708,8 @@ def test_the_intro_line_wraps_between_names_before_inside_one(qapp) -> None:
 
     assert advance(intro) > label.width() > advance(name.format("02") + ", ")
     assert ZERO_WIDTH_SPACE not in label.text()
-    assert label.height() >= 2 * label.fontMetrics().height()
+    # The baseline spacing can be smaller than the font height.
+    assert label.height() >= label.heightForWidth(label.width()) > label.fontMetrics().height()
     dialog.close()
 
 

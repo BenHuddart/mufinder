@@ -453,11 +453,14 @@ def test_the_tray_refits_when_a_row_is_resized(window, service) -> None:
     _add_jobs(window, service, ["failed"] * 3)
     fitted = _dock(window).height()
 
-    _table(window).verticalHeader().resizeSection(0, 100)
+    table = _table(window)
+    table.verticalHeader().resizeSection(0, 100)
 
-    assert pump_until(lambda: _dock(window).height() > fitted)
+    assert pump_until(
+        lambda: _dock(window).height() > fitted and not table.verticalScrollBar().isVisible()
+    )
     assert _dock(window).height() == _tray(window).fitted_height()
-    assert not _table(window).verticalScrollBar().isVisible()
+    assert table.verticalScrollBar().maximum() == 0
 
 
 def test_the_tray_refits_when_the_horizontal_scroll_bar_shows(window, service) -> None:
