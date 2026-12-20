@@ -161,6 +161,7 @@ from mufinder.services.source_candidates import (
     charge_state_for_job,
     compare_relaxation_comparability,
     completed_muon_relaxation_sources,
+    conflicted_relaxation_jobs_by_site_charge,
     eligible_phonon_source_candidates,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
@@ -1293,6 +1294,7 @@ class _Context:
     candidates: list[QuantumSourceCandidate]
     ts_candidates: list[QuantumSourceCandidate]
     ts_candidates_by_site_charge: dict[tuple[UUID, str], QuantumSourceCandidate]
+    ts_conflicted_jobs_by_site_charge: dict[tuple[UUID, str], Job]
     ts_row_jobs_by_site_charge: dict[tuple[UUID, str], Job]
     ts_staged_site_charges: set[tuple[UUID, str]]
     sites_with_relaxation_rows: set[UUID]
@@ -1356,11 +1358,15 @@ def _context(document: ProjectDocument) -> _Context:
         charge = charge_state_for_job(candidate.job)
         if charge is not None:
             ts_by_site_charge.setdefault((candidate.site.id, charge), candidate)
+    ts_conflicted_jobs_by_site_charge = conflicted_relaxation_jobs_by_site_charge(
+        document, latest_runs=latest, excluded_job_ids=conflicted_job_ids
+    )
     return _Context(
         candidates_by_job={candidate.job.id: candidate for candidate in equilibrium_candidates},
         candidates=equilibrium_candidates,
         ts_candidates=ts_candidates,
         ts_candidates_by_site_charge=ts_by_site_charge,
+        ts_conflicted_jobs_by_site_charge=ts_conflicted_jobs_by_site_charge,
         ts_row_jobs_by_site_charge=ts_row_jobs_by_site_charge,
         ts_staged_site_charges=ts_staged_site_charges,
         sites_with_relaxation_rows=sites_with_relaxation_rows,
@@ -2720,6 +2726,7 @@ class _LiveTransitionState:
     representative_job_id: UUID | None
     member_job_ids: tuple[UUID, ...]
     grouping: dict[str, object]
+    stale_reason: str = ""
 
 
 def _transition_state_records(
@@ -2729,12 +2736,28 @@ def _transition_state_records(
 ) -> list[StoppingSite]:
     """Reconcile unrelaxed, staged, and relaxed transition-state ``MuonSite`` records."""
 
+    ordered_previous = sorted(previous, key=lambda rec: rec.stale_reason in _ORPHAN_REASONS)
+    by_key: dict[str, StoppingSite] = {}
+    by_site_charge: dict[tuple[UUID, str], StoppingSite] = {}
+    by_job: dict[UUID, StoppingSite] = {}
+    for rec in ordered_previous:
+        if rec.source_key:
+            by_key.setdefault(rec.source_key, rec)
+        if rec.representative_site_id is not None and rec.charge_state:
+            rec_charge = canonical_charge_state(rec.charge_state) or rec.charge_state
+            by_site_charge.setdefault((rec.representative_site_id, rec_charge), rec)
+        if rec.representative_job_id is not None:
+            by_job.setdefault(rec.representative_job_id, rec)
+
     rows_by_job = muon_relaxation_rows_by_job(document)
     live_items: list[_LiveTransitionState] = []
     for site in document.sites.values():
         for charge_state in site_transition_state_charges(site):
             relaxed_cand = context.ts_candidates_by_site_charge.get((site.id, charge_state))
+            conflicted_job = context.ts_conflicted_jobs_by_site_charge.get((site.id, charge_state))
             staged_job = context.ts_row_jobs_by_site_charge.get((site.id, charge_state))
+            prev_for_job: StoppingSite | None = None
+            stale_reason = ""
             if relaxed_cand is not None:
                 ts_stage = "relaxed"
                 source_key = relaxed_cand.key
@@ -2743,6 +2766,19 @@ def _transition_state_records(
                 host_id = (
                     context.host_by_job.get(relaxed_cand.job.id)
                     or _resolve_host_id(document, relaxed_cand.structure.parent_structure_id)
+                    or _resolve_host_id(document, site.source_structure_id)
+                    or document.project.host_structure_id
+                )
+            elif conflicted_job is not None:
+                ts_stage = "relaxed"
+                source_key = site_source_key_for_charge(document, site, charge_state)
+                rep_job_id = conflicted_job.id
+                member_jobs = ()
+                stale_reason = STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                prev_for_job = by_job.get(conflicted_job.id)
+                host_id = (
+                    (prev_for_job.host_structure_id if prev_for_job is not None else None)
+                    or context.host_by_job.get(conflicted_job.id)
                     or _resolve_host_id(document, site.source_structure_id)
                     or document.project.host_structure_id
                 )
@@ -2762,15 +2798,34 @@ def _transition_state_records(
                     or document.project.host_structure_id
                 )
             host = document.structures.get(host_id) if host_id is not None else None
-            position = _transition_state_host_position(
-                document,
-                site,
-                host,
-                relaxed_cand,
-                rows_by_job,
-                charge_state=charge_state,
+            prev_position = (
+                float_triplet_or_none(prev_for_job.fractional_position)
+                if prev_for_job is not None
+                else None
             )
+            if (
+                stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                and prev_position is not None
+                and all(math.isfinite(value) for value in prev_position)
+            ):
+                position = prev_position
+            else:
+                position = _transition_state_host_position(
+                    document,
+                    site,
+                    host,
+                    relaxed_cand,
+                    rows_by_job,
+                    charge_state=charge_state,
+                )
             wyckoff_label, multiplicity = _position_wyckoff(host, position)
+            if (
+                stale_reason == STALE_REPRESENTATIVE_OUTPUT_CONFLICT_REASON
+                and prev_for_job is not None
+                and host is None
+            ):
+                wyckoff_label = prev_for_job.wyckoff_label
+                multiplicity = prev_for_job.multiplicity
             rel_energy = _transition_state_relative_energy(document, relaxed_cand, context)
             meta = _transition_state_metadata_for_charge(site, charge_state)
             grouping: dict[str, object] = {"ts_stage": ts_stage}
@@ -2794,6 +2849,7 @@ def _transition_state_records(
                     representative_job_id=rep_job_id,
                     member_job_ids=member_jobs,
                     grouping=grouping,
+                    stale_reason=stale_reason,
                 )
             )
 
@@ -2809,19 +2865,6 @@ def _transition_state_records(
             str(item.site.id),
         )
     )
-
-    ordered_previous = sorted(previous, key=lambda rec: rec.stale_reason in _ORPHAN_REASONS)
-    by_key: dict[str, StoppingSite] = {}
-    by_site_charge: dict[tuple[UUID, str], StoppingSite] = {}
-    by_job: dict[UUID, StoppingSite] = {}
-    for rec in ordered_previous:
-        if rec.source_key:
-            by_key.setdefault(rec.source_key, rec)
-        if rec.representative_site_id is not None and rec.charge_state:
-            rec_charge = canonical_charge_state(rec.charge_state) or rec.charge_state
-            by_site_charge.setdefault((rec.representative_site_id, rec_charge), rec)
-        if rec.representative_job_id is not None:
-            by_job.setdefault(rec.representative_job_id, rec)
 
     used_ids: set[UUID] = set()
     ranks: dict[tuple[UUID | None, str], int] = {}
@@ -2865,7 +2908,7 @@ def _transition_state_records(
             member_job_ids=list(item.member_job_ids),
             position_spread_ang=None,
             pinned=False,
-            stale_reason="",
+            stale_reason=item.stale_reason,
         )
         records.append(record)
     return records

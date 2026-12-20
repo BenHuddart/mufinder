@@ -2217,6 +2217,13 @@ def test_eligible_quantum_sources_checks_conflicts_and_latest_runs_once_per_call
     document.runs[orphan_run.id] = orphan_run
     assert eligible_quantum_source_candidates(document) == []
     assert (conflict_calls, latest_run_calls, total_energy_calls) == (0, 0, 0)
+    assert (
+        source_candidates_module.eligible_phonon_source_candidates(
+            document, include_unrelaxed_transition_states=True
+        )
+        == []
+    )
+    assert (conflict_calls, latest_run_calls, total_energy_calls) == (0, 0, 0)
 
     # Multiple sites across linked and second-charge-state paths index once.
     base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -2247,6 +2254,107 @@ def test_eligible_quantum_sources_checks_conflicts_and_latest_runs_once_per_call
     candidates = eligible_quantum_source_candidates(document)
     assert {candidate.key for candidate in candidates} == {str(site_c.id), f"{site_c.id}:muonium"}
     assert (conflict_calls, latest_run_calls, total_energy_calls) == (1, 1, 0)
+
+    phonon_candidates = source_candidates_module.eligible_phonon_source_candidates(
+        document, include_unrelaxed_transition_states=True
+    )
+    assert {candidate.key for candidate in phonon_candidates} == {
+        str(site_c.id),
+        f"{site_c.id}:muonium",
+    }
+    assert (conflict_calls, latest_run_calls, total_energy_calls) == (2, 2, 0)
+
+
+def test_eligible_phonon_sources_do_not_fall_back_to_unrelaxed_for_conflicted_transition_states(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.domain.models import set_site_kind_for_charge
+    from mufinder.services.source_candidates import (
+        QuantumSourceCandidate,
+        UnrelaxedTransitionStateSource,
+        eligible_phonon_source_candidates,
+    )
+
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    host = _host(document)
+
+    # (a) Reclassified 2x2x2 supercell saddle on site.relaxation_run_id whose output conflicts,
+    #     while muonium on the same site remains an unrelated unrelaxed transition state.
+    ts_linked = _add_relaxed_source(
+        document,
+        "ts_linked",
+        energy=-811.2,
+        muon=(0.125, 0.0, 0.0),
+        extra_species=("Si",) * 14,
+    )
+    ts_linked.source_structure_id = host.id
+    ts_linked.initial_fractional_position = [0.13, 0.41, 0.27]
+    ts_linked.relaxed_fractional_position = [0.25, 0.0, 0.0]
+    ts_linked_run = document.runs[ts_linked.relaxation_run_id]
+    assert ts_linked_run.result_id is not None
+    ts_linked_struct = document.structures[
+        document.results[ts_linked_run.result_id].derived_structure_ids[0]
+    ]
+    ts_linked_struct.lattice_vectors = [
+        [2.0 * value for value in vector] for vector in host.lattice_vectors
+    ]
+    set_site_kind_for_charge(ts_linked, POSITIVE_MUON_CHARGE_STATE, "transition_state")
+    set_site_kind_for_charge(ts_linked, MUONIUM_CHARGE_STATE, "transition_state")
+    ts_linked_rival = _add_relaxed_source(document, "ts_linked_rival", energy=-811.0)
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, ts_linked)],
+        "files/shared/ts_linked.castep",
+        created_at=base,
+    )
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, ts_linked_rival)],
+        "files/shared/ts_linked.castep",
+        created_at=base,
+    )
+
+    # (b) Site with an independent positive-muon relaxation and a conflicted muonium
+    #     second-charge-state transition-state relaxation.
+    ts_second = _add_relaxed_source(document, "ts_second", energy=-10.0)
+    ts_second.source_structure_id = host.id
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, ts_second)],
+        "files/unique/ts_second_pos.castep",
+        created_at=base,
+    )
+    set_site_kind_for_charge(ts_second, MUONIUM_CHARGE_STATE, "transition_state")
+    ts_second_mu = _relax_in_other_charge_state(
+        document, ts_second, MUONIUM_CHARGE_STATE, energy=-12.0
+    )
+    ts_second_mu_rival = _add_relaxed_source(
+        document, "ts_second_mu_rival", energy=-11.8, charge_state=MUONIUM_CHARGE_STATE
+    )
+    _set_relaxation_output_claim(
+        document, ts_second_mu, "files/shared/ts_second_mu.castep", created_at=base
+    )
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, ts_second_mu_rival)],
+        "files/shared/ts_second_mu.castep",
+        created_at=base,
+    )
+
+    service = ProjectService()
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+
+    phonon_candidates = eligible_phonon_source_candidates(
+        reloaded, include_unrelaxed_transition_states=True
+    )
+    by_key = {candidate.key: candidate for candidate in phonon_candidates}
+    # Neither conflicted transition-state charge may leak as an UnrelaxedTransitionStateSource.
+    assert str(ts_linked.id) not in by_key
+    assert f"{ts_second.id}:muonium" not in by_key
+    # Unrelated unrelaxed charge on ts_linked and clean positive-muon on ts_second stay eligible.
+    assert isinstance(by_key[f"{ts_linked.id}:muonium"], UnrelaxedTransitionStateSource)
+    assert isinstance(by_key[str(ts_second.id)], QuantumSourceCandidate)
 
 
 def test_removing_a_chosen_source_drops_the_inputs_only_it_used() -> None:

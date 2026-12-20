@@ -965,25 +965,74 @@ def _result_and_structure_for_run(
     return result, document.structures.get(result.derived_structure_ids[0])
 
 
-def eligible_quantum_source_candidates(
+def conflicted_relaxation_jobs_by_site_charge(
     document: ProjectDocument | None,
-) -> list[QuantumSourceCandidate]:
-    """Return every relaxed muon site, per charge state, that can seed a quantum-corrections row.
+    *,
+    latest_runs: Mapping[UUID, CalculationRun] | None = None,
+    excluded_job_ids: Collection[UUID] | None = None,
+    row_jobs: Mapping[UUID, Mapping[str, Job]] | None = None,
+) -> dict[tuple[UUID, str], Job]:
+    """Return ``{(site_id, charge_state): job}`` for completed relaxations with output conflicts.
 
-    A site qualifies through the relaxation its own link records, and through
-    the latest run of each completed muon-relaxation job of another charge
-    state bound to it by a muon-relaxation row (see
-    :func:`site_charge_state_relaxation_jobs`), when
-    :func:`~mufinder.workflow.quantum.quantum_source_eligibility` accepts it,
-    the job is not excluded by
-    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`, and
-    the relaxation run, job and first derived structure all exist. Candidates
-    are ordered by charge state, then relative energy within their comparable
-    group (sources without an energy last), then site label.
+    Checks both the site's own ``relaxation_run_id`` link and the canonical
+    second-charge-state row binding from :func:`site_charge_state_relaxation_jobs`
+    (preserving the linked-charge-state non-usurpation rule). Callers that
+    already indexed ``latest_runs``, ``excluded_job_ids`` or ``row_jobs`` may
+    pass them to avoid scanning the document again.
     """
 
     if document is None or not document.sites:
-        return []
+        return {}
+    runs = latest_runs_by_job(document) if latest_runs is None else latest_runs
+    if excluded_job_ids is None:
+        excluded: set[UUID] | frozenset[UUID] = {
+            job_id
+            for ids in conflicting_relaxation_outputs(document, latest_runs=runs).values()
+            for job_id in ids
+        }
+    elif isinstance(excluded_job_ids, (set, frozenset)):
+        excluded = excluded_job_ids
+    else:
+        excluded = frozenset(excluded_job_ids)
+    if not excluded:
+        return {}
+    rows = site_charge_state_relaxation_jobs(document) if row_jobs is None else row_jobs
+    conflicted: dict[tuple[UUID, str], Job] = {}
+    for site in document.sites.values():
+        run = (
+            document.runs.get(site.relaxation_run_id)
+            if site.relaxation_run_id is not None
+            else None
+        )
+        job = document.jobs.get(run.job_id) if run is not None and run.job_id is not None else None
+        linked_charge_state = charge_state_for_job(job)
+        if (
+            run is not None
+            and job is not None
+            and run.status == JobStatus.COMPLETED
+            and job.status == JobStatus.COMPLETED
+            and job.id in excluded
+            and linked_charge_state is not None
+        ):
+            conflicted[(site.id, linked_charge_state)] = job
+        for charge_state, row_job in rows.get(site.id, {}).items():
+            if charge_state == linked_charge_state or (job is not None and row_job.id == job.id):
+                continue
+            if row_job.id not in excluded:
+                continue
+            row_run = runs.get(row_job.id)
+            if row_run is not None and row_run.status == JobStatus.COMPLETED:
+                conflicted.setdefault((site.id, charge_state), row_job)
+    return conflicted
+
+
+def _collect_quantum_source_candidates(
+    document: ProjectDocument | None,
+    *,
+    collect_conflicted: bool = False,
+) -> tuple[list[QuantumSourceCandidate], dict[tuple[UUID, str], Job]]:
+    if document is None or not document.sites:
+        return [], {}
     latest_runs = latest_runs_by_job(document)
     excluded_job_ids = {
         job_id
@@ -1061,7 +1110,38 @@ def eligible_quantum_source_candidates(
         charge_state = charge_state_for_job(item.job) or ""
         return (charge_state, energy is None, energy or 0.0, item.site.label)
 
-    return sorted(candidates, key=order)
+    conflicted = (
+        conflicted_relaxation_jobs_by_site_charge(
+            document,
+            latest_runs=latest_runs,
+            excluded_job_ids=excluded_job_ids,
+            row_jobs=row_jobs,
+        )
+        if collect_conflicted
+        else {}
+    )
+    return sorted(candidates, key=order), conflicted
+
+
+def eligible_quantum_source_candidates(
+    document: ProjectDocument | None,
+) -> list[QuantumSourceCandidate]:
+    """Return every relaxed muon site, per charge state, that can seed a quantum-corrections row.
+
+    A site qualifies through the relaxation its own link records, and through
+    the latest run of each completed muon-relaxation job of another charge
+    state bound to it by a muon-relaxation row (see
+    :func:`site_charge_state_relaxation_jobs`), when
+    :func:`~mufinder.workflow.quantum.quantum_source_eligibility` accepts it,
+    the job is not excluded by
+    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`, and
+    the relaxation run, job and first derived structure all exist. Candidates
+    are ordered by charge state, then relative energy within their comparable
+    group (sources without an energy last), then site label.
+    """
+
+    candidates, _conflicted = _collect_quantum_source_candidates(document)
+    return candidates
 
 
 def _parsed_int_supercell_matrix(raw: object) -> tuple[tuple[int, int, int], ...] | None:
@@ -1428,10 +1508,15 @@ def eligible_phonon_source_candidates(
     Unlike :func:`eligible_quantum_source_candidates` (which stays strictly
     relaxed-only for all existing callers), this opt-in query also returns
     :class:`UnrelaxedTransitionStateSource` entries for transition-state sites
-    that have not yet completed a relaxation in a charge state.
+    that have not yet completed a relaxation in a charge state. A site whose
+    completed relaxation in a charge state is disqualified by
+    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs` does
+    not fall back to an unrelaxed source in that charge state.
     """
 
-    relaxed = eligible_quantum_source_candidates(document)
+    relaxed, conflicted_by_site_charge = _collect_quantum_source_candidates(
+        document, collect_conflicted=include_unrelaxed_transition_states
+    )
     if document is None or not include_unrelaxed_transition_states:
         return list(relaxed)
 
@@ -1439,13 +1524,21 @@ def eligible_phonon_source_candidates(
     relaxed_site_charges = {
         (candidate.site.id, charge_state_for_job(candidate.job)) for candidate in relaxed
     }
+    conflicted_keys = {
+        site_source_key_for_charge(document, document.sites[site_id], charge_state)
+        for site_id, charge_state in conflicted_by_site_charge
+        if site_id in document.sites
+    }
     unrelaxed: list[UnrelaxedTransitionStateSource] = []
     for site in document.sites.values():
         for charge_state in site_transition_state_charges(site):
-            if (site.id, charge_state) in relaxed_site_charges:
+            if (site.id, charge_state) in relaxed_site_charges or (
+                site.id,
+                charge_state,
+            ) in conflicted_by_site_charge:
                 continue
             key = site_source_key_for_charge(document, site, charge_state)
-            if key in relaxed_keys:
+            if key in relaxed_keys or key in conflicted_keys:
                 continue
             structure, seed_structure_id, supercell_matrix = _unrelaxed_transition_state_structure(
                 document, site, charge_state
@@ -5226,6 +5319,7 @@ __all__ = [
     "completed_energy_barrier_neb_candidates",
     "completed_muon_relaxation_sources",
     "completed_pristine_relaxation_jobs",
+    "conflicted_relaxation_jobs_by_site_charge",
     "default_displacement_reference_id",
     "eligible_energy_barrier_endpoint_candidates",
     "eligible_energy_barrier_source_candidates",
