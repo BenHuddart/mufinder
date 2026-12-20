@@ -1290,6 +1290,10 @@ method may be defined by two of these modules, and a pinned count may only fall.
        job folders), ``job_directory_foreign`` (a muon relaxation's folder not in
        its workflow and charge folder) and ``job_directory_on_disk``, and
        ``free_job_seed``, the name a job takes when the one it would have had is in use.
+       When a saved job folder loses a trailing space on resolution, the job
+       still claims the resolved folder during submission and cleanup. Removing
+       either job alone keeps that shared folder. Distinct folders retain
+       separate ownership.
        ``folder_seed_owners`` maps each folder and seed (``normalized_dir_key``)
        to the newest job that wrote its inputs, so a reader of a job's
        ``.cell`` and ``.param`` (the relaxation controllers' recorded

@@ -867,38 +867,65 @@ def test_delete_path_deletes_a_read_only_file_after_making_it_writable(
 
 
 @pytest.mark.parametrize("root", ["tmp_path", "long_tmp_path"] if os.name == "nt" else ["tmp_path"])
-def test_cleanup_of_a_saved_seed_with_an_end_space_keeps_the_trimmed_folder(
-    request: pytest.FixtureRequest, root: str
+@pytest.mark.parametrize(
+    ("remove", "keep"),
+    [("seed ", None), ("seed ", "seed"), ("seed", "seed ")],
+    ids=["spaced-alone", "spaced", "trimmed"],
+)
+def test_cleanup_of_a_saved_seed_with_an_end_space_keeps_the_other_jobs_files(
+    request: pytest.FixtureRequest, root: str, remove: str, keep: str | None
 ) -> None:
     service, document = _project(request.getfixturevalue(root))
-    job = _job(service, document, "seed ")
     trimmed = _job_directory(document, "seed")
     spaced = trimmed.with_name("seed ")
     distinct = not spaced.exists()
     if distinct:
         spaced.mkdir()
-    cleanup = _cleanup(document, {job.label: spaced})
+        (spaced / "seed.castep").write_text("output", encoding="utf-8")
+    directories = {"seed": trimmed, "seed ": spaced}
+    jobs = {name: _job(service, document, name) for name in (remove, keep) if name is not None}
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_geometry_optimization",
+        parameters={
+            "job_ids_by_label": {f"row{i}": str(j.id) for i, j in enumerate(jobs.values())}
+        },
+    )
+    document.calculations[definition.id] = definition
+    cleanup = _cleanup(document, directories)
+    job = jobs[remove]
+    snapshot = cleanup.snapshot_folder_ownership()
+    overlaps = cleanup.jobs_in_another_jobs_folder(list(jobs.values()), together=lambda _: ())
     asked = []
     item = cleanup.plan_item([job])
-    assert item.directory == spaced
+    assert item.directory == directories[remove]
     outcome = cleanup.execute(
         [item],
         choose_disposition=lambda item: asked.append(item) or "delete",
         stop_on_error=True,
     )
 
-    assert (trimmed / "seed.castep").read_text(encoding="utf-8") == "output"
+    sentinel = spaced if distinct and keep == "seed " else trimmed
+    assert (sentinel / "seed.castep").read_text(encoding="utf-8") == "output"
     assert outcome.completed, outcome.failures
     assert outcome.cleaned == (item,)
     assert job.id not in document.jobs
+    if keep is not None:
+        assert jobs[keep].id in document.jobs
     if distinct:
         assert asked == [item]
-        assert outcome.deleted == (spaced,)
-        assert not spaced.exists()
+        assert outcome.deleted == (item.directory,)
+        assert not item.directory.exists()
     else:
         assert asked == []
         assert outcome.deleted == ()
-        assert [entry.because for entry in outcome.kept] == [KEPT_AS_NOT_ITS_OWN]
+        reason = KEPT_AS_NOT_ITS_OWN if remove == "seed " else KEPT_FOR_ANOTHER_JOB
+        assert [entry.because for entry in outcome.kept] == [reason]
+    shared = keep is not None and not distinct
+    assert overlaps == (list(jobs.values()) if shared else [])
+    claimed = snapshot.claimed_names(trimmed.parent, together={job.id})
+    assert claimed == ({sentinel.name} if keep is not None else set())
+    assert snapshot.folder_used_by_another_job(item.directory, together={job.id}) == shared
 
 
 def test_a_folder_another_job_uses_is_not_offered_and_only_the_records_go(tmp_path: Path) -> None:

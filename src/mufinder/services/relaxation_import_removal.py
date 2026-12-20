@@ -405,7 +405,9 @@ def _folder_refusal(
             continue
         # A saved name leading out of its place (``..`` reads as a whole workflow's
         # folder) says nothing about who uses what.
-        if job_directory_misplaced(document.project_root, document.jobs.get(other_id), other):
+        if job_directory_misplaced(
+            document.project_root, document.jobs.get(other_id), other, checking_claim=True
+        ):
             continue
         other_resolved = resolved_path(other)
         if other_resolved == resolved and _is_import_of(document, other_id, other.name):
