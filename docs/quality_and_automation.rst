@@ -98,7 +98,7 @@ README, the pull-request template and CI refer to its targets. Pass
   ``--splitting-algorithm duration_based_chunks`` and ``--dist loadscope``) and
   writes that group's coverage data to ``.coverage.shard-n`` with no report and
   no gate. ``make coverage`` combines every ``.coverage.shard-*`` file and
-  enforces the gate. CI runs the suite this way, as four shards. The shards
+  enforces the gate. Linux CI runs the suite this way, as four shards. The shards
   deselect the tests marked ``screenshots``, which check the rendered
   documentation screenshots. CI renders those in separate jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
@@ -199,9 +199,9 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``make lint``, ``make harness`` and the ``.test_durations`` cache lookup
   before ``test-shard`` starts (``needs: lint``), so style, harness and
   test-policy failures report immediately without booting four test runners.
-  CI splits the suite into four contiguous duration-balanced chunks with
+  Linux CI splits the suite into four contiguous duration-balanced chunks with
   ``pytest-split`` and runs each on its own runner with a 20-minute job
-  timeout, so a CI run takes about a quarter of the suite's run time plus one
+  timeout, so the Linux test run takes about a quarter of the suite's run time plus one
   runner's setup and waits for its slowest shard. System library installation
   checks ``dpkg -s`` for each package first and skips ``apt-get`` when all
   required libraries are already present. Coverage is measured per shard and combined before the gate, so the
@@ -1452,8 +1452,8 @@ Automation policy
 The repository follows GitHub Flow, and its automation is split across
 continuous integration and tag-driven publishing:
 
-- Pull requests into ``main`` (and pushes to ``main`` after merge) run the full
-  quality gates under the required branch-protection check names ``lint``,
+- Pull requests into ``main`` and pushes to ``main`` after merge run the
+  Linux gates under the required branch-protection check names ``lint``,
   ``tests`` and ``docs``:
 
   - ``lint``: runs ``make lint`` (``ruff check`` and ``ruff format --check``;
@@ -1476,6 +1476,16 @@ continuous integration and tag-driven publishing:
     runs`_), then ``make docs`` in the required ``docs`` job: the ``sphinx``
     HTML build with ``-W`` enabled, over the shares the four jobs uploaded.
     ``docs`` fails if any share fails.
+
+- The same workflow runs ``Windows tests`` independently on Windows Server
+  2025. It uses native Python 3.12, Git Bash, GNU Make and the scientific
+  backend in `Windows development`_. A temporary test passes once and
+  fails once to check that Make propagates assertion failures. Only this
+  probe disables coverage. The full ``make test PYTEST_WORKERS=2`` step
+  enforces 85 percent coverage on Windows separately from Linux. The
+  Windows job has a 60-minute timeout. Check both platforms before merging.
+  Windows screenshot rendering needs a desktop with OpenGL and is checked
+  locally.
 
 - ``Preview Build`` is a manual GitHub Actions workflow that builds Windows
   and macOS artifacts from any branch, tag, or SHA without publishing a release

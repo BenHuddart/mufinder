@@ -66,7 +66,68 @@ jobs:
             test-durations-
           lookup-only: true
 
-  # The suite is split into four contiguous duration-balanced chunks that run on
+  windows:
+    name: Windows tests
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+      PYVISTA_OFF_SCREEN: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install GNU Make
+        run: choco install make --yes --no-progress
+
+      - name: Install Python dependencies and Windows scientific backend
+        shell: bash
+        run: |
+          uv sync --locked --extra dev --extra scientific-backends
+          uv pip install --python .venv/Scripts/python.exe git+https://github.com/bonfus/muLFC.git@v0.0.4
+          .venv/Scripts/python.exe -c "import lfclib, mulfc, muesr"
+
+      - name: Verify that Make propagates a failing test
+        shell: bash
+        run: |
+          export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
+          probe=$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/status.XXXXXXXX")
+          cat > "$probe/test_status.py" <<'PY'
+          import os
+
+          def test_windows_status():
+              assert os.environ["PROBE"] == "pass"
+          PY
+          # No coverage for this single assertion. A collection or setup error must fail this check.
+          root=$(cygpath -m "$probe")
+          args="--no-cov --rootdir=$root --color=no -v $root/test_status.py"
+          PROBE=pass make test PYTEST_WORKERS=2 PYTEST_ARGS="$args" > "$probe/positive.log"
+          grep -F '::test_windows_status' "$probe/positive.log"
+          grep -F '1 passed' "$probe/positive.log"
+          if PROBE=fail make test PYTEST_WORKERS=2 PYTEST_ARGS="$args" > "$probe/negative.log" 2>&1; then
+            echo "Make returned success for a failing test"
+            exit 1
+          fi
+          grep -F '::test_windows_status' "$probe/negative.log"
+          grep -F 'AssertionError' "$probe/negative.log"
+          grep -F '1 failed' "$probe/negative.log"
+
+      - name: Run Windows tests and enforce coverage
+        shell: bash
+        run: |
+          # Use Git Bash's find and bash in preference to the Windows system tools.
+          export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
+          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP"
+          make test PYTEST_WORKERS=2
+
+  # The Linux suite is split into four contiguous duration-balanced chunks that run on
   # separate runners after `lint` passes. Each shard uploads its coverage data
   # and per-test durations; the `tests` job combines them, enforces coverage and
   # duration budgets, writes a summary, and refreshes the cache when needed.
