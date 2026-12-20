@@ -99,7 +99,12 @@ from mufinder.services.job_paths import (
     job_seed_name,
     conflicting_relaxation_outputs,
 )
-from mufinder.services.job_results import parse_numeric, total_energy_for_job
+from mufinder.services.job_results import (
+    extract_total_energy,
+    latest_runs_by_job,
+    parse_numeric,
+    total_energy_for_job,
+)
 from mufinder.services.project_document import (
     ProjectDocument,
     active_definition,
@@ -108,7 +113,6 @@ from mufinder.services.project_document import (
     job_for_mapping_key,
 )
 from mufinder.services.project_summary import (
-    latest_run_for_job,
     muon_relaxation_job_for_row,
     muon_relaxation_row_jobs,
 )
@@ -917,16 +921,25 @@ def phonon_source_geometry_fingerprint(candidate: PhononSourceCandidate) -> str:
     return structure_geometry_fingerprint(candidate.structure)
 
 
-def site_charge_state_relaxation_jobs(document: ProjectDocument) -> dict[UUID, dict[str, Job]]:
+def site_charge_state_relaxation_jobs(
+    document: ProjectDocument,
+    *,
+    excluded_job_ids: Collection[UUID] = (),
+) -> dict[UUID, dict[str, Job]]:
     """Return each site's completed muon-relaxation job per charge state.
 
     Read from the muon-relaxation rows bound to a site: a start relaxed as both
     a positive muon and muonium has one completed job in each charge state,
     while the site's own link records only one of them. The first completed
-    job in document order wins when several rows relax a site in the same
-    charge state.
+    job in document order (skipping any job id in ``excluded_job_ids``) wins
+    when several rows relax a site in the same charge state.
     """
 
+    excluded = (
+        excluded_job_ids
+        if isinstance(excluded_job_ids, (set, frozenset))
+        else frozenset(excluded_job_ids)
+    )
     jobs: dict[UUID, dict[str, Job]] = {}
     for definition in definitions_for_stage(
         document,
@@ -942,23 +955,24 @@ def site_charge_state_relaxation_jobs(document: ProjectDocument) -> dict[UUID, d
                 or job is None
                 or charge_state is None
                 or job.status != JobStatus.COMPLETED
+                or job.id in excluded
             ):
                 continue
             jobs.setdefault(site_id, {}).setdefault(charge_state, job)
     return jobs
 
 
-def _relaxed_structure_for_run(
+def _result_and_structure_for_run(
     document: ProjectDocument, run: CalculationRun | None
-) -> Structure | None:
+) -> tuple[Result | None, Structure | None]:
     result = (
         document.results.get(run.result_id)
         if run is not None and run.result_id is not None
         else None
     )
     if result is None or not result.derived_structure_ids:
-        return None
-    return document.structures.get(result.derived_structure_ids[0])
+        return result, None
+    return result, document.structures.get(result.derived_structure_ids[0])
 
 
 def eligible_quantum_source_candidates(
@@ -970,15 +984,23 @@ def eligible_quantum_source_candidates(
     the latest run of each completed muon-relaxation job of another charge
     state bound to it by a muon-relaxation row (see
     :func:`site_charge_state_relaxation_jobs`), when
-    :func:`~mufinder.workflow.quantum.quantum_source_eligibility` accepts it and
+    :func:`~mufinder.workflow.quantum.quantum_source_eligibility` accepts it,
+    the job is not excluded by
+    :func:`~mufinder.services.job_paths.conflicting_relaxation_outputs`, and
     the relaxation run, job and first derived structure all exist. Candidates
     are ordered by charge state, then relative energy within their comparable
     group (sources without an energy last), then site label.
     """
 
-    if document is None:
+    if document is None or not document.sites:
         return []
-    row_jobs = site_charge_state_relaxation_jobs(document)
+    latest_runs = latest_runs_by_job(document)
+    excluded_job_ids = {
+        job_id
+        for ids in conflicting_relaxation_outputs(document, latest_runs=latest_runs).values()
+        for job_id in ids
+    }
+    row_jobs = site_charge_state_relaxation_jobs(document, excluded_job_ids=excluded_job_ids)
     candidates: list[QuantumSourceCandidate] = []
     for site in document.sites.values():
         run = (
@@ -987,7 +1009,7 @@ def eligible_quantum_source_candidates(
             else None
         )
         job = document.jobs.get(run.job_id) if run is not None and run.job_id is not None else None
-        relaxed_structure = _relaxed_structure_for_run(document, run)
+        _linked_result, relaxed_structure = _result_and_structure_for_run(document, run)
         verdict = quantum_source_eligibility(
             site=site,
             run=run,
@@ -999,6 +1021,7 @@ def eligible_quantum_source_candidates(
             verdict.eligible
             and run is not None
             and job is not None
+            and job.id not in excluded_job_ids
             and relaxed_structure is not None
         ):
             candidates.append(
@@ -1012,10 +1035,14 @@ def eligible_quantum_source_candidates(
                 )
             )
         for charge_state, row_job in row_jobs.get(site.id, {}).items():
-            if charge_state == linked_charge_state or (job is not None and row_job.id == job.id):
+            if (
+                charge_state == linked_charge_state
+                or row_job.id in excluded_job_ids
+                or (job is not None and row_job.id == job.id)
+            ):
                 continue
-            row_run = latest_run_for_job(document, row_job.id)
-            row_structure = _relaxed_structure_for_run(document, row_run)
+            row_run = latest_runs.get(row_job.id)
+            row_result, row_structure = _result_and_structure_for_run(document, row_run)
             verdict = quantum_source_eligibility(
                 site=site,
                 run=row_run,
@@ -1032,7 +1059,9 @@ def eligible_quantum_source_candidates(
                     run=row_run,
                     job=row_job,
                     structure=row_structure,
-                    total_energy_eV=total_energy_for_job(document, row_job.id),
+                    total_energy_eV=(
+                        None if row_result is None else extract_total_energy(row_result.data)
+                    ),
                 )
             )
     relative = quantum_source_relative_energies(candidates)

@@ -1295,8 +1295,10 @@ method may be defined by two of these modules, and a pinned count may only fall.
        parameters, the Site catalogue's ``Relaxed with``) knows whether they
        are still that job's. ``conflicting_relaxation_outputs`` maps each
        multiply claimed ``.castep`` output among latest runs to the jobs
-       excluded from relaxation analysis and the Muon Sites summary empty-card
-       route (accepting an optional precomputed ``latest_runs`` mapping).
+       excluded from relaxation analysis, the Muon Sites summary empty-card
+       route and downstream relaxed-site eligibility
+       (``eligible_quantum_source_candidates``), accepting an optional
+       precomputed ``latest_runs`` mapping.
    * - ``mufinder.services.job_file_cleanup``
      - Cleaning up jobs' files and records when rows are removed, and a job's
        output when it starts again
@@ -1537,7 +1539,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        templates stay plain shell, checked with ``bash -n`` by the tests.
    * - ``mufinder.services.source_candidates``
      - Read-only source queries over the project document: the relaxed muon
-       sites eligible for quantum corrections, one per charge state a site was
+       sites eligible for quantum corrections
+       (``eligible_quantum_source_candidates``, excluding jobs disqualified by
+       ``conflicting_relaxation_outputs``), one per charge state a site was
        relaxed in (``site_charge_state_relaxation_jobs``,
        ``quantum_source_key``), their relative energies with and without the
        muon ZPE,

@@ -29,6 +29,7 @@ from mufinder.domain.models import (
     StoppingSite,
     Structure,
 )
+from mufinder.services.muon_sites_summary import pinned_source_selection
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
@@ -91,11 +92,14 @@ from mufinder.workflow.energy_barriers import (
     TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
-from tests.support.jobs import state_fields
+from tests.support.jobs import set_job_state, state_fields
 from tests.support.muon_sites import (
+    ClusterSpec,
     MUONIUM_RELAXATION_CALC_TYPE,
     add_relaxed_muon_site,
     bind_muon_relaxation_row,
+    clustered_workspace,
+    pin_workspace,
     relaxation_job_id,
 )
 from tests.support.structures import host_structure
@@ -1688,6 +1692,478 @@ def test_the_bare_key_stays_with_its_charge_state_after_a_reset(document: Projec
     assert [candidate.key for candidate in eligible_quantum_source_candidates(document)] == [
         f"{site.id}:muonium"
     ]
+
+
+def _set_relaxation_output_claim(
+    doc: ProjectDocument,
+    job: Job,
+    output_file: str,
+    *,
+    created_at: datetime,
+    submitted_at: datetime | None = None,
+) -> None:
+    """Attach ``output_file`` and ownership timestamps to ``job``'s latest run."""
+
+    job.created_at = created_at
+    job.submitted_at = submitted_at
+    run = latest_run_for_job(doc, job.id)
+    assert run is not None and run.result_id is not None
+    doc.results[run.result_id].output_files = [output_file]
+
+
+def _add_unbound_second_charge_job(
+    doc: ProjectDocument,
+    label: str,
+    charge_state: str,
+    *,
+    energy: float,
+    output_file: str,
+    created_at: datetime,
+    submitted_at: datetime | None = None,
+) -> Job:
+    """Create a completed muon-relaxation job/run/result with ``output_file`` and no site record."""
+
+    scratch = _add_relaxed_source(doc, label, energy=energy, charge_state=charge_state)
+    run = doc.runs[scratch.relaxation_run_id]
+    assert run.job_id is not None and run.result_id is not None
+    doc.results[run.result_id].data = {"total_energy": energy}
+    job = doc.jobs[run.job_id]
+    del doc.sites[scratch.id]
+    _set_relaxation_output_claim(
+        doc, job, output_file, created_at=created_at, submitted_at=submitted_at
+    )
+    return job
+
+
+@pytest.mark.parametrize(
+    (
+        "second_output",
+        "first_offset_s",
+        "second_offset_s",
+        "submitted_offsets",
+        "second_state",
+        "expected_labels",
+    ),
+    [
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            0,
+            (None, None),
+            "completed",
+            [],
+            id="tied-created-at-shared-output",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            10,
+            (20, 20),
+            "completed",
+            [],
+            id="tied-submitted-at-shared-output",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            60,
+            (None, None),
+            "completed",
+            ["site_b"],
+            id="distinct-created-at-keeps-newest-owner",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            60,
+            0,
+            (10, 120),
+            "completed",
+            ["site_b"],
+            id="distinct-submitted-at-keeps-newest-owner",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            60,
+            (None, None),
+            "failed",
+            [],
+            id="newer-owner-ineligible-excludes-older",
+        ),
+        pytest.param(
+            "files/other/seed.castep",
+            0,
+            0,
+            (None, None),
+            "completed",
+            ["site_a", "site_b"],
+            id="independent-outputs-keep-both",
+        ),
+    ],
+)
+def test_eligible_quantum_sources_respect_conflicting_relaxation_outputs_after_reload(
+    document: ProjectDocument,
+    second_output: str,
+    first_offset_s: int,
+    second_offset_s: int,
+    submitted_offsets: tuple[int | None, int | None],
+    second_state: str,
+    expected_labels: list[str],
+) -> None:
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    site_a = _add_relaxed_source(document, "site_a", energy=-10.0)
+    site_b = _add_relaxed_source(document, "site_b", energy=-9.5)
+    job_a = document.jobs[relaxation_job_id(document, site_a)]
+    job_b = document.jobs[relaxation_job_id(document, site_b)]
+    _set_relaxation_output_claim(
+        document,
+        job_a,
+        "files/shared/seed.castep",
+        created_at=base + timedelta(seconds=first_offset_s),
+        submitted_at=(
+            None if submitted_offsets[0] is None else base + timedelta(seconds=submitted_offsets[0])
+        ),
+    )
+    _set_relaxation_output_claim(
+        document,
+        job_b,
+        second_output,
+        created_at=base + timedelta(seconds=second_offset_s),
+        submitted_at=(
+            None if submitted_offsets[1] is None else base + timedelta(seconds=submitted_offsets[1])
+        ),
+    )
+    set_job_state(job_b, second_state)
+
+    service = ProjectService()
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+
+    candidates = eligible_quantum_source_candidates(reloaded)
+    assert [candidate.site.label for candidate in candidates] == expected_labels
+
+
+def test_conflicted_linked_relaxation_is_not_usurped_by_another_row_in_same_charge_state(
+    document: ProjectDocument,
+) -> None:
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    site = _add_relaxed_source(document, "O1", energy=-10.0)
+    rival = _add_relaxed_source(document, "rival", energy=-9.0)
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, site)],
+        "files/shared/pos.castep",
+        created_at=base,
+    )
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, rival)],
+        "files/shared/pos.castep",
+        created_at=base,
+    )
+    other_pos = _add_unbound_second_charge_job(
+        document,
+        "O1_pos_other",
+        POSITIVE_MUON_CHARGE_STATE,
+        energy=-10.5,
+        output_file="files/unique/pos_other.castep",
+        created_at=base + timedelta(seconds=30),
+    )
+    muonium = _add_unbound_second_charge_job(
+        document,
+        "O1_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.5,
+        output_file="files/unique/mu.castep",
+        created_at=base + timedelta(seconds=30),
+    )
+    host_id = document.project.host_structure_id
+    assert host_id is not None
+    service = ProjectService()
+    service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host_id,
+        parameters={
+            "rows": [
+                {
+                    "site_id": str(site.id),
+                    "label": "O1_pos_other",
+                    "initial_fractional_position": list(site.initial_fractional_position),
+                    "charge_state": POSITIVE_MUON_CHARGE_STATE,
+                },
+                {
+                    "site_id": str(site.id),
+                    "label": "O1_mu",
+                    "initial_fractional_position": list(site.initial_fractional_position),
+                    "charge_state": MUONIUM_CHARGE_STATE,
+                },
+            ]
+        },
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={
+            f"{muon_charge_state_prefix(POSITIVE_MUON_CHARGE_STATE)}:O1_pos_other": str(
+                other_pos.id
+            ),
+            f"{muon_charge_state_prefix(MUONIUM_CHARGE_STATE)}:O1_mu": str(muonium.id),
+        },
+    )
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+
+    candidates = eligible_quantum_source_candidates(reloaded)
+    assert [(candidate.key, candidate.job.id) for candidate in candidates] == [
+        (f"{site.id}:muonium", muonium.id)
+    ]
+
+
+def test_second_charge_state_conflicts_exclude_superseded_rows_without_shadowing(
+    document: ProjectDocument,
+) -> None:
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    site_a = _add_relaxed_source(document, "A", energy=-10.0)
+    site_b = _add_relaxed_source(document, "B", energy=-9.5)
+    site_c = _add_relaxed_source(document, "C", energy=-9.0)
+    for site, path in (
+        (site_a, "files/pos/a.castep"),
+        (site_b, "files/pos/b.castep"),
+        (site_c, "files/pos/c.castep"),
+    ):
+        _set_relaxation_output_claim(
+            document,
+            document.jobs[relaxation_job_id(document, site)],
+            path,
+            created_at=base,
+        )
+
+    # Site A has an older superseded muonium row ahead of the newer winning owner row.
+    mu_a_old = _add_unbound_second_charge_job(
+        document,
+        "A_mu_old",
+        MUONIUM_CHARGE_STATE,
+        energy=-11.0,
+        output_file="files/shared/mu_a.castep",
+        created_at=base,
+    )
+    mu_a_new = _add_unbound_second_charge_job(
+        document,
+        "A_mu_new",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.5,
+        output_file="files/shared/mu_a.castep",
+        created_at=base + timedelta(seconds=60),
+    )
+    # Sites B and C share a muonium output with tied timestamps: both must be excluded.
+    mu_b_tied = _add_unbound_second_charge_job(
+        document,
+        "B_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-12.0,
+        output_file="files/shared/mu_tied.castep",
+        created_at=base,
+    )
+    mu_c_tied = _add_unbound_second_charge_job(
+        document,
+        "C_mu",
+        MUONIUM_CHARGE_STATE,
+        energy=-11.5,
+        output_file="files/shared/mu_tied.castep",
+        created_at=base,
+    )
+
+    host_id = document.project.host_structure_id
+    assert host_id is not None
+    mu_prefix = muon_charge_state_prefix(MUONIUM_CHARGE_STATE)
+    service = ProjectService()
+    service.register_muon_relaxation_definition(
+        document,
+        input_structure_id=host_id,
+        parameters={
+            "rows": [
+                {
+                    "site_id": str(site_a.id),
+                    "label": "A_mu_old",
+                    "initial_fractional_position": list(site_a.initial_fractional_position),
+                    "charge_state": MUONIUM_CHARGE_STATE,
+                },
+                {
+                    "site_id": str(site_a.id),
+                    "label": "A_mu_new",
+                    "initial_fractional_position": list(site_a.initial_fractional_position),
+                    "charge_state": MUONIUM_CHARGE_STATE,
+                },
+                {
+                    "site_id": str(site_b.id),
+                    "label": "B_mu",
+                    "initial_fractional_position": list(site_b.initial_fractional_position),
+                    "charge_state": MUONIUM_CHARGE_STATE,
+                },
+                {
+                    "site_id": str(site_c.id),
+                    "label": "C_mu",
+                    "initial_fractional_position": list(site_c.initial_fractional_position),
+                    "charge_state": MUONIUM_CHARGE_STATE,
+                },
+            ]
+        },
+        output_directory=document.project_root / "files" / "muon_relaxation",
+        job_ids_by_label={
+            f"{mu_prefix}:A_mu_old": str(mu_a_old.id),
+            f"{mu_prefix}:A_mu_new": str(mu_a_new.id),
+            f"{mu_prefix}:B_mu": str(mu_b_tied.id),
+            f"{mu_prefix}:C_mu": str(mu_c_tied.id),
+        },
+    )
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+
+    # Without excluded_job_ids, document order still picks the first completed row.
+    assert (
+        site_charge_state_relaxation_jobs(reloaded)[site_a.id][MUONIUM_CHARGE_STATE].id
+        == mu_a_old.id
+    )
+    assert (
+        site_charge_state_relaxation_jobs(reloaded, excluded_job_ids={mu_a_old.id})[site_a.id][
+            MUONIUM_CHARGE_STATE
+        ].id
+        == mu_a_new.id
+    )
+
+    candidates = eligible_quantum_source_candidates(reloaded)
+    by_key = {candidate.key: candidate for candidate in candidates}
+    assert set(by_key) == {
+        str(site_a.id),
+        str(site_b.id),
+        str(site_c.id),
+        f"{site_a.id}:muonium",
+    }
+    assert by_key[f"{site_a.id}:muonium"].job.id == mu_a_new.id
+    assert by_key[f"{site_a.id}:muonium"].total_energy_eV == -12.5
+
+
+@pytest.mark.parametrize("rival_offset_s", [0, 60], ids=["tied-rival", "newer-rival"])
+def test_pinned_source_selection_marks_conflicted_representative_unresolved(
+    document: ProjectDocument, rival_offset_s: int
+) -> None:
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    host = _host(document)
+    low = _add_relaxed_source(document, "low", energy=-10.0)
+    high = _add_relaxed_source(document, "high", energy=-9.5)
+    low_job_id = relaxation_job_id(document, low)
+    high_job_id = relaxation_job_id(document, high)
+    _set_relaxation_output_claim(
+        document, document.jobs[low_job_id], "files/shared/low.castep", created_at=base
+    )
+    _set_relaxation_output_claim(
+        document, document.jobs[high_job_id], "files/unique/high.castep", created_at=base
+    )
+    workspace = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, low_job_id, (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, high_job_id, (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    pin_workspace(document, workspace)
+    initial = pinned_source_selection(document)
+    assert initial.keys() == [str(low.id), str(high.id)]
+    assert initial.unresolved == ()
+
+    rival = _add_relaxed_source(document, "rival", energy=-9.8)
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, rival)],
+        "files/shared/low.castep",
+        created_at=base + timedelta(seconds=rival_offset_s),
+    )
+    service = ProjectService()
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+
+    selection = pinned_source_selection(reloaded)
+    assert selection.keys() == [str(high.id)]
+    assert [(site.cluster_index, site.representative_job_id) for site in selection.unresolved] == [
+        (1, low_job_id)
+    ]
+
+
+def test_eligible_quantum_sources_checks_conflicts_and_latest_runs_once_per_call(
+    document: ProjectDocument, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services import job_paths as job_paths_module
+    from mufinder.services import job_results as job_results_module
+    from mufinder.services import source_candidates as source_candidates_module
+
+    conflict_calls = 0
+    latest_run_calls = 0
+    total_energy_calls = 0
+    original_conflicts = job_paths_module.conflicting_relaxation_outputs
+    original_latest_runs = job_results_module.latest_runs_by_job
+    original_total_energy = job_results_module.total_energy_for_job
+
+    def counted_conflicts(doc, **kwargs):
+        nonlocal conflict_calls
+        conflict_calls += 1
+        return original_conflicts(doc, **kwargs)
+
+    def counted_latest_runs(doc):
+        nonlocal latest_run_calls
+        latest_run_calls += 1
+        return original_latest_runs(doc)
+
+    def counted_total_energy(doc, job_id):
+        nonlocal total_energy_calls
+        total_energy_calls += 1
+        return original_total_energy(doc, job_id)
+
+    monkeypatch.setattr(
+        source_candidates_module, "conflicting_relaxation_outputs", counted_conflicts
+    )
+    monkeypatch.setattr(source_candidates_module, "latest_runs_by_job", counted_latest_runs)
+    monkeypatch.setattr(job_paths_module, "latest_runs_by_job", counted_latest_runs)
+    monkeypatch.setattr(source_candidates_module, "total_energy_for_job", counted_total_energy)
+
+    # Empty sites short-circuits before indexing runs or conflicts, even with runs present.
+    orphan_job = Job(
+        label="orphan-relax",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(POSITIVE_MUON_CHARGE_STATE),
+        status=JobStatus.COMPLETED,
+    )
+    orphan_run = CalculationRun(job_id=orphan_job.id, status=JobStatus.COMPLETED)
+    document.jobs[orphan_job.id] = orphan_job
+    document.runs[orphan_run.id] = orphan_run
+    assert eligible_quantum_source_candidates(document) == []
+    assert (conflict_calls, latest_run_calls, total_energy_calls) == (0, 0, 0)
+
+    # Multiple sites across linked and second-charge-state paths index once.
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    site_a = _add_relaxed_source(document, "A", energy=-10.0)
+    site_b = _add_relaxed_source(document, "B", energy=-9.5)
+    site_c = _add_relaxed_source(document, "C", energy=-9.0)
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, site_a)],
+        "files/shared/ab.castep",
+        created_at=base,
+    )
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, site_b)],
+        "files/shared/ab.castep",
+        created_at=base,
+    )
+    _set_relaxation_output_claim(
+        document,
+        document.jobs[relaxation_job_id(document, site_c)],
+        "files/unique/c.castep",
+        created_at=base,
+    )
+    mu_c = _relax_in_other_charge_state(document, site_c, MUONIUM_CHARGE_STATE, energy=-12.0)
+    _set_relaxation_output_claim(document, mu_c, "files/unique/c_mu.castep", created_at=base)
+
+    candidates = eligible_quantum_source_candidates(document)
+    assert {candidate.key for candidate in candidates} == {str(site_c.id), f"{site_c.id}:muonium"}
+    assert (conflict_calls, latest_run_calls, total_energy_calls) == (1, 1, 0)
 
 
 def test_removing_a_chosen_source_drops_the_inputs_only_it_used() -> None:
