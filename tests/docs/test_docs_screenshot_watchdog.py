@@ -180,7 +180,7 @@ def test_an_empty_example_name_is_refused(tmp_path: Path) -> None:
     assert completed.returncode == 2
     assert "argument --example: invalid choice: ''" in completed.stderr
     assert completed.stdout == ""
-    assert list(tmp_path.glob("mufinder-screenshots-*")) == []
+    assert list(tmp_path.glob("mf-*")) == []
 
 
 @pytest.mark.slow
@@ -198,7 +198,7 @@ def test_running_as_module_cleans_up_its_scratch_directory(tmp_path: Path) -> No
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.splitlines()
-    assert list(tmp_path.glob("mufinder-screenshots-*")) == []
+    assert list(tmp_path.glob("mf-*")) == []
 
 
 def test_a_limit_that_runs_out_as_its_scene_finishes_does_nothing() -> None:
@@ -252,10 +252,12 @@ def write():
 
 writer = threading.Thread(target=write)
 writer.start()
-time.sleep(0.2)
-render.remove_scratch()
-stop.set()
-writer.join()
+try:
+    time.sleep(0.2)
+    render.remove_scratch()
+finally:
+    stop.set()
+    writer.join()
 left = sorted(path.name for path in render._SCRATCH.parent.glob(render._SCRATCH.name + "*"))
 print(left)
 """
@@ -282,14 +284,23 @@ def test_the_scratch_directory_is_removed_while_a_scene_still_writes_into_it() -
 
 
 def test_a_renamed_scratch_tree_that_resists_deletion_is_tried_again() -> None:
-    # The first deletion leaves everything in place, as an open file on
-    # Windows makes it; the renamed tree must not be forgotten.
+    # Windows can deny the rename while a file is open. Once the tree
+    # moves, a failed deletion must not leave it behind either.
     patch = "\n".join(
         [
             "import shutil",
+            "_real_rename = type(render._SCRATCH).rename",
+            "_busy = [1] * 5",
+            "def _rename(path, target):",
+            "    if _busy:",
+            "        _busy.pop()",
+            "        raise PermissionError('file open')",
+            "    return _real_rename(path, target)",
+            "type(render._SCRATCH).rename = _rename",
             "_real_rmtree = shutil.rmtree",
             "_failures = [1]",
             "def _rmtree(path, ignore_errors=False):",
+            "    assert path != render._SCRATCH, 'still writing to this tree'",
             "    if _failures:",
             "        _failures.pop()",
             "        return",
@@ -305,12 +316,23 @@ def test_a_renamed_scratch_tree_that_resists_deletion_is_tried_again() -> None:
 
 
 _SETTLE_AFTER_DELETE_LATER = """
-import sys
+import os, sys
+from pathlib import Path
 sys.path.insert(0, {scripts!r})
-from docs_screenshots import render
+from docs_screenshots import render, __main__ as cli
+from mufinder import castep_setup, settings
 import shiboken6
 from PySide6.QtWidgets import QApplication, QWidget
 
+render.isolate_settings()
+assert Path(settings.application_settings().fileName()).is_relative_to(render._SCRATCH)
+assert castep_setup.managed_keywords_json_path().is_relative_to(render._SCRATCH)
+assert 'MUFINDER_CASTEP_KEYWORDS_JSON' not in os.environ
+if os.name == 'nt':
+    assert cli.DEFAULT_JOBS == 1
+    assert os.environ['VTK_DEFAULT_OPENGL_WINDOW'] == 'vtkWin32OpenGLRenderWindow'
+else:
+    assert os.environ['VTK_DEFAULT_OPENGL_WINDOW'] == 'vtkEGLRenderWindow'
 app = QApplication.instance() or QApplication([])
 widget = QWidget()
 viewer = render.OffscreenInteractor(widget)
@@ -334,7 +356,7 @@ def test_settling_deletes_what_the_event_loop_would_have_deleted(tmp_path: Path)
         timeout=SUBPROCESS_TIMEOUT_S,
         check=False,
         # The render module makes its scratch directory in the temp area as it is imported.
-        env={**os.environ, "TMPDIR": str(tmp_path)},
+        env={**os.environ, "TMPDIR": str(tmp_path), "MUFINDER_CASTEP_KEYWORDS_JSON": "outside"},
     )
 
     assert completed.returncode == 0, completed.stderr

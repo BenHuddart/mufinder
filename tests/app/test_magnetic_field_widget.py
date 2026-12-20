@@ -16,7 +16,7 @@ from mufinder.app.magnetic_field_widget import (
 )
 from mufinder.app.page_layout import PageHeader
 from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme
-from tests.support.qt import find_control, press_key
+from tests.support.qt import find_control, press_key, pump_until
 
 
 def _row(
@@ -116,9 +116,9 @@ def test_empty_state_and_header_buttons(qapp) -> None:
 
 
 def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
-    struct_a = (uuid4(), "AFM")
+    struct_a = (uuid4(), "AFM " + "long magnetic structure name " * 5 + "A")
     struct_b = (uuid4(), "Helix")
-    sample_a = (uuid4(), "Plate")
+    sample_a = (uuid4(), "Plate " + "long sample name " * 6 + "B")
     r1 = _row(
         "Site 1",
         magnetic_structure_id=struct_a[0],
@@ -157,8 +157,13 @@ def test_rows_display_inline_edit_and_combo_assignment(qapp) -> None:
         assert widget.table.item(0, 5).text() == "0.5421 (×4)"
         assert _button_at(widget, 0, 6).text() == "Configured…"
         assert _button_at(widget, 1, 6).text() == "Configure…"
-        # No horizontal scrollbar overflow at 1160px width.
+        for column, asset in ((2, struct_a), (3, sample_a)):
+            combo = _combo_at(widget, 0, column)
+            assert combo.currentText() == combo.toolTip() == asset[1]
+            # The table assigns cell geometry in a queued layout pass.
+            assert pump_until(lambda combo=combo: combo.displayed_text().endswith("…"))
         assert widget.table.horizontalScrollBar().maximum() == 0
+        assert widget.table.horizontalHeader().length() <= widget.table.viewport().width()
 
         # Inline label edit emits row_renamed.
         renamed: list[tuple[UUID, str]] = []

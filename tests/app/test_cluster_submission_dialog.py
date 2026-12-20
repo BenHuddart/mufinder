@@ -1798,10 +1798,11 @@ def test_a_hint_on_one_line_reserves_no_height(text_scale) -> None:  # noqa: ANN
 
     assert with_hint._queue_hint.isVisible()
     assert not without_hint._queue_hint.isVisible()
-    one_line = with_hint._queue_hint.fontMetrics().lineSpacing()
-    assert with_hint._queue_hint.height() <= 2 * one_line
-    # It holds its one line and no more.
-    assert with_hint._queue_hint.minimumHeight() <= one_line
+    hint = with_hint._queue_hint
+    one_line = hint.heightForWidth(hint.fontMetrics().horizontalAdvance(hint.text()) * 2)
+    assert hint.heightForWidth(hint.width()) == one_line
+    assert one_line <= hint.height() <= 2 * one_line
+    assert hint.minimumHeight() <= one_line
     with_hint.close()
     without_hint.close()
 

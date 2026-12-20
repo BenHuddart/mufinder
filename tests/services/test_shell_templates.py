@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from importlib.resources import files
 from pathlib import Path
-import shutil
-import subprocess
 
 import pytest
 
 import mufinder.services.shell_templates as shell_templates
 from mufinder.services.shell_templates import render_shell_template
+from tests.support.bash import check_bash_syntax
 
 
 _SHELL_DIR = files("mufinder.assets").joinpath("shell")
@@ -73,12 +72,15 @@ def test_packaged_templates_are_valid_bash_and_document_their_conventions(name: 
     assert "Template conventions (see mufinder.services.shell_templates)" in text
     assert text.endswith("\n")
 
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("bash is not installed")
     # A placeholder reads as a variable expansion, so the raw template parses too.
-    completed = subprocess.run([bash, "-n"], input=text, capture_output=True, text=True)
+    completed = check_bash_syntax(text)
     assert completed.returncode == 0, completed.stderr
+
+
+def test_bash_rejects_an_unclosed_conditional() -> None:
+    completed = check_bash_syntax("if true; then\n  echo incomplete\n")
+    assert completed.returncode != 0
+    assert completed.stderr
 
 
 def test_the_packaged_templates_ship_with_the_assets() -> None:

@@ -469,6 +469,8 @@ they are; remove them and generate again to list the grids of the new cell.
 The count line in ``Generate K-point grids`` follows the spacing as typed. A
 spacing outside 0.001 to 10 Å⁻¹, or one so fine that a grid would have more
 than 1000 k-points along an axis, shows a note instead of a count.
+Both generators reserve two lines for the count or note so the buttons
+stay in place as you type.
 
 Parameter dialogs
 ~~~~~~~~~~~~~~~~~

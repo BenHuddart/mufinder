@@ -63,6 +63,9 @@ def is_executable_file(path: str) -> bool:
     """Return whether ``path`` names an existing file the user may execute."""
 
     candidate = Path(path.strip()).expanduser()
+    if os.name == "nt" and candidate.suffix.lower() not in {".exe", ".com", ".bat", ".cmd"}:
+        # Windows checks only existence for X_OK, even for ordinary text files.
+        return False
     return candidate.is_file() and os.access(candidate, os.X_OK)
 
 

@@ -10,7 +10,6 @@ and every way of backing out before anything is deleted.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -417,7 +416,11 @@ def test_clean_keeps_the_input_of_a_seed_ending_in_out(tmp_path: Path) -> None:
     ]
 
 
-def test_clean_removes_symlinks_without_following_them(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_clean_removes_symlinks_without_following_them(
+    tmp_path: Path, kind: str, request: pytest.FixtureRequest
+) -> None:
+    request.getfixturevalue(f"{kind}_symlinks")
     shared = tmp_path / "shared"
     shared.mkdir()
     (shared / "H.usp").write_text("pseudopotential", encoding="utf-8")
@@ -427,8 +430,10 @@ def test_clean_removes_symlinks_without_following_them(tmp_path: Path) -> None:
     directory.mkdir()
     (directory / "seed.cell").write_text("input", encoding="utf-8")
     (directory / "seed.check").write_text("checkpoint", encoding="utf-8")
-    os.symlink(shared, directory / "pseudos")
-    os.symlink(outside_file, directory / "notes.txt")
+    if kind == "folder":
+        (directory / "pseudos").symlink_to(shared, target_is_directory=True)
+    else:
+        (directory / "notes.txt").symlink_to(outside_file)
 
     JobFileCleanup.clear_directory_contents(directory)
 

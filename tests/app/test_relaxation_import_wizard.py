@@ -1673,11 +1673,16 @@ class TestDialogLayout:
     LONG = "/".join(["a_rather_long_folder_name"] * 5)
 
     def _dialog(self, qapp, tmp_path: Path) -> RelaxationImportDialog:
+        from dataclasses import replace
+
         from tests.services.test_relaxation_import_scan import _input_cell, write_run
 
         wrong = _input_cell().replace("8.0 0.0 0.0", "9.0 0.0 0.0")
-        write_run(tmp_path / self.LONG, "seed", input_text=wrong, out_text=wrong)
-        dialog = RelaxationImportDialog(_scan(tmp_path))
+        write_run(tmp_path, "seed", input_text=wrong, out_text=wrong)
+        scan = _scan(tmp_path)
+        (run,) = scan.runs
+        long_run = replace(run, relative_name=f"{self.LONG}/seed")
+        dialog = RelaxationImportDialog(replace(scan, runs=(long_run,)))
         dialog.show()
         qapp.processEvents()
         return dialog
@@ -1883,6 +1888,7 @@ class TestRemovalDeletesOnlyItsOwnFolder:
         assert warned and "nothing was removed" in warned[0]
         assert item.site_id in window._document.sites
 
+    @pytest.mark.usefixtures("distinct_trailing_space_folders")
     def test_a_seed_with_an_end_space_removes_its_own_folder_only(
         self,
         window: MainWindow,
@@ -1930,8 +1936,8 @@ class TestRemovalDeletesOnlyItsOwnFolder:
         window._imported_relaxations_controller.remove_imported_relaxations()
 
         gone = before - set(_tree(output_root))
-        name = str(item.job_directory.relative_to(output_root))
-        assert gone and all(path == name or path.startswith(f"{name}/") for path in gone)
+        folder = item.job_directory.relative_to(output_root)
+        assert gone and all(Path(path).is_relative_to(folder) for path in gone)
         assert warned == []
 
     def test_a_folder_that_could_not_be_deleted_is_not_reported_as_removed(
@@ -1991,6 +1997,7 @@ class TestRemovalDeletesOnlyItsOwnFolder:
         assert not window.statusBar().currentMessage().startswith("Removed")
 
     @pytest.mark.parametrize("target", ["outside", "other_job", "not_a_job"])
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_job_folder_that_is_a_link_is_refused_and_nothing_goes(
         self,
         window: MainWindow,
@@ -2055,10 +2062,12 @@ class TestRemovalDeletesOnlyItsOwnFolder:
             many, output_directory=output_root
         )
         window._project_service.append_provenance(document, many.provenance)
-        charge = output_root / "positivemuon"
-        (charge / "alias").symlink_to(charge, target_is_directory=True)
+        # Each saved seed points at a folder its result never recorded writing to.
+        definition = window._muon_relaxation_controller.active_definition()
         for item in many.imported:
-            self._point_at(window, item, f"alias/{item.seed_name}")
+            definition.parameters["job_seed_names_by_label"][f"positivemuon:{item.label}"] = (
+                "native_job"
+            )
         index = [
             position
             for position, batch in enumerate(import_batches(window._document))
@@ -2240,6 +2249,7 @@ class TestNativeRemovalRefusals:
         assert "saved location" in boxes[0]
         assert window.statusBar().currentMessage() == "Removed 1 relaxation; kept 1 folder"
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_native_job_folder_that_is_a_link_is_refused(
         self, window: MainWindow, tmp_path: Path, host_structure: Structure
     ) -> None:

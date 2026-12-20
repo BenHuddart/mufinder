@@ -121,7 +121,9 @@ catalogue`` group, since generating from ``This computer`` uses them; the dialog
 states that the local executable and MPI launcher are used only for local runs
 and local keyword generation. Each path is saved when its editing finishes, and
 the MPI launcher is saved only when it is empty or an executable file, with an
-inline warning otherwise. The dialog has a single ``Close`` button.
+inline warning otherwise. On Windows the launcher must be a file ending in
+``.exe``, ``.com``, ``.bat`` or ``.cmd`` (case insensitive). The dialog has a
+single ``Close`` button.
 
 The catalog status is one line, built by ``catalog_status_line``
 (``mufinder.app.keyword_catalog_notice``): the CASTEP version and keyword

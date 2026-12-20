@@ -5725,8 +5725,8 @@ def test_conflicting_saved_relaxation_outputs(document: ProjectDocument, tied: b
     )
     old, old_run = _completed_relaxation(document, label="old", definition=definition)
     new, new_run = _completed_relaxation(document, label="new", definition=definition)
-    if tied:
-        new.created_at = old.created_at
+    old.created_at = _T0
+    new.created_at = _T0 if tied else _T0 + timedelta(minutes=1)
     old.completed_at = new.created_at
     filename = "files/shared/seed.castep"
     document.results[old_run.result_id].output_files = [filename]
@@ -5747,5 +5747,5 @@ def test_conflicting_saved_relaxation_outputs(document: ProjectDocument, tied: b
     assert [source.job_label for source in sources] == ([] if tied else ["new"])
     if not tied:
         assert sources[0].folded_fractional_position == (0.5, 0.5, 0.5)
-    assert any(filename in warning for warning in document.integrity_warnings)
+    assert any(str(Path(filename)) in warning for warning in document.integrity_warnings)
     service.save_project(document)

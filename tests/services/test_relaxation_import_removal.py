@@ -368,6 +368,33 @@ class TestRemoval:
         assert plan.allowed
         assert len(plan.directories) == 2
 
+    def test_a_native_jobs_trailing_space_blocks_removal_only_when_it_aliases_an_import(
+        self, imported
+    ) -> None:
+        from tests.support.jobs import make_job
+
+        document, outcome = imported
+        folder = outcome.imported[0].job_directory
+        spaced = folder.with_name(folder.name + " ")
+        native = make_job(
+            "native",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type="castep_positivemuon_relaxation",
+        )
+        document.jobs[native.id] = native
+        plan = plan_removal(
+            document,
+            imported_relaxations_in_batch(document, outcome.batch_id),
+            job_directories={item.job_id: item.job_directory for item in outcome.imported},
+            other_job_directories={native.id: spaced},
+        )
+
+        if spaced.exists():
+            assert not plan.allowed
+            assert "another job uses its folder" in plan.unsafe[0]
+        else:
+            assert plan.allowed
+
     def test_a_blocked_plan_is_not_allowed(self, imported) -> None:
         document, outcome = imported
         document.calculations[uuid4()] = CalculationDefinition(

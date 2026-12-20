@@ -5,11 +5,12 @@ from __future__ import annotations
 import atexit
 from collections.abc import Generator, Iterator
 from contextlib import ExitStack
+import errno
 import gc
 import os
 from pathlib import Path
 import sys
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import TYPE_CHECKING
 
 import pytest
@@ -21,6 +22,75 @@ if TYPE_CHECKING:
 
 
 _HARNESS_TEST_PATH = Path(__file__).resolve().with_name("test_agent_harness.py")
+
+
+def _symlink_error(tmp_path: Path, *, directory: bool) -> str | None:
+    """Probe a known-good link, leaving errors from the actual test uncaught."""
+
+    kind = "folder" if directory else "file"
+    with TemporaryDirectory(dir=tmp_path) as scratch:
+        target = Path(scratch) / "target"
+        if directory:
+            target.mkdir()
+        else:
+            target.touch()
+        try:
+            (Path(scratch) / "link").symlink_to(target, target_is_directory=directory)
+        except NotImplementedError:
+            return f"{kind} symlinks are unavailable"
+        except OSError as exc:
+            unavailable = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.ENOTSUP}
+            if exc.errno not in unavailable and getattr(exc, "winerror", None) not in {1, 50, 1314}:
+                raise
+            return f"cannot create {kind} symlinks: {exc.strerror}"
+    return None
+
+
+@pytest.fixture
+def folder_symlink_error(tmp_path: Path) -> str | None:
+    return _symlink_error(tmp_path, directory=True)
+
+
+@pytest.fixture
+def folder_symlinks(folder_symlink_error: str | None) -> None:
+    if folder_symlink_error:
+        pytest.skip(folder_symlink_error)
+
+
+@pytest.fixture
+def file_symlinks(tmp_path: Path) -> None:
+    if reason := _symlink_error(tmp_path, directory=False):
+        pytest.skip(reason)
+
+
+@pytest.fixture
+def folder_write_denied(tmp_path: Path) -> None:
+    """Require a folder mode that stops this process modifying the folder."""
+
+    with TemporaryDirectory(dir=tmp_path) as scratch:
+        folder = Path(scratch)
+        mode = folder.stat().st_mode
+        folder.chmod(0o555)
+        try:
+            (folder / "probe").touch()
+        except PermissionError:
+            return
+        finally:
+            folder.chmod(mode)
+        pytest.skip("a read-only folder mode allows file creation here")
+
+
+@pytest.fixture
+def distinct_trailing_space_folders(tmp_path: Path) -> None:
+    """Require the normal path API to distinguish a folder with an end space."""
+
+    with TemporaryDirectory(dir=tmp_path) as scratch:
+        folder = Path(scratch) / "seed"
+        folder.mkdir()
+        spaced = folder.with_name("seed ")
+        if spaced.exists() and spaced.samefile(folder):
+            pytest.skip("this filesystem treats trailing spaces as part of the same folder")
+        spaced.mkdir()
 
 
 def _is_harness_item(item: pytest.Item) -> bool:
@@ -885,3 +955,17 @@ def real_muesr() -> None:
         _load_muesr_engines()
     except MagneticFieldDependencyError as exc:
         pytest.skip(str(exc))
+
+
+@pytest.fixture
+def long_tmp_path(tmp_path: Path) -> Path:
+    """Exercise full seed lengths even when Windows limits ordinary paths to MAX_PATH."""
+
+    if os.name != "nt":
+        return tmp_path
+    absolute = str(tmp_path.resolve(strict=True))
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)

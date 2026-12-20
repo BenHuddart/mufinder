@@ -258,6 +258,8 @@ The step card
   the name (or under it when the card is narrow), then shows what each route
   has done, one line per step. A line's caption, status and buttons share a row
   where they fit; buttons that do not fit go on a row under the line's details.
+  A button keeps keyboard focus when it moves between rows. On the card,
+  Delete and Backspace leave the selected hop in place.
   There is no overall status. The two routes are alternatives that reach the
   same barrier: either can be run on its own, or both, to compare them, as the
   muted line under the card's heading says; hovering a route's heading says so too.

@@ -262,6 +262,12 @@ def test_file_is_synced_before_the_replace_and_its_folder_after(
     events: list[str] = []
     real_fsync = json_store.os.fsync
     real_replace = json_store.os.replace
+    real_open = json_store.os.open
+
+    def _open(name, *args, **kwargs):
+        if Path(name) == path.parent:
+            events.append("open folder")
+        return real_open(name, *args, **kwargs)
 
     def _fsync(descriptor: int) -> None:
         kind = "folder" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "file"
@@ -274,12 +280,17 @@ def test_file_is_synced_before_the_replace_and_its_folder_after(
         events.append("replace")
         real_replace(source, destination)
 
+    monkeypatch.setattr(json_store.os, "open", _open)
     monkeypatch.setattr(json_store.os, "fsync", _fsync)
     monkeypatch.setattr(json_store.os, "replace", _replace)
 
     store.write_json(path, {"id": "later"})
 
-    assert events == ["fsync file", "replace", "fsync folder"]
+    # Windows cannot open a folder as a file descriptor for fsync.
+    expected = ["fsync file", "replace", "open folder"]
+    if os.name != "nt":
+        expected.append("fsync folder")
+    assert events == expected
     assert path.read_text(encoding="utf-8") == ProjectStore.canonical_json({"id": "later"})
 
 
@@ -322,28 +333,28 @@ def test_write_json_keeps_the_mode_of_an_existing_file_and_honours_umask_for_a_n
     assert stat.S_IMODE(fresh.stat().st_mode) == 0o640
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores modes")
-def test_write_json_refuses_a_read_only_file_or_folder(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_write_json_refuses_a_read_only_file_or_folder(
+    tmp_path: Path, kind: str, request: pytest.FixtureRequest
+) -> None:
+    if kind == "folder":
+        request.getfixturevalue("folder_write_denied")
     store = ProjectStore(tmp_path / "store.mufinder")
     path, earlier = _project_file_with_content(store)
-
-    path.chmod(0o444)
-    with pytest.raises(PermissionError):
-        store.write_json(path, {"id": "later"})
-    assert path.read_bytes() == earlier
-    path.chmod(0o644)
-
-    path.parent.chmod(0o555)
+    target = path if kind == "file" else path.parent
+    mode = stat.S_IMODE(target.stat().st_mode)
+    target.chmod(0o444 if kind == "file" else 0o555)
     try:
+        if kind == "file" and os.access(path, os.W_OK):
+            pytest.skip("a read-only file mode allows writes here")
         with pytest.raises(PermissionError):
             store.write_json(path, {"id": "later"})
     finally:
-        path.parent.chmod(0o755)
+        target.chmod(mode)
     assert path.read_bytes() == earlier
 
 
-@pytest.mark.skipif(os.name != "posix", reason="symbolic links need privileges elsewhere")
+@pytest.mark.usefixtures("file_symlinks")
 def test_write_json_writes_through_a_symbolic_link(tmp_path: Path) -> None:
     store = ProjectStore(tmp_path / "store.mufinder")
     store.initialize_layout()

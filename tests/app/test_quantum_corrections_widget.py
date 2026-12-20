@@ -26,7 +26,7 @@ from mufinder.app.workflow_table_utils import (
     PaddedCellDelegate,
 )
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, pump_until
 from tests.support.row_menu import (
     install_fake_menu,
     open_row_menu,
@@ -569,7 +569,8 @@ def test_hessian_column_shows_for_transition_states_with_themed_verdicts_and_no_
             table.item(3, _HESSIAN_COLUMN).foreground().color().name()
             == QColor(palette.warning).name()
         )
-        assert table.horizontalScrollBar().maximum() == 0
+        assert pump_until(lambda: table.horizontalScrollBar().maximum() == 0)
+        assert table.horizontalHeader().length() <= table.viewport().width()
 
         # Theme switch re-applies palette-derived Hessian foregrounds.
         table.item(1, _HESSIAN_COLUMN).setForeground(QBrush(QColor("#111111")))

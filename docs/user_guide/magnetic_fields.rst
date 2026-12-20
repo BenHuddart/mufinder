@@ -61,7 +61,8 @@ button). A typical pass through the page is:
    - Double-click a row's ``Label`` cell to rename it in place.
 
 3. Assign a ``Magnetic structure`` and optional ``Sample`` (``None`` by default)
-   directly from each row's combo box. Selecting multiple rows first lets you
+   directly from each row's combo box. Hover over a shortened selection to
+   see its full name. Selecting multiple rows first lets you
    assign a structure or sample to all selected rows at once, and choosing
    ``Manage magnetic structures…`` or ``Manage samples…`` opens the manager in
    select mode to pick or create an asset for the targeted rows.

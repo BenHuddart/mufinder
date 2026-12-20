@@ -304,7 +304,9 @@ def job_directory_link_refusal(project_root: Path, directory: Path) -> str | Non
     return None
 
 
-def job_directory_refusal(project_root: Path, job: Job | None, directory: Path) -> str | None:
+def job_directory_refusal(
+    project_root: Path, job: Job | None, directory: Path, *, checking_claim: bool = False
+) -> str | None:
     """Return why ``directory`` must not be deleted as a job's own folder, or ``None``.
 
     The last check before any job folder goes, on every route. A job's folder comes
@@ -312,6 +314,9 @@ def job_directory_refusal(project_root: Path, job: Job | None, directory: Path) 
     other job, an absolute name to a folder that is not the project's at all, and a link
     below ``files/`` to anywhere at all. So links are looked for before resolving, the
     place is checked once resolved, and a name alone is never enough.
+
+    When checking another job's claim, a trailing-space alias still protects
+    the resolved folder. Only the exact spelling may be used for deletion.
     """
 
     if ".." in directory.parts:
@@ -319,6 +324,8 @@ def job_directory_refusal(project_root: Path, job: Job | None, directory: Path) 
     if (link_refusal := job_directory_link_refusal(project_root, directory)) is not None:
         return link_refusal
     resolved = resolved_path(directory)
+    if not checking_claim and directory.name.endswith(" ") and not resolved.name.endswith(" "):
+        return f"its folder name loses a trailing space on this file system ({directory.name!r})"
     files_root = project_root.resolve() / "files"
     if not resolved.is_relative_to(files_root):
         return f"its folder is outside this project's job folders ({resolved})"
@@ -360,7 +367,9 @@ def job_directory_foreign(project_root: Path, job: Job | None, directory: Path) 
     return None
 
 
-def job_directory_misplaced(project_root: Path, job: Job | None, directory: Path) -> bool:
+def job_directory_misplaced(
+    project_root: Path, job: Job | None, directory: Path, *, checking_claim: bool = False
+) -> bool:
     """Return whether a saved name leads ``directory`` out of the job's place, a link aside.
 
     Nothing in the app can correct a saved name, so a removal leaves that folder alone and
@@ -370,7 +379,7 @@ def job_directory_misplaced(project_root: Path, job: Job | None, directory: Path
     if job_directory_link_refusal(project_root, directory) is not None:
         return False
     return bool(
-        job_directory_refusal(project_root, job, directory)
+        job_directory_refusal(project_root, job, directory, checking_claim=checking_claim)
         or job_directory_foreign(project_root, job, directory)
     )
 

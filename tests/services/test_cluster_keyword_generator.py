@@ -34,6 +34,7 @@ from mufinder.services.cluster_keyword_generator import (
     generate_cluster_castep_keywords_json,
     validate_cluster_keyword_config,
 )
+from tests.support.bash import check_bash_syntax
 from tests.support.keyword_catalogs import (
     complete_keyword_names,
     help_all_text,
@@ -1915,9 +1916,6 @@ def _rendered_keyword_scripts(tmp_path: Path) -> dict[str, str]:
 def test_every_rendered_keyword_script_is_valid_bash(tmp_path: Path) -> None:
     """A template edit that breaks the shell syntax of any script fails here."""
 
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("bash is not installed")
     scripts = _rendered_keyword_scripts(tmp_path)
     # Each strategy is covered: no launcher, job steps, and inside a launcher step.
     assert "mufinder_try 'the CASTEP executable'" in scripts["no-launcher job"]
@@ -1925,10 +1923,8 @@ def test_every_rendered_keyword_script_is_valid_bash(tmp_path: Path) -> None:
     assert "--standalone" in scripts["addqueue job"]
 
     for name, script in scripts.items():
-        path = tmp_path / "script.sh"
-        path.write_text(script, encoding="utf-8")
-        completed = subprocess.run([bash, "-n", str(path)], capture_output=True, text=True)
-        assert completed.returncode == 0, f"{name}:\n{completed.stderr}"
+        completed = check_bash_syntax(script)
+        assert completed.returncode == 0, f"{name}:\n{completed.stderr.decode(errors='replace')}"
 
 
 def test_run_remote_checked_prefers_stderr_then_stdout_then_command() -> None:

@@ -1022,11 +1022,11 @@ def test_plan_new_job_snapshots_folder_ownership_once_per_submission(
     assert (folder_scans, unbound_scans) == (2, 2)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks require privileges on Windows")
+@pytest.mark.usefixtures("folder_symlinks")
 def test_plan_new_job_avoids_symlink_alias_collision_within_one_batch(tmp_path: Path) -> None:
     controller, _document, root, _jobs = _folder_controller(tmp_path)
     (root / "real").mkdir(parents=True)
-    (root / "alias").symlink_to(root / "real")
+    (root / "alias").symlink_to(root / "real", target_is_directory=True)
 
     first = _planned_folder(controller, _spec("alias"), root, "row_a")
     second = _planned_folder(controller, _spec("real"), root, "row_b")
@@ -1037,7 +1037,7 @@ def test_plan_new_job_avoids_symlink_alias_collision_within_one_batch(tmp_path: 
 
     # Reverse order with a dangling symlink also avoids colliding on the resolved target.
     controller.clear_planned()
-    (root / "dangling").symlink_to(root / "future_target")
+    (root / "dangling").symlink_to(root / "future_target", target_is_directory=True)
     planned_target = _planned_folder(controller, _spec("future_target"), root, "row_c")
     planned_alias = _planned_folder(controller, _spec("dangling"), root, "row_d")
 
@@ -1084,15 +1084,20 @@ def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
 ) -> None:
     """Not a job of the row in another folder, nor one that never ran; a continuation counts."""
 
+    from datetime import UTC, datetime, timedelta
+
     controller, document, _root, jobs = _folder_controller(tmp_path, "x", "y")
     service = controller._context.project_service
     ran, ready, unrun = (_folder_job(document, service, "x") for _ in range(3))
     elsewhere = jobs["y"]
-    for job in (jobs["x"], ran, elsewhere):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for job, minute in ((jobs["x"], 0), (ran, 1), (elsewhere, 5)):
         service.submit_job(job)
         service.end_job(job, EndReason.WALLTIME, "walltime reached")
+        job.submitted_at = start + timedelta(minutes=minute)
+        job.completed_at = job.submitted_at + timedelta(seconds=30)
     # Made ready to continue: no submission time, but its run, the latest, is recorded.
-    started = utc_now()
+    started = start + timedelta(minutes=2)
     if naive:
         # An older project's stamp, without a time zone, beside aware ones.
         started = started.replace(tzinfo=None)
@@ -1112,10 +1117,12 @@ def test_the_last_run_in_a_folder_is_the_rows_job_that_ran_there_most_recently(
     assert controller.last_run_in_folder(jobs["x"]) is ran
     assert controller.last_run_in_folder(elsewhere) is elsewhere
     # The row bound to its first job again, which runs after the later ones.
-    jobs["x"].submitted_at = utc_now()
+    jobs["x"].submitted_at = start + timedelta(minutes=3)
     assert controller.last_run_in_folder(ran) is jobs["x"]
     # A run whose start was never seen still counts by its end.
-    document.runs[uuid4()] = CalculationRun(job_id=ready.id, completed_at=utc_now())
+    document.runs[uuid4()] = CalculationRun(
+        job_id=ready.id, completed_at=start + timedelta(minutes=4)
+    )
     assert controller.last_run_in_folder(ran) is ready
 
 
@@ -1560,8 +1567,20 @@ def test_submit_refuses_overlong_planned_job_name_with_clear_warning(tmp_path: P
     assert "128-character limit" in warnings[0][1]
 
 
-def test_submit_turns_enametoolong_oserror_into_job_name_warning(tmp_path: Path) -> None:
+@pytest.fixture(params=["ENAMETOOLONG", "WinError 206"])
+def path_too_long_error(request) -> OSError:
     import errno
+
+    if request.param == "WinError 206":
+        error = FileNotFoundError(errno.ENOENT, "The filename or extension is too long")
+        error.winerror = 206
+        return error
+    return OSError(errno.ENAMETOOLONG, "File name too long")
+
+
+def test_submit_turns_enametoolong_oserror_into_job_name_warning(
+    path_too_long_error: OSError,
+) -> None:
 
     warnings: list[tuple[str, str]] = []
     errors: list[tuple[str, BaseException]] = []
@@ -1573,7 +1592,7 @@ def test_submit_turns_enametoolong_oserror_into_job_name_warning(tmp_path: Path)
     controller = _FakeController(context, states={"row": FakeRowState("ready")})
 
     def raise_enametoolong(_keys):
-        raise OSError(errno.ENAMETOOLONG, "File name too long")
+        raise path_too_long_error
 
     controller.plan_jobs = raise_enametoolong  # type: ignore[method-assign]
     controller.submit(["row"], target="local")
@@ -1631,9 +1650,8 @@ def test_submit_and_remove_keys_report_unexpected_errors_and_stay_usable(tmp_pat
 
 def test_accept_submission_turns_enametoolong_into_job_name_warning_and_rolls_back(
     tmp_path: Path,
+    path_too_long_error: OSError,
 ) -> None:
-    import errno
-
     warnings: list[tuple[str, str]] = []
     infos: list[tuple[str, str]] = []
     job = make_job(label="row")
@@ -1643,25 +1661,28 @@ def test_accept_submission_turns_enametoolong_into_job_name_warning_and_rolls_ba
         show_info=lambda title, text: infos.append((title, text)),
     )
     created_folder = tmp_path / "new_job_folder"
+    existing = tmp_path / "previous.castep"
+    existing.write_bytes(b"keep")
 
     class _WriteEnametoolongController(_FakeController):
         def write_jobs(self, keys, *, going=(), run_again_ids=()):
             del keys, going, run_again_ids
             created_folder.mkdir()
             self._made_folders.append(created_folder)
-            raise OSError(errno.ENAMETOOLONG, "File name too long")
+            raise path_too_long_error
 
     controller = _WriteEnametoolongController(context, states={})
     accepted = controller.accept_submission(
         ["row"],
         None,
         [job],
-        set(),
-        lambda jobs: (list(jobs), []),
+        {job.id},
+        lambda _jobs: pytest.fail("A failed write must not clear previous output"),
     )
 
     assert accepted is None
     assert not created_folder.exists()
+    assert existing.read_bytes() == b"keep"
     assert infos == []
     assert len(warnings) == 1
     assert warnings[0][0] == "Job name too long"

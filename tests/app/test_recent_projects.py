@@ -90,10 +90,11 @@ def test_the_menu_follows_the_list_and_asks_to_open_an_entry(qapp) -> None:
     requested: list[str] = []
     menu.open_requested.connect(requested.append)
 
-    recent.record(Path("/p/new.mufinder"))
+    project = Path("/p/new.mufinder")
+    recent.record(project)
     menu.actions()[0].trigger()
 
-    assert requested == ["/p/new.mufinder"]
+    assert requested == [str(project)]
 
 
 def _clear_action(menu: RecentProjectsMenu):

@@ -388,7 +388,7 @@ class TestNativeRowInItsOwnFolder:
         assert _tree(project.files) == [
             path
             for path in before
-            if path.split("/")[:3] != ["muon_relaxation", "positivemuon", "own"]
+            if Path(path).parts[:3] != ("muon_relaxation", "positivemuon", "own")
         ]
         assert job.id not in project.document.jobs
         assert len(project.asked) == 1
@@ -466,6 +466,7 @@ class TestLinks:
         alias.symlink_to(real, target_is_directory=True)
         return real, alias
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_native_a_link_in_a_parent_inside_the_project_is_refused(
         self, project: _Project
     ) -> None:
@@ -482,6 +483,7 @@ class TestLinks:
         assert len(project.warned) == 1
         assert "link" in project.warned[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_batch_a_link_in_a_parent_of_the_same_charge_is_refused(
         self, project: _Project
     ) -> None:
@@ -499,6 +501,7 @@ class TestLinks:
         assert item.job_id in project.document.jobs
         assert project.warned and "link" in project.warned[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_batch_a_link_to_a_non_job_folder_with_the_matching_name_is_refused(
         self, project: _Project
     ) -> None:
@@ -517,6 +520,7 @@ class TestLinks:
         assert (real / "notes.txt").is_file()
         assert item.job_id in project.document.jobs
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_batch_a_dangling_link_is_refused(self, project: _Project) -> None:
         outcome = project.import_batch("runs", (1,))
         item = outcome.imported[0]
@@ -531,6 +535,7 @@ class TestLinks:
         assert item.job_id in project.document.jobs
         assert project.warned and "link" in project.warned[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_native_a_dangling_link_is_refused_and_the_row_stays(self, project: _Project) -> None:
         project.import_batch("runs", (1,))
         (project.charge / "dangling").symlink_to(project.charge / "gone", target_is_directory=True)
@@ -545,6 +550,7 @@ class TestLinks:
         assert len(project.warned) == 1
         assert "link" in project.warned[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_native_a_dangling_link_in_a_parent_is_refused(self, project: _Project) -> None:
         project.import_batch("runs", (1,))
         (project.charge / "dangling").symlink_to(project.charge / "gone", target_is_directory=True)
@@ -557,6 +563,7 @@ class TestLinks:
         assert job.id in project.document.jobs
         assert project.warned and "link" in project.warned[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_cycle_is_refused_on_each_route_and_does_not_stop_others(
         self, project: _Project
     ) -> None:
@@ -564,7 +571,7 @@ class TestLinks:
         looped = project.native(label="looped", seed="loop")
         looped.status = JobStatus.ENDED
         looped.end_reason = EndReason.UNKNOWN
-        (project.charge / "loop").symlink_to(project.charge / "loop")
+        (project.charge / "loop").symlink_to(project.charge / "loop", target_is_directory=True)
         mine = project.native(label="mine", seed="own")
         (project.charge / "own").mkdir()
         (project.charge / "own" / "own.castep").write_text("gone")
@@ -796,6 +803,7 @@ class TestCutoffRoute:
         assert project.status() == "Removed 1 convergence cutoff entry; kept 1 folder"
         assert f"convergence_cutoff/{job.label}'" in project.boxes[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_in_a_parent_is_refused(self, project: _Project, tmp_path: Path) -> None:
         window, job, output_root, asked = self._sweep(project, tmp_path)
         elsewhere = project.files / "kept_here"
@@ -812,6 +820,7 @@ class TestCutoffRoute:
         assert asked == []
         assert project.warned and "link" in project.warned[0]
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_dangling_link_is_refused(self, project: _Project, tmp_path: Path) -> None:
         window, job, output_root, asked = self._sweep(project, tmp_path)
         output_root.mkdir(parents=True)
@@ -866,6 +875,7 @@ class TestStartAgain:
         assert cleaned == [] and "another job uses" in errors[0]
 
     @pytest.mark.parametrize("seed", ["alias/target", "dangling", "dangling/inner"])
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_is_not_looked_through(self, project: _Project, seed: str) -> None:
         project.import_batch("runs", (1,))
         real = project.charge / "real"
@@ -1014,6 +1024,7 @@ class TestUnsafeSavedSeed:
 
 
 class TestALinkIsNoDeadlock:
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_removing_the_link_frees_the_row_and_then_the_batch(self, project: _Project) -> None:
         """A native row linked into an import's folder: each refuses until the link is gone."""
 
@@ -1162,6 +1173,7 @@ class TestBatchWithAnUnsafeSavedSeed:
         ) in body
         assert "Their" not in body
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_still_refuses_and_nothing_goes(self, project: _Project) -> None:
         outcome = project.import_batch("runs", (1,))
         item = outcome.imported[0]

@@ -1285,10 +1285,15 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``job_output_directory`` (the definition mappings that claim a job, then
        the ``files/`` fallbacks), ``job_seed_name``, ``job_output_files``, and
        the guard on a job's folder: ``job_directory_refusal`` (a link anywhere
-       below ``files/``, found by ``job_directory_link``, or a place outside the
+       below ``files/``, found by ``job_directory_link``, a saved name whose
+       trailing space disappears on resolution, or a place outside the
        job folders), ``job_directory_foreign`` (a muon relaxation's folder not in
        its workflow and charge folder) and ``job_directory_on_disk``, and
        ``free_job_seed``, the name a job takes when the one it would have had is in use.
+       When a saved job folder loses a trailing space on resolution, the job
+       still claims the resolved folder during submission and cleanup. Removing
+       either job alone keeps that shared folder. Distinct folders retain
+       separate ownership.
        ``folder_seed_owners`` maps each folder and seed (``normalized_dir_key``)
        to the newest job that wrote its inputs, so a reader of a job's
        ``.cell`` and ``.param`` (the relaxation controllers' recorded
@@ -2638,7 +2643,8 @@ keeps collision-suffixed (``free_job_seed``) and fresh ``_phonon`` seeds within
 ``WorkflowJobController.plan_new_job`` and ``plan_move`` enforce
 ``validate_job_folder_name`` with suffix headroom ``MAX_JOB_FOLDER_NAME_LENGTH``
 and ``WorkflowJobController.submit`` and ``accept_submission`` turn
-``JobNameTooLongError`` or ``ENAMETOOLONG`` into a clear warning), unique labels (a label edit another row of the same table
+``JobNameTooLongError``, ``ENAMETOOLONG`` or Windows error 206 into a clear
+warning), unique labels (a label edit another row of the same table
 already has, or that normalises to the same CASTEP seed name via
 ``mufinder.workflow.naming.labels_share_seed_name``, is refused and the old
 label put back, with the focus on that cell once the box closes

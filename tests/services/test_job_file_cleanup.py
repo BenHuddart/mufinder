@@ -16,6 +16,7 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, R
 from mufinder.domain.text import KeptFolder
 from mufinder.services.job_file_cleanup import (
     ARCHIVE_FOLDER_NAME,
+    KEPT_AS_NOT_ITS_OWN,
     KEPT_FOR_ANOTHER_JOB,
     JobCleanupItem,
     JobFileCleanup,
@@ -559,14 +560,7 @@ def test_delete_path_retries_a_transient_permission_error(
     assert not target.exists()
 
 
-#: A folder's mode stops its files being deleted: not on Windows, nor for root.
-PERMISSIONS_ENFORCED = os.name != "nt" and os.geteuid() != 0
-needs_permissions = pytest.mark.skipif(
-    not PERMISSIONS_ENFORCED, reason="folder modes do not stop deletion here"
-)
-
-
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 def test_delete_path_on_a_read_only_folder_raises_its_permission_error_and_keeps_its_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -596,7 +590,7 @@ on_linux = pytest.mark.skipif(
 )
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 @pytest.mark.parametrize("answer", ["delete", pytest.param("archive", marks=on_linux)])
 def test_a_folder_that_cannot_be_updated_is_found_before_before_going(
     tmp_path: Path, answer: str
@@ -629,7 +623,7 @@ def test_a_folder_that_cannot_be_updated_is_found_before_before_going(
     assert file_ops == ["Checking relax_a…"]
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 def test_a_read_only_folder_inside_a_job_folder_stops_its_delete_before_anything_goes(
     tmp_path: Path,
 ) -> None:
@@ -660,7 +654,7 @@ def test_a_read_only_folder_inside_a_job_folder_stops_its_delete_before_anything
     assert (inner / "relax_a.phonon").exists()
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 def test_an_archive_folder_that_cannot_be_written_stops_the_move_before_anything_goes(
     tmp_path: Path,
 ) -> None:
@@ -689,7 +683,7 @@ def test_an_archive_folder_that_cannot_be_written_stops_the_move_before_anything
     assert job.id in document.jobs
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 def test_a_folder_that_fails_the_check_holds_its_rows_other_folders_untouched(
     tmp_path: Path,
 ) -> None:
@@ -725,7 +719,7 @@ def test_a_folder_that_fails_the_check_holds_its_rows_other_folders_untouched(
     assert jobs[0].id in document.jobs and jobs[1].id in document.jobs
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 @pytest.mark.parametrize("mode", [0o555, 0o444])
 def test_an_empty_read_only_folder_inside_a_job_folder_does_not_stop_its_delete(
     tmp_path: Path, mode: int
@@ -756,7 +750,7 @@ def test_an_empty_read_only_folder_inside_a_job_folder_does_not_stop_its_delete(
     assert not directory.exists()
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 def test_an_item_not_checked_first_is_tried_and_reported_after_before_going(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -870,6 +864,68 @@ def test_delete_path_deletes_a_read_only_file_after_making_it_writable(
 
     assert refused
     assert not target.exists()
+
+
+@pytest.mark.parametrize("root", ["tmp_path", "long_tmp_path"] if os.name == "nt" else ["tmp_path"])
+@pytest.mark.parametrize(
+    ("remove", "keep"),
+    [("seed ", None), ("seed ", "seed"), ("seed", "seed ")],
+    ids=["spaced-alone", "spaced", "trimmed"],
+)
+def test_cleanup_of_a_saved_seed_with_an_end_space_keeps_the_other_jobs_files(
+    request: pytest.FixtureRequest, root: str, remove: str, keep: str | None
+) -> None:
+    service, document = _project(request.getfixturevalue(root))
+    trimmed = _job_directory(document, "seed")
+    spaced = trimmed.with_name("seed ")
+    distinct = not spaced.exists()
+    if distinct:
+        spaced.mkdir()
+        (spaced / "seed.castep").write_text("output", encoding="utf-8")
+    directories = {"seed": trimmed, "seed ": spaced}
+    jobs = {name: _job(service, document, name) for name in (remove, keep) if name is not None}
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type="castep_geometry_optimization",
+        parameters={
+            "job_ids_by_label": {f"row{i}": str(j.id) for i, j in enumerate(jobs.values())}
+        },
+    )
+    document.calculations[definition.id] = definition
+    cleanup = _cleanup(document, directories)
+    job = jobs[remove]
+    snapshot = cleanup.snapshot_folder_ownership()
+    overlaps = cleanup.jobs_in_another_jobs_folder(list(jobs.values()), together=lambda _: ())
+    asked = []
+    item = cleanup.plan_item([job])
+    assert item.directory == directories[remove]
+    outcome = cleanup.execute(
+        [item],
+        choose_disposition=lambda item: asked.append(item) or "delete",
+        stop_on_error=True,
+    )
+
+    sentinel = spaced if distinct and keep == "seed " else trimmed
+    assert (sentinel / "seed.castep").read_text(encoding="utf-8") == "output"
+    assert outcome.completed, outcome.failures
+    assert outcome.cleaned == (item,)
+    assert job.id not in document.jobs
+    if keep is not None:
+        assert jobs[keep].id in document.jobs
+    if distinct:
+        assert asked == [item]
+        assert outcome.deleted == (item.directory,)
+        assert not item.directory.exists()
+    else:
+        assert asked == []
+        assert outcome.deleted == ()
+        reason = KEPT_AS_NOT_ITS_OWN if remove == "seed " else KEPT_FOR_ANOTHER_JOB
+        assert [entry.because for entry in outcome.kept] == [reason]
+    shared = keep is not None and not distinct
+    assert overlaps == (list(jobs.values()) if shared else [])
+    claimed = snapshot.claimed_names(trimmed.parent, together={job.id})
+    assert claimed == ({sentinel.name} if keep is not None else set())
+    assert snapshot.folder_used_by_another_job(item.directory, together={job.id}) == shared
 
 
 def test_a_folder_another_job_uses_is_not_offered_and_only_the_records_go(tmp_path: Path) -> None:
@@ -1219,6 +1275,7 @@ def test_a_prompt_cannot_come_between_folders_linked_through_a_third(tmp_path: P
     assert all(job.id in document.jobs for job in (a_job, unrelated_job, outer_job, b_job))
 
 
+@pytest.mark.usefixtures("folder_symlinks")
 def test_a_folder_holding_one_refused_at_its_turn_is_kept(tmp_path: Path) -> None:
     """A folder can turn into a link while an earlier prompt is open."""
 
@@ -1348,7 +1405,7 @@ def test_a_planned_jobs_folder_counts_as_in_use_though_it_is_not_on_disk(
     assert not cleanup.folder_used_by_another_job(folder, together={planned.id})
 
 
-@needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 def test_a_failed_retry_puts_the_files_mode_back(tmp_path: Path) -> None:
     folder = tmp_path / "read_only_dir"
     folder.mkdir()
@@ -1368,11 +1425,12 @@ def test_a_failed_retry_puts_the_files_mode_back(tmp_path: Path) -> None:
     assert mode == 0o444
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and links")
+@pytest.mark.usefixtures("file_symlinks")
 def test_a_link_that_cannot_be_deleted_leaves_its_target_alone(tmp_path: Path) -> None:
     target = tmp_path / "shared.usp"
     target.write_text("x", encoding="utf-8")
     target.chmod(0o600)
+    original_mode = stat.S_IMODE(target.stat().st_mode)
     link = tmp_path / "job" / "shared.usp"
     link.parent.mkdir()
     link.symlink_to(target)
@@ -1382,7 +1440,7 @@ def test_a_link_that_cannot_be_deleted_leaves_its_target_alone(tmp_path: Path) -
         cleanup_module._force_writable_and_retry(os.unlink, str(link), error)
 
     assert raised.value is error
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(target.stat().st_mode) == original_mode
     assert link.is_symlink()
 
 
@@ -1615,11 +1673,14 @@ def test_a_project_opened_again_has_no_waiting_removals(tmp_path: Path) -> None:
     assert job.id in reopened.jobs
 
 
+@pytest.mark.parametrize("use_link", [False, True])
 def test_jobs_in_another_jobs_folder_indexes_paths_linearly_and_preserves_overlap_semantics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_link: bool, request: pytest.FixtureRequest
 ) -> None:
     """Folder-overlap checks avoid O(N x M) Path.is_relative_to scans and keep exact path rules."""
 
+    if use_link:
+        request.getfixturevalue("folder_symlinks")
     service, document = _project(tmp_path)
     root = document.project_root / "files" / "pristine_relaxation"
     root.mkdir(parents=True)
@@ -1651,10 +1712,12 @@ def test_jobs_in_another_jobs_folder_indexes_paths_linearly_and_preserves_overla
     directories[parent_job.label] = parent_dir
     directories[child_job.label] = child_dir
 
-    # Symlink alias pointing to relax_2's folder.
+    # A separate job owns the same folder, directly or through a symlink.
     alias_job = _job(service, document, "alias_of_2")
-    alias_dir = root / "alias_of_2"
-    alias_dir.symlink_to(directories[disjoint[1].label], target_is_directory=True)
+    alias_dir = directories[disjoint[1].label]
+    if use_link:
+        alias_dir = root / "alias_of_2"
+        alias_dir.symlink_to(directories[disjoint[1].label], target_is_directory=True)
     directories[alias_job.label] = alias_dir
 
     # Unbound DEFINED cutoff job in cutoff_300: must not block exact match on cutoff_300,

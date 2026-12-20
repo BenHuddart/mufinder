@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
@@ -39,7 +41,7 @@ def test_name_is_the_folder_without_its_suffix(qapp, path: str, name: str, folde
     button = RecentProjectButton(path)
 
     assert _line(button, "recentProjectName").text() == name
-    assert _line(button, "recentProjectFolder").text() == folder
+    assert _line(button, "recentProjectFolder").text() == str(Path(folder).absolute())
     assert button.toolTip() == path
     assert button.accessibleName() == f"Open recent project {name}"
 
@@ -47,6 +49,7 @@ def test_name_is_the_folder_without_its_suffix(qapp, path: str, name: str, folde
 def test_a_relative_or_home_path_still_names_a_real_folder(qapp, monkeypatch, tmp_path) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
 
     relative = RecentProjectButton("rel.mufinder")
     home = RecentProjectButton("~/studies/rel.mufinder")
@@ -71,9 +74,9 @@ def test_folder_line_elides_in_the_middle_and_keeps_both_ends(qapp) -> None:
 
     shown = _line(button, "recentProjectFolder").displayed_text()
 
-    assert shown != folder
+    assert shown != str(Path(folder).absolute())
     assert "…" in shown
-    assert shown.startswith("/start")
+    assert shown.startswith(str(Path("/start").absolute()))
     assert shown.endswith("path")
     holder.close()
 

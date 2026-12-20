@@ -38,6 +38,9 @@ Application shell
   in its tooltip). The project navigator and the ``Job Dashboard`` appear once a
   project is open, and keyboard focus starts in the navigator (in the page
   while the navigator is hidden).
+- On Windows, the project folder name including ``.mufinder`` must fit in 255
+  UTF-16 code units. Choose a short location to leave room for job folders and
+  files on systems that limit the length of the full path.
 - The ``File`` menu creates (``New project…``), opens (``Open project…``),
   reopens (``Open recent``) and saves (``Save project``) projects, and holds
   ``Import CASTEP relaxations…`` and ``Remove imported relaxations…`` (see

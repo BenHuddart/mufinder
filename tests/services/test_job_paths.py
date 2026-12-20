@@ -378,7 +378,10 @@ def test_job_output_files_preserves_standard_suffix_order_and_reexports(tmp_path
     ]
 
 
-def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(tmp_path: Path) -> None:
+@pytest.mark.parametrize("on_disk", [False, True], ids=["missing", "distinct-folders"])
+def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(
+    tmp_path: Path, request: pytest.FixtureRequest, on_disk: bool
+) -> None:
     """Only when that folder exists; otherwise it is trimmed as it always was."""
 
     job = Job(
@@ -402,8 +405,11 @@ def test_a_seed_with_stray_spaces_names_the_folder_written_with_them(tmp_path: P
     charge = tmp_path / "files" / "muon" / "positivemuon"
 
     resolve = lambda: job_output_directory(document, job, quantum_seed_name=_no_quantum_seed)  # noqa: E731
-    assert resolve() == charge / "seed"
+    if not on_disk:
+        assert resolve() == charge / "seed"
+        return
 
+    request.getfixturevalue("distinct_trailing_space_folders")
     (charge / "seed ").mkdir(parents=True)
     (charge / "seed").mkdir()
 
@@ -449,6 +455,7 @@ def test_a_folder_outside_the_projects_job_tree_is_refused(tmp_path: Path) -> No
     assert job_directory_refusal(project, None, outside) is not None
 
 
+@pytest.mark.usefixtures("folder_symlinks")
 def test_a_link_is_refused_wherever_it_points(tmp_path: Path) -> None:
     from mufinder.services.job_paths import job_directory_refusal
 
@@ -475,9 +482,11 @@ class TestLinksBelowFiles:
         root, charge = self._charge(tmp_path)
         (charge / "job").mkdir()
 
+        assert job_directory_on_disk(root, charge / "never_written") is False
         assert job_directory_link(root, charge / "job") is None
         assert job_directory_refusal(root, None, charge / "job") is None
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_in_a_parent_that_stays_inside_the_project_is_found(
         self, tmp_path: Path
     ) -> None:
@@ -489,6 +498,7 @@ class TestLinksBelowFiles:
         reason = job_directory_refusal(root, None, charge / "alias" / "job")
         assert reason is not None and "link" in reason
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_above_the_files_folder_does_not_count(self, tmp_path: Path) -> None:
         real, _charge = self._charge(tmp_path)
         alias = tmp_path / "alias"
@@ -499,6 +509,7 @@ class TestLinksBelowFiles:
         assert job_directory_link(alias, directory) is None
         assert job_directory_refusal(alias, None, directory) is None
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_path_spelled_from_outside_that_lands_inside_came_through_a_link(
         self, tmp_path: Path
     ) -> None:
@@ -515,6 +526,7 @@ class TestLinksBelowFiles:
         assert job_directory_link_refusal(root, charge / "..") is None
         assert job_directory_refusal(root, None, charge / "..") is not None
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_saved_path_by_another_spelling_of_the_project_has_no_link(
         self, tmp_path: Path
     ) -> None:
@@ -536,15 +548,13 @@ class TestLinksBelowFiles:
         assert job_directory_link(root, elsewhere) is None
         assert job_directory_on_disk(root, elsewhere) is False
 
-    def test_a_dangling_link_counts_as_on_disk_and_a_plain_missing_folder_does_not(
-        self, tmp_path: Path
-    ) -> None:
+    @pytest.mark.usefixtures("folder_symlinks")
+    def test_a_dangling_link_counts_as_on_disk(self, tmp_path: Path) -> None:
         root, charge = self._charge(tmp_path)
         (charge / "dangling").symlink_to(charge / "gone", target_is_directory=True)
 
         assert job_directory_on_disk(root, charge / "dangling") is True
         assert job_directory_on_disk(root, charge / "dangling" / "inner") is True
-        assert job_directory_on_disk(root, charge / "never_written") is False
 
 
 class TestAMuonRelaxationsPlace:
@@ -598,11 +608,12 @@ class TestALinkCycle:
 
         assert resolved_path(tmp_path / "loop") == tmp_path / "loop"
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_it_is_refused_rather_than_raising(self, tmp_path: Path) -> None:
         charge = tmp_path / "files" / "muon_relaxation" / "positivemuon"
         charge.mkdir(parents=True)
         loop = charge / "loop"
-        loop.symlink_to(loop)
+        loop.symlink_to(loop, target_is_directory=True)
 
         assert resolved_path(loop).name == "loop"
         assert job_directory_on_disk(tmp_path, loop) is True
@@ -653,6 +664,7 @@ class TestAMisplacedFolder:
         assert job_directory_misplaced(tmp_path, job, tmp_path.parent / "elsewhere") is True
         assert job_directory_misplaced(tmp_path, job, tmp_path / "files" / "uep" / "job") is True
 
+    @pytest.mark.usefixtures("folder_symlinks")
     def test_a_link_is_not_misplaced(self, tmp_path: Path) -> None:
         charge = tmp_path / "files" / "muon_relaxation" / "positivemuon"
         charge.mkdir(parents=True)
@@ -669,14 +681,14 @@ def test_free_job_seed_skips_names_on_disk_and_reserved_names(tmp_path: Path) ->
     assert free_job_seed("other", tmp_path, reserved={"other"}) == "other_2"
 
 
-def test_free_job_seed_bounds_overlong_collision_suffixes(tmp_path: Path) -> None:
+def test_free_job_seed_bounds_overlong_collision_suffixes(long_tmp_path: Path) -> None:
     from mufinder.workflow.naming import MAX_JOB_NAME_LENGTH, validate_job_folder_name
 
     long_seed = "hyperfine_" + "s" * (MAX_JOB_NAME_LENGTH - len("hyperfine_"))
-    (tmp_path / long_seed).mkdir()
+    (long_tmp_path / long_seed).mkdir()
 
-    second = free_job_seed(long_seed, tmp_path)
-    third = free_job_seed(long_seed, tmp_path, reserved={second})
+    second = free_job_seed(long_seed, long_tmp_path)
+    third = free_job_seed(long_seed, long_tmp_path, reserved={second})
 
     assert second != long_seed
     assert third not in {long_seed, second}

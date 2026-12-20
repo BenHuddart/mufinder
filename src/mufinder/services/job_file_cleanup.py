@@ -910,8 +910,8 @@ class JobFileCleanup:
         """Return each job with the folder it uses, resolved, planned jobs included.
 
         A saved name leading out of its place (``..`` reads as a whole workflow's folder)
-        says nothing about who uses what, so that job is left out. A link really does point
-        where it points, so a job behind one stays in.
+        says nothing about who uses what, so that job is left out. A link or a
+        trailing-space alias still counts as use of the resolved folder.
         """
 
         document = self._document_getter()
@@ -923,7 +923,7 @@ class JobFileCleanup:
             if directory is None:
                 continue
             if job_directory_refusal(
-                document.project_root, job, directory
+                document.project_root, job, directory, checking_claim=True
             ) and not job_directory_link_refusal(document.project_root, directory):
                 continue
             folders.append((job, resolved_path(directory)))

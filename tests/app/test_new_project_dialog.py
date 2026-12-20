@@ -94,7 +94,12 @@ def test_a_file_in_the_way_is_refused(tmp_path: Path) -> None:
     [
         ("", "Choose a location."),
         ("relative/place", "The location must be a full path."),
-        ("~nosuchuserxyz/place", "The location must be a full path."),
+        (
+            "~nosuchuserxyz/place",
+            "The location is not an existing folder."
+            if os.path.isabs(os.path.expanduser("~nosuchuserxyz/place"))
+            else "The location must be a full path.",
+        ),
     ],
 )
 def test_an_unusable_location_is_refused(location: str, reason: str) -> None:
@@ -183,10 +188,10 @@ def _not_empty(location: Path, name: str) -> None:
     ids=["spaces", "one-long-word"],
 )
 def test_the_dialog_grows_with_a_wrapped_reason_and_leaves_the_fields_alone(
-    tmp_path: Path, name: str
+    long_tmp_path: Path, name: str
 ) -> None:
-    _not_empty(tmp_path, name.strip())
-    dialog = _shown(_dialog(tmp_path))
+    _not_empty(long_tmp_path, name.strip())
+    dialog = _shown(_dialog(long_tmp_path, "short"))
     height = dialog.height()
     width = dialog.width()
     field_height = dialog._name_edit.height()

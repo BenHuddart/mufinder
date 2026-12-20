@@ -998,6 +998,11 @@ Every route that continues a job uses this comparison.
   checkpoint but other files in its folder (retrieved output) is confirmed
   with ``Start again`` or ``Cancel`` before they are cleared, as is any job run
   locally when the job that last ran in its folder ran on a cluster.
+  When two jobs in the same folder have identical latest run timestamps,
+  either can be selected as the last job. If one ran on a cluster, check the
+  folder and back up any output you need before resubmitting. The continuation
+  offer and the warning about clearing retrieved output can depend on which
+  job is selected.
 - ``ContinueRelaxationDialog`` makes only the listed settings editable
   (``ParameterDialog``'s ``editable_names``, which also keeps the others out of
   ``+ Add parameter``) and explains why changing a locked setting needs a

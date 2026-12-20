@@ -717,7 +717,7 @@ def test_castep_setup_dialog_saves_paths_as_they_are_edited(
     assert settings.value(CASTEP_EXECUTABLE_KEY, "", str) == "/opt/castep/bin/castep"
     assert dialog.changes_saved is True
 
-    launcher = tmp_path / "mpirun"
+    launcher = tmp_path / ("mpirun.EXE" if os.name == "nt" else "mpirun")
     launcher.write_text("#!/bin/sh\n", encoding="utf-8")
     launcher.chmod(0o755)
     dialog._mpirun_edit.setText(str(launcher))
@@ -780,7 +780,7 @@ def test_castep_setup_dialog_saves_a_browsed_or_detected_path(
 ) -> None:
     settings = _FakeSettings()
     dialog = CastepSetupDialog(settings=settings)
-    launcher = tmp_path / "mpirun"
+    launcher = tmp_path / ("mpirun.EXE" if os.name == "nt" else "mpirun")
     launcher.write_text("#!/bin/sh\n", encoding="utf-8")
     launcher.chmod(0o755)
     monkeypatch.setattr(

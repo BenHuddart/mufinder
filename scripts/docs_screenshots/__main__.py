@@ -32,7 +32,7 @@ from .workers import DONE_FILE_OPTION, record_done, render_shares
 
 SCRIPT = Path(__file__).resolve().parents[1] / "render_docs_screenshots.py"
 DEFAULT_OUTPUT = SCRIPT.parents[1] / "docs" / "_generated" / "screenshots"
-DEFAULT_JOBS = min(4, os.cpu_count() or 1)
+DEFAULT_JOBS = 1 if os.name == "nt" else min(4, os.cpu_count() or 1)
 # The slowest scene takes about 15 s and a worker's first scene of a project
 # also builds it; a slow CI runner takes a few times longer.
 DEFAULT_SCENE_TIMEOUT_S = 300.0

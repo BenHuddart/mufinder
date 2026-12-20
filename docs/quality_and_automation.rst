@@ -46,6 +46,30 @@ Every merge requires full CI on the current pull request head, including all tes
 and screenshot shards and the combined coverage gate. After a push, check the new
 commit. If CI is unavailable or incomplete, leave the pull request open.
 
+Windows development
+-------------------
+
+Use native 64-bit Windows Python 3.12, Git, uv and the Visual Studio Build
+Tools with the C++ desktop workload and Windows SDK. The scientific extras
+install NumPy but omit muLFC on Windows. Build the same version as the Windows
+release after each exact sync. From PowerShell in the checkout run::
+
+    uv sync --locked --python 3.12 --extra dev --extra scientific-backends
+    uv pip install --python .venv/Scripts/python.exe git+https://github.com/bonfus/muLFC.git@v0.0.4
+    .venv/Scripts/python.exe -c "import lfclib, mulfc, muesr"
+
+Use GNU Make with POSIX find and Bash on the path. Keep the checkout and
+Windows temporary directory short. On systems with the 260-character path
+limit, allow room for pytest's worker and test folders, nested project
+entities and temporary files for atomic saves. Aim for a private Windows
+``TEMP`` and ``TMP`` path of 30 characters or fewer. A deep temporary directory
+can cause a save to fail even when the project folder itself fits.
+
+Run the targets below with the Windows interpreter, including when Make runs
+under WSL. In a WSL shell in the mounted checkout use
+``make PYTHON=.venv/Scripts/python.exe test PYTEST_WORKERS=2``. Use a desktop
+session with working OpenGL for the documentation render.
+
 Local commands
 --------------
 
@@ -56,6 +80,7 @@ README, the pull-request template and CI refer to its targets. Pass
 - ``make install`` installs MuFinder editable with the ``dev`` and
   ``scientific-backends`` extras, both of which the test suite needs.
   ``uv sync --extra dev --extra scientific-backends`` is equivalent.
+  On Windows both need the extra muLFC step in `Windows development`_.
 - ``make test`` runs the full suite (excluding tests marked ``screenshots``,
   matching ``make test-shard``) with the 85 percent coverage gate on four
   ``pytest-xdist`` workers using ``--dist loadscope``. Run it in the foreground
@@ -79,6 +104,10 @@ README, the pull-request template and CI refer to its targets. Pass
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
   runs the targeted execution checks listed below. Use ``make test-fast
   FILES="tests/science/test_supercell.py"`` to select specific files.
+  Where Bash is available, the shell template and cluster keyword tests pass
+  both packaged templates and rendered scripts to ``bash -n`` on standard input
+  as UTF-8 bytes with LF line endings. This keeps Windows checkout paths and
+  output newline translation out of the syntax check.
 - ``make harness`` runs the AST- and filesystem-only agent-harness structural
   and test-policy checks (``tests/test_agent_harness.py``, completing in under
   1.5 s without importing ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
@@ -261,6 +290,18 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   workers poll every 50 ms, forwarding relays poll every 20 ms and shutdown
   checks that the listener, channel and forwarding threads exited.
 
+Portable filesystem tests
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the ``file_symlinks`` or ``folder_symlinks`` fixture only for cases that
+create that kind of link. Each probes creation under ``tmp_path`` with the
+current privileges. Use ``distinct_trailing_space_folders`` when a folder and
+a name with a final space must coexist. Keep ordinary paths in independent cases. Use
+``folder_write_denied`` when a real read-only folder must prevent changes.
+For error reporting, ``tests.support.filesystem.unreadable`` uses mode denial
+where effective and otherwise refuses one operation on the chosen path.
+``refuse_path`` supplies a specific filesystem error without changing permissions.
+
 Test cost
 ~~~~~~~~~
 
@@ -269,6 +310,10 @@ Test cost
 - A regression test goes at the lowest layer that reproduces the bug. A widget
   or main-window test is for a bug in the wiring itself: a signal not
   connected, a control not updated, a confirmation not shown.
+- For tests writing maximum-length or legacy seeds, ``long_tmp_path`` gives
+  the resolved pytest directory an extended-length prefix on Windows. This
+  keeps the full seed and file names under deep temporary directories without
+  changing system settings. Use ``tmp_path`` for ordinary path handling.
 - For a test of one convergence page, ``standalone_sweep`` in
   ``tests/support/convergence_sweeps.py`` connects the real widget and
   controller to a fresh project, recording requests to the surrounding window
@@ -507,8 +552,8 @@ shows it with a ``figure`` directive whose path is relative to the page, for
 example ``../_generated/screenshots/<name>.webp`` from a page in
 ``docs/user_guide/``.
 
-The renderer needs no display: Qt draws on its ``offscreen`` platform at twice
-the logical size, and VTK renders through EGL. pyvistaqt's ``QtInteractor``
+Qt draws on its ``offscreen`` platform at twice the logical size. VTK uses
+native Windows OpenGL on Windows and EGL elsewhere. pyvistaqt's ``QtInteractor``
 needs a native window, so the renderer gives the 3D viewers an off-screen
 PyVista plotter that paints its frame instead. Settings and app data go to a
 temporary directory, so a local run leaves the developer's own MuFinder
@@ -550,7 +595,9 @@ The package
 - ``watchdog.py`` gives each scene a time limit (``scene_deadline``). A scene
   that runs past it ends the renderer with exit status 3: stderr names the
   scene and holds the stack of every thread, and the renderer's scratch
-  directory is removed first. A hang that holds the GIL is caught 30 seconds
+  directory is cleaned up first. If an open file blocks renaming the scratch
+  directory, cleanup retries between writes before attempting to remove it
+  in place. A hang that holds the GIL is caught 30 seconds
   later by ``faulthandler``, which dumps the same stacks under a ``Timeout``
   heading and leaves the scratch directory behind. It imports no Qt, so tests
   import it directly.
@@ -558,12 +605,13 @@ The package
   one. Each worker lists the scenes it has written in a file the parent reads.
   A worker that exits non-zero is reported on stderr with its exit status
   (the signal's name when a signal ended it), the scenes of its share, the
-  scene it was on and the scenes it had written. A worker that a crash signal
-  ended has its unwritten scenes re-run once in a fresh process, started as
-  soon as the crash is seen, and the render fails only if that re-run fails
-  too. A worker that exits with a status of its own (a scene raised or ran
-  past its limit), or that ``SIGINT`` or ``SIGTERM`` stopped, fails the render
-  at once.
+  scene it was on and the scenes it had written. After a POSIX crash signal
+  or a Windows access violation (``0xC0000005``), a fresh worker immediately
+  retries only the unwritten scenes, once, while other workers continue.
+  A crash after all scenes were written needs no retry. A second crash with
+  scenes still unwritten or an ordinary error exit (a scene raised or ran past
+  its limit) fails the render. Workers stopped by ``SIGINT``, ``SIGTERM`` or
+  Windows Ctrl+C are never retried.
   Every render process enables ``faulthandler``, so a crash inside Qt prints
   the Python stack of every thread. It imports no Qt, so tests import it
   directly.
@@ -575,7 +623,7 @@ The package
   those screenshots, ``--list`` prints the names it would render, and
   ``--output`` writes somewhere other than ``docs/_generated/screenshots``.
   ``--shard K/N`` narrows the selection to the ``K``-th of ``N`` shares.
-  ``--jobs N`` (default: four, or fewer CPUs) splits the selection into ``N``
+  ``--jobs N`` (one by default on Windows, up to four CPUs elsewhere) splits the selection into ``N``
   shares the same way and renders each in a worker process, a run with names
   of its own share; ``--jobs 1`` renders in one process.
   ``--store-durations`` renders in one process and records each screenshot's

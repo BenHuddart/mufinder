@@ -11,7 +11,7 @@ was on and the scenes it had rendered. Its own stderr, which the fault handler
 writes the Python stack of a crash to, is the worker's and goes straight to
 the same stream.
 
-A worker a crash signal ended (a segmentation fault inside Qt, say) has its
+After a crash signal or a Windows access violation, a worker has its
 unrendered scenes run once more, in a fresh process started as soon as the
 crash is seen; a second failure fails the run, and a crash after the worker's
 last scene was written fails nothing. A worker that exits with a status of its
@@ -36,6 +36,8 @@ import time
 DONE_FILE_OPTION = "--done-file"
 #: Signals that stop a worker rather than crash it; its scenes are not re-run.
 STOP_SIGNALS = frozenset({signal.SIGINT, signal.SIGTERM})
+#: Windows Popen returns the unsigned exception status for an access violation.
+STATUS_ACCESS_VIOLATION = 0xC0000005
 #: How often the running workers are checked for an exit.
 POLL_INTERVAL_S = 0.2
 
@@ -72,6 +74,8 @@ def record_done(done_file: Path | None, name: str) -> None:
 def describe_exit(code: int) -> str:
     """``code`` as a person reads it: ``signal SIGSEGV (-11)`` or ``status 3``."""
 
+    if code == STATUS_ACCESS_VIOLATION:
+        return f"access violation (0x{code:08X})"
     if code < 0:
         try:
             name = signal.Signals(-code).name
@@ -84,7 +88,7 @@ def describe_exit(code: int) -> str:
 def render_shares(shares: Sequence[Sequence[str]], command: Sequence[str]) -> bool:
     """Render each share in a worker running ``command`` with its names; ``True`` if all succeed.
 
-    A worker a crash signal ends has its unrendered scenes re-run once.
+    A crashed worker has its unrendered scenes re-run once.
     """
 
     with tempfile.TemporaryDirectory(prefix="mufinder-screenshot-workers-") as scratch:
@@ -112,9 +116,10 @@ def render_shares(shares: Sequence[Sequence[str]], command: Sequence[str]) -> bo
                     continue
                 _report(worker, code)
                 unrendered = worker.unrendered()
-                if not unrendered and code < 0:
+                abnormal_exit = code < 0 or code == STATUS_ACCESS_VIOLATION
+                if not unrendered and abnormal_exit:
                     _say("  Every scene in its share was written first; nothing to re-run.")
-                elif code > 0 or -code in STOP_SIGNALS or worker.is_rerun:
+                elif not abnormal_exit or -code in STOP_SIGNALS or worker.is_rerun:
                     succeeded = False
                 else:
                     _say(
