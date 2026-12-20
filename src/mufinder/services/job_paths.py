@@ -29,7 +29,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Job
 from mufinder.domain.workflows import (
     DEFINITION_JOB_MAPPINGS,
     JOB_IDS_BY_LABEL,
@@ -487,15 +487,22 @@ def folder_seed_owners(
     return {key: unique_input_owner(group) for key, group in groups.items()}
 
 
-def conflicting_relaxation_outputs(document: ProjectDocument) -> dict[str, set[UUID]]:
+def conflicting_relaxation_outputs(
+    document: ProjectDocument,
+    *,
+    latest_runs: Mapping[UUID, CalculationRun] | None = None,
+) -> dict[str, set[UUID]]:
     """Map each multiply claimed CASTEP output to the jobs excluded from analysis.
 
     Only current runs compete. An earlier attempt of a job that now has a
-    separate output must not disqualify the current result.
+    separate output must not disqualify the current result. Callers that
+    already indexed :func:`~mufinder.services.job_results.latest_runs_by_job`
+    may pass ``latest_runs`` to avoid scanning ``document.runs`` again.
     """
 
     claims: dict[str, dict[UUID, Job]] = {}
-    for job_id, run in latest_runs_by_job(document).items():
+    runs = latest_runs_by_job(document) if latest_runs is None else latest_runs
+    for job_id, run in runs.items():
         job = document.jobs.get(job_id)
         if job is None or not is_muon_relaxation_calc_type(job.calc_type) or run.result_id is None:
             continue

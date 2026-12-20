@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
-from mufinder.domain.enums import JobStatus
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    muon_charge_state_prefix,
+)
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.services.job_paths import conflicting_relaxation_outputs
+from mufinder.services.job_results import latest_runs_by_job, total_energy_for_job
 from mufinder.services.muon_sites_summary import (
     analysis_workspace_created_record,
     build_muon_sites_summary_snapshot,
@@ -32,9 +39,12 @@ from mufinder.services.analysis_workspaces import (
     find_analysis_workspace,
     set_analysis_workspaces,
 )
+from mufinder.services.project_summary import muon_relaxation_row_jobs
+from mufinder.services.source_candidates import completed_muon_relaxation_sources
 from tests.support.muon_sites import (
     host_project,
     MUONIUM_RELAXATION_CALC_TYPE,
+    POSITIVE_RELAXATION_CALC_TYPE,
     ClusterSpec,
     add_relaxed_muon_site,
     clustered_workspace,
@@ -467,3 +477,283 @@ def test_empty_states_stops_early_after_first_usable_relaxation(
     assert states[POSITIVE_MUON_CHARGE_STATE].route == "muon_analysis"
     assert calls == 1
     assert muon_sites_summary_empty_states(doc, ()) == {}
+
+
+def _register_completed_relaxation_rows(
+    service,
+    doc,
+    host,
+    specs: list[tuple[str, str, str, datetime, datetime | None, bool]],
+) -> None:
+    """Create completed relaxation rows and bind them in one host definition."""
+
+    rows: list[dict[str, object]] = []
+    job_ids_by_label: dict[str, str] = {}
+    for idx, (label, charge_state, output_file, created_at, submitted_at, converged) in enumerate(
+        specs
+    ):
+        calc_type = (
+            MUONIUM_RELAXATION_CALC_TYPE
+            if charge_state == MUONIUM_CHARGE_STATE
+            else POSITIVE_RELAXATION_CALC_TYPE
+        )
+        site = add_relaxed_muon_site(
+            doc, label=label, charge_calc_type=calc_type, total_energy=-100.0 + idx
+        )
+        site.source_structure_id = host.id
+        job = doc.jobs[relaxation_job_id(doc, site)]
+        job.created_at = created_at
+        job.submitted_at = submitted_at
+        run = doc.runs[site.relaxation_run_id]
+        run.convergence_achieved = converged
+        assert run.result_id is not None
+        result = doc.results[run.result_id]
+        result.data["muon_final_fractional_position_host"] = [0.25, 0.25, 0.25]
+        result.output_files = [output_file]
+        rows.append(
+            {
+                "site_id": str(site.id),
+                "label": site.label,
+                "initial_fractional_position": list(site.initial_fractional_position),
+                "charge_state": charge_state,
+            }
+        )
+        job_ids_by_label[f"{muon_charge_state_prefix(charge_state)}:{site.label}"] = str(job.id)
+    service.register_muon_relaxation_definition(
+        doc,
+        input_structure_id=host.id,
+        parameters={"rows": rows},
+        output_directory=doc.project_root / "files" / "muon_relaxation",
+        job_ids_by_label=job_ids_by_label,
+    )
+
+
+def _analysis_sources_for_host(doc) -> list:
+    host_id = doc.project.host_structure_id
+    rows = [
+        row
+        for definition in doc.calculations.values()
+        if definition.workflow_stage == WorkflowStage.MUON_RELAXATION
+        and host_id in definition.input_structure_ids
+        for row in muon_relaxation_row_jobs(doc, definition)
+    ]
+    latest = latest_runs_by_job(doc)
+    return completed_muon_relaxation_sources(
+        doc,
+        rows,
+        run_for_job=latest.get,
+        total_energy_for_job=lambda job_id: total_energy_for_job(doc, job_id),
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "second_output",
+        "first_offset_s",
+        "second_offset_s",
+        "submitted_offsets",
+        "second_converged",
+        "expected_route",
+        "expected_sources",
+        "expected_conflicts",
+    ),
+    [
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            0,
+            (None, None),
+            True,
+            "muon_relaxations",
+            0,
+            1,
+            id="tied-created-at-shared-output",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            10,
+            (20, 20),
+            True,
+            "muon_relaxations",
+            0,
+            1,
+            id="tied-submitted-at-shared-output",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            10,
+            (None, None),
+            True,
+            "muon_analysis",
+            1,
+            1,
+            id="newer-owner-shared-output",
+        ),
+        pytest.param(
+            "files/shared/seed.castep",
+            0,
+            10,
+            (None, None),
+            False,
+            "muon_relaxations",
+            0,
+            1,
+            id="newer-owner-unconverged-excludes-older",
+        ),
+        pytest.param(
+            "files/other/seed.castep",
+            0,
+            0,
+            (None, None),
+            True,
+            "muon_analysis",
+            2,
+            0,
+            id="independent-outputs",
+        ),
+    ],
+)
+def test_empty_state_respects_conflicting_relaxation_outputs_after_reload(
+    project,
+    second_output: str,
+    first_offset_s: int,
+    second_offset_s: int,
+    submitted_offsets: tuple[int | None, int | None],
+    second_converged: bool,
+    expected_route: str,
+    expected_sources: int,
+    expected_conflicts: int,
+) -> None:
+    service, doc, host = project
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    _register_completed_relaxation_rows(
+        service,
+        doc,
+        host,
+        [
+            (
+                "site_a",
+                POSITIVE_MUON_CHARGE_STATE,
+                "files/shared/seed.castep",
+                base + timedelta(seconds=first_offset_s),
+                None
+                if submitted_offsets[0] is None
+                else base + timedelta(seconds=submitted_offsets[0]),
+                True,
+            ),
+            (
+                "site_b",
+                POSITIVE_MUON_CHARGE_STATE,
+                second_output,
+                base + timedelta(seconds=second_offset_s),
+                None
+                if submitted_offsets[1] is None
+                else base + timedelta(seconds=submitted_offsets[1]),
+                second_converged,
+            ),
+        ],
+    )
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    assert len(conflicting_relaxation_outputs(reloaded)) == expected_conflicts
+    assert len(_analysis_sources_for_host(reloaded)) == expected_sources
+    empty = muon_sites_summary_empty_state(reloaded, POSITIVE_MUON_CHARGE_STATE)
+    assert empty.route == expected_route
+
+
+@pytest.mark.parametrize(
+    ("conflicted_charge", "eligible_charge"),
+    [
+        (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+        (MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE),
+    ],
+)
+def test_empty_states_applies_output_conflicts_independently_per_charge_state(
+    project, conflicted_charge: str, eligible_charge: str
+) -> None:
+    service, doc, host = project
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    _register_completed_relaxation_rows(
+        service,
+        doc,
+        host,
+        [
+            ("conf_a", conflicted_charge, "files/shared/seed.castep", base, None, True),
+            ("conf_b", conflicted_charge, "files/shared/seed.castep", base, None, True),
+            ("ok_site", eligible_charge, "files/unique/seed.castep", base, None, True),
+        ],
+    )
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+
+    sources = _analysis_sources_for_host(reloaded)
+    assert [source.charge_state for source in sources] == [eligible_charge]
+    states = muon_sites_summary_empty_states(reloaded)
+    assert states[conflicted_charge].route == "muon_relaxations"
+    assert states[eligible_charge].route == "muon_analysis"
+
+
+def test_empty_states_checks_output_conflicts_lazily_and_at_most_once(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.models import MuonSite
+    from mufinder.services import job_paths as job_paths_module
+    from mufinder.services import muon_sites_summary as summary_module
+
+    service, doc, host = project
+
+    conflict_calls = 0
+    latest_run_calls = 0
+    original_conflicts = job_paths_module.conflicting_relaxation_outputs
+    original_latest_runs = latest_runs_by_job
+
+    def counted_conflicts(document, **kwargs):
+        nonlocal conflict_calls
+        conflict_calls += 1
+        return original_conflicts(document, **kwargs)
+
+    def counted_latest_runs(document):
+        nonlocal latest_run_calls
+        latest_run_calls += 1
+        return original_latest_runs(document)
+
+    monkeypatch.setattr(summary_module, "conflicting_relaxation_outputs", counted_conflicts)
+    monkeypatch.setattr(summary_module, "latest_runs_by_job", counted_latest_runs)
+    monkeypatch.setattr(job_paths_module, "latest_runs_by_job", counted_latest_runs)
+
+    # Without any completed candidate job, neither lookup runs.
+    start = MuonSite(
+        label="staged_only",
+        status="generated",
+        source_structure_id=host.id,
+        initial_fractional_position=(0.25, 0.25, 0.25),
+    )
+    doc.sites[start.id] = start
+    no_completed = muon_sites_summary_empty_states(doc)
+    assert no_completed[POSITIVE_MUON_CHARGE_STATE].route == "muon_relaxations"
+    assert no_completed[MUONIUM_CHARGE_STATE].route == "muon_relaxations"
+    assert conflict_calls == 0
+    assert latest_run_calls == 0
+
+    # With multiple completed rows across both charge states, each lookup runs once.
+    base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    _register_completed_relaxation_rows(
+        service,
+        doc,
+        host,
+        [
+            ("pos_a", POSITIVE_MUON_CHARGE_STATE, "files/shared/pos.castep", base, None, True),
+            ("pos_b", POSITIVE_MUON_CHARGE_STATE, "files/shared/pos.castep", base, None, True),
+            ("mu_a", MUONIUM_CHARGE_STATE, "files/shared/mu.castep", base, None, True),
+            ("mu_b", MUONIUM_CHARGE_STATE, "files/shared/mu.castep", base, None, True),
+            ("mu_ok", MUONIUM_CHARGE_STATE, "files/unique/mu_ok.castep", base, None, True),
+        ],
+    )
+    states = muon_sites_summary_empty_states(doc)
+    assert states[POSITIVE_MUON_CHARGE_STATE].route == "muon_relaxations"
+    assert states[MUONIUM_CHARGE_STATE].route == "muon_analysis"
+    assert conflict_calls == 1
+    assert latest_run_calls == 1
