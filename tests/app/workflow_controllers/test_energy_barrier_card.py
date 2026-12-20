@@ -45,7 +45,7 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
-from mufinder.domain.models import CalculationDefinition, CalculationRun
+from mufinder.domain.models import CalculationDefinition, CalculationRun, next_definition_created_at
 from mufinder.services.energy_barrier_hops import energy_barrier_hop_projection
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.muon_hessians import MuonHessianLine
@@ -1033,6 +1033,7 @@ def _list_in_quantum_corrections(document, *keys: str) -> None:
     listed = CalculationDefinition(
         workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
         calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        created_at=next_definition_created_at(document.calculations.values()),
         parameters={"configuration": {"selected_sources": list(keys)}},
     )
     document.calculations[listed.id] = listed
