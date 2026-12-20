@@ -159,6 +159,11 @@ class LocalSSHServer:
                 return
             if not self.speaks_ssh:
                 with conn:
+                    # Read the client's identification before closing. Unread bytes
+                    # can reset the socket on Windows and strand the jump relay.
+                    conn.settimeout(5)
+                    with conn.makefile("rb") as stream:
+                        stream.readline(256)
                     conn.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
                 continue
             transport = paramiko.Transport(conn)
