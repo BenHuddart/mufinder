@@ -286,6 +286,18 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   workers poll every 50 ms, forwarding relays poll every 20 ms and shutdown
   checks that the listener, channel and forwarding threads exited.
 
+Portable filesystem tests
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the ``file_symlinks`` or ``folder_symlinks`` fixture only for cases that
+create that kind of link. Each probes creation under ``tmp_path`` with the
+current privileges. Use ``distinct_trailing_space_folders`` when a folder and
+a name with a final space must coexist. Keep ordinary paths in independent cases. Use
+``folder_write_denied`` when a real read-only folder must prevent changes.
+For error reporting, ``tests.support.filesystem.unreadable`` uses mode denial
+where effective and otherwise refuses one operation on the chosen path.
+``refuse_path`` supplies a specific filesystem error without changing permissions.
+
 Test cost
 ~~~~~~~~~
 

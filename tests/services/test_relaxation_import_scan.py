@@ -7,6 +7,7 @@ boundary).
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from mufinder.services.relaxation_import import (
     scan_relaxation_folder,
 )
 from mufinder.castep_io.cell_parser import parse_cell_text
+from tests.support.filesystem import refuse_path, unreadable
 from tests.support.keyword_catalogs import catalog_entry, refresh_from_catalog
 
 HOST_LATTICE = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
@@ -956,9 +958,23 @@ class TestAnyFolder:
         ["", ".", "..", ". ", ".. ", " .", " ..", "...", "mu ", " mu", "mu\t", ".hidden", "mu."],
     )
     def test_a_seed_that_cannot_name_a_folder_is_refused_with_a_reason(
-        self, tmp_path: Path, seed: str
+        self, tmp_path: Path, seed: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        write_run(tmp_path, seed)
+        if os.name == "nt" and "\t" in seed:
+            # Windows cannot create a filename containing a tab. Keep real input
+            # files and supply the unusable name at the discovery boundary.
+            from dataclasses import replace
+
+            from mufinder.services import relaxation_import
+
+            write_run(tmp_path)
+            (files,), unread = relaxation_import._discover_runs(tmp_path)
+            discovered = replace(files, seed_name=seed, relative_name=f"{seed}.castep")
+            monkeypatch.setattr(
+                relaxation_import, "_discover_runs", lambda *_: ([discovered], unread)
+            )
+        else:
+            write_run(tmp_path, seed)
 
         runs = [
             run
@@ -1004,6 +1020,7 @@ class TestAnyFolder:
 
         assert [run.seed_name for run in runs] == ["mu"]
 
+    @pytest.mark.usefixtures("file_symlinks")
     def test_a_dangling_link_does_not_end_the_scan(self, tmp_path: Path) -> None:
         write_run(tmp_path)
         (tmp_path / "gone.castep").symlink_to(tmp_path / "nowhere.castep")
@@ -1052,22 +1069,13 @@ def test_the_old_module_names_still_resolve() -> None:
     assert legacy_import_removal.plan_removal is relaxation_import_removal.plan_removal
 
 
-needs_permissions = pytest.mark.skipif(
-    os.geteuid() == 0, reason="root reads everything, whatever the mode"
-)
-
-
 class TestWhatTheScanCouldNotRead:
-    @needs_permissions
     def test_a_locked_subfolder_is_reported(self, tmp_path: Path) -> None:
         write_run(tmp_path / "open")
         locked = tmp_path / "locked"
         locked.mkdir()
-        locked.chmod(0)
-        try:
+        with unreadable(locked, os, "scandir"):
             scan = scan_relaxation_folder(tmp_path)
-        finally:
-            locked.chmod(0o755)
 
         assert [run.relative_name for run in scan.runs] == ["open/mu"]
         assert scan.unreadable == (("locked", "permission denied"),)
@@ -1075,52 +1083,40 @@ class TestWhatTheScanCouldNotRead:
             "1 location" in line and "locked (permission denied)" in line for line in scan.warnings
         )
 
-    @needs_permissions
     def test_an_unreadable_chosen_folder_says_so(self, tmp_path: Path) -> None:
         locked = tmp_path / "locked"
         locked.mkdir()
-        locked.chmod(0)
-        try:
+        with unreadable(locked, os, "scandir"):
             scan = scan_relaxation_folder(locked)
-        finally:
-            locked.chmod(0o755)
 
         assert scan.runs == ()
         assert scan.unreadable_note == "Could not read this folder: permission denied."
 
     def test_a_tree_beyond_the_path_limit_is_reported(self, tmp_path: Path) -> None:
-        name = "d" * 200
-        current = os.open(tmp_path, os.O_RDONLY)
-        try:
-            for _level in range(25):
-                os.mkdir(name, dir_fd=current)
-                deeper = os.open(name, os.O_RDONLY, dir_fd=current)
-                os.close(current)
-                current = deeper
-            handle = os.open("mu.castep", os.O_CREAT | os.O_WRONLY, dir_fd=current)
-            os.close(handle)
-        finally:
-            os.close(current)
+        if {os.open, os.mkdir} <= os.supports_dir_fd:
+            name = "d" * 200
+            try:
+                _make_deep_tree(tmp_path, name)
+                scan = scan_relaxation_folder(tmp_path)
+            finally:
+                _remove_deep_tree(tmp_path, name)
+        else:
+            # Supply the walk error without creating an unremovable tree.
+            folder = tmp_path / "deep"
+            folder.mkdir()
+            with refuse_path(folder, os, "scandir", errno.ENAMETOOLONG):
+                scan = scan_relaxation_folder(tmp_path)
 
-        try:
-            scan = scan_relaxation_folder(tmp_path)
+        assert scan.runs == ()
+        assert scan.unreadable[0][1] == "the path is too long"
+        assert "the path is too long" in scan.unreadable_note
+        assert len(scan.unreadable_note) < 300
 
-            assert scan.runs == ()
-            assert scan.unreadable[0][1] == "the path is too long"
-            assert "the path is too long" in scan.unreadable_note
-            assert len(scan.unreadable_note) < 300
-        finally:
-            _remove_deep_tree(tmp_path, name)
-
-    @needs_permissions
     def test_an_unreadable_output_gives_one_plain_reason(self, tmp_path: Path) -> None:
         write_run(tmp_path)
         output = tmp_path / "mu.castep"
-        output.chmod(0)
-        try:
+        with unreadable(output, Path, "open"):
             run = scan_relaxation_folder(tmp_path).runs[0]
-        finally:
-            output.chmod(0o644)
 
         assert "Could not read mu.castep: permission denied." in run.blockers
         everything = " ".join((*run.blockers, *run.warnings))
@@ -1128,15 +1124,11 @@ class TestWhatTheScanCouldNotRead:
         assert str(tmp_path) not in everything
         assert "charge state" not in everything
 
-    @needs_permissions
     def test_an_unreadable_cell_gives_a_plain_reason(self, tmp_path: Path) -> None:
         write_run(tmp_path)
         cell = tmp_path / "mu.cell"
-        cell.chmod(0)
-        try:
+        with unreadable(cell, Path, "open"):
             run = scan_relaxation_folder(tmp_path).runs[0]
-        finally:
-            cell.chmod(0o644)
 
         everything = " ".join((*run.blockers, *run.warnings))
         assert "Could not read mu.cell: permission denied." in everything
@@ -1144,12 +1136,27 @@ class TestWhatTheScanCouldNotRead:
         assert str(tmp_path) not in everything
 
 
+def _make_deep_tree(tmp_path: Path, name: str) -> None:
+    current = os.open(tmp_path, os.O_RDONLY)
+    try:
+        for _level in range(25):
+            os.mkdir(name, dir_fd=current)
+            deeper = os.open(name, os.O_RDONLY, dir_fd=current)
+            os.close(current)
+            current = deeper
+        handle = os.open("mu.castep", os.O_CREAT | os.O_WRONLY, dir_fd=current)
+        os.close(handle)
+    finally:
+        os.close(current)
+
+
 def _remove_deep_tree(root: Path, name: str) -> None:
     """Remove a tree too deep for a path to reach, working down by file descriptor."""
 
     import shutil
 
-    shutil.rmtree(root / name)
+    if (root / name).exists():
+        shutil.rmtree(root / name)
 
 
 class TestChargeWording:

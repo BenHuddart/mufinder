@@ -1335,8 +1335,21 @@ def test_standalone_orphaned_result_without_job_is_removable(tmp_path: Path) -> 
     assert result.id not in document.results
 
 
+def _refuse_output_folder(
+    folder: Path, outside: Path, folder_symlink_error: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the controller's handling of a refused folder even without link privileges."""
+
+    if folder_symlink_error:
+        is_link = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda path: path == folder or is_link(path))
+    else:
+        folder.rename(outside)
+        folder.symlink_to(outside, target_is_directory=True)
+
+
 def test_refused_older_job_cleanup_preserves_older_job_and_result_when_removing_both_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder_symlink_error: str | None
 ) -> None:
     from dataclasses import replace
     from datetime import timedelta
@@ -1366,14 +1379,9 @@ def test_refused_older_job_cleanup_preserves_older_job_and_result_when_removing_
     document.runs[old_run.id] = old_run
     document.results[old_result.id] = old_result
 
-    # Replace the older job's folder with a symlink pointing outside so file cleanup fails.
-    outside = tmp_path / "external_dir"
-    outside.mkdir()
-    old_dir = output_root / old_job.label
-    for child in list(old_dir.iterdir()):
-        child.unlink()
-    old_dir.rmdir()
-    old_dir.symlink_to(outside)
+    _refuse_output_folder(
+        output_root / old_job.label, tmp_path / "external_dir", folder_symlink_error, monkeypatch
+    )
 
     # Newer active definition that also lists the same site as an unsubmitted ready row.
     active_def = controller.register_definition(
@@ -1606,7 +1614,7 @@ def test_removal_items_reuses_one_listing_for_bulk_removal(
 
 
 def test_result_linked_only_via_run_result_id_owns_its_job_and_is_preserved_on_refused_cleanup(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder_symlink_error: str | None
 ) -> None:
     from dataclasses import replace
 
@@ -1629,15 +1637,11 @@ def test_result_linked_only_via_run_result_id_owns_its_job_and_is_preserved_on_r
     document.results[result.id] = result
 
     # Make the source relaxation ineligible so the completed result is shown as an orphan row,
-    # and replace its folder with a symlink so file cleanup refuses removal.
+    # and make file cleanup refuse removal.
     document.jobs[relaxation_job_id(document, document.sites[UUID(key)])].status = JobStatus.DEFINED
-    outside = tmp_path / "external_dir"
-    outside.mkdir()
-    job_dir = output_root / job.label
-    for child in list(job_dir.iterdir()):
-        child.unlink()
-    job_dir.rmdir()
-    job_dir.symlink_to(outside)
+    _refuse_output_folder(
+        output_root / job.label, tmp_path / "external_dir", folder_symlink_error, monkeypatch
+    )
 
     controller.refresh_view()
     (orphan,) = view.sources[-1]

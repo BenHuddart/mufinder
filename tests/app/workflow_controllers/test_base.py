@@ -1022,11 +1022,11 @@ def test_plan_new_job_snapshots_folder_ownership_once_per_submission(
     assert (folder_scans, unbound_scans) == (2, 2)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks require privileges on Windows")
+@pytest.mark.usefixtures("folder_symlinks")
 def test_plan_new_job_avoids_symlink_alias_collision_within_one_batch(tmp_path: Path) -> None:
     controller, _document, root, _jobs = _folder_controller(tmp_path)
     (root / "real").mkdir(parents=True)
-    (root / "alias").symlink_to(root / "real")
+    (root / "alias").symlink_to(root / "real", target_is_directory=True)
 
     first = _planned_folder(controller, _spec("alias"), root, "row_a")
     second = _planned_folder(controller, _spec("real"), root, "row_b")
@@ -1037,7 +1037,7 @@ def test_plan_new_job_avoids_symlink_alias_collision_within_one_batch(tmp_path: 
 
     # Reverse order with a dangling symlink also avoids colliding on the resolved target.
     controller.clear_planned()
-    (root / "dangling").symlink_to(root / "future_target")
+    (root / "dangling").symlink_to(root / "future_target", target_is_directory=True)
     planned_target = _planned_folder(controller, _spec("future_target"), root, "row_c")
     planned_alias = _planned_folder(controller, _spec("dangling"), root, "row_d")
 

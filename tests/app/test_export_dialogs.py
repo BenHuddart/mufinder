@@ -245,17 +245,12 @@ def test_write_export_creates_the_folder_before_writing(qapp, monkeypatch, tmp_p
     assert messages.information == messages.warning == []
 
 
-def _read_only_folder(tmp_path: Path) -> Path:
-    folder = tmp_path / "read_only"
-    folder.mkdir()
-    folder.chmod(0o555)
-    return folder
-
-
 @pytest.mark.parametrize("cause", ["file-in-the-way", "no-permission"])
 def test_an_export_whose_folder_cannot_be_created_reports_why(
     qapp, monkeypatch, tmp_path: Path, cause: str
 ) -> None:
+    from tests.support.filesystem import refuse_path
+
     messages = _Messages(monkeypatch)
     if cause == "file-in-the-way":
         blocker = tmp_path / "not_a_folder"
@@ -263,16 +258,17 @@ def test_an_export_whose_folder_cannot_be_created_reports_why(
         target = blocker / "sub" / "out.cif"
         expected = f"Could not save 'out.cif': {blocker} is a file, not a folder."
     else:
-        read_only = _read_only_folder(tmp_path)
+        read_only = tmp_path / "read_only"
+        read_only.mkdir()
         target = read_only / "new" / "out.cif"
         expected = f"Could not save 'out.cif' in {target.parent}: permission denied."
     _patch_save_dialog(monkeypatch, str(target), CIF_FORMAT.filter)
 
-    try:
+    if cause == "no-permission":
+        with refuse_path(target.parent, Path, "mkdir"):
+            assert export_relaxed_structure(None, _export(), CIF_FORMAT) is None
+    else:
         assert export_relaxed_structure(None, _export(), CIF_FORMAT) is None
-    finally:
-        if cause == "no-permission":
-            read_only.chmod(0o755)
 
     assert messages.information == []
     assert messages.warning == [("Export failed", expected)]

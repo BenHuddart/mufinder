@@ -609,14 +609,17 @@ def test_quantum_controller_reads_the_newest_result_with_a_naive_stamp_as_utc(
     later = _store_phonon_result(document, job, {}, datetime(2026, 1, 1, 12, 0))
     _store_phonon_result(document, job, {}, datetime(2026, 1, 1, 11, 30, tzinfo=timezone.utc))
     controller = _quantum_document_controller(service, document, output_root)
-    # Read as local time at UTC+05:30, the naive 12:00 would be 06:30 UTC.
-    monkeypatch.setenv("TZ", "Asia/Kolkata")
-    time.tzset()
-    try:
+    if hasattr(time, "tzset"):
+        # Read as local time at UTC+05:30, the naive 12:00 would be 06:30 UTC.
+        try:
+            with monkeypatch.context() as patch:
+                patch.setenv("TZ", "IST-5:30")
+                time.tzset()
+                controller.refresh_view()
+        finally:
+            time.tzset()
+    else:
         controller.refresh_view()
-    finally:
-        monkeypatch.undo()
-        time.tzset()
 
     row = next(row for row in controller._view.sources[-1] if row.key == key)
     assert row.result_id == str(later.id)

@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-import os
 from pathlib import Path
 import shutil
-import sys
 import threading
 
 import pytest
@@ -29,6 +27,7 @@ from mufinder.services.relaxation_import_commit import stage_relaxation_import
 from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
 from tests.services.test_relaxation_import_scan import HOST_LATTICE, build_folder
 from tests.support.controllers import make_context, muon_host_document
+from tests.support.filesystem import unreadable
 from tests.support.qt import pump_until
 from tests.support.structures import relaxation_import_host
 
@@ -292,19 +291,13 @@ def test_a_copy_that_fails_part_way_imports_nothing(
     assert project.controller._view.collect_state() == rows_before
 
 
-_CAN_DENY_WRITES = sys.platform != "win32" and hasattr(os, "geteuid") and os.geteuid() != 0
-_needs_permissions = pytest.mark.skipif(
-    not _CAN_DENY_WRITES, reason="needs a user that read-only folders stop"
-)
-
-
 def _innermost(paths: set[str]) -> list[str]:
     return sorted(
         path for path in paths if not any(other.startswith(f"{path}/") for other in paths)
     )
 
 
-@_needs_permissions
+@pytest.mark.usefixtures("folder_write_denied")
 @pytest.mark.parametrize(
     ("locked", "after_file"),
     [
@@ -576,17 +569,13 @@ def test_removing_an_import_still_detaches_and_saves_when_reconcile_raises(
     assert "Could not reconcile the stopping sites" in caplog.text
 
 
-@_needs_permissions
 def test_a_run_file_that_cannot_be_read_is_named(project: _Project, tmp_path: Path) -> None:
     folder = build_folder(tmp_path / "runs", sites=(1, 2))
     scan = scan_relaxation_folder(folder, host_lattice=HOST_LATTICE)
-    unreadable = folder / "results" / "Host_2.castep"
+    source = folder / "results" / "Host_2.castep"
     files_before = _tree(project.document.project_root)
-    unreadable.chmod(0o000)
-    try:
+    with unreadable(source, shutil, "copy2"):
         project.controller.commit_import(scan, list(scan.importable_runs), project.host)
-    finally:
-        unreadable.chmod(0o644)
 
     assert project.messages == [
         (
