@@ -1996,6 +1996,7 @@ def test_run_supercell_editor_releases_dialogs_across_close_accept_and_error_pat
     qapp, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import gc
+    import sys
 
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtTest import QTest
@@ -2009,6 +2010,10 @@ def test_run_supercell_editor_releases_dialogs_across_close_accept_and_error_pat
         qapp.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         gc.collect()
+
+    raised: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _t, exc, _tb: raised.append(exc))
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: raised.append(args.exc_value))
 
     dialog_args = _project_with_saved_cells(tmp_path)
     saved = dialog_args["project_service"].create_workflow_supercell_asset(
@@ -2025,6 +2030,7 @@ def test_run_supercell_editor_releases_dialogs_across_close_accept_and_error_pat
 
         def _drive_cancel(dialog: SupercellEditorDialog, mode: str = action) -> int:
             dialog.show()
+            QCoreApplication.sendPostedEvents(dialog, QEvent.Type.Show)
             if mode == "escape":
                 QTest.keyClick(dialog, Qt.Key.Key_Escape)
             elif mode == "close_button":
@@ -2047,6 +2053,7 @@ def test_run_supercell_editor_releases_dialogs_across_close_accept_and_error_pat
             is None
         )
     drain()
+    assert raised == []
     assert parent.findChildren(SupercellEditorDialog) == []
 
     # Accepted select_mode returns the live dialog until consume_viewer_dialog releases it.
