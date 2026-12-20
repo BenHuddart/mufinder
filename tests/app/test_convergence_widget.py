@@ -243,8 +243,9 @@ def test_examine_button_shares_the_table_controls_row(
 
 @pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
 def test_sweep_page_fits_the_default_page_and_the_table_takes_the_spare_height(
-    qapp, widget_type: type[SweepConvergenceWidget]
+    restore_app_theme, designed_text_scale, widget_type: type[SweepConvergenceWidget]
 ) -> None:
+    qapp = designed_text_scale
     widget = widget_type()
     # The longest state of the page: the cell's warning line shown and a
     # selection in the controls row.
@@ -272,10 +273,11 @@ def test_sweep_page_fits_the_default_page_and_the_table_takes_the_spare_height(
 
 @pytest.mark.parametrize("widget_type", _SWEEP_WIDGETS)
 def test_selecting_rows_does_not_raise_sweep_page_minimum_width(
-    restore_app_theme, qapp, widget_type: type[SweepConvergenceWidget]
+    restore_app_theme, designed_text_scale, widget_type: type[SweepConvergenceWidget]
 ) -> None:
     """Selecting rows on Cutoff or K-point keeps the page's minimum width steady and unclipped."""
 
+    qapp = designed_text_scale
     widget = widget_type()
     if widget_type is CutoffConvergenceWidget:
         widget.set_form_state({"cutoff_energies": [float(300 + 20 * i) for i in range(15)]})
