@@ -6,8 +6,8 @@ imports it first. Settings and app data go to :data:`_SCRATCH`, a throwaway
 directory, so a local run never reads or writes the developer's own MuFinder
 configuration.
 
-Qt draws on its ``offscreen`` platform at twice the logical size and VTK
-renders through EGL, so the renders need no display. pyvistaqt's
+Qt draws on its ``offscreen`` platform at twice the logical size. VTK
+uses Windows OpenGL on Windows and EGL elsewhere. pyvistaqt's
 ``QtInteractor`` embeds a native render window, which the offscreen platform
 cannot host; the 3D viewers are given :class:`OffscreenInteractor` instead,
 which renders the same PyVista scene off screen and paints the frame.
@@ -28,11 +28,15 @@ import weakref
 
 # Qt, VTK and the settings directories are configured before anything imports
 # them.
-_SCRATCH = Path(tempfile.mkdtemp(prefix="mufinder-screenshots-"))
+_SCRATCH = Path(tempfile.mkdtemp(prefix="mf-"))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["PYVISTA_OFF_SCREEN"] = "true"
 os.environ["VTK_DEFAULT_RENDER_WINDOW_OFFSCREEN"] = "1"
-os.environ["VTK_DEFAULT_OPENGL_WINDOW"] = "vtkEGLRenderWindow"
+os.environ["VTK_DEFAULT_OPENGL_WINDOW"] = (
+    "vtkWin32OpenGLRenderWindow" if os.name == "nt" else "vtkEGLRenderWindow"
+)
+for _variable in ("MUFINDER_CASTEP_KEYWORDS_JSON", "MUFINDER_CASTEP_KEYWORDS_JSON_SETUP"):
+    os.environ.pop(_variable, None)
 # The screenshots are rendered at SCALE_FACTOR times their logical size, and
 # docs/conf.py (SCREENSHOT_SCALE) divides the saved pixel size by the same
 # number to give each <img> its logical width and height; the two must match,
@@ -65,7 +69,11 @@ if TYPE_CHECKING:
 
 def isolate_settings() -> None:
     """Keep the renderer out of native preferences on every platform."""
+    from mufinder import castep_setup
+
     use_temporary_settings(_SCRATCH)
+    # XDG_DATA_HOME does not redirect Qt's AppDataLocation on Windows.
+    castep_setup._app_data_directory = lambda: _SCRATCH / "data"
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -701,7 +709,7 @@ def capture_modal(app: QApplication, window: MainWindow, target: Dialog, path: P
 _PROJECT_CACHE: dict[ProjectBuilder, Path] = {}
 
 
-def project_copy(builder: ProjectBuilder, prefix: str) -> Path:
+def project_copy(builder: ProjectBuilder) -> Path:
     """A fresh copy of the project ``builder`` writes, building it on first use.
 
     A builder runs once per process; every scene that opens its project gets
@@ -712,9 +720,10 @@ def project_copy(builder: ProjectBuilder, prefix: str) -> Path:
 
     built = _PROJECT_CACHE.get(builder)
     if built is None:
-        built = builder(scratch_directory("project-"))
+        built = builder(scratch_directory("p-"))
         _PROJECT_CACHE[builder] = built
-    copy = scratch_directory(prefix) / built.name
+    # Scene names can push nested job files past the Windows path limit.
+    copy = scratch_directory("s-") / built.name
     shutil.copytree(built, copy)
     return copy
 
@@ -722,7 +731,7 @@ def project_copy(builder: ProjectBuilder, prefix: str) -> Path:
 def render(app: QApplication, scene: Scene, path: Path) -> None:
     """Open a copy of ``scene``'s project, drive it, and save its grab target to ``path``."""
 
-    project = project_copy(scene.project, f"{path.stem}-")
+    project = project_copy(scene.project)
     target = scene.target
     dashboard = isinstance(target, Dock) or (isinstance(target, Window) and target.dashboard)
     with opened(app, project, dashboard=dashboard) as window:

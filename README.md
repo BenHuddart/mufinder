@@ -81,6 +81,9 @@ uv sync --extra dev --extra scientific-backends
 # or: make install
 ```
 
+On Windows, also install the [Windows scientific backend](docs/quality_and_automation.rst#windows-development)
+after syncing. The Windows build of muLFC needs the Visual C++ build tools.
+
 The structure viewer uses the PyVista/VTK + `pyvistaqt` stack.
 
 Run the app:

@@ -46,6 +46,26 @@ Every merge requires full CI on the current pull request head, including all tes
 and screenshot shards and the combined coverage gate. After a push, check the new
 commit. If CI is unavailable or incomplete, leave the pull request open.
 
+Windows development
+-------------------
+
+Use native 64-bit Windows Python 3.12, Git, uv and the Visual Studio Build
+Tools with the C++ desktop workload and Windows SDK. The scientific extras
+install NumPy but omit muLFC on Windows. Build the same version as the Windows
+release after each exact sync. From PowerShell in the checkout run::
+
+    uv sync --locked --python 3.12 --extra dev --extra scientific-backends
+    uv pip install --python .venv/Scripts/python.exe git+https://github.com/bonfus/muLFC.git@v0.0.4
+    .venv/Scripts/python.exe -c "import lfclib, mulfc, muesr"
+
+Use GNU Make with POSIX find and Bash on the path. Keep the checkout and
+temporary directory paths short to leave room for nested job files. Run
+the targets below with the Windows interpreter, including when Make runs
+under WSL. In a WSL shell in the mounted checkout use
+``make PYTHON=.venv/Scripts/python.exe test PYTEST_WORKERS=2``. The Windows
+Python process needs a Windows temporary directory. Use a desktop session
+with working OpenGL for the documentation render.
+
 Local commands
 --------------
 
@@ -56,6 +76,7 @@ README, the pull-request template and CI refer to its targets. Pass
 - ``make install`` installs MuFinder editable with the ``dev`` and
   ``scientific-backends`` extras, both of which the test suite needs.
   ``uv sync --extra dev --extra scientific-backends`` is equivalent.
+  On Windows both need the extra muLFC step in `Windows development`_.
 - ``make test`` runs the full suite (excluding tests marked ``screenshots``,
   matching ``make test-shard``) with the 85 percent coverage gate on four
   ``pytest-xdist`` workers using ``--dist loadscope``. Run it in the foreground
@@ -511,8 +532,8 @@ shows it with a ``figure`` directive whose path is relative to the page, for
 example ``../_generated/screenshots/<name>.webp`` from a page in
 ``docs/user_guide/``.
 
-The renderer needs no display: Qt draws on its ``offscreen`` platform at twice
-the logical size, and VTK renders through EGL. pyvistaqt's ``QtInteractor``
+Qt draws on its ``offscreen`` platform at twice the logical size. VTK uses
+native Windows OpenGL on Windows and EGL elsewhere. pyvistaqt's ``QtInteractor``
 needs a native window, so the renderer gives the 3D viewers an off-screen
 PyVista plotter that paints its frame instead. Settings and app data go to a
 temporary directory, so a local run leaves the developer's own MuFinder
@@ -580,7 +601,7 @@ The package
   those screenshots, ``--list`` prints the names it would render, and
   ``--output`` writes somewhere other than ``docs/_generated/screenshots``.
   ``--shard K/N`` narrows the selection to the ``K``-th of ``N`` shares.
-  ``--jobs N`` (default: four, or fewer CPUs) splits the selection into ``N``
+  ``--jobs N`` (one by default on Windows, up to four CPUs elsewhere) splits the selection into ``N``
   shares the same way and renders each in a worker process, a run with names
   of its own share; ``--jobs 1`` renders in one process.
   ``--store-durations`` renders in one process and records each screenshot's
