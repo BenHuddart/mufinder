@@ -79,6 +79,10 @@ README, the pull-request template and CI refer to its targets. Pass
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
   runs the targeted execution checks listed below. Use ``make test-fast
   FILES="tests/science/test_supercell.py"`` to select specific files.
+  Where Bash is available, the shell template and cluster keyword tests pass
+  both packaged templates and rendered scripts to ``bash -n`` on standard input
+  as UTF-8 bytes with LF line endings. This keeps Windows checkout paths and
+  output newline translation out of the syntax check.
 - ``make harness`` runs the AST- and filesystem-only agent-harness structural
   and test-policy checks (``tests/test_agent_harness.py``, completing in under
   1.5 s without importing ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
@@ -558,12 +562,13 @@ The package
   one. Each worker lists the scenes it has written in a file the parent reads.
   A worker that exits non-zero is reported on stderr with its exit status
   (the signal's name when a signal ended it), the scenes of its share, the
-  scene it was on and the scenes it had written. A worker that a crash signal
-  ended has its unwritten scenes re-run once in a fresh process, started as
-  soon as the crash is seen, and the render fails only if that re-run fails
-  too. A worker that exits with a status of its own (a scene raised or ran
-  past its limit), or that ``SIGINT`` or ``SIGTERM`` stopped, fails the render
-  at once.
+  scene it was on and the scenes it had written. After a POSIX crash signal
+  or a Windows access violation (``0xC0000005``), a fresh worker immediately
+  retries only the unwritten scenes, once, while other workers continue.
+  A crash after all scenes were written needs no retry. A second crash with
+  scenes still unwritten or an ordinary error exit (a scene raised or ran past
+  its limit) fails the render. Workers stopped by ``SIGINT``, ``SIGTERM`` or
+  Windows Ctrl+C are never retried.
   Every render process enables ``faulthandler``, so a crash inside Qt prints
   the Python stack of every thread. It imports no Qt, so tests import it
   directly.
