@@ -15,7 +15,7 @@ PYTEST_WORKERS ?= 4
 PYTEST_ARGS ?=
 PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
 
-# Linux CI splits the suite into SHARDS groups that run on separate runners.
+# CI splits the suite into SHARDS groups that run on separate runners.
 # test-shard runs group SHARD and writes its coverage data to
 # .coverage.shard-SHARD with no report and no gate; `make coverage` combines
 # every shard's data and enforces the threshold from [tool.coverage.report].
@@ -24,8 +24,8 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
 # it does not, using contiguous `duration_based_chunks` to preserve module/class
 # locality for `--dist loadscope`. CI restores the file from its cache and passes
 # --store-durations --clean-durations, which rewrite it with this group's tests.
-# CI always passes SHARDS (four test shards, four screenshot shares); this
-# default serves local runs of test-shard and screenshots-shard alike.
+# CI passes SHARDS for four Linux shards, eight Windows shards or four
+# screenshot shares. The default serves local runs of either target.
 SHARDS ?= 4
 SHARD ?= 1
 
@@ -61,8 +61,9 @@ test-unit:
 
 # The shards skip the tests that check the documentation screenshots: CI's
 # docs-screenshots jobs render every one of them (see screenshots-shard).
+test-shard: export COVERAGE_FILE = .coverage.shard-$(SHARD)
 test-shard:
-	COVERAGE_FILE=.coverage.shard-$(SHARD) $(PYTHON) -m pytest $(PYTEST_XDIST) \
+	$(PYTHON) -m pytest $(PYTEST_XDIST) \
 		--splits $(SHARDS) --group $(SHARD) --splitting-algorithm duration_based_chunks \
 		-m "not screenshots" --cov-report= --cov-fail-under=0 $(PYTEST_ARGS)
 
