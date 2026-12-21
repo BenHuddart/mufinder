@@ -47,7 +47,7 @@ def host_structure() -> Structure:
 
 
 @pytest.fixture()
-def imported(tmp_path: Path, host_structure: Structure):
+def imported(tmp_path: Path, host_structure: Structure, request: pytest.FixtureRequest):
     """A project with one committed import batch of two relaxations."""
 
     project = Project(name="T")
@@ -56,7 +56,8 @@ def imported(tmp_path: Path, host_structure: Structure):
     document.structures[host_structure.id] = host_structure
 
     scan = scan_relaxation_folder(
-        build_folder(tmp_path / "runs", sites=(1, 2)), host_lattice=HOST_LATTICE
+        build_folder(tmp_path / "runs", sites=(1, 2), seed=getattr(request, "param", "Host")),
+        host_lattice=HOST_LATTICE,
     )
     outcome = commit_relaxation_import(
         document,
@@ -386,6 +387,23 @@ class TestRemoval:
 
         assert plan.allowed
         assert len(plan.directories) == 2
+
+    @pytest.mark.skipif(os.name == "nt", reason="Literal backslashes in POSIX seeds")
+    @pytest.mark.parametrize("imported", [r"a\b"], indirect=True)
+    def test_native_backslash_seed_needs_its_own_recorded_file(self, imported) -> None:
+        document, outcome = imported
+        item = outcome.imported[0]
+        seed = item.job_directory.name
+        result = document.results[item.result_id]
+        assert "\\" in seed and f"{seed}/{seed}.castep" in result.output_files
+        assert self._plan(document, outcome).allowed
+        for invalid in (
+            f"{seed}/other.castep",
+            f"{seed}/../{seed}.castep",
+            f"{seed}\\{seed}.castep",
+        ):
+            result.output_files = [invalid]
+            assert not self._plan(document, outcome).allowed
 
     @pytest.mark.skipif(os.name == "nt", reason="Windows import evidence on POSIX")
     @pytest.mark.parametrize(

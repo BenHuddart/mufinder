@@ -420,15 +420,16 @@ def _folder_refusal(
     return None
 
 
-def _windows_import_file(project_root: Path, directory: Path, raw: str) -> bool:
-    """Accept only a file the importer writes under its final seed, without a literal twin."""
+def _backslash_import_file(project_root: Path, directory: Path, raw: str) -> bool:
+    """Distinguish a literal POSIX seed from Windows seed-relative evidence."""
 
     seed = directory.name
-    if not seed_is_usable(seed) or ":" in seed or "\\" in seed:
+    if not seed_is_usable(seed):
         return False
-    if raw not in {
-        f"{seed}\\{seed}{suffix}" for suffix in (".castep", "-out.cell", ".cell", ".param")
-    }:
+    filenames = {f"{seed}{suffix}" for suffix in (".castep", "-out.cell", ".cell", ".param")}
+    if "\\" in seed:
+        return any(raw == f"{seed}/{filename}" for filename in filenames)
+    if ":" in seed or raw not in {f"{seed}\\{filename}" for filename in filenames}:
         return False
     if os.path.lexists(project_root / raw) or os.path.lexists(directory.parent / raw):
         return False
@@ -449,7 +450,7 @@ def _folder_recorded(document: Any, job_id: UUID, directory: Path) -> bool:
             if not name:
                 continue
             if os.name != "nt" and "\\" in name:
-                if _windows_import_file(document.project_root, directory, name):
+                if _backslash_import_file(document.project_root, directory, name):
                     return True
             elif Path(name).parts[:1] == (directory.name,):
                 return True

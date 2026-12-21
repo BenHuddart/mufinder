@@ -338,7 +338,11 @@ The muon-relaxation definition holding the rows is not a referrer. Relaxation-
 analysis workspaces do not block removal: the relaxations leave every workspace
 holding them, with applied groupings and summary pins cleared.
 
-On POSIX an imported Windows result can identify the folder by a single
+On POSIX a literal backslash in the final seed is part of both the folder
+and file names. The native record must match both exactly, separated by
+a forward slash.
+
+An imported Windows result on POSIX can identify the folder by a single
 backslash separating the final seed from its file name. The file must be
 an existing regular file named for that seed (``.castep``, ``-out.cell``,
 ``.cell`` or ``.param``). A link or a competing literal name cannot supply
