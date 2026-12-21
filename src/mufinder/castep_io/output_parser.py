@@ -68,6 +68,7 @@ _FAILURE_MARKERS = (
     re.compile(r"\bpanic\b", re.IGNORECASE),
 )
 _WARNING_RE = re.compile(r"\bWARNING\b", re.IGNORECASE)
+_EXCLAMATION_RULE_RE = re.compile(r"^!{10,}$")
 _WARNING_BOX_RULE_RE = re.compile(r"^\?{10,}$")
 _WARNING_BOX_HEADING_RE = re.compile(r"^Warning\s+in\s+\S+", re.IGNORECASE)
 _SCF_RE = re.compile(r"\bSCF(?:\s+cycle|\s+iteration)?\s*[:#=]?\s*(\d+)\b", re.IGNORECASE)
@@ -378,7 +379,7 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
       last finished geometry iteration, or the final SCF summary when no
       geometry steps are marked. Enthalpy is read separately.
     - ``num_scf_cycles`` is the ``max()`` over the whole file and ``warnings``
-      accumulates every ``WARNING`` line in it, so both span all restarts. A
+      includes boxes and standalone ``WARNING`` lines across all restarts. A
       continued job therefore reports its highest SCF count and its warnings
       from any run, not just the last. This is a known, accepted caveat: they
       are diagnostic values, and a per-restart split would silently drop the
@@ -409,9 +410,7 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     text = read_text(output_path, should_stop)
     lines = split_lines(text, should_stop)
 
-    warnings = tuple(
-        line.strip() for line in checked_lines(lines, should_stop) if _WARNING_RE.search(line)
-    )
+    warnings = _parse_warnings(lines, should_stop)
     num_scf_cycles = _max_scf_cycle(lines, should_stop)
     wall_time = _parse_wall_time(text, should_stop)
 
@@ -1028,6 +1027,42 @@ def _stress_requested(lines: list[str], should_stop: StopCheck | None) -> bool:
     """Return whether the parameter echo in ``lines`` says a stress calculation is on."""
 
     return any(_STRESS_REQUESTED_RE.search(line) for line in checked_lines(lines, should_stop))
+
+
+def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[str, ...]:
+    """Keep closed warning boxes together. Fall back to individual lines for broken boxes."""
+
+    warnings = []
+    for index, line in enumerate(checked_lines(lines, should_stop)):
+        if not _WARNING_RE.search(line):
+            continue
+        heading = line.strip()
+        previous = lines[index - 1].strip() if index else ""
+        if (
+            _EXCLAMATION_RULE_RE.fullmatch(previous)
+            and heading.startswith("!")
+            and heading.endswith("!")
+        ):
+            rule = _EXCLAMATION_RULE_RE
+        elif _WARNING_BOX_RULE_RE.fullmatch(previous) and _WARNING_BOX_HEADING_RE.match(heading):
+            rule = _WARNING_BOX_RULE_RE
+        else:
+            warnings.append(heading)
+            continue
+
+        def boundary(raw: str) -> bool:
+            text = raw.strip()
+            if rule.fullmatch(text) or _WARNING_RE.search(text):
+                return True
+            if rule is _EXCLAMATION_RULE_RE:
+                return not (text.startswith("!") and text.endswith("!"))
+            return bool(_RUN_STARTED_RE.match(text) or _WALL_SECONDS_RE.search(text))
+
+        stop = next_line_index(lines, index + 1, boundary, should_stop)
+        if stop < len(lines) and rule.fullmatch(lines[stop].strip()):
+            heading = "\n".join(text.strip() for text in lines[index:stop])
+        warnings.append(heading)
+    return tuple(warnings)
 
 
 def _find_error_message(lines: list[str], should_stop: StopCheck | None) -> str | None:

@@ -15,6 +15,7 @@ from mufinder.app.hyperfine_coupling_widget import (
 from mufinder.app.workflow_row_widget import READ_ONLY_NOT_CONFIGURABLE_TEXT
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT
 from mufinder.services.quantum_results import WARNING_MARK
+from tests.support.castep_output import SHIELDING_WARNING
 from tests.support.qt import open_and_take_focus
 from tests.support.row_menu import (
     install_fake_menu,
@@ -109,15 +110,23 @@ def test_warnings_mark_a_completed_row_and_appear_in_its_tooltip(qapp) -> None:
                 "warned",
                 handoff_reason=warning,
                 warnings=(warning,),
-                notes=("Custom note.",),
-            )
+                notes=(SHIELDING_WARNING,),
+            ),
+            _completed_row(
+                "metal",
+                notes=(SHIELDING_WARNING,),
+            ),
         ]
     )
 
     assert widget._sources_table.item(0, 3).text() == f"-324.21 {WARNING_MARK}"
     tooltip = widget._sources_table.item(0, 3).toolTip()
     assert f"{WARNING_MARK} {warning}" in tooltip
-    assert "Custom note." in tooltip
+    assert SHIELDING_WARNING in tooltip
+    metal = widget._sources_table.item(1, 3)
+    assert metal.text() == "-324.21"
+    assert SHIELDING_WARNING in metal.toolTip()
+    assert WARNING_MARK not in metal.toolTip()
     assert "Source job: relax-a" in tooltip
 
 

@@ -65,6 +65,7 @@ from mufinder.services.hyperfine_results import (
     hyperfine_result_payload,
     hyperfine_value_texts,
     mulliken_spins_in_structure_order,
+    hyperfine_diagnostics,
     newest_hyperfine_results,
     plan_magnetic_field_handoff,
 )
@@ -714,8 +715,7 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
                     charge_state=row.charge_label,
                     source_job=row.candidate.job.label if row.candidate is not None else "",
                     status=status,
-                    **_result_fields(document, result),
-                    notes=notes,
+                    **_result_fields(document, result, notes),
                     configured=workflow_row_configuration_exists(definition, row.key),
                     stale=bool(row.stale_reason),
                     removable=True,
@@ -838,7 +838,7 @@ def _result_warnings(document, result: Result, handoff_reason: str) -> tuple[str
     return tuple(dict.fromkeys(warnings))
 
 
-def _result_fields(document, result: Result | None) -> dict[str, object]:
+def _result_fields(document, result: Result | None, notes: tuple[str, ...]) -> dict[str, object]:
     """Return the inline result fields for a table row (dashes when ``result`` is ``None``)."""
 
     if result is None:
@@ -849,16 +849,21 @@ def _result_fields(document, result: Result | None) -> dict[str, object]:
             "result_id": "",
             "handoff_reason": "",
             "warnings": (),
+            "notes": notes,
         }
     texts = hyperfine_value_texts(result.data if isinstance(result.data, Mapping) else {})
     handoff_reason = handoff_unavailable_reason(result)
+    warnings, information = hyperfine_diagnostics(
+        _result_warnings(document, result, handoff_reason)
+    )
     return {
         "isotropic": texts.isotropic_mhz or NO_VALUE_TEXT,
         "contact_field": texts.contact_field_T or NO_VALUE_TEXT,
         "dipolar": texts.dipolar_mhz or NO_VALUE_TEXT,
         "result_id": str(result.id),
         "handoff_reason": handoff_reason,
-        "warnings": _result_warnings(document, result, handoff_reason),
+        "warnings": warnings,
+        "notes": (*notes, *information),
     }
 
 
@@ -880,8 +885,7 @@ def _orphan_row(
         charge_state=charge_state,
         source_job="",
         status="completed",
-        **_result_fields(document, result),
-        notes=(_ORPHAN_ROW_NOTE,),
+        **_result_fields(document, result, (_ORPHAN_ROW_NOTE,)),
         read_only=True,
         removable=True,
         leaves_catalogue=leaves_catalogue,

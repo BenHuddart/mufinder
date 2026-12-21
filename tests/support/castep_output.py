@@ -1,10 +1,15 @@
-"""Synthetic ``.castep`` text for the memory estimate and parallel layout.
+"""Synthetic ``.castep`` diagnostics, memory estimates and parallel layouts.
 
 The line formats are those CASTEP 26.11 printed for small synthetic Si cells
 (serial, MPI and task-farmed runs); the figures are made up.
 """
 
 from __future__ import annotations
+
+SHIELDING_WARNING = """\
+!          WARNING! Fractional occupancy of states detected           !
+!                       Magnetic Shielding  is not                    !
+!                     implemented for metallic systems                !"""
 
 RUN_BANNER = " Run started: Sat, 12 Dec 2026 22:31:12 +0000\n"
 

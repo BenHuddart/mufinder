@@ -27,6 +27,7 @@ from mufinder.app.workflow_controllers.hyperfine_coupling import (
     HyperfineCouplingDeps,
 )
 
+from tests.support.castep_output import SHIELDING_WARNING
 from tests.support.controllers import RecordingBackend, completed_castep_result, make_context
 from tests.support.hyperfine import (
     HYPERFINE_FIXTURES as FIXTURES,
@@ -277,6 +278,19 @@ def test_build_result_stores_the_coupling_and_contact_shell(
     assert row.handoff_reason == ""
     assert row.warnings == ()
 
+    run.warnings = [SHIELDING_WARNING]
+    controller.refresh_view()
+    (row,) = view.sources[-1]
+    assert row.warnings == ()
+    assert any(SHIELDING_WARNING in note for note in row.notes)
+    assert row.isotropic == "-324.21" and row.handoff_reason == ""
+    other = [SHIELDING_WARNING.splitlines()[0], SHIELDING_WARNING.replace("Shielding", "Response")]
+    run.warnings.extend(other)
+    controller.refresh_view()
+    (row,) = view.sources[-1]
+    assert row.warnings == tuple(other)
+    assert any(SHIELDING_WARNING in note for note in row.notes)
+
 
 def test_a_completed_result_journal_entry_reads_the_numbers_its_row_shows(
     tmp_path: Path,
@@ -421,6 +435,7 @@ def test_legacy_saved_result_with_pseudo_keys_loads_and_renders_cleanly(tmp_path
             "contact_shell": None,
         },
     )
+    run.warnings = [SHIELDING_WARNING, NO_MULLIKEN_SPINS_WARNING]
     run.result_id = legacy_result.id
     document.results[legacy_result.id] = legacy_result
     service = ProjectService()
@@ -450,6 +465,7 @@ def test_legacy_saved_result_with_pseudo_keys_loads_and_renders_cleanly(tmp_path
     assert row.contact_field == "-1.1946"
     assert row.dipolar == "-137.61, 68.80, 68.81"
     assert row.warnings == (NO_MULLIKEN_SPINS_WARNING,)
+    assert any(SHIELDING_WARNING in note for note in row.notes)
     assert not hasattr(row, "pseudo_contact_field")
     assert not hasattr(row, "ratio")
 
