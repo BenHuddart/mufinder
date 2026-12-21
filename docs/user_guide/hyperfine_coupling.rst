@@ -66,7 +66,7 @@ Running the workflow
    parses, its ``A_iso (MHz)``, ``B_c (T)`` and ``Dipolar (MHz)`` columns fill
    in on the same row (see `Outputs and interpretation`_). Warnings — such as a
    source relaxation without Mulliken spins — mark the row with ``⚠`` and appear
-   in the row's tooltip and on the Job Dashboard. The :doc:`/user_guide/journal`
+   in the row's tooltip. The :doc:`/user_guide/journal`
    records the result as a ``Hyperfine coupling calculated`` finding, with the
    numbers the row shows.
 5. **Optionally hand the coupling to Magnetic Fields.** Select one completed row
@@ -325,8 +325,13 @@ Scope and limitations
 - Semilocal functionals can misplace the magnetic moments of itinerant or
   correlated magnets, and the contact field follows the moments. DFT+U changes
   both.
-- Metals run, but CASTEP prints a warning that magnetic shielding is not
-  implemented for metals; that warning does not apply to the hyperfine tensor.
+- For metals, CASTEP can report fractional occupancy and explain that
+  magnetic shielding is unavailable for metallic systems. This message
+  concerns shielding alone. Hover over the row or expand the job in the
+  Journal to read the full message, including after reopening the project.
+  It adds no ``⚠`` to ``A_iso`` and does not affect ``Use in Magnetic Fields``.
+  A fractional occupancy warning without that explanation still marks
+  ``A_iso``, as do other warnings such as missing Mulliken spins.
 
 References
 ----------

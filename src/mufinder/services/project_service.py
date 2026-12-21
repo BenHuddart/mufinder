@@ -41,6 +41,7 @@ from mufinder.domain.workflows import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
     CONVERGENCE_CUTOFF_CALC_TYPE,
     CONVERGENCE_KPOINT_CALC_TYPE,
+    HYPERFINE_CALC_TYPE,
     HYPERFINE_SET_CALC_TYPE,
     MUON_RELAXATION_DEFINITION_CALC_TYPE,
     NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
@@ -71,6 +72,7 @@ from mufinder.persistence.migrations import (
 )
 from mufinder.persistence.project_codec import normalized_xc_functional
 from mufinder.services import site_generation_service, supercell_assets
+from mufinder.services.hyperfine_results import hyperfine_diagnostics
 from mufinder.services.job_paths import conflicting_relaxation_outputs, job_output_directory
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.perf_trace import PerfTrace
@@ -1480,6 +1482,10 @@ class ProjectService:
             if max_force is not None:
                 parameters["result_max_force"] = max_force
             if isinstance(warnings, list):
+                if job.calc_type == HYPERFINE_CALC_TYPE:
+                    warnings, notes = hyperfine_diagnostics([str(item) for item in warnings])
+                    if notes:
+                        parameters["job_note"] = "\n".join(notes)
                 parameters["warnings_count"] = len(warnings)
             if result.derived_structure_ids:
                 parameters["derived_structure_count"] = len(result.derived_structure_ids)

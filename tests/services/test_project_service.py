@@ -59,6 +59,7 @@ from mufinder.services.project_service import (
     definitions_for_stage,
     job_for_mapping_key,
 )
+from tests.support.castep_output import SHIELDING_WARNING
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import make_job
 from tests.support.magnetic_fields import collinear_waves_model
@@ -1040,6 +1041,36 @@ def test_record_job_submission_includes_a_job_already_running(tmp_path: Path) ->
     assert doc.provenance[-1].parameters["job_labels"] == ["Queued", "Running"]
 
 
+@pytest.mark.parametrize("submitted", [False, True])
+def test_hyperfine_job_details_keep_shielding_information(tmp_path: Path, submitted: bool) -> None:
+    from mufinder.services.journal import build_journal, entry_details
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "metal.mufinder", "Metal")
+    job = service.add_job(
+        doc,
+        label="Fe",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type="castep_hyperfine",
+    )
+    if submitted:
+        service.submit_job(job)
+        service.record_job_submission(doc, jobs=[job], execution_target="local")
+    result = Result(
+        result_type=job.calc_type, data={"warnings": [SHIELDING_WARNING, "WARNING: other"]}
+    )
+    service.record_job_terminal_event(doc, action="job_completed", job=job, result=result)
+    assert doc.provenance[-1].parameters["warnings_count"] == 1
+    service.save_project(doc)
+    loaded = service.load_project(doc.project_root)
+    entries = [
+        entry for day in build_journal("Metal", loaded.provenance).days for entry in day.entries
+    ]
+    (entry,) = [item for item in entries if item.job_rows or item.linked_job_id == job.id]
+    assert any(SHIELDING_WARNING in line for line in entry_details(entry).lines)
+    assert bool(entry.job_rows) == submitted
+
+
 def test_record_job_terminal_events_and_reset_append_provenance(tmp_path: Path) -> None:
     service = ProjectService()
     doc = service.create_project(tmp_path / "job_terminal_log.mufinder", "JobTerminalLog")
@@ -1051,7 +1082,7 @@ def test_record_job_terminal_events_and_reset_append_provenance(tmp_path: Path) 
     )
     result = Result(
         result_type=job.calc_type,
-        data={"total_energy": -500.0, "max_force": 0.03, "warnings": ["minor"]},
+        data={"total_energy": -500.0, "max_force": 0.03, "warnings": [SHIELDING_WARNING]},
         derived_structure_ids=[uuid4()],
     )
 

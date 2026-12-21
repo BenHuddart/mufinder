@@ -15,6 +15,7 @@ from mufinder.castep_io.output_parser import (
 )
 from tests.support.castep_output import (
     RUN_BANNER,
+    SHIELDING_WARNING,
     complete_table,
     kpoints_text,
     memory_run_text,
@@ -202,6 +203,19 @@ def test_geometry_optimization_failure_sets_geom_converged_false(tmp_path: Path)
     assert "failed" in parsed.error_message.lower()
 
 
+@pytest.mark.parametrize("closed", [True, False])
+def test_boxed_warning_stops_before_calculation_output(tmp_path: Path, closed: bool) -> None:
+    rule = "!" * 71
+    box = f"{rule}\n{SHIELDING_WARNING}\n"
+    if closed:
+        box += rule + "\n"
+    output = _write(tmp_path, "example.castep", box + "WARNING: check spin\nTotal time = 4.0 s\n")
+    parsed = parse_castep_output(output)
+    assert parsed.completed and parsed.wall_time == 4.0
+    expected = SHIELDING_WARNING if closed else SHIELDING_WARNING.splitlines()[0]
+    assert parsed.warnings == (expected, "WARNING: check spin")
+
+
 _ACOUSTIC_WARNING_BOX = """\
 ???????????????????????????????????????????????????????????????????????
                      Warning in example_check
@@ -211,17 +225,23 @@ _ACOUSTIC_WARNING_BOX = """\
 """
 
 
-def test_a_boxed_castep_warning_does_not_fail_a_finished_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("broken_first", [False, True])
+def test_a_boxed_castep_warning_does_not_fail_a_finished_run(
+    tmp_path: Path, broken_first: bool
+) -> None:
     """CASTEP boxes its warnings in ``?`` rules; their wording is not a failure.
 
     A phonon run of a molecular crystal can find no acoustic-like modes at Gamma
     and say so with "Failed to identify ...", then finish normally.
     """
 
+    lines = _ACOUSTIC_WARNING_BOX.splitlines()
+    prefix = "\n".join(lines[:-1]) + "\n + Vibrational Frequencies +\n" if broken_first else ""
     output = _write(
         tmp_path,
         "phonon.castep",
         " Run started: Wed, 04 Mar 2020 19:36:03 +0000\n"
+        + prefix
         + _ACOUSTIC_WARNING_BOX
         + "Final energy, E             =  -17715.64280048     eV\n"
         + "Total time          =  30603.64 s\n",
@@ -231,7 +251,8 @@ def test_a_boxed_castep_warning_does_not_fail_a_finished_run(tmp_path: Path) -> 
 
     assert parsed.error_message is None
     assert parsed.completed is True
-    assert any("example_check" in line for line in parsed.warnings)
+    complete = "\n".join(line.strip() for line in lines[1:-1])
+    assert parsed.warnings == ((lines[1].strip(), complete) if broken_first else (complete,))
 
 
 def test_a_stray_rule_does_not_hide_a_later_failure(tmp_path: Path) -> None:

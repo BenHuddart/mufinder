@@ -68,6 +68,25 @@ NO_MULLIKEN_SPINS_WARNING = (
 HYPERFINE_RESULT_ROW_PREFIX = RESULT_ROW_PREFIX
 
 
+def hyperfine_diagnostics(messages: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Separate tensor warnings from notes without changing the stored CASTEP messages."""
+
+    warnings = []
+    notes = []
+    for message in messages:
+        text = " ".join(line.strip().strip("!") for line in message.splitlines())
+        if " ".join(text.split()).casefold() == (
+            "warning! fractional occupancy of states detected "
+            "magnetic shielding is not implemented for metallic systems"
+        ):
+            notes.append(
+                f"Magnetic shielding only (does not affect the hyperfine tensor)\n{message}"
+            )
+        else:
+            warnings.append(message)
+    return tuple(warnings), tuple(dict.fromkeys(notes))
+
+
 def hyperfine_result_row_key(result_id: UUID | str) -> str:
     """Return the Hyperfine Coupling table key for a read-only result row."""
 
@@ -636,6 +655,7 @@ __all__ = [
     "hyperfine_result_payload",
     "hyperfine_results",
     "hyperfine_value_texts",
+    "hyperfine_diagnostics",
     "mulliken_spins_in_structure_order",
     "plan_magnetic_field_handoff",
 ]

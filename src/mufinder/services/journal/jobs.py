@@ -343,13 +343,18 @@ def _batch_entry(batch: _SubmittedBatch, configuration: ProvenanceRecord | None)
     body = f"{entry.body} {outcome}." if outcome else entry.body
     row_keys = {(str(job.get("row_label")), job.get("charge_state")) for job in batch.jobs.values()}
     line = _configuration_parameters_line(configuration, row_keys) if configuration else ""
+    details = [line] if line else []
+    for label, job_id in zip(labels, batch.jobs, strict=True):
+        completed = batch.outcomes.get(job_id)
+        if completed and (note := _text_param(completed, "job_note")):
+            details.append(f"{label}: {note}")
     stage = batch.record.workflow_stage
     return replace(
         entry,
         body=body,
         job_rows=rows,
         summary=_batch_summary(batch, outcome),
-        detail_lines=(line,) if line else (),
+        detail_lines=tuple(details),
         job_column="Site" if stage == WorkflowStage.MUON_RELAXATION else "Calculation",
         relaxation_batch=stage in _RELAXATION_STAGES,
     )
@@ -486,7 +491,9 @@ def _terminal_job_entry(record: ProvenanceRecord, *, stamp_kind: str, outcome: s
     body = f"{_job_description(record, sentence_start=True)} {verb} on {_target_text(record)}."
     if summary:
         body += f" {summary}"
-    return _entry(record, stamp_kind=stamp_kind, title=title, body=body)
+    entry = _entry(record, stamp_kind=stamp_kind, title=title, body=body)
+    note = _text_param(record, "job_note")
+    return replace(entry, detail_lines=(note,)) if note else entry
 
 
 def _job_summary_text(record: ProvenanceRecord) -> str:
