@@ -181,7 +181,17 @@ def test_the_phonon_run_finished_and_used_the_muon_mass(phonon) -> None:
     assert result.completed is True
     assert result.error_message is None
     assert len(result.warnings) == 5
-    assert result.warnings.count("Warning in [redacted]") == 3
+    assert result.warnings[0].endswith("Parameter CALCULATE_BORN_CHARGES changed to .FALSE.")
+    assert result.warnings[1].endswith("Parameter PHONON_CALC_LO_TO_SPLITTING changed to .FALSE.")
+    assert (
+        result.warnings[2:]
+        == (
+            "Warning in [redacted]\n"
+            "Failed to identify 3 eigenvectors with acoustic character\n"
+            "Acoustic sum rule correction will only be applied to 0 mode(s)",
+        )
+        * 3
+    )
     assert muon.mass_amu == pytest.approx(0.113429)
     assert muon_mass_warning(phonon) is None
 

@@ -1044,7 +1044,9 @@ def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[st
             and heading.endswith("!")
         ):
             rule = _EXCLAMATION_RULE_RE
-        elif _WARNING_BOX_RULE_RE.fullmatch(previous) and _WARNING_BOX_HEADING_RE.match(heading):
+        elif _WARNING_BOX_RULE_RE.fullmatch(previous) and (
+            _WARNING_BOX_HEADING_RE.match(heading) or heading.casefold().startswith("warning:")
+        ):
             rule = _WARNING_BOX_RULE_RE
         else:
             warnings.append(heading)
