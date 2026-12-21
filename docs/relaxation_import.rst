@@ -338,6 +338,12 @@ The muon-relaxation definition holding the rows is not a referrer. Relaxation-
 analysis workspaces do not block removal: the relaxations leave every workspace
 holding them, with applied groupings and summary pins cleared.
 
+On POSIX an imported Windows result can identify the folder by a single
+backslash separating the final seed from its file name. The file must be
+an existing regular file named for that seed (``.castep``, ``-out.cell``,
+``.cell`` or ``.param``). A link or a competing literal name cannot supply
+this evidence. Removal checks the evidence again after confirmation.
+
 A target's folder is deleted only when it is a real folder strictly inside its
 charge folder under ``files/``, is the folder its result recorded writing to, and
 no other job uses it; ``job_directory_refusal`` is the shared last check (see

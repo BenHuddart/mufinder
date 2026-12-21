@@ -374,13 +374,55 @@ class TestRemoval:
         assert remove_imported_relaxations(document, plan).removed == 0
         assert folder.is_dir()
 
-    def test_a_clean_plan_is_allowed(self, imported) -> None:
+    @pytest.mark.parametrize("separator", ["/", "\\"])
+    def test_a_clean_plan_is_allowed(self, imported, separator: str) -> None:
         document, outcome = imported
+        for item in outcome.imported:
+            result = document.results[item.result_id]
+            assert (item.job_directory / f"{item.seed_name}.castep").is_file()
+            result.output_files = [separator.join(Path(name).parts) for name in result.output_files]
 
         plan = self._plan(document, outcome)
 
         assert plan.allowed
         assert len(plan.directories) == 2
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows import evidence on POSIX")
+    @pytest.mark.parametrize(
+        "record",
+        [
+            r"{s}\..\{s}.castep",
+            r"C:{s}\{s}.castep",
+            r"{s}/sub\{s}.castep",
+            r"{s}\other.castep",
+            r"{s}\{s}.unknown",
+            r"{s}\\{s}.castep",
+        ],
+    )
+    def test_invalid_windows_record_cannot_authorise_removal(self, imported, record: str) -> None:
+        document, outcome = imported
+        item = outcome.imported[0]
+        document.results[item.result_id].output_files = [record.format(s=item.seed_name)]
+        assert not self._plan(document, outcome).allowed
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows import evidence on POSIX")
+    @pytest.mark.parametrize("change", ["missing", "literal", "link"])
+    def test_windows_import_proof_is_rechecked_before_removal(self, imported, change: str) -> None:
+        document, outcome = imported
+        item = outcome.imported[0]
+        file = item.job_directory / f"{item.seed_name}.castep"
+        raw = f"{item.seed_name}\\{file.name}"
+        document.results[item.result_id].output_files = [raw]
+        plan = self._plan(document, outcome)
+        assert plan.allowed
+        if change == "literal":
+            (item.job_directory.parent / raw).touch()
+        else:
+            moved = file.rename(file.with_suffix(".saved"))
+            if change == "link":
+                file.symlink_to(moved)
+        assert remove_imported_relaxations(document, plan).removed == 0
+        assert item.job_directory.is_dir()
 
     def test_a_native_jobs_trailing_space_blocks_removal_only_when_it_aliases_an_import(
         self, imported

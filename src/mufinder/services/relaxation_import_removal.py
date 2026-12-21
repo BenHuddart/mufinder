@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import shutil
 from typing import Any, Sequence
@@ -55,6 +56,7 @@ from mufinder.services.job_paths import (
     job_directory_refusal,
     resolved_path,
 )
+from mufinder.services.relaxation_import import seed_is_usable
 from mufinder.services.relaxation_import_commit import IMPORT_ACTIONS
 
 #: Provenance action for one removal. ``services.journal`` renders nothing for
@@ -399,7 +401,7 @@ def _folder_refusal(
     # An import always has its charge folder: <files>/<workflow>/<charge>/<job>.
     if len(resolved.relative_to(document.project_root.resolve() / "files").parts) != 3:
         return f"its folder is not inside its charge folder ({directory.name!r})"
-    if directory.name not in _folders_recorded(document, ref.job_id):
+    if not _folder_recorded(document, ref.job_id, directory):
         return f"its folder is not the one its files were written to ({directory.name!r})"
     for other_id, other in other_job_directories.items():
         if other_id == ref.job_id:
@@ -411,34 +413,57 @@ def _folder_refusal(
         ):
             continue
         other_resolved = resolved_path(other)
-        if other_resolved == resolved and _is_import_of(document, other_id, other.name):
+        if other_resolved == resolved and _is_import_of(document, other_id, other):
             continue  # Another import of the same files: its records can go separately.
         if other_resolved.is_relative_to(resolved) or resolved.is_relative_to(other_resolved):
             return f"another job uses its folder ({directory.name!r})"
     return None
 
 
-def _folders_recorded(document: Any, job_id: UUID) -> set[str]:
-    """Return the folders a job's results record its files being written to."""
+def _windows_import_file(project_root: Path, directory: Path, raw: str) -> bool:
+    """Accept only a file the importer writes under its final seed, without a literal twin."""
 
-    folders: set[str] = set()
+    seed = directory.name
+    if not seed_is_usable(seed) or ":" in seed or "\\" in seed:
+        return False
+    if raw not in {
+        f"{seed}\\{seed}{suffix}" for suffix in (".castep", "-out.cell", ".cell", ".param")
+    }:
+        return False
+    if os.path.lexists(project_root / raw) or os.path.lexists(directory.parent / raw):
+        return False
+    path = directory / raw.split("\\")[1]
+    return path.is_file() and not path.is_symlink()
+
+
+def _folder_recorded(document: Any, job_id: UUID, directory: Path) -> bool:
+    """Return whether a job's results record its files being written to this folder."""
+
     for run in document.runs.values():
         if run.job_id != job_id or run.result_id is None:
             continue
         result = document.results.get(run.result_id)
-        if result is not None:
-            folders.update(Path(name).parts[0] for name in result.output_files if name)
-    return folders
+        if result is None:
+            continue
+        for name in result.output_files:
+            if not name:
+                continue
+            if os.name != "nt" and "\\" in name:
+                if _windows_import_file(document.project_root, directory, name):
+                    return True
+            elif Path(name).parts[:1] == (directory.name,):
+                return True
+    return False
 
 
-def _is_import_of(document: Any, job_id: UUID, folder: str) -> bool:
+def _is_import_of(document: Any, job_id: UUID, folder: Path) -> bool:
     """Return whether a job is an imported one that recorded writing to ``folder``."""
 
     job = document.jobs.get(job_id)
     return (
         job is not None
         and IMPORTED_JOB_TAG in (job.tags or ())
-        and folder in _folders_recorded(document, job_id)
+        and _folder_recorded(document, job_id, folder)
     )
 
 

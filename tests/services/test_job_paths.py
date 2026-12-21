@@ -83,6 +83,50 @@ def test_only_latest_attempts_claim_shared_relaxation_outputs(
     assert conflicting_relaxation_outputs(document) == {}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows output claims on POSIX")
+@pytest.mark.parametrize("difference", ["seed", "charge", "literal", "ambiguous", "link", "remote"])
+def test_unproven_windows_output_claim_cannot_displace_a_native_job(
+    document: ProjectDocument, difference: str
+) -> None:
+    folder = "files/muon_relaxation"
+    relative = f"{folder}/positivemuon/s1/s1.castep"
+    raw = relative.replace("/", "\\")
+    path = document.project_root / relative
+    path.parent.mkdir(parents=True)
+    if difference == "literal":
+        (document.project_root / raw).touch()
+    if difference == "ambiguous":
+        (document.project_root / folder.replace("/", "\\")).mkdir()
+    if difference == "link":
+        path.symlink_to(document.project_root / "missing")
+    for windows in (True, False):
+        charge = "muonium" if windows and difference == "charge" else "positive_muon"
+        job = make_job(
+            "a",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_CALC_TYPES[charge],
+        )
+        if windows and difference == "remote":
+            job.remote_directory = "/remote/other"
+        document.jobs[job.id] = job
+        result = Result(output_files=[raw if windows else relative])
+        document.results[result.id] = result
+        run = CalculationRun(job_id=job.id, result_id=result.id)
+        document.runs[run.id] = run
+        _add_definition(
+            document,
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            parameters={
+                "output_directory": folder.replace("/", "\\") if windows else folder,
+                "job_ids_by_label": {"a": str(job.id)},
+                "job_seed_names_by_label": {
+                    "a": "other" if windows and difference == "seed" else "s1"
+                },
+            },
+        )
+    assert conflicting_relaxation_outputs(document) == {}
+
+
 def test_definition_output_directory_resolves_relative_paths(
     document: ProjectDocument, tmp_path: Path
 ) -> None:

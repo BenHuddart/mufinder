@@ -1316,7 +1316,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        excluded from relaxation analysis, the Muon Sites summary empty-card
        route and downstream relaxed-site eligibility
        (``eligible_quantum_source_candidates``), accepting an optional
-       precomputed ``latest_runs`` mapping.
+       precomputed ``latest_runs`` mapping. Raw output claims always compete.
+       On POSIX a Windows project-relative claim can also compete with a
+       native claim for the same output when both jobs resolve to the same
+       existing relaxation folder, charge and seed. A literal backslash file,
+       a link or an ambiguous directory prevents that additional match.
    * - ``mufinder.services.job_file_cleanup``
      - Cleaning up jobs' files and records when rows are removed, and a job's
        output when it starts again

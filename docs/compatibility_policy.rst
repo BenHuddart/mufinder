@@ -33,6 +33,14 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - Relaxation ``Result.output_files``
+     - ``mufinder.services.job_paths`` and
+       ``mufinder.services.relaxation_import_removal``
+     - On POSIX, compare a Windows project-relative output with a native
+       claim only when both match the same safe relaxation folder and seed.
+       Import removal accepts Windows seed-relative evidence only for a
+       verified file written under that seed. Neither check rewrites results.
+     - Retain while projects with native separators are supported.
    * - Calculation ``output_directory``
      - ``mufinder.services.job_paths`` and configuration provenance
      - Project-relative paths use ``/``. On POSIX, a leading ``./`` on a

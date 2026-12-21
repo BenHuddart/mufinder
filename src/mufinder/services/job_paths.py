@@ -318,7 +318,7 @@ def job_output_directory(
 def _job_directory(
     document: ProjectDocument,
     job: Job,
-    quantum_seed_name: QuantumSeedName,
+    quantum_seed_name: QuantumSeedName | None,
     outputs: OutputDirectories,
 ) -> Path | None:
     for definition in document.calculations.values():
@@ -345,6 +345,8 @@ def _job_directory(
                 matching_key = _key_for_job(mapping, job)
                 if not matching_key:
                     continue
+                if quantum_seed_name is None:
+                    return None
                 if mapping_name == QUANTUM_SINGLEPOINT_JOB_MAPPING:
                     legacy_seeds = params.get(QUANTUM_SINGLEPOINT_SEED_MAPPING, {})
                     legacy_seed = (
@@ -644,6 +646,23 @@ def folder_seed_owners(
     return {key: unique_input_owner(group) for key, group in groups.items()}
 
 
+def _matches_relaxation_output(
+    document: ProjectDocument, outputs: OutputDirectories, job: Job, path: Path
+) -> bool:
+    """Confirm the mapped charge folder and seed before combining cross-platform claims."""
+
+    if outputs.blocks_job(job):
+        return False
+    directory = _job_directory(document, job, None, outputs)
+    return (
+        directory == path.parent
+        and not outputs.overlaps(directory)
+        and not job_directory_refusal(document.project_root, job, directory)
+        and not job_directory_foreign(document.project_root, job, directory)
+        and job_seed_name(job, lambda _: directory) == directory.name
+    )
+
+
 def conflicting_relaxation_outputs(
     document: ProjectDocument,
     *,
@@ -658,6 +677,7 @@ def conflicting_relaxation_outputs(
     """
 
     claims: dict[str, dict[UUID, Job]] = {}
+    windows_claims: dict[str, list[Job]] = {}
     runs = latest_runs_by_job(document) if latest_runs is None else latest_runs
     for job_id, run in runs.items():
         job = document.jobs.get(job_id)
@@ -670,6 +690,38 @@ def conflicting_relaxation_outputs(
             if filename.endswith(".castep"):
                 path = normalized_dir_key(document.project_root / filename)
                 claims.setdefault(path, {})[job.id] = job
+                if os.name != "nt" and "\\" in filename:
+                    windows_claims.setdefault(filename, []).append(job)
+
+    # Keep the raw claims above, even if an older spelling cannot be resolved.
+    # Only mixed claims need a definition lookup or any disk checks.
+    outputs = None
+    for raw, windows_jobs in windows_claims.items():
+        parts = raw.split("\\")
+        if (
+            len(parts) != 5
+            or parts[:2] != ["files", WorkflowStage.MUON_RELAXATION.value]
+            or parts[-1] != f"{parts[-2]}.castep"
+            or any(part in {"", ".", ".."} for part in parts)
+            or "/" in raw
+            or ":" in raw
+            or "\0" in raw
+        ):
+            continue
+        path = document.project_root.joinpath(*parts)
+        native = claims.get(normalized_dir_key(path))
+        if not native or os.path.lexists(document.project_root / raw):
+            continue
+        try:
+            if not _existing_directory(document.project_root, path.parent) or _path_is_symlink(path):
+                continue
+        except OSError:
+            continue
+        outputs = outputs or OutputDirectories(document)
+        if any(_matches_relaxation_output(document, outputs, job, path) for job in native.values()):
+            for job in windows_jobs:
+                if _matches_relaxation_output(document, outputs, job, path):
+                    native[job.id] = job
 
     conflicts: dict[str, set[UUID]] = {}
     for path, jobs in claims.items():
