@@ -1558,6 +1558,8 @@ def test_cached_tensors_key_exact_unrounded_coordinates_on_sheared_lattice(
         calls.append(tuple(float(v) for v in muon_position))
         return real_calc(structure, muon_position, **kwargs)
 
+    # Use the shear's observed symmetry result to isolate the exact cache-key check.
+    monkeypatch.setattr(nr, "symmetry_operations", lambda *args, **kwargs: None)
     monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
     cached = cached_nuclear_width_tensors(sheared, [p1, p2])
 
