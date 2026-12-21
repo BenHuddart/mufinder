@@ -720,9 +720,6 @@ class MuonSitesDialog(StructureViewerDialog):
             self._analysis_column,
             self.table.fontMetrics().averageCharWidth() * _ANALYSIS_CHARACTERS,
         )
-        if self._select is not None:
-            # Space ticks the current row's site, whichever cell has the focus.
-            self.table.installEventFilter(self)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(False)
@@ -753,7 +750,6 @@ class MuonSitesDialog(StructureViewerDialog):
         self.facts_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.facts_area.setMinimumWidth(right_width)
         self.facts_area.setMinimumHeight(_FACTS_MINIMUM_LINES * self.fontMetrics().height())
-        self.facts_area.viewport().installEventFilter(self)
         facts = QWidget(self.facts_area)
         facts_layout = QVBoxLayout(facts)
         facts_layout.setContentsMargins(0, 0, 0, 0)
@@ -811,6 +807,12 @@ class MuonSitesDialog(StructureViewerDialog):
         self.facts_area.setWidget(facts)
         right.addWidget(self.facts_area, 1)
         row.addLayout(right, 2)
+
+        # Qt can deliver events immediately, so build both panels before filtering.
+        self.facts_area.viewport().installEventFilter(self)
+        if self._select is not None:
+            # Space ticks the current row's site, whichever cell has the focus.
+            self.table.installEventFilter(self)
         return page
 
     def _populate_kind_combo(self) -> None:

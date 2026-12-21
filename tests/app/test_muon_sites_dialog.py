@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QStandardItemModel
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtTest import QTest
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QMenu,
     QPushButton,
+    QTableWidget,
     QWidget,
 )
 
@@ -1148,6 +1149,24 @@ def test_the_first_sites_in_an_open_picker_ignore_the_saved_search(qapp, tmp_pat
     assert dialog.refresh_if_changed()
     assert dialog.search_edit.text() == ""
     assert len(dialog.shown_rows()) == 3
+    dialog.reject()
+
+
+def test_select_table_handles_events_as_soon_as_its_filter_is_installed(
+    qapp, project, monkeypatch
+) -> None:
+    install = QTableWidget.installEventFilter
+    delivered = []
+
+    def install_and_polish(table, event_filter):
+        install(table, event_filter)
+        if isinstance(event_filter, MuonSitesDialog):
+            QApplication.sendEvent(table, QEvent(QEvent.Type.Polish))
+            delivered.append(table)
+
+    monkeypatch.setattr(QTableWidget, "installEventFilter", install_and_polish)
+    dialog = _dialog(project.doc, select=_request(project.doc))
+    assert delivered == [dialog.table]
     dialog.reject()
 
 
