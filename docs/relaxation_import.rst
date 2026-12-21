@@ -155,6 +155,11 @@ can still inherit the other settings.
 What an import writes
 ---------------------
 
+Before staging any files, MuFinder checks that the destination does not
+overlap a disputed output folder or create a missing alternative spelling.
+The app also refuses an unsafe or ambiguous output path on the active
+relaxation definition that would receive the rows.
+
 The commit runs in two steps. ``stage_relaxation_import`` is the file step: it
 reads each run's relaxed cell, picks its label and job folder and copies and
 renders the files, touching no document, so the app runs it off the GUI thread
@@ -332,6 +337,16 @@ Barriers form's ``generated_sources``.
 The muon-relaxation definition holding the rows is not a referrer. Relaxation-
 analysis workspaces do not block removal: the relaxations leave every workspace
 holding them, with applied groupings and summary pins cleared.
+
+On POSIX a literal backslash in the final seed is part of both the folder
+and file names. The native record must match both exactly, separated by
+a forward slash.
+
+An imported Windows result on POSIX can identify the folder by a single
+backslash separating the final seed from its file name. The file must be
+an existing regular file named for that seed (``.castep``, ``-out.cell``,
+``.cell`` or ``.param``). A link or a competing literal name cannot supply
+this evidence. Removal checks the evidence again after confirmation.
 
 A target's folder is deleted only when it is a real folder strictly inside its
 charge folder under ``files/``, is the folder its result recorded writing to, and

@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import copy
 from dataclasses import dataclass
+from functools import partial
 import math
 from pathlib import Path
 from uuid import UUID
@@ -47,6 +48,7 @@ from mufinder.services.definition_mappings import (
     sweep_definition_context_matches,
     sync_equivalent_mappings,
 )
+from mufinder.services.job_paths import OutputDirectories, stored_output_directory
 from mufinder.services.project_document import (
     ProjectDocument,
     active_definition,
@@ -432,11 +434,9 @@ def update_convergence_sweep(
         return
     structure_id, output_directory, mode, source_workflow = cell
     definition.input_structure_ids = [structure_id]
-    try:
-        output = str(output_directory.relative_to(document.project_root))
-    except ValueError:
-        output = str(output_directory)
-    definition.parameters["output_directory"] = output
+    definition.parameters["output_directory"] = stored_output_directory(
+        output_directory, document.project_root
+    )
     definition.parameters["simulation_cell_mode"] = mode
     definition.parameters["supercell_source_workflow"] = source_workflow
 
@@ -680,6 +680,8 @@ def _carried_bindings(
         prefix = _name_prefix(sweep_stage, configuration)
         return {key: (prefix, signature) for key, signature in signatures(configuration).items()}
 
+    context_matches = partial(sweep_definition_context_matches, outputs=OutputDirectories(document))
+
     def sync(
         signature: Callable[[dict[str, object]], Mapping[_SweepKey, object]], **extra: object
     ) -> None:
@@ -691,7 +693,7 @@ def _carried_bindings(
             signatures=signature,
             priority=convergence_mapping_job_priority,
             mapping_name=sweep_stage.mapping_name,
-            context_matches=sweep_definition_context_matches,
+            context_matches=context_matches,
             parse_key=sweep_stage.parse_mapping_key,
             format_key=sweep_stage.mapping_key,
             unlisted_keys_match=False,

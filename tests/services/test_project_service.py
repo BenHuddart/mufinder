@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from datetime import UTC, datetime
 import json
+import os
 from pathlib import Path
 import shutil
 from uuid import UUID, uuid4
@@ -14,6 +15,7 @@ from ase import Atoms
 from ase.io import write as ase_write
 
 from mufinder.services.job_monitoring import job_status_word
+from mufinder.services.job_paths import definition_output_directory
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CONVERGED_DEFAULT_METHOD,
@@ -3123,26 +3125,64 @@ def test_register_convergence_kpoint_definition_records_the_simulation_cell(tmp_
     assert definition.parameters["simulation_cell_mode"] == "saved_supercell"
 
 
-def test_register_uep_definition_stores_a_project_relative_output_directory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("already_relative", [False, True])
+def test_register_uep_definition_stores_a_project_relative_output_directory(
+    tmp_path: Path, already_relative: bool
+) -> None:
     service, doc, host = _document_with_host(tmp_path)
+    base = Path() if already_relative else doc.project_root
 
     definition = service.register_uep_definition(
         doc,
         input_structure_id=host.id,
         parameters={"rows": [{"label": "a"}, {"label": "b"}]},
-        output_directory=doc.project_root / "files" / "uep_out",
+        output_directory=base / "files" / "uep_out",
     )
 
     assert definition.calc_type == "castep_uep_source"
-    relative = Path("files") / "uep_out"
-    assert definition.parameters["output_directory"] == str(relative)
+    relative = "files/uep_out"
+    assert definition.parameters["output_directory"] == relative
     assert doc.provenance[-1].action == "configure_uep"
 
     service.save_project(doc)
-    reopened = service.load_project(doc.project_root)
+    moved = doc.project_root.rename(tmp_path / "moved.mufinder")
+    reopened = service.load_project(moved)
     saved = reopened.calculations[definition.id]
-    assert saved.parameters["output_directory"] == str(relative)
-    assert reopened.provenance[-1].parameters["output_directory"] == str(relative)
+    assert saved.parameters["output_directory"] == relative
+    assert reopened.provenance[-1].parameters["output_directory"] == relative
+    assert definition_output_directory(reopened, saved) == moved / relative
+
+
+@pytest.mark.parametrize("kind", ["windows", "literal", "relative-literal", "legacy-literal"])
+def test_output_survives_relocation_without_rewriting_legacy_data(
+    tmp_path: Path, kind: str
+) -> None:
+    if kind != "windows" and os.name == "nt":
+        pytest.skip("Literal backslashes in POSIX filenames")
+    service, doc, host = _document_with_host(tmp_path)
+    raw = r"files\uep_out"
+    relative = "files/uep_out" if kind == "windows" else raw
+    output = doc.project_root / relative
+    output.mkdir(parents=True)
+    if kind == "relative-literal":
+        output = Path(relative)
+    definition = service.register_uep_definition(
+        doc, input_structure_id=host.id, parameters={}, output_directory=output
+    )
+    if kind in {"windows", "legacy-literal"}:
+        definition.parameters["output_directory"] = raw
+    else:
+        (doc.project_root / "files/uep_out").mkdir(parents=True)
+        raw = "./" + raw
+    service.save_project(doc)
+    moved = doc.project_root.rename(tmp_path / "moved.mufinder")
+    reopened = service.load_project(moved)
+    saved = reopened.calculations[definition.id]
+    assert definition_output_directory(reopened, saved) == moved / relative
+    service.save_project(reopened)
+    again = service.load_project(moved)
+    assert again.calculations[definition.id].parameters["output_directory"] == raw
+    assert definition_output_directory(again, again.calculations[definition.id]) == moved / relative
 
 
 def test_register_muon_relaxation_definition_keeps_only_valid_site_ids(tmp_path: Path) -> None:
@@ -3287,7 +3327,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
                     "sweep_values": [300.0, 360.0],
                     "shift": {"value": 0.5, "unit": "eV"},
                 },
-                "output_directory": str(Path("files/cutoff")),
+                "output_directory": "files/cutoff",
                 "job_ids_by_cutoff": {"300": "<job>"},
                 "simulation_cell_mode": "saved_supercell",
                 "supercell_source_workflow": "muon_relaxation",
@@ -3307,7 +3347,7 @@ _REGISTRATION_SNAPSHOTS: dict[str, dict] = {
                     "sweep_values": [300.0, 360.0],
                     "shift": {"value": 0.5, "unit": "eV"},
                 },
-                "output_directory": str(Path("files/cutoff")),
+                "output_directory": "files/cutoff",
                 "job_ids_by_cutoff": {"300": "<job>"},
                 "simulation_cell_mode": "saved_supercell",
                 "supercell_source_workflow": "muon_relaxation",

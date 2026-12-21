@@ -1105,6 +1105,25 @@ def test_an_unbound_defined_cutoff_job_inside_the_folder_holds_it(tmp_path: Path
     assert inner.is_dir()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Legacy backslashes on POSIX")
+def test_an_ambiguous_folder_is_protected_even_when_removing_its_owner(tmp_path: Path) -> None:
+    service, document = _project(tmp_path)
+    job = _job(service, document, "relax_a")
+    directory = _job_directory(document, job.label)
+    raw = r"files\pristine_relaxation"
+    (document.project_root / raw).mkdir()
+    definition = CalculationDefinition(
+        parameters={"output_directory": raw, "job_ids_by_label": {"a": str(job.id)}}
+    )
+    document.calculations[definition.id] = definition
+    cleanup = _cleanup(document, {job.label: directory})
+    assert cleanup.folder_used_by_another_job(directory, together={job.id})
+    cleanup.execute(
+        [cleanup.plan_item([job])], choose_disposition=lambda _item: "delete", stop_on_error=True
+    )
+    assert (directory / "relax_a.castep").read_text() == "output"
+
+
 def test_a_defined_job_bound_to_a_definition_does_hold_its_folder(tmp_path: Path) -> None:
     service, document = _project(tmp_path)
     job = _job(service, document, "relax_a")

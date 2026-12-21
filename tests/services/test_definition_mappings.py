@@ -160,6 +160,12 @@ def test_workflow_context_needs_stage_calc_type_structures_and_output(
     assert definition_workflow_context_matches(document, same, target)
     assert not definition_workflow_context_matches(document, elsewhere, target)
     assert not definition_workflow_context_matches(document, other_type, target)
+    for definition in (same, target):
+        definition.parameters["output_directory"] = r"..\outside"
+    assert not definition_workflow_context_matches(document, same, target)
+    for definition in (same, target):
+        del definition.parameters["output_directory"]
+    assert definition_workflow_context_matches(document, same, target)
 
 
 def test_sweep_context_needs_target_structure_output_and_cell(document: ProjectDocument) -> None:

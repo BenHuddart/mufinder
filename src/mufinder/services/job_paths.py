@@ -15,8 +15,9 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 import errno
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import posixpath
+import stat
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -61,24 +62,154 @@ _QUANTUM_JOB_MAPPINGS = stage_spec(WorkflowStage.QUANTUM_CORRECTIONS).all_job_ma
 _OUTPUT_FILE_SUFFIXES = STANDARD_JOB_OUTPUT_SUFFIXES
 
 
+def stored_output_directory(path: Path, project_root: Path) -> str:
+    """Use portable separators inside the project and native paths outside it."""
+
+    try:
+        relative = path.relative_to(project_root)
+    except ValueError:
+        if path.anchor:
+            return str(path)
+        relative = path
+    value = relative.as_posix()
+    # relative_to never emits a leading "./". Reserve it for literal POSIX backslashes.
+    return "./" + value if "\\" in value else value
+
+
+def has_output_directory(definition: CalculationDefinition) -> bool:
+    """Distinguish missing legacy metadata from an unusable saved path."""
+
+    if not isinstance(definition.parameters, dict):
+        return False
+    raw = definition.parameters.get("output_directory")
+    return raw is not None and (not isinstance(raw, str) or bool(raw.strip()))
+
+
+def _existing_directory(root: Path, candidate: Path) -> bool:
+    """Check each component without following links, including dangling links."""
+
+    path = root
+    for part in candidate.relative_to(root).parts:
+        path /= part
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISDIR(mode):
+            raise NotADirectoryError(path)
+    return True
+
+
+class OutputDirectories:
+    """One snapshot of disputed roots, independent of job and row ownership."""
+
+    def __init__(self, document: ProjectDocument) -> None:
+        self.root = document.project_root
+        self._disputed: set[Path] = set()
+        self._paths: dict[str, Path | None] = {}
+        self._unusable: list[CalculationDefinition] = []
+        by_name: dict[str, list[CalculationDefinition]] = {}
+        for definition in document.calculations.values():
+            if not isinstance(definition.parameters, dict):
+                continue
+            raw = definition.parameters.get("output_directory")
+            if isinstance(raw, str) and raw.strip():
+                by_name.setdefault(raw, []).append(definition)
+            elif has_output_directory(definition):
+                self._unusable.append(definition)
+        # Check each distinct spelling once, regardless of how many rows use it.
+        for raw in by_name:
+            self._paths[raw] = self._resolve(raw)
+        if self._disputed:
+            self._disputed.update({resolved_path(path) for path in self._disputed})
+        for raw, path in self._paths.items():
+            if path is None or self.overlaps(path):
+                self._paths[raw] = None
+                self._unusable.extend(by_name[raw])
+
+    def blocks_job(self, job: Job) -> bool:
+        """An unusable claim overrides earlier matches and label fallbacks."""
+
+        for definition in self._unusable:
+            params = definition.parameters
+            labels = params.get("job_labels")
+            if isinstance(labels, list) and job.label in labels:
+                return True
+            for name in DEFINITION_JOB_MAPPINGS:
+                mapping = params.get(name)
+                if isinstance(mapping, dict) and any(
+                    str(value) == str(job.id) for value in mapping.values()
+                ):
+                    return True
+        return False
+
+    def _resolve(self, raw: str) -> Path | None:
+        if "\0" in raw:
+            return None
+        if not raw.startswith("/") and "\\" not in raw and ":" not in raw and ".." not in raw:
+            return self.root / raw
+        native = Path(raw)
+        if os.name != "nt" and raw.startswith("//"):
+            return None
+        if native.is_absolute():
+            return native
+        if raw.startswith("./") and "\\" in raw:
+            return self.root / native if os.name != "nt" and ".." not in native.parts else None
+        windows = PureWindowsPath(raw)
+        if windows.anchor or ".." in windows.parts:
+            return None
+        literal = self.root / native
+        if os.name == "nt" or "\\" not in raw:
+            return literal
+        nested = self.root.joinpath(*windows.parts)
+        candidates = {literal, nested}
+        try:
+            existing = [path for path in candidates if _existing_directory(self.root, path)]
+        except OSError:
+            existing = []
+        if len(existing) == 1:
+            # Creating the missing spelling would make the established one ambiguous.
+            self._disputed.update(candidates.difference(existing))
+            return existing[0]
+        self._disputed.update(candidates)
+        return None
+
+    def overlaps(self, directory: Path) -> bool:
+        """Protect the possible roots, their children and folders containing them."""
+
+        if not self._disputed:
+            return False
+        resolved = resolved_path(directory)
+        return any(
+            candidate.is_relative_to(root) or root.is_relative_to(candidate)
+            for root in self._disputed
+            for candidate in (directory, resolved)
+        )
+
+    def directory(self, definition: CalculationDefinition) -> Path | None:
+        if not isinstance(definition.parameters, dict):
+            return None
+        raw = definition.parameters.get("output_directory")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        if raw in self._paths:
+            return self._paths[raw]
+        path = self._resolve(raw)
+        return path if path is not None and not self.overlaps(path) else None
+
+
 def definition_output_directory(
     document: ProjectDocument | None,
     definition: CalculationDefinition,
 ) -> Path | None:
     """Return the output directory ``definition`` records, resolved against the project root.
 
-    ``None`` when there is no document or the definition records no directory.
+    Return None for absent, unsafe or ambiguous directories.
     """
 
     if document is None:
         return None
-    raw_output_dir = definition.parameters.get("output_directory")
-    if not isinstance(raw_output_dir, str) or not raw_output_dir.strip():
-        return None
-    base = Path(raw_output_dir)
-    if not base.is_absolute():
-        base = document.project_root / base
-    return base
+    return OutputDirectories(document).directory(definition)
 
 
 def remote_directory_seed_name(job: Job) -> str:
@@ -177,19 +308,34 @@ def job_output_directory(
     if document is None:
         return None
 
+    outputs = OutputDirectories(document)
+    if outputs.blocks_job(job):
+        return None
+    directory = _job_directory(document, job, quantum_seed_name, outputs)
+    return directory if directory is not None and not outputs.overlaps(directory) else None
+
+
+def _job_directory(
+    document: ProjectDocument,
+    job: Job,
+    quantum_seed_name: QuantumSeedName | None,
+    outputs: OutputDirectories,
+) -> Path | None:
     for definition in document.calculations.values():
         params = definition.parameters
+        if not isinstance(params, dict):
+            continue
         for sweep_mapping_name in SWEEP_JOB_MAPPING_KEYS:
             sweep_job_ids = params.get(sweep_mapping_name, {})
             if isinstance(sweep_job_ids, dict) and str(job.id) in {
                 str(value) for value in sweep_job_ids.values()
             }:
-                base = definition_output_directory(document, definition)
+                base = outputs.directory(definition)
                 if base is not None:
                     return base / job.label
 
         if definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS:
-            base = definition_output_directory(document, definition)
+            base = outputs.directory(definition)
             if base is None:
                 continue
             for mapping_name in _QUANTUM_JOB_MAPPINGS:
@@ -199,6 +345,8 @@ def job_output_directory(
                 matching_key = _key_for_job(mapping, job)
                 if not matching_key:
                     continue
+                if quantum_seed_name is None:
+                    return None
                 if mapping_name == QUANTUM_SINGLEPOINT_JOB_MAPPING:
                     legacy_seeds = params.get(QUANTUM_SINGLEPOINT_SEED_MAPPING, {})
                     legacy_seed = (
@@ -212,7 +360,7 @@ def job_output_directory(
         if isinstance(job_ids_by_label, dict) and str(job.id) in {
             str(value) for value in job_ids_by_label.values()
         }:
-            base = definition_output_directory(document, definition)
+            base = outputs.directory(definition)
             if base is not None:
                 if (
                     definition.workflow_stage == WorkflowStage.MUON_RELAXATION
@@ -225,7 +373,7 @@ def job_output_directory(
         if not isinstance(labels, list) or job.label not in labels:
             continue
 
-        base = definition_output_directory(document, definition)
+        base = outputs.directory(definition)
         if base is None:
             continue
         candidate = base / job.label
@@ -473,6 +621,7 @@ def job_path_bindings(document: ProjectDocument) -> tuple[tuple[object, ...], ..
     return tuple(
         (definition.id, *(definition.parameters.get(name) for name in names))
         for definition in document.calculations.values()
+        if isinstance(definition.parameters, dict)
     )
 
 
@@ -497,6 +646,23 @@ def folder_seed_owners(
     return {key: unique_input_owner(group) for key, group in groups.items()}
 
 
+def _matches_relaxation_output(
+    document: ProjectDocument, outputs: OutputDirectories, job: Job, path: Path
+) -> bool:
+    """Confirm the mapped charge folder and seed before combining cross-platform claims."""
+
+    if outputs.blocks_job(job):
+        return False
+    directory = _job_directory(document, job, None, outputs)
+    return (
+        directory == path.parent
+        and not outputs.overlaps(directory)
+        and not job_directory_refusal(document.project_root, job, directory)
+        and not job_directory_foreign(document.project_root, job, directory)
+        and job_seed_name(job, lambda _: directory) == directory.name
+    )
+
+
 def conflicting_relaxation_outputs(
     document: ProjectDocument,
     *,
@@ -511,6 +677,7 @@ def conflicting_relaxation_outputs(
     """
 
     claims: dict[str, dict[UUID, Job]] = {}
+    windows_claims: dict[str, list[Job]] = {}
     runs = latest_runs_by_job(document) if latest_runs is None else latest_runs
     for job_id, run in runs.items():
         job = document.jobs.get(job_id)
@@ -523,6 +690,40 @@ def conflicting_relaxation_outputs(
             if filename.endswith(".castep"):
                 path = normalized_dir_key(document.project_root / filename)
                 claims.setdefault(path, {})[job.id] = job
+                if os.name != "nt" and "\\" in filename:
+                    windows_claims.setdefault(filename, []).append(job)
+
+    # Keep the raw claims above, even if an older spelling cannot be resolved.
+    # Only mixed claims need a definition lookup or any disk checks.
+    outputs = None
+    for raw, windows_jobs in windows_claims.items():
+        parts = raw.split("\\")
+        if (
+            len(parts) != 5
+            or parts[:2] != ["files", WorkflowStage.MUON_RELAXATION.value]
+            or parts[-1] != f"{parts[-2]}.castep"
+            or any(part in {"", ".", ".."} for part in parts)
+            or "/" in raw
+            or ":" in raw
+            or "\0" in raw
+        ):
+            continue
+        path = document.project_root.joinpath(*parts)
+        native = claims.get(normalized_dir_key(path))
+        if not native or os.path.lexists(document.project_root / raw):
+            continue
+        try:
+            if not _existing_directory(document.project_root, path.parent) or _path_is_symlink(
+                path
+            ):
+                continue
+        except OSError:
+            continue
+        outputs = outputs or OutputDirectories(document)
+        if any(_matches_relaxation_output(document, outputs, job, path) for job in native.values()):
+            for job in windows_jobs:
+                if _matches_relaxation_output(document, outputs, job, path):
+                    native[job.id] = job
 
     conflicts: dict[str, set[UUID]] = {}
     for path, jobs in claims.items():

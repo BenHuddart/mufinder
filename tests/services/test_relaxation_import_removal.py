@@ -11,6 +11,7 @@ Fixtures are hand-authored: see ``docs/relaxation_import.rst``.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 from uuid import uuid4
@@ -46,7 +47,7 @@ def host_structure() -> Structure:
 
 
 @pytest.fixture()
-def imported(tmp_path: Path, host_structure: Structure):
+def imported(tmp_path: Path, host_structure: Structure, request: pytest.FixtureRequest):
     """A project with one committed import batch of two relaxations."""
 
     project = Project(name="T")
@@ -55,7 +56,8 @@ def imported(tmp_path: Path, host_structure: Structure):
     document.structures[host_structure.id] = host_structure
 
     scan = scan_relaxation_folder(
-        build_folder(tmp_path / "runs", sites=(1, 2)), host_lattice=HOST_LATTICE
+        build_folder(tmp_path / "runs", sites=(1, 2), seed=getattr(request, "param", "Host")),
+        host_lattice=HOST_LATTICE,
     )
     outcome = commit_relaxation_import(
         document,
@@ -360,13 +362,85 @@ class TestRemoval:
             job_directories={item.job_id: item.job_directory for item in outcome.imported},
         )
 
-    def test_a_clean_plan_is_allowed(self, imported) -> None:
+    @pytest.mark.skipif(os.name == "nt", reason="Legacy backslashes on POSIX")
+    def test_ambiguous_output_discovered_after_confirmation_blocks_deletion(self, imported) -> None:
         document, outcome = imported
+        plan = self._plan(document, outcome)
+        folder = outcome.imported[0].job_directory
+        raw = "\\".join(folder.parent.parent.relative_to(document.project_root).parts)
+        (document.project_root / raw).mkdir()
+        definition = CalculationDefinition(parameters={"output_directory": raw})
+        document.calculations[definition.id] = definition
+        assert not self._plan(document, outcome).allowed
+        assert remove_imported_relaxations(document, plan).removed == 0
+        assert folder.is_dir()
+
+    @pytest.mark.parametrize("separator", ["/", "\\"])
+    def test_a_clean_plan_is_allowed(self, imported, separator: str) -> None:
+        document, outcome = imported
+        for item in outcome.imported:
+            result = document.results[item.result_id]
+            assert (item.job_directory / f"{item.seed_name}.castep").is_file()
+            result.output_files = [separator.join(Path(name).parts) for name in result.output_files]
 
         plan = self._plan(document, outcome)
 
         assert plan.allowed
         assert len(plan.directories) == 2
+
+    @pytest.mark.skipif(os.name == "nt", reason="Literal backslashes in POSIX seeds")
+    @pytest.mark.parametrize("imported", [r"a\b"], indirect=True)
+    def test_native_backslash_seed_needs_its_own_recorded_file(self, imported) -> None:
+        document, outcome = imported
+        item = outcome.imported[0]
+        seed = item.job_directory.name
+        result = document.results[item.result_id]
+        assert "\\" in seed and f"{seed}/{seed}.castep" in result.output_files
+        assert self._plan(document, outcome).allowed
+        for invalid in (
+            f"{seed}/other.castep",
+            f"{seed}/../{seed}.castep",
+            f"{seed}\\{seed}.castep",
+        ):
+            result.output_files = [invalid]
+            assert not self._plan(document, outcome).allowed
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows import evidence on POSIX")
+    @pytest.mark.parametrize(
+        "record",
+        [
+            r"{s}\..\{s}.castep",
+            r"C:{s}\{s}.castep",
+            r"{s}/sub\{s}.castep",
+            r"{s}\other.castep",
+            r"{s}\{s}.unknown",
+            r"{s}\\{s}.castep",
+        ],
+    )
+    def test_invalid_windows_record_cannot_authorise_removal(self, imported, record: str) -> None:
+        document, outcome = imported
+        item = outcome.imported[0]
+        document.results[item.result_id].output_files = [record.format(s=item.seed_name)]
+        assert not self._plan(document, outcome).allowed
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows import evidence on POSIX")
+    @pytest.mark.parametrize("change", ["missing", "literal", "link"])
+    def test_windows_import_proof_is_rechecked_before_removal(self, imported, change: str) -> None:
+        document, outcome = imported
+        item = outcome.imported[0]
+        file = item.job_directory / f"{item.seed_name}.castep"
+        raw = f"{item.seed_name}\\{file.name}"
+        document.results[item.result_id].output_files = [raw]
+        plan = self._plan(document, outcome)
+        assert plan.allowed
+        if change == "literal":
+            (item.job_directory.parent / raw).touch()
+        else:
+            moved = file.rename(file.with_suffix(".saved"))
+            if change == "link":
+                file.symlink_to(moved)
+        assert remove_imported_relaxations(document, plan).removed == 0
+        assert item.job_directory.is_dir()
 
     def test_a_native_jobs_trailing_space_blocks_removal_only_when_it_aliases_an_import(
         self, imported

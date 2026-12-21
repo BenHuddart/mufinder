@@ -67,9 +67,10 @@ from mufinder.domain.charge_states import (
     muon_relaxation_calc_type,
 )
 from mufinder.domain.constants import IMPORTED_JOB_TAG, MUON_GAMMA_RAD_S_T, MUON_MASS_AMU
-from mufinder.services.job_paths import free_job_seed
+from mufinder.services.job_paths import OutputDirectories, free_job_seed, has_output_directory
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
+    CalculationDefinition,
     CalculationRun,
     Job,
     MuonSite,
@@ -1081,6 +1082,21 @@ def build_relaxation_import(
     )
 
 
+def check_relaxation_import_destination(
+    document: Any, output_root: Path, definition: CalculationDefinition | None = None
+) -> None:
+    """Refuse unsafe destinations before staging files or attaching imported rows."""
+
+    outputs = OutputDirectories(document)
+    if outputs.overlaps(output_root) or (
+        definition is not None
+        and has_output_directory(definition)
+        and outputs.directory(definition) is None
+    ):
+        error = OSError("the saved output folder is unsafe or ambiguous")
+        raise RelaxationImportFailed(error, source=None) from error
+
+
 def commit_relaxation_import(
     document: Any,
     *,
@@ -1102,6 +1118,7 @@ def commit_relaxation_import(
     needs the widget, and so belongs to the app layer), and saving the project.
     """
 
+    check_relaxation_import_destination(document, output_root)
     staged = stage_relaxation_import(
         scan=scan,
         runs=runs,
@@ -1151,6 +1168,7 @@ __all__ = [
     "StagedRelaxation",
     "StagedRelaxationImport",
     "build_relaxation_import",
+    "check_relaxation_import_destination",
     "commit_relaxation_import",
     "discard_staged_import",
     "resolve_recovered_parameters",

@@ -69,6 +69,7 @@ from mufinder.domain.models import Job
 from mufinder.domain.text import KeptFolder, plain_error
 from mufinder.services.job_monitoring import cancellation_confirmed
 from mufinder.services.job_paths import (
+    OutputDirectories,
     job_directory_foreign,
     job_directory_label,
     job_directory_link_refusal,
@@ -338,6 +339,7 @@ class FolderOwnershipSnapshot:
 
     _folders_in_use: list[tuple[Job, Path]]
     _bound: frozenset[UUID]
+    _outputs: OutputDirectories | None = None
     _children_by_parent: dict[Path, dict[str, set[UUID]]] = field(default_factory=dict)
     _overlap_index: _FolderOverlapIndex | None = field(default=None, init=False, repr=False)
 
@@ -397,6 +399,8 @@ class FolderOwnershipSnapshot:
     ) -> bool:
         """Return whether a job outside ``together`` uses ``directory`` in this snapshot."""
 
+        if self._outputs is not None and self._outputs.overlaps(directory):
+            return True
         return self._index().another_job_uses(resolved_path(directory), together=together)
 
 
@@ -504,6 +508,7 @@ class JobFileCleanup:
         if document is None or not jobs:
             return {}
         files_root = (document.project_root / "files").resolve()
+        outputs = OutputDirectories(document)
 
         def local_directory(job: Job) -> Path | None:
             directory = self._job_output_directory(job)
@@ -542,7 +547,9 @@ class JobFileCleanup:
             )
             remote = remote_directory(job)
             reason = ""
-            if local is not None:
+            if outputs.blocks_job(job) or (raw_local is not None and outputs.overlaps(raw_local)):
+                reason = "its saved output folder is unsafe or ambiguous"
+            elif local is not None:
                 if (
                     not local.is_relative_to(files_root)
                     or len(local.relative_to(files_root).parts) < 2
@@ -896,6 +903,8 @@ class JobFileCleanup:
         if document is None or item.directory is None:
             return None
         owner = item.jobs[0] if item.jobs else None
+        if OutputDirectories(document).overlaps(item.directory):
+            return KEPT_FOR_ANOTHER_JOB
         if job_directory_refusal(document.project_root, owner, item.directory):
             return KEPT_AS_NOT_ITS_OWN
         if self._another_job_uses(
@@ -960,6 +969,9 @@ class JobFileCleanup:
         into one.
         """
 
+        document = self._document_getter()
+        if document is not None and OutputDirectories(document).overlaps(directory):
+            return True
         return self._another_job_uses(
             resolved_path(directory), self._folders_in_use(), together, self._bound_job_ids()
         )
@@ -967,9 +979,11 @@ class JobFileCleanup:
     def snapshot_folder_ownership(self) -> FolderOwnershipSnapshot:
         """Capture every job's resolved folder and bound IDs once for batch planning."""
 
+        document = self._document_getter()
         return FolderOwnershipSnapshot(
             list(self._folders_in_use()),
             frozenset(self._bound_job_ids()),
+            OutputDirectories(document) if document is not None else None,
         )
 
     def claimed_folder_names(self, parent: Path, *, together: Collection[UUID] = ()) -> set[str]:
@@ -992,15 +1006,20 @@ class JobFileCleanup:
         folders_in_use = self._folders_in_use()
         index = _FolderOverlapIndex(folders_in_use, self._bound_job_ids())
         resolved_by_job = {job.id: resolved for job, resolved in folders_in_use}
+        document = self._document_getter()
+        outputs = OutputDirectories(document) if document is not None else None
         refused: list[Job] = []
         for job in jobs:
+            if outputs is not None and outputs.blocks_job(job):
+                refused.append(job)
+                continue
             folder = resolved_by_job.get(job.id)
             if folder is None:
                 directory = self._job_output_directory(job)
                 if directory is None:
                     continue
                 folder = resolved_path(directory)
-            if index.another_job_uses(
+            if (outputs is not None and outputs.overlaps(folder)) or index.another_job_uses(
                 folder,
                 together=(job.id,),
                 extra_together=partial(together, job),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, P
 from mufinder.services.job_paths import (
     conflicting_relaxation_outputs,
     definition_output_directory,
+    folder_seed_owners,
     free_job_seed,
     job_directory_foreign,
     job_directory_link,
@@ -81,6 +83,50 @@ def test_only_latest_attempts_claim_shared_relaxation_outputs(
     assert conflicting_relaxation_outputs(document) == {}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows output claims on POSIX")
+@pytest.mark.parametrize("difference", ["seed", "charge", "literal", "ambiguous", "link", "remote"])
+def test_unproven_windows_output_claim_cannot_displace_a_native_job(
+    document: ProjectDocument, difference: str
+) -> None:
+    folder = "files/muon_relaxation"
+    relative = f"{folder}/positivemuon/s1/s1.castep"
+    raw = relative.replace("/", "\\")
+    path = document.project_root / relative
+    path.parent.mkdir(parents=True)
+    if difference == "literal":
+        (document.project_root / raw).touch()
+    if difference == "ambiguous":
+        (document.project_root / folder.replace("/", "\\")).mkdir()
+    if difference == "link":
+        path.symlink_to(document.project_root / "missing")
+    for windows in (True, False):
+        charge = "muonium" if windows and difference == "charge" else "positive_muon"
+        job = make_job(
+            "a",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_CALC_TYPES[charge],
+        )
+        if windows and difference == "remote":
+            job.remote_directory = "/remote/other"
+        document.jobs[job.id] = job
+        result = Result(output_files=[raw if windows else relative])
+        document.results[result.id] = result
+        run = CalculationRun(job_id=job.id, result_id=result.id)
+        document.runs[run.id] = run
+        _add_definition(
+            document,
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            parameters={
+                "output_directory": folder.replace("/", "\\") if windows else folder,
+                "job_ids_by_label": {"a": str(job.id)},
+                "job_seed_names_by_label": {
+                    "a": "other" if windows and difference == "seed" else "s1"
+                },
+            },
+        )
+    assert conflicting_relaxation_outputs(document) == {}
+
+
 def test_definition_output_directory_resolves_relative_paths(
     document: ProjectDocument, tmp_path: Path
 ) -> None:
@@ -94,6 +140,72 @@ def test_definition_output_directory_resolves_relative_paths(
     assert definition_output_directory(document, absolute) == tmp_path / "elsewhere"
     assert definition_output_directory(document, blank) is None
     assert definition_output_directory(None, relative) is None
+
+
+@pytest.mark.parametrize("raw", [r"C:relative", r"\rooted", "../outside", r"files\..\out"])
+def test_unusable_mapped_output_cannot_fall_back(document: ProjectDocument, raw: str) -> None:
+    job = make_job("a")
+    (document.project_root / "files" / job.label).mkdir(parents=True)
+    _add_definition(document, parameters={"job_labels": [job.label], "output_directory": "files"})
+    definition = _add_definition(
+        document, parameters={"job_ids_by_label": {"a": str(job.id)}, "output_directory": raw}
+    )
+    assert definition_output_directory(document, definition) is None
+    assert job_output_directory(document, job, quantum_seed_name=_no_quantum_seed) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows separators are unambiguous on Windows")
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_output_protects_both_roots_and_same_row_jobs(
+    document: ProjectDocument, reverse: bool
+) -> None:
+    legacy, canonical = make_job("a"), make_job("a")
+    raw = r"files\uep"
+    nested = document.project_root / "files/uep"
+    literal = document.project_root / raw
+    entries = [(legacy, raw), (canonical, "files/uep")]
+    for job, value in reversed(entries) if reverse else entries:
+        _add_definition(
+            document,
+            parameters={"output_directory": value, "job_ids_by_label": {"a": str(job.id)}},
+        )
+
+    def lookup(job: Job) -> Path | None:
+        return job_output_directory(document, job, quantum_seed_name=_no_quantum_seed)
+
+    for job in (legacy, canonical):
+        assert lookup(job) is None
+    nested.mkdir(parents=True)
+    assert lookup(legacy) == nested / "a"
+    literal.mkdir()
+    (nested / "a").mkdir()
+    assert folder_seed_owners([legacy, canonical], lookup, lambda job: job.label) == {}
+    assert lookup(make_job("a", workflow_stage=WorkflowStage.UEP)) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path semantics")
+def test_windows_drive_and_unc_are_native_but_posix_literals_are_not(
+    document: ProjectDocument,
+) -> None:
+    for raw in (r"C:\work", r"\\host\share\uep"):
+        definition = _add_definition(document, parameters={"output_directory": raw})
+        assert definition_output_directory(document, definition) == Path(raw)
+    for raw in (r"./files\uep", "/home/user/uep"):
+        definition = _add_definition(document, parameters={"output_directory": raw})
+        assert definition_output_directory(document, definition) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Foreign Windows paths on POSIX")
+def test_foreign_and_linked_outputs_are_not_rebased(document: ProjectDocument) -> None:
+    root = document.project_root
+    for raw in (r"C:\work", r"\\host\share\uep", "//host/share/uep"):
+        (root / raw.lstrip("/")).mkdir(parents=True)
+        definition = _add_definition(document, parameters={"output_directory": raw})
+        assert definition_output_directory(document, definition) is None
+    (root / r"files\uep").mkdir()
+    (root / "files").symlink_to(root.parent, target_is_directory=True)
+    definition = _add_definition(document, parameters={"output_directory": r"files\uep"})
+    assert definition_output_directory(document, definition) is None
 
 
 def test_cutoff_and_label_mappings_resolve_to_label_directories(document: ProjectDocument) -> None:

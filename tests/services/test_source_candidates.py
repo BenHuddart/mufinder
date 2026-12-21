@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 
@@ -1846,6 +1847,43 @@ def test_eligible_quantum_sources_respect_conflicting_relaxation_outputs_after_r
 
     candidates = eligible_quantum_source_candidates(reloaded)
     assert [candidate.site.label for candidate in candidates] == expected_labels
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows output claims on POSIX")
+@pytest.mark.parametrize(
+    ("windows_first", "tied", "expected"),
+    [(True, False, ["b"]), (False, False, ["b"]), (True, True, [])],
+)
+def test_moved_relaxation_and_native_retry_share_an_output_after_reload(
+    document: ProjectDocument, windows_first: bool, tied: bool, expected: list[str]
+) -> None:
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    folder = "files/muon_relaxation"
+    output = f"{folder}/positivemuon/s1/s1.castep"
+    (document.project_root / output).parent.mkdir(parents=True)
+    (document.project_root / output).touch()
+    for label in ("a", "b"):
+        site = _add_relaxed_source(document, label, energy=-10.0)
+        job = document.jobs[relaxation_job_id(document, site)]
+        windows = (label == "a") == windows_first
+        definition = _relaxation_definition(document, [{"label": label}])
+        definition.parameters.update(
+            output_directory=folder.replace("/", "\\") if windows else folder,
+            job_ids_by_label={label: str(job.id)},
+            job_seed_names_by_label={label: "s1"},
+        )
+        _set_relaxation_output_claim(
+            document,
+            job,
+            output.replace("/", "\\") if windows else output,
+            created_at=base if tied or label == "a" else base + timedelta(seconds=1),
+        )
+    service = ProjectService()
+    service.save_project(document)
+    reloaded = service.load_project(document.project_root)
+    assert [
+        source.site.label for source in eligible_quantum_source_candidates(reloaded)
+    ] == expected
 
 
 @pytest.fixture(params=[0, 1], ids=["local-utc", "local-utc-plus-one"])

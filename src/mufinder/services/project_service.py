@@ -73,7 +73,11 @@ from mufinder.persistence.migrations import (
 from mufinder.persistence.project_codec import normalized_xc_functional
 from mufinder.services import site_generation_service, supercell_assets
 from mufinder.services.hyperfine_results import hyperfine_diagnostics
-from mufinder.services.job_paths import conflicting_relaxation_outputs, job_output_directory
+from mufinder.services.job_paths import (
+    conflicting_relaxation_outputs,
+    job_output_directory,
+    stored_output_directory,
+)
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.perf_trace import PerfTrace
 from mufinder.services.relaxed_structure_spins import (
@@ -389,15 +393,6 @@ def _shown_source_names(
         names = energy_barrier_hop_names(document)
         return {key: names[key] for key in keys if key in names}
     return {}
-
-
-def _project_relative_path(path: Path, project_root: Path) -> str:
-    """Return ``path`` relative to the project root, or as given when outside it."""
-
-    try:
-        return str(path.relative_to(project_root))
-    except ValueError:
-        return str(path)
 
 
 def _configure_record(
@@ -2443,7 +2438,7 @@ class ProjectService:
         the record until then (:meth:`append_provenance` writes it).
         """
 
-        relative_output = _project_relative_path(output_directory, document.project_root)
+        relative_output = stored_output_directory(output_directory, document.project_root)
         definition = CalculationDefinition(
             workflow_stage=stage,
             calc_type=calc_type,
