@@ -203,10 +203,7 @@ def test_random_generation_runs_in_worker_and_updates_estimated_distance(
     )
     assert window._muon_generation_view._generation_progress.maximum() == 0
 
-    for _ in range(2000):
-        qapp.processEvents()
-        if window._site_generation_controller.thread is None:
-            break
+    wait_for_generation(qapp, window._site_generation_controller)
 
     assert window._site_generation_controller.thread is None
     assert len(window._document.sites) == 1
