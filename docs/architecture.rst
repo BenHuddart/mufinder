@@ -4561,8 +4561,12 @@ A saved supercell is an ordinary ``Structure`` entity whose
 ``properties["supercell_asset"]``: ``matrix`` (a 3×3 integer matrix),
 ``owner_workflow_stage`` (nullable, the workflow it was saved from),
 ``source_asset_structure_id`` (nullable, the cell it was copied from) and
-``saved_at`` (ISO 8601, when it was last saved). Every workflow selects the same
-asset, so the library holds one entry per cell. Each workflow's selection is
+``saved_at`` (ISO 8601, when it was last saved). Creating, renaming or editing a
+cell gives it a timestamp later than every recorded save for that host, including
+the cell's own last save. Among matching cells, equal timestamps resolve in
+case-insensitive label order, then by structure ID. Undated cells rank behind
+dated cells. Every workflow selects the same asset, so the library holds one
+entry per cell. Each workflow's selection is
 stored in ``state.json`` under ``workflow_supercells``:
 
 .. code-block:: json

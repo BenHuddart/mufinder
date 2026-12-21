@@ -17,7 +17,7 @@ from mufinder.app.supercell_dialog import SupercellEditorDialog
 from mufinder.app.supercell_suggestion_dialog import SupercellSuggestionDialog
 from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Structure
+from mufinder.domain.models import CalculationDefinition, Structure, utc_now
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.science.supercell_suggestion import SupercellCandidate, SupercellSuggestion
 from mufinder.services.project_service import ProjectService
@@ -1490,8 +1490,10 @@ def test_supercell_editor_delete_warns_about_row_workflows_and_clears_their_rows
 
 
 def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row_workflows(
-    qapp, tmp_path, confirmed_destructive_actions
+    qapp, tmp_path, confirmed_destructive_actions, monkeypatch
 ) -> None:
+    now = utc_now()
+    monkeypatch.setattr("mufinder.domain.models.utc_now", lambda: now)
     dialog_args = _project_with_saved_cells(tmp_path)
     doc, service, host = (
         dialog_args["document"],
@@ -1499,6 +1501,7 @@ def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row
         dialog_args["source_structure"],
     )
     three = [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    original = next(cell for cell in doc.structures.values() if cell.label == "Three")
     sibling = service.create_workflow_supercell_asset(
         doc,
         workflow_stage=None,
@@ -1517,6 +1520,7 @@ def test_supercell_editor_edit_with_sibling_matrix_does_not_prompt_or_mutate_row
     dialog._save_button.click()
 
     assert confirmed_destructive_actions == []
+    assert _stored_matrix(original) == three
     assert _stored_matrix(sibling) == [[4, 0, 0], [0, 3, 0], [0, 0, 3]]
     assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == three
     dialog.close()

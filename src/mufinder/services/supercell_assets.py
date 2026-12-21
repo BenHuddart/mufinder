@@ -35,7 +35,7 @@ from mufinder.domain.magnetic_properties import (
     has_nonzero_spins,
     propagation_vector_from_structure,
 )
-from mufinder.domain.models import CalculationDefinition, Structure, utc_now
+from mufinder.domain.models import CalculationDefinition, Structure, timestamp_after
 from mufinder.domain.text import UNIT_CELL_TEXT, grid_text
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.persistence.codec import parse_datetime
@@ -290,6 +290,11 @@ def list_workflow_supercell_assets(
     return assets
 
 
+def _next_saved_at(document: ProjectDocument, host_structure_id: UUID | None) -> datetime:
+    assets = list_workflow_supercell_assets(document, host_structure_id=host_structure_id)
+    return timestamp_after(asset.saved_at for asset in assets if asset.saved_at is not None)
+
+
 def latest_workflow_supercell_asset(
     document: ProjectDocument,
     *,
@@ -513,8 +518,9 @@ def create_workflow_supercell_asset(
     )
     structure.label = str(label or "").strip() or default_supercell_asset_label(parsed_matrix)
     structure.parent_structure_id = host_structure_id
+    saved_at = _next_saved_at(document, host_structure_id)
     structure.properties["supercell_asset"] = _supercell_asset_properties(
-        parsed_matrix, workflow_stage, source_asset_structure_id, utc_now()
+        parsed_matrix, workflow_stage, source_asset_structure_id, saved_at
     )
     document.structures[structure.id] = structure
     return structure
@@ -986,8 +992,9 @@ def rename_workflow_supercell_asset(
     cleaned = str(label).strip()
     if not cleaned:
         raise ValueError("Supercell name must not be empty.")
+    saved_at = _next_saved_at(document, structure.parent_structure_id)
     structure.label = cleaned
-    structure.properties["supercell_asset"]["saved_at"] = utc_now().isoformat()
+    structure.properties["supercell_asset"]["saved_at"] = saved_at.isoformat()
     return structure
 
 
@@ -1026,6 +1033,7 @@ def update_workflow_supercell_asset_matrix(
         atomic_spins=structure_atomic_spins(host),
         propagation_vector=list(propagation_vector_from_structure(host)),
     )
+    saved_at = _next_saved_at(document, host.id)
     structure.lattice_vectors = [list(vector) for vector in regenerated.lattice_vectors]
     structure.species = list(regenerated.species)
     structure.fractional_positions = [
@@ -1036,7 +1044,7 @@ def update_workflow_supercell_asset_matrix(
     )
     structure.properties = dict(regenerated.properties)
     structure.properties["supercell_asset"] = _supercell_asset_properties(
-        parsed_matrix, asset.owner_workflow_stage, asset.source_asset_structure_id, utc_now()
+        parsed_matrix, asset.owner_workflow_stage, asset.source_asset_structure_id, saved_at
     )
     structure.parent_structure_id = host.id
     if parsed_matrix != asset.matrix:
