@@ -713,7 +713,9 @@ def conflicting_relaxation_outputs(
         if not native or os.path.lexists(document.project_root / raw):
             continue
         try:
-            if not _existing_directory(document.project_root, path.parent) or _path_is_symlink(path):
+            if not _existing_directory(document.project_root, path.parent) or _path_is_symlink(
+                path
+            ):
                 continue
         except OSError:
             continue
