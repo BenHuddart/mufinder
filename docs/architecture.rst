@@ -532,7 +532,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        (``site_selection_reason``, respecting ``allow_unrelaxed`` and
        ``allow_already_selected``), an accept button that counts the chosen
        sites, and no rename, notes, links or stored filter; it returns the
-       chosen source keys (``SiteChoice``). It is modal and records
+       chosen source keys (``SiteChoice``). The dialog builds the table, facts
+       panel and link list before installing the event filters for Space in
+       select mode and for fitting links when the panel resizes. It is modal and records
        what it changed (``changed``) and the page a ``Used in`` link asked for
        (``requested_route``). The controller owns ``View > Site catalogue…``
        (Ctrl+L), opens the dialog from it, the navigator's button and the
