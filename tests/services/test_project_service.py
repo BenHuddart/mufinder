@@ -1649,8 +1649,10 @@ def test_use_workflow_supercell_asset_shares_the_cell_with_other_workflows(
 
 
 def test_supercell_asset_without_an_owner_and_seed_round_trip_through_save(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch
 ) -> None:
+    now = utc_now()
+    monkeypatch.setattr("mufinder.domain.models.utc_now", lambda: now)
     service = ProjectService()
     doc = service.create_project(tmp_path / "neutral_supercell.mufinder", "NeutralSupercell")
     host = silicon_oxide_host()
@@ -1663,14 +1665,15 @@ def test_supercell_asset_without_an_owner_and_seed_round_trip_through_save(
         workflow_stage=None,
         host_structure_id=host.id,
         matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        label="Alpha",
     )
     newer = service.create_workflow_supercell_asset(
         doc,
         workflow_stage=None,
         host_structure_id=host.id,
         matrix=[[1, 0, 0], [0, 2, 0], [0, 0, 1]],
+        label="Beta",
     )
-    older.properties["supercell_asset"]["saved_at"] = "2026-01-01T00:00:00+00:00"
 
     service.save_project(doc)
     loaded = service.load_project(doc.project_root)

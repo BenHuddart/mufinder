@@ -256,8 +256,8 @@ class Job:
     dismissed_at: datetime | None = None
 
 
-def _created_after(existing: Iterable[datetime]) -> datetime:
-    """Return the current time, or one microsecond after the latest of ``existing`` when the clock ties."""
+def timestamp_after(existing: Iterable[datetime]) -> datetime:
+    """Return UTC now, advancing past the latest timestamp if the clock ties or goes back."""
 
     now = utc_now()
     latest = max(existing, default=None)
@@ -275,7 +275,7 @@ def next_job_created_at(existing_jobs: Iterable[Job]) -> datetime:
     sorting by ``created_at`` reproduces it exactly after a reload.
     """
 
-    return _created_after(job.created_at for job in existing_jobs)
+    return timestamp_after(job.created_at for job in existing_jobs)
 
 
 def next_definition_created_at(existing_definitions: Iterable[CalculationDefinition]) -> datetime:
@@ -286,7 +286,7 @@ def next_definition_created_at(existing_definitions: Iterable[CalculationDefinit
     workflow's definitions is their creation order, before and after a reload.
     """
 
-    return _created_after(definition.created_at for definition in existing_definitions)
+    return timestamp_after(definition.created_at for definition in existing_definitions)
 
 
 @dataclass(slots=True)

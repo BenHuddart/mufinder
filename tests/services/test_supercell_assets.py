@@ -368,26 +368,46 @@ def test_copy_of_a_cell_without_an_owner_keeps_its_own_source_workflow(tmp_path:
     assert resolution.source_workflow_stage == _STAGE
 
 
-def test_saving_an_asset_again_makes_it_the_latest(tmp_path: Path) -> None:
+def test_saving_an_asset_again_makes_it_the_latest(tmp_path: Path, monkeypatch) -> None:
     document, host = _document_with_host(tmp_path)
-    first = _dated_asset(document, host, _DOUBLE_A, day=1)
-    second = _dated_asset(document, host, [[1, 0, 0], [0, 2, 0], [0, 0, 1]], day=2)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr("mufinder.domain.models.utc_now", lambda: now)
 
-    def latest() -> object:
-        found = supercell_assets.latest_workflow_supercell_asset(
-            document, host_structure_id=host.id
+    def create(label):
+        return supercell_assets.create_workflow_supercell_asset(
+            document,
+            workflow_stage=None,
+            host_structure_id=host.id,
+            matrix=_DOUBLE_A,
+            label=label,
+            reuse_existing=False,
         )
-        return found.structure_id
 
-    assert latest() == second.id
-    supercell_assets.rename_workflow_supercell_asset(
-        document, asset_structure_id=first.id, label="Renamed"
-    )
-    assert latest() == first.id
+    def latest(matrix=None):
+        return supercell_assets.latest_workflow_supercell_asset(
+            document, host_structure_id=host.id, matrix=matrix
+        )
+
+    first = create("Alpha")
+    assert latest().saved_at == now
+    second = create("Beta")
+    assert latest().structure_id == latest(_DOUBLE_A).structure_id == second.id
+    before = latest().saved_at
     supercell_assets.update_workflow_supercell_asset_matrix(
         document, asset_structure_id=second.id, matrix=[[1, 0, 0], [0, 3, 0], [0, 0, 1]]
     )
-    assert latest() == second.id
+    assert latest().structure_id == second.id
+    assert latest().saved_at > before
+    assert latest(_DOUBLE_A).structure_id == first.id
+    supercell_assets.rename_workflow_supercell_asset(
+        document, asset_structure_id=first.id, label="Renamed"
+    )
+    assert latest().structure_id == first.id
+
+    # Existing ties still resolve in label order.
+    for cell in (first, second):
+        cell.properties["supercell_asset"]["saved_at"] = now.isoformat()
+    assert latest().structure_id == second.id
 
 
 def test_spin_repair_keeps_the_asset_metadata(tmp_path: Path) -> None:
