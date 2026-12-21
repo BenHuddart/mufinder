@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 from uuid import UUID
@@ -48,7 +49,11 @@ from uuid import UUID
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition
 from mufinder.persistence.codec import to_jsonable
-from mufinder.services.job_paths import definition_output_directory
+from mufinder.services.job_paths import (
+    OutputDirectories,
+    definition_output_directory,
+    has_output_directory,
+)
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
 
@@ -121,6 +126,8 @@ def definition_workflow_context_matches(
     document: ProjectDocument,
     source: CalculationDefinition,
     target: CalculationDefinition,
+    *,
+    outputs: OutputDirectories | None = None,
 ) -> bool:
     """Return whether ``source`` shares ``target``'s workflow context.
 
@@ -129,12 +136,17 @@ def definition_workflow_context_matches(
     definitions that match this way.
     """
 
+    outputs = outputs or OutputDirectories(document)
+    directory = outputs.directory(target)
     return (
         source.workflow_stage == target.workflow_stage
         and source.calc_type == target.calc_type
         and source.input_structure_ids == target.input_structure_ids
-        and definition_output_directory(document, source)
-        == definition_output_directory(document, target)
+        and (
+            directory is not None
+            or not (has_output_directory(source) or has_output_directory(target))
+        )
+        and outputs.directory(source) == directory
     )
 
 
@@ -146,6 +158,7 @@ def sweep_definition_has_context(
     output_directory: Path,
     simulation_cell_mode: str,
     supercell_source_workflow: str | None,
+    outputs: OutputDirectories | None = None,
 ) -> bool:
     """Return whether convergence sweep ``definition`` runs in the given context.
 
@@ -157,7 +170,8 @@ def sweep_definition_has_context(
 
     return (
         definition.input_structure_ids == [input_structure_id]
-        and definition_output_directory(document, definition) == output_directory
+        and output_directory is not None
+        and (outputs or OutputDirectories(document)).directory(definition) == output_directory
         and str(definition.parameters.get("simulation_cell_mode", "unit_cell"))
         == simulation_cell_mode
         and definition.parameters.get("supercell_source_workflow") == supercell_source_workflow
@@ -168,6 +182,8 @@ def sweep_definition_context_matches(
     document: ProjectDocument,
     source: CalculationDefinition,
     target: CalculationDefinition,
+    *,
+    outputs: OutputDirectories | None = None,
 ) -> bool:
     """Return whether ``source`` shares a convergence sweep ``target``'s context.
 
@@ -180,7 +196,8 @@ def sweep_definition_context_matches(
 
     if not target.input_structure_ids:
         return False
-    output_directory = definition_output_directory(document, target)
+    outputs = outputs or OutputDirectories(document)
+    output_directory = outputs.directory(target)
     if output_directory is None:
         return False
     return sweep_definition_has_context(
@@ -190,6 +207,7 @@ def sweep_definition_context_matches(
         output_directory=output_directory,
         simulation_cell_mode=str(target.parameters.get("simulation_cell_mode", "unit_cell")),
         supercell_source_workflow=target.parameters.get("supercell_source_workflow"),
+        outputs=outputs,
     )
 
 
@@ -226,6 +244,7 @@ def definition_stores_configuration(
         _stores_configuration(definition, configuration)
         and definition.input_structure_ids == list(input_structure_ids)
         and definition.input_site_ids == list(input_site_ids)
+        and output_directory is not None
         and definition_output_directory(document, definition) == output_directory
     )
 
@@ -258,9 +277,8 @@ def sync_equivalent_mappings(
     signatures: Callable[[ConfigT], Mapping[KeyT, object]],
     priority: Callable[[ProjectDocument, str], int],
     mapping_name: str = LABEL_MAPPING,
-    context_matches: Callable[
-        [ProjectDocument, CalculationDefinition, CalculationDefinition], bool
-    ] = definition_workflow_context_matches,
+    context_matches: Callable[[ProjectDocument, CalculationDefinition, CalculationDefinition], bool]
+    | None = None,
     parse_key: Callable[[object], KeyT | None] = _string_key,  # type: ignore[assignment]
     format_key: Callable[[KeyT], str] = str,
     unlisted_keys_match: bool = True,
@@ -317,6 +335,10 @@ def sync_equivalent_mappings(
 
     candidates: dict[str, str] = {}
     seed_candidates: dict[str, str] = {}
+    if context_matches is None:
+        context_matches = partial(
+            definition_workflow_context_matches, outputs=OutputDirectories(document)
+        )
     for definition in definitions:
         if not context_matches(document, definition, target):
             continue

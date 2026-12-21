@@ -908,7 +908,7 @@ def test_kpoint_configure_registers_an_active_definition_without_creating_jobs(
     assert definition.workflow_stage == WorkflowStage.CONVERGENCE_KPOINT
     assert definition.parameters["configuration"]["sweep_values"] == [[2, 2, 2], [3, 3, 2]]
     assert definition.parameters["job_ids_by_grid"] == {}
-    assert definition.parameters["output_directory"] == str(Path("files") / "convergence_kpoint")
+    assert definition.parameters["output_directory"] == "files/convergence_kpoint"
     assert document.ui_state[controller.active_key] == str(definition.id)
     assert document.jobs == {}
     # The first sweep stored comes on show, so the Job Dashboard follows its rows.

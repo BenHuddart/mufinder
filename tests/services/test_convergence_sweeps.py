@@ -1134,6 +1134,7 @@ def test_updating_and_renaming_a_sweep_keeps_its_removed_sweep_keys(project: _Pr
     rename_convergence_sweep(sweep, "Renamed")
 
     assert sweep.parameters[REMOVED_SWEEP_KEYS] == ["300"]
+    assert sweep.parameters["output_directory"] == "files/convergence_cutoff"
 
 
 _CUTOFF_ROW = {

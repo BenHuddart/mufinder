@@ -33,6 +33,16 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - Calculation ``output_directory``
+     - ``mufinder.services.job_paths`` and configuration provenance
+     - Project-relative paths use ``/``. On POSIX, a leading ``./`` on a
+       path containing backslashes marks literal backslashes. Windows
+       refuses this spelling. Unmarked relative backslashes on POSIX
+       require a single existing safe interpretation. Foreign drives,
+       shares, rooted relative paths and parent traversal cannot supply a
+       project-relative directory. Native external absolute paths stay native.
+     - Retain while projects with native separators are supported. Reading
+       and saving alone leave the recorded spelling unchanged.
    * - ``ui/project_navigator_shown``, ``ui/job_dashboard_collapsed`` and
        ``ui/main_window_state``
      - Application settings (``QSettings``)

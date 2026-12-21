@@ -11,6 +11,7 @@ Fixtures are hand-authored: see ``docs/relaxation_import.rst``.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 from uuid import uuid4
@@ -359,6 +360,19 @@ class TestRemoval:
             refs,
             job_directories={item.job_id: item.job_directory for item in outcome.imported},
         )
+
+    @pytest.mark.skipif(os.name == "nt", reason="Legacy backslashes on POSIX")
+    def test_ambiguous_output_discovered_after_confirmation_blocks_deletion(self, imported) -> None:
+        document, outcome = imported
+        plan = self._plan(document, outcome)
+        folder = outcome.imported[0].job_directory
+        raw = "\\".join(folder.parent.parent.relative_to(document.project_root).parts)
+        (document.project_root / raw).mkdir()
+        definition = CalculationDefinition(parameters={"output_directory": raw})
+        document.calculations[definition.id] = definition
+        assert not self._plan(document, outcome).allowed
+        assert remove_imported_relaxations(document, plan).removed == 0
+        assert folder.is_dir()
 
     def test_a_clean_plan_is_allowed(self, imported) -> None:
         document, outcome = imported

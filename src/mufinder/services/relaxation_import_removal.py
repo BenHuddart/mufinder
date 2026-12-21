@@ -49,6 +49,7 @@ from mufinder.domain.text import plain_error, plural
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.services.analysis_workspaces import release_and_reconcile_relaxation_ids
 from mufinder.services.job_paths import (
+    OutputDirectories,
     job_directory_label,
     job_directory_misplaced,
     job_directory_refusal,
@@ -487,8 +488,15 @@ def unsafe_directories(
 
     lines: list[str] = []
     target_directories = dict(job_directories)
+    outputs = OutputDirectories(document)
     for ref in targets:
         directory = job_directories.get(ref.job_id)
+        job = document.jobs.get(ref.job_id)
+        if (job is not None and outputs.blocks_job(job)) or (
+            directory is not None and outputs.overlaps(directory)
+        ):
+            lines.append(f"{ref.label}: its saved output folder is unsafe or ambiguous")
+            continue
         if directory is None:
             continue
         others = {

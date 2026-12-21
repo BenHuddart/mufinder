@@ -75,7 +75,12 @@ from mufinder.services.job_monitoring import (
     job_resumes_from_checkpoint,
     removal_unretrieved_note,
 )
-from mufinder.services.job_paths import free_job_seed, job_output_directory, job_seed_name
+from mufinder.services.job_paths import (
+    OutputDirectories,
+    free_job_seed,
+    job_output_directory,
+    job_seed_name,
+)
 from mufinder.services.job_results import find_job_derived_structure
 from mufinder.services.source_candidates import job_charge_states
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
@@ -874,6 +879,11 @@ class WorkflowJobController:
         can put back the inputs of a job that then does not go ahead.
         """
 
+        document = self._context.document()
+        if document is not None:
+            outputs = OutputDirectories(document)
+            if any(outputs.overlaps(base / spec.name) for spec, base in writes):
+                raise OSError("Cannot write inputs because a saved output folder is ambiguous.")
         write_job_directories(
             writes, previous_inputs=self._previous_inputs, made_folders=self._made_folders
         )

@@ -1283,7 +1283,17 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``usable``, ``stale``, ``ended``, ``different_scope``, ``ineligible``),
        and ``owner_disposition_for_job`` the disposition a job's state gives.
    * - ``mufinder.services.job_paths``
-     - Where a job's files live: ``definition_output_directory``,
+     - ``stored_output_directory`` writes project-relative calculation folders
+       with forward slashes and preserves native external absolute paths.
+       ``OutputDirectories`` checks each distinct spelling once per snapshot.
+       On POSIX an unmarked relative path with backslashes can mean either a
+       literal name or nested folders. Exactly one must exist as a directory
+       and neither route may cross a link. A disputed path reserves both
+       candidate trees against reuse, input writes and deletion, including
+       imported relaxations and jobs allowed to share a row. An unusable
+       mapped path blocks label and folder fallbacks. Missing metadata still
+       allows legacy lookup.
+       Where a job's files live: ``definition_output_directory``,
        ``job_output_directory`` (the definition mappings that claim a job, then
        the ``files/`` fallbacks), ``job_seed_name``, ``job_output_files``, and
        the guard on a job's folder: ``job_directory_refusal`` (a link anywhere
