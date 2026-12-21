@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -202,6 +203,28 @@ def _busy_dialogs() -> list[QProgressDialog]:
         for widget in QApplication.topLevelWidgets()
         if isinstance(widget, QProgressDialog) and widget.isVisible()
     ]
+
+
+@pytest.mark.parametrize("raw", ["../outside", r"files\muon_relaxation"])
+def test_unsafe_import_is_refused_before_staging(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    if "\\" in raw and os.name == "nt":
+        pytest.skip("Literal backslashes in POSIX filenames")
+    folder = build_folder(tmp_path / "runs", sites=(1,))
+    project.commit(folder)
+    document = project.document
+    active = project.controller._deps.active_muon_relaxation_definition()
+    active.parameters["output_directory"] = raw
+    if "\\" in raw:
+        (document.project_root / raw).mkdir()
+    before = _tree(document.project_root), _entity_counts(document)
+    monkeypatch.setattr(
+        project.controller, "_copy_files", lambda *args: pytest.fail("started staging")
+    )
+    project.commit(folder)
+    assert project.messages[-1][:2] == ("warning", "Import failed")
+    assert (_tree(document.project_root), _entity_counts(document)) == before
 
 
 def test_the_copies_run_off_the_gui_thread_behind_a_busy_dialog(

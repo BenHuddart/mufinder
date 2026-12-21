@@ -42,6 +42,7 @@ from mufinder.services.relaxation_import_commit import (
     RelaxationImportFailed,
     StagedRelaxationImport,
     build_relaxation_import,
+    check_relaxation_import_destination,
     discard_staged_import,
     stage_relaxation_import,
 )
@@ -457,6 +458,11 @@ class ImportedRelaxationsController:
 
         output_root = document.project_root / "files" / WorkflowStage.MUON_RELAXATION.value
         definition = self._deps.active_muon_relaxation_definition()
+        try:
+            check_relaxation_import_destination(document, output_root, definition)
+        except RelaxationImportFailed as exc:
+            QMessageBox.warning(parent, "Import failed", import_failure_text(exc, scan.root))
+            return
         existing_labels: list[str] = []
         if definition is not None:
             config = deserialize_muon_relaxation_config(

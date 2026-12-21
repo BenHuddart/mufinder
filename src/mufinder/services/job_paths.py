@@ -68,7 +68,9 @@ def stored_output_directory(path: Path, project_root: Path) -> str:
     try:
         relative = path.relative_to(project_root)
     except ValueError:
-        return str(path)
+        if path.anchor:
+            return str(path)
+        relative = path
     value = relative.as_posix()
     # relative_to never emits a leading "./". Reserve it for literal POSIX backslashes.
     return "./" + value if "\\" in value else value
@@ -166,6 +168,8 @@ class OutputDirectories:
         except OSError:
             existing = []
         if len(existing) == 1:
+            # Creating the missing spelling would make the established one ambiguous.
+            self._disputed.update(candidates.difference(existing))
             return existing[0]
         self._disputed.update(candidates)
         return None

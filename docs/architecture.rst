@@ -1288,7 +1288,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``OutputDirectories`` checks each distinct spelling once per snapshot.
        On POSIX an unmarked relative path with backslashes can mean either a
        literal name or nested folders. Exactly one must exist as a directory
-       and neither route may cross a link. A disputed path reserves both
+       and neither route may cross a link. The missing spelling stays
+       reserved so that a write cannot introduce ambiguity. A disputed path reserves both
        candidate trees against reuse, input writes and deletion, including
        imported relaxations and jobs allowed to share a row. An unusable
        mapped path blocks label and folder fallbacks. Missing metadata still

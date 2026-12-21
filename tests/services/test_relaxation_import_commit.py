@@ -12,6 +12,7 @@ boundary).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -19,7 +20,7 @@ import pytest
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import Project, Structure
+from mufinder.domain.models import CalculationDefinition, Project, Structure
 from mufinder.services.job_results import total_energy_for_job
 from mufinder.services.relaxation_import import scan_relaxation_folder
 from mufinder.services.relaxation_import_commit import (
@@ -69,6 +70,25 @@ def _commit(document: ProjectDocument, folder: Path, host_structure: Structure, 
         output_root=document.project_root / "files" / "muon_relaxation",
         **kwargs,
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Legacy backslashes on POSIX")
+@pytest.mark.parametrize("existing", [False, True])
+def test_import_keeps_a_disputed_destination_untouched(
+    tmp_path: Path, document: ProjectDocument, host_structure: Structure, existing: bool
+) -> None:
+    raw = r"files\muon_relaxation"
+    (document.project_root / raw).mkdir(parents=True)
+    target = document.project_root / "files" / "muon_relaxation"
+    if existing:
+        target.mkdir(parents=True)
+    definition = CalculationDefinition(parameters={"output_directory": raw})
+    document.calculations[definition.id] = definition
+    with pytest.raises(RelaxationImportFailed, match="ambiguous"):
+        _commit(document, build_folder(tmp_path / "runs", sites=(1,)), host_structure)
+    assert not document.jobs
+    assert target.exists() == existing
+    assert not list(target.glob("*"))
 
 
 class TestEligibility:

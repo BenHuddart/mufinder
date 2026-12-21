@@ -983,6 +983,21 @@ def test_an_ambiguous_output_prevents_the_entire_write_batch(
     assert sentinel.read_text() == "original"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Legacy backslashes on POSIX")
+def test_writing_a_missing_alternate_cannot_invalidate_a_literal_output(tmp_path: Path) -> None:
+    controller, document, root, _jobs = _folder_controller(tmp_path)
+    raw = r"files\uep"
+    literal = document.project_root / raw
+    literal.mkdir()
+    definition = CalculationDefinition(parameters={"output_directory": raw})
+    document.calculations[definition.id] = definition
+    with pytest.raises(OSError, match="ambiguous"):
+        controller.write_inputs([(_spec("x"), root)])
+    assert not root.exists()
+    controller.write_inputs([(_spec("x"), literal)])
+    assert (literal / "x" / "x.cell").is_file()
+
+
 def test_a_new_job_keeps_its_name_when_nothing_is_in_its_folder(tmp_path: Path) -> None:
     controller, _document, root, _jobs = _folder_controller(tmp_path)
     assert _planned_folder(controller, _spec("x"), root, "x") == "x"

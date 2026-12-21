@@ -155,6 +155,11 @@ can still inherit the other settings.
 What an import writes
 ---------------------
 
+Before staging any files, MuFinder checks that the destination does not
+overlap a disputed output folder or create a missing alternative spelling.
+The app also refuses an unsafe or ambiguous output path on the active
+relaxation definition that would receive the rows.
+
 The commit runs in two steps. ``stage_relaxation_import`` is the file step: it
 reads each run's relaxed cell, picks its label and job folder and copies and
 renders the files, touching no document, so the app runs it off the GUI thread

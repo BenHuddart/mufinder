@@ -3125,14 +3125,18 @@ def test_register_convergence_kpoint_definition_records_the_simulation_cell(tmp_
     assert definition.parameters["simulation_cell_mode"] == "saved_supercell"
 
 
-def test_register_uep_definition_stores_a_project_relative_output_directory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("already_relative", [False, True])
+def test_register_uep_definition_stores_a_project_relative_output_directory(
+    tmp_path: Path, already_relative: bool
+) -> None:
     service, doc, host = _document_with_host(tmp_path)
+    base = Path() if already_relative else doc.project_root
 
     definition = service.register_uep_definition(
         doc,
         input_structure_id=host.id,
         parameters={"rows": [{"label": "a"}, {"label": "b"}]},
-        output_directory=doc.project_root / "files" / "uep_out",
+        output_directory=base / "files" / "uep_out",
     )
 
     assert definition.calc_type == "castep_uep_source"
@@ -3149,7 +3153,7 @@ def test_register_uep_definition_stores_a_project_relative_output_directory(tmp_
     assert definition_output_directory(reopened, saved) == moved / relative
 
 
-@pytest.mark.parametrize("kind", ["windows", "literal", "legacy-literal"])
+@pytest.mark.parametrize("kind", ["windows", "literal", "relative-literal", "legacy-literal"])
 def test_output_survives_relocation_without_rewriting_legacy_data(
     tmp_path: Path, kind: str
 ) -> None:
@@ -3160,10 +3164,12 @@ def test_output_survives_relocation_without_rewriting_legacy_data(
     relative = "files/uep_out" if kind == "windows" else raw
     output = doc.project_root / relative
     output.mkdir(parents=True)
+    if kind == "relative-literal":
+        output = Path(relative)
     definition = service.register_uep_definition(
         doc, input_structure_id=host.id, parameters={}, output_directory=output
     )
-    if kind != "literal":
+    if kind in {"windows", "legacy-literal"}:
         definition.parameters["output_directory"] = raw
     else:
         (doc.project_root / "files/uep_out").mkdir(parents=True)
