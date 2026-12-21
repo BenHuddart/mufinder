@@ -1029,6 +1029,10 @@ def _stress_requested(lines: list[str], should_stop: StopCheck | None) -> bool:
     return any(_STRESS_REQUESTED_RE.search(line) for line in checked_lines(lines, should_stop))
 
 
+def _question_box_heading(text: str) -> bool:
+    return bool(_WARNING_BOX_HEADING_RE.match(text)) or text.casefold().startswith("warning:")
+
+
 def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[str, ...]:
     """Keep closed warning boxes together. Fall back to individual lines for broken boxes."""
 
@@ -1044,9 +1048,7 @@ def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[st
             and heading.endswith("!")
         ):
             rule = _EXCLAMATION_RULE_RE
-        elif _WARNING_BOX_RULE_RE.fullmatch(previous) and (
-            _WARNING_BOX_HEADING_RE.match(heading) or heading.casefold().startswith("warning:")
-        ):
+        elif _WARNING_BOX_RULE_RE.fullmatch(previous) and _question_box_heading(heading):
             rule = _WARNING_BOX_RULE_RE
         else:
             warnings.append(heading)
@@ -1061,7 +1063,13 @@ def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[st
             return bool(_RUN_STARTED_RE.match(text) or _WALL_SECONDS_RE.search(text))
 
         stop = next_line_index(lines, index + 1, boundary, should_stop)
-        if stop < len(lines) and rule.fullmatch(lines[stop].strip()):
+        # A missing closing rule can leave the next box's opening rule as the first match.
+        opens_next = (
+            rule is _WARNING_BOX_RULE_RE
+            and stop + 1 < len(lines)
+            and _question_box_heading(lines[stop + 1].strip())
+        )
+        if not opens_next and stop < len(lines) and rule.fullmatch(lines[stop].strip()):
             heading = "\n".join(text.strip() for text in lines[index:stop])
         warnings.append(heading)
     return tuple(warnings)
