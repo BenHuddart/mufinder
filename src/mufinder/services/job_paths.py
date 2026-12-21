@@ -29,7 +29,7 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Job
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, as_aware_utc
 from mufinder.domain.workflows import (
     DEFINITION_JOB_MAPPINGS,
     JOB_IDS_BY_LABEL,
@@ -438,6 +438,7 @@ def job_seed_name(job: Job, output_directory: Callable[[Job], Path | None]) -> s
 def unique_input_owner(jobs: Iterable[Job]) -> UUID | None:
     """Identify the last submission, falling back to creation for unsubmitted jobs.
 
+    Timestamps without a time zone are read as UTC.
     A check can stamp both start and completion long after another job wrote
     the inputs. Neither event is evidence that the files changed hands.
     """
@@ -445,7 +446,7 @@ def unique_input_owner(jobs: Iterable[Job]) -> UUID | None:
     latest = None
     owner = None
     for job in jobs:
-        stamp = (job.submitted_at or job.created_at).timestamp()
+        stamp = as_aware_utc(job.submitted_at or job.created_at)
         if latest is None or stamp > latest:
             latest, owner = stamp, job.id
         elif stamp == latest:

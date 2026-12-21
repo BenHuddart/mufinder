@@ -414,7 +414,8 @@ No job changes state; active cluster rows go stale and the status bar reads
 
 When jobs share a folder and CASTEP seed, only the most recent submission
 can retrieve its output. MuFinder uses the creation time when there is no
-submission time. A tie leaves ownership unresolved. Starting, checking,
+submission time and reads timestamps without a time zone as UTC. A tie
+leaves ownership unresolved. Starting, checking,
 dismissing or completing a job cannot transfer ownership. The scheduler
 can still report on each job independently. Replies from one queue check
 share an index of jobs by seed. MuFinder checks the current directories and

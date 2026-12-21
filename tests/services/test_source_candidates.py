@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+import time
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -29,6 +31,9 @@ from mufinder.domain.models import (
     StoppingSite,
     Structure,
 )
+from mufinder.persistence import project_codec
+from mufinder.persistence.codec import to_jsonable
+from mufinder.services.job_paths import folder_seed_owners, normalized_dir_key
 from mufinder.services.muon_sites_summary import pinned_source_selection
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.project_summary import latest_run_for_job
@@ -1841,6 +1846,82 @@ def test_eligible_quantum_sources_respect_conflicting_relaxation_outputs_after_r
 
     candidates = eligible_quantum_source_candidates(reloaded)
     assert [candidate.site.label for candidate in candidates] == expected_labels
+
+
+@pytest.fixture(params=[0, 1], ids=["local-utc", "local-utc-plus-one"])
+def ownership_local_timezone(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    offset = request.param
+    if hasattr(time, "tzset"):
+        try:
+            with monkeypatch.context() as patch:
+                patch.setenv("TZ", f"UTC{-offset}")
+                time.tzset()
+                yield
+        finally:
+            time.tzset()
+        return
+
+    class LocalDatetime(datetime):
+        def timestamp(self) -> float:
+            if self.tzinfo is None:
+                return self.replace(tzinfo=timezone(timedelta(hours=offset))).timestamp()
+            return super().timestamp()
+
+    def parse_datetime(value: str | None) -> datetime | None:
+        return None if value is None else LocalDatetime.fromisoformat(value)
+
+    # Windows has no time.tzset. Model local conversion on the decoded timestamps.
+    monkeypatch.setattr(project_codec, "parse_datetime", parse_datetime)
+    yield
+
+
+@pytest.mark.usefixtures("ownership_local_timezone")
+@pytest.mark.parametrize(
+    ("submission_times", "winner"),
+    [
+        pytest.param(("12:00", "11:30+00:00"), "site_a", id="legacy-utc"),
+        pytest.param(("13:00+01:00", "11:30+00:00"), "site_a", id="aware-offset"),
+        pytest.param(("12:00", "13:00+01:00"), None, id="mixed-equivalent-instants"),
+        pytest.param(("12:00+00:00", "13:00+01:00"), None, id="aware-equivalent-instants"),
+        pytest.param((None, "11:30+00:00"), "site_a", id="unsubmitted-creation-fallback"),
+    ],
+)
+def test_reloaded_job_ownership_and_quantum_sources_use_utc(
+    document: ProjectDocument, submission_times: tuple[str | None, str], winner: str | None
+) -> None:
+    folder = document.project_root / "files" / "shared"
+    job_ids = {}
+    for label, created, submitted in zip(
+        ("site_a", "site_b"), ("12:00", "12:15"), submission_times, strict=True
+    ):
+        site = _add_relaxed_source(document, label, energy=-10.0)
+        job = document.jobs[relaxation_job_id(document, site)]
+        _set_relaxation_output_claim(
+            document,
+            job,
+            "files/shared/seed.castep",
+            created_at=datetime.fromisoformat(f"2026-01-01T{created}"),
+        )
+        payload = to_jsonable(job)
+        if submitted is not None:
+            payload["submitted_at"] = f"2026-01-01T{submitted}"
+        document.jobs[job.id] = project_codec.job_from_dict(payload)
+        job_ids[label] = job.id
+
+    owner = None if winner is None else job_ids[winner]
+    eligible = [] if winner is None else [winner]
+    for reverse in (False, True):
+        if reverse:
+            document.jobs = dict(reversed(document.jobs.items()))
+            document.runs = dict(reversed(document.runs.items()))
+        candidates = eligible_quantum_source_candidates(document)
+        assert [candidate.site.label for candidate in candidates] == eligible
+        owners = folder_seed_owners(
+            document.jobs.values(), lambda _job: folder, lambda _job: "seed"
+        )
+        assert owners == {(normalized_dir_key(folder), "seed"): owner}
 
 
 def test_conflicted_linked_relaxation_is_not_usurped_by_another_row_in_same_charge_state(
