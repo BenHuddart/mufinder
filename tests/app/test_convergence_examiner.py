@@ -1306,7 +1306,7 @@ class TestConvergenceExaminerAnalysisAndDifferences:
             dialog.close()
 
     def test_convergence_examiner_actions_sit_beside_the_thresholds_when_they_fit(
-        self, qapp
+        self, qapp, designed_text_scale
     ) -> None:
         dialog = _kpoint_dialog()
         try:
