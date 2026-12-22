@@ -2736,13 +2736,14 @@ class TestRunAgainAndStartAgain:
         self, jobs_harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         window = jobs_harness
+        attach_workflow(window, "cutoff")
         service = ProjectService()
         doc = service.create_project(tmp_path / "rowless.mufinder", "Rowless")
         window._document = doc
         failed = _failed_job(service, doc, "rowless_failed")
         cancelled = _failed_job(service, doc, "rowless_cancelled")
         cancelled.end_reason = EndReason.CANCELLED
-        window._refresh_jobs_table()
+        window._refresh_ui_after_project_change()
         dashboard = window._job_dashboard
         infos: list[str] = []
         monkeypatch.setattr(
