@@ -218,9 +218,9 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   through an argument file and records fresh timings separately in
   ``.test_durations.shard-n``. Shard 1 also uploads ``.test_ids.shard-1``
   from an unsplit serial ``--collect-only --no-cov -m "not screenshots"``
-  run. ``scripts.merge_test_shards`` requires coverage and valid nonempty
-  timings from every shard and checks that the IDs match that collection
-  exactly once. Logs include counts and SHA256 digests for the selected
+  run. ``scripts.merge_test_shards`` requires readable, non-empty SQLite coverage
+  data and valid nonempty timings from every shard and checks that the IDs match
+  that collection exactly once. Logs include counts and SHA256 digests for the selected
   files, collected IDs and merged IDs.
 - **Recorded durations and budget enforcement.** The Linux ``lint`` job
   looks up the newest duration cache once per run with branch-first fallback

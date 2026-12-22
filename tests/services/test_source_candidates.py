@@ -1380,6 +1380,32 @@ def test_newest_completed_structure_id_picks_the_latest_completion(
     assert newest_completed_structure_id(document, [unknown]) is None
     assert newest_completed_structure_id(None, [newer]) is None
 
+    # Naive UTC (12:00Z) vs offset-aware (+02:00 -> 11:30Z) must normalize before comparison.
+    naive_utc = job(datetime(2026, 5, 1, 12, 0))
+    offset_earlier = job(datetime(2026, 5, 1, 13, 30, tzinfo=timezone(timedelta(hours=2))))
+    assert (
+        newest_completed_structure_id(document, [naive_utc, offset_earlier])
+        == naive_utc.structure_id
+    )
+    assert (
+        newest_completed_structure_id(document, [offset_earlier, naive_utc])
+        == naive_utc.structure_id
+    )
+    assert (
+        newest_completed_structure_id(document, [unknown, offset_earlier, naive_utc])
+        == naive_utc.structure_id
+    )
+
+    # Equal UTC instants (12:00Z naive vs 14:00+02:00) tie cleanly without raising.
+    offset_equal = job(datetime(2026, 5, 1, 14, 0, tzinfo=timezone(timedelta(hours=2))))
+    assert (
+        newest_completed_structure_id(document, [naive_utc, offset_equal]) == naive_utc.structure_id
+    )
+    assert (
+        newest_completed_structure_id(document, [offset_equal, naive_utc])
+        == offset_equal.structure_id
+    )
+
 
 def test_pristine_displacement_reference_options_and_default_selection(
     document: ProjectDocument,

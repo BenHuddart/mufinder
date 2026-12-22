@@ -9,6 +9,7 @@ marker format are only proven by an actual ``bash``.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import replace
 import json
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1337,19 +1339,26 @@ def test_real_timeout_helper_closes_stdout_immediately_and_leaves_no_sleep(
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
     timeout_bin = str(bin_dir / "timeout")
 
-    started = time.monotonic()
-    for _ in range(10):
-        completed = subprocess.run(
-            [timeout_bin, "5", "true"],
-            capture_output=True,
+    # Use a 30 s deadline with a 5 s pipe-EOF timeout: if any background watcher
+    # retains stdout after ``true`` exits, ``communicate(timeout=5)`` deterministically
+    # raises ``TimeoutExpired`` regardless of host load.
+    for _ in range(3):
+        proc = subprocess.Popen(
+            [timeout_bin, "30", "true"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             env=env,
-            timeout=10,
-            check=False,
+            start_new_session=True,
         )
-        assert completed.returncode == 0
-    # A leaked watcher holding stdout open for even one 5 s deadline blows past this bound.
-    assert time.monotonic() - started < 4.0
+        try:
+            _stdout, _stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate(timeout=5)
+            raise
+        assert proc.returncode == 0
 
     # Any timer ``sleep`` child spawned must already be dead (neither running nor zombie).
     if sleep_pids.exists():
@@ -1367,6 +1376,48 @@ def test_real_timeout_helper_closes_stdout_immediately_and_leaves_no_sleep(
         check=False,
     )
     assert hung.returncode == 124
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the remote help loop is a POSIX shell script")
+def test_retained_stdout_pipe_triggers_communicate_timeout() -> None:
+    """Negative control: a background child keeping stdout open must trigger ``TimeoutExpired``."""
+
+    real_sleep = shutil.which("sleep") or "/bin/sleep"
+    proc = subprocess.Popen(
+        ["/bin/bash", "-c", f"{shlex.quote(real_sleep)} 30 &"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        # Wait for the outer shell to exit so only the background child retains stdout.
+        assert proc.wait(timeout=5) == 0
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.communicate(timeout=0.2)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if proc.stdout is not None and not proc.stdout.closed:
+            proc.communicate(timeout=5)
+
+    # Positive control: redirecting the background child's stdout lets EOF arrive immediately.
+    closed_proc = subprocess.Popen(
+        ["/bin/bash", "-c", f"{shlex.quote(real_sleep)} 30 >/dev/null &"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert closed_proc.wait(timeout=5) == 0
+        stdout, _stderr = closed_proc.communicate(timeout=5)
+        assert stdout == ""
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(closed_proc.pid, signal.SIGKILL)
+        if closed_proc.stdout is not None and not closed_proc.stdout.closed:
+            closed_proc.communicate(timeout=5)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the remote help loop is a POSIX shell script")

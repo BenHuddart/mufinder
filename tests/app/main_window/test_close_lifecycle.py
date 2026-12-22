@@ -60,6 +60,7 @@ from mufinder.services.project_summary import StageStatus, summarize_project
 from tests.support.cluster_ssh import FakeSSH
 from tests.support.dashboard import row_actions
 from tests.support.main_window import answer_new_project, select_route
+from tests.support.qt import pump_until
 
 
 # ---------------------------------------------------------------------------
@@ -805,10 +806,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         asked.append(answer)
         if ending in at_question_endings:
             cluster.release.set()
-            deadline = time.monotonic() + 5.0
-            while window._cluster_runner._batches and time.monotonic() < deadline:
-                QApplication.processEvents()
-            assert not window._cluster_runner._batches
+            assert pump_until(lambda: not window._cluster_runner._batches, timeout=5.0)
         return answer
 
     if answer != "nothing":
@@ -1094,10 +1092,17 @@ def test_a_cluster_submission_holds_its_project_until_its_wait_ends(
 _COMPLETE_OUTPUT = Path(__file__).parents[2] / "fixtures" / "uep" / "Si2.castep"
 
 
-def _fast_submission_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:
+def _fast_submission_watchdog(monkeypatch: pytest.MonkeyPatch, stalled: threading.Event) -> None:
+    deadline = time.monotonic() + 2.0
+
     class _FastTimer(jobs_controller_module.QTimer):
         def setInterval(self, _msec: int) -> None:  # noqa: N802 - Qt API naming
             super().setInterval(10)
+
+        def timerEvent(self, event) -> None:  # noqa: N802 - Qt API naming
+            # Give the worker time to enter the stuck call, even if progress restarts the timer.
+            if stalled.is_set() or time.monotonic() >= deadline:
+                super().timerEvent(event)
 
     monkeypatch.setattr(jobs_controller_module, "QTimer", _FastTimer)
 
@@ -1149,17 +1154,22 @@ def test_closing_cuts_off_a_submission_the_dialog_gave_up_on_and_notes_it_on_the
     window._document.ui_state.pop("changed_viewer_choice")
     project_root = window._document.project_root
     _quick_cluster_shutdown(monkeypatch)
-    _fast_submission_watchdog(monkeypatch)
     cluster = _StuckCluster(window, frees_on_abort=frees_on_abort)
     monkeypatch.setattr(cluster.runner, "submit", lambda **_kwargs: cluster.stick("4242"))
     items, prepared_by_job = _prepared_cluster_jobs(window, ["in_hand"])
 
-    _submitted, failed, _cancels = window._jobs._run_cluster_submit_batch(items, prepared_by_job)
-    assert failed[-1].startswith("- Cluster submission stopped responding")
-    assert cluster.stalled.is_set()
-
-    assert window.close() is True
-    cluster.finish(window)
+    try:
+        with monkeypatch.context() as watchdog_patch:
+            _fast_submission_watchdog(watchdog_patch, cluster.stalled)
+            _submitted, failed, _cancels = window._jobs._run_cluster_submit_batch(
+                items, prepared_by_job
+            )
+        assert failed[-1].startswith("- Cluster submission stopped responding")
+        assert cluster.stalled.is_set()
+        assert window.close() is True
+        cluster.finish(window)
+    finally:
+        cluster.release.set()
 
     saved = _saved_job(window, "in_hand")
     assert (saved.status, saved.end_reason) == (JobStatus.ENDED, EndReason.CANCELLED)
