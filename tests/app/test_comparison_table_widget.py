@@ -307,7 +307,9 @@ def test_saved_table_with_old_metric_keys_opens_and_skips_undefined_rows(qapp) -
     assert grid.item(rows["Space group"], 2).text() == "Match (P4_2/mnm)"
 
 
-def test_table_fits_the_page_without_scrolling_for_two_dft_columns(qapp) -> None:
+def test_table_fits_the_page_without_scrolling_for_two_dft_columns(
+    qapp, designed_text_scale
+) -> None:
     for column_count in (1, 2):
         widget = ComparisonTableWidget(_full_table(column_count))
         widget.resize(900, 660)
