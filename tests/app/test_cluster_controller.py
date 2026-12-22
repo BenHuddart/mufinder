@@ -829,7 +829,7 @@ def test_check_remote_dirs_always_emits_even_on_unexpected_error(controller) -> 
     # The unpacking error propagates (and is swallowed by Qt on the worker
     # thread in production), but the result is emitted first via finally.
     with pytest.raises(ValueError):
-        ctrl._tasks.run_check_remote_dirs([("only-one-element",)])
+        ctrl._tasks.run_check_remote_dirs(ctrl._remote_dirs_serial, [("only-one-element",)])
 
     assert payloads and isinstance(payloads[0], dict)
 
@@ -864,7 +864,7 @@ def test_check_remote_files_always_emits_even_on_unexpected_error(controller) ->
     ctrl.remote_files_checked.connect(payloads.append)
 
     with pytest.raises(ValueError):
-        ctrl._tasks.run_check_remote_files([("only-one-element",)])
+        ctrl._tasks.run_check_remote_files(ctrl._remote_files_serial, [("only-one-element",)])
 
     assert payloads and isinstance(payloads[0], dict)
 
@@ -877,7 +877,8 @@ def test_run_check_remote_files_direct_covers_worker_body(controller) -> None:
     ctrl.remote_files_checked.connect(payloads.append)
 
     ctrl._tasks.run_check_remote_files(
-        [("a", "/x/seed.check"), ("b", "/y/seed.check"), ("c", "/e/seed.check")]
+        ctrl._remote_files_serial,
+        [("a", "/x/seed.check"), ("b", "/y/seed.check"), ("c", "/e/seed.check")],
     )
 
     assert payloads[0]["existing"] == ["/x/seed.check"]
@@ -913,7 +914,7 @@ def test_check_previous_runs_always_emits_even_on_unexpected_error(controller) -
     ctrl.previous_runs_checked.connect(payloads.append)
 
     with pytest.raises(ValueError):
-        ctrl._tasks.run_check_previous_runs([("only-one-element",)])
+        ctrl._tasks.run_check_previous_runs(ctrl._previous_runs_serial, [("only-one-element",)])
 
     assert payloads == [{"active": [], "errors": {}}]
 
@@ -1010,16 +1011,16 @@ def test_run_connect_direct_covers_worker_body(controller) -> None:
     results: list = []
     ctrl.connect_finished.connect(results.append)
 
-    ctrl._tasks.run_connect(_FakeConfig(), _FakeCredentials())
+    ctrl._tasks.run_connect(ctrl._connect_serial, _FakeConfig(), _FakeCredentials())
     assert results[-1] is None
 
     jump = _FakeConfig()
     jump.jump_host_enabled = True
-    ctrl._tasks.run_connect(jump, _FakeCredentials())
+    ctrl._tasks.run_connect(ctrl._connect_serial, jump, _FakeCredentials())
     assert results[-1] is None
 
     fake.connect_should_raise = ConnectionError("x")
-    ctrl._tasks.run_connect(_FakeConfig(), _FakeCredentials())
+    ctrl._tasks.run_connect(ctrl._connect_serial, _FakeConfig(), _FakeCredentials())
     assert isinstance(results[-1], ConnectionError)
 
 
@@ -1030,14 +1031,16 @@ def test_run_check_remote_dirs_direct_covers_worker_body(controller) -> None:
     payloads: list[dict] = []
     ctrl.remote_dirs_checked.connect(payloads.append)
 
-    ctrl._tasks.run_check_remote_dirs([("a", "/x"), ("b", "/y"), ("c", "/e")])
+    ctrl._tasks.run_check_remote_dirs(
+        ctrl._remote_dirs_serial, [("a", "/x"), ("b", "/y"), ("c", "/e")]
+    )
 
     assert payloads[0]["existing"] == ["/x"]
     assert payloads[0]["errors"] == {"c": "stat failed"}
 
 
 def test_ssh_task_runner_skips_queued_work_once_closing(qapp) -> None:
-    runner = cluster_controller._SshTaskRunner()
+    runner = cluster_controller._SshTaskRunner(_FakeRunner(), QThread())
     ran: list[str] = []
     finished: list[object] = []
     runner.op_finished.connect(lambda rid, *_rest: finished.append(rid))
@@ -1053,7 +1056,7 @@ def test_ssh_task_runner_skips_queued_work_once_closing(qapp) -> None:
 
 
 def test_ssh_task_runner_run_async_op_reports_success_and_error(qapp) -> None:
-    runner = cluster_controller._SshTaskRunner()
+    runner = cluster_controller._SshTaskRunner(_FakeRunner(), QThread())
     seen: list[tuple] = []
     runner.op_finished.connect(
         lambda rid, kind, result, error: seen.append((rid, kind, result, error))
@@ -1887,12 +1890,12 @@ def test_worker_queue_callables_never_capture_cluster_controller(controller) -> 
         lambda _rid, _kind, fn: queued.append(fn), Qt.ConnectionType.DirectConnection
     )
 
-    def _references_controller(obj: object) -> bool:
+    def _references_controller(obj: object, target: object) -> bool:
         seen: set[int] = set()
         stack: list[object] = [obj]
         while stack:
             current = stack.pop()
-            if current is ctrl:
+            if current is target:
                 return True
             marker = id(current)
             if marker in seen:
@@ -1900,11 +1903,26 @@ def test_worker_queue_callables_never_capture_cluster_controller(controller) -> 
             seen.add(marker)
             if isinstance(current, partial):
                 stack.extend((current.func, current.args, current.keywords))
-            elif hasattr(current, "__self__"):
-                stack.append(current.__self__)
-            elif hasattr(current, "__closure__") and current.__closure__:
-                stack.extend(cell.cell_contents for cell in current.__closure__)
+            elif isinstance(current, (tuple, list, set, frozenset)):
+                stack.extend(current)
+            elif isinstance(current, dict):
+                stack.extend(current.keys())
+                stack.extend(current.values())
+            else:
+                if hasattr(current, "__self__"):
+                    stack.append(current.__self__)
+                if hasattr(current, "__closure__") and current.__closure__:
+                    stack.extend(cell.cell_contents for cell in current.__closure__)
         return False
+
+    def _noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    # Positive controls: ensure positional, keyword, and closure captures are detected.
+    assert _references_controller(partial(_noop, ctrl), ctrl)
+    assert _references_controller(partial(_noop, controller=ctrl), ctrl)
+    assert _references_controller(lambda: ctrl, ctrl)
+    assert not _references_controller(partial(_noop, "ok", key="value"), ctrl)
 
     ctrl.connect_to_cluster(_FakeConfig())
     ctrl.submit(seed_name="s")
@@ -1932,7 +1950,68 @@ def test_worker_queue_callables_never_capture_cluster_controller(controller) -> 
 
     assert batch != stuck_batch
     assert len(queued) >= 15
-    assert not any(_references_controller(fn) for fn in queued)
+    assert not any(_references_controller(fn, ctrl) for fn in queued)
+
+
+@pytest.mark.parametrize(
+    "request_kind",
+    ["connect_async", "check_remote_dirs", "check_remote_files", "check_previous_runs"],
+)
+def test_stale_queued_completion_is_dropped_once_a_newer_request_starts(
+    controller, request_kind: str
+) -> None:
+    """A late queued completion from an earlier timed-out request cannot satisfy a newer one."""
+
+    ctrl, fake = controller
+    received: list[object] = []
+
+    if request_kind == "connect_async":
+        fake.connect_should_raise = ConnectionError("stale connect failure")
+        ctrl.connect_async(_FakeConfig(name="old"), credentials=_FakeCredentials())
+    elif request_kind == "check_remote_dirs":
+        fake.existing_dirs = {"/old"}
+        ctrl.check_remote_dirs([("old", "/old")])
+    elif request_kind == "check_remote_files":
+        fake.existing_files = {"/old/seed.check"}
+        ctrl.check_remote_files([("old", "/old/seed.check")])
+    else:
+        fake.active_scheduler_jobs = {"OLD-1"}
+        ctrl.check_previous_runs([("old", "OLD-1")])
+
+    # Let request #1 finish on the worker and queue its completion on the GUI
+    # thread without pumping GUI events yet.
+    first_done = threading.Event()
+    ctrl._async_task.emit(first_done.set)
+    assert first_done.wait(2.0)
+
+    # Start request #2 (as after a timeout on request #1) with a distinct answer.
+    if request_kind == "connect_async":
+        fake.connect_should_raise = None
+        ctrl.connect_finished.connect(received.append)
+        ctrl.connect_async(_FakeConfig(name="new"), credentials=_FakeCredentials())
+        expected: object = None
+    elif request_kind == "check_remote_dirs":
+        fake.existing_dirs = {"/new"}
+        ctrl.remote_dirs_checked.connect(received.append)
+        ctrl.check_remote_dirs([("new", "/new")])
+        expected = {"existing": ["/new"], "errors": {}}
+    elif request_kind == "check_remote_files":
+        fake.existing_files = {"/new/seed.check"}
+        ctrl.remote_files_checked.connect(received.append)
+        ctrl.check_remote_files([("new", "/new/seed.check")])
+        expected = {"existing": ["/new/seed.check"], "errors": {}}
+    else:
+        fake.active_scheduler_jobs = {"NEW-2"}
+        ctrl.previous_runs_checked.connect(received.append)
+        ctrl.check_previous_runs([("new", "NEW-2")])
+        expected = {"active": ["new"], "errors": {}}
+
+    second_done = threading.Event()
+    ctrl._async_task.emit(second_done.set)
+    assert second_done.wait(2.0)
+
+    assert pump_until(lambda: received == [expected])
+    assert received == [expected]
 
 
 @pytest.mark.parametrize(
@@ -1953,6 +2032,9 @@ def test_shutdown_distinguishes_grace_window_from_connection_closed(
     if case == "failed-after-abort":
         _quick_shutdown(monkeypatch)
         fake.abort_releases = True
+        ctrl.submit_batch(_items("a"))
+        assert fake.stalled.wait(2.0)
+        ctrl.shutdown()
     else:
         if case == "failed-in-grace":
 
@@ -1960,12 +2042,16 @@ def test_shutdown_distinguishes_grace_window_from_connection_closed(
                 raise ConnectionError("scheduler rejected job")
 
             fake.on_submit = fail_in_grace
-        threading.Timer(0.05, fake.release.set).start()
+        ctrl.submit_batch(_items("a"))
+        assert fake.stalled.wait(2.0)
 
-    ctrl.submit_batch(_items("a"))
-    assert fake.stalled.wait(2.0)
+        def release_during_grace(stopped: threading.Event, seconds: float) -> bool:
+            assert ctrl._tasks.closing.is_set()
+            assert not ctrl._tasks.connection_closed.is_set()
+            fake.release.set()
+            return stopped.wait(seconds)
 
-    ctrl.shutdown()
+        ctrl.shutdown(wait=release_during_grace)
 
     if case == "answered-in-grace":
         assert ctrl._tasks.closing.is_set()

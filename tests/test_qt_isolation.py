@@ -629,15 +629,16 @@ def test_per_test_cleanup_stops_live_scans_and_connection_attempts(
     from mufinder.services.relaxation_import import RelaxationScanStopped
 
     scan_started = threading.Event()
+    force_release = threading.Event()
     events: list[str] = []
 
     def blocking_scan(_root, *, should_stop=None, **_kwargs):
         scan_started.set()
         assert should_stop is not None
-        # Only exits once worker.stop() flips should_stop; QThread.quit() alone cannot stop this.
-        deadline = threading.Event()
-        while not should_stop():
-            deadline.wait(0.01)
+        # Only exits once worker.stop() flips should_stop (or outer failsafe releases);
+        # QThread.quit() alone cannot stop this.
+        while not should_stop() and not force_release.is_set():
+            force_release.wait(0.01)
         raise RelaxationScanStopped()
 
     monkeypatch.setattr(relaxation_import_dialog, "scan_relaxation_folder", blocking_scan)
@@ -660,16 +661,11 @@ def test_per_test_cleanup_stops_live_scans_and_connection_attempts(
     scan_thread.started.connect(scan_worker.run)
     scan_thread.finished.connect(scan_worker.deleteLater)
     scan_entry = (scan_thread, scan_worker)
-    relaxation_import_dialog._LIVE_SCANS.add(scan_entry)
-    scan_thread.finished.connect(lambda: relaxation_import_dialog._release_scan(scan_entry))
-    scan_thread.start()
-    assert scan_started.wait(2.0)
 
     attempt_thread = QThread()
     attempt_worker = QObject()
     attempt_worker.moveToThread(attempt_thread)
     attempt_entry = (attempt_thread, attempt_worker)
-    cluster_connection_check._LIVE_ATTEMPTS.add(attempt_entry)
 
     def _release_attempt() -> None:
         cluster_connection_check._LIVE_ATTEMPTS.discard(attempt_entry)
@@ -677,6 +673,31 @@ def test_per_test_cleanup_stops_live_scans_and_connection_attempts(
         attempt_thread.deleteLater()
 
     attempt_thread.finished.connect(_release_attempt)
+
+    # Registered first on _after_qt_cleanup (LIFO) so it ALWAYS runs last — after
+    # _cleanup_qt_state_per_test and verify_tracked_threads_stopped — even if an
+    # assertion fails, preventing a live QThread from aborting the pytest worker.
+    @_after_qt_cleanup.callback
+    def ensure_threads_released() -> None:
+        force_release.set()
+        real_stop()
+        for thread in (scan_thread, attempt_thread):
+            try:
+                if shiboken6.isValid(thread) and thread.isRunning():
+                    thread.quit()
+                    thread.wait(5000)
+            except (RuntimeError, SystemError):
+                continue
+        relaxation_import_dialog._LIVE_SCANS.discard(scan_entry)
+        cluster_connection_check._LIVE_ATTEMPTS.discard(attempt_entry)
+        tests_conftest._drain_qt_deferred_deletes(qapp)
+
+    relaxation_import_dialog._LIVE_SCANS.add(scan_entry)
+    scan_thread.finished.connect(lambda: relaxation_import_dialog._release_scan(scan_entry))
+    scan_thread.start()
+    assert scan_started.wait(2.0)
+
+    cluster_connection_check._LIVE_ATTEMPTS.add(attempt_entry)
     attempt_thread.start()
     assert attempt_thread.isRunning()
 
