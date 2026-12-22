@@ -251,12 +251,13 @@ jobs:
           }
           choco install make --yes --no-progress
 
-      - name: Install locked coverage
+      - name: Install locked coverage and editable package
         shell: bash
         run: |
           uv venv --python 3.12 .venv
           coverage_version="$(.venv/Scripts/python.exe -c 'import pathlib, tomllib; pkgs = tomllib.loads(pathlib.Path("uv.lock").read_text(encoding="utf-8"))["package"]; matches = [p["version"] for p in pkgs if p["name"] == "coverage"]; assert len(matches) == 1, matches; print(matches[0], end="")' | tr -d '\r\n')"
           uv pip install --python .venv/Scripts/python.exe --only-binary :all: "coverage==${coverage_version}"
+          uv pip install --python .venv/Scripts/python.exe --no-deps -e .
 
       - name: Download Windows coverage and durations
         uses: actions/download-artifact@v7

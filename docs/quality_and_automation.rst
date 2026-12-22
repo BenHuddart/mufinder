@@ -268,7 +268,8 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   Windows jobs set ``enable-cache: false`` to avoid restoring and re-uploading
   a large pruned cache when wheel downloads are already fast, and the Windows
   aggregation job installs only locked ``coverage`` parsed from ``uv.lock`` via
-  stdlib ``tomllib``. ``--locked`` fails the job when
+  stdlib ``tomllib`` plus the dependency-free editable package
+  (``uv pip install --no-deps -e .``). ``--locked`` fails the job when
   ``uv.lock`` does not match ``pyproject.toml``, so a stale lock cannot merge;
   run ``uv lock`` and commit the result to fix it.
 
@@ -1535,7 +1536,8 @@ continuous integration and tag-driven publishing:
   Each shard uploads coverage and fresh timings as ``windows-coverage-shard-n``
   for one day. A retry replaces that shard's artifact. The ``Windows tests``
   check requires a successful lookup and all eight shards, installs only locked
-  ``coverage`` from ``uv.lock``, checks for missing data and repeated test IDs,
+  ``coverage`` from ``uv.lock`` plus the dependency-free editable package
+  (``uv pip install --no-deps -e .``), checks for missing data and repeated test IDs,
   runs ``make coverage`` on Windows alone, and runs
   ``scripts/check_test_durations.py --report-only`` to write the duration
   summary to ``$GITHUB_STEP_SUMMARY`` and compute ``should_save_cache`` without
