@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import atexit
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack
 import errno
 import gc
+import itertools
 import os
 from pathlib import Path
 import sys
@@ -177,48 +178,99 @@ def _isolate_castep_keyword_catalog(request: pytest.FixtureRequest) -> Iterator[
                 os.environ[name] = value
 
 
+class _LazyCatalogDirectory:
+    """Per-test lazy directory allocator under ``_catalog_root``, installed once per session."""
+
+    def __init__(self, root: Path, real_lookup: Callable[[], Path]) -> None:
+        self._root = root
+        self.real_lookup = real_lookup
+        self._current: Path | None = None
+
+    def reset(self) -> None:
+        self._current = None
+
+    def __call__(self) -> Path:
+        if self._current is None:
+            self._current = Path(mkdtemp(dir=self._root))
+        return self._current
+
+
 @pytest.fixture(scope="session")
 def _catalog_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("mufinder-app-data")
 
 
+@pytest.fixture(scope="session")
+def _catalog_directory_isolator(
+    request: pytest.FixtureRequest, _catalog_root: Path
+) -> Iterator[_LazyCatalogDirectory | None]:
+    """Install the session-scoped lazy ``_app_data_directory`` wrapper once per worker."""
+
+    if _is_harness_only_session(request.session) or not _qt_core_available():
+        yield None
+        return
+
+    import mufinder.castep_setup as castep_setup_module
+
+    real_lookup = castep_setup_module._app_data_directory
+    allocator = _LazyCatalogDirectory(_catalog_root, real_lookup=real_lookup)
+    with pytest.MonkeyPatch.context() as session_patch:
+        session_patch.setattr(castep_setup_module, "_app_data_directory", allocator)
+        yield allocator
+
+
 @pytest.fixture(autouse=True)
 def _isolate_keyword_catalog_side_effects(
     request: pytest.FixtureRequest,
-    _catalog_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    _catalog_directory_isolator: _LazyCatalogDirectory | None,
+) -> Iterator[None]:
     """Keep catalog installs and catalog prompts away from the real machine.
 
     The suite normally runs on the bundled starter catalog, the state in which
     the application warns before submitting and offers to install a catalog.
     Unpatched, that would open modal prompts in every submission test and let
     an install write into the developer's real application-data directory.
-    Tests of the prompts themselves re-patch ``_show_choice``.
+    Tests of the prompts themselves re-patch ``_show_choice`` or call
+    ``monkeypatch.undo()``.
     """
 
     if _is_harness_item(request.node):
+        yield
         return
 
-    if _qt_core_available():
+    if _catalog_directory_isolator is not None:
+        _catalog_directory_isolator.reset()
+
+    if _is_pure_unit_item(request):
+        if _catalog_directory_isolator is not None:
+            import mufinder.castep_setup as castep_setup_module
+
+            if castep_setup_module._app_data_directory is not _catalog_directory_isolator:
+                castep_setup_module._app_data_directory = _catalog_directory_isolator
+        try:
+            yield
+        finally:
+            if _catalog_directory_isolator is not None:
+                _catalog_directory_isolator.reset()
+        return
+
+    test_uses_monkeypatch = "monkeypatch" in request.fixturenames
+    monkeypatch = request.getfixturevalue("monkeypatch")
+    if _catalog_directory_isolator is not None and test_uses_monkeypatch:
         import mufinder.castep_setup as castep_setup_module
 
-        # Allocate a fresh per-test directory lazily only when a test actually asks
-        # for the application-data directory, avoiding extra mkdirs on pure tests
-        # while keeping it outside tmp_path (which file tests inspect).
-        data_dir: Path | None = None
+        # Expose the real lookup under monkeypatch so GUI tests calling
+        # monkeypatch.undo() exercise the real QStandardPaths lookup; reinstate
+        # the session wrapper after monkeypatch unwinds so later tests stay isolated.
+        castep_setup_module._app_data_directory = _catalog_directory_isolator.real_lookup
+        monkeypatch.setattr(castep_setup_module, "_app_data_directory", _catalog_directory_isolator)
+        after_qt_cleanup = request.getfixturevalue("_after_qt_cleanup")
 
-        def _isolated_app_data_directory() -> Path:
-            nonlocal data_dir
-            if data_dir is None:
-                data_dir = Path(mkdtemp(dir=_catalog_root))
-            return data_dir
+        def _reinstate_catalog_wrapper() -> None:
+            castep_setup_module._app_data_directory = _catalog_directory_isolator
+            _catalog_directory_isolator.reset()
 
-        monkeypatch.setattr(
-            castep_setup_module, "_app_data_directory", _isolated_app_data_directory
-        )
-    if _is_pure_unit_item(request):
-        return
+        after_qt_cleanup.callback(_reinstate_catalog_wrapper)
 
     from mufinder.app.keyword_catalog_guard import CHOICE_CONTINUE, KeywordCatalogGuard
 
@@ -227,6 +279,11 @@ def _isolate_keyword_catalog_side_effects(
         "_show_choice",
         lambda self, **_kwargs: (CHOICE_CONTINUE, False),
     )
+    try:
+        yield
+    finally:
+        if _catalog_directory_isolator is not None:
+            _catalog_directory_isolator.reset()
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -614,9 +671,17 @@ def fresh_focus_tracker(qapp: QApplication) -> None:
 
 
 @pytest.fixture
-def _after_qt_cleanup(request: pytest.FixtureRequest) -> Iterator[ExitStack]:
-    """Restore application state after widgets are deleted and monkeypatches unwind."""
+def _after_qt_cleanup(
+    request: pytest.FixtureRequest, _isolate_qsettings: None
+) -> Iterator[ExitStack]:
+    """Restore application state after widgets are deleted and monkeypatches unwind.
 
+    Depends on ``_isolate_qsettings`` so Qt windows close, flush close-time
+    settings, delete widgets, and run teardown GC before ``QSettings`` switches
+    back to the session root.
+    """
+
+    del _isolate_qsettings
     try:
         with ExitStack() as callbacks:
             yield callbacks
@@ -926,7 +991,7 @@ def project_with_host(main_window, tmp_path):
 
 @pytest.fixture(autouse=True)
 def confirmed_destructive_actions(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest,
 ) -> list[dict[str, str]]:
     """Answer every destructive-action confirmation with "go ahead", and record it.
 
@@ -942,6 +1007,8 @@ def confirmed_destructive_actions(
         return prompts
 
     from mufinder.app import workflow_table_utils
+
+    monkeypatch = request.getfixturevalue("monkeypatch")
 
     def _accept(
         _parent,
@@ -971,7 +1038,7 @@ def confirmed_destructive_actions(
 
 @pytest.fixture(autouse=True)
 def answered_choices(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest,
 ) -> list[dict[str, object]]:
     """Answer every ``confirm_choice`` question with its default, and record it.
 
@@ -986,6 +1053,8 @@ def answered_choices(
         return prompts
 
     from mufinder.app import workflow_table_utils
+
+    monkeypatch = request.getfixturevalue("monkeypatch")
 
     def _default(_parent, title, text, choices, *, default, escape, **kwargs) -> str:
         prompts.append(
@@ -1016,15 +1085,15 @@ def _stop_unused_message_box_answers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _record_mac_message_title(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _record_mac_message_title(request: pytest.FixtureRequest) -> None:
     """macOS discards message-box titles. Capture what the application requested."""
 
     if sys.platform != "darwin" or _is_pure_unit_item(request):
         return
 
     from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch = request.getfixturevalue("monkeypatch")
 
     set_title = QMessageBox.setWindowTitle
 
@@ -1033,6 +1102,9 @@ def _record_mac_message_title(
         set_title(box, title)
 
     monkeypatch.setattr(QMessageBox, "setWindowTitle", record)
+
+
+_QSETTINGS_COUNTER = itertools.count(1)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -1053,7 +1125,18 @@ def _isolate_qsettings_session(
 def _isolate_qsettings(
     request: pytest.FixtureRequest, _isolate_qsettings_session: Path
 ) -> Iterator[None]:
-    """Give each GUI test its own QSettings store; unit tests share the worker's session temp store."""
+    """Give each GUI test its own QSettings store without eager ``tmp_path`` mkdirs.
+
+    GUI tests that already request ``tmp_path`` keep using ``tmp_path`` as their
+    settings root; other GUI tests bind a unique, non-materialized path
+    ``_isolate_qsettings_session / f"t-{n}"`` via ``use_temporary_settings`` so
+    zero directories are created unless ``QSettings`` actually flushes to disk.
+    Pure ``unit`` tests share the worker's session temp store.
+
+    ``_after_qt_cleanup`` depends on this fixture so Qt windows close, flush
+    close-time settings, delete widgets, and run teardown GC before ``QSettings``
+    switches back to the session root.
+    """
 
     if _is_pure_unit_item(request) or not _qt_core_available():
         yield
@@ -1061,10 +1144,15 @@ def _isolate_qsettings(
 
     from mufinder.settings import use_temporary_settings
 
-    tmp_path = request.getfixturevalue("tmp_path")
-    use_temporary_settings(tmp_path)
-    yield
-    use_temporary_settings(_isolate_qsettings_session)
+    if "tmp_path" in request.fixturenames:
+        settings_root = request.getfixturevalue("tmp_path")
+    else:
+        settings_root = _isolate_qsettings_session / f"t-{next(_QSETTINGS_COUNTER)}"
+    use_temporary_settings(settings_root)
+    try:
+        yield
+    finally:
+        use_temporary_settings(_isolate_qsettings_session)
 
 
 @pytest.fixture(autouse=True)
