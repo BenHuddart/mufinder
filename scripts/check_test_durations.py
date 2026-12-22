@@ -435,6 +435,14 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="GitHub Actions output file path (defaults to $GITHUB_OUTPUT when set).",
     )
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help=(
+            "Write the Markdown summary and cache-staleness outputs without failing "
+            "on over-budget tests or scopes."
+        ),
+    )
     return parser
 
 
@@ -481,7 +489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         write_github_outputs(output_path, report.cache_stats)
 
     print(markdown)
-    if not report.passed:
+    if not report.passed and not args.report_only:
         print(
             f"Duration budget check failed: {len(report.over_budget_tests)} over-budget test(s), "
             f"{len(report.over_budget_scopes)} over-budget scope(s).",

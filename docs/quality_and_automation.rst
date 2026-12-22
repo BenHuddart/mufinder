@@ -202,8 +202,9 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   test-policy failures report immediately without booting four test runners.
   Linux CI splits the suite into four sets of files and runs each on its own
   runner with a 20-minute job timeout. System library installation
-  checks ``dpkg -s`` for each package first and skips ``apt-get`` when all
-  required libraries are already present. Coverage is measured per shard and combined before the gate, so the
+  checks ``dpkg -s`` for each package first, skips ``apt-get`` when all
+  required libraries are already present, and passes ``--no-install-recommends``
+  when installing missing packages. Coverage is measured per shard and combined before the gate, so the
   threshold applies to the whole suite exactly as in ``make test``. Each shard
   uploads its ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact,
   and the ``tests`` job deletes them once the gate passes (see
@@ -211,10 +212,18 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
 - **CI file selection and verification.** On both platforms
   ``scripts.select_test_shard`` lists ``test_*.py`` and ``*_test.py`` under
   ``tests/`` and totals recorded seconds per current file. It assigns whole
-  files longest first to the lightest shard, breaking ties by path and shard
-  number. Unknown files use the median known weight (minimum weight 0.1 s).
-  A missing or malformed timing history gives equal file weights and counts
-  as empty for cache refresh. Each shard passes only its paths to pytest
+  files longest first to the lightest shard via ``scripts.docs_screenshots.shards.partition``,
+  breaking ties by path and shard number. Unknown files use the median known
+  weight (minimum weight 0.1 s). To offset shard 1's serial unsplit
+  ``--collect-only`` step, ``--shard1-overhead`` (passed through ``Makefile``
+  as ``SHARD1_OVERHEAD``) seeds shard 1's initial load in single-worker
+  duration seconds (``PYTEST_WORKERS * serial_collect_seconds``: ``128`` on
+  Windows at ``PYTEST_WORKERS=2`` for ~64 s collection, and ``32`` on Linux at
+  4 vCPUs for ~8 s collection) whenever ``count > 1`` and recorded timings
+  exist; if seeding would leave any shard empty, selection falls back to the
+  unseeded split. A missing or malformed timing history gives equal file
+  weights (without seeding) and counts as empty for cache refresh. Each shard
+  passes only its paths to pytest
   through an argument file and records fresh timings separately in
   ``.test_durations.shard-n``. Shard 1 also uploads ``.test_ids.shard-1``
   from an unsplit serial ``--collect-only --no-cov -m "not screenshots"``
@@ -254,8 +263,12 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``loadscope`` spreads them across all four runner vCPUs well below the
   ``90.0 s`` per-scope CI budget.
 - **``uv`` installs.** CI installs from ``uv.lock`` with
-  ``uv sync --locked`` and a cached ``uv`` download store, which takes seconds
-  where ``pip`` took close to a minute per job. ``--locked`` fails the job when
+  ``uv sync --locked``, which takes seconds where ``pip`` took close to a
+  minute per job. Linux jobs keep ``setup-uv``'s download cache enabled;
+  Windows jobs set ``enable-cache: false`` to avoid restoring and re-uploading
+  a large pruned cache when wheel downloads are already fast, and the Windows
+  aggregation job installs only locked ``coverage`` parsed from ``uv.lock`` via
+  stdlib ``tomllib``. ``--locked`` fails the job when
   ``uv.lock`` does not match ``pyproject.toml``, so a stale lock cannot merge;
   run ``uv lock`` and commit the result to fix it.
 
@@ -1492,8 +1505,8 @@ continuous integration and tag-driven publishing:
     test-policy checks), and the branch-first ``.test_durations`` cache lookup
     before any test shard starts.
   - ``test-shard`` (``needs: lint``, ``timeout-minutes: 20``): runs
-    ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners
-    using whole-file selection, ``--dist loadscope``
+    ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=auto SHARD1_OVERHEAD=32``
+    on four runners using whole-file selection, ``--dist loadscope``
     and ``--max-worker-restart=0``, then ``tests`` validates the raw coverage
     files, merges shard durations, combines coverage with ``make coverage``, runs
     ``scripts/check_test_durations.py`` (writing the Top-20 tests / Top-10
@@ -1509,20 +1522,29 @@ continuous integration and tag-driven publishing:
     ``docs`` fails if any share fails.
 
 - Eight ``windows-shard`` jobs run independently of Linux on Windows Server
-  2025 with native Python 3.12, Git Bash, GNU Make and the scientific
-  backend in `Windows development`_. Each runs ``make test-shard CI_SHARD=1`` with two
-  workers and a 30-minute timeout. On shard 1 a temporary test passes once
+  2025 with native Python 3.12, Git Bash, GNU Make (exposed as ``make.exe``
+  from preinstalled ``C:\mingw64\bin\mingw32-make.exe`` in a temporary directory
+  on ``GITHUB_PATH``, falling back to Chocolatey ``make`` only if absent) and
+  the scientific backend in `Windows development`_. Each runs
+  ``make test-shard CI_SHARD=1 SHARD=n SHARDS=8 PYTEST_WORKERS=2 SHARD1_OVERHEAD=128``
+  with a 30-minute timeout. On shard 2 a temporary test passes once
   and fails once to check Make's exit status without coverage or file selection.
   The ``windows-durations`` job selects one Windows timing cache for the run,
   preferring the current ref and falling back to main. An empty cache gives
   approximately equal file counts. A missing selected entry fails the shard.
   Each shard uploads coverage and fresh timings as ``windows-coverage-shard-n``
   for one day. A retry replaces that shard's artifact. The ``Windows tests``
-  check requires a successful lookup and all eight shards, checks for missing
-  data and repeated test IDs, then runs ``make coverage`` on Windows alone.
-  It enforces 85 percent coverage and saves the merged Windows timings on
-  success, except on fork and Dependabot pull requests. Test
-  timing budgets apply only on Linux. Check both platforms before merging.
+  check requires a successful lookup and all eight shards, installs only locked
+  ``coverage`` from ``uv.lock``, checks for missing data and repeated test IDs,
+  runs ``make coverage`` on Windows alone, and runs
+  ``scripts/check_test_durations.py --report-only`` to write the duration
+  summary to ``$GITHUB_STEP_SUMMARY`` and compute ``should_save_cache`` without
+  failing on Linux timing budgets. It enforces 85 percent coverage, saves the
+  merged Windows timings on ``main``, ``workflow_dispatch``, or when at least
+  20 percent of collected nodeids were absent from the restored cache (except on
+  fork and Dependabot pull requests), and deletes the
+  ``windows-coverage-shard-*`` artifacts on pass. Test timing budgets apply only
+  on Linux. Check both platforms before merging.
   Windows screenshot rendering needs a desktop with OpenGL and is checked
   locally.
 
@@ -1559,8 +1581,9 @@ continuous integration and tag-driven publishing:
   artifact so the deploy job can be re-run, and the upload's one-day retention
   removes it otherwise.
 
-Artifacts carry files between jobs of one run. Windows shard artifacts expire after one day.
-In ``CI`` the ``tests`` and ``docs`` jobs delete the ``coverage-shard-*`` and
+Artifacts carry files between jobs of one run.
+In ``CI`` the ``tests``, ``windows`` and ``docs`` jobs delete the
+``coverage-shard-*``, ``windows-coverage-shard-*`` and
 ``docs-screenshots-*`` artifacts through the composite action
 ``.github/actions/delete-run-artifacts``, which deletes the current run's
 artifacts whose names match a regular expression. They delete only when they
@@ -1575,8 +1598,8 @@ shards and three for preview builds.
 The repository's default ``GITHUB_TOKEN`` permission for workflows is
 read-only. A workflow that needs to write (``Pages``, ``Release Publish``)
 declares the exact permissions it needs in a ``permissions`` block; ``CI``
-declares ``contents: read``, and its ``tests`` and ``docs`` jobs add
-``actions: write`` to delete their artifacts. No workflow runs a coding agent on GitHub; agents
+declares ``contents: read``, and its ``tests``, ``windows`` and ``docs`` jobs
+add ``actions: write`` to delete their artifacts. No workflow runs a coding agent on GitHub; agents
 work locally and open pull requests like any other contributor.
 
 Merges should be blocked when either gate fails.
