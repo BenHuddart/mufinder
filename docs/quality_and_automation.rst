@@ -260,9 +260,9 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   class inside a module) on one worker so module-scoped fixtures and AST caches
   are not rebuilt across workers, and failing fast with the worker's traceback
   instead of restarting a crashed worker under ``loadscope``. Large test
-  modules group independent tests into three or four ``Test*`` classes so
-  ``loadscope`` spreads them across all four runner vCPUs well below the
-  ``90.0 s`` per-scope CI budget.
+  modules group independent tests into cohesive ``Test*`` classes. CI assigns each
+  file to one shard. Within that shard, ``loadscope`` can schedule each class
+  on a separate worker, while module-level functions share a single scope.
 - **``uv`` installs.** CI installs from ``uv.lock`` with
   ``uv sync --locked``, which takes seconds where ``pip`` took close to a
   minute per job. Linux jobs and ``windows-shard`` keep ``setup-uv``'s download

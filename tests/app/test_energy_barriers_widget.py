@@ -3907,7 +3907,7 @@ class TestEnergyBarriersWidgetDiscoveryAndChooser:
         widget.close()
 
 
-class TestEnergyBarriersWidgetReclassificationAndLayout:
+class TestEnergyBarriersWidgetHopClipping:
     def test_energy_barriers_hop_overlays_take_the_new_theme_colours(
         self, qapp, restore_app_theme
     ) -> None:
@@ -4247,6 +4247,8 @@ class TestEnergyBarriersWidgetReclassificationAndLayout:
         assert widget._preview_viewer.atom_focus()
         widget.close()
 
+
+class TestEnergyBarriersWidgetHopCopies:
     def test_show_copies_is_off_by_default_and_finds_no_copies_until_ticked(self, qapp) -> None:
         widget = EnergyBarriersWidget()
         check = widget._show_copies_check
@@ -4440,6 +4442,8 @@ class TestEnergyBarriersWidgetReclassificationAndLayout:
         assert not widget._clip_to_hop_check.isEnabled()
         widget.close()
 
+
+class TestEnergyBarriersWidgetReclassificationAndLayout:
     @pytest.mark.parametrize("size", [(1160, 776), (1180, 820)])
     def test_a_catalogue_note_never_grows_the_verdict_card(
         self, qapp, restore_app_theme, tmp_path: Path, size: tuple[int, int]
@@ -4894,6 +4898,8 @@ class TestEnergyBarriersWidgetReclassificationAndLayout:
         finally:
             _close_chooser(chooser.widget, qapp)
 
+
+class TestEnergyBarriersWidgetReclassificationEffects:
     def test_reclassifying_the_shown_hop_s_site_says_it_goes_stale(
         self, qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
