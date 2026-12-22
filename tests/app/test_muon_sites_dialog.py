@@ -300,7 +300,9 @@ def test_notes_are_stored_on_the_selected_site(qapp, project) -> None:
     dialog.reject()
 
 
-def test_a_used_in_link_closes_the_dialog_and_asks_for_its_page_and_row(qapp, project) -> None:
+def test_a_used_in_link_closes_the_dialog_and_asks_for_its_page_and_row(
+    qapp, project, designed_text_scale
+) -> None:
     first = _record(project.doc, "8c · site 1")
     definition = CalculationDefinition(
         workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
