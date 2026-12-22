@@ -290,11 +290,17 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``src/mufinder/app``, skips Qt/schema/settings fixture imports during
   standalone harness runs (zero ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
   ``mufinder`` runtime imports), and releases its caches on module exit.
-- **Theme restoration.** Tests that use ``restore_app_theme`` save the
-  application's style before changing it. The per-test Qt cleanup deletes
-  the test's windows before restoring that style, so Qt does not restyle
-  widgets that are about to disappear. The restoration also detaches any
-  event filters installed while reapplying a theme.
+- **Canonical theme and drift restoration.** The session ``qapp`` fixture
+  patches ``QFontDatabase.systemFont`` for ``GeneralFont`` to ``12 px``
+  (``text_scale() == 1.0``), applies MuFinder's light theme once, detaches
+  the theme trackers, and snapshots that canonical state. At teardown,
+  function-scoped ``monkeypatch`` patches unwind, per-test Qt cleanup detaches
+  trackers without wiping the base style or registered fonts and deletes the
+  test's windows, ``restore_app_theme`` callbacks run, and an ``O(1)``
+  canonical-state check finishes teardown—doing zero work when untouched and
+  restoring canonical light theme at designed scale only when theme mode,
+  text scale, base style, stylesheet, palette, tooltip palette, or application
+  font drifted.
 - **Local SSH tests.** The loopback server reuses one session-cached RSA host
   key, stops accepting connections and waits for the listener to finish
   registering any negotiated transport before closing the transports. Channel
@@ -1087,19 +1093,24 @@ On macOS, Qt discards message-box titles. Tests record the title supplied by
 the caller and check the text and buttons on the modal box. Table navigation
 tests open cell editors directly because the edit key varies by platform.
 
-Every Qt test shares one application, so some state outlives a test: a theme a
-test applies, for one, stays applied. After each test the autouse per-test Qt
-cleanup in ``tests/conftest.py`` resets these parts of it: it detaches theme
-hooks, releases any mouse button or keyboard modifier left held, asks any
-``QThread`` parented into the widget tree to quit with a bounded wait, closes
-non-desktop top-level windows child-first (hiding ``QMainWindow`` instances
-immediately before closing them so they skip the save prompt, and marking dirty
-dialogs discard-confirmed) before draining events and deleting the test's
-windows (leaving alone the desktop widget Qt keeps for the application's
-lifetime), and on the offscreen platform puts the pointer back where it was
-when the session's application started. ``QTest.mouseMove`` moves the
-platform's pointer, and a window shown and at once moved onto is not told the
-pointer has entered it unless the pointer is over it already.
+Every Qt test shares one application, initialized in MuFinder's canonical light
+theme at the designed text scale (``12 px`` general system font,
+``text_scale() == 1.0``) with theme trackers detached. After each test, once
+function-scoped ``monkeypatch`` patches unwind, the autouse per-test Qt cleanup
+in ``tests/conftest.py`` resets shared state: it detaches theme trackers
+without wiping the base style or loaded fonts, releases any mouse button or
+keyboard modifier left held, asks any ``QThread`` parented into the widget tree
+to quit with a bounded wait, closes non-desktop top-level windows child-first
+(hiding ``QMainWindow`` instances immediately before closing them so they skip
+the save prompt, and marking dirty dialogs discard-confirmed) before draining
+events and deleting the test's windows (leaving alone the desktop widget Qt
+keeps for the application's lifetime), puts the offscreen pointer back where it
+was when the session's application started, runs any ``restore_app_theme``
+callbacks, and performs an ``O(1)`` canonical-theme check that restores the
+canonical light theme at designed scale whenever theme mode, text scale, base
+style, stylesheet, palettes, or application font drifted. ``QTest.mouseMove``
+moves the platform's pointer, and a window shown and at once moved onto is not
+told the pointer has entered it unless the pointer is over it already.
 ``tests/test_qt_isolation.py`` checks the cleanup.
 
 GUI-responsiveness trace logging

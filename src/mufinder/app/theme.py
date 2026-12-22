@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QWidget,
 )
+import shiboken6
 
 from mufinder.domain.charge_states import CHARGE_STATE_BADGES, MUONIUM_CHARGE_STATE
 
@@ -779,6 +780,7 @@ _CURRENT_PALETTE: MuFinderPalette = light_palette()
 _TABLE_CORNER_STYLER: "_TableCornerStyler | None" = None
 _FOCUS_RING_TRACKER: "_FocusRingTracker | None" = None
 _BASE_STYLE_APP: "QApplication | None" = None
+_BASE_STYLE_INSTANCE: "_MuFinderStyle | None" = None
 _FONTS_LOADED: bool = False
 _APPLIED_THEME_STATE: _AppliedThemeState | None = None
 
@@ -1317,13 +1319,11 @@ def track_item_view_corners(view: QTableWidget | QTreeWidget) -> None:
         styler.attach_table(view)
 
 
-def cleanup_theme_runtime(app: QApplication | None = None) -> None:
-    """Detach long-lived Qt hooks so test/process shutdown is deterministic."""
+def detach_theme_trackers(app: QApplication | None = None) -> None:
+    """Detach long-lived theme trackers without resetting base style or loaded fonts."""
 
-    global _TABLE_CORNER_STYLER, _FOCUS_RING_TRACKER, _BASE_STYLE_APP, _FONTS_LOADED
-
-    _BASE_STYLE_APP = None
-    _FONTS_LOADED = False
+    global _TABLE_CORNER_STYLER, _FOCUS_RING_TRACKER
+    del app
 
     tracker = _FOCUS_RING_TRACKER
     if tracker is not None:
@@ -1351,6 +1351,17 @@ def cleanup_theme_runtime(app: QApplication | None = None) -> None:
         pass
 
     _TABLE_CORNER_STYLER = None
+
+
+def cleanup_theme_runtime(app: QApplication | None = None) -> None:
+    """Detach long-lived Qt hooks so test/process shutdown is deterministic."""
+
+    global _BASE_STYLE_APP, _BASE_STYLE_INSTANCE, _FONTS_LOADED
+
+    _BASE_STYLE_APP = None
+    _BASE_STYLE_INSTANCE = None
+    _FONTS_LOADED = False
+    detach_theme_trackers(app)
 
 
 def _system_prefers_dark() -> bool:
@@ -3972,12 +3983,18 @@ def apply_base_style(app: QApplication) -> None:
     rebuild and re-polish every widget on each theme toggle, so we set it once.
     """
 
-    global _BASE_STYLE_APP
+    global _BASE_STYLE_APP, _BASE_STYLE_INSTANCE
 
-    if _BASE_STYLE_APP is app:
+    if (
+        _BASE_STYLE_APP is app
+        and _BASE_STYLE_INSTANCE is not None
+        and shiboken6.isValid(_BASE_STYLE_INSTANCE)
+    ):
         return
-    app.setStyle(_MuFinderStyle(_BASE_STYLE))
+    style = _MuFinderStyle(_BASE_STYLE)
+    app.setStyle(style)
     _BASE_STYLE_APP = app
+    _BASE_STYLE_INSTANCE = style
 
 
 def apply_theme(app: QApplication, mode: str) -> str:

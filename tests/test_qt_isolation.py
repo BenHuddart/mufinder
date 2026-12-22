@@ -341,3 +341,274 @@ def test_the_per_test_clean_up_closes_dialogs_before_delivering_queued_worker_er
     assert finished_results == [QDialog.DialogCode.Rejected]
     assert warnings_shown == []
     assert not shiboken6.isValid(dialog)
+
+
+def test_qapp_starts_in_canonical_light_theme_at_designed_scale(qapp) -> None:
+    """Fresh ``qapp`` starts in canonical light theme at designed scale with no trackers."""
+
+    from PySide6.QtGui import QFontDatabase
+    import shiboken6
+
+    from mufinder.app import theme
+
+    assert theme.current_palette().mode == theme.THEME_LIGHT
+    assert theme.text_scale() == 1.0
+    assert theme.type_scale() == theme.TYPE_SCALE
+    assert QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).pixelSize() == 12
+    assert qapp.styleSheet()
+    assert theme._BASE_STYLE_APP is qapp
+    assert theme._BASE_STYLE_INSTANCE is not None
+    assert shiboken6.isValid(theme._BASE_STYLE_INSTANCE)
+    assert isinstance(theme._BASE_STYLE_INSTANCE, theme._MuFinderStyle)
+    assert theme._FONTS_LOADED is True
+    assert theme._FOCUS_RING_TRACKER is None
+    assert theme._TABLE_CORNER_STYLER is None
+    assert tests_conftest._is_canonical_theme_state(qapp)
+
+
+def test_untouched_canonical_qapp_cleanup_does_zero_theme_reapplications(qapp, monkeypatch) -> None:
+    """Repeated cleanups on an untouched canonical ``qapp`` skip theme, style, and font work."""
+
+    from PySide6.QtGui import QFontDatabase
+    import shiboken6
+
+    from mufinder.app import theme
+
+    counts = {
+        "apply_theme": 0,
+        "apply_base_style": 0,
+        "ensure_fonts_loaded": 0,
+        "add_application_font": 0,
+    }
+    real_apply_theme = theme.apply_theme
+    real_apply_base_style = theme.apply_base_style
+    real_ensure_fonts_loaded = theme.ensure_fonts_loaded
+    real_add_font = QFontDatabase.addApplicationFont
+
+    def _spy_apply_theme(*args, **kwargs):
+        counts["apply_theme"] += 1
+        return real_apply_theme(*args, **kwargs)
+
+    def _spy_apply_base_style(*args, **kwargs):
+        counts["apply_base_style"] += 1
+        return real_apply_base_style(*args, **kwargs)
+
+    def _spy_ensure_fonts_loaded(*args, **kwargs):
+        counts["ensure_fonts_loaded"] += 1
+        return real_ensure_fonts_loaded(*args, **kwargs)
+
+    def _spy_add_font(*args, **kwargs):
+        counts["add_application_font"] += 1
+        return real_add_font(*args, **kwargs)
+
+    monkeypatch.setattr(theme, "apply_theme", _spy_apply_theme)
+    monkeypatch.setattr(theme, "apply_base_style", _spy_apply_base_style)
+    monkeypatch.setattr(theme, "ensure_fonts_loaded", _spy_ensure_fonts_loaded)
+    monkeypatch.setattr(QFontDatabase, "addApplicationFont", staticmethod(_spy_add_font))
+
+    for _ in range(3):
+        tests_conftest._cleanup_qt_application(qapp, incremental_gc=True)
+        assert tests_conftest._restore_canonical_theme_if_drifted(qapp) is False
+
+    assert counts == {
+        "apply_theme": 0,
+        "apply_base_style": 0,
+        "ensure_fonts_loaded": 0,
+        "add_application_font": 0,
+    }
+    assert theme._BASE_STYLE_APP is qapp
+    assert theme._BASE_STYLE_INSTANCE is not None
+    assert shiboken6.isValid(theme._BASE_STYLE_INSTANCE)
+    assert theme._FONTS_LOADED is True
+    assert theme._FOCUS_RING_TRACKER is None
+    assert theme._TABLE_CORNER_STYLER is None
+
+
+def test_replaced_base_style_with_stylesheet_intact_restores_and_stabilizes(
+    qapp, monkeypatch
+) -> None:
+    """Replacing the base style while keeping the stylesheet restores ``_MuFinderStyle`` once."""
+
+    from PySide6.QtWidgets import QStyleFactory
+    import shiboken6
+
+    from mufinder.app import theme
+
+    original_sheet = qapp.styleSheet()
+    original_style = theme._BASE_STYLE_INSTANCE
+    assert original_sheet
+    assert original_style is not None
+
+    qapp.setStyle(QStyleFactory.create("Fusion"))
+    assert qapp.styleSheet() == original_sheet
+    assert not shiboken6.isValid(original_style)
+    assert not tests_conftest._is_canonical_theme_state(qapp)
+
+    tests_conftest._cleanup_qt_application(qapp, incremental_gc=True)
+    assert tests_conftest._restore_canonical_theme_if_drifted(qapp) is True
+
+    assert theme._BASE_STYLE_APP is qapp
+    assert theme._BASE_STYLE_INSTANCE is not None
+    assert shiboken6.isValid(theme._BASE_STYLE_INSTANCE)
+    assert isinstance(theme._BASE_STYLE_INSTANCE, theme._MuFinderStyle)
+    assert theme.current_palette().mode == theme.THEME_LIGHT
+    assert theme.type_scale() == theme.TYPE_SCALE
+    assert theme._FOCUS_RING_TRACKER is None
+    assert theme._TABLE_CORNER_STYLER is None
+    assert tests_conftest._is_canonical_theme_state(qapp)
+
+    apply_calls = 0
+    base_style_calls = 0
+    real_apply_theme = theme.apply_theme
+    real_apply_base_style = theme.apply_base_style
+
+    def _spy_apply_theme(*args, **kwargs):
+        nonlocal apply_calls
+        apply_calls += 1
+        return real_apply_theme(*args, **kwargs)
+
+    def _spy_apply_base_style(*args, **kwargs):
+        nonlocal base_style_calls
+        base_style_calls += 1
+        return real_apply_base_style(*args, **kwargs)
+
+    monkeypatch.setattr(theme, "apply_theme", _spy_apply_theme)
+    monkeypatch.setattr(theme, "apply_base_style", _spy_apply_base_style)
+
+    tests_conftest._cleanup_qt_application(qapp, incremental_gc=True)
+    assert tests_conftest._restore_canonical_theme_if_drifted(qapp) is False
+    assert apply_calls == 0
+    assert base_style_calls == 0
+
+
+@pytest.mark.parametrize(
+    "drift_kind",
+    [
+        "dark_mode",
+        "dark_mode_and_link_palette",
+        "system_font_scale",
+        "app_palette",
+        "tooltip_palette",
+        "app_font",
+        "cleared_stylesheet",
+        "edited_stylesheet",
+        "replaced_base_style",
+    ],
+)
+def test_canonical_theme_drift_restores_every_mutated_field(
+    qapp, monkeypatch, drift_kind: str
+) -> None:
+    """Every form of theme/style/font/palette drift is detected and restored to canonical state."""
+
+    from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+    from PySide6.QtWidgets import QStyleFactory, QToolTip
+    import shiboken6
+
+    from mufinder.app import theme
+
+    assert tests_conftest._is_canonical_theme_state(qapp)
+
+    if drift_kind == "dark_mode":
+        theme.apply_theme(qapp, theme.THEME_DARK)
+    elif drift_kind == "dark_mode_and_link_palette":
+        theme.apply_theme(qapp, theme.THEME_DARK)
+        palette = QPalette(qapp.palette())
+        palette.setColor(QPalette.ColorRole.Link, QColor("#123456"))
+        qapp.setPalette(palette)
+        tooltip_palette = QPalette(QToolTip.palette())
+        tooltip_palette.setColor(QPalette.ColorRole.Link, QColor("#654321"))
+        QToolTip.setPalette(tooltip_palette)
+    elif drift_kind == "system_font_scale":
+        large_font = QFont(qapp.font())
+        large_font.setPixelSize(24)
+        monkeypatch.setattr(
+            QFontDatabase,
+            "systemFont",
+            staticmethod(lambda _kind: QFont(large_font)),
+        )
+        theme.apply_theme(qapp, theme.THEME_LIGHT)
+        assert theme.type_scale() != theme.TYPE_SCALE
+        # Unwind monkeypatch first, matching real pytest teardown order.
+        monkeypatch.undo()
+    elif drift_kind == "app_palette":
+        palette = QPalette(qapp.palette())
+        palette.setColor(QPalette.ColorRole.Window, QColor("#123456"))
+        qapp.setPalette(palette)
+    elif drift_kind == "tooltip_palette":
+        tooltip_palette = QPalette(QToolTip.palette())
+        tooltip_palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#654321"))
+        QToolTip.setPalette(tooltip_palette)
+    elif drift_kind == "app_font":
+        font = QFont(qapp.font())
+        font.setPixelSize(font.pixelSize() + 9)
+        qapp.setFont(font)
+    elif drift_kind == "cleared_stylesheet":
+        qapp.setStyleSheet("")
+    elif drift_kind == "edited_stylesheet":
+        qapp.setStyleSheet(qapp.styleSheet() + "\n/* drift */")
+    elif drift_kind == "replaced_base_style":
+        qapp.setStyle(QStyleFactory.create("Fusion"))
+    else:
+        raise AssertionError(f"Unhandled drift kind: {drift_kind}")
+
+    assert not tests_conftest._is_canonical_theme_state(qapp)
+
+    tests_conftest._cleanup_qt_application(qapp, incremental_gc=True)
+    assert tests_conftest._restore_canonical_theme_if_drifted(qapp) is True
+
+    assert tests_conftest._is_canonical_theme_state(qapp)
+    assert theme.current_palette().mode == theme.THEME_LIGHT
+    assert theme.type_scale() == theme.TYPE_SCALE
+    assert theme._BASE_STYLE_APP is qapp
+    assert theme._BASE_STYLE_INSTANCE is not None
+    assert shiboken6.isValid(theme._BASE_STYLE_INSTANCE)
+    assert theme._FOCUS_RING_TRACKER is None
+    assert theme._TABLE_CORNER_STYLER is None
+    assert tests_conftest._restore_canonical_theme_if_drifted(qapp) is False
+
+
+@pytest.mark.xdist_group("canonical-theme-teardown")
+def test_teardown_auto_restores_theme_and_scale_after_monkeypatch_unwinds_step1(
+    qapp, monkeypatch, _after_qt_cleanup
+) -> None:
+    """Mutate theme and system font scale without ``restore_app_theme``; teardown restores it."""
+
+    from PySide6.QtGui import QFont, QFontDatabase
+    from PySide6.QtWidgets import QWidget
+    import shiboken6
+
+    from mufinder.app import theme
+
+    window = QWidget()
+    window.show()
+
+    large_font = QFont(qapp.font())
+    large_font.setPixelSize(24)
+    monkeypatch.setattr(
+        QFontDatabase,
+        "systemFont",
+        staticmethod(lambda _kind: QFont(large_font)),
+    )
+    theme.apply_theme(qapp, theme.THEME_DARK)
+    assert theme.current_palette().mode == theme.THEME_DARK
+    assert theme.type_scale() != theme.TYPE_SCALE
+
+    @_after_qt_cleanup.callback
+    def verify_order_before_canonical_restore() -> None:
+        # Widgets are deleted and monkeypatch has unwound before canonical restore runs.
+        assert not shiboken6.isValid(window)
+        assert QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).pixelSize() == 12
+        assert theme.text_scale() == 1.0
+
+
+@pytest.mark.xdist_group("canonical-theme-teardown")
+def test_teardown_auto_restores_theme_and_scale_after_monkeypatch_unwinds_step2(qapp) -> None:
+    """The test following unguarded theme/scale drift starts back in canonical state."""
+
+    from mufinder.app import theme
+
+    assert tests_conftest._is_canonical_theme_state(qapp)
+    assert theme.current_palette().mode == theme.THEME_LIGHT
+    assert theme.type_scale() == theme.TYPE_SCALE
+    assert theme._FOCUS_RING_TRACKER is None
+    assert theme._TABLE_CORNER_STYLER is None
