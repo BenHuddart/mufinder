@@ -10,7 +10,7 @@ before writing, so a regression cannot itself touch the real file.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 import subprocess
 import sys
@@ -93,15 +93,22 @@ def test_catalog_directory_is_allocated_lazily(_catalog_root: Path) -> None:
     assert len(set(_catalog_root.iterdir()) - before) == 1
 
 
-_NON_FLUSHING_SETTINGS_STATE: dict[str, Path] = {}
+@pytest.fixture(scope="module")
+def _after_function_teardown() -> Iterator[list[Callable[[], None]]]:
+    """Run callbacks after function-scoped fixtures (including ``_isolate_qsettings``) finish."""
+
+    callbacks: list[Callable[[], None]] = []
+    yield callbacks
+    for callback in callbacks:
+        callback()
 
 
-@pytest.mark.xdist_group("qsettings-non-flushing-isolation")
 def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
     qapp,
     request: pytest.FixtureRequest,
     _isolate_qsettings_session: Path,
     _after_qt_cleanup,
+    _after_function_teardown: list[Callable[[], None]],
 ) -> None:
     """A GUI test without ``tmp_path`` that does not flush ``QSettings`` creates 0 directories."""
 
@@ -119,21 +126,16 @@ def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
     assert settings.value("isolation_probe/nonexistent") is None
     assert not test_settings_root.exists()
     assert set(_isolate_qsettings_session.iterdir()) == before
-    _NON_FLUSHING_SETTINGS_STATE["root"] = test_settings_root
 
     @_after_qt_cleanup.callback
-    def _check_zero_dirs_after_teardown() -> None:
+    def _check_zero_dirs_after_qt_cleanup() -> None:
         assert not test_settings_root.exists()
         assert set(_isolate_qsettings_session.iterdir()) == before
 
+    def _check_absent_after_isolate_qsettings_teardown() -> None:
+        assert not test_settings_root.exists()
 
-@pytest.mark.xdist_group("qsettings-non-flushing-isolation")
-def test_gui_test_without_tmp_path_or_flush_still_absent_after_teardown(qapp) -> None:
-    """``_isolate_qsettings`` teardown itself does not materialize the prior test's ``t-<n>`` dir."""
-
-    del qapp
-    if "root" in _NON_FLUSHING_SETTINGS_STATE:
-        assert not _NON_FLUSHING_SETTINGS_STATE["root"].exists()
+    _after_function_teardown.append(_check_absent_after_isolate_qsettings_teardown)
 
 
 _UNSYNCED_WRITE_STATE: dict[str, Path] = {}
