@@ -93,49 +93,52 @@ def test_catalog_directory_is_allocated_lazily(_catalog_root: Path) -> None:
     assert len(set(_catalog_root.iterdir()) - before) == 1
 
 
-@pytest.fixture(scope="module")
-def _after_function_teardown() -> Iterator[list[Callable[[], None]]]:
-    """Run callbacks after function-scoped fixtures (including ``_isolate_qsettings``) finish."""
+class TestNonFlushingQSettings:
+    """Verify non-flushing GUI tests without ``tmp_path`` create 0 settings directories."""
 
-    callbacks: list[Callable[[], None]] = []
-    yield callbacks
-    for callback in callbacks:
-        callback()
+    @pytest.fixture(scope="class")
+    def _after_function_teardown(self) -> Iterator[list[Callable[[], None]]]:
+        """Run callbacks right after function-scoped fixtures (including ``_isolate_qsettings``)."""
 
+        callbacks: list[Callable[[], None]] = []
+        yield callbacks
+        for callback in callbacks:
+            callback()
 
-def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
-    qapp,
-    request: pytest.FixtureRequest,
-    _isolate_qsettings_session: Path,
-    _after_qt_cleanup,
-    _after_function_teardown: list[Callable[[], None]],
-) -> None:
-    """A GUI test without ``tmp_path`` that does not flush ``QSettings`` creates 0 directories."""
+    def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
+        self,
+        qapp,
+        request: pytest.FixtureRequest,
+        _isolate_qsettings_session: Path,
+        _after_qt_cleanup,
+        _after_function_teardown: list[Callable[[], None]],
+    ) -> None:
+        """A GUI test without ``tmp_path`` that does not flush ``QSettings`` creates 0 directories."""
 
-    del qapp
-    assert "tmp_path" not in request.fixturenames
-    before = set(_isolate_qsettings_session.iterdir())
-    settings = application_settings()
-    resolved = Path(settings.fileName()).resolve()
-    session_root = _isolate_qsettings_session.resolve()
-    assert resolved.is_relative_to(session_root)
-    rel_parts = resolved.relative_to(session_root).parts
-    assert rel_parts[0].startswith("t-")
-    test_settings_root = session_root / rel_parts[0]
-    assert not test_settings_root.exists()
-    assert settings.value("isolation_probe/nonexistent") is None
-    assert not test_settings_root.exists()
-    assert set(_isolate_qsettings_session.iterdir()) == before
-
-    @_after_qt_cleanup.callback
-    def _check_zero_dirs_after_qt_cleanup() -> None:
+        del qapp
+        assert "tmp_path" not in request.fixturenames
+        before = set(_isolate_qsettings_session.iterdir())
+        settings = application_settings()
+        resolved = Path(settings.fileName()).resolve()
+        session_root = _isolate_qsettings_session.resolve()
+        assert resolved.is_relative_to(session_root)
+        rel_parts = resolved.relative_to(session_root).parts
+        assert rel_parts[0].startswith("t-")
+        test_settings_root = session_root / rel_parts[0]
+        assert not test_settings_root.exists()
+        assert settings.value("isolation_probe/nonexistent") is None
         assert not test_settings_root.exists()
         assert set(_isolate_qsettings_session.iterdir()) == before
 
-    def _check_absent_after_isolate_qsettings_teardown() -> None:
-        assert not test_settings_root.exists()
+        @_after_qt_cleanup.callback
+        def _check_zero_dirs_after_qt_cleanup() -> None:
+            assert not test_settings_root.exists()
+            assert set(_isolate_qsettings_session.iterdir()) == before
 
-    _after_function_teardown.append(_check_absent_after_isolate_qsettings_teardown)
+        def _check_absent_after_isolate_qsettings_teardown() -> None:
+            assert not test_settings_root.exists()
+
+        _after_function_teardown.append(_check_absent_after_isolate_qsettings_teardown)
 
 
 _UNSYNCED_WRITE_STATE: dict[str, Path] = {}
