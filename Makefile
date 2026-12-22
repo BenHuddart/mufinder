@@ -6,11 +6,11 @@ PYTHON ?= python
 
 # The full suite runs in the foreground with at most 4 workers locally: each
 # xdist worker loads Qt, and more workers can exhaust the machine. Linux CI uses
-# PYTEST_WORKERS=auto and Windows CI uses 2. `--dist loadscope` keeps each test module (or
-# `Test*` class) on one worker so module-scoped fixtures and AST caches are not
-# rebuilt across workers, and `--max-worker-restart=0` makes a crashed worker
-# fail fast with its traceback instead of spawning a replacement worker under
-# `loadscope`.
+# PYTEST_WORKERS=auto and Windows test shards use 4. `--dist loadscope` keeps
+# each test module (or `Test*` class) on one worker so module-scoped fixtures
+# and AST caches are not rebuilt across workers. `--max-worker-restart=0`
+# makes a crashed worker fail fast with its traceback instead of spawning a
+# replacement worker under `loadscope`.
 PYTEST_WORKERS ?= 4
 PYTEST_ARGS ?=
 PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
@@ -23,7 +23,7 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
 # CI_SHARD=1 selects whole files before collection, records fresh timings
 # separately from the pinned cache and checks against a full collection on
 # shard 1. Keep the status probe on the local path.
-# CI passes SHARDS for four Linux shards, eight Windows shards or four
+# CI passes SHARDS for four test shards per platform or four
 # screenshot shares. The default serves local runs of either target.
 SHARDS ?= 4
 SHARD ?= 1

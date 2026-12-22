@@ -1087,6 +1087,8 @@ class TestEnergyBarriersControllerLifecycle:
 
         assert request.intro_text == "Included paths: 'siteA → siteB along c · 2.5 Å'"
 
+
+class TestEnergyBarriersControllerPathRemovalAndSymmetry:
     def test_energy_barriers_path_removal_asks_about_the_paths_in_the_order_given(
         self,
         tmp_path: Path,
@@ -1424,6 +1426,8 @@ class TestEnergyBarriersControllerLifecycle:
         host.properties["atomic_spins"] = [2.0, -1.0]
         assert controller.path_symmetry_note(reactant).endswith("lower than the crystal symmetry.")
 
+
+class TestEnergyBarriersControllerResultsAndSubmission:
     def test_energy_barriers_controller_build_result_ts_payload(self, tmp_path: Path) -> None:
         """build_result parses the completed ``.ts`` file and contributes the
         transition-state payload — the fields the former inline result block assigned.
@@ -2218,6 +2222,8 @@ class TestEnergyBarriersControllerSubmissionAndResults:
         ]
         assert not any(row.get("stale_reason") for row in rows)
 
+
+class TestEnergyBarriersControllerPathConfiguration:
     @pytest.mark.parametrize(
         ("name", "stored", "shown"),
         [
@@ -2702,6 +2708,8 @@ class TestEnergyBarriersControllerSubmissionAndResults:
         assert (output_root / job.label / f"{job.label}.cell").read_text(encoding="utf-8") == before
         assert cell.read_text(encoding="utf-8") == "another job's cell"
 
+
+class TestEnergyBarriersControllerNebDialogAndEndpoints:
     def test_neb_dialog_names_the_paths_it_opens_for(
         self, tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -4181,6 +4189,8 @@ class TestEnergyBarriersControllerSaddlesAndHessians:
         assert "earlier" in row_b.zpe_mev
         assert row_b.can_nudge_off_ridge is False
 
+
+class TestEnergyBarriersControllerDiscoveryAndBandHistory:
     def test_explorer_defers_candidate_discovery_until_tab_and_hop_are_inspected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -4970,6 +4980,8 @@ class TestEnergyBarriersControllerSaddlesAndHessians:
         assert opened_results == [str(ts_phonon.id)]
         assert band_job.id in document.jobs
 
+
+class TestEnergyBarriersControllerEndpointAndCardProjections:
     def test_historical_quantum_definition_blocks_ts_removal_and_surfaces_saved_state(
         self,
         tmp_path: Path,
@@ -6219,6 +6231,8 @@ class TestEnergyBarriersControllerCatalogueAndProjections:
         assert name == "stage_transition_state_row"
         assert kwargs["parameter_values"] is None
 
+
+class TestEnergyBarriersControllerHessianActions:
     def test_run_missing_hessians_submits_every_missing_hessian_in_one_go(
         self, tmp_path: Path
     ) -> None:
@@ -6599,6 +6613,8 @@ class TestEnergyBarriersControllerCatalogueAndProjections:
         assert holder["again"] is False
         assert owner.names() == ["shows_row", "configure_row"]
 
+
+class TestEnergyBarriersControllerRelinkingAndTableResults:
     def test_unlinking_one_hop_keeps_the_other_hops_link(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
