@@ -25,12 +25,26 @@ def _validate_coverage_file(coverage_path: Path) -> None:
                 raise ValueError(f"SQLite integrity check failed: {integrity}")
             if conn.execute("SELECT version FROM coverage_schema").fetchone() is None:
                 raise ValueError("missing coverage_schema version")
+            fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_violations:
+                raise ValueError(f"SQLite foreign key check failed: {fk_violations[:5]}")
         with contextlib.closing(coverage.CoverageData(basename=str(coverage_path))) as data:
             data.read()
             has_arcs = data.has_arcs()
             has_measurements = False
             for filename in sorted(data.measured_files()):
                 payload = data.arcs(filename) if has_arcs else data.lines(filename)
+                if has_arcs and payload:
+                    for arc in payload:
+                        if (
+                            not isinstance(arc, tuple)
+                            or len(arc) != 2
+                            or not all(
+                                isinstance(endpoint, int) and not isinstance(endpoint, bool)
+                                for endpoint in arc
+                            )
+                        ):
+                            raise ValueError(f"Invalid arc entry {arc!r} for {filename}")
                 has_measurements = has_measurements or bool(payload)
     except (DataError, sqlite3.Error, TypeError, ValueError, OSError) as exc:
         raise ValueError(f"Unreadable coverage data in {coverage_path}: {exc}") from exc

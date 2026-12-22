@@ -1386,17 +1386,38 @@ def test_retained_stdout_pipe_triggers_communicate_timeout() -> None:
     proc = subprocess.Popen(
         ["/bin/bash", "-c", f"{shlex.quote(real_sleep)} 30 &"],
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True,
         start_new_session=True,
     )
     try:
+        # Wait for the outer shell to exit so only the background child retains stdout.
+        assert proc.wait(timeout=5) == 0
         with pytest.raises(subprocess.TimeoutExpired):
             proc.communicate(timeout=0.2)
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate(timeout=5)
+        if proc.stdout is not None and not proc.stdout.closed:
+            proc.communicate(timeout=5)
+
+    # Positive control: redirecting the background child's stdout lets EOF arrive immediately.
+    closed_proc = subprocess.Popen(
+        ["/bin/bash", "-c", f"{shlex.quote(real_sleep)} 30 >/dev/null &"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert closed_proc.wait(timeout=5) == 0
+        stdout, _stderr = closed_proc.communicate(timeout=5)
+        assert stdout == ""
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(closed_proc.pid, signal.SIGKILL)
+        if closed_proc.stdout is not None and not closed_proc.stdout.closed:
+            closed_proc.communicate(timeout=5)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the remote help loop is a POSIX shell script")

@@ -53,6 +53,31 @@ def _write_corrupt_numbits_db(
     return path
 
 
+def _write_corrupt_arc_db(
+    path: Path, *, arcs: dict[str, list[tuple[int, int]]], corrupt_file: str
+) -> Path:
+    """Write a SQLite arc coverage database whose ``arc.tono`` holds text for ``corrupt_file``."""
+    _write_coverage_db(path, arcs=arcs)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        updated = conn.execute(
+            "UPDATE arc SET tono = 'corrupt' WHERE file_id = (SELECT id FROM file WHERE path = ?)",
+            (corrupt_file,),
+        ).rowcount
+        assert updated == 1
+        conn.commit()
+    return path
+
+
+def _write_broken_fk_db(path: Path) -> Path:
+    """Write a SQLite coverage database whose ``context`` rows were deleted while keeping ``line_bits``."""
+    _write_coverage_db(path, lines={"a.py": [1, 2]})
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        deleted = conn.execute("DELETE FROM context").rowcount
+        assert deleted >= 1
+        conn.commit()
+    return path
+
+
 def _write_file_only_empty_coverage_db(path: Path) -> Path:
     """Write a valid SQLite coverage database with a ``file`` row and zero measured lines/arcs."""
     _write_coverage_db(path, lines={"src/mufinder/empty.py": [1]})
@@ -89,6 +114,8 @@ def test_merge_after_replacing_one_shard(tmp_path):
         ("garbage", '{"b": 1}', r"Unreadable coverage data.*\.coverage\.shard-2"),
         ("single_corrupt", '{"b": 1}', r"Unreadable coverage data.*\.coverage\.shard-2"),
         ("mixed_corrupt", '{"b": 1}', r"Unreadable coverage data.*\.coverage\.shard-2"),
+        ("corrupt_arc", '{"b": 1}', r"Unreadable coverage data.*\.coverage\.shard-2"),
+        ("broken_fk", '{"b": 1}', r"Unreadable coverage data.*\.coverage\.shard-2"),
         ("file_only_empty", '{"b": 1}', r"Empty coverage data.*\.coverage\.shard-2"),
         ("valid", None, "timings"),
         ("valid", "{}", "timings"),
@@ -114,6 +141,12 @@ def test_reject_incomplete_or_overlapping_shards(tmp_path, coverage_mode, timing
         _write_corrupt_numbits_db(shard2, lines={"a.py": [1]}, corrupt_file="a.py")
     elif coverage_mode == "mixed_corrupt":
         _write_corrupt_numbits_db(shard2, lines={"a.py": [1, 2], "b.py": [3]}, corrupt_file="b.py")
+    elif coverage_mode == "corrupt_arc":
+        _write_corrupt_arc_db(
+            shard2, arcs={"a.py": [(1, 2)], "b.py": [(3, 4)]}, corrupt_file="b.py"
+        )
+    elif coverage_mode == "broken_fk":
+        _write_broken_fk_db(shard2)
     elif coverage_mode == "file_only_empty":
         _write_file_only_empty_coverage_db(shard2)
     elif coverage_mode == "valid":
