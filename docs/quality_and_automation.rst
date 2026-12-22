@@ -301,6 +301,15 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   restoring canonical light theme at designed scale only when theme mode,
   text scale, base style, stylesheet, palette, tooltip palette, or application
   font drifted.
+- **Tracked unparented worker-thread cleanup.** Per-test Qt teardown inspects
+  already-imported thread registries through ``sys.modules.get`` (never
+  importing ``mufinder.app`` in pure-unit tests): it calls ``worker.stop()``
+  before ``QThread.quit()`` and a bounded ``wait`` on
+  ``mufinder.app.relaxation_import_dialog._LIVE_SCANS``, quits and waits on
+  ``mufinder.app.cluster_connection_check._LIVE_ATTEMPTS``, waits boundedly on
+  ``mufinder.app.uep_wizard._ABANDONED_UEP_THREADS``, checks
+  ``mufinder.app.cluster_controller.worker_threads_abandoned()``, and fails
+  deterministically if any tracked worker thread remains running.
 - **Local SSH tests.** The loopback server reuses one session-cached RSA host
   key, stops accepting connections and waits for the listener to finish
   registering any negotiated transport before closing the transports. Channel

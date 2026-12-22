@@ -725,6 +725,118 @@ def without_session_garbage_collector(qapp: QApplication) -> Iterator[None]:
         _session_garbage_collector.start()
 
 
+#: Bounded wait for tracked unparented worker threads during per-test Qt teardown.
+_TRACKED_THREAD_WAIT_MS = 5000
+
+
+def _is_running_qthread(thread: object) -> bool:
+    """Return whether ``thread`` is a live, still-running ``QThread``."""
+
+    import shiboken6
+
+    try:
+        return shiboken6.isValid(thread) and bool(thread.isRunning())
+    except (RuntimeError, SystemError):
+        return False
+
+
+def _wait_for_qthread(thread: object, *, quit_first: bool, timeout_ms: int) -> None:
+    """Optionally ask ``thread`` to quit and wait up to ``timeout_ms`` for it to stop."""
+
+    import shiboken6
+
+    try:
+        if not shiboken6.isValid(thread) or not thread.isRunning():
+            return
+        if quit_first:
+            thread.quit()
+            # A first quit can race with QThread.exec() startup; retry once after a short wait.
+            first_wait = min(timeout_ms, 500)
+            if not thread.wait(first_wait):
+                remaining = timeout_ms - first_wait
+                if remaining > 0 and shiboken6.isValid(thread) and thread.isRunning():
+                    thread.quit()
+                    thread.wait(remaining)
+        else:
+            thread.wait(timeout_ms)
+    except (RuntimeError, SystemError):
+        return
+
+
+def _cleanup_tracked_qt_threads(
+    app: QApplication, *, timeout_ms: int = _TRACKED_THREAD_WAIT_MS
+) -> None:
+    """Stop and verify tracked unparented ``QThread`` registries without importing ``mufinder.app``."""
+
+    stopped_any = False
+
+    scan_module = sys.modules.get("mufinder.app.relaxation_import_dialog")
+    live_scans = getattr(scan_module, "_LIVE_SCANS", None) if scan_module is not None else None
+    if live_scans:
+        scan_entries = list(live_scans)
+        # Call worker.stop() on every active scan before quitting its QThread:
+        # RelaxationScanWorker polls a cooperative stop event, so quit() alone
+        # cannot interrupt an active scan.
+        for _thread, worker in scan_entries:
+            stop = getattr(worker, "stop", None)
+            if callable(stop):
+                stop()
+        for thread, _worker in scan_entries:
+            _wait_for_qthread(thread, quit_first=True, timeout_ms=timeout_ms)
+        stopped_any = True
+
+    attempt_module = sys.modules.get("mufinder.app.cluster_connection_check")
+    live_attempts = (
+        getattr(attempt_module, "_LIVE_ATTEMPTS", None) if attempt_module is not None else None
+    )
+    if live_attempts:
+        for thread, _worker in list(live_attempts):
+            _wait_for_qthread(thread, quit_first=True, timeout_ms=timeout_ms)
+        stopped_any = True
+
+    uep_module = sys.modules.get("mufinder.app.uep_wizard")
+    abandoned_uep = (
+        getattr(uep_module, "_ABANDONED_UEP_THREADS", None) if uep_module is not None else None
+    )
+    if abandoned_uep:
+        for thread in list(abandoned_uep):
+            _wait_for_qthread(thread, quit_first=False, timeout_ms=timeout_ms)
+        stopped_any = True
+
+    if stopped_any:
+        _drain_qt_deferred_deletes(app)
+
+    if live_scans is not None:
+        running_scans = [
+            thread for thread, _worker in list(live_scans) if _is_running_qthread(thread)
+        ]
+        assert not running_scans, "a test left a relaxation scan thread running"
+
+    if live_attempts is not None:
+        running_attempts = [
+            thread for thread, _worker in list(live_attempts) if _is_running_qthread(thread)
+        ]
+        assert not running_attempts, "a test left a cluster connection check thread running"
+
+    if uep_module is not None and abandoned_uep is not None:
+        uep_abandoned = getattr(uep_module, "uep_worker_threads_abandoned", None)
+        if callable(uep_abandoned):
+            still_running = bool(uep_abandoned())
+            if not still_running and stopped_any:
+                _drain_qt_deferred_deletes(app)
+        else:
+            still_running = any(_is_running_qthread(thread) for thread in list(abandoned_uep))
+        assert not still_running, "a test left a UEP worker thread running"
+
+    # A test that makes closing give up on the cluster worker must release it
+    # and let its thread end: a QThread still running at exit aborts the run.
+    cluster_module = sys.modules.get("mufinder.app.cluster_controller")
+    if cluster_module is not None:
+        assert not cluster_module.worker_threads_abandoned(), (
+            "a test left a cluster worker thread running"
+        )
+
+
 @pytest.fixture(autouse=True)
 def _cleanup_qt_state_per_test(
     request: pytest.FixtureRequest, _fake_pyvista_qt_backend: None, _after_qt_cleanup: ExitStack
@@ -754,11 +866,7 @@ def _cleanup_qt_state_per_test(
     # Nor may a menu a test opened from the keyboard swallow the next test's key.
     KEYBOARD_MENU_ECHO.forget()
     _cleanup_qt_application(app, incremental_gc=True)
-    # A test that makes closing give up on the cluster worker must release it
-    # and let its thread end: a QThread still running at exit aborts the run.
-    from mufinder.app.cluster_controller import worker_threads_abandoned
-
-    assert not worker_threads_abandoned(), "a test left a cluster worker thread running"
+    _cleanup_tracked_qt_threads(app)
 
 
 @pytest.fixture

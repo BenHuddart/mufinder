@@ -843,6 +843,7 @@ def test_closing_during_a_cluster_submission_saves_what_each_job_became(
         after_close.append(ProjectService().load_project(window._document.project_root))
         if ending == "still-stuck":
             window._cluster_runner.blockSignals(False)
+            window._cluster_runner._tasks.blockSignals(False)
             cluster.release.set()
 
     QTimer.singleShot(0, close_while_stuck)
@@ -1223,6 +1224,7 @@ def test_every_project_write_is_finished_before_a_close_that_gave_up_returns(
         closed_at.append(len(writes))
         assert cluster_controller_module.worker_threads_abandoned()
         window._cluster_runner.blockSignals(False)
+        window._cluster_runner._tasks.blockSignals(False)
         cluster.release.set()
 
     QTimer.singleShot(0, close_while_stuck)

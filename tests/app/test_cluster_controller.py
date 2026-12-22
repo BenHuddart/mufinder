@@ -10,15 +10,18 @@ per-request id so continuations route correctly and always fire.
 
 from __future__ import annotations
 
+import gc
 import threading
 import time
 import warnings
+import weakref
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, QTimer, Signal
 
 from mufinder.app import cluster_controller
 from mufinder.app.cluster_controller import (
@@ -31,6 +34,7 @@ from mufinder.app.cluster_controller import (
 from mufinder.castep_io.geometry_progress import parse_geometry_progress
 from mufinder.services.cluster_runner import CheckTarget, NotConnectedToClusterError
 from mufinder.services.job_progress import REMOTE_READ_CHUNK_BYTES
+from tests.conftest import _drain_qt_deferred_deletes
 from tests.support.cluster_ssh import GrowingOutputSSH
 from tests.support.qt import pump_until
 
@@ -825,7 +829,7 @@ def test_check_remote_dirs_always_emits_even_on_unexpected_error(controller) -> 
     # The unpacking error propagates (and is swallowed by Qt on the worker
     # thread in production), but the result is emitted first via finally.
     with pytest.raises(ValueError):
-        ctrl._run_check_remote_dirs([("only-one-element",)])
+        ctrl._tasks.run_check_remote_dirs([("only-one-element",)])
 
     assert payloads and isinstance(payloads[0], dict)
 
@@ -860,7 +864,7 @@ def test_check_remote_files_always_emits_even_on_unexpected_error(controller) ->
     ctrl.remote_files_checked.connect(payloads.append)
 
     with pytest.raises(ValueError):
-        ctrl._run_check_remote_files([("only-one-element",)])
+        ctrl._tasks.run_check_remote_files([("only-one-element",)])
 
     assert payloads and isinstance(payloads[0], dict)
 
@@ -872,7 +876,7 @@ def test_run_check_remote_files_direct_covers_worker_body(controller) -> None:
     payloads: list[dict] = []
     ctrl.remote_files_checked.connect(payloads.append)
 
-    ctrl._run_check_remote_files(
+    ctrl._tasks.run_check_remote_files(
         [("a", "/x/seed.check"), ("b", "/y/seed.check"), ("c", "/e/seed.check")]
     )
 
@@ -909,7 +913,7 @@ def test_check_previous_runs_always_emits_even_on_unexpected_error(controller) -
     ctrl.previous_runs_checked.connect(payloads.append)
 
     with pytest.raises(ValueError):
-        ctrl._run_check_previous_runs([("only-one-element",)])
+        ctrl._tasks.run_check_previous_runs([("only-one-element",)])
 
     assert payloads == [{"active": [], "errors": {}}]
 
@@ -974,7 +978,7 @@ def test_run_submit_batch_direct_covers_worker_body(controller) -> None:
     ctrl.job_submit_finished.connect(lambda _b, jid, rid, err: results.append((jid, rid, err)))
     ctrl.submit_batch_finished.connect(lambda _batch: finished.append(True))
 
-    ctrl._run_submit_batch(
+    ctrl._tasks.run_submit_batch(
         1, _Batch(submitting=set()), [_batch_item(0, delete="/old"), _batch_item(1)]
     )
 
@@ -986,7 +990,7 @@ def test_run_submit_batch_direct_covers_worker_body(controller) -> None:
     results.clear()
     finished.clear()
     fake.submit_should_raise = True
-    ctrl._run_submit_batch(2, _Batch(submitting=set()), [_batch_item(9)])
+    ctrl._tasks.run_submit_batch(2, _Batch(submitting=set()), [_batch_item(9)])
     assert results == [("job-9", None, "boom")]
     assert finished == [True]
     fake.submit_should_raise = False
@@ -996,7 +1000,7 @@ def test_run_submit_batch_direct_covers_worker_body(controller) -> None:
     finished.clear()
     cancelled = _Batch(submitting=set())
     cancelled.cancelled.set()
-    ctrl._run_submit_batch(3, cancelled, [_batch_item(2)])
+    ctrl._tasks.run_submit_batch(3, cancelled, [_batch_item(2)])
     assert finished == [True]
     assert results == []
 
@@ -1006,16 +1010,16 @@ def test_run_connect_direct_covers_worker_body(controller) -> None:
     results: list = []
     ctrl.connect_finished.connect(results.append)
 
-    ctrl._run_connect(_FakeConfig(), _FakeCredentials())
+    ctrl._tasks.run_connect(_FakeConfig(), _FakeCredentials())
     assert results[-1] is None
 
     jump = _FakeConfig()
     jump.jump_host_enabled = True
-    ctrl._run_connect(jump, _FakeCredentials())
+    ctrl._tasks.run_connect(jump, _FakeCredentials())
     assert results[-1] is None
 
     fake.connect_should_raise = ConnectionError("x")
-    ctrl._run_connect(_FakeConfig(), _FakeCredentials())
+    ctrl._tasks.run_connect(_FakeConfig(), _FakeCredentials())
     assert isinstance(results[-1], ConnectionError)
 
 
@@ -1026,7 +1030,7 @@ def test_run_check_remote_dirs_direct_covers_worker_body(controller) -> None:
     payloads: list[dict] = []
     ctrl.remote_dirs_checked.connect(payloads.append)
 
-    ctrl._run_check_remote_dirs([("a", "/x"), ("b", "/y"), ("c", "/e")])
+    ctrl._tasks.run_check_remote_dirs([("a", "/x"), ("b", "/y"), ("c", "/e")])
 
     assert payloads[0]["existing"] == ["/x"]
     assert payloads[0]["errors"] == {"c": "stat failed"}
@@ -1393,9 +1397,9 @@ def test_a_cancel_failure_arriving_while_closing_is_not_reported(controller, pat
     ctrl.abandoned_job_cancel_failed.connect(lambda *args: failures.append(args))
     ctrl.cancels_failed.connect(lambda *args: failures.append(args))
     if path == "abandoned batch":
-        worker = threading.Thread(target=lambda: ctrl._run_cancel_abandoned("a", "JOB-1"))
+        worker = threading.Thread(target=lambda: ctrl._tasks.run_cancel_abandoned("a", "JOB-1"))
     else:
-        worker = threading.Thread(target=lambda: ctrl._run_cancel([("a", "JOB-1", "SCARF")]))
+        worker = threading.Thread(target=lambda: ctrl._tasks.run_cancel([("a", "JOB-1", "SCARF")]))
     worker.start()
     worker.join()
 
@@ -1599,7 +1603,7 @@ def test_run_submit_batch_deletes_a_finished_runs_directory(controller) -> None:
     results: list[tuple] = []
     ctrl.job_submit_finished.connect(lambda _b, jid, rid, err: results.append((jid, rid, err)))
 
-    ctrl._run_submit_batch(
+    ctrl._tasks.run_submit_batch(
         1,
         _Batch(submitting=set()),
         [{**_batch_item(0, delete="/old"), "delete_only_if_finished": "777"}],
@@ -1616,7 +1620,7 @@ def test_run_submit_batch_refuses_to_delete_a_running_jobs_directory(controller)
     results: list[tuple] = []
     ctrl.job_submit_finished.connect(lambda _b, jid, rid, err: results.append((jid, rid, err)))
 
-    ctrl._run_submit_batch(
+    ctrl._tasks.run_submit_batch(
         1,
         _Batch(submitting=set()),
         [{**_batch_item(0, delete="/old"), "delete_only_if_finished": "777"}],
@@ -1674,3 +1678,310 @@ def test_checkpoint_probe_is_not_held_up_by_progress_reads_of_large_logs(qapp, t
     assert ssh.calls.index(("is_file", "/remote/job0/seed.check")) == 1
     assert probes[0]["existing"] == ["/remote/job0/seed.check"]
     assert progress == dict.fromkeys(job_ids, parse_geometry_progress(fixture))
+
+
+def test_all_public_worker_signals_emit_on_the_gui_thread(controller) -> None:
+    """Every public ClusterController signal fires on the GUI thread even under DirectConnection."""
+
+    ctrl, fake = controller
+    gui_thread = QThread.currentThread()
+    assert ctrl.thread() is gui_thread
+
+    signals_to_verify = (
+        "connect_finished",
+        "connection_status_changed",
+        "remote_dirs_checked",
+        "remote_files_checked",
+        "previous_runs_checked",
+        "submit_batch_progress",
+        "job_submit_finished",
+        "submit_batch_finished",
+        "cancels_failed",
+        "job_cancelled",
+        "abandoned_job_cancel_failed",
+        "geometry_progress_read",
+        "job_checked",
+        "queue_checked",
+        "poll_failed",
+        "operation_finished",
+    )
+    observed: dict[str, list[QThread]] = {name: [] for name in signals_to_verify}
+
+    def _make_observer(name: str):
+        def _observe(*_args: object) -> None:
+            observed[name].append(QThread.currentThread())
+
+        return _observe
+
+    for sig_name in signals_to_verify:
+        getattr(ctrl, sig_name).connect(
+            _make_observer(sig_name), Qt.ConnectionType.DirectConnection
+        )
+
+    ctrl.connect_async(_FakeConfig(), credentials=_FakeCredentials())
+    ctrl.check_remote_dirs([("d1", "/remote/dir")])
+    ctrl.check_remote_files([("f1", "/remote/file")])
+    ctrl.check_previous_runs([("p1", "111")])
+    ctrl.submit_batch([_batch_item(0)])
+    fake.cancel_refuses = {"refused-1"}
+    ctrl.cancel([("c1", "refused-1", "SCARF"), ("c2", "ok-2", "SCARF")])
+    ctrl.read_geometry_progress(["g1"])
+    ctrl.check_jobs(["j1"])
+    ctrl._async_task.emit(partial(fake.poll_failed.emit, "warn"))
+    ctrl.remote_directory_exists("/remote/dir")
+    assert pump_until(
+        lambda: all(
+            observed[name] for name in signals_to_verify if name != "abandoned_job_cancel_failed"
+        )
+    )
+
+    fake.cancel_should_raise = True
+    gate = _abandon_while_submitting(ctrl, fake)
+    gate.set()
+    assert pump_until(lambda: bool(observed["abandoned_job_cancel_failed"]))
+
+    for sig_name, threads in observed.items():
+        assert threads, f"{sig_name} was never emitted"
+        assert all(thread is ctrl.thread() for thread in threads), (
+            f"{sig_name} emitted off the GUI thread: {threads!r}"
+        )
+        assert all(thread is not ctrl._thread for thread in threads), (
+            f"{sig_name} emitted on the worker thread"
+        )
+
+
+def test_rapid_dynamic_closure_connect_disconnect_stress(controller) -> None:
+    """Rapid GUI-thread dynamic slot connect/disconnect matches JobsController._await_cluster_signal."""
+
+    ctrl, _fake = controller
+
+    def _await_signal(signal: object, start: object) -> tuple[object, ...]:
+        captured: list[tuple[object, ...]] = []
+        loop = QEventLoop()
+
+        def on_signal(*args: object) -> None:
+            captured.append(args)
+            loop.quit()
+
+        watchdog = QTimer()
+        watchdog.setSingleShot(True)
+        watchdog.setInterval(5000)
+        watchdog.timeout.connect(loop.quit)
+        signal.connect(on_signal)
+        try:
+            start()
+            watchdog.start()
+            loop.exec()
+        finally:
+            watchdog.stop()
+            watchdog.deleteLater()
+            signal.disconnect(on_signal)
+        assert captured, "timed out awaiting cluster signal"
+        return captured[0]
+
+    for iteration in range(60):
+        (connect_err,) = _await_signal(
+            ctrl.connect_finished,
+            lambda: ctrl.connect_async(_FakeConfig(), credentials=_FakeCredentials()),
+        )
+        assert connect_err is None
+
+        (dirs_payload,) = _await_signal(
+            ctrl.remote_dirs_checked,
+            lambda i=iteration: ctrl.check_remote_dirs([(f"d-{i}", "/remote/dir")]),
+        )
+        assert isinstance(dirs_payload, dict)
+
+        (files_payload,) = _await_signal(
+            ctrl.remote_files_checked,
+            lambda i=iteration: ctrl.check_remote_files([(f"f-{i}", "/remote/seed.check")]),
+        )
+        assert isinstance(files_payload, dict)
+
+        batch_loop = QEventLoop()
+        batch_seen: list[object] = []
+        expected_batch: list[int] = []
+
+        def on_progress(batch: int, _idx: int, _total: int, _label: str) -> None:
+            if expected_batch and batch == expected_batch[0]:
+                batch_seen.append("progress")
+
+        def on_one(batch: int, job_id: object, remote_id: object, error: str) -> None:
+            if expected_batch and batch == expected_batch[0]:
+                batch_seen.append((job_id, remote_id, error))
+
+        def on_finished(batch: int) -> None:
+            if expected_batch and batch == expected_batch[0]:
+                batch_loop.quit()
+
+        watchdog = QTimer()
+        watchdog.setSingleShot(True)
+        watchdog.setInterval(5000)
+        watchdog.timeout.connect(batch_loop.quit)
+        ctrl.submit_batch_progress.connect(on_progress)
+        ctrl.job_submit_finished.connect(on_one)
+        ctrl.submit_batch_finished.connect(on_finished)
+        try:
+            expected_batch.append(ctrl.submit_batch([_batch_item(iteration)]))
+            watchdog.start()
+            batch_loop.exec()
+        finally:
+            watchdog.stop()
+            watchdog.deleteLater()
+            ctrl.submit_batch_progress.disconnect(on_progress)
+            ctrl.job_submit_finished.disconnect(on_one)
+            ctrl.submit_batch_finished.disconnect(on_finished)
+        assert (f"job-{iteration}", "JOB-1", "") in batch_seen
+
+
+@pytest.mark.parametrize("operation", _STUCK_OPERATIONS)
+def test_abandoned_worker_finishes_cleanly_after_controller_is_destroyed(
+    qapp, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """Destroying ClusterController while its worker is abandoned leaves no dangling reference."""
+
+    monkeypatch.setattr(cluster_controller, "ClusterJobRunner", _FakeRunner)
+    _quick_shutdown(monkeypatch)
+    ctrl: ClusterController | None = ClusterController(settings=None)
+    fake = ctrl._runner  # type: ignore[assignment]
+    thread = ctrl._thread
+    ctrl_ref = weakref.ref(ctrl)
+    late_signals: list[object] = []
+    ctrl.connect_finished.connect(late_signals.append)
+    ctrl.job_submit_finished.connect(lambda *args: late_signals.append(args))
+    ctrl.submit_batch_finished.connect(late_signals.append)
+    ctrl.job_checked.connect(lambda *args: late_signals.append(args))
+    ctrl.geometry_progress_read.connect(late_signals.append)
+    ctrl.operation_finished.connect(lambda *args: late_signals.append(args))
+
+    try:
+        _start_stuck(ctrl, fake, operation)
+        ctrl.shutdown()
+        assert ctrl.worker_abandoned
+        assert thread.isRunning()
+
+        # Destroy the controller BEFORE releasing the stuck worker.
+        ctrl = None
+        gc.collect()
+        _drain_qt_deferred_deletes(qapp)
+        gc.collect()
+        assert ctrl_ref() is None
+    finally:
+        fake.release.set()
+        assert thread.wait(5000)
+
+    _drain_qt_deferred_deletes(qapp)
+    assert not cluster_controller.worker_threads_abandoned()
+    assert fake.calls[-1] == ("shutdown",)
+    assert late_signals == []
+
+
+def test_worker_queue_callables_never_capture_cluster_controller(controller) -> None:
+    """None of _async_op, _async_task or _final_task queues a callable referencing self."""
+
+    ctrl, fake = controller
+    queued: list[object] = []
+    ctrl._async_task.connect(queued.append, Qt.ConnectionType.DirectConnection)
+    ctrl._final_task.connect(queued.append, Qt.ConnectionType.DirectConnection)
+    ctrl._async_op.connect(
+        lambda _rid, _kind, fn: queued.append(fn), Qt.ConnectionType.DirectConnection
+    )
+
+    def _references_controller(obj: object) -> bool:
+        seen: set[int] = set()
+        stack: list[object] = [obj]
+        while stack:
+            current = stack.pop()
+            if current is ctrl:
+                return True
+            marker = id(current)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            if isinstance(current, partial):
+                stack.extend((current.func, current.args, current.keywords))
+            elif hasattr(current, "__self__"):
+                stack.append(current.__self__)
+            elif hasattr(current, "__closure__") and current.__closure__:
+                stack.extend(cell.cell_contents for cell in current.__closure__)
+        return False
+
+    ctrl.connect_to_cluster(_FakeConfig())
+    ctrl.submit(seed_name="s")
+    ctrl.remote_directory_exists("/remote/a")
+    ctrl.remove_remote_directory("/remote/a")
+    ctrl.check_jobs(["j1"])
+    ctrl.forget_progress()
+    ctrl.read_geometry_progress(["j1"])
+    ctrl.cancel([("j1", "1", "SCARF")])
+    ctrl.connect_async(_FakeConfig(), credentials=_FakeCredentials())
+    ctrl.check_remote_dirs([("j1", "/remote/a")])
+    ctrl.check_remote_files([("j1", "/remote/a/s.check")])
+    ctrl.check_previous_runs([("j1", "111")])
+    batch = ctrl.submit_batch([_batch_item(0)])
+    assert pump_until(lambda: not ctrl.is_submitting("job-0"))
+    # Exercise late-cancel and closing-cancel queuing paths too.
+    fake.stall_in = "submit"
+    stuck_batch = ctrl.submit_batch([_batch_item(1)])
+    assert fake.stalled.wait(2.0)
+    ctrl.cancel_when_submitted([("job-1", "SCARF")])
+    ctrl.cancel_batch(stuck_batch)
+    fake.release.set()
+    assert pump_until(lambda: not ctrl.is_submitting("job-1"))
+    ctrl.shutdown()
+
+    assert batch != stuck_batch
+    assert len(queued) >= 15
+    assert not any(_references_controller(fn) for fn in queued)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["answered-in-grace", "failed-in-grace", "failed-after-abort"],
+)
+def test_shutdown_distinguishes_grace_window_from_connection_closed(
+    controller, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """In-grace answers and definite failures stay distinct from post-abort cut-offs."""
+
+    ctrl, fake = controller
+    results = _collect_submit_results(ctrl)
+    cut_off: list[object] = []
+    ctrl.submission_cut_off.connect(cut_off.append)
+    fake.stall_in = "submit"
+
+    if case == "failed-after-abort":
+        _quick_shutdown(monkeypatch)
+        fake.abort_releases = True
+    else:
+        if case == "failed-in-grace":
+
+            def fail_in_grace() -> None:
+                raise ConnectionError("scheduler rejected job")
+
+            fake.on_submit = fail_in_grace
+        threading.Timer(0.05, fake.release.set).start()
+
+    ctrl.submit_batch(_items("a"))
+    assert fake.stalled.wait(2.0)
+
+    ctrl.shutdown()
+
+    if case == "answered-in-grace":
+        assert ctrl._tasks.closing.is_set()
+        assert not ctrl._tasks.connection_closed.is_set()
+        assert results == [("a", "JOB-1", "")]
+        assert cut_off == []
+        assert ctrl.results_arrived_while_closing
+    elif case == "failed-in-grace":
+        assert ctrl._tasks.closing.is_set()
+        assert not ctrl._tasks.connection_closed.is_set()
+        assert results == [("a", None, "scheduler rejected job")]
+        assert cut_off == []
+        assert ctrl.results_arrived_while_closing
+    else:
+        assert ctrl._tasks.closing.is_set()
+        assert ctrl._tasks.connection_closed.is_set()
+        assert results == []
+        assert cut_off == ["a"]
+        assert ctrl.results_arrived_while_closing
