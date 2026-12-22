@@ -85,14 +85,14 @@ jobs:
           lookup-only: true
 
   windows-shard:
-    name: Windows tests (shard ${{ matrix.shard }}/8)
+    name: Windows tests (shard ${{ matrix.shard }}/4)
     runs-on: windows-2025
     needs: windows-durations
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     env:
       PYTHONUTF8: "1"
       QT_QPA_PLATFORM: offscreen
@@ -181,8 +181,8 @@ jobs:
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP"
           # Shard 1 also runs serial --collect-only (~64 s on Windows); in worker-seconds
-          # at PYTEST_WORKERS=2 that equals 2 * 64 = 128 s of test-duration weight.
-          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=2 SHARD1_OVERHEAD=128
+          # at PYTEST_WORKERS=4 that equals 4 * 64 = 256 s of test-duration weight.
+          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=4 SHARD1_OVERHEAD=256
           test -s .coverage.shard-${{ matrix.shard }}
           test -s .test_durations.shard-${{ matrix.shard }}
 
@@ -285,7 +285,7 @@ jobs:
         shell: bash
         run: |
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
-          python -m scripts.merge_test_shards 8
+          python -m scripts.merge_test_shards 4
 
       # Report durations even on coverage failure, then fail before cache save.
       - name: Combine coverage and enforce the gate

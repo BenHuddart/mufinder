@@ -99,7 +99,7 @@ README, the pull-request template and CI refer to its targets. Pass
   writes that group's coverage data to ``.coverage.shard-n`` with no report and
   no gate. ``make coverage`` combines every ``.coverage.shard-*`` file and
   enforces the gate. CI adds ``CI_SHARD=1`` to select whole files before
-  collection on four Linux and eight Windows shards. All shards
+  collection on four test shards per platform. All shards
   deselect the tests marked ``screenshots``, which check the rendered
   documentation screenshots. CI renders those in separate jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
@@ -217,8 +217,8 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   weight (minimum weight 0.1 s). To offset shard 1's serial unsplit
   ``--collect-only`` step, ``--shard1-overhead`` (passed through ``Makefile``
   as ``SHARD1_OVERHEAD``) seeds shard 1's initial load in single-worker
-  duration seconds (``PYTEST_WORKERS * serial_collect_seconds``: ``128`` on
-  Windows at ``PYTEST_WORKERS=2`` for ~64 s collection, and ``32`` on Linux at
+  duration seconds (``PYTEST_WORKERS * serial_collect_seconds``: ``256`` on
+  Windows at ``PYTEST_WORKERS=4`` for ~64 s collection, and ``32`` on Linux at
   4 vCPUs for ~8 s collection) whenever ``count > 1`` and recorded timings
   exist; if seeding would leave any shard empty, selection falls back to the
   unseeded split. A missing or malformed timing history gives equal file
@@ -1535,12 +1535,12 @@ continuous integration and tag-driven publishing:
     HTML build with ``-W`` enabled, over the shares the four jobs uploaded.
     ``docs`` fails if any share fails.
 
-- Eight ``windows-shard`` jobs run independently of Linux on Windows Server
+- Four ``windows-shard`` jobs run independently of Linux on Windows Server
   2025 with native Python 3.12, Git Bash, GNU Make (exposed as ``make.exe``
   from preinstalled ``C:\mingw64\bin\mingw32-make.exe`` in a temporary directory
   on ``GITHUB_PATH``, falling back to Chocolatey ``make`` only if absent) and
   the scientific backend in `Windows development`_. Each runs
-  ``make test-shard CI_SHARD=1 SHARD=n SHARDS=8 PYTEST_WORKERS=2 SHARD1_OVERHEAD=128``
+  ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=4 SHARD1_OVERHEAD=256``
   with a 30-minute timeout. On shard 2 a temporary test passes once
   and fails once to check Make's exit status without coverage or file selection.
   The ``windows-durations`` job selects one Windows timing cache for the run,
@@ -1548,7 +1548,7 @@ continuous integration and tag-driven publishing:
   approximately equal file counts. A missing selected entry fails the shard.
   Each shard uploads coverage and fresh timings as ``windows-coverage-shard-n``
   for one day. A retry replaces that shard's artifact. The ``Windows tests``
-  check requires a successful lookup and all eight shards, installs only locked
+  check requires a successful lookup and all four shards, installs only locked
   ``coverage`` from ``uv.lock`` plus the dependency-free editable package
   (``uv pip install --no-deps -e .``), checks for missing data and repeated test IDs,
   runs ``make coverage`` on Windows alone, and runs
