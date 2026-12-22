@@ -6309,7 +6309,6 @@ PINNED_TEST_SLEEP_FILES: frozenset[str] = frozenset(
         "tests/services/test_perf_trace.py",
         "tests/services/test_ssh_client.py",
         "tests/support/qt.py",
-        "tests/support/site_generation.py",
     }
 )
 

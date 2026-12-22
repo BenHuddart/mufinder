@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 import threading
-import time
 
 import pytest
 from PySide6.QtWidgets import QApplication
 
 from mufinder.app.workflow_controllers.site_generation import SiteGenerationController
 from mufinder.services.project_service import ProjectService
+from tests.support.qt import pump_until
 
 
 @contextmanager
@@ -45,9 +45,7 @@ def held_generation_worker(
 def wait_for_generation(qapp: QApplication, controller: SiteGenerationController) -> None:
     """Process events until ``controller``'s generation thread has ended and been handled."""
 
-    for _ in range(2000):
-        qapp.processEvents()
-        if controller.thread is None:
-            return
-        time.sleep(0.005)
-    raise AssertionError("the generation worker did not finish")
+    _ = qapp
+    assert pump_until(lambda: controller.thread is None, timeout=10.0), (
+        "the generation worker did not finish"
+    )

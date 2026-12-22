@@ -1,20 +1,48 @@
 """Check a platform's CI shard outputs against its unsplit collection."""
 
+import contextlib
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
+import coverage
+from coverage.exceptions import DataError
+
 from scripts.check_test_durations import load_durations_file
+
+
+def _validate_coverage_file(coverage_path: Path) -> None:
+    """Require a readable, intact, non-empty SQLite coverage database."""
+    if not coverage_path.is_file() or not coverage_path.stat().st_size:
+        raise ValueError(f"Missing or empty coverage data in {coverage_path}")
+    uri = f"{coverage_path.resolve().as_uri()}?mode=ro"
+    try:
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            integrity = conn.execute("PRAGMA integrity_check").fetchall()
+            if integrity != [("ok",)]:
+                raise ValueError(f"SQLite integrity check failed: {integrity}")
+            if conn.execute("SELECT version FROM coverage_schema").fetchone() is None:
+                raise ValueError("missing coverage_schema version")
+        with contextlib.closing(coverage.CoverageData(basename=str(coverage_path))) as data:
+            data.read()
+            has_arcs = data.has_arcs()
+            has_measurements = False
+            for filename in sorted(data.measured_files()):
+                payload = data.arcs(filename) if has_arcs else data.lines(filename)
+                has_measurements = has_measurements or bool(payload)
+    except (DataError, sqlite3.Error, TypeError, ValueError, OSError) as exc:
+        raise ValueError(f"Unreadable coverage data in {coverage_path}: {exc}") from exc
+    if not has_measurements:
+        raise ValueError(f"Empty coverage data in {coverage_path}")
 
 
 def merge_shards(directory: Path, count: int) -> None:
     """Require one complete pair per shard, with no repeated test IDs."""
     merged = {}
     for shard in range(1, count + 1):
-        coverage = directory / f".coverage.shard-{shard}"
-        if not coverage.is_file() or not coverage.stat().st_size:
-            raise ValueError(f"Missing or empty coverage data in {coverage}")
+        _validate_coverage_file(directory / f".coverage.shard-{shard}")
         timings = directory / f".test_durations.shard-{shard}"
         durations = load_durations_file(timings)
         if not durations:

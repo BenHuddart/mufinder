@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field, replace
+from datetime import datetime
 from enum import Enum
 import math
 from pathlib import Path
@@ -5197,13 +5198,13 @@ def newest_completed_structure_id(
 
     if document is None:
         return None
-    newest: tuple[object, UUID] | None = None
+    newest: tuple[datetime, UUID] | None = None
     for job in jobs:
         record = document.jobs.get(job.job_id)
-        completed_at = record.completed_at if record is not None else None
-        if completed_at is None:
+        if record is None or record.completed_at is None:
             continue
-        if newest is None or completed_at > newest[0]:  # type: ignore[operator]
+        completed_at = as_aware_utc(record.completed_at)
+        if newest is None or completed_at > as_aware_utc(newest[0]):
             newest = (completed_at, job.structure_id)
     return newest[1] if newest is not None else None
 
