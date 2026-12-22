@@ -522,7 +522,8 @@ def _restore_canonical_theme_if_drifted(app: QApplication) -> bool:
     in its canonical state (taking the ``O(1)`` no-op fast path).
     """
 
-    import shiboken6
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QToolTip
 
     from mufinder.app import theme as theme_module
 
@@ -530,14 +531,10 @@ def _restore_canonical_theme_if_drifted(app: QApplication) -> bool:
     if canonical is None or _is_canonical_theme_state(app):
         return False
 
-    if not (
-        theme_module._BASE_STYLE_APP is app
-        and theme_module._BASE_STYLE_INSTANCE is not None
-        and shiboken6.isValid(theme_module._BASE_STYLE_INSTANCE)
-    ):
-        theme_module._BASE_STYLE_APP = None
-        theme_module._BASE_STYLE_INSTANCE = None
-
+    # Restore the canonical palettes before apply_theme so _build_palette()'s
+    # QPalette() baseline never inherits mutated non-overridden roles (such as Link).
+    app.setPalette(QPalette(canonical.app_palette))
+    QToolTip.setPalette(QPalette(canonical.tooltip_palette))
     if theme_module._APPLIED_THEME_STATE != canonical:
         theme_module._APPLIED_THEME_STATE = None
 

@@ -485,6 +485,7 @@ def test_replaced_base_style_with_stylesheet_intact_restores_and_stabilizes(
     "drift_kind",
     [
         "dark_mode",
+        "dark_mode_and_link_palette",
         "system_font_scale",
         "app_palette",
         "tooltip_palette",
@@ -509,6 +510,14 @@ def test_canonical_theme_drift_restores_every_mutated_field(
 
     if drift_kind == "dark_mode":
         theme.apply_theme(qapp, theme.THEME_DARK)
+    elif drift_kind == "dark_mode_and_link_palette":
+        theme.apply_theme(qapp, theme.THEME_DARK)
+        palette = QPalette(qapp.palette())
+        palette.setColor(QPalette.ColorRole.Link, QColor("#123456"))
+        qapp.setPalette(palette)
+        tooltip_palette = QPalette(QToolTip.palette())
+        tooltip_palette.setColor(QPalette.ColorRole.Link, QColor("#654321"))
+        QToolTip.setPalette(tooltip_palette)
     elif drift_kind == "system_font_scale":
         large_font = QFont(qapp.font())
         large_font.setPixelSize(24)

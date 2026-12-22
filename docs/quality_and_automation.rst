@@ -1093,19 +1093,24 @@ On macOS, Qt discards message-box titles. Tests record the title supplied by
 the caller and check the text and buttons on the modal box. Table navigation
 tests open cell editors directly because the edit key varies by platform.
 
-Every Qt test shares one application, so some state outlives a test: a theme a
-test applies, for one, stays applied. After each test the autouse per-test Qt
-cleanup in ``tests/conftest.py`` resets these parts of it: it detaches theme
-hooks, releases any mouse button or keyboard modifier left held, asks any
-``QThread`` parented into the widget tree to quit with a bounded wait, closes
-non-desktop top-level windows child-first (hiding ``QMainWindow`` instances
-immediately before closing them so they skip the save prompt, and marking dirty
-dialogs discard-confirmed) before draining events and deleting the test's
-windows (leaving alone the desktop widget Qt keeps for the application's
-lifetime), and on the offscreen platform puts the pointer back where it was
-when the session's application started. ``QTest.mouseMove`` moves the
-platform's pointer, and a window shown and at once moved onto is not told the
-pointer has entered it unless the pointer is over it already.
+Every Qt test shares one application, initialized in MuFinder's canonical light
+theme at the designed text scale (``12 px`` general system font,
+``text_scale() == 1.0``) with theme trackers detached. After each test, once
+function-scoped ``monkeypatch`` patches unwind, the autouse per-test Qt cleanup
+in ``tests/conftest.py`` resets shared state: it detaches theme trackers
+without wiping the base style or loaded fonts, releases any mouse button or
+keyboard modifier left held, asks any ``QThread`` parented into the widget tree
+to quit with a bounded wait, closes non-desktop top-level windows child-first
+(hiding ``QMainWindow`` instances immediately before closing them so they skip
+the save prompt, and marking dirty dialogs discard-confirmed) before draining
+events and deleting the test's windows (leaving alone the desktop widget Qt
+keeps for the application's lifetime), puts the offscreen pointer back where it
+was when the session's application started, runs any ``restore_app_theme``
+callbacks, and performs an ``O(1)`` canonical-theme check that restores the
+canonical light theme at designed scale whenever theme mode, text scale, base
+style, stylesheet, palettes, or application font drifted. ``QTest.mouseMove``
+moves the platform's pointer, and a window shown and at once moved onto is not
+told the pointer has entered it unless the pointer is over it already.
 ``tests/test_qt_isolation.py`` checks the cleanup.
 
 GUI-responsiveness trace logging
