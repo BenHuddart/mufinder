@@ -6150,9 +6150,13 @@ LAYER_TEST_PACKAGES = (
 PINNED_MAIN_WINDOW_DIR_TESTS = 597
 
 #: Per-file count of tests constructing or requesting ``MainWindow`` outside
-#: ``tests/app/main_window/``, ``tests/app/jobs_controller/`` and
-#: ``REGISTERED_BASELINE_MODULES``. No new file may appear and counts may only fall.
+#: ``tests/app/main_window/`` and ``REGISTERED_BASELINE_MODULES``. No new file
+#: may appear and counts may only fall.
 PINNED_OUTSIDE_MAIN_WINDOW_TESTS: dict[str, int] = {
+    "tests/app/jobs_controller/test_cluster_submission_flow.py": 1,
+    "tests/app/jobs_controller/test_dashboard_actions.py": 23,
+    "tests/app/jobs_controller/test_job_recovery.py": 6,
+    "tests/app/jobs_controller/test_local_submission_flow.py": 1,
     "tests/app/test_action_errors.py": 2,
     "tests/app/test_castep_setup_dialog.py": 2,
     "tests/app/test_cluster_job_checks.py": 29,
@@ -6531,7 +6535,7 @@ def test_outside_main_window_test_scanner_tracks_direct_and_fixture_usage() -> N
 
 
 def test_outside_main_window_tests_do_not_grow() -> None:
-    """Ratchet ``MainWindow`` usage outside ``main_window/``, ``jobs_controller/`` and baselines."""
+    """Ratchet ``MainWindow`` usage outside ``main_window/`` and baselines."""
 
     seed_tokens = (*_MAIN_WINDOW_SEED_FIXTURES, *_MAIN_WINDOW_SEED_CALLS)
     actual: dict[str, int] = {}
@@ -6540,7 +6544,7 @@ def test_outside_main_window_tests_do_not_grow() -> None:
             continue
         rel = path.relative_to(PROJECT_ROOT).as_posix()
         if (
-            rel.startswith(("tests/app/main_window/", "tests/app/jobs_controller/"))
+            rel.startswith("tests/app/main_window/")
             or rel in REGISTERED_BASELINE_MODULES
             or rel == "tests/test_agent_harness.py"
         ):
@@ -6557,7 +6561,7 @@ def test_outside_main_window_tests_do_not_grow() -> None:
 
     new_files = sorted(set(actual) - set(PINNED_OUTSIDE_MAIN_WINDOW_TESTS))
     assert not new_files, (
-        f"New test file(s) outside main_window/, jobs_controller/ and baselines use MainWindow: "
+        f"New test file(s) outside main_window/ and baselines use MainWindow: "
         f"{new_files}. Test behaviour through standalone harnesses, controllers or lower layers."
     )
     grown = {
