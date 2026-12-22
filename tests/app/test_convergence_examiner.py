@@ -44,6 +44,40 @@ def _settle(qapp, passes: int = 4) -> None:
         qapp.processEvents()
 
 
+def _set_device_pixel_ratio(dialog: ConvergenceExaminerDialog, ratio: float) -> None:
+    """Update the canvas DPR and queue a redraw when the ratio changes."""
+
+    if dialog._canvas._set_device_pixel_ratio(ratio):
+        dialog._canvas.draw_idle()
+
+
+def _resize_and_settle(
+    dialog: ConvergenceExaminerDialog,
+    qapp,
+    size: tuple[int, int],
+    *,
+    passes: int = 2,
+) -> None:
+    """Resize ``dialog`` to ``size``, resolve its layout, and settle pending Qt events."""
+
+    if (dialog.width(), dialog.height()) != size:
+        dialog.resize(*size)
+    if dialog.layout() is not None:
+        dialog.layout().activate()
+    _settle(qapp, passes=passes)
+
+
+def _ensure_drawn(dialog: ConvergenceExaminerDialog) -> None:
+    """Draw the canvas only if a redraw is pending or the rendered size/DPI is stale."""
+
+    canvas = dialog._canvas
+    w, h = canvas.figure.bbox.size
+    key = (w, h, canvas.figure.dpi)
+    if getattr(canvas, "_draw_pending", False) or getattr(canvas, "_lastKey", None) != key:
+        canvas._draw_pending = False
+        canvas.draw()
+
+
 def _analysed_dialog(qapp, size: tuple[int, int]) -> ConvergenceExaminerDialog:
     dialog = ConvergenceExaminerDialog(
         {
@@ -54,10 +88,8 @@ def _analysed_dialog(qapp, size: tuple[int, int]) -> ConvergenceExaminerDialog:
         num_atoms=2,
     )
     dialog.show()
-    dialog.resize(*size)
-    _settle(qapp)
     dialog._run_button.click()
-    _settle(qapp)
+    _resize_and_settle(dialog, qapp, size, passes=4)
     return dialog
 
 
@@ -151,7 +183,7 @@ def _plotted_points(axes) -> list[tuple[float, float]]:
 def _assert_legends_clear(dialog: ConvergenceExaminerDialog) -> None:
     """No legend covers a data point, a label or the canvas edge, and no label is cut off."""
 
-    dialog._canvas.draw()
+    _ensure_drawn(dialog)
     figure = dialog._figure
     renderer = dialog._canvas.get_renderer()
     legends = [axes.get_legend() for axes in figure.axes if axes.get_legend() is not None]
@@ -203,7 +235,7 @@ def _assert_tick_rule(dialog: ConvergenceExaminerDialog) -> None:
     or beyond the decade of its outermost value.
     """
 
-    dialog._canvas.draw()
+    _ensure_drawn(dialog)
     renderer = dialog._canvas.get_renderer()
     for axes in _relative_axes(dialog):
         if axes.get_yscale() != "symlog":
@@ -237,9 +269,6 @@ def _assert_tick_rule(dialog: ConvergenceExaminerDialog) -> None:
 
 def _run_examiner(dialog, qapp, size, ratio, **thresholds) -> None:
     dialog.show()
-    dialog.resize(*size)
-    _settle(qapp)
-    dialog._canvas._set_device_pixel_ratio(ratio)
     if "energy" in thresholds:
         dialog._energy_threshold.setValue(thresholds["energy"])
     if "force" in thresholds:
@@ -247,7 +276,8 @@ def _run_examiner(dialog, qapp, size, ratio, **thresholds) -> None:
     if thresholds.get("stress"):
         dialog._include_stress.setChecked(True)
     dialog._run_button.click()
-    _settle(qapp)
+    _set_device_pixel_ratio(dialog, ratio)
+    _resize_and_settle(dialog, qapp, size, passes=4)
 
 
 def _marker_boxes(axes) -> list:
@@ -294,7 +324,7 @@ def _pop_out_examiner(kind: str, state: str) -> ConvergenceExaminerDialog:
 
 
 def _assert_plot_clear_of_pop_out_button(dialog: ConvergenceExaminerDialog) -> None:
-    dialog._canvas.draw()
+    _ensure_drawn(dialog)
     button = dialog._canvas.parentWidget().pop_out_button
     corner = _bounds_in_dialog(dialog, button).translated(
         -_bounds_in_dialog(dialog, dialog._canvas).topLeft()
@@ -370,7 +400,8 @@ def _assert_hover_notes_whole_beside_their_points(dialog: ConvergenceExaminerDia
     """Hover the first, middle and last point of every panel; check each note. Returns the count."""
 
     figure = dialog._figure
-    dialog._canvas.draw()
+    _ensure_drawn(dialog)
+    renderer = dialog._canvas.get_renderer()
     checked = 0
     for axes in (dialog._energy_ax, dialog._force_ax, dialog._stress_ax):
         if axes is None:
@@ -381,8 +412,9 @@ def _assert_hover_notes_whole_beside_their_points(dialog: ConvergenceExaminerDia
             _hover_point(dialog, axes, x, y, draw=False)
             note = dialog._hover_annotation
             assert note is not None and note.get_visible(), (axes, index)
-            dialog._canvas.draw()
-            renderer = dialog._canvas.get_renderer()
+            # _HoverNote has in_layout=False and runs _place(renderer) in draw(renderer),
+            # so drawing it directly checks placement without re-running full figure layout.
+            note.draw(renderer)
             box = hover_note_box(note, renderer)
             point = note.axes.transData.transform(note.xy)
             # Whole inside the figure, drawn above everything (legends included).
@@ -455,19 +487,15 @@ class TestConvergenceExaminerTickRules:
                 dialog._include_stress.setChecked(True)
             for energy_threshold in (1e-6, 1e-3, 1.0):
                 dialog._energy_threshold.setValue(energy_threshold)
-                dialog.resize(880, 646)
-                _settle(qapp, passes=2)
                 dialog._run_button.click()
-                _settle(qapp, passes=2)
                 for ratio in (1.0, 2.0):
-                    dialog._canvas._set_device_pixel_ratio(ratio)
+                    _set_device_pixel_ratio(dialog, ratio)
                     # Minimum, default, and intermediate resize height all preserve the tick rule.
                     for size in ((880, 646), (1080, 900), (980, 760)):
                         with subtests.test(
                             energy_threshold=energy_threshold, ratio=ratio, size=size
                         ):
-                            dialog.resize(*size)
-                            _settle(qapp, passes=2)
+                            _resize_and_settle(dialog, qapp, size)
                             _assert_tick_rule(dialog)
         finally:
             dialog.close()
@@ -481,7 +509,6 @@ class TestConvergenceExaminerTickRules:
         try:
             _run_examiner(dialog, qapp, (1080, 900), 1.0, force=0.02)
             _assert_tick_rule(dialog)
-            dialog._canvas.draw()
             labels = [label.get_text() for label in dialog._force_ax.get_yticklabels()]
             # The largest force is bracketed by the threshold and a round value above it.
             assert "0.05" in labels
@@ -506,8 +533,7 @@ class TestConvergenceExaminerTickRules:
             _run_examiner(dialog, qapp, (880, 646), 1.0)
             for size in ((880, 646), (1080, 900)):
                 with subtests.test(size=size):
-                    dialog.resize(*size)
-                    _settle(qapp, passes=2)
+                    _resize_and_settle(dialog, qapp, size)
                     _assert_tick_rule(dialog)
         finally:
             dialog.close()
@@ -582,16 +608,12 @@ class TestConvergenceExaminerLegendsAndLayout:
             if stress:
                 dialog._include_stress.setChecked(True)
                 dialog._stress_threshold.setValue(0.0005 if narrow else 0.1)
-            dialog.resize(1080, 900)
-            _settle(qapp, passes=2)
             dialog._run_button.click()
-            _settle(qapp, passes=2)
             for ratio in (1.0, 2.0):
-                dialog._canvas._set_device_pixel_ratio(ratio)
+                _set_device_pixel_ratio(dialog, ratio)
                 for size in ((1080, 900), (880, 646)):
                     with subtests.test(ratio=ratio, size=size):
-                        dialog.resize(*size)
-                        _settle(qapp, passes=2)
+                        _resize_and_settle(dialog, qapp, size)
                         _assert_legends_clear(dialog)
         finally:
             dialog.close()
@@ -623,8 +645,7 @@ class TestConvergenceExaminerLegendsAndLayout:
             _run_examiner(dialog, qapp, (880, 646), 1.0, stress=True)
             for size in ((880, 646), (1080, 900)):
                 with subtests.test(size=size):
-                    dialog.resize(*size)
-                    _settle(qapp, passes=2)
+                    _resize_and_settle(dialog, qapp, size)
                     _assert_tick_rule(dialog)
         finally:
             dialog.close()
@@ -635,7 +656,7 @@ class TestConvergenceExaminerLegendsAndLayout:
         dialog = _cof2_examiner("kpoint")
         try:
             _run_examiner(dialog, qapp, (880, 646), 2.0, energy=1e-6)
-            dialog._canvas.draw()
+            _ensure_drawn(dialog)
             axes = dialog._energy_ax
             ticks = list(axes.get_yticks())
             labels = {
@@ -657,15 +678,11 @@ class TestConvergenceExaminerLegendsAndLayout:
             dialog.show()
             for energy_threshold in (1.0, 0.002, 0.001):
                 dialog._energy_threshold.setValue(energy_threshold)
-                dialog.resize(880, 646)
-                _settle(qapp, passes=2)
                 dialog._run_button.click()
-                _settle(qapp, passes=2)
                 for size in ((880, 646), (980, 760), (1080, 900)):
                     with subtests.test(energy_threshold=energy_threshold, size=size):
-                        dialog.resize(*size)
-                        _settle(qapp, passes=2)
-                        dialog._canvas.draw()
+                        _resize_and_settle(dialog, qapp, size)
+                        _ensure_drawn(dialog)
                         renderer = dialog._canvas.get_renderer()
                         (label,) = [
                             text for text in dialog._energy_ax.texts if text.get_text() == "E∞"
@@ -692,12 +709,10 @@ class TestConvergenceExaminerLegendsAndLayout:
         dialog = _cof2_examiner("cutoff", stress=True)
         try:
             dialog.show()
-            dialog.resize(880, 646)
-            _settle(qapp)
             dialog._include_stress.setChecked(True)
             dialog._run_button.click()
-            _settle(qapp)
-            dialog._canvas.draw()
+            _resize_and_settle(dialog, qapp, (880, 646), passes=4)
+            _ensure_drawn(dialog)
             renderer = dialog._canvas.get_renderer()
 
             legend = dialog._force_ax.get_legend()
@@ -730,11 +745,9 @@ class TestConvergenceExaminerLegendsAndLayout:
                     dialog._include_stress.setChecked(True)
                 if phase in {"analysed", "stress"}:
                     dialog._run_button.click()
-                    _settle(qapp, passes=2)
                 for size in ((1080, 900), (880, 646)):
                     with subtests.test(phase=phase, size=size):
-                        dialog.resize(*size)
-                        _settle(qapp, passes=2)
+                        _resize_and_settle(dialog, qapp, size)
                         _assert_plot_clear_of_pop_out_button(dialog)
         finally:
             dialog.close()
@@ -810,7 +823,7 @@ class TestConvergenceExaminerLegendsAndLayout:
             assert dialog.width() == 1080
             dialog.resize(100, 100)
             _settle(qapp)
-            dialog._canvas.draw()
+            _ensure_drawn(dialog)
 
             canvas = dialog._canvas
             assert canvas.height() >= 366
@@ -967,7 +980,7 @@ class TestConvergenceExaminerHoverAndPopOut:
         dialog.show()
         dialog._run_analysis()
         qapp.processEvents()
-        dialog._canvas.draw()
+        _ensure_drawn(dialog)
         axis = dialog._energy_ax
         assert axis.get_xscale() == "log"
         ratio = dialog._canvas.device_pixel_ratio
@@ -1038,7 +1051,6 @@ class TestConvergenceExaminerHoverAndPopOut:
         [("cutoff", False), ("cutoff", True), ("kpoint", False)],
         ids=["cutoff", "cutoff-stress", "kpoint"],
     )
-    @pytest.mark.slow
     def test_convergence_examiner_hover_note_stays_whole_beside_its_point(
         self, qapp, kind, stress, subtests
     ) -> None:
@@ -1046,31 +1058,24 @@ class TestConvergenceExaminerHoverAndPopOut:
         try:
             dialog.show()
             dialog._include_stress.setChecked(stress)
-            dialog.resize(1080, 900)
-            _settle(qapp, passes=2)
             dialog._run_button.click()
-            _settle(qapp, passes=2)
             for size in ((1080, 900), (880, 646)):
                 with subtests.test(size=size):
-                    dialog.resize(*size)
-                    _settle(qapp, passes=2)
+                    _resize_and_settle(dialog, qapp, size)
                     assert _assert_hover_notes_whole_beside_their_points(dialog) == (
                         9 if stress else 6
                     )
         finally:
             dialog.close()
 
-    @pytest.mark.slow
     def test_convergence_examiner_hover_note_stays_whole_in_the_pop_out(
         self, qapp, subtests
     ) -> None:
         dialog = _cof2_examiner("cutoff", stress=True)
         try:
             dialog.show()
-            _settle(qapp, passes=2)
             dialog._include_stress.setChecked(True)
             dialog._run_button.click()
-            _settle(qapp, passes=2)
             frame = dialog._canvas.parentWidget()
             frame.pop_out()
             for window_size in ((960, 680), (100, 100)):
@@ -1137,11 +1142,11 @@ class TestConvergenceExaminerHoverAndPopOut:
         dialog = _cof2_examiner(kind, stress=stress)
         try:
             dialog.show()
-            dialog.resize(880, 646)
-            _settle(qapp)
             dialog._include_stress.setChecked(stress)
             dialog._run_button.click()
-            _settle(qapp)
+            _resize_and_settle(dialog, qapp, (880, 646), passes=4)
+            _ensure_drawn(dialog)
+            renderer = dialog._canvas.get_renderer()
             for axes, legend_axes in (
                 (dialog._energy_ax, dialog._energy_ax),
                 (dialog._force_ax, dialog._force_ax),
@@ -1152,11 +1157,10 @@ class TestConvergenceExaminerHoverAndPopOut:
                 ),
             ):
                 _line, _index, _count, x, y = _series_points(axes)[-1]
-                _hover_point(dialog, axes, x, y)
+                _hover_point(dialog, axes, x, y, draw=False)
                 note = dialog._hover_annotation
                 legend = legend_axes.get_legend()
-                dialog._canvas.draw()
-                renderer = dialog._canvas.get_renderer()
+                note.draw(renderer)
                 note_box = hover_note_box(note, renderer)
                 legend_box = legend.get_window_extent(renderer)
                 assert box_inside(note_box, dialog._figure.bbox)
@@ -1174,17 +1178,15 @@ class TestConvergenceExaminerHoverAndPopOut:
         dialog = _cof2_examiner(kind, stress=stress)
         try:
             dialog.show()
-            dialog.resize(1080, 900)
-            _settle(qapp)
             dialog._include_stress.setChecked(stress)
             dialog._run_button.click()
-            _settle(qapp)
+            _resize_and_settle(dialog, qapp, (1080, 900), passes=4)
             figure = dialog._figure
             for axes in (dialog._energy_ax, dialog._force_ax):
                 _line, _index, _count, x, y = _series_points(axes)[-1]
                 dialog._canvas.draw()
                 before = panel_positions(figure)
-                _hover_point(dialog, axes, x, y)
+                _hover_point(dialog, axes, x, y, draw=False)
                 dialog._canvas.draw()
 
                 assert dialog._hover_annotation.get_visible()
@@ -2252,10 +2254,8 @@ class TestConvergenceExaminerAnalysisAndDifferences:
             assert dialog.minimumWidth() == minimum_width
             dialog.show()
             for size in ((100, 100), (1600, 1000)):
-                dialog.resize(*size)
-                _settle(qapp)
                 dialog._run_button.click()
-                _settle(qapp)
+                _resize_and_settle(dialog, qapp, size, passes=4)
                 line = dialog._differences
                 bounds = _bounds_in_dialog(dialog, line)
                 canvas = _bounds_in_dialog(dialog, dialog._canvas)
