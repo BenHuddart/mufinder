@@ -93,6 +93,10 @@ def test_catalog_directory_is_allocated_lazily(_catalog_root: Path) -> None:
     assert len(set(_catalog_root.iterdir()) - before) == 1
 
 
+_NON_FLUSHING_SETTINGS_STATE: dict[str, Path] = {}
+
+
+@pytest.mark.xdist_group("qsettings-non-flushing-isolation")
 def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
     qapp,
     request: pytest.FixtureRequest,
@@ -115,11 +119,21 @@ def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
     assert settings.value("isolation_probe/nonexistent") is None
     assert not test_settings_root.exists()
     assert set(_isolate_qsettings_session.iterdir()) == before
+    _NON_FLUSHING_SETTINGS_STATE["root"] = test_settings_root
 
     @_after_qt_cleanup.callback
     def _check_zero_dirs_after_teardown() -> None:
         assert not test_settings_root.exists()
         assert set(_isolate_qsettings_session.iterdir()) == before
+
+
+@pytest.mark.xdist_group("qsettings-non-flushing-isolation")
+def test_gui_test_without_tmp_path_or_flush_still_absent_after_teardown(qapp) -> None:
+    """``_isolate_qsettings`` teardown itself does not materialize the prior test's ``t-<n>`` dir."""
+
+    del qapp
+    if "root" in _NON_FLUSHING_SETTINGS_STATE:
+        assert not _NON_FLUSHING_SETTINGS_STATE["root"].exists()
 
 
 _UNSYNCED_WRITE_STATE: dict[str, Path] = {}
