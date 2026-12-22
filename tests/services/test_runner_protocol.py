@@ -15,7 +15,7 @@ existing tests; this module cross-references rather than duplicates them:
   ``tests/services/test_job_execution_controller.py``::
   ``test_cluster_submission_failure_marks_job_failed_and_records_terminal_event``
   and ``test_cluster_resubmission_failure_keeps_existing_remote_context``.
-- ``ClusterController._run_submit_batch`` converting a raising submit into
+- ``_SshTaskRunner.run_submit_batch`` converting a raising submit into
   ``job_submit_finished(job_id, None, error)`` ->
   ``tests/app/test_cluster_controller.py``::
   ``test_submit_batch_reports_per_job_failure``.

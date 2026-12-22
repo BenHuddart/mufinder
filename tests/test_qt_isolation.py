@@ -612,3 +612,157 @@ def test_teardown_auto_restores_theme_and_scale_after_monkeypatch_unwinds_step2(
     assert theme.type_scale() == theme.TYPE_SCALE
     assert theme._FOCUS_RING_TRACKER is None
     assert theme._TABLE_CORNER_STYLER is None
+
+
+def test_per_test_cleanup_stops_live_scans_and_connection_attempts(
+    qapp, monkeypatch, _after_qt_cleanup
+) -> None:
+    """Per-test teardown calls worker.stop() on live scans before quit() and stops tracked threads."""
+
+    import threading
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QThread
+    import shiboken6
+
+    from mufinder.app import cluster_connection_check, relaxation_import_dialog
+    from mufinder.services.relaxation_import import RelaxationScanStopped
+
+    scan_started = threading.Event()
+    force_release = threading.Event()
+    events: list[str] = []
+
+    def blocking_scan(_root, *, should_stop=None, **_kwargs):
+        scan_started.set()
+        assert should_stop is not None
+        # Only exits once worker.stop() flips should_stop (or outer failsafe releases);
+        # QThread.quit() alone cannot stop this.
+        while not should_stop() and not force_release.is_set():
+            force_release.wait(0.01)
+        raise RelaxationScanStopped()
+
+    monkeypatch.setattr(relaxation_import_dialog, "scan_relaxation_folder", blocking_scan)
+
+    class _TrackedScanThread(QThread):
+        def quit(self) -> None:  # noqa: A003 - Qt API naming
+            events.append("scan:quit")
+            super().quit()
+
+    scan_worker = relaxation_import_dialog.RelaxationScanWorker(Path("."), None)
+    real_stop = scan_worker.stop
+
+    def recording_stop() -> None:
+        events.append("scan:stop")
+        real_stop()
+
+    scan_worker.stop = recording_stop  # type: ignore[method-assign]
+    scan_thread = _TrackedScanThread()
+    scan_worker.moveToThread(scan_thread)
+    scan_thread.started.connect(scan_worker.run)
+    scan_thread.finished.connect(scan_worker.deleteLater)
+    scan_entry = (scan_thread, scan_worker)
+
+    attempt_thread = QThread()
+    attempt_worker = QObject()
+    attempt_worker.moveToThread(attempt_thread)
+    attempt_entry = (attempt_thread, attempt_worker)
+
+    def _release_attempt() -> None:
+        cluster_connection_check._LIVE_ATTEMPTS.discard(attempt_entry)
+        attempt_worker.deleteLater()
+        attempt_thread.deleteLater()
+
+    attempt_thread.finished.connect(_release_attempt)
+
+    # Registered first on _after_qt_cleanup (LIFO) so it ALWAYS runs last — after
+    # _cleanup_qt_state_per_test and verify_tracked_threads_stopped — even if an
+    # assertion fails, preventing a live QThread from aborting the pytest worker.
+    @_after_qt_cleanup.callback
+    def ensure_threads_released() -> None:
+        force_release.set()
+        real_stop()
+        for thread in (scan_thread, attempt_thread):
+            try:
+                if shiboken6.isValid(thread) and thread.isRunning():
+                    thread.quit()
+                    thread.wait(5000)
+            except (RuntimeError, SystemError):
+                continue
+        relaxation_import_dialog._LIVE_SCANS.discard(scan_entry)
+        cluster_connection_check._LIVE_ATTEMPTS.discard(attempt_entry)
+        tests_conftest._drain_qt_deferred_deletes(qapp)
+
+    relaxation_import_dialog._LIVE_SCANS.add(scan_entry)
+    scan_thread.finished.connect(lambda: relaxation_import_dialog._release_scan(scan_entry))
+    scan_thread.start()
+    assert scan_started.wait(2.0)
+
+    cluster_connection_check._LIVE_ATTEMPTS.add(attempt_entry)
+    attempt_thread.start()
+    assert attempt_thread.isRunning()
+
+    # Leave both parentless tracked threads alive when the test returns so the real
+    # _cleanup_qt_state_per_test fixture stops them before _after_qt_cleanup runs.
+    @_after_qt_cleanup.callback
+    def verify_tracked_threads_stopped() -> None:
+        assert "scan:stop" in events
+        assert "scan:quit" in events
+        assert events.index("scan:stop") < events.index("scan:quit")
+        assert scan_worker.ended.is_set()
+        assert not shiboken6.isValid(scan_thread) or not scan_thread.isRunning()
+        assert not shiboken6.isValid(attempt_thread) or not attempt_thread.isRunning()
+        assert scan_entry not in relaxation_import_dialog._LIVE_SCANS
+        assert attempt_entry not in cluster_connection_check._LIVE_ATTEMPTS
+
+
+def test_tracked_thread_cleanup_fails_deterministically_on_unstopped_uep_thread(qapp) -> None:
+    """An unstopped thread in _ABANDONED_UEP_THREADS fails cleanup rather than leaking."""
+
+    import threading
+
+    from PySide6.QtCore import QThread
+
+    from mufinder.app import uep_wizard
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class _BlockedUepThread(QThread):
+        def run(self) -> None:  # noqa: D102 - Qt QThread hook
+            started.set()
+            release.wait(5.0)
+
+    thread = _BlockedUepThread()
+    uep_wizard._ABANDONED_UEP_THREADS.add(thread)
+    thread.start()
+    assert started.wait(2.0)
+
+    try:
+        with pytest.raises(AssertionError, match="UEP worker thread"):
+            tests_conftest._cleanup_tracked_qt_threads(qapp, timeout_ms=100)
+    finally:
+        release.set()
+        assert thread.wait(5000)
+
+    tests_conftest._cleanup_tracked_qt_threads(qapp, timeout_ms=500)
+    assert thread not in uep_wizard._ABANDONED_UEP_THREADS
+
+
+def test_tracked_thread_cleanup_does_not_import_unloaded_app_modules(qapp, monkeypatch) -> None:
+    """Tracked registry checks inspect sys.modules without importing unloaded mufinder.app modules."""
+
+    import sys
+
+    module_names = (
+        "mufinder.app.relaxation_import_dialog",
+        "mufinder.app.cluster_connection_check",
+        "mufinder.app.uep_wizard",
+        "mufinder.app.cluster_controller",
+    )
+    for name in module_names:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    tests_conftest._cleanup_tracked_qt_threads(qapp, timeout_ms=100)
+
+    for name in module_names:
+        assert name not in sys.modules

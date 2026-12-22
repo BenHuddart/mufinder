@@ -45,6 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import count
 import threading
 from typing import Any
@@ -131,20 +132,36 @@ class _SshTaskRunner(QObject):
 
     Kept separate from :class:`ClusterJobRunner` so the service layer stays free
     of threading plumbing. Both objects are moved to the same worker thread, so
-    a callable invoked here that calls a runner method runs that method on the
-    worker thread too.
+    every runner call and worker signal emission executes on the worker thread
+    and crosses back to :class:`ClusterController` on the GUI thread via queued
+    connections established before the thread starts.
     """
 
     #: Emitted on the worker thread when a request/completion op finishes, with
     #: ``(request_id, kind, result, error)`` where exactly one of ``result`` /
     #: ``error`` is meaningful. The controller forwards it to the GUI thread.
     op_finished = Signal(object, str, object, object)
+    check_finished = Signal()
+    late_cancel_failed = Signal(object, str, str)
+    cancels_failed = Signal(object)
+    connect_finished = Signal(int, object)
+    remote_dirs_checked = Signal(int, object)
+    remote_files_checked = Signal(int, object)
+    previous_runs_checked = Signal(int, object)
+    submit_batch_progress = Signal(int, int, int, str)
+    job_submit_finished = Signal(int, object, object, str)
+    submit_batch_finished = Signal(int)
 
-    def __init__(self) -> None:
+    def __init__(self, runner: ClusterJobRunner, thread: QThread) -> None:
         super().__init__()
+        self._runner = runner
+        self._thread = thread
         #: Set on the GUI thread when the application closes: work queued
-        #: before then is skipped, except the final disconnect.
+        #: before then is skipped, except closing cancels and the final disconnect.
         self.closing = threading.Event()
+        #: Set on the GUI thread only when shutdown's grace period expires and
+        #: the SSH connection is about to be closed under the worker.
+        self.connection_closed = threading.Event()
 
     @Slot(object)
     def run_task(self, task: Callable[[], Any]) -> None:
@@ -155,7 +172,7 @@ class _SshTaskRunner(QObject):
 
     @Slot(object)
     def run_final_task(self, task: Callable[[], Any]) -> None:
-        """Run the closing disconnect, which runs even while ``closing`` is set."""
+        """Run a closing task, which runs even while ``closing`` is set."""
 
         task()
 
@@ -180,6 +197,193 @@ class _SshTaskRunner(QObject):
         except BaseException as exc:  # noqa: BLE001 - delivered to the GUI as data
             error = exc
         self.op_finished.emit(request_id, kind, result, error)
+
+    def run_check(self, targets: list[CheckTarget], refresh: bool) -> None:
+        """Run a cluster status check on the worker, always signalling completion."""
+
+        # The finish is always reported, or one error would leave every later
+        # once-a-minute check skipped.
+        try:
+            self._runner.check_jobs(targets, refresh=refresh)
+        finally:
+            self.check_finished.emit()
+
+    def run_cancel_abandoned(self, job_id: Any, remote_job_id: str) -> None:
+        """Cancel on the scheduler a job submitted after its batch was abandoned."""
+
+        try:
+            self._runner.cancel_scheduler_job(remote_job_id)
+        except Exception as exc:  # noqa: BLE001 - reported to the GUI
+            self.late_cancel_failed.emit(job_id, remote_job_id, str(exc))
+
+    def run_cancel(self, requests: list[tuple[Any, str, str]]) -> None:
+        """Cancel user-requested jobs in order on the worker thread."""
+
+        failures: list[tuple[Any, str, str, str, str]] = []
+        for job_id, remote_job_id, cluster in requests:
+            # Closing skips the cancels not yet made, as it skips queued work.
+            if self.closing.is_set():
+                break
+            try:
+                self._runner.cancel(job_id, remote_job_id, cluster)
+            except NotConnectedToClusterError as exc:
+                failures.append(
+                    (job_id, remote_job_id.strip(), str(exc), CANCEL_NOT_CONNECTED, cluster)
+                )
+            except Exception as exc:  # noqa: BLE001 - reported to the GUI
+                error = str(exc) or type(exc).__name__
+                why = CANCEL_REFUSED if self._runner.is_connected else CANCEL_CONNECTION_LOST
+                failures.append((job_id, remote_job_id.strip(), error, why, cluster))
+        if failures:
+            self.cancels_failed.emit(failures)
+
+    def run_connect(self, serial: int, config: ClusterConfig, credentials: SSHCredentials) -> None:
+        """Connect to the cluster on the worker and signal the outcome."""
+
+        try:
+            if config.jump_host_enabled:
+                self._runner.connect_to_cluster(config, credentials=credentials)
+            else:
+                self._runner.connect_to_cluster(config, password=credentials.target_secret)
+        except Exception as exc:  # noqa: BLE001 - delivered to the GUI to handle
+            self.connect_finished.emit(serial, exc)
+            return
+        self.connect_finished.emit(serial, None)
+
+    def run_check_remote_dirs(self, serial: int, items: list[tuple[Any, str]]) -> None:
+        """Stat remote directories on the worker, always emitting a result dict."""
+
+        existing: list[str] = []
+        errors: dict[Any, str] = {}
+        # The result is always emitted (finally), even if an unexpected error
+        # escapes the loop body: the GUI waits for this signal in a nested event
+        # loop with no Cancel button, so a missing emit would freeze the app.
+        try:
+            for job_id, remote_dir in items:
+                try:
+                    if self._runner.remote_directory_exists(remote_dir):
+                        existing.append(remote_dir)
+                except Exception as exc:  # noqa: BLE001 - reported back to the GUI
+                    errors[job_id] = str(exc)
+        finally:
+            self.remote_dirs_checked.emit(serial, {"existing": existing, "errors": errors})
+
+    def run_check_remote_files(self, serial: int, targets: list[tuple[Any, str]]) -> None:
+        """Stat remote files on the worker, always emitting a result dict."""
+
+        existing: list[str] = []
+        errors: dict[Any, str] = {}
+        # The result is always emitted (finally), even if an unexpected error
+        # escapes the loop body: a caller awaiting this signal in a nested event
+        # loop (see ``check_remote_dirs``) must never be left hanging.
+        try:
+            for job_id, remote_path in targets:
+                try:
+                    if self._runner.remote_file_exists(remote_path):
+                        existing.append(remote_path)
+                except Exception as exc:  # noqa: BLE001 - reported back to the GUI
+                    errors[job_id] = str(exc)
+        finally:
+            self.remote_files_checked.emit(serial, {"existing": existing, "errors": errors})
+
+    def run_check_previous_runs(self, serial: int, targets: list[tuple[Any, str]]) -> None:
+        """Query whether previous scheduler runs are active, always emitting a result dict."""
+
+        active: list[Any] = []
+        errors: dict[Any, str] = {}
+        # Always emitted, so a caller awaiting it in a nested event loop is never left hanging.
+        try:
+            for job_id, remote_job_id in targets:
+                try:
+                    if self._runner.scheduler_job_is_active(remote_job_id):
+                        active.append(job_id)
+                except Exception as exc:  # noqa: BLE001 - reported back to the GUI
+                    errors[job_id] = str(exc) or type(exc).__name__
+        finally:
+            self.previous_runs_checked.emit(serial, {"active": active, "errors": errors})
+
+    def run_closing_cancel(self, job_id: Any, remote_job_id: str, cluster: str) -> None:
+        """Attempt one closing cancel on the worker; failures are stamped on close."""
+
+        try:
+            self._runner.cancel(job_id, remote_job_id, cluster)
+        except Exception:  # noqa: BLE001 - unconfirmed closing cancels are stamped on close
+            pass
+
+    def run_closing_cancels(self, requests: list[tuple[Any, str, str]]) -> None:
+        """Run queued closing cancels until the connection is closed under the worker."""
+
+        for job_id, remote_job_id, cluster in requests:
+            if self.connection_closed.is_set():
+                break
+            self.run_closing_cancel(job_id, remote_job_id, cluster)
+
+    def run_submit_batch(self, batch_id: int, batch: _Batch, items: list[dict[str, Any]]) -> None:
+        """Submit each job in a batch on the worker thread."""
+
+        total = len(items)
+        try:
+            for index, item in enumerate(items, start=1):
+                job_id = item["job_id"]
+                with batch.lock:
+                    if batch.cancelled.is_set():
+                        break
+                    batch.started.add(job_id)
+                self.submit_batch_progress.emit(batch_id, index, total, item.get("label", ""))
+                submitting = False
+                try:
+                    delete_dir = item.get("remote_dir_to_delete")
+                    if delete_dir:
+                        previous_run = item.get("delete_only_if_finished")
+                        if previous_run and self._runner.scheduler_job_is_active(previous_run):
+                            raise RuntimeError(
+                                f"scheduler job {previous_run} is still queued or running, "
+                                f"so its directory {delete_dir} was not deleted"
+                            )
+                        self._runner.remove_remote_directory(delete_dir)
+                    submitting = True
+                    remote_job_id = self._runner.submit(**item["submit_kwargs"])
+                except Exception as exc:  # noqa: BLE001 - reported per job to the GUI
+                    if submitting and self.connection_closed.is_set():
+                        # Closing cut the submission off: whether the scheduler
+                        # took the job is unknown, so it is not reported failed.
+                        break
+                    self.job_submit_finished.emit(batch_id, job_id, None, str(exc))
+                    continue
+                with batch.lock:
+                    if remote_job_id:
+                        batch.submitted_remote_ids[job_id] = str(remote_job_id)
+                    cancel_now = batch.abandoned and bool(remote_job_id)
+                    if cancel_now:
+                        batch.cancelled_on_worker.add(job_id)
+                    closing_cancel_cluster: str | None = None
+                    if (
+                        not cancel_now
+                        and bool(remote_job_id)
+                        and job_id in batch.cancel_on_close
+                        and job_id not in batch.closing_cancel_claimed
+                    ):
+                        batch.closing_cancel_claimed.add(job_id)
+                        closing_cancel_cluster = batch.cancel_on_close[job_id]
+                if cancel_now:
+                    self.run_cancel_abandoned(job_id, str(remote_job_id))
+                self.job_submit_finished.emit(batch_id, job_id, remote_job_id, "")
+                if closing_cancel_cluster is not None and not self.connection_closed.is_set():
+                    self.run_closing_cancel(job_id, str(remote_job_id), closing_cancel_cluster)
+        finally:
+            self.submit_batch_finished.emit(batch_id)
+
+    def run_final_disconnect(self, stopped: threading.Event) -> None:
+        """Disconnect the runner and quit the worker thread event loop."""
+
+        # Runs on the worker, after whatever it held when closing began.
+        try:
+            self._runner.shutdown()
+        except Exception:  # noqa: BLE001 - best-effort during teardown
+            pass
+        finally:
+            stopped.set()
+            self._thread.quit()
 
 
 class ClusterController(QObject):
@@ -232,12 +436,6 @@ class ClusterController(QObject):
     # shutdown ended. Emitted by shutdown.
     closing_cancel_not_sent = Signal(object, str)
 
-    # Internal: a check pass left the worker, however it ended.
-    _check_finished = Signal()
-    # Internal: a late cancel failed on the worker; forwarded unless closing.
-    _late_cancel_failed = Signal(object, str, str)
-    # Internal: cancels of one request failed on the worker; forwarded unless closing.
-    _cancels_failed = Signal(object)
     # Internal: marshals a fire-and-forget callable onto the worker thread.
     _async_task = Signal(object)
     # Internal: marshals the closing disconnect onto the worker thread.
@@ -261,7 +459,7 @@ class ClusterController(QObject):
         # The runner and the task executor live on the worker thread. They must
         # be parent-less to be moved there.
         self._runner = ClusterJobRunner(settings=settings)
-        self._tasks = _SshTaskRunner()
+        self._tasks = _SshTaskRunner(self._runner, self._thread)
         self._runner.moveToThread(self._thread)
         self._tasks.moveToThread(self._thread)
 
@@ -279,8 +477,6 @@ class ClusterController(QObject):
         # Set once shutdown starts; ``_abandoned`` once it gave up on the worker.
         self._closing = False
         self._abandoned = False
-        # Set when shutdown closes the SSH connection under the worker.
-        self._connection_closed = False
         # Set when a job result reaches the window after shutdown began.
         self._results_while_closing = False
         # Jobs the batches had sent or begun to send when shutdown began, those
@@ -299,26 +495,37 @@ class ClusterController(QObject):
         # Monotonic request-id source for the request/completion bridge. Only ever
         # incremented on the GUI thread (single-threaded), so no lock is needed.
         self._request_ids = count(1)
+        # Monotonic per-kind request serials (GUI-thread only) so a late queued
+        # completion from a timed-out request is dropped once a new request starts.
+        self._connect_serial = 0
+        self._remote_dirs_serial = 0
+        self._remote_files_serial = 0
+        self._previous_runs_serial = 0
 
         # Check passes queued on the worker or running there, so the
         # once-a-minute check is not queued behind one that has not finished.
         self._checks_in_flight = 0
 
-        # Forward worker signals to the GUI thread. These cross-thread
-        # connections are queued automatically.
+        # Forward worker signals to the GUI thread through @Slot handlers on this
+        # controller so every public signal on ClusterController is emitted on
+        # the GUI thread. Cross-thread connections are queued automatically.
         self._runner.job_cancelled.connect(self._forward_job_cancelled)
         self._runner.job_checked.connect(self._forward_job_checked)
         self._runner.queue_checked.connect(self._forward_queue_checked)
         self._runner.poll_failed.connect(self._forward_poll_failed)
-        self._runner.geometry_progress_read.connect(self.geometry_progress_read)
+        self._runner.geometry_progress_read.connect(self._forward_geometry_progress_read)
         self._runner.connection_status_changed.connect(self._on_connection_status_changed)
-        self._check_finished.connect(self._on_check_finished)
-        self._late_cancel_failed.connect(self._forward_late_cancel_failed)
-        self._cancels_failed.connect(self._forward_cancels_failed)
-        # Connected before any outside listener, so a job stops counting as
-        # being submitted before its result is applied.
-        self.job_submit_finished.connect(self._on_job_submit_finished)
-        self.submit_batch_finished.connect(self._on_submit_batch_finished)
+        self._tasks.check_finished.connect(self._on_check_finished)
+        self._tasks.late_cancel_failed.connect(self._forward_late_cancel_failed)
+        self._tasks.cancels_failed.connect(self._forward_cancels_failed)
+        self._tasks.connect_finished.connect(self._forward_connect_finished)
+        self._tasks.remote_dirs_checked.connect(self._forward_remote_dirs_checked)
+        self._tasks.remote_files_checked.connect(self._forward_remote_files_checked)
+        self._tasks.previous_runs_checked.connect(self._forward_previous_runs_checked)
+        self._tasks.submit_batch_progress.connect(self._forward_submit_batch_progress)
+        self._tasks.job_submit_finished.connect(self._forward_job_submit_finished)
+        self._tasks.submit_batch_finished.connect(self._forward_submit_batch_finished)
+        self._tasks.op_finished.connect(self._forward_operation_finished)
 
         # Start the worker thread on demand before queuing any task, including
         # direct internal signal emits used by tests.
@@ -328,8 +535,6 @@ class ClusterController(QObject):
         self._async_task.connect(self._tasks.run_task, Qt.ConnectionType.QueuedConnection)
         self._final_task.connect(self._tasks.run_final_task, Qt.ConnectionType.QueuedConnection)
         self._async_op.connect(self._tasks.run_async_op, Qt.ConnectionType.QueuedConnection)
-        # Worker-thread completion forwarded to the GUI thread (queued automatically).
-        self._tasks.op_finished.connect(self.operation_finished)
 
     # ------------------------------------------------------------------
     # Connection-state mirror (GUI-thread safe; never touches the transport)
@@ -379,10 +584,7 @@ class ClusterController(QObject):
             self._cancel_on_close_wanted.pop(job_id, None)
             self._pending_closing_cancels.pop(job_id, None)
 
-    @Slot(int, object, object, str)
-    def _on_job_submit_finished(
-        self, batch_id: int, job_id: Any, remote_job_id: Any, _error: str
-    ) -> None:
+    def _record_job_submit_finished(self, batch_id: int, job_id: Any, remote_job_id: Any) -> None:
         if self._closing:
             self._results_while_closing = True
             self._answered_while_closing.add(job_id)
@@ -404,13 +606,16 @@ class ClusterController(QObject):
             # Submitted before the worker saw the batch abandoned: cancel it here.
             late = batch.abandoned and job_id not in batch.cancelled_on_worker
         if late:
-            self._async_task.emit(lambda: self._run_cancel_abandoned(job_id, remote))
+            self._async_task.emit(partial(self._tasks.run_cancel_abandoned, job_id, remote))
 
-    def _run_cancel_abandoned(self, job_id: Any, remote_job_id: str) -> None:
-        try:
-            self._runner.cancel_scheduler_job(remote_job_id)
-        except Exception as exc:  # noqa: BLE001 - reported to the GUI
-            self._late_cancel_failed.emit(job_id, remote_job_id, str(exc))
+    @Slot(int, object, object, str)
+    def _forward_job_submit_finished(
+        self, batch_id: int, job_id: Any, remote_job_id: Any, error: str
+    ) -> None:
+        # Update batch and closing state before notifying outside listeners, so
+        # a job stops counting as being submitted before its result is applied.
+        self._record_job_submit_finished(batch_id, job_id, remote_job_id)
+        self.job_submit_finished.emit(batch_id, job_id, remote_job_id, error)
 
     # While closing, a failure is no news and a warning would hold the window
     # open, so the three failure signals are dropped as they arrive. Evidence
@@ -433,7 +638,7 @@ class ClusterController(QObject):
 
     @Slot(object, object)
     def _forward_job_checked(self, job_id: Any, evidence: Any) -> None:
-        if not self._connection_closed:
+        if not self._tasks.connection_closed.is_set():
             self._results_while_closing |= self._closing
             self.job_checked.emit(job_id, evidence)
 
@@ -446,12 +651,49 @@ class ClusterController(QObject):
 
     @Slot(object)
     def _forward_queue_checked(self, snapshot: Any) -> None:
-        if not self._connection_closed:
+        if not self._tasks.connection_closed.is_set():
             self.queue_checked.emit(snapshot)
 
+    @Slot(object)
+    def _forward_geometry_progress_read(self, progress: Any) -> None:
+        self.geometry_progress_read.emit(progress)
+
+    @Slot(int, object)
+    def _forward_connect_finished(self, serial: int, error: Any) -> None:
+        if serial == self._connect_serial:
+            self.connect_finished.emit(error)
+
+    @Slot(int, object)
+    def _forward_remote_dirs_checked(self, serial: int, payload: Any) -> None:
+        if serial == self._remote_dirs_serial:
+            self.remote_dirs_checked.emit(payload)
+
+    @Slot(int, object)
+    def _forward_remote_files_checked(self, serial: int, payload: Any) -> None:
+        if serial == self._remote_files_serial:
+            self.remote_files_checked.emit(payload)
+
+    @Slot(int, object)
+    def _forward_previous_runs_checked(self, serial: int, payload: Any) -> None:
+        if serial == self._previous_runs_serial:
+            self.previous_runs_checked.emit(payload)
+
+    @Slot(int, int, int, str)
+    def _forward_submit_batch_progress(
+        self, batch_id: int, index: int, total: int, label: str
+    ) -> None:
+        self.submit_batch_progress.emit(batch_id, index, total, label)
+
     @Slot(int)
-    def _on_submit_batch_finished(self, batch_id: int) -> None:
+    def _forward_submit_batch_finished(self, batch_id: int) -> None:
         self._batches.pop(batch_id, None)
+        self.submit_batch_finished.emit(batch_id)
+
+    @Slot(object, str, object, object)
+    def _forward_operation_finished(
+        self, request_id: Any, kind: str, result: Any, error: Any
+    ) -> None:
+        self.operation_finished.emit(request_id, kind, result, error)
 
     @Slot()
     def _on_check_finished(self) -> None:
@@ -506,9 +748,11 @@ class ClusterController(QObject):
         """
 
         self._pending_connect = config
+        runner = self._runner
         return self._run_async_op(
             self.OP_CONNECT,
-            lambda: self._runner.connect_to_cluster(
+            partial(
+                runner.connect_to_cluster,
                 config,
                 password=password,
                 credentials=credentials,
@@ -523,7 +767,8 @@ class ClusterController(QObject):
         carried as ``error``.
         """
 
-        return self._run_async_op(self.OP_SUBMIT, lambda: self._runner.submit(**kwargs))
+        runner = self._runner
+        return self._run_async_op(self.OP_SUBMIT, partial(runner.submit, **kwargs))
 
     def remote_directory_exists(self, remote_directory: str) -> object:
         """Stat a remote directory on the worker thread; outcome via a signal.
@@ -532,17 +777,19 @@ class ClusterController(QObject):
         result (or the exception on failure).
         """
 
+        runner = self._runner
         return self._run_async_op(
             self.OP_REMOTE_DIR_EXISTS,
-            lambda: self._runner.remote_directory_exists(remote_directory),
+            partial(runner.remote_directory_exists, remote_directory),
         )
 
     def remove_remote_directory(self, remote_directory: str) -> object:
         """Remove a remote directory on the worker thread; outcome via a signal."""
 
+        runner = self._runner
         return self._run_async_op(
             self.OP_REMOVE_REMOTE_DIR,
-            lambda: self._runner.remove_remote_directory(remote_directory),
+            partial(runner.remove_remote_directory, remote_directory),
         )
 
     # ------------------------------------------------------------------
@@ -564,16 +811,8 @@ class ClusterController(QObject):
             return False
         self._checks_in_flight += 1
         batch = list(targets)
-        self._async_task.emit(lambda: self._run_check(batch, refresh))
+        self._async_task.emit(partial(self._tasks.run_check, batch, refresh))
         return True
-
-    def _run_check(self, targets: list[CheckTarget], refresh: bool) -> None:
-        # Runs on the worker. The finish is always reported, or one error
-        # would leave every later once-a-minute check skipped.
-        try:
-            self._runner.check_jobs(targets, refresh=refresh)
-        finally:
-            self._check_finished.emit()
 
     def forget_progress(self) -> None:
         if not self._thread.isRunning():
@@ -584,7 +823,7 @@ class ClusterController(QObject):
         """Read jobs' geometry progress on the worker; results via :attr:`geometry_progress_read`."""
 
         batch = list(targets)
-        self._async_task.emit(lambda: self._runner.read_geometry_progress(batch))
+        self._async_task.emit(partial(self._runner.read_geometry_progress, batch))
 
     def cancel(self, requests: Iterable[tuple[Any, str, str]]) -> None:
         """Cancel ``(job_id, remote_job_id, cluster)`` requests on the scheduler, in order, on the worker.
@@ -605,26 +844,7 @@ class ClusterController(QObject):
             for job_id, remote_job_id, cluster in requests
         ]
         if batch:
-            self._async_task.emit(lambda: self._run_cancel(batch))
-
-    def _run_cancel(self, requests: list[tuple[Any, str, str]]) -> None:
-        failures: list[tuple[Any, str, str, str, str]] = []
-        for job_id, remote_job_id, cluster in requests:
-            # Closing skips the cancels not yet made, as it skips queued work.
-            if self._tasks.closing.is_set():
-                break
-            try:
-                self._runner.cancel(job_id, remote_job_id, cluster)
-            except NotConnectedToClusterError as exc:
-                failures.append(
-                    (job_id, remote_job_id.strip(), str(exc), CANCEL_NOT_CONNECTED, cluster)
-                )
-            except Exception as exc:  # noqa: BLE001 - reported to the GUI
-                error = str(exc) or type(exc).__name__
-                why = CANCEL_REFUSED if self._runner.is_connected else CANCEL_CONNECTION_LOST
-                failures.append((job_id, remote_job_id.strip(), error, why, cluster))
-        if failures:
-            self._cancels_failed.emit(failures)
+            self._async_task.emit(partial(self._tasks.run_cancel, batch))
 
     def connect_async(self, config: ClusterConfig, *, credentials: SSHCredentials) -> None:
         """Connect on the worker thread; result is delivered via connect_finished.
@@ -636,18 +856,10 @@ class ClusterController(QObject):
         """
 
         self._pending_connect = config
-        self._async_task.emit(lambda: self._run_connect(config, credentials))
-
-    def _run_connect(self, config: ClusterConfig, credentials: SSHCredentials) -> None:
-        try:
-            if config.jump_host_enabled:
-                self._runner.connect_to_cluster(config, credentials=credentials)
-            else:
-                self._runner.connect_to_cluster(config, password=credentials.target_secret)
-        except Exception as exc:  # noqa: BLE001 - delivered to the GUI to handle
-            self.connect_finished.emit(exc)
-            return
-        self.connect_finished.emit(None)
+        self._connect_serial += 1
+        self._async_task.emit(
+            partial(self._tasks.run_connect, self._connect_serial, config, credentials)
+        )
 
     # ------------------------------------------------------------------
     # Asynchronous batch submission (runs SSH off the GUI thread)
@@ -659,23 +871,10 @@ class ClusterController(QObject):
         and any per-job errors.
         """
 
-        self._async_task.emit(lambda: self._run_check_remote_dirs(items))
-
-    def _run_check_remote_dirs(self, items: list[tuple[Any, str]]) -> None:
-        existing: list[str] = []
-        errors: dict[Any, str] = {}
-        # The result is always emitted (finally), even if an unexpected error
-        # escapes the loop body: the GUI waits for this signal in a nested event
-        # loop with no Cancel button, so a missing emit would freeze the app.
-        try:
-            for job_id, remote_dir in items:
-                try:
-                    if self._runner.remote_directory_exists(remote_dir):
-                        existing.append(remote_dir)
-                except Exception as exc:  # noqa: BLE001 - reported back to the GUI
-                    errors[job_id] = str(exc)
-        finally:
-            self.remote_dirs_checked.emit({"existing": existing, "errors": errors})
+        self._remote_dirs_serial += 1
+        self._async_task.emit(
+            partial(self._tasks.run_check_remote_dirs, self._remote_dirs_serial, items)
+        )
 
     def check_remote_files(self, targets: list[tuple[Any, str]]) -> None:
         """Stat each ``(job_id, remote_path)`` on the worker thread.
@@ -688,23 +887,10 @@ class ClusterController(QObject):
         :meth:`check_remote_dirs`.
         """
 
-        self._async_task.emit(lambda: self._run_check_remote_files(targets))
-
-    def _run_check_remote_files(self, targets: list[tuple[Any, str]]) -> None:
-        existing: list[str] = []
-        errors: dict[Any, str] = {}
-        # The result is always emitted (finally), even if an unexpected error
-        # escapes the loop body: a caller awaiting this signal in a nested event
-        # loop (see ``check_remote_dirs``) must never be left hanging.
-        try:
-            for job_id, remote_path in targets:
-                try:
-                    if self._runner.remote_file_exists(remote_path):
-                        existing.append(remote_path)
-                except Exception as exc:  # noqa: BLE001 - reported back to the GUI
-                    errors[job_id] = str(exc)
-        finally:
-            self.remote_files_checked.emit({"existing": existing, "errors": errors})
+        self._remote_files_serial += 1
+        self._async_task.emit(
+            partial(self._tasks.run_check_remote_files, self._remote_files_serial, targets)
+        )
 
     def check_previous_runs(self, targets: list[tuple[Any, str]]) -> None:
         """Ask the scheduler about each ``(job_id, remote_job_id)`` on the worker thread.
@@ -717,21 +903,10 @@ class ClusterController(QObject):
         cluster keeps its folders and its record.
         """
 
-        self._async_task.emit(lambda: self._run_check_previous_runs(targets))
-
-    def _run_check_previous_runs(self, targets: list[tuple[Any, str]]) -> None:
-        active: list[Any] = []
-        errors: dict[Any, str] = {}
-        # Always emitted, so a caller awaiting it in a nested event loop is never left hanging.
-        try:
-            for job_id, remote_job_id in targets:
-                try:
-                    if self._runner.scheduler_job_is_active(remote_job_id):
-                        active.append(job_id)
-                except Exception as exc:  # noqa: BLE001 - reported back to the GUI
-                    errors[job_id] = str(exc) or type(exc).__name__
-        finally:
-            self.previous_runs_checked.emit({"active": active, "errors": errors})
+        self._previous_runs_serial += 1
+        self._async_task.emit(
+            partial(self._tasks.run_check_previous_runs, self._previous_runs_serial, targets)
+        )
 
     def submit_batch(self, items: list[dict[str, Any]]) -> int:
         """Submit a batch of prepared jobs on the worker thread.
@@ -752,7 +927,7 @@ class ClusterController(QObject):
         job_ids = tuple(item["job_id"] for item in items)
         batch = _Batch(submitting=set(job_ids), job_ids=job_ids)
         self._batches[batch_id] = batch
-        self._async_task.emit(lambda: self._run_submit_batch(batch_id, batch, items))
+        self._async_task.emit(partial(self._tasks.run_submit_batch, batch_id, batch, items))
         return batch_id
 
     def cancel_batch(self, batch_id: int) -> None:
@@ -782,71 +957,6 @@ class ClusterController(QObject):
             batch.abandoned = True
         batch.cancelled.set()
         self.clear_cancel_when_submitted(batch.job_ids)
-
-    def _run_closing_cancel(self, job_id: Any, remote_job_id: str, cluster: str) -> None:
-        try:
-            self._runner.cancel(job_id, remote_job_id, cluster)
-        except Exception:  # noqa: BLE001 - unconfirmed closing cancels are stamped on close
-            pass
-
-    def _run_closing_cancels(self, requests: list[tuple[Any, str, str]]) -> None:
-        for job_id, remote_job_id, cluster in requests:
-            if self._connection_closed:
-                break
-            self._run_closing_cancel(job_id, remote_job_id, cluster)
-
-    def _run_submit_batch(self, batch_id: int, batch: _Batch, items: list[dict[str, Any]]) -> None:
-        total = len(items)
-        try:
-            for index, item in enumerate(items, start=1):
-                job_id = item["job_id"]
-                with batch.lock:
-                    if batch.cancelled.is_set():
-                        break
-                    batch.started.add(job_id)
-                self.submit_batch_progress.emit(batch_id, index, total, item.get("label", ""))
-                submitting = False
-                try:
-                    delete_dir = item.get("remote_dir_to_delete")
-                    if delete_dir:
-                        previous_run = item.get("delete_only_if_finished")
-                        if previous_run and self._runner.scheduler_job_is_active(previous_run):
-                            raise RuntimeError(
-                                f"scheduler job {previous_run} is still queued or running, "
-                                f"so its directory {delete_dir} was not deleted"
-                            )
-                        self._runner.remove_remote_directory(delete_dir)
-                    submitting = True
-                    remote_job_id = self._runner.submit(**item["submit_kwargs"])
-                except Exception as exc:  # noqa: BLE001 - reported per job to the GUI
-                    if submitting and self._connection_closed:
-                        # Closing cut the submission off: whether the scheduler
-                        # took the job is unknown, so it is not reported failed.
-                        break
-                    self.job_submit_finished.emit(batch_id, job_id, None, str(exc))
-                    continue
-                with batch.lock:
-                    if remote_job_id:
-                        batch.submitted_remote_ids[job_id] = str(remote_job_id)
-                    cancel_now = batch.abandoned and bool(remote_job_id)
-                    if cancel_now:
-                        batch.cancelled_on_worker.add(job_id)
-                    closing_cancel_cluster: str | None = None
-                    if (
-                        not cancel_now
-                        and bool(remote_job_id)
-                        and job_id in batch.cancel_on_close
-                        and job_id not in batch.closing_cancel_claimed
-                    ):
-                        batch.closing_cancel_claimed.add(job_id)
-                        closing_cancel_cluster = batch.cancel_on_close[job_id]
-                if cancel_now:
-                    self._run_cancel_abandoned(job_id, str(remote_job_id))
-                self.job_submit_finished.emit(batch_id, job_id, remote_job_id, "")
-                if closing_cancel_cluster is not None and not self._connection_closed:
-                    self._run_closing_cancel(job_id, str(remote_job_id), closing_cancel_cluster)
-        finally:
-            self.submit_batch_finished.emit(batch_id)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -918,12 +1028,12 @@ class ClusterController(QObject):
             return
         closing_cancels = self._stop_batches_for_close()
         if closing_cancels:
-            self._final_task.emit(lambda: self._run_closing_cancels(closing_cancels))
+            self._final_task.emit(partial(self._tasks.run_closing_cancels, closing_cancels))
         stopped = threading.Event()
-        self._final_task.emit(lambda: self._run_final_disconnect(stopped))
+        self._final_task.emit(partial(self._tasks.run_final_disconnect, stopped))
         wait_for = wait or (lambda event, seconds: event.wait(seconds))
         if not wait_for(stopped, SHUTDOWN_GRACE_SECONDS):
-            self._connection_closed = True
+            self._tasks.connection_closed.set()
             self._runner.abort_connection()
             if not wait_for(stopped, SHUTDOWN_ABORT_SECONDS):
                 QCoreApplication.sendPostedEvents()
@@ -1008,18 +1118,10 @@ class ClusterController(QObject):
                             self._cancel_on_close_wanted.pop(job_id, None)
             for job_id in never_started:
                 if job_id in batch.submitting:
-                    self.job_submit_finished.emit(batch_id, job_id, None, CLOSED_BEFORE_SUBMITTING)
+                    self._forward_job_submit_finished(
+                        batch_id, job_id, None, CLOSED_BEFORE_SUBMITTING
+                    )
         return closing_cancels
-
-    def _run_final_disconnect(self, stopped: threading.Event) -> None:
-        # Runs on the worker, after whatever it held when closing began.
-        try:
-            self._runner.shutdown()
-        except Exception:  # noqa: BLE001 - best-effort during teardown
-            pass
-        finally:
-            stopped.set()
-            self._thread.quit()
 
     def _abandon_worker(self) -> None:
         self._abandoned = True

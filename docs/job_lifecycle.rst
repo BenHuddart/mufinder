@@ -622,7 +622,12 @@ and nothing about any job: every operation is told which job it is about. Its
 paramiko work is blocking, so it runs on a worker thread owned by
 ``mufinder.app.cluster_controller.ClusterController``, which mirrors the
 connection state (``is_connected``, ``connected_cluster_name``,
-``connected_username``) on the GUI thread.
+``connected_username``) on the GUI thread. Worker-thread tasks and emissions
+live on ``_SshTaskRunner`` (moved to the same worker thread, with no queued
+worker callable capturing ``ClusterController``) and cross back through
+GUI-thread ``@Slot`` forwarders, so every public signal on
+``ClusterController`` is emitted strictly on the GUI thread and an abandoned
+worker thread never retains the controller.
 
 No GUI-thread call blocks on the worker. High-level flows are fire-and-forget
 with a purpose-built signal (``connect_async`` / ``connect_finished``,
