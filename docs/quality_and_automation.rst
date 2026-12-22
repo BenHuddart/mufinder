@@ -290,11 +290,17 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``src/mufinder/app``, skips Qt/schema/settings fixture imports during
   standalone harness runs (zero ``PySide6``, ``numpy``, ``scipy``, ``ase`` or
   ``mufinder`` runtime imports), and releases its caches on module exit.
-- **Theme restoration.** Tests that use ``restore_app_theme`` save the
-  application's style before changing it. The per-test Qt cleanup deletes
-  the test's windows before restoring that style, so Qt does not restyle
-  widgets that are about to disappear. The restoration also detaches any
-  event filters installed while reapplying a theme.
+- **Canonical theme and drift restoration.** The session ``qapp`` fixture
+  patches ``QFontDatabase.systemFont`` for ``GeneralFont`` to ``12 px``
+  (``text_scale() == 1.0``), applies MuFinder's light theme once, detaches
+  the theme trackers, and snapshots that canonical state. At teardown,
+  function-scoped ``monkeypatch`` patches unwind, per-test Qt cleanup detaches
+  trackers without wiping the base style or registered fonts and deletes the
+  test's windows, ``restore_app_theme`` callbacks run, and an ``O(1)``
+  canonical-state check finishes teardown—doing zero work when untouched and
+  restoring canonical light theme at designed scale only when theme mode,
+  text scale, base style, stylesheet, palette, tooltip palette, or application
+  font drifted.
 - **Local SSH tests.** The loopback server reuses one session-cached RSA host
   key, stops accepting connections and waits for the listener to finish
   registering any negotiated transport before closing the transports. Channel

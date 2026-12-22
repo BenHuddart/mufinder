@@ -432,9 +432,12 @@ def _cleanup_qt_application(
     from PySide6.QtWidgets import QMainWindow
     import shiboken6
 
-    from mufinder.app.theme import cleanup_theme_runtime
+    from mufinder.app.theme import cleanup_theme_runtime, detach_theme_trackers
 
-    cleanup_theme_runtime(app)
+    if quit_app:
+        cleanup_theme_runtime(app)
+    else:
+        detach_theme_trackers(app)
     _release_mouse_buttons(app)
     _stop_qt_threads(app)
     # Close non-Desktop top-level windows deepest-parent-first without spinning
@@ -482,6 +485,66 @@ def _cleanup_qt_application(
 
 
 _session_garbage_collector: GuiGarbageCollector | None = None
+_CANONICAL_THEME_STATE_ATTR = "_mufinder_canonical_theme_state"
+
+
+def _is_canonical_theme_state(app: QApplication) -> bool:
+    """Return whether ``app`` and ``theme`` match the canonical session snapshot."""
+
+    from PySide6.QtWidgets import QToolTip
+    import shiboken6
+
+    from mufinder.app import theme as theme_module
+
+    canonical = getattr(app, _CANONICAL_THEME_STATE_ATTR, None)
+    if canonical is None:
+        return True
+    return (
+        theme_module._APPLIED_THEME_STATE == canonical
+        and theme_module._CURRENT_PALETTE.mode == theme_module.THEME_LIGHT
+        and theme_module._CURRENT_TYPE_SCALE == theme_module.TYPE_SCALE
+        and theme_module.type_scale() == theme_module.TYPE_SCALE
+        and theme_module._FONTS_LOADED
+        and theme_module._BASE_STYLE_APP is app
+        and theme_module._BASE_STYLE_INSTANCE is not None
+        and shiboken6.isValid(theme_module._BASE_STYLE_INSTANCE)
+        and app.styleSheet() == canonical.stylesheet
+        and app.palette() == canonical.app_palette
+        and QToolTip.palette() == canonical.tooltip_palette
+        and app.font() == canonical.font
+    )
+
+
+def _restore_canonical_theme_if_drifted(app: QApplication) -> bool:
+    """Restore ``app`` to the canonical light theme at designed scale when drifted.
+
+    Returns ``True`` when restoration ran and ``False`` when ``app`` was already
+    in its canonical state (taking the ``O(1)`` no-op fast path).
+    """
+
+    import shiboken6
+
+    from mufinder.app import theme as theme_module
+
+    canonical = getattr(app, _CANONICAL_THEME_STATE_ATTR, None)
+    if canonical is None or _is_canonical_theme_state(app):
+        return False
+
+    if not (
+        theme_module._BASE_STYLE_APP is app
+        and theme_module._BASE_STYLE_INSTANCE is not None
+        and shiboken6.isValid(theme_module._BASE_STYLE_INSTANCE)
+    ):
+        theme_module._BASE_STYLE_APP = None
+        theme_module._BASE_STYLE_INSTANCE = None
+
+    if theme_module._APPLIED_THEME_STATE != canonical:
+        theme_module._APPLIED_THEME_STATE = None
+
+    theme_module.apply_theme(app, theme_module.THEME_LIGHT)
+    theme_module.detach_theme_trackers(app)
+    _drain_qt_deferred_deletes(app)
+    return True
 
 
 @pytest.fixture(scope="session")
@@ -490,12 +553,15 @@ def qapp() -> Generator[QApplication, None, None]:
 
     Like the application, the session frees reference cycles on the GUI thread
     only (``mufinder.app.gui_garbage_collector``), so a worker thread a test
-    starts never frees a Qt object.
+    starts never frees a Qt object. The session starts in MuFinder's light
+    theme at the designed text scale (12 px general system font, ``text_scale()
+    == 1.0``) with theme trackers detached.
     """
 
-    from PySide6.QtGui import QCursor
+    from PySide6.QtGui import QCursor, QFont, QFontDatabase
     from PySide6.QtWidgets import QApplication
 
+    from mufinder.app import theme as theme_module
     from mufinder.app.gui_garbage_collector import install_gui_garbage_collector
     from mufinder.app.table_keyboard import install_screen_tab_order
 
@@ -509,11 +575,31 @@ def qapp() -> Generator[QApplication, None, None]:
     _session_garbage_collector = install_gui_garbage_collector(app)
     install_screen_tab_order(app)
 
-    yield app
+    session_patch = pytest.MonkeyPatch()
+    real_system_font = QFontDatabase.systemFont
 
-    _session_garbage_collector.stop()
-    _session_garbage_collector = None
-    _cleanup_qt_application(app, quit_app=True)
+    def _canonical_system_font(kind: QFontDatabase.SystemFont) -> QFont:
+        font = real_system_font(kind)
+        if kind == QFontDatabase.SystemFont.GeneralFont:
+            font = QFont(font)
+            font.setPixelSize(12)
+        return font
+
+    session_patch.setattr(QFontDatabase, "systemFont", staticmethod(_canonical_system_font))
+    theme_module.apply_theme(app, theme_module.THEME_LIGHT)
+    theme_module.detach_theme_trackers(app)
+    _drain_qt_deferred_deletes(app)
+    setattr(app, _CANONICAL_THEME_STATE_ATTR, theme_module._APPLIED_THEME_STATE)
+
+    try:
+        yield app
+    finally:
+        session_patch.undo()
+        if hasattr(app, _CANONICAL_THEME_STATE_ATTR):
+            delattr(app, _CANONICAL_THEME_STATE_ATTR)
+        _session_garbage_collector.stop()
+        _session_garbage_collector = None
+        _cleanup_qt_application(app, quit_app=True)
 
 
 @pytest.fixture
@@ -524,28 +610,41 @@ def fresh_focus_tracker(qapp: QApplication) -> None:
     seen an earlier test's keyboard use.
     """
 
-    from mufinder.app.theme import THEME_LIGHT, apply_theme, cleanup_theme_runtime
+    from mufinder.app.theme import THEME_LIGHT, apply_theme, detach_theme_trackers
 
-    cleanup_theme_runtime(qapp)
+    detach_theme_trackers(qapp)
     apply_theme(qapp, THEME_LIGHT)
 
 
 @pytest.fixture
-def _after_qt_cleanup() -> Iterator[ExitStack]:
-    """Restore application state after the per-test cleanup has deleted the widgets."""
+def _after_qt_cleanup(request: pytest.FixtureRequest) -> Iterator[ExitStack]:
+    """Restore application state after widgets are deleted and monkeypatches unwind."""
 
-    with ExitStack() as callbacks:
-        yield callbacks
+    try:
+        with ExitStack() as callbacks:
+            yield callbacks
+    finally:
+        if (
+            not _is_harness_item(request.node)
+            and not _is_pure_unit_item(request)
+            and sys.modules.get("PySide6.QtWidgets") is not None
+        ):
+            from PySide6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is not None:
+                _restore_canonical_theme_if_drifted(app)
 
 
 @pytest.fixture
 def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QApplication:
     """Snapshot and restore the QApplication's exact theme and style state around a test.
 
-    On a fresh pytest worker where ``apply_theme`` has not yet run, ``current_palette()``
-    defaults to the light palette while ``qapp`` still carries its native Qt style,
-    palette, font, and an empty stylesheet. Restoring by calling ``apply_theme`` would
-    leave MuFinder's stylesheet, Fusion style, and palette installed for later tests.
+    The session ``qapp`` starts in MuFinder's canonical light theme at the designed
+    text scale, and per-test teardown automatically restores canonical drift after
+    monkeypatches unwind. Tests that explicitly switch themes, text scale, palettes,
+    fonts, or stylesheets can still request this fixture to snapshot and restore
+    their exact entry state immediately after widget deletion.
     """
 
     from PySide6.QtGui import QFont, QPalette
@@ -570,7 +669,7 @@ def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QAppl
         if previous_sheet:
             theme_module.apply_theme(qapp, previous_theme_palette.mode)
             # apply_theme installs event filters. Teardown has already run.
-            theme_module.cleanup_theme_runtime(qapp)
+            theme_module.detach_theme_trackers(qapp)
         elif previous_style:
             qapp.setStyle(previous_style)
         if qapp.styleSheet() != previous_sheet:
@@ -587,20 +686,19 @@ def restore_app_theme(qapp: QApplication, _after_qt_cleanup: ExitStack) -> QAppl
 
 
 @pytest.fixture
-def designed_text_scale(qapp: QApplication) -> Iterator[QApplication]:
+def designed_text_scale(restore_app_theme: QApplication) -> Iterator[QApplication]:
     """The light theme at the designed text size, for tests of exact page widths.
 
-    Another test may leave the session's application at a larger desktop text
-    scale; a page's or dialog's minimum width holds at the designed size. Only its
-    own patch is undone afterwards, not the test's other ``monkeypatch`` patches.
+    The session's ``qapp`` already starts in the light theme at the designed text
+    scale; this fixture ensures that state explicitly and restores any changes the
+    test makes via ``restore_app_theme``.
     """
     from mufinder.app import theme as theme_module
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(theme_module, "text_scale", lambda: 1.0)
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-        yield qapp
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+        theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+        yield restore_app_theme
 
 
 @pytest.fixture

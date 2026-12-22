@@ -246,10 +246,42 @@ def test_apply_base_style_forces_fusion(qapp) -> None:
         assert qapp.style().baseStyle().metaObject().className() == "QFusionStyle"
         # Marked applied so a redundant second call is skipped (avoids re-polish).
         assert theme_module._BASE_STYLE_APP is qapp
+        assert theme_module._BASE_STYLE_INSTANCE is not None
         theme_module.apply_base_style(qapp)
         assert theme_module._BASE_STYLE_APP is qapp
     finally:
         qapp.setStyleSheet(previous_sheet)
+
+
+def test_apply_base_style_heals_after_external_style_replacement_with_stylesheet(
+    restore_app_theme,
+) -> None:
+    from PySide6.QtWidgets import QStyleFactory
+    import shiboken6
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    assert qapp.styleSheet()
+    original_instance = theme_module._BASE_STYLE_INSTANCE
+    assert original_instance is not None
+    assert shiboken6.isValid(original_instance)
+
+    # Replacing the style while keeping the stylesheet destroys the underlying _MuFinderStyle.
+    qapp.setStyle(QStyleFactory.create("Fusion"))
+    assert qapp.styleSheet()
+    assert not shiboken6.isValid(original_instance)
+
+    # apply_base_style detects the invalid instance and reinstalls _MuFinderStyle.
+    theme_module.apply_base_style(qapp)
+    reinstalled = theme_module._BASE_STYLE_INSTANCE
+    assert theme_module._BASE_STYLE_APP is qapp
+    assert reinstalled is not None
+    assert shiboken6.isValid(reinstalled)
+    assert isinstance(reinstalled, theme_module._MuFinderStyle)
+
+    # A second call is a no-op keeping the same live instance.
+    theme_module.apply_base_style(qapp)
+    assert theme_module._BASE_STYLE_INSTANCE is reinstalled
 
 
 def test_apply_theme_styles_checkbox_and_radio_indicators(qapp) -> None:
@@ -3285,3 +3317,30 @@ def test_cleanup_theme_runtime_emits_no_disconnect_warnings(restore_app_theme) -
     for widget in (tracked, untracked, scroll):
         widget.close()
         widget.deleteLater()
+
+
+def test_detach_theme_trackers_preserves_base_style_and_loaded_fonts(restore_app_theme) -> None:
+    import shiboken6
+
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    original_style = theme_module._BASE_STYLE_INSTANCE
+    assert theme_module._FOCUS_RING_TRACKER is not None
+    assert theme_module._TABLE_CORNER_STYLER is not None
+    assert theme_module._BASE_STYLE_APP is qapp
+    assert original_style is not None
+    assert shiboken6.isValid(original_style)
+    assert theme_module._FONTS_LOADED is True
+
+    theme_module.detach_theme_trackers(qapp)
+    assert theme_module._FOCUS_RING_TRACKER is None
+    assert theme_module._TABLE_CORNER_STYLER is None
+    assert theme_module._BASE_STYLE_APP is qapp
+    assert theme_module._BASE_STYLE_INSTANCE is original_style
+    assert shiboken6.isValid(original_style)
+    assert theme_module._FONTS_LOADED is True
+
+    theme_module.cleanup_theme_runtime(qapp)
+    assert theme_module._BASE_STYLE_APP is None
+    assert theme_module._BASE_STYLE_INSTANCE is None
+    assert theme_module._FONTS_LOADED is False
