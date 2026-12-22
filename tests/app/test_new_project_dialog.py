@@ -223,7 +223,9 @@ def test_a_name_too_long_for_a_folder_says_so_plainly(tmp_path: Path) -> None:
     assert _reason(dialog) == "That folder cannot be used: file name too long."
 
 
-def test_a_height_set_by_hand_moves_only_by_the_reasons_change(tmp_path: Path) -> None:
+def test_a_height_set_by_hand_moves_only_by_the_reasons_change(
+    tmp_path: Path, designed_text_scale
+) -> None:
     _not_empty(tmp_path, "word " * 12 + "end")
     dialog = _shown(_dialog(tmp_path))
     dialog.resize(dialog.width(), 300)
