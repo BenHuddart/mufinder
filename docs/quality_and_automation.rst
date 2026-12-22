@@ -293,11 +293,19 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   gives the same report.
 
 - **Fixture and harness costs.** ``tests/conftest.py`` redirects ``QSettings``
-  to a worker-scoped temporary root for the whole session, and switches GUI
-  tests per test to their ``tmp_path``; pure ``unit`` tests without ``qapp``
-  skip per-test ``QSettings`` switching, Qt widget teardown, and widget-module
-  imports. Each test's isolated catalog directory under a worker-local
-  temporary root is allocated lazily with ``mkdtemp`` only when
+  to a worker-scoped temporary root for the whole session; GUI tests that
+  already request ``tmp_path`` switch ``QSettings`` to that ``tmp_path``, while
+  other GUI tests bind a unique, non-materialized path
+  ``<session-root>/t-<n>`` via ``use_temporary_settings`` so zero directories
+  are created unless ``QSettings`` flushes to disk. ``_after_qt_cleanup``
+  depends on ``_isolate_qsettings`` so Qt windows close, flush close-time
+  settings, delete widgets, and run teardown GC before ``QSettings`` switches
+  back to the session root. Pure ``unit`` tests without ``qapp`` skip per-test
+  ``QSettings`` switching, per-test ``MonkeyPatch`` allocation, Qt widget
+  teardown, and widget-module imports. A session-installed wrapper on
+  ``mufinder.castep_setup._app_data_directory`` resets its per-test state
+  between tests and allocates an isolated catalog directory under a
+  worker-local temporary root lazily with ``mkdtemp`` only when
   ``_app_data_directory()`` is called. ``tests/test_agent_harness.py`` carries
   ``pytest.mark.xdist_group("harness")``, caches file text and read-only syntax
   trees by ``Path`` across checks, scopes literal Qt style AST walks to
