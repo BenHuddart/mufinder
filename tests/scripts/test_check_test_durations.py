@@ -245,3 +245,16 @@ def test_cli_returns_two_on_malformed_json(tmp_path: Path) -> None:
     broken = tmp_path / ".test_durations"
     broken.write_text("{not-json", encoding="utf-8")
     assert mod.main(["--durations", str(broken)]) == 2
+
+
+def test_malformed_prior_marks_every_timing_missing(tmp_path, monkeypatch):
+    merged = tmp_path / ".test_durations"
+    merged.write_text('{"tests/test_a.py::test_one": 1}')
+    restored = tmp_path / ".test_durations.restored"
+    restored.write_text("{")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert mod.main(["--durations", str(merged), "--restored", str(restored)]) == 0
+    assert "missing_nodeids=1" in output.read_text()
+    assert "should_save_cache=true" in output.read_text()

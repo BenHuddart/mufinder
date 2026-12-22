@@ -157,10 +157,9 @@ jobs:
           # Use Git Bash's find and bash in preference to the Windows system tools.
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP"
-          make test-shard SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=2 PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
+          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=2
           test -s .coverage.shard-${{ matrix.shard }}
-          test -s .test_durations
-          mv .test_durations .test_durations.shard-${{ matrix.shard }}
+          test -s .test_durations.shard-${{ matrix.shard }}
 
       - name: Upload Windows coverage and durations
         uses: actions/upload-artifact@v6
@@ -169,6 +168,7 @@ jobs:
           path: |
             .coverage.shard-${{ matrix.shard }}
             .test_durations.shard-${{ matrix.shard }}
+            .test_ids.shard-${{ matrix.shard }}
           include-hidden-files: true
           if-no-files-found: error
           overwrite: true
@@ -220,11 +220,11 @@ jobs:
           path: .test_durations
           key: windows-test-durations-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # The Linux suite is split into four contiguous duration-balanced chunks that run on
+  # The Linux suite is split into four duration-balanced sets of files that run on
   # separate runners after `lint` passes. Each shard uploads its coverage data
   # and per-test durations; the `tests` job combines them, enforces coverage and
   # duration budgets, writes a summary, and refreshes the cache when needed.
-  # Keep `--splits` (SHARDS), the matrix and the job name in step. The
+  # Keep SHARDS, the merge count, the matrix and the job name in step. The
   # screenshot shards below are a separate count. `make test-shard` passes
   # `--max-worker-restart=0` so a crashed xdist worker fails fast with its
   # traceback instead of restarting under `--dist loadscope`, and the 20-minute
@@ -279,7 +279,7 @@ jobs:
           uv sync --locked --extra dev --extra scientific-backends
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      # With no cache entry, as on the first run, the split goes by test count.
+      # With no cache entry, as on the first run, the split goes by file count.
       - name: Restore the recorded test durations
         if: needs.lint.outputs.durations-key != ''
         uses: actions/cache/restore@v4
@@ -290,8 +290,7 @@ jobs:
 
       - name: Run test shard
         run: |
-          make test-shard SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto PYTEST_ARGS="--durations=25 --store-durations --clean-durations"
-          mv .test_durations .test_durations.shard-${{ matrix.shard }}
+          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto
 
       - name: Upload coverage data and test durations
         uses: actions/upload-artifact@v6
@@ -300,8 +299,10 @@ jobs:
           path: |
             .coverage.shard-${{ matrix.shard }}
             .test_durations.shard-${{ matrix.shard }}
+            .test_ids.shard-${{ matrix.shard }}
           include-hidden-files: true
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   # Branch protection requires the `tests` check, so this job keeps that name.
@@ -356,6 +357,7 @@ jobs:
         with:
           path: .test_durations
           key: ${{ needs.lint.outputs.durations-key }}
+          fail-on-cache-miss: true
 
       - name: Snapshot restored test durations
         run: |
@@ -363,9 +365,8 @@ jobs:
             mv .test_durations .test_durations.restored
           fi
 
-      # Each shard recorded only the tests it ran, so the union covers the suite.
-      - name: Merge the recorded test durations
-        run: jq -s add .test_durations.shard-* > .test_durations
+      - name: Check shard IDs against the unsplit suite and merge durations
+        run: python -m scripts.merge_test_shards 4
 
       - name: Check test durations and summarize slowest tests
         id: check-durations
