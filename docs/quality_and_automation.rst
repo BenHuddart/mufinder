@@ -1464,8 +1464,8 @@ The harness tests currently verify:
     ``tests/app/main_window/`` so new behaviour tests go to lower layers or
     standalone harnesses instead of growing full-window suites.
   - ``PINNED_OUTSIDE_MAIN_WINDOW_TESTS`` pins per-file ``MainWindow`` fixture
-    or constructor usage outside ``tests/app/main_window/``,
-    ``tests/app/jobs_controller/`` and ``REGISTERED_BASELINE_MODULES``.
+    or constructor usage outside ``tests/app/main_window/`` and
+    ``REGISTERED_BASELINE_MODULES`` (including ``tests/app/jobs_controller/``).
   - ``PINNED_NON_MIRRORING_TEST_FILES`` enforces 1:1
     ``tests/<layer>/test_<source_module>.py`` mirroring for every layer package
     outside ``REGISTERED_BASELINE_MODULES``.
