@@ -27,6 +27,7 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
 # screenshot shares. The default serves local runs of either target.
 SHARDS ?= 4
 SHARD ?= 1
+SHARD1_OVERHEAD ?= 0
 
 # Default focused set for test-fast: CASTEP output parsing, submission
 # planning, job lifecycle, the local runner and selected dashboard and submission checks.
@@ -68,7 +69,7 @@ SHARD_ARGS = --splits $(SHARDS) --group $(SHARD) --splitting-algorithm duration_
 endif
 test-shard:
 ifeq ($(CI_SHARD),1)
-	$(PYTHON) -m scripts.select_test_shard $(SHARD)/$(SHARDS)
+	$(PYTHON) -m scripts.select_test_shard $(SHARD)/$(SHARDS) --shard1-overhead $(SHARD1_OVERHEAD)
 ifeq ($(SHARD),1)
 	$(PYTHON) -m pytest -p scripts.collect_test_ids --collect-only -qq --no-cov -m "not screenshots"
 endif

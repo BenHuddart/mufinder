@@ -258,3 +258,50 @@ def test_malformed_prior_marks_every_timing_missing(tmp_path, monkeypatch):
     assert mod.main(["--durations", str(merged), "--restored", str(restored)]) == 0
     assert "missing_nodeids=1" in output.read_text()
     assert "should_save_cache=true" in output.read_text()
+
+
+def test_cli_report_only_writes_summary_and_cache_outputs_without_failing_budgets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    merged_path = tmp_path / ".test_durations"
+    restored_path = tmp_path / ".test_durations.restored"
+    summary_path = tmp_path / "summary.md"
+    output_path = tmp_path / "github_output.txt"
+
+    # Both an over-budget test (> 10 s) and an over-budget scope (> 90 s).
+    merged_data = {
+        "tests/a.py::test_too_slow": 12.5,
+        **{f"tests/big.py::test_{i}": 5.0 for i in range(20)},
+    }
+    merged_path.write_text(json.dumps(merged_data), encoding="utf-8")
+    restored_path.write_text(json.dumps({"tests/a.py::test_too_slow": 12.0}), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
+
+    rc = mod.main(
+        [
+            "--report-only",
+            "--durations",
+            str(merged_path),
+            "--restored",
+            str(restored_path),
+        ]
+    )
+
+    assert rc == 0
+    summary = summary_path.read_text(encoding="utf-8")
+    assert "## Test duration summary" in summary
+    assert "`tests/a.py::test_too_slow`" in summary
+    assert "`tests/big.py`" in summary
+    outputs = dict(
+        line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines()
+    )
+    assert outputs["total_nodeids"] == "21"
+    assert outputs["missing_nodeids"] == "20"
+    assert outputs["should_save_cache"] == "true"
+
+
+def test_cli_report_only_still_returns_two_on_corrupt_durations(tmp_path: Path) -> None:
+    broken = tmp_path / ".test_durations"
+    broken.write_text("{not-json", encoding="utf-8")
+    assert mod.main(["--report-only", "--durations", str(broken)]) == 2

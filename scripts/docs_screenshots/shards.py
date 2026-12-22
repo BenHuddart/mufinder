@@ -67,15 +67,38 @@ def partition(
     projects: Mapping[str, Hashable],
     durations: Mapping[str, float],
     count: int,
+    initial_loads: Sequence[float] | None = None,
 ) -> list[list[str]]:
     """Split ``names`` into ``count`` shares of about equal duration, each in ``names`` order.
 
     ``projects`` maps each name to its project, the key that keeps scenes
-    together. A share can be empty when there are fewer pieces than shares.
+    together. ``initial_loads``, when given, seeds each share's starting load
+    in seconds (length must equal ``count`` with finite non-negative values).
+    A share can be empty when there are fewer pieces than shares or when a
+    share's initial load outweighs the remaining pieces.
     """
 
     if count < 1:
         raise ValueError("the share count must be at least 1")
+    if initial_loads is None:
+        loads = [0.0] * count
+    else:
+        if len(initial_loads) != count:
+            raise ValueError(
+                f"initial_loads length ({len(initial_loads)}) must match share count ({count})"
+            )
+        loads = []
+        for load in initial_loads:
+            if (
+                isinstance(load, bool)
+                or not isinstance(load, (int, float))
+                or not math.isfinite(load)
+                or load < 0.0
+            ):
+                raise ValueError(
+                    f"initial_loads entries must be finite non-negative numbers, got {load!r}"
+                )
+            loads.append(float(load))
     known = [durations[name] for name in names if name in durations]
     fallback = statistics.median(known) if known else _DEFAULT_SECONDS
     weight = {name: max(durations.get(name, fallback), _MIN_SECONDS) for name in names}
@@ -87,7 +110,6 @@ def partition(
     pieces = [piece for group in groups.values() for piece in _split(group, weight, target)]
 
     order = {name: index for index, name in enumerate(names)}
-    loads = [0.0] * count
     shares: list[list[str]] = [[] for _ in range(count)]
     # sorted is stable, so equal pieces keep their registry order.
     for piece in sorted(pieces, key=lambda piece: -sum(weight[name] for name in piece)):

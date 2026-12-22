@@ -13,10 +13,11 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        MSYS_NO_PATHCONV: "1"
         NAME_PATTERN: ${{ inputs.name-pattern }}
       run: |
-        artifact_ids="$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
-          --jq '.artifacts[] | select(.name | test(env.NAME_PATTERN)) | "\(.id) \(.name)"')"
+        artifact_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+          --jq '.artifacts[] | select(.name | test(env.NAME_PATTERN)) | "\(.id) \(.name)"' | tr -d '\r')"
 
         if [ -z "$artifact_ids" ]; then
           echo "No artifacts of this run match ${NAME_PATTERN}."
@@ -24,6 +25,6 @@ runs:
         fi
 
         while read -r artifact_id artifact_name; do
-          gh api --method DELETE "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}"
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}"
           echo "Deleted artifact ${artifact_name} (${artifact_id})."
         done <<< "$artifact_ids"

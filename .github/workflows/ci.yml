@@ -105,10 +105,33 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-          enable-cache: true
+          enable-cache: false
 
-      - name: Install GNU Make
-        run: choco install make --yes --no-progress
+      - name: Set up GNU Make
+        shell: pwsh
+        run: |
+          if (Get-Command make -ErrorAction SilentlyContinue) {
+            make --version
+            exit 0
+          }
+          $mingwMake = "C:\mingw64\bin\mingw32-make.exe"
+          if (-not (Test-Path $mingwMake)) {
+            $cmd = Get-Command mingw32-make -ErrorAction SilentlyContinue
+            if ($cmd) { $mingwMake = $cmd.Source }
+          }
+          if (Test-Path $mingwMake) {
+            $binDir = Join-Path $env:RUNNER_TEMP "make-bin"
+            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+            $makeExe = Join-Path $binDir "make.exe"
+            Copy-Item -Path $mingwMake -Destination $makeExe -Force
+            & $makeExe --version
+            if ($LASTEXITCODE -eq 0) {
+              Add-Content -Path $env:GITHUB_PATH -Value $binDir
+              exit 0
+            }
+            Remove-Item -Path $makeExe -Force -ErrorAction SilentlyContinue
+          }
+          choco install make --yes --no-progress
 
       - name: Install Python dependencies and Windows scientific backend
         shell: bash
@@ -118,7 +141,7 @@ jobs:
           .venv/Scripts/python.exe -c "import lfclib, mulfc, muesr"
 
       - name: Verify that Make propagates a failing test
-        if: matrix.shard == 1
+        if: matrix.shard == 2
         shell: bash
         run: |
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
@@ -157,7 +180,9 @@ jobs:
           # Use Git Bash's find and bash in preference to the Windows system tools.
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP"
-          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=2
+          # Shard 1 also runs serial --collect-only (~64 s on Windows); in worker-seconds
+          # at PYTEST_WORKERS=2 that equals 2 * 64 = 128 s of test-duration weight.
+          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=8 PYTEST_WORKERS=2 SHARD1_OVERHEAD=128
           test -s .coverage.shard-${{ matrix.shard }}
           test -s .test_durations.shard-${{ matrix.shard }}
 
@@ -180,6 +205,12 @@ jobs:
     needs: [windows-durations, windows-shard]
     if: always()
     timeout-minutes: 10
+    # Deleting this run's artifacts once they are consumed needs `actions: write`.
+    permissions:
+      actions: write
+      contents: read
+    env:
+      PYTHONUTF8: "1"
     steps:
       - name: Require the Windows timing lookup and every shard to pass
         if: needs.windows-durations.result != 'success' || needs.windows-shard.result != 'success'
@@ -192,13 +223,41 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-          enable-cache: true
+          enable-cache: false
 
-      - name: Install GNU Make
-        run: choco install make --yes --no-progress
+      - name: Set up GNU Make
+        shell: pwsh
+        run: |
+          if (Get-Command make -ErrorAction SilentlyContinue) {
+            make --version
+            exit 0
+          }
+          $mingwMake = "C:\mingw64\bin\mingw32-make.exe"
+          if (-not (Test-Path $mingwMake)) {
+            $cmd = Get-Command mingw32-make -ErrorAction SilentlyContinue
+            if ($cmd) { $mingwMake = $cmd.Source }
+          }
+          if (Test-Path $mingwMake) {
+            $binDir = Join-Path $env:RUNNER_TEMP "make-bin"
+            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+            $makeExe = Join-Path $binDir "make.exe"
+            Copy-Item -Path $mingwMake -Destination $makeExe -Force
+            & $makeExe --version
+            if ($LASTEXITCODE -eq 0) {
+              Add-Content -Path $env:GITHUB_PATH -Value $binDir
+              exit 0
+            }
+            Remove-Item -Path $makeExe -Force -ErrorAction SilentlyContinue
+          }
+          choco install make --yes --no-progress
 
-      - name: Install Python dependencies
-        run: uv sync --locked --extra dev
+      - name: Install locked coverage and editable package
+        shell: bash
+        run: |
+          uv venv --python 3.12 .venv
+          coverage_version="$(.venv/Scripts/python.exe -c 'import pathlib, tomllib; pkgs = tomllib.loads(pathlib.Path("uv.lock").read_text(encoding="utf-8"))["package"]; matches = [p["version"] for p in pkgs if p["name"] == "coverage"]; assert len(matches) == 1, matches; print(matches[0], end="")' | tr -d '\r\n')"
+          uv pip install --python .venv/Scripts/python.exe --only-binary :all: "coverage==${coverage_version}"
+          uv pip install --python .venv/Scripts/python.exe --no-deps -e .
 
       - name: Download Windows coverage and durations
         uses: actions/download-artifact@v7
@@ -206,19 +265,72 @@ jobs:
           pattern: windows-coverage-shard-*
           merge-multiple: true
 
-      - name: Check all eight Windows shards and enforce combined coverage
+      # An eviction here only means the cache needs refreshing.
+      - name: Restore previous Windows test durations for staleness check
+        if: needs.windows-durations.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .test_durations
+          key: ${{ needs.windows-durations.outputs.key }}
+
+      - name: Snapshot restored Windows test durations
+        shell: bash
+        run: |
+          if [ -f .test_durations ]; then
+            mv .test_durations .test_durations.restored
+          fi
+
+      # Validate raw files before coverage combine can initialise an empty file.
+      - name: Check shard IDs against the unsplit suite and merge durations
         shell: bash
         run: |
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           python -m scripts.merge_test_shards 8
+
+      # Report durations even on coverage failure, then fail before cache save.
+      - name: Combine coverage and enforce the gate
+        id: coverage
+        continue-on-error: true
+        shell: bash
+        run: |
+          export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           make coverage
 
+      - name: Summarize Windows test durations
+        id: check-durations
+        shell: bash
+        run: |
+          export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
+          python scripts/check_test_durations.py \
+            --report-only \
+            --durations .test_durations \
+            --restored .test_durations.restored
+
+      - name: Require coverage gate to pass
+        if: steps.coverage.outcome != 'success'
+        shell: bash
+        run: |
+          echo "Combined coverage gate failed (see 'Combine coverage and enforce the gate' above)."
+          exit 1
+
       - name: Save Windows test durations
-        if: success() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
+        if: >-
+          success()
+          && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
+          && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || steps.check-durations.outputs.should_save_cache == 'true')
         uses: actions/cache/save@v4
         with:
           path: .test_durations
           key: windows-test-durations-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Kept on failure so "Re-run failed jobs" can download them again. Pull
+      # requests from forks and from Dependabot get a read-only token and leave
+      # them to expire.
+      - name: Delete the Windows coverage artifacts
+        if: success() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
+        uses: ./.github/actions/delete-run-artifacts
+        with:
+          name-pattern: ^windows-coverage-shard-
 
   # The Linux suite is split into four duration-balanced sets of files that run on
   # separate runners after `lint` passes. Each shard uploads its coverage data
@@ -271,7 +383,7 @@ jobs:
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             sudo apt-get update
-            sudo apt-get install -y "${missing[@]}"
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
 
       - name: Install Python dependencies
@@ -290,7 +402,9 @@ jobs:
 
       - name: Run test shard
         run: |
-          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto
+          # Shard 1 also runs serial --collect-only (~8 s on Linux); in worker-seconds
+          # at 4 vCPUs (PYTEST_WORKERS=auto) that equals 4 * 8 = 32 s of test-duration weight.
+          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=auto SHARD1_OVERHEAD=32
 
       - name: Upload coverage data and test durations
         uses: actions/upload-artifact@v6
@@ -459,7 +573,7 @@ jobs:
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             sudo apt-get update
-            sudo apt-get install -y "${missing[@]}"
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
 
       # The screenshots run real field calculations, so they need the
@@ -529,7 +643,7 @@ jobs:
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             sudo apt-get update
-            sudo apt-get install -y "${missing[@]}"
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
 
       # Sphinx renders nothing, so the scientific backends are not needed.
