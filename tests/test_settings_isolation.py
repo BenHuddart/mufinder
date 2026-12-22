@@ -106,13 +106,19 @@ def test_gui_test_without_tmp_path_or_flush_creates_no_settings_directories(
     before = set(_isolate_qsettings_session.iterdir())
     settings = application_settings()
     resolved = Path(settings.fileName()).resolve()
-    assert resolved.is_relative_to(_isolate_qsettings_session.resolve())
-    assert resolved.relative_to(_isolate_qsettings_session.resolve()).parts[0].startswith("t-")
+    session_root = _isolate_qsettings_session.resolve()
+    assert resolved.is_relative_to(session_root)
+    rel_parts = resolved.relative_to(session_root).parts
+    assert rel_parts[0].startswith("t-")
+    test_settings_root = session_root / rel_parts[0]
+    assert not test_settings_root.exists()
     assert settings.value("isolation_probe/nonexistent") is None
+    assert not test_settings_root.exists()
     assert set(_isolate_qsettings_session.iterdir()) == before
 
     @_after_qt_cleanup.callback
     def _check_zero_dirs_after_teardown() -> None:
+        assert not test_settings_root.exists()
         assert set(_isolate_qsettings_session.iterdir()) == before
 
 
