@@ -14,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -169,6 +170,13 @@ def is_pinned_slow_test(nodeid: str, pinned_slow_tests: Mapping[str, str]) -> bo
     return "::" in scope and scope in pinned_slow_tests
 
 
+def _unique_timings(pairs):
+    timings = dict(pairs)
+    if len(timings) != len(pairs):
+        raise ValueError("Repeated test ID in timings")
+    return timings
+
+
 def load_durations_file(path: Path) -> dict[str, float]:
     """Load a ``.test_durations`` JSON mapping, treating missing or empty files as ``{}``."""
 
@@ -177,19 +185,32 @@ def load_durations_file(path: Path) -> dict[str, float]:
     raw = path.read_text(encoding="utf-8").strip()
     if not raw:
         return {}
-    payload = json.loads(raw)
+    payload = json.loads(raw, object_pairs_hook=_unique_timings)
     if not isinstance(payload, dict):
         raise ValueError(f"{path}: expected a JSON object mapping nodeid to seconds.")
     durations: dict[str, float] = {}
     for key, value in payload.items():
-        if not isinstance(key, str):
-            raise ValueError(f"{path}: expected string nodeid keys, got {type(key).__name__}.")
+        if not key.strip():
+            raise ValueError(f"{path}: expected non-empty nodeid keys.")
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(
                 f"{path}: duration for {key!r} must be a number, got {type(value).__name__}."
             )
+        if not 0 <= value < math.inf:
+            raise ValueError(f"{path}: expected finite non-negative seconds for {key!r}.")
         durations[key] = float(value)
+    if not math.isfinite(sum(durations.values())):
+        raise ValueError(f"{path}: non-finite total duration.")
     return durations
+
+
+def load_prior_durations(path: Path) -> dict[str, float]:
+    """A corrupt cache is a cold start for both scheduling and refresh decisions."""
+    try:
+        return load_durations_file(path)
+    except (ValueError, OverflowError, RecursionError):
+        print(f"Ignoring invalid duration cache {path}", file=sys.stderr)
+        return {}
 
 
 def compute_cache_stats(
@@ -429,7 +450,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         durations = load_durations_file(args.durations)
-        restored = load_durations_file(args.restored) if args.restored is not None else None
+        restored = load_prior_durations(args.restored) if args.restored is not None else None
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: failed to read test durations: {exc}", file=sys.stderr)
         return 2

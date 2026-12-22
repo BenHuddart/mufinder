@@ -98,7 +98,8 @@ README, the pull-request template and CI refer to its targets. Pass
   ``--splitting-algorithm duration_based_chunks`` and ``--dist loadscope``) and
   writes that group's coverage data to ``.coverage.shard-n`` with no report and
   no gate. ``make coverage`` combines every ``.coverage.shard-*`` file and
-  enforces the gate. CI uses four Linux and eight Windows shards. All shards
+  enforces the gate. CI adds ``CI_SHARD=1`` to select whole files before
+  collection on four Linux and eight Windows shards. All shards
   deselect the tests marked ``screenshots``, which check the rendered
   documentation screenshots. CI renders those in separate jobs.
 - ``make test-fast`` runs focused tests without coverage. With no arguments it
@@ -199,21 +200,29 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``make lint``, ``make harness`` and the ``.test_durations`` cache lookup
   before ``test-shard`` starts (``needs: lint``), so style, harness and
   test-policy failures report immediately without booting four test runners.
-  Linux CI splits the suite into four contiguous duration-balanced chunks with
-  ``pytest-split`` and runs each on its own runner with a 20-minute job
-  timeout, so the Linux test run takes about a quarter of the suite's run time plus one
-  runner's setup and waits for its slowest shard. System library installation
+  Linux CI splits the suite into four sets of files and runs each on its own
+  runner with a 20-minute job timeout. System library installation
   checks ``dpkg -s`` for each package first and skips ``apt-get`` when all
   required libraries are already present. Coverage is measured per shard and combined before the gate, so the
   threshold applies to the whole suite exactly as in ``make test``. Each shard
   uploads its ``.coverage.shard-n`` file as a ``coverage-shard-n`` artifact,
   and the ``tests`` job deletes them once the gate passes (see
   `Automation policy`_).
-- **Recorded durations and budget enforcement.**
-  ``--splitting-algorithm duration_based_chunks`` partitions the suite into
-  contiguous duration-balanced chunks read from ``.test_durations`` so
-  test-module and ``Test*``-class locality is preserved for ``--dist loadscope``;
-  a test with no recorded duration counts as the average. The ``lint`` job
+- **CI file selection and verification.** On both platforms
+  ``scripts.select_test_shard`` lists ``test_*.py`` and ``*_test.py`` under
+  ``tests/`` and totals recorded seconds per current file. It assigns whole
+  files longest first to the lightest shard, breaking ties by path and shard
+  number. Unknown files use the median known weight (minimum weight 0.1 s).
+  A missing or malformed timing history gives equal file weights and counts
+  as empty for cache refresh. Each shard passes only its paths to pytest
+  through an argument file and records fresh timings separately in
+  ``.test_durations.shard-n``. Shard 1 also uploads ``.test_ids.shard-1``
+  from an unsplit serial ``--collect-only --no-cov -m "not screenshots"``
+  run. ``scripts.merge_test_shards`` requires coverage and valid nonempty
+  timings from every shard and checks that the IDs match that collection
+  exactly once. Logs include counts and SHA256 digests for the selected
+  files, collected IDs and merged IDs.
+- **Recorded durations and budget enforcement.** The Linux ``lint`` job
   looks up the newest duration cache once per run with branch-first fallback
   (``test-durations-<ref>-`` → ``test-durations-main-`` → ``test-durations-``),
   and every shard restores that exact key so all four split from the same file
@@ -231,8 +240,10 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``10.0 s`` (or unlisted ``loadscope`` scope exceeds ``90.0 s``). When both
   gates pass, it saves a branch-scoped cache entry on ``main``, on
   ``workflow_dispatch``, or whenever at least 20 percent of collected nodeids
-  were missing from the restored cache. With no file, as for ``make test-shard``
-  run locally or when the cache is empty, the split goes by test count.
+  were missing from the restored cache. If the cache expires after the
+  shards restore it, the ``tests`` job counts all IDs as missing for refresh.
+  Local ``make test-shard`` without
+  ``CI_SHARD=1`` splits by test count when there is no timing file.
 - **Scope-local workers.** ``make test``, ``make test-unit`` and
   ``make test-shard`` run ``pytest-xdist`` with ``--dist loadscope`` and
   ``--max-worker-restart=0``, keeping each test module (and each ``Test*``
@@ -1461,10 +1472,10 @@ continuous integration and tag-driven publishing:
     test-policy checks), and the branch-first ``.test_durations`` cache lookup
     before any test shard starts.
   - ``test-shard`` (``needs: lint``, ``timeout-minutes: 20``): runs
-    ``make test-shard SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners
-    using ``--splitting-algorithm duration_based_chunks``, ``--dist loadscope``
-    and ``--max-worker-restart=0``, then ``tests`` combines coverage with
-    ``make coverage``, merges shard durations, runs
+    ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners
+    using whole-file selection, ``--dist loadscope``
+    and ``--max-worker-restart=0``, then ``tests`` validates the raw coverage
+    files, merges shard durations, combines coverage with ``make coverage``, runs
     ``scripts/check_test_durations.py`` (writing the Top-20 tests / Top-10
     scopes summary to ``$GITHUB_STEP_SUMMARY`` and enforcing the ``10.0 s``
     test and ``90.0 s`` scope budgets), and saves the branch-scoped duration
@@ -1479,14 +1490,14 @@ continuous integration and tag-driven publishing:
 
 - Eight ``windows-shard`` jobs run independently of Linux on Windows Server
   2025 with native Python 3.12, Git Bash, GNU Make and the scientific
-  backend in `Windows development`_. Each runs ``make test-shard`` with two
+  backend in `Windows development`_. Each runs ``make test-shard CI_SHARD=1`` with two
   workers and a 30-minute timeout. On shard 1 a temporary test passes once
-  and fails once to check Make's exit status. Only the probe disables coverage.
+  and fails once to check Make's exit status without coverage or file selection.
   The ``windows-durations`` job selects one Windows timing cache for the run,
   preferring the current ref and falling back to main. An empty cache gives
-  approximately equal test counts. A missing selected entry fails the shard.
+  approximately equal file counts. A missing selected entry fails the shard.
   Each shard uploads coverage and fresh timings as ``windows-coverage-shard-n``
-  for one day. A retry replaces that shard's pair. The ``Windows tests``
+  for one day. A retry replaces that shard's artifact. The ``Windows tests``
   check requires a successful lookup and all eight shards, checks for missing
   data and repeated test IDs, then runs ``make coverage`` on Windows alone.
   It enforces 85 percent coverage and saves the merged Windows timings on

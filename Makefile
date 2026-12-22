@@ -19,11 +19,10 @@ PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadscope --max-worker-restart=0
 # test-shard runs group SHARD and writes its coverage data to
 # .coverage.shard-SHARD with no report and no gate; `make coverage` combines
 # every shard's data and enforces the threshold from [tool.coverage.report].
-# The split balances the groups by the per-test durations in .test_durations
-# (pytest-split's default path) when that file exists, and by test count when
-# it does not, using contiguous `duration_based_chunks` to preserve module/class
-# locality for `--dist loadscope`. CI restores the file from its cache and passes
-# --store-durations --clean-durations, which rewrite it with this group's tests.
+# Local shards use pytest-split, including explicit selectors in PYTEST_ARGS.
+# CI_SHARD=1 selects whole files before collection, records fresh timings
+# separately from the pinned cache and checks against a full collection on
+# shard 1. Keep the status probe on the local path.
 # CI passes SHARDS for four Linux shards, eight Windows shards or four
 # screenshot shares. The default serves local runs of either target.
 SHARDS ?= 4
@@ -62,9 +61,19 @@ test-unit:
 # The shards skip the tests that check the documentation screenshots: CI's
 # docs-screenshots jobs render every one of them (see screenshots-shard).
 test-shard: export COVERAGE_FILE = .coverage.shard-$(SHARD)
+ifeq ($(CI_SHARD),1)
+SHARD_ARGS = @.pytest_cache/shard-$(SHARD).txt --durations=25 --store-durations --clean-durations --durations-path=.test_durations.shard-$(SHARD)
+else
+SHARD_ARGS = --splits $(SHARDS) --group $(SHARD) --splitting-algorithm duration_based_chunks
+endif
 test-shard:
-	$(PYTHON) -m pytest $(PYTEST_XDIST) \
-		--splits $(SHARDS) --group $(SHARD) --splitting-algorithm duration_based_chunks \
+ifeq ($(CI_SHARD),1)
+	$(PYTHON) -m scripts.select_test_shard $(SHARD)/$(SHARDS)
+ifeq ($(SHARD),1)
+	$(PYTHON) -m pytest -p scripts.collect_test_ids --collect-only -qq --no-cov -m "not screenshots"
+endif
+endif
+	$(PYTHON) -m pytest $(PYTEST_XDIST) $(SHARD_ARGS) \
 		-m "not screenshots" --cov-report= --cov-fail-under=0 $(PYTEST_ARGS)
 
 coverage:
