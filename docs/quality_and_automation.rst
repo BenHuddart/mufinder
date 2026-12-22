@@ -240,7 +240,9 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``10.0 s`` (or unlisted ``loadscope`` scope exceeds ``90.0 s``). When both
   gates pass, it saves a branch-scoped cache entry on ``main``, on
   ``workflow_dispatch``, or whenever at least 20 percent of collected nodeids
-  were missing from the restored cache. Local ``make test-shard`` without
+  were missing from the restored cache. If the cache expires after the
+  shards restore it, the ``tests`` job counts all IDs as missing for refresh.
+  Local ``make test-shard`` without
   ``CI_SHARD=1`` splits by test count when there is no timing file.
 - **Scope-local workers.** ``make test``, ``make test-unit`` and
   ``make test-shard`` run ``pytest-xdist`` with ``--dist loadscope`` and
@@ -1472,8 +1474,8 @@ continuous integration and tag-driven publishing:
   - ``test-shard`` (``needs: lint``, ``timeout-minutes: 20``): runs
     ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=auto`` on four runners
     using whole-file selection, ``--dist loadscope``
-    and ``--max-worker-restart=0``, then ``tests`` combines coverage with
-    ``make coverage``, merges shard durations, runs
+    and ``--max-worker-restart=0``, then ``tests`` validates the raw coverage
+    files, merges shard durations, combines coverage with ``make coverage``, runs
     ``scripts/check_test_durations.py`` (writing the Top-20 tests / Top-10
     scopes summary to ``$GITHUB_STEP_SUMMARY`` and enforcing the ``10.0 s``
     test and ``90.0 s`` scope budgets), and saves the branch-scoped duration

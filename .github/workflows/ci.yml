@@ -343,21 +343,13 @@ jobs:
           pattern: coverage-shard-*
           merge-multiple: true
 
-      # Continue on coverage failure so duration merging and summary reporting
-      # still run; the gate below fails the `tests` job before cache save or
-      # artifact cleanup if coverage did not pass.
-      - name: Combine coverage and enforce the gate
-        id: coverage
-        continue-on-error: true
-        run: make coverage
-
+      # An eviction here only means the cache needs refreshing.
       - name: Restore previous test durations for staleness check
         if: needs.lint.outputs.durations-key != ''
         uses: actions/cache/restore@v4
         with:
           path: .test_durations
           key: ${{ needs.lint.outputs.durations-key }}
-          fail-on-cache-miss: true
 
       - name: Snapshot restored test durations
         run: |
@@ -365,8 +357,15 @@ jobs:
             mv .test_durations .test_durations.restored
           fi
 
+      # Validate raw files before coverage combine can initialise an empty file.
       - name: Check shard IDs against the unsplit suite and merge durations
         run: python -m scripts.merge_test_shards 4
+
+      # Report durations even on coverage failure, then fail before cache save.
+      - name: Combine coverage and enforce the gate
+        id: coverage
+        continue-on-error: true
+        run: make coverage
 
       - name: Check test durations and summarize slowest tests
         id: check-durations
