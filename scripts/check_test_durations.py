@@ -31,12 +31,6 @@ DEFAULT_TOP_SCOPES = 10
 #: concise reason, and every entry here must remain marked in ``tests/``
 #: (enforced by ``tests/test_agent_harness.py``).
 PINNED_SLOW_TESTS: dict[str, str] = {
-    "tests/app/test_convergence_examiner.py::TestConvergenceExaminerHoverAndPopOut::test_convergence_examiner_hover_note_stays_whole_beside_its_point": (
-        "Draws multi-panel matplotlib figures and inspects hover annotation bounds across variants."
-    ),
-    "tests/app/test_convergence_examiner.py::TestConvergenceExaminerHoverAndPopOut::test_convergence_examiner_hover_note_stays_whole_in_the_pop_out": (
-        "Renders pop-out convergence plot dialog and verifies hover annotation bounds across panels."
-    ),
     "tests/app/test_convergence_examiner.py::TestConvergenceExaminerHoverAndPopOut::test_convergence_examiner_pop_out_at_its_smallest_keeps_usable_panels": (
         "Exercises pop-out convergence plot layout across minimum sizes and modes."
     ),
