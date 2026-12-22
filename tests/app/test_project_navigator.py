@@ -517,7 +517,10 @@ def _painted_texts(navigator: ProjectNavigator, route: str, monkeypatch) -> list
 
 
 def test_without_a_host_the_host_structure_row_has_one_line(
-    navigator: ProjectNavigator, monkeypatch
+    restore_app_theme,
+    designed_text_scale,
+    navigator: ProjectNavigator,
+    monkeypatch,
 ) -> None:
     _shown(navigator)
     row = navigator.row(HOST_STRUCTURE_ROUTE)
@@ -530,7 +533,11 @@ def test_without_a_host_the_host_structure_row_has_one_line(
 
 
 def test_the_host_structure_row_names_an_imported_host_on_a_second_line(
-    navigator: ProjectNavigator, document: ProjectDocument, monkeypatch
+    restore_app_theme,
+    designed_text_scale,
+    navigator: ProjectNavigator,
+    document: ProjectDocument,
+    monkeypatch,
 ) -> None:
     _shown(navigator)
     one_line = navigator.view.visualRect(navigator.index_of("uep")).height()
@@ -585,7 +592,11 @@ def test_the_host_structure_row_names_a_relaxed_host_without_its_date(
 
 
 def test_a_host_name_too_long_for_the_navigator_is_elided_on_the_right(
-    navigator: ProjectNavigator, document: ProjectDocument, monkeypatch
+    restore_app_theme,
+    designed_text_scale,
+    navigator: ProjectNavigator,
+    document: ProjectDocument,
+    monkeypatch,
 ) -> None:
     name = "A host structure with a very long name from a long file"
     host = host_structure(label=name)
