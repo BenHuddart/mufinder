@@ -217,9 +217,10 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   weight (minimum weight 0.1 s). To offset shard 1's serial unsplit
   ``--collect-only`` step, ``--shard1-overhead`` (passed through ``Makefile``
   as ``SHARD1_OVERHEAD``) seeds shard 1's initial load in single-worker
-  duration seconds (``PYTEST_WORKERS * serial_collect_seconds``: ``256`` on
-  Windows at ``PYTEST_WORKERS=4`` for ~64 s collection, and ``32`` on Linux at
-  4 vCPUs for ~8 s collection) whenever ``count > 1`` and recorded timings
+  duration seconds (``effective_workers * serial_collect_seconds``: ``180`` on
+  Windows at ``PYTEST_WORKERS=4`` for ~64 s collection at ~2.8x effective
+  parallelism, and ``32`` on Linux at 4 vCPUs for ~8 s collection) whenever
+  ``count > 1`` and recorded timings
   exist; if seeding would leave any shard empty, selection falls back to the
   unseeded split. A missing or malformed timing history gives equal file
   weights (without seeding) and counts as empty for cache refresh. Each shard
@@ -264,11 +265,11 @@ CI runs on 4-vCPU runners. Keep these in place when changing the test setup:
   ``90.0 s`` per-scope CI budget.
 - **``uv`` installs.** CI installs from ``uv.lock`` with
   ``uv sync --locked``, which takes seconds where ``pip`` took close to a
-  minute per job. Linux jobs keep ``setup-uv``'s download cache enabled;
-  Windows jobs set ``enable-cache: false`` to avoid restoring and re-uploading
-  a large pruned cache when wheel downloads are already fast, and the Windows
-  aggregation job installs only locked ``coverage`` parsed from ``uv.lock`` via
-  stdlib ``tomllib`` plus the dependency-free editable package
+  minute per job. Linux jobs and ``windows-shard`` keep ``setup-uv``'s download
+  cache enabled so full dependency syncs avoid re-downloading and unpacking
+  wheels; the lightweight Windows aggregation job sets ``enable-cache: false``
+  and installs only locked ``coverage`` parsed from ``uv.lock`` via stdlib
+  ``tomllib`` plus the dependency-free editable package
   (``uv pip install --no-deps -e .``). ``--locked`` fails the job when
   ``uv.lock`` does not match ``pyproject.toml``, so a stale lock cannot merge;
   run ``uv lock`` and commit the result to fix it.
@@ -1540,7 +1541,7 @@ continuous integration and tag-driven publishing:
   from preinstalled ``C:\mingw64\bin\mingw32-make.exe`` in a temporary directory
   on ``GITHUB_PATH``, falling back to Chocolatey ``make`` only if absent) and
   the scientific backend in `Windows development`_. Each runs
-  ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=4 SHARD1_OVERHEAD=256``
+  ``make test-shard CI_SHARD=1 SHARD=n SHARDS=4 PYTEST_WORKERS=4 SHARD1_OVERHEAD=180``
   with a 30-minute timeout. On shard 2 a temporary test passes once
   and fails once to check Make's exit status without coverage or file selection.
   The ``windows-durations`` job selects one Windows timing cache for the run,

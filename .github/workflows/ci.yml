@@ -105,7 +105,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-          enable-cache: false
+          enable-cache: true
 
       - name: Set up GNU Make
         shell: pwsh
@@ -180,9 +180,10 @@ jobs:
           # Use Git Bash's find and bash in preference to the Windows system tools.
           export PATH="$PWD/.venv/Scripts:/usr/bin:$PATH"
           export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP"
-          # Shard 1 also runs serial --collect-only (~64 s on Windows); in worker-seconds
-          # at PYTEST_WORKERS=4 that equals 4 * 64 = 256 s of test-duration weight.
-          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=4 SHARD1_OVERHEAD=256
+          # Shard 1 also runs serial --collect-only (~64 s on Windows); at
+          # PYTEST_WORKERS=4 on 4-vCPU runners (~2.8x effective throughput),
+          # ~2.8 * 64 ≈ 180 s of test-duration weight balances all four shards.
+          make test-shard CI_SHARD=1 SHARD=${{ matrix.shard }} SHARDS=4 PYTEST_WORKERS=4 SHARD1_OVERHEAD=180
           test -s .coverage.shard-${{ matrix.shard }}
           test -s .test_durations.shard-${{ matrix.shard }}
 
