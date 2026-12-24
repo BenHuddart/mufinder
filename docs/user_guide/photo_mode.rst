@@ -263,6 +263,6 @@ takes an update back, and the photo in the album changes only when it is saved.
 
 Photo mode says when a figure is not linked to the project, or some of its atoms or markers
 are not. This is so where the project has nothing saved at the same place: a supercell being
-previewed, a frame of a vibration, the ends of a hop, a UEP minimum, or a site shown at a
-symmetry copy of its position. Those are never reported as out of date, and an update leaves
-them where they are in the cell.
+previewed, a frame of a vibration, the ends of a hop, a minimum in the UEP pages, or a site
+shown at a symmetry copy of its position. Those are never reported as out of date, and an
+update leaves them where they are in the cell.

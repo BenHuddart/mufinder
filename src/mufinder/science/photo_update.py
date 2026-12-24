@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from ase.neighborlist import primitive_neighbor_list
@@ -31,6 +32,8 @@ from mufinder.science.photo_scene import undistorted_atoms
 #: How far an atom may have moved, in Å, and still be taken for the same one. It is less
 #: than the shortest distance between neighbours, apart from hydrogen's.
 FARTHEST_MOVE = 1.5
+#: The same with room for the last digits, since the search leaves out one just that far.
+_REACH = FARTHEST_MOVE + 1e-6
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +64,7 @@ def matched_atoms(before: Sequence[PhotoAtom], now: NewAtoms) -> list[int | None
     # Only those near each other are compared: every pair would take seconds in a large cell.
     count = len(new)
     near, far, apart = primitive_neighbor_list(
-        "ijd", (True,) * 3, np.asarray(now.cell), np.vstack([new, old]) @ now.cell, FARTHEST_MOVE
+        "ijd", (True,) * 3, np.asarray(now.cell), np.vstack([new, old]) @ now.cell, _REACH
     )
     names = np.array([*new_symbols, *symbols])
     pairs = (near < count) & (far >= count) & (names[near] == names[far])
@@ -78,7 +81,7 @@ def matched_atoms(before: Sequence[PhotoAtom], now: NewAtoms) -> list[int | None
         cost = np.full((len(theirs), len(ours)), 1e6)
         np.minimum.at(cost, (i, j), apart[group])
         for one, other in zip(*linear_sum_assignment(cost), strict=True):
-            if cost[one, other] <= FARTHEST_MOVE:
+            if cost[one, other] <= _REACH:
                 rows[theirs[one]] = int(ours[other]) - count
     return rows
 
@@ -206,18 +209,10 @@ def carried_edits(
         )
         return AtomKey(name, (a, b, c))
 
-    edited = {*edits.atoms, *edits.hidden_atoms}
-    edited |= {label.atom for label in edits.notes.labels.values() if label.atom is not None}
-    taken = {followed(key) for key in edited}
+    relayed = _relayed(shown_before, shown, steps, renamed)
 
     def now(key: AtomKey) -> AtomKey | None:
-        new = followed(key)
-        if new is None or new in shown or key.name not in steps:
-            return new
-        a, b, c = (n - step for n, step in zip(key.cell, steps[key.name], strict=True))
-        came_in = AtomKey(key.name, (a, b, c)) not in shown_before
-        stayed = AtomKey(new.name, key.cell)
-        return stayed if stayed in shown and came_in and stayed not in taken else new
+        return relayed.get(key) or followed(key)
 
     lost = [f"the style of {key}" for key in edits.atoms if now(key) is None]
     labels = {}
@@ -227,7 +222,13 @@ def carried_edits(
             lost.append(f"the label of {label.atom}")
         else:
             labels[number] = replace(label, atom=key)
-    bonds = ((followed(first), followed(second)) for first, second in edits.hidden_bonds)
+    # A bond goes over whole, or stays between the atoms it was hidden between.
+    bonds = (
+        (now(first), now(second))
+        if first in relayed and second in relayed
+        else (followed(first), followed(second))
+        for first, second in edits.hidden_bonds
+    )
     return (
         replace(
             edits,
@@ -240,6 +241,37 @@ def carried_edits(
         ),
         tuple(lost),
     )
+
+
+def _relayed(
+    shown_before: Collection[AtomKey],
+    shown: Collection[AtomKey],
+    steps: Mapping[str, tuple[int, ...]],
+    renamed: Mapping[str, str | None],
+) -> dict[AtomKey, AtomKey]:
+    """For each copy that left the figure across a face, the one that came in for it.
+
+    ``steps`` are how many cells each atom that crossed one went, by its name before.
+    """
+
+    def went(key: AtomKey, step: tuple[int, ...], way: int, name: str) -> AtomKey:
+        a, b, c = (n + way * part for n, part in zip(key.cell, step, strict=True))
+        return AtomKey(name, (a, b, c))
+
+    before, after = defaultdict(list), defaultdict(list)
+    for key in shown_before:
+        before[key.name].append(key)
+    for key in shown:
+        after[key.name].append(key)
+    relayed: dict[AtomKey, AtomKey] = {}
+    for old, step in steps.items():
+        new = renamed.get(old, old)
+        assert new is not None
+        left = [key for key in before[old] if went(key, step, 1, new) not in shown]
+        came = [key for key in after[new] if went(key, step, -1, old) not in shown_before]
+        # Both are the same layers of cells, at opposite ends of the range shown.
+        relayed.update(zip(sorted(left), sorted(came), strict=False))
+    return relayed
 
 
 def _fractional(atoms: Sequence[PhotoAtom], cell: tuple[Vector, Vector, Vector]) -> np.ndarray:

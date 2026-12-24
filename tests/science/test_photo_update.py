@@ -90,10 +90,10 @@ def test_an_atom_far_from_all_before_is_a_new_one() -> None:
 @pytest.mark.parametrize(
     ("along_a", "styled", "drawn_at"),
     [
-        # The copy at 0.2 Å goes to -0.2 Å and the one at -9.8 Å out of the figure.
+        # The copy at 0.2 Å goes to -0.2 Å and the one at -9.8 Å out of the figure, so the
+        # one that comes in at 9.8 Å takes its style over.
         ((-1.0, 1.0), (0, 0, 0), [-0.2]),
-        ((-1.0, 1.0), (-1, 0, 0), []),
-        # Where only the other copy shows, it takes the style over.
+        ((-1.0, 1.0), (-1, 0, 0), [9.8]),
         ((0.0, 1.0), (0, 0, 0), [9.8]),
     ],
 )
@@ -109,6 +109,24 @@ def test_edits_follow_a_copy_across_a_face_of_the_cell(along_a, styled, drawn_at
     drawn = drawing(after, edits).atoms
     assert [atom.position[0] for atom in drawn if atom.radius == 2.0] == pytest.approx(drawn_at)
     assert len(edits.atoms) == 1 and lost == ()
+
+
+def test_a_hidden_bond_stays_hidden_when_both_its_atoms_cross_a_face() -> None:
+    before = _scene(_named("Fe", (0.2, 1.0, 1.0), 1), _named("O", (0.2, 3.0, 1.0), 2))
+    now = _now(("Fe", (9.8, 1.0, 1.0)), ("O", (9.8, 3.0, 1.0)))
+    after, _names, renamed = with_structure(before, _NAMES, now)
+    edits = PhotoEdits(show_bonds=True)
+    assert len(drawing(before, edits).bonds) == len(drawing(after, edits).bonds) == 1
+    edits = replace(edits, hidden_bonds=frozenset({pair_of(*map(AtomKey, _NAMES))}))
+    edits, _lost = carried_edits(edits, renamed, before, after)
+    assert drawing(after, edits).bonds == ()
+
+
+@pytest.mark.parametrize(("moved", "kept"), [(1.5, True), (1.51, False)])
+def test_an_atom_may_have_moved_just_as_far_as_the_limit(moved, kept) -> None:
+    now = _now(("Fe", (1.0 + moved, 1.0, 1.0)))
+    _scene_now, _names, renamed = with_structure(_scene(_FE), ("#1 Fe",), now)
+    assert (renamed["#1 Fe"] is not None) is kept
 
 
 def test_a_new_cell_takes_everything_else_along() -> None:
