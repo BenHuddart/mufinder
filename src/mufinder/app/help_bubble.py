@@ -119,12 +119,13 @@ class HelpButton(QToolButton):
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         # A tool button clicks on Space only; Enter opens the bubble too, unless it is
         # a dialog's key for its default button.
-        if (
-            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-            and not self._dialog_has_a_default()
-        ):
-            self.show_bubble()
-            event.accept()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self._dialog_has_a_default():
+                # Not to QToolButton: under a GNOME theme Enter would click the icon.
+                event.ignore()
+            else:
+                self.show_bubble()
+                event.accept()
             return
         super().keyPressEvent(event)
 

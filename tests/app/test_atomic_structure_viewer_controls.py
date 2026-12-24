@@ -11,10 +11,12 @@ from __future__ import annotations
 from uuid import uuid4
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QAbstractButton, QCheckBox, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QWidget
+import pytest
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
+from mufinder.app.theme import SPACING
 from mufinder.app.workflow_table_utils import table_natural_width
 from mufinder.domain.models import Structure
 from mufinder.science.relaxation_analysis import RelaxedMuonSite
@@ -84,6 +86,27 @@ def test_controls_share_one_line_when_wide(qapp) -> None:
     assert lefts == sorted(lefts)
     assert viewer._mouse_help_button.accessibleName() == "About the mouse controls"
     assert "Right-drag to rotate" in viewer._mouse_help_button.help_text()
+    viewer.close()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0, 2.0], indirect=True)
+def test_the_toggles_grow_with_the_text_like_their_neighbours(light_theme_at_text_scale) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.resize(900, 480)
+    viewer.show()
+    QApplication.processEvents()
+
+    toggles = (viewer._show_cell, viewer._show_bonds, viewer._show_spins)
+    assert {toggle.height() for toggle in toggles} == {viewer._reset_view_button.height()}
+    for toggle in toggles:
+        # The text inside the 1 px border and the padding.
+        assert (
+            toggle.height() - 2 * SPACING.xs - 2
+            >= toggle.fontMetrics().tightBoundingRect(toggle.text()).height()
+        )
+        assert toggle.width() - 2 * SPACING.sm - 2 >= toggle.fontMetrics().horizontalAdvance(
+            toggle.text()
+        )
     viewer.close()
 
 

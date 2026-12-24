@@ -1967,8 +1967,8 @@ def style_small_checked_tool_button(button: QToolButton) -> None:
     button.setObjectName("mufinderCheckedToolButton")
 
 
-def style_viewer_toggle_button(button: QToolButton) -> None:
-    """Tag a structure viewer's on/off text button: push-button size, tinted while on."""
+def style_viewer_toggle_button(button: QPushButton) -> None:
+    """Tag a structure viewer's on/off button, which is tinted while on."""
 
     button.setObjectName("viewerToggleButton")
 
@@ -3365,18 +3365,7 @@ def _button_styles(p: MuFinderPalette) -> str:
     QToolButton#mufinderCheckedToolButton:hover {{
         border-color: {p.accent_hover};
     }}
-    QToolButton#viewerToggleButton {{
-        border: 1px solid {p.border};
-        border-radius: {RADIUS.control}px;
-        padding: {SPACING.xs}px {SPACING.sm}px;
-        min-height: {_STANDARD_BUTTON_HEIGHT - 2 * SPACING.xs - 2}px;
-        max-height: {_STANDARD_BUTTON_HEIGHT - 2 * SPACING.xs - 2}px;
-        background: {p.bg_surface};
-    }}
-    QToolButton#viewerToggleButton:hover {{
-        background: {p.bg_surface_alt};
-    }}
-    QToolButton#viewerToggleButton:checked {{
+    QPushButton#viewerToggleButton:checked {{
         border-color: {p.accent};
         background: {navigator_colours(p).selected_fill};
     }}

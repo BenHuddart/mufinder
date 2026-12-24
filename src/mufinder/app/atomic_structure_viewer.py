@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QPushButton,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -196,13 +195,13 @@ Scroll to zoom"""
 _SELECT_AN_ATOM = "Click an atom to select it"
 
 
-def _display_toggle(text: str, tooltip: str) -> QToolButton:
+def _display_toggle(text: str, tooltip: str) -> QPushButton:
     """A small button that shows or hides one part of the scene."""
 
-    button = QToolButton()
-    button.setText(text)
+    button = QPushButton(text)
     button.setToolTip(tooltip)
     button.setCheckable(True)
+    button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     style_viewer_toggle_button(button)
     return button
 
