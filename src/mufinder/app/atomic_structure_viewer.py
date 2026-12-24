@@ -1343,7 +1343,8 @@ class _NativeWindowFollower(QObject):
         plotter.Render()
 
 
-#: Samples per pixel asked of the render window; VTK lowers it to what the driver has.
+#: Samples per pixel asked of the render window; VTK lowers it to what the driver has
+#: (OpenGL 3.2 requires at least 4).
 _MULTISAMPLES = 8
 
 
@@ -1358,17 +1359,6 @@ def _enable_multisampling(plotter) -> None:
         plotter.renderer.SetUseOIT(False)
     except Exception:  # noqa: BLE001
         pass
-
-
-def _supersample_without_multisamples(plotter) -> bool:
-    """Smooth by supersampling when the rendered window has no multisamples; whether it did."""
-
-    window = getattr(plotter, "render_window", None)
-    get_samples = getattr(window, "GetMultiSamples", None)
-    if not callable(get_samples) or get_samples() > 1:
-        return False
-    plotter.enable_anti_aliasing("ssaa")
-    return True
 
 
 def _create_qt_interactor(parent: QWidget):
@@ -1469,7 +1459,6 @@ class _PyVistaCanvas(QWidget):
         super().__init__(parent)
         self._closed = False
         self._refreshing_theme = False
-        self._smoothing_checked = False
         self._plotter = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         style_transparent_surface(self)
@@ -1496,11 +1485,6 @@ class _PyVistaCanvas(QWidget):
         if self._closed or self._plotter is None:
             return
         self._plotter.render()
-        if not self._smoothing_checked:
-            # The first render is when VTK learns how many samples the driver has.
-            self._smoothing_checked = True
-            if _supersample_without_multisamples(self._plotter):
-                self._plotter.render()
 
     def refresh_theme(self, *, draw: bool = True) -> None:
         """Apply the current palette; ``draw=False`` leaves the redraw to the caller."""

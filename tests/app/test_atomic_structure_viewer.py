@@ -2391,22 +2391,6 @@ class TestViewerPointOverlays:
         triad.shutdown()
         assert not scene.HasObserver("StartEvent")
 
-    @pytest.mark.parametrize(("samples", "supersampled"), [(0, True), (4, False)])
-    def test_edges_are_supersampled_only_where_the_window_has_no_multisamples(
-        self, qapp, samples, supersampled
-    ) -> None:
-        canvas = _PyVistaCanvas()
-        plotter = Mock()
-        plotter.render_window.GetMultiSamples.return_value = samples
-        canvas._plotter = plotter
-        canvas.draw_idle()
-        canvas.draw_idle()
-
-        smoothing = [call.enable_anti_aliasing("ssaa"), call.render()] if supersampled else []
-        drawn = [c for c in plotter.mock_calls if not c[0].startswith("render_window")]
-        assert drawn == [call.render(), *smoothing, call.render()]
-        canvas.shutdown()
-
     @pytest.mark.parametrize("bad_shape", ["cube", "", "DIAMOND", 42])
     def test_point_overlays_reject_unknown_shape_without_corrupting_drawn_state(
         self, viewer, bad_shape

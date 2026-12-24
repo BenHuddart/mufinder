@@ -3322,10 +3322,9 @@ mesh per frame.
 A viewer has one render window, whose layers are the scene, the overlays drawn
 on top of it and the axis triad. The triad is a renderer in the bottom-left corner
 that takes the scene camera's orientation as each frame starts, so it turns with
-the scene in the same render. The window is multisampled, or supersampled where
-the driver has no multisamples. Order-independent translucency is off in the
-scene, so translucent actors blend in the order they were added and the spin
-arrows stay solid over the half-transparent atoms.
+the scene in the same render. The window is multisampled. Order-independent
+translucency is off in the scene, so translucent actors blend in the order they
+were added and the spin arrows stay solid over the half-transparent atoms.
 
 A point or line overlay entry with ``"on_top": True`` is drawn over the atoms:
 its actors go to a second renderer on the next render-window layer, which shares
