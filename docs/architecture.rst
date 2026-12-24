@@ -641,7 +641,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        small muted glyph at body-text height, flat until hover
        (``style_inline_help_button`` in ``mufinder.app.theme``), its text as a
        tooltip on hover and in a selectable bubble (``HelpBubble``)
-       on click, Space or Enter, closed by Escape or a click elsewhere. It is
+       on click, Space or Enter, closed by Escape or a click elsewhere; in a
+       dialog with a default button Enter presses that button instead. It is
        a tab stop with an accessible name saying what it explains. Help that
        needs a dialog keeps its own buttons.
    * - ``mufinder.app.wrapping_layout``
@@ -1192,11 +1193,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``style_plot_axes`` and ``style_plot_legend``.
        Feature stylesheets a widget sets on itself come from here too.
        ``feature_dialog_stylesheet`` takes the palette current when a dialog
-       opens, so it suits dialogs built each time they are opened; the
-       stylesheet of the long-lived Magnetic Structure Builder
-       (``magnetic_structure_builder_stylesheet``) carries no colours that would
-       go stale when the theme changes, and its coloured rules are sections
-       of the application stylesheet. Painted widgets take their colours from
+       opens, so it suits dialogs built each time they are opened; the coloured
+       rules of long-lived widgets are sections of the application stylesheet. Painted widgets take their colours from
        here (``texture_preview_colors`` for the magnetic texture preview).
        Long-lived item views and modeless dialogs that set explicit foreground
        brushes (``status_brush``, ``muted_text_brush``,
@@ -3306,7 +3304,7 @@ the scene in one actor, takes the new geometry in place. The spin
 arrows are one mesh with one actor, a shaft and a head per atom whose moment is
 not zero; they move with their atoms, and are drawn again (still one actor)
 only when the spins change. ``set_spins`` and ``set_moment_vectors`` on a drawn
-scene, and the ``Spins`` checkbox, redraw only that spin actor and set the atom and
+scene, and the ``Spins`` button, redraw only that spin actor and set the atom and
 bond actors' opacity (translucent while spins are shown). The new spin actor takes
 its place after the bonds and before the cell outline and overlays in the renderer's
 draw order, so
@@ -4872,7 +4870,7 @@ each platform's native look:
   is recomputed only while the page is visible, and opening another project
   resets every section. Its cell survey (``mufinder.app.cell_survey_widget``)
   embeds an ``AtomicStructureViewer`` with ``set_compact_chrome(True)``, which
-  hides the viewer's mouse-hint and selected-atom lines. The survey creates the
+  hides the viewer's status line. The survey creates the
   viewer only for a project with a host, from a single-shot timer its card's
   first paint starts, so the page is on screen before PyVista is imported. Each
   ``project_survey`` marker is one point overlay, converted with

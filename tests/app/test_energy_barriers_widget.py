@@ -1052,13 +1052,15 @@ class TestEnergyBarriersWidgetTableAndControls:
         assert x_low < 0.0 < 1.0 < x_high
         assert y_low < 0.0 < 0.5 < y_high
         # A margin of host round the hop: its length, and at least 1.5 Å, across the view.
+        # On a square canvas the width sets the fit; on a wide one the height would.
+        viewer._canvas.resize(400, 400)
+        viewer._refit_after_resize()
         width, _height = viewer.visible_extent_ang()
         assert width == pytest.approx(1.0 + 2 * 1.5)
         # The camera looks across the hop, not along it.
         assert abs(float(np.dot(viewer.current_view_direction(), (1.0, 0.0, 0.0)))) < 1e-6
-        # The viewer's mouse help is a tooltip, and its selected-atom line is hidden.
-        assert viewer._interaction_hint.isHidden()
-        assert viewer.toolTip()
+        # The viewer keeps its mouse help, and its status line is hidden.
+        assert not viewer._mouse_help_button.isHidden()
         assert viewer._selection_label.isHidden()
         widget.close()
 

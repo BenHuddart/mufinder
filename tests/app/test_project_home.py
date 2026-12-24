@@ -482,7 +482,7 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     assert announced == [True]
     assert home.survey.isAncestorOf(viewer)
     assert len(created) == 1
-    assert viewer._interaction_hint.isHidden()
+    assert not viewer._mouse_help_button.isHidden()
     assert viewer._selection_label.isHidden()
     assert viewer.accessibleName() == "Cell Survey"
     assert home.survey.placeholder_label.isHidden()

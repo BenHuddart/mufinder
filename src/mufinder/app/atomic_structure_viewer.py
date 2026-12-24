@@ -17,14 +17,12 @@ from ase.data import atomic_numbers, covalent_radii
 from ase.data.colors import jmol_colors
 from ase.neighborlist import neighbor_list
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 import shiboken6
 from PySide6.QtGui import QColor, Qt as GuiQt
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -32,14 +30,17 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.eliding_label import ElidingLabel
+from mufinder.app.help_bubble import help_button
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.app.theme import (
     SPACING,
     STRUCTURE_OVERLAY_COLOURS,
     body_font_family,
     current_palette,
+    refresh_widget_style,
     style_hint_text,
     style_transparent_surface,
+    style_viewer_toggle_button,
 )
 from mufinder.domain.models import Structure
 
@@ -177,82 +178,32 @@ class _AxesProxy:
         return dirty
 
 
-class _WrappingHintLabel(QLabel):
-    """Word-wrapped label that reports a stable height-for-width during initial layout."""
-
-    def _target_wrap_width(self) -> int:
-        width = self.width()
-        if width > 0:
-            return width
-        parent = self.parentWidget()
-        if parent is not None and parent.width() > 0:
-            return parent.width()
-        return super().sizeHint().width()
-
-    def _sync_minimum_height(self) -> None:
-        if not self.wordWrap():
-            return
-        target_height = self.heightForWidth(self._target_wrap_width())
-        if self.minimumHeight() != target_height:
-            self.setMinimumHeight(target_height)
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt API naming.
-        return self.wordWrap()
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API naming.
-        if not self.wordWrap() or width <= 0:
-            return super().sizeHint().height()
-
-        margins = self.contentsMargins()
-        content_width = max(1, width - margins.left() - margins.right())
-        bounds = self.fontMetrics().boundingRect(
-            QRect(0, 0, content_width, 10_000),
-            int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-            self.text(),
-        )
-        return bounds.height() + margins.top() + margins.bottom() + 4
-
-    def sizeHint(self) -> QSize:
-        hint = super().sizeHint()
-        if not self.wordWrap():
-            return hint
-
-        target_width = self._target_wrap_width()
-        return QSize(hint.width(), max(hint.height(), self.heightForWidth(target_width)))
-
-    def minimumSizeHint(self) -> QSize:
-        hint = super().minimumSizeHint()
-        if not self.wordWrap():
-            return hint
-        width = max(self._target_wrap_width(), hint.width())
-        return QSize(0, self.heightForWidth(width))
-
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        super().showEvent(event)
-        self._sync_minimum_height()
-        self.updateGeometry()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        super().resizeEvent(event)
-        self._sync_minimum_height()
-        self.updateGeometry()
-
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        super().changeEvent(event)
-        if event.type() in {
-            QEvent.Type.FontChange,
-            QEvent.Type.StyleChange,
-            QEvent.Type.PaletteChange,
-            QEvent.Type.ApplicationPaletteChange,
-        }:
-            self._sync_minimum_height()
-            self.updateGeometry()
-
-
 def _plain_tooltip_text(text: str) -> str:
     """Return ``text`` safe for ``QToolTip``, escaping only when Qt would parse rich text."""
 
     return GuiQt.convertFromPlainText(text) if GuiQt.mightBeRichText(text) else text
+
+
+#: The viewer's mouse actions, one to a line.
+_MOUSE_HELP = """\
+Click an atom to select it
+Shift-click an atom to add or remove it
+Click empty space to clear the selection
+Right-drag to rotate
+Middle-drag to pan
+Scroll to zoom"""
+_SELECT_AN_ATOM = "Click an atom to select it"
+
+
+def _display_toggle(text: str, tooltip: str) -> QPushButton:
+    """A small button that shows or hides one part of the scene."""
+
+    button = QPushButton(text)
+    button.setToolTip(tooltip)
+    button.setCheckable(True)
+    button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+    style_viewer_toggle_button(button)
+    return button
 
 
 def _compact_text_button_width(button: QPushButton) -> int:
@@ -1761,14 +1712,10 @@ class AtomicStructureViewer(QWidget):
         self._canvas.installEventFilter(self)
         self._triad = _AxisTriad()
 
-        self._show_cell = QCheckBox("Cell")
+        self._show_cell = _display_toggle("Cell", "Show or hide the unit-cell outline.")
         self._show_cell.setChecked(True)
-        self._show_bonds = QCheckBox("Bonds")
-        self._show_bonds.setChecked(False)
-        self._show_spins = QCheckBox("Spins")
-        self._show_spins.setChecked(False)
-        self._show_bonds.setToolTip("Show or hide nearest-neighbour bonds.")
-        self._show_spins.setToolTip("Show magnetic spin arrows.")
+        self._show_bonds = _display_toggle("Bonds", "Show or hide nearest-neighbour bonds.")
+        self._show_spins = _display_toggle("Spins", "Show or hide magnetic spin arrows.")
         self._view_x_button = QPushButton("a")
         self._view_y_button = QPushButton("b")
         self._view_z_button = QPushButton("c")
@@ -1786,21 +1733,15 @@ class AtomicStructureViewer(QWidget):
         self._reset_view_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._reset_view_button.setMinimumWidth(self._reset_view_button.sizeHint().width() + 8)
         self._reset_view_button.setToolTip("Reset orientation and zoom to defaults.")
-        self._interaction_hint = _WrappingHintLabel(
-            "Left click atom: select | Shift+click atom: add/remove | Left click empty: clear | Right drag: rotate | "
-            "Middle drag: pan | Wheel: zoom"
+        self._mouse_help_button = help_button(
+            _MOUSE_HELP, accessible_name="About the mouse controls"
         )
-        self._interaction_hint.setWordWrap(True)
-        self._interaction_hint.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-        )
-        style_hint_text(self._interaction_hint)
-        self._selection_label = ElidingLabel("Selected atom: -")
+        self._selection_label = ElidingLabel(_SELECT_AN_ATOM)
         self._selection_label.setWordWrap(False)
         self._selection_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         selection_height = self._selection_label.sizeHint().height()
         self._selection_label.setFixedHeight(selection_height)
-        self._selection_label.setToolTip("")
+        self._selection_label.clear()
 
         self._build_layout()
 
@@ -1826,26 +1767,14 @@ class AtomicStructureViewer(QWidget):
         return self._backend_name
 
     def set_compact_chrome(self, compact: bool) -> None:
-        """Hide the mouse-hint line and the selected-atom line, for a small embedded view.
+        """Hide the status line under the view, for a small embedded view.
 
-        The control row (Cell, Bonds, Spins, Along a/b/c, Reset View) and the axes
-        triad stay. Atom selection still works; only its text line is hidden.
+        The controls, the mouse help and the axis triad stay. Atom selection still
+        works; only its text is hidden.
         """
 
         self._controls_layout.setSpacing(SPACING.sm if compact else SPACING.md)
-        self._interaction_hint.setHidden(compact)
         self._selection_label.setHidden(compact)
-        self._refresh_interaction_hint_layout()
-
-    def set_interaction_hint_as_tooltip(self, as_tooltip: bool) -> None:
-        """Give the mouse-hint line as the viewer's tooltip instead of a line of its own.
-
-        The selected-atom line stays; only the hint's height is given back to the view.
-        """
-
-        self._interaction_hint.setHidden(as_tooltip)
-        self.setToolTip(self._interaction_hint.text() if as_tooltip else "")
-        self._refresh_interaction_hint_layout()
 
     @_renders_once
     def frame_points(
@@ -2060,14 +1989,6 @@ class AtomicStructureViewer(QWidget):
 
         return self._backend_ready()
 
-    def _refresh_interaction_hint_layout(self) -> None:
-        if not self._interaction_hint.isHidden():
-            self._interaction_hint._sync_minimum_height()
-            self._interaction_hint.updateGeometry()
-        layout = self.layout()
-        if layout is not None:
-            layout.activate()
-
     def _ensure_backend(self) -> None:
         """Create the VTK interactors on first show, importing PyVista then.
 
@@ -2125,8 +2046,6 @@ class AtomicStructureViewer(QWidget):
             # Store the camera now rather than a tick later: it may have changed
             # while the view was hidden and the poll paused.
             self._poll_pyvista_camera()
-        # Bound to the viewer, so the call is dropped if it is deleted first.
-        QTimer.singleShot(0, self, self._refresh_interaction_hint_layout)
 
     def _draw_stale_scene(self) -> None:
         """Draw what changed while the viewer was hidden: once, now that it shows."""
@@ -2141,7 +2060,6 @@ class AtomicStructureViewer(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().resizeEvent(event)
-        self._refresh_interaction_hint_layout()
         if self._auto_fit is not None:
             # After the layout has given the canvas its new size.
             QTimer.singleShot(0, self, self._refit_after_resize)
@@ -2160,7 +2078,7 @@ class AtomicStructureViewer(QWidget):
             getattr(self, "_shutting_down", False)
             or getattr(self, "_refreshing_theme", False)
             or getattr(self, "_theme_refresh_pending", False)
-            or not hasattr(self, "_interaction_hint")
+            or not hasattr(self, "_selection_label")
             or getattr(self, "_style_signature", None) == _viewer_style_signature()
         ):
             return
@@ -2179,7 +2097,7 @@ class AtomicStructureViewer(QWidget):
         if (
             getattr(self, "_shutting_down", False)
             or getattr(self, "_refreshing_theme", False)
-            or not hasattr(self, "_interaction_hint")
+            or not hasattr(self, "_selection_label")
         ):
             return
         if not self.isVisible():
@@ -2192,8 +2110,6 @@ class AtomicStructureViewer(QWidget):
             # camera it will fit rather than the stale live one.
             with self.batch_update():
                 self._style_signature = _viewer_style_signature()
-                style_hint_text(self._interaction_hint)
-                self._refresh_interaction_hint_layout()
                 canvas = getattr(self, "_canvas", None)
                 if hasattr(canvas, "refresh_theme"):
                     canvas.refresh_theme(draw=False)
@@ -2273,44 +2189,33 @@ class AtomicStructureViewer(QWidget):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 4)
-        layout.setSpacing(6)
+        layout.setContentsMargins(0, 0, 0, SPACING.xs)
+        layout.setSpacing(SPACING.xs)
 
-        # Two groups that share a line when the viewer is wide and wrap onto two
-        # lines when it is narrow, so the viewer can sit in a narrow splitter
-        # pane without clipping its controls.
-        display_group = QWidget(self)
-        display_group.setObjectName("atomicViewerDisplayControls")
-        display_layout = QHBoxLayout(display_group)
-        display_layout.setContentsMargins(0, 0, 0, 0)
-        display_layout.setSpacing(6)
-        display_layout.addWidget(self._show_cell)
-        display_layout.addSpacing(4)
-        display_layout.addWidget(self._show_bonds)
-        display_layout.addSpacing(4)
-        display_layout.addWidget(self._show_spins)
-
-        orientation_group = QWidget(self)
-        orientation_group.setObjectName("atomicViewerOrientationControls")
-        orientation_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        orientation_layout = QHBoxLayout(orientation_group)
-        orientation_layout.setContentsMargins(0, 0, 0, 0)
-        orientation_layout.setSpacing(6)
-        orientation_layout.addWidget(QLabel("Along:", orientation_group))
-        orientation_layout.addWidget(self._view_x_button)
-        orientation_layout.addWidget(self._view_y_button)
-        orientation_layout.addWidget(self._view_z_button)
-        orientation_layout.addStretch(1)
-        orientation_layout.addWidget(self._reset_view_button)
-
+        # Groups that share a line when the viewer is wide and wrap onto more when
+        # it is narrow, so the viewer can sit in a narrow splitter pane without
+        # clipping its controls.
         controls = WrappingRowLayout(spacing=SPACING.md)
-        controls.addWidget(display_group)
-        controls.addWidget(orientation_group)
+        for buttons in (
+            (self._show_cell, self._show_bonds, self._show_spins),
+            (
+                self._view_x_button,
+                self._view_y_button,
+                self._view_z_button,
+                self._reset_view_button,
+            ),
+        ):
+            group = QWidget(self)
+            group_layout = QHBoxLayout(group)
+            group_layout.setContentsMargins(0, 0, 0, 0)
+            group_layout.setSpacing(SPACING.xs)
+            for button in buttons:
+                group_layout.addWidget(button)
+            controls.addWidget(group)
+        controls.addWidget(self._mouse_help_button)
         self._controls_layout = controls
 
         layout.addLayout(controls)
-        layout.addWidget(self._interaction_hint)
-
         layout.addWidget(self._canvas, stretch=1)
         layout.addWidget(self._selection_label)
 
@@ -2332,9 +2237,11 @@ class AtomicStructureViewer(QWidget):
             self._render()
 
     def add_control_widget(self, widget: QWidget) -> None:
-        """Add a host's own control to the end of the viewer's wrapping control row."""
+        """Add a host's own control to the viewer's wrapping control row, before the help icon."""
 
+        self._controls_layout.removeWidget(self._mouse_help_button)
         self._controls_layout.addWidget(widget)
+        self._controls_layout.addWidget(self._mouse_help_button)
 
     def _configure_pyvista_interaction(self) -> None:
         plotter = self._canvas.plotter
@@ -2396,7 +2303,7 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_bond_actors = []
         self._pyvista_spin_actors = []
         self._pyvista_drawn_spins = None
-        self._selection_label.setText("Selected atom: -")
+        self._update_selection_label()
         self._render()
 
     @_renders_once
@@ -2984,14 +2891,14 @@ class AtomicStructureViewer(QWidget):
         return str(self._atoms[atom_index].symbol)
 
     def _update_selection_label(self) -> None:
-        if self._atoms is None or not self._selected_indexes:
-            self._selection_label.setText("Selected atom: -")
-            self._selection_label.setToolTip("")
+        if self._atoms is None or len(self._atoms) == 0:
+            self._set_status("", hint=False)
+            return
+        if not self._selected_indexes:
+            self._set_status(_SELECT_AN_ATOM, hint=True)
             return
         if len(self._selected_indexes) == 1:
-            selection_text = self._format_selection_text(self._selected_indexes[0])
-            self._selection_label.setText(selection_text)
-            self._selection_label.setToolTip(_plain_tooltip_text(selection_text))
+            self._set_status(self._format_selection_text(self._selected_indexes[0]), hint=False)
             return
         entries = [
             f"#{index + 1} {self._species_label_for_atom(index)}"
@@ -3000,9 +2907,24 @@ class AtomicStructureViewer(QWidget):
         suffix = (
             "" if len(self._selected_indexes) <= 4 else f" +{len(self._selected_indexes) - 4} more"
         )
-        text = f"Selected atoms: {len(self._selected_indexes)} | " + ", ".join(entries) + suffix
-        self._selection_label.setText(text)
-        self._selection_label.setToolTip(_plain_tooltip_text(text))
+        self._set_status(
+            f"Selected atoms: {len(self._selected_indexes)} | " + ", ".join(entries) + suffix,
+            hint=False,
+        )
+
+    def _set_status(self, text: str, *, hint: bool) -> None:
+        """Show ``text`` under the view: muted for a hint, else with the whole text on hover."""
+
+        label = self._selection_label
+        label.setText(text)
+        label.setToolTip("" if hint else _plain_tooltip_text(text))
+        name = label.objectName()
+        if hint:
+            style_hint_text(label)
+        else:
+            label.setObjectName("")
+        if label.objectName() != name:
+            refresh_widget_style(label)
 
     def _format_selection_text(self, atom_index: int) -> str:
         assert self._atoms is not None

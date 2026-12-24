@@ -26,7 +26,6 @@ from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     SPACING,
     form_spacing,
-    magnetic_structure_builder_stylesheet,
     page_margins,
     scaled_to_text,
     style_section_subtitle,
@@ -190,7 +189,6 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._close_button.clicked.connect(self.reject)
         self._use_button.setVisible(self._select_mode)
 
-        self.setStyleSheet(magnetic_structure_builder_stylesheet())
         self._build_layout()
         # Keep autoDefault off so focusing New or Delete never steals Enter's default button.
         for button in self.findChildren(QPushButton):

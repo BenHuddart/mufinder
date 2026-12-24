@@ -3076,6 +3076,12 @@ available as a pure science helper:
   ``AtomTargetCombo`` and ``resolve_atom_target`` for atom-target selection.
   ``mufinder.app`` is not in the API reference and no persisted project data
   depends on the mixin.
+- ``AtomicStructureViewer.set_interaction_hint_as_tooltip``
+  (``mufinder.app.atomic_structure_viewer``): removed; the viewer's help icon
+  lists the mouse actions on every page, and ``set_compact_chrome`` keeps it.
+- ``magnetic_structure_builder_stylesheet`` (``mufinder.app.theme``): removed; it
+  styled only the viewer's checkboxes, which are buttons styled by
+  ``style_viewer_toggle_button`` in the application stylesheet.
 
 UEP generated-site coordinate frame
 -----------------------------------
