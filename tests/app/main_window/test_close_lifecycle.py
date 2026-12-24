@@ -146,9 +146,10 @@ def test_main_window_shell_navigator_project_home_and_completion_wiring(
 
     assert title.text() == "CoF2"
     assert title.toolTip() == "CoF2"
-    assert [r.label for r in window._project_navigator.rows()[:3]] == [
+    assert [r.label for r in window._project_navigator.rows()[:4]] == [
         "Project Home",
         "Journal",
+        "Photo album",
         "Prepare",
     ]
     assert window._main_stack.currentWidget() is window._home_page

@@ -493,7 +493,7 @@ method may be defined by two of these modules, and a pinned count may only fall.
      - The navigator panel (``ProjectNavigator``): the project's name,
        elided, over a flat list view with one delegate. ``navigator_rows``
        builds its rows (``NavigatorRow``) from the stage catalogue:
-       ``Project Home`` and ``Journal``, each phase of ``STAGE_PHASES`` as a
+       ``Project Home``, ``Journal`` and ``Photo album``, each phase of ``STAGE_PHASES`` as a
        heading that cannot be selected and that the arrow keys step over, a
        group's stages one step in under the group's row, and each stage's saved
        workspaces and comparison tables one step in under it. Stage and group
@@ -663,7 +663,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``mufinder.services.photo_editing``, ``mufinder.science.photo_contents``,
        ``mufinder.domain.figure_text``, ``mufinder.science.photo_labels``,
        ``mufinder.app.photo_notes``, ``mufinder.app.photo_text_panel``,
-       ``mufinder.app.photo_export``
+       ``mufinder.app.photo_export``, ``mufinder.persistence.photo_codec``,
+       ``mufinder.services.photos``, ``mufinder.app.photo_album_page``,
+       ``mufinder.app.photo_album_controller``
      - Photo mode. ``PhotoScene`` is a figure's own copy of the atoms, markers and
        cell (``AtomicStructureViewer.photo_scene`` makes it), ``PhotoCamera`` the
        view of it on a page measured in mm. ``PhotoEdits`` holds every style and what
@@ -683,6 +685,13 @@ method may be defined by two of these modules, and a pinned count may only fall.
        lays the image and the axis triad out on the page, for the screen and for
        export, and holds the selection; ``photo_export`` writes the page as PDF, SVG, PNG or
        TIFF; ``PhotoModeDialog`` is the window. Figures use ``PAPER_COLOURS`` in both themes.
+       ``PhotoFigure`` is all of that for one figure, and ``photo_codec`` writes it into a
+       ``Photo``, a record of the document. ``PhotoAlbumController`` keeps photos and runs
+       the ``Photo album`` page; a structure viewer finds it with ``album_of``, from any
+       page or dialog of the project window. ``ProjectService.save_photo`` writes one photo
+       and nothing else, once a project that opening upgraded has been saved whole. A window that stays open beside other pages names its page in
+       ``PAGE_ROUTE_PROPERTY``. Thumbnails are files in ``photos/<id>/``, which
+       only ``services.photos`` writes and deletes.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):
        each viewer registered with ``hold_viewer`` is shut down once, when the

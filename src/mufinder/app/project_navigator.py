@@ -1,7 +1,7 @@
 """The project navigator: the panel of workflow pages beside the page shown.
 
 ``ProjectNavigator`` is the panel: the project's name over a flat list. The
-list starts with ``Project Home`` and ``Journal``, then each phase of the
+list starts with ``Project Home``, ``Journal`` and ``Photo album``, then each phase of the
 workflow (``STAGE_PHASES``) as a heading over its stages, the stages of a group
 one step in under the group's row, and each stage's saved workspaces and
 comparison tables one step in under it. Every stage and group row carries a
@@ -68,6 +68,7 @@ from mufinder.app.theme import (
     navigator_row_font,
 )
 from mufinder.domain.routes import (
+    PHOTO_ALBUM_ROUTE,
     comparison_route,
     comparison_table_id_from_route,
     relaxation_analysis_workspace_id_from_route,
@@ -178,6 +179,7 @@ def navigator_rows(
     rows = [
         NavigatorRow(RowKind.SHELL, "Project Home", PROJECT_HOME_ROUTE),
         NavigatorRow(RowKind.SHELL, "Journal", JOURNAL_ROUTE),
+        NavigatorRow(RowKind.SHELL, "Photo album", PHOTO_ALBUM_ROUTE),
     ]
 
     def add_stage(key: str, indent: int) -> None:
@@ -348,6 +350,8 @@ def _row_icon(row: NavigatorRow):
         return icon("project_home")
     if row.route == JOURNAL_ROUTE:
         return icon("journal")
+    if row.route == PHOTO_ALBUM_ROUTE:
+        return icon("photo_mode")
     if row.status is StageStatus.COMPLETE:
         return workflow_stage_icon("completed")
     if row.status is StageStatus.IN_PROGRESS:

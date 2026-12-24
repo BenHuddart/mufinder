@@ -103,6 +103,7 @@ from mufinder.app.theme import (
     use_square_top_table_corners,
 )
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option, set_screen_tab_order
+from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.science.lattice import minimum_image_delta
@@ -1788,6 +1789,8 @@ class UepAnalysisDialog(QDialog):
         field = UepField(source)
 
         super().__init__(parent)
+        # It stays open while the project window shows other pages.
+        self.setProperty(PAGE_ROUTE_PROPERTY, "uep")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle(f"UEP analysis - {source_job_label}")
         self.resize(clamped_size(self, 1180, 920))

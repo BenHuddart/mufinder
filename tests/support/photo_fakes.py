@@ -6,7 +6,15 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
-from mufinder.domain.photos import AtomKey, PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.domain.photos import (
+    AtomKey,
+    PhotoAtom,
+    PhotoCamera,
+    PhotoDrawing,
+    PhotoEdits,
+    PhotoFigure,
+    PhotoScene,
+)
 from mufinder.science.photo_scene import view_axes
 
 
@@ -51,3 +59,22 @@ class FakePhotoRenderer:
         image = QImage(width, height, QImage.Format.Format_RGBA8888_Premultiplied)
         image.fill(Qt.GlobalColor.transparent)
         return image
+
+
+def photo_figure(atoms=(), **parts) -> PhotoFigure:
+    """A figure of ``atoms`` in a 4 Å cube, seen down c on a page of one column's width."""
+
+    camera = PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (2.0, 2.0, 2.0), 8.0)
+    cell = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
+    return PhotoFigure(
+        PhotoScene(tuple(atoms) or (photo_atom("Fe", (2.0, 2.0, 2.0)),), cell),
+        **{
+            "edits": PhotoEdits(),
+            "camera": camera,
+            "first_camera": camera,
+            "page_mm": (86.0, 70.0),
+            "axes_side_mm": 18.0,
+            "axes_corner_mm": (2.0, 50.0),
+            **parts,
+        },
+    )

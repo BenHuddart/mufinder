@@ -1828,8 +1828,13 @@ class AtomicStructureViewer(QWidget):
 
     def _open_photo_mode(self) -> None:
         # Imported here because Photo mode draws with this module's light.
+        from mufinder.app.photo_album_controller import album_of
         from mufinder.app.photo_mode_dialog import PhotoModeDialog
 
+        album = album_of(self)
+        if album is not None:
+            album.new(self.photo_scene(), self.photo_camera(), self)
+            return
         dialog = PhotoModeDialog(self.photo_scene(), self.photo_camera(), self.window())
         try:
             dialog.exec()

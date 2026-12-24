@@ -85,6 +85,7 @@ def test_every_navigator_page_has_the_shared_header_titled_as_its_row(
         "quantum_corrections",
         "energy_barriers",
         "provenance_log",
+        "photo_album",
     }
     places = {route: position for route, (_title, position, _gap) in seen.items()}
     assert set(places.values()) == {QPoint(margins.left(), margins.top())}, {

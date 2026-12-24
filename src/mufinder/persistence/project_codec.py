@@ -47,6 +47,7 @@ from mufinder.domain.models import (
     normalize_default_method,
     utc_now,
 )
+from mufinder.domain.photos import Photo
 from mufinder.persistence.codec import (
     float_or_none,
     float_triplet_or_none,
@@ -844,6 +845,22 @@ def provenance_from_dict(payload: dict[str, Any]) -> ProvenanceRecord:
 #: Decoder for each entity directory whose files load independently, keyed by
 #: directory name. Jobs are absent: :func:`jobs_in_creation_order` decodes them
 #: together with the provenance log.
+def photo_from_dict(payload: dict[str, Any]) -> Photo:
+    """Decode one photo of the album. Its figure is read only when the photo opens."""
+
+    figure = payload.get("figure")
+    created_at = parse_datetime(payload["created_at"])
+    return Photo(
+        id=UUID(payload["id"]),
+        name=_text(payload.get("name")),
+        figure=figure if isinstance(figure, dict) else {},
+        source_name=_text(payload.get("source_name")),
+        source_route=_text(payload.get("source_route")),
+        created_at=created_at,
+        modified_at=parse_datetime(payload.get("modified_at")) or created_at,
+    )
+
+
 ENTITY_DECODERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "structures": structure_from_dict,
     "sites": site_from_dict,
@@ -857,4 +874,5 @@ ENTITY_DECODERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "magnetic_structures": magnetic_structure_from_dict,
     "magnetic_samples": magnetic_sample_from_dict,
     "magnetic_field_rows": magnetic_field_row_from_dict,
+    "photos": photo_from_dict,
 }

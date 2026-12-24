@@ -1193,10 +1193,14 @@ def staged_window(project_with_host, qapp):
 
     from tests.app.test_accessible_names import _stage_rows
     from tests.app.test_job_dashboard_tray import WINDOW_SIZE
+    from mufinder.services.photos import new_photo
     from tests.support.dashboard import add_dashboard_job
+    from tests.support.photo_fakes import photo_figure
 
     window, service, document = project_with_host
     _stage_rows(window, document)
+    photo = new_photo("Sites", photo_figure())
+    document.photos[photo.id] = photo
     for index, status in enumerate(("failed", "running", "completed")):
         add_dashboard_job(service, document, f"keyboard_{index}", status)
     window._refresh_jobs_table()

@@ -20,6 +20,7 @@ from mufinder.app.project_navigator import (
 )
 from mufinder.domain.models import ComparisonTable
 from mufinder.domain.routes import (
+    PHOTO_ALBUM_ROUTE,
     comparison_route,
     relaxation_analysis_workspace_route,
 )
@@ -35,6 +36,7 @@ from tests.support.structures import add_relaxed_host, host_structure
 FRESH_ROWS = [
     (0, "Project Home"),
     (0, "Journal"),
+    (0, "Photo album"),
     (0, "Prepare"),
     (0, "Host Structure"),
     (0, "Convergence Testing"),
@@ -111,7 +113,8 @@ def test_a_fresh_project_lists_home_journal_and_the_phases_in_order(
         "Find sites",
         "Interpret",
     ]
-    assert [row.route for row in rows[:2]] == [PROJECT_HOME_ROUTE, JOURNAL_ROUTE]
+    first = [PROJECT_HOME_ROUTE, JOURNAL_ROUTE, PHOTO_ALBUM_ROUTE]
+    assert [row.route for row in rows[:3]] == first
     assert all(row.status is StageStatus.NOT_STARTED for row in rows if row.kind is RowKind.STAGE)
     assert navigator.current_route() == PROJECT_HOME_ROUTE
     assert navigator.active_route() is None
@@ -204,18 +207,18 @@ def test_headings_cannot_be_selected_and_the_arrow_keys_step_over_them(
     navigator: ProjectNavigator,
 ) -> None:
     _shown(navigator)
-    heading = navigator.view.model().index(2, 0)
+    heading = navigator.view.model().index(3, 0)
     assert heading.data() == "Prepare"
     assert not heading.flags() & Qt.ItemFlag.ItemIsSelectable
     assert not heading.flags() & Qt.ItemFlag.ItemIsEnabled
     announced = _announcements(navigator)
     navigator.focus_list()
 
-    QTest.keyClick(navigator.view, Qt.Key.Key_Down)
-    QTest.keyClick(navigator.view, Qt.Key.Key_Down)
+    for _press in range(3):
+        QTest.keyClick(navigator.view, Qt.Key.Key_Down)
     assert navigator.current_route() == "host_structure"
     QTest.keyClick(navigator.view, Qt.Key.Key_Up)
-    assert navigator.current_route() == JOURNAL_ROUTE
+    assert navigator.current_route() == PHOTO_ALBUM_ROUTE
 
     navigator.set_current_route("pristine_relaxation")
     QTest.keyClick(navigator.view, Qt.Key.Key_Down)
@@ -229,8 +232,9 @@ def test_headings_cannot_be_selected_and_the_arrow_keys_step_over_them(
 
     assert announced == [
         JOURNAL_ROUTE,
+        PHOTO_ALBUM_ROUTE,
         "host_structure",
-        JOURNAL_ROUTE,
+        PHOTO_ALBUM_ROUTE,
         "uep",
         "pristine_relaxation",
         "energy_barriers",
@@ -244,7 +248,7 @@ def test_clicking_a_heading_or_below_the_rows_changes_nothing(
     _shown(navigator)
     announced = _announcements(navigator)
     view = navigator.view
-    heading = view.model().index(2, 0)
+    heading = view.model().index(3, 0)
     last = view.visualRect(view.model().index(view.model().rowCount() - 1, 0))
 
     for point in (view.visualRect(heading).center(), last.center() + last.height() * QPoint(0, 2)):

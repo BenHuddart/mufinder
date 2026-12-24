@@ -41,9 +41,9 @@ StyleT = TypeVar("StyleT", AtomStyle, BondStyle)
 class PhotoEditor:
     """The edits made to one scene, each a step that ``undo`` takes back."""
 
-    def __init__(self, scene: PhotoScene) -> None:
+    def __init__(self, scene: PhotoScene, edits: PhotoEdits | None = None) -> None:
         self.scene = scene
-        self.edits = PhotoEdits(show_cell=scene.show_cell, show_bonds=scene.show_bonds)
+        self.edits = edits or PhotoEdits(show_cell=scene.show_cell, show_bonds=scene.show_bonds)
         self._undone: list[PhotoEdits] = []
         self._done: list[PhotoEdits] = []
         self._drawn: tuple[PhotoEdits, PhotoDrawing] | None = None

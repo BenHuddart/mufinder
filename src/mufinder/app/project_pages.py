@@ -28,11 +28,20 @@ from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.muon_sites_summary_widget import MuonSitesSummaryWidget
 from mufinder.app.page_layout import PageStack
+from mufinder.app.page_registry import PageRegistry
+from mufinder.app.photo_album_controller import (
+    PhotoAlbumController,
+    PhotoAlbumDeps,
+    page_route_of,
+)
+from mufinder.app.photo_album_page import PhotoAlbumPage
 from mufinder.app.polarisation_controller import (
     MagneticFieldsPage,
     PolarisationController,
     PolarisationControllerDeps,
+    register_lazy_magnetic_fields_routes,
 )
+from mufinder.app.project_navigator import ProjectNavigator
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip, ProjectDefaultsSummary
 from mufinder.app.quantum_corrections_widget import QuantumCorrectionsWidget
 from mufinder.app.relaxation_widget import PristineRelaxationWidget
@@ -157,6 +166,10 @@ class ProjectPages:
     hyperfine_coupling: HyperfineCouplingWidget | None = field(init=False, default=None)
     magnetic: MagneticFieldsPage | None = field(init=False, default=None)
     quantum_corrections: QuantumCorrectionsWidget | None = field(init=False, default=None)
+    photo_album: PhotoAlbumController = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.photo_album = self._build_photo_album()
 
     def _slot_widget(self, slot: str) -> QWidget | None:
         if slot == "magnetic":
@@ -456,6 +469,8 @@ class ProjectPages:
     def restore_built_workflow_forms(self, document: ProjectDocument) -> None:
         """Restore form state and defaults on already-built workflow pages for ``document``."""
 
+        self.photo_album.refresh()
+
         if self.pristine_relaxation is not None:
             self.pristine_relaxation.set_runtime_states({})
             self.refresh_workflow_defaults(self.pristine_relaxation)
@@ -616,6 +631,38 @@ class ProjectPages:
         self.magnetic = MagneticFieldsPage(view, fields, polarisation)
         self.refresh_magnetic()
         return self.magnetic
+
+    def _build_photo_album(self) -> PhotoAlbumController:
+        def page_of(viewer: QWidget) -> tuple[str, str]:
+            navigator = self.parent.findChild(ProjectNavigator)
+            # A window can stay open while the user looks at another page.
+            route = page_route_of(viewer) or (navigator and navigator.active_route())
+            row = navigator.row(route) if route else None
+            return (row.label, route) if row is not None and route else ("", "")
+
+        return PhotoAlbumController(
+            PhotoAlbumDeps(
+                document=self.context.document,
+                window=self.parent,
+                save_photo=lambda *photo: self.context.project_service.save_photo(*photo),
+                show_status=self.context.status_message,
+                page_of=page_of,
+                show_page=self.show_page,
+                # After the journal, as in the navigator.
+                build_page=self._add_photo_album_page,
+            )
+        )
+
+    def _add_photo_album_page(self) -> PhotoAlbumPage:
+        page = self.stack.add_page(PhotoAlbumPage)
+        self.order_before_dashboard(page)
+        return page
+
+    def register_routes(self, registry: PageRegistry) -> None:
+        """Register the pages whose controllers are built here."""
+
+        register_lazy_magnetic_fields_routes(registry, self.magnetic_page)
+        self.photo_album.register(registry)
 
     def refresh_magnetic(self) -> None:
         if self.magnetic is not None:
