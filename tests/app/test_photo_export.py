@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 import re
 
+from PIL import Image
 import pytest
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QPushButton
 
 from mufinder.app import photo_export
 from mufinder.app.export_dialogs import PDF_FORMAT, PNG_FORMAT, SVG_FORMAT, TIFF_FORMAT
@@ -44,14 +45,26 @@ def canvas(qapp):
 def test_an_image_has_its_resolution_and_a_clear_or_white_page(canvas, tmp_path, fmt, dpi) -> None:
     path = tmp_path / f"figure{fmt.suffix}"
     write_figure(canvas, path, FigureExport(fmt, dpi))
-    image = QImage(str(path))
-    assert (image.width(), image.height()) == (round(86 * dpi / 25.4), round(70 * dpi / 25.4))
-    assert image.dotsPerMeterX() == pytest.approx(dpi / 0.0254, abs=2)
-    assert image.pixelColor(image.width() - 5, 5).alpha() == 0
+    with Image.open(path) as image:
+        assert image.size == (round(86 * dpi / 25.4), round(70 * dpi / 25.4))
+        assert image.info["dpi"] == pytest.approx((dpi, dpi), abs=0.1)
+        corner = (image.width - 5, 5)
+        assert image.convert("RGBA").getpixel(corner)[3] == 0
 
     write_figure(canvas, path, FigureExport(fmt, dpi, white=True))
-    corner = QImage(str(path)).pixelColor(image.width() - 5, 5)
-    assert (corner.alpha(), corner.name()) == (255, "#ffffff")
+    with Image.open(path) as image:
+        assert image.convert("RGBA").getpixel(corner) == (255, 255, 255, 255)
+
+
+def test_a_tiff_has_the_colours_of_a_png(canvas, tmp_path) -> None:
+    pictures = []
+    for fmt in (PNG_FORMAT, TIFF_FORMAT):
+        path = tmp_path / f"figure{fmt.suffix}"
+        write_figure(canvas, path, FigureExport(fmt, 300))
+        with Image.open(path) as image:
+            pictures.append(image.convert("RGBA").tobytes())
+    assert pictures[0] == pictures[1]
+    assert len(set(pictures[0])) > 1
 
 
 def test_an_svg_has_the_page_s_size_and_text_that_stays_text(canvas, tmp_path) -> None:
@@ -178,18 +191,24 @@ def test_a_disk_that_fills_up_is_told_of_and_keeps_the_earlier_file(
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_progress_shows_at_once_when_a_figure_is_drawn_in_pieces(
-    canvas, answers, monkeypatch
+def test_a_figure_drawn_in_pieces_can_be_cancelled_from_the_first(
+    canvas, answers, monkeypatch, tmp_path
 ) -> None:
-    showing = []
+    drawn = []
 
     def draw(_canvas, _path, _choice, progress) -> None:
         for done in range(3):
+            if done == 1:
+                (dialog,) = canvas.findChildren(photo_export.QProgressDialog)
+                assert dialog.isVisible()
+                (cancel,) = dialog.findChildren(QPushButton)
+                # As a click arrives: it waits for the application to look at its events.
+                QTimer.singleShot(0, cancel.click)
             progress(done, 2)
-            (dialog,) = canvas.findChildren(photo_export.QProgressDialog)
-            showing.append(dialog.isVisible())
+            drawn.append(done)
 
     monkeypatch.setattr(photo_export, "write_figure", draw)
     canvas.show()
     export_figure(canvas, canvas, FigureExport(PNG_FORMAT, 300))
-    assert showing == [True] * 3
+    assert drawn == [0]
+    assert answers == []

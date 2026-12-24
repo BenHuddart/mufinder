@@ -8,11 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image
 from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSaveFile, QSize, QSizeF, Qt
-from PySide6.QtGui import QColor, QImage, QImageWriter, QPageSize, QPainter, QPdfWriter
+from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPdfWriter
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -91,11 +94,10 @@ def write_figure(
     made.open(QIODevice.OpenModeFlag.ReadWrite)
     if export.fmt in _VECTOR:
         written = _write_vectors(canvas, made, path.stem, export, image, paper)
+    elif export.fmt is TIFF_FORMAT:
+        written = made.write(_tiff(image, export.dpi)) > 0
     else:
-        writer = QImageWriter(made, export.fmt.name.lower().encode())
-        if export.fmt is TIFF_FORMAT:
-            writer.setCompression(_TIFF_LZW)
-        written = writer.write(image)
+        written = image.save(made, "PNG")
     if not written:
         raise OSError("the figure could not be made")
     # An earlier file is replaced only once all of the new one is on the disk.
@@ -140,9 +142,24 @@ def _write_vectors(
     return painter.end()
 
 
+def _tiff(image: QImage, dpi: int) -> bytes:
+    """``image`` as a TIFF file.
+
+    Qt's own writer needs a system library that some Linux computers do not have.
+    """
+
+    pixels = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    size = (pixels.width(), pixels.height())
+    picture = Image.frombuffer(
+        "RGBA", size, pixels.constBits(), "raw", "RGBA", pixels.bytesPerLine(), 1
+    )
+    file = BytesIO()
+    # Its compression loses nothing, and every reader knows it.
+    picture.save(file, "TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
+    return file.getvalue()
+
+
 _PDF_DPI = 1200
-#: Qt's number for compression that loses nothing and that every reader knows.
-_TIFF_LZW = 1
 
 
 def _pdf(file: QIODevice, title: str, page_mm: tuple[float, float]) -> QPdfWriter:
@@ -277,8 +294,9 @@ def export_figure(
         waiting.setMaximum(of)
         # From the first piece on. A figure drawn in one tells of no progress and shows none.
         waiting.show()
-        # This also lets Cancel be pressed.
         waiting.setValue(done)
+        # Lets Cancel be pressed; ``setValue`` may leave that until some seconds have passed.
+        QApplication.processEvents()
         if waiting.wasCanceled():
             raise ExportCancelled
 
