@@ -198,3 +198,61 @@ def test_an_export_that_cannot_be_written_says_so(dialog, monkeypatch, tmp_path)
 def test_closing_releases_the_renderer(dialog) -> None:
     dialog._close.click()
     assert dialog._held_viewers[0].shut_down
+
+
+def test_the_legend_toggle_and_the_panel_agree(dialog) -> None:
+    dialog._legend.click()
+    assert dialog._text_panel.show_legend.isChecked()
+    assert [entry.name for entry in dialog._canvas._notes.legend] == ["Fe", "O"]
+    dialog._text_panel.show_legend.click()
+    assert not dialog._legend.isChecked()
+    dialog._undo.click()
+    assert dialog._legend.isChecked()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+def test_labels_are_put_beside_atoms_moved_and_removed(dialog, monkeypatch, key) -> None:
+    canvas, panel = dialog._canvas, dialog._text_panel
+    assert not panel.label_atoms.isEnabled()
+    canvas.select([_FE.key, _O.key])
+    panel.label_atoms.click()
+    assert canvas.selected_labels() == {1, 2}
+    assert canvas.selected_atoms() == frozenset()
+    assert dialog._tabs.currentIndex() == 1
+    labels = dialog._editor.edits.notes.labels
+    assert [(label.text, label.atom) for label in labels.values()] == [
+        (None, _FE.key),
+        (None, _O.key),
+    ]
+    right, up = labels[1].place
+    assert (right, up) > (0.0, 0.0)
+
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key.Key_Left)
+    assert dialog._editor.edits.notes.labels[1].place[0] == pytest.approx(right - 0.5)
+
+    asked = []
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda *args, **_kwargs: asked.append(args) or len(asked) > 1,
+    )
+    QTest.keyClick(canvas, key)
+    assert len(dialog._editor.edits.notes.labels) == 2
+    QTest.keyClick(canvas, key)
+    assert dialog._editor.edits.notes.labels == {}
+    assert dialog._editor.edits.hidden_atoms == frozenset()
+    dialog._undo.click()
+    assert set(canvas._note_items) == {1, 2}
+
+
+def test_a_double_click_opens_a_label_s_text(dialog) -> None:
+    canvas, panel = dialog._canvas, dialog._text_panel
+    panel.add_text.click()
+    dialog._tabs.setCurrentIndex(0)
+    canvas.select_labels([])
+    at = canvas.mapFromScene(canvas._note_items[1].box().center())
+    QTest.mouseDClick(canvas.viewport(), Qt.MouseButton.LeftButton, pos=at)
+    assert dialog._tabs.currentIndex() == 1
+    assert panel.label_text.line.selectedText() == "Text"
+    _type(panel.label_text.line, "(a)")
+    assert canvas._notes.labels[1].text == "(a)"

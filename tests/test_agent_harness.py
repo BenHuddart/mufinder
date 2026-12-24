@@ -4404,6 +4404,10 @@ JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
         "A row's Resubmit… button sets its own enabled state and tooltip, from the rule "
         "and reason its menu entry uses (action_applies, resubmit_blocked_reason).",
     ),
+    "app/photo_text_panel.py": (
+        frozenset({"PhotoTextPanel.__init__: QMenu("}),
+        "The Align button of Photo mode opens a menu of edges. It belongs to no table.",
+    ),
     "app/project_navigator.py": (
         frozenset(
             {

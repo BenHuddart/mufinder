@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from mufinder.domain.photos import ONE_CELL, AtomStyle, BondStyle, PhotoScene
+from mufinder.domain.photos import (
+    ONE_CELL,
+    AtomStyle,
+    BondStyle,
+    PhotoLabel,
+    PhotoLegend,
+    PhotoScene,
+)
 from mufinder.services import photo_editing
 from mufinder.services.photo_editing import PhotoEditor
 from tests.support.photo_fakes import photo_atom
@@ -142,12 +149,71 @@ def test_undistorted_atoms_follow_their_species_and_can_differ_from_it() -> None
     assert drawn()[_O1.key.name].radius == 0.8
 
 
-def test_amending_belongs_to_the_step_before_it() -> None:
+def test_following_is_one_step_until_it_stops_or_something_else_changes() -> None:
     editor = PhotoEditor(_SCENE)
-    first = editor.edits
-    editor.change(undistorted_opacity=0.3)
-    editor.amend(undistorted_opacity=0.4)
-    assert editor.drawing() is editor.drawing()
-    assert editor.edits.undistorted_opacity == 0.4
+    opacities = []
+    for stop, value in ((False, 0.3), (False, 0.4), (True, 0.5), (False, 0.6)):
+        if stop:
+            editor.stop_following()
+        editor.follow("opacity", undistorted_opacity=value)
+    editor.change(show_cell=False)
+    editor.follow("opacity", undistorted_opacity=0.7)
+    editor.follow("another", undistorted_opacity=0.8)
+    while editor.can_undo():
+        opacities.append(editor.edits.undistorted_opacity)
+        editor.undo()
+    assert opacities == [0.8, 0.7, 0.6, 0.6, 0.4]
+    assert editor.edits.undistorted_opacity == 0.26
+
+
+def test_text_is_edited_in_steps_without_looking_for_the_bonds_again() -> None:
+    editor = PhotoEditor(_SCENE)
+    drawn = editor.drawing()
+    first, second = editor.add_labels([PhotoLabel("a"), PhotoLabel(None, (1.0, 2.0), _O1.key)])
+    editor.change_labels([first, second], bold=True)
+    editor.place_notes({second: (3.0, 4.0)}, (0.5, 0.5))
+    editor.place_notes({second: (5.0, 4.0)}, held=True)
+    labels = editor.edits.notes.labels
+    assert (labels[first].place, labels[second].place) == ((0.5, 0.5), (5.0, 4.0))
+    assert editor.drawing() is drawn
+
     editor.undo()
-    assert editor.edits == first
+    assert editor.edits.notes.labels[second].place == (1.0, 2.0)
+    assert editor.edits.notes.legend.place == PhotoLegend().place
+    editor.remove_labels([second])
+    assert editor.add_labels([PhotoLabel("b")]) == [second]
+    editor.undo()
+    editor.undo()
+    assert set(editor.edits.notes.labels) == {first, second}
+
+
+def test_the_legend_is_named_and_ordered() -> None:
+    editor = PhotoEditor(_SCENE)
+    editor.name_kind("O", "O^{2-}")
+    editor.name_kind("Fe", "Fe")
+    assert editor.edits.notes.names == {"O": "O^{2-}"}
+    editor.name_kind("O", " ")
+    assert editor.edits.notes.names == {}
+    editor.move_in_legend("O", -1)
+    assert editor.edits.notes.legend.order == ("O", "Fe")
+    before = editor.edits
+    editor.move_in_legend("O", -1)
+    assert editor.edits is before
+    editor.move_in_legend("O", 1)
+    assert editor.edits.notes.legend.order == ("Fe", "O")
+
+
+def test_labels_that_leave_the_legend_each_keep_their_own_name() -> None:
+    editor = PhotoEditor(_SCENE)
+    numbers = editor.add_labels(
+        [PhotoLabel(None, atom=_FE.key), PhotoLabel(None, atom=_O1.key), PhotoLabel("own")]
+    )
+    editor.name_kind("O", "O^{2-}")
+    texts = lambda: [label.text for label in editor.edits.notes.labels.values()]  # noqa: E731
+    editor.follow_legend(numbers, False)
+    assert texts() == ["Fe", "O^{2-}", "own"]
+    editor.undo()
+    assert texts() == [None, None, "own"]
+    editor.redo()
+    editor.follow_legend(numbers[:2], True)
+    assert texts() == [None, None, "own"]

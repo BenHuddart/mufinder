@@ -16,14 +16,18 @@ from mufinder.domain.photos import (
     AtomPair,
     AtomStyle,
     BondStyle,
+    DrawnNotes,
     Pair,
     PhotoDrawing,
     PhotoEdits,
+    PhotoLabel,
+    PhotoNotes,
     PhotoScene,
     pair_of,
 )
 from mufinder.science.photo_scene import drawing
 from mufinder.science.photo_contents import count_within
+from mufinder.science.photo_labels import default_name, drawn_notes, kinds_in_order, name_of
 
 #: How far from the home cell a figure may reach along an axis, in cells.
 FARTHEST_CELL = 10.0
@@ -43,13 +47,22 @@ class PhotoEditor:
         self._undone: list[PhotoEdits] = []
         self._done: list[PhotoEdits] = []
         self._drawn: tuple[PhotoEdits, PhotoDrawing] | None = None
+        # What the last ``follow`` was called, and the edits it left.
+        self._followed: tuple[str, PhotoEdits] | None = None
 
     def drawing(self) -> PhotoDrawing:
         """What the figure draws now."""
 
-        if self._drawn is None or self._drawn[0] is not self.edits:
-            self._drawn = (self.edits, drawing(self.scene, self.edits))
+        # Text is drawn by itself, and changing it does not look for the bonds again.
+        edits = replace(self.edits, notes=PhotoNotes())
+        if self._drawn is None or self._drawn[0] != edits:
+            self._drawn = (edits, drawing(self.scene, edits))
         return self._drawn[1]
+
+    def drawn_notes(self) -> DrawnNotes:
+        """The text the figure draws now."""
+
+        return drawn_notes(self.scene, self.edits, self.drawing())
 
     def can_undo(self) -> bool:
         return bool(self._done)
@@ -76,10 +89,25 @@ class PhotoEditor:
             self._undone.clear()
             self.edits = edits
 
-    def amend(self, **parts: object) -> None:
-        """Set parts of the edits within the last step, as while a slider is dragged."""
+    def follow(self, what: str, **parts: object) -> None:
+        """As ``change``, but one step with the last ``follow`` of the same ``what``.
 
-        self.edits = replace(self.edits, **parts)
+        It is for a slider being dragged or an arrow key held down. A step ends with
+        ``stop_following``, or with any other change.
+        """
+
+        if self._followed is not None and (
+            self._followed[0] == what and self._followed[1] is self.edits
+        ):
+            self.edits = replace(self.edits, **parts)
+        else:
+            self.change(**parts)
+        self._followed = (what, self.edits)
+
+    def stop_following(self) -> None:
+        """Let the next ``follow`` begin a step of its own."""
+
+        self._followed = None
 
     def set_low(self, axis: int, low: float) -> None:
         """Start the range shown along an axis at ``low``, moved whole if it would be none."""
@@ -154,6 +182,88 @@ class PhotoEditor:
             hidden_atoms=self.edits.hidden_atoms.difference(atoms),
             hidden_bonds=self.edits.hidden_bonds.difference(pair_of(*keys) for keys in bonds),
         )
+
+    # -- The figure's text -----------------------------------------------------------
+
+    def change_notes(self, **parts: object) -> None:
+        """Set parts of the figure's text."""
+
+        self.change(notes=replace(self.edits.notes, **parts))
+
+    def change_legend(self, **parts: object) -> None:
+        self.change_notes(legend=replace(self.edits.notes.legend, **parts))
+
+    def name_kind(self, kind: str, name: str) -> None:
+        """Name a kind of atom in the legend and its labels; an empty name is the default."""
+
+        names = {key: text for key, text in self.edits.notes.names.items() if key != kind}
+        if name.strip() and name != default_name(kind):
+            names[kind] = name
+        self.change_notes(names=names)
+
+    def move_in_legend(self, kind: str, by: int) -> None:
+        """Move a kind of atom up or down the legend, past others that are drawn."""
+
+        kinds = kinds_in_order(self.scene, self.edits)
+        drawn = {atom.styled_as for atom in self.drawing().atoms}
+        others = [place for place, other in enumerate(kinds) if other in drawn or other == kind]
+        at = others.index(kinds.index(kind))
+        if 0 <= at + by < len(others):
+            kinds.insert(others[at + by], kinds.pop(others[at]))
+            self.change_legend(order=tuple(kinds))
+
+    def add_labels(self, labels: Iterable[PhotoLabel]) -> list[int]:
+        """Put new labels on the figure in one step, and return their numbers."""
+
+        kept = self.edits.notes.labels
+        numbered = dict(enumerate(labels, start=max(kept, default=0) + 1))
+        self.change_notes(labels={**kept, **numbered})
+        return list(numbered)
+
+    def change_labels(self, numbers: Iterable[int], **parts: object) -> None:
+        """Set parts of the labels given."""
+
+        labels = self.edits.notes.labels
+        changed = {number: replace(labels[number], **parts) for number in numbers}
+        self.change_notes(labels={**labels, **changed})
+
+    def follow_legend(self, numbers: Iterable[int], follow: bool) -> None:
+        """Let atoms' labels say what the legend does, or keep what each says now as its own."""
+
+        labels = self.edits.notes.labels
+        drawn = {atom.key.name: atom.styled_as for atom in self.scene.atoms}
+        changed = {}
+        for number in numbers:
+            label = labels[number]
+            if follow:
+                changed[number] = replace(label, text=None)
+            elif label.text is None and label.atom is not None:
+                name = name_of(drawn[label.atom.name], self.edits)
+                changed[number] = replace(label, text=name)
+        self.change_notes(labels={**labels, **changed})
+
+    def remove_labels(self, numbers: Collection[int]) -> None:
+        self.change_notes(labels=_without(self.edits.notes.labels, numbers))
+
+    def place_notes(
+        self,
+        labels: Mapping[int, tuple[float, float]],
+        legend: tuple[float, float] | None = None,
+        *,
+        held: bool = False,
+    ) -> None:
+        """Move labels, and the legend if it has a place. Moves ``held`` on are one step."""
+
+        notes = self.edits.notes
+        moved = {n: replace(notes.labels[n], place=place) for n, place in labels.items()}
+        notes = replace(
+            notes,
+            labels={**notes.labels, **moved},
+            legend=notes.legend if legend is None else replace(notes.legend, place=legend),
+        )
+        if not held:
+            self.stop_following()
+        self.follow("moving text", notes=notes)
 
 
 def _restyled(

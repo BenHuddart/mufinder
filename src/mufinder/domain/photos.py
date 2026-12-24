@@ -41,6 +41,8 @@ AtomPair = tuple[AtomKey, AtomKey]
 _EndT = TypeVar("_EndT", str, AtomKey)
 #: The width of the cell's edges on the page.
 CELL_LINE_PT = 0.5
+#: The size a figure's text starts at.
+TEXT_PT = 8.0
 #: How opaque undistorted atoms are, as in the displacement view.
 UNDISTORTED_OPACITY = 0.26
 #: The least an atom must have moved, in Å, for its undistorted position to show. One that
@@ -120,6 +122,61 @@ class BondStyle:
 
 
 @dataclass(frozen=True, slots=True)
+class PhotoLabel:
+    """A line of text on the page, by itself or beside the ``atom`` it follows.
+
+    ``place`` is, for a label by itself, how far along the page's free width and height it
+    lies, from 0 to 1: 0 is against the left or top edge and 1 against the right or bottom
+    one. For a label of an atom it is the mm right of and above the atom that the text's
+    middle is drawn at.
+
+    ``text`` is markup (:mod:`mufinder.domain.figure_text`); ``None`` is the name its atom's
+    kind has in the legend. ``size_pt`` is ``None`` for the figure's own size. The colour is
+    the atom's with ``like_atom``, else ``color``, or black where that is ``None``.
+    ``arrow`` draws one from the text to the atom.
+    """
+
+    text: str | None
+    place: tuple[float, float] = (0.5, 0.5)
+    atom: AtomKey | None = None
+    size_pt: float | None = None
+    bold: bool = False
+    color: Vector | None = None
+    like_atom: bool = False
+    arrow: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoLegend:
+    """A sphere and a name for each kind of atom drawn, one below another or ``across``.
+
+    ``order`` lists the kinds that come first; the rest follow in the scene's order.
+    ``place`` is as for a label by itself.
+    """
+
+    shown: bool = False
+    across: bool = False
+    place: tuple[float, float] = (0.97, 0.03)
+    order: tuple[str, ...] = ()
+    left_out: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoNotes:
+    """All the text of a figure. ``names`` holds the kinds of atom named by the user.
+
+    ``font`` is a family, or empty for the default one. ``labels`` go by a number of their
+    own.
+    """
+
+    font: str = ""
+    size_pt: float = TEXT_PT
+    names: Mapping[str, str] = field(default_factory=dict)
+    legend: PhotoLegend = PhotoLegend()
+    labels: Mapping[int, PhotoLabel] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class PhotoEdits:
     """What a figure changes about its scene.
 
@@ -143,6 +200,7 @@ class PhotoEdits:
     cell_line_pt: float = CELL_LINE_PT
     cell_color: Vector | None = None
     glossy: bool = False
+    notes: PhotoNotes = PhotoNotes()
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +233,44 @@ class PhotoDrawing:
     boundary: Boundary = ONE_CELL
     across: AcrossBoundary = "stop"
     endless: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LegendEntry:
+    """A kind of atom in the legend, named in markup and drawn as its atoms are."""
+
+    kind: str
+    name: str
+    color: Vector
+    radius: float
+    opacity: float
+    shape: PhotoShape
+
+
+@dataclass(frozen=True, slots=True)
+class DrawnLabel:
+    """A label as it is drawn: its text, size and colour settled. ``color`` ``None`` is black."""
+
+    text: str
+    place: tuple[float, float]
+    atom: PhotoAtom | None
+    size_pt: float
+    bold: bool
+    color: Vector | None
+    arrow: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DrawnNotes:
+    """The text a figure draws. ``legend`` has no entries when it does not show."""
+
+    font: str = ""
+    size_pt: float = TEXT_PT
+    legend: tuple[LegendEntry, ...] = ()
+    legend_across: bool = False
+    legend_place: tuple[float, float] = (0.97, 0.03)
+    glossy: bool = False
+    labels: Mapping[int, DrawnLabel] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

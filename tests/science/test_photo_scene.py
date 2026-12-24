@@ -22,6 +22,7 @@ from mufinder.science.photo_scene import (
     bonded_groups,
     default_longest,
     drawing,
+    edge_of,
     fitted,
     looking_along,
     looking_from,
@@ -271,3 +272,20 @@ def test_moving_and_zooming_follow_the_page() -> None:
     closer = zoomed(camera, 1.5, *before)
     assert closer.mm_per_ang == pytest.approx(15.0)
     assert _on_page(closer, point) == pytest.approx(before)
+
+
+@pytest.mark.parametrize("direction", [(0.0, 0.0, 1.0), (1.0, 1.0, 0.0), (0.3, -0.5, 0.8)])
+def test_an_outline_is_where_a_click_starts_to_miss(direction) -> None:
+    diamond = photo_atom("", (0.0, 0.0, 0.0), radius=2.0, shape="diamond")
+    drawn = PhotoDrawing((diamond,), (), _CUBE)
+    camera = replace(
+        looking_from(direction, (0.1, 1.0, 0.2)), focus=(0.0, 0.0, 0.0), mm_per_ang=1.0
+    )
+    for angle in np.radians(range(0, 360, 25)):
+        right, up = np.cos(angle), np.sin(angle)
+        edge = edge_of(diamond, camera, 3.0 * right, 3.0 * up)
+        inside, outside = 0.999 * edge, 1.001 * edge
+        assert picked(drawn, camera, inside * right, inside * up, 0.0) is diamond
+        assert picked(drawn, camera, outside * right, outside * up, 0.0) is None
+    ball = photo_atom("", (0.0, 0.0, 0.0), radius=2.0)
+    assert edge_of(ball, camera, 1.0, 1.0) == 2.0
