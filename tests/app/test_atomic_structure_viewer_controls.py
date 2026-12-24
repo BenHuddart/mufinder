@@ -136,7 +136,6 @@ def test_compact_chrome_hides_the_hint_and_selection_lines_only(qapp) -> None:
         viewer._show_spins,
         viewer._view_x_button,
         viewer._reset_view_button,
-        viewer._triad_canvas,
     ):
         assert control.isVisible()
     # Selecting still works and resizing still lays the viewer out; the lines stay hidden.

@@ -709,7 +709,7 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 #: counted. Pages move to the scales when they are next rebuilt: lower the count then.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
     "setContentsMargins": 43,
-    "setSpacing": 75,
+    "setSpacing": 74,
     "setPixelSize": 3,
 }
 

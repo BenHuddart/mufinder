@@ -15,7 +15,7 @@ from typing import Any, Literal
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 from ase.data.colors import jmol_colors
-from ase.neighborlist import NeighborList
+from ase.neighborlist import neighbor_list
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
@@ -132,17 +132,17 @@ class _ViewerLineOverlaySpec:
 
 
 @dataclass(frozen=True, slots=True)
-class _PyVistaBond:
-    """A bond between atoms ``atoms`` drawn from ``start`` to ``end``."""
+class _PyVistaBonds:
+    """Every bond to draw, one row each: ``atoms`` pairs joined from ``starts`` to ``ends``."""
 
-    atoms: tuple[int, int]
-    start: np.ndarray
-    end: np.ndarray
-    start_color: np.ndarray
-    end_color: np.ndarray
-    radius: float
-    start_radius: float
-    end_radius: float
+    atoms: np.ndarray
+    starts: np.ndarray
+    ends: np.ndarray
+    start_colors: np.ndarray
+    end_colors: np.ndarray
+    radii: np.ndarray
+    start_radii: np.ndarray
+    end_radii: np.ndarray
 
 
 class _AxesProxy:
@@ -297,7 +297,7 @@ def _unit_cell_geometry(cell: np.ndarray) -> tuple[np.ndarray, list[tuple[int, i
 
 
 def _renders_once(method):
-    """Run a viewer method as one batch, so its scene and triad draw at most once."""
+    """Run a viewer method as one batch, so its scene draws at most once."""
 
     @wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -591,6 +591,8 @@ _SPIN_ARROW_RESOLUTION = 18
 _SPIN_SHAFT_OPACITY = 0.88
 _SPIN_HEAD_OPACITY = 0.9
 _LINE_OVERLAY_ARROW_RESOLUTION = 20
+# Line overlays among the atoms are drawn at half their given width, on-top ones in full.
+_SCENE_LINE_WIDTH_SCALE = 0.5
 
 
 def _camera_state_from_vectors(
@@ -1087,39 +1089,34 @@ _BOND_COLOUR_STEP = 1e-3
 def _build_pyvista_bond_tube_mesh(
     pv,
     *,
-    bonds: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]],
+    starts: np.ndarray,
+    midpoints: np.ndarray,
+    ends: np.ndarray,
+    start_colors: np.ndarray,
+    end_colors: np.ndarray,
+    radii: np.ndarray,
 ):
-    """One open tube per ``(start, midpoint, end, start colour, end colour, radius)`` bond.
+    """One open tube per row, a bond from ``starts`` to ``ends``.
 
     Each bond is one tube, so its two halves share their rings and meet without a
-    seam; the half from ``start`` to ``midpoint`` is in the start colour and the
+    seam; the half from start to midpoint is in the start colour and the
     rest in the end colour, the colour changing over a step of
     ``2 * _BOND_COLOUR_STEP`` at the midpoint. Each tube keeps its own radius. The
     colour is the point array ``"rgb"``. ``None`` when there is nothing to draw.
     """
 
-    if not bonds:
+    count = len(starts)
+    if count == 0:
         return None
 
-    count = len(bonds)
-    starts = np.asarray([bond[0] for bond in bonds], dtype=float)
-    midpoints = np.asarray([bond[1] for bond in bonds], dtype=float)
-    ends = np.asarray([bond[2] for bond in bonds], dtype=float)
     lengths = np.linalg.norm(ends - starts, axis=1)
     axes = (ends - starts) / np.maximum(lengths, 1e-12)[:, None]
     step = np.minimum(_BOND_COLOUR_STEP, 0.25 * lengths)[:, None] * axes
-    points = np.empty((count, 4, 3), dtype=float)
-    points[:, 0] = starts
-    points[:, 1] = midpoints - step
-    points[:, 2] = midpoints + step
-    points[:, 3] = ends
+    points = np.stack([starts, midpoints - step, midpoints + step, ends], axis=1)
     lines = np.empty((count, 5), dtype=np.int64)
     lines[:, 0] = 4
     lines[:, 1:] = np.arange(4 * count).reshape(count, 4)
-    colours = np.empty((count, 4, 3), dtype=float)
-    colours[:, :2] = np.asarray([bond[3] for bond in bonds], dtype=float)[:, None, :]
-    colours[:, 2:] = np.asarray([bond[4] for bond in bonds], dtype=float)[:, None, :]
-    radii = np.maximum(np.asarray([bond[5] for bond in bonds], dtype=float), 1e-4)
+    colours = np.stack([start_colors, start_colors, end_colors, end_colors], axis=1)
 
     poly = pv.PolyData()
     poly.points = points.reshape(-1, 3)
@@ -1127,7 +1124,7 @@ def _build_pyvista_bond_tube_mesh(
     poly.point_data["rgb"] = np.asarray(
         np.clip(colours.reshape(-1, 3), 0.0, 1.0) * 255.0, dtype=np.uint8
     )
-    poly.point_data["tube_radius"] = np.repeat(radii, 4)
+    poly.point_data["tube_radius"] = np.repeat(np.maximum(radii, 1e-4), 4)
     # Open tubes: the outer ends lie inside the atom spheres.
     tubes = poly.tube(scalars="tube_radius", absolute=True, n_sides=18, capping=False)
     if tubes.n_cells == 0:
@@ -1137,29 +1134,27 @@ def _build_pyvista_bond_tube_mesh(
     return tubes
 
 
-def _trim_bond_segment_to_surfaces(
-    start: np.ndarray,
-    end: np.ndarray,
-    *,
-    start_radius: float,
-    end_radius: float,
-    margin: float = 0.06,
-) -> tuple[np.ndarray, np.ndarray] | None:
-    start_point = np.asarray(start, dtype=float)
-    end_point = np.asarray(end, dtype=float)
-    direction = end_point - start_point
-    length = float(np.linalg.norm(direction))
-    if length <= 1e-12:
-        return None
+#: How far inside each atom's surface a bond's end lies, as a share of the atom's radius.
+_BOND_SURFACE_MARGIN = 0.06
 
-    axis_dir = direction / length
-    trimmed_start = start_point + axis_dir * min(
-        float(start_radius) * (1.0 - margin), 0.45 * length
+
+def _trim_bonds_to_surfaces(bonds: _PyVistaBonds) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The rows of ``bonds`` with a length, and where each one's visible part starts and ends."""
+
+    vectors = bonds.ends - bonds.starts
+    lengths = np.linalg.norm(vectors, axis=1)
+    rows = np.flatnonzero(lengths > 1e-12)
+    lengths = lengths[rows]
+    directions = vectors[rows] / lengths[:, None]
+    # Under half the bond from each end, so the midpoint always stays visible.
+    inside = 1.0 - _BOND_SURFACE_MARGIN
+    start_trims = np.minimum(bonds.start_radii[rows] * inside, 0.45 * lengths)
+    end_trims = np.minimum(bonds.end_radii[rows] * inside, 0.45 * lengths)
+    return (
+        rows,
+        bonds.starts[rows] + directions * start_trims[:, None],
+        bonds.ends[rows] - directions * end_trims[:, None],
     )
-    trimmed_end = end_point - axis_dir * min(float(end_radius) * (1.0 - margin), 0.45 * length)
-    if float(np.linalg.norm(trimmed_end - trimmed_start)) <= 1e-8:
-        return None
-    return trimmed_start, trimmed_end
 
 
 def _pyvista_installed() -> bool:
@@ -1236,6 +1231,14 @@ def _configure_pyvista_vesta_style(
     except Exception:  # noqa: BLE001
         pass
 
+    plotter.add_light(_pyvista_camera_light(pv, light_direction))
+
+
+def _pyvista_camera_light(
+    pv, light_direction: np.ndarray | tuple[float, float, float] | list[float] | None
+):
+    """The scene's one light, from ``light_direction`` in camera coordinates."""
+
     direction = _coerce_light_direction(light_direction)
     light = pv.Light()
     light.set_camera_light()
@@ -1248,7 +1251,7 @@ def _configure_pyvista_vesta_style(
     light.ambient_color = (1.0, 1.0, 1.0)
     light.diffuse_color = (1.0, 1.0, 1.0)
     light.specular_color = (1.0, 1.0, 1.0)
-    plotter.add_light(light)
+    return light
 
 
 #: Whether a ``QtInteractor`` is being constructed. Its ``QOpenGLWidget``
@@ -1340,6 +1343,24 @@ class _NativeWindowFollower(QObject):
         plotter.Render()
 
 
+#: Samples per pixel asked of the render window; VTK lowers it to what the driver has
+#: (OpenGL 3.2 requires at least 4).
+_MULTISAMPLES = 8
+
+
+def _enable_multisampling(plotter) -> None:
+    """Smooth the edges of every layer, at about half supersampling's cost per frame."""
+
+    try:
+        plotter.enable_anti_aliasing("msaa", multi_samples=_MULTISAMPLES)
+        # Translucent actors blend in the order they were added, which keeps the spin
+        # arrows solid over the half-transparent atoms. VTK's order-independent
+        # blending would wash them out, and does not multisample.
+        plotter.renderer.SetUseOIT(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _create_qt_interactor(parent: QWidget):
     """Import PyVista and build a ``QtInteractor`` (its VTK render window) in ``parent``."""
 
@@ -1361,10 +1382,7 @@ def _create_qt_interactor(parent: QWidget):
         _release_waiting_for_interactor(parent)
     _NativeWindowFollower(plotter)
     plotter.enable_parallel_projection()
-    try:
-        plotter.enable_anti_aliasing("ssaa")
-    except Exception:  # noqa: BLE001
-        pass
+    _enable_multisampling(plotter)
     return pv, plotter
 
 
@@ -1379,8 +1397,8 @@ def _add_interactor_to_layout(container: QWidget, plotter) -> None:
         plotter.show()
 
 
-def _shutdown_pyvista_canvas(canvas: _PyVistaCanvas | _PyVistaTriadCanvas) -> None:
-    """Release the scene or triad interactor once, even if shutdown precedes first show."""
+def _shutdown_pyvista_canvas(canvas: _PyVistaCanvas) -> None:
+    """Release the scene interactor once, even if shutdown precedes first show."""
 
     if canvas._closed:
         return
@@ -1487,231 +1505,158 @@ class _PyVistaCanvas(QWidget):
         _shutdown_pyvista_canvas(self)
 
 
-class _PyVistaTriadCanvas(QWidget):
-    """Mini PyVista scene that mirrors the main camera orientation.
+#: The axis triad's side in logical pixels, and the most of a small view's shorter side it takes.
+_TRIAD_SIZE_PX = 122
+_TRIAD_LARGEST_SHARE = 0.4
 
-    Like ``_PyVistaCanvas`` it creates its interactor in ``ensure_plotter``; until
-    then it keeps the cell, camera and light direction it is given.
+
+class _AxisTriad:
+    """The a, b and c axes in the bottom-left corner of a viewer's render window.
+
+    A renderer of its own, on the layer above everything the scene draws. As each
+    frame starts it takes the scene camera's orientation and its corner of the
+    window, so it turns with the scene and keeps its size in the same render.
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._closed = False
-        self._refreshing_theme = False
-        self._pv = None
-        self._plotter = None
+    def __init__(self) -> None:
+        self._renderer: Any = None
+        self._scene_renderer: Any = None
+        self._window: Any = None
+        self._observer: int | None = None
+        self._pixel_ratio: Callable[[], float] = lambda: 1.0
+        self._built: tuple[object, ...] | None = None
 
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setFixedWidth(132)
-        self.setFixedHeight(130)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        style_transparent_surface(self)
+    def attach(self, plotter, layer: int) -> None:
+        """Draw in ``plotter``'s window on ``layer``; nothing without a render window."""
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        self._cell = np.eye(3, dtype=float)
-        self._camera_position = np.array([0.0, 0.0, 4.0], dtype=float)
-        self._camera_focal_point = np.zeros(3, dtype=float)
-        self._camera_up = np.array([0.0, 0.0, 1.0], dtype=float)
-        self._light_direction = _DEFAULT_PYVISTA_LIGHT_DIRECTION.copy()
-        self._style_signature: tuple[str, ...] | None = None
-
-    @property
-    def plotter(self):
-        return self._plotter
-
-    def ensure_plotter(self):
-        """Create the interactor on first use and return it.
-
-        The axes are built by the first ``set_scene``, which the viewer's first
-        render sends with the cell and camera it draws.
-        """
-
-        if self._plotter is None and not self._closed:
-            self._pv, plotter = _create_qt_interactor(self)
-            plotter.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            self._plotter = plotter
-            _add_interactor_to_layout(self, plotter)
-        return self._plotter
-
-    def _configure_background(self) -> None:
-        self._plotter.setPalette(self.palette())
-        _configure_transparent_pyvista_background(self._plotter)
-
-    def _configure_lighting(self) -> None:
-        _configure_pyvista_vesta_style(
-            self._plotter,
-            self._pv,
-            light_direction=self._light_direction,
-            focal_point=(0.0, 0.0, 0.0),
-        )
-
-    def _build_axes_scene(self) -> None:
-        if self._plotter is None:
-            # Built from the stored cell, camera and light when the interactor exists.
+        scene_renderer = getattr(plotter, "renderer", None)
+        window = getattr(plotter, "render_window", None)
+        if self._renderer is not None or scene_renderer is None or window is None:
             return
-        self._plotter.clear()
-        self._configure_background()
-        self._configure_lighting()
+        from vtkmodules.vtkRenderingCore import vtkRenderer
+
+        renderer = vtkRenderer()
+        renderer.SetLayer(layer)
+        renderer.InteractiveOff()
+        renderer.AutomaticLightCreationOff()
+        renderer.GetActiveCamera().ParallelProjectionOn()
+        window.AddRenderer(renderer)
+        self._renderer = renderer
+        self._scene_renderer = scene_renderer
+        self._window = window
+        self._pixel_ratio = getattr(plotter, "devicePixelRatioF", self._pixel_ratio)
+        # The scene is the first layer drawn, so this runs before the triad's own turn.
+        self._observer = scene_renderer.AddObserver("StartEvent", self._follow_scene)
+
+    def set_scene(self, pv, *, cell: np.ndarray | None, light_direction: np.ndarray) -> None:
+        """Show the directions of ``cell``'s vectors, or nothing for ``None``."""
+
+        if self._renderer is None:
+            return
+        vectors = None if cell is None else np.asarray(cell, dtype=float).reshape(3, 3)
+        built = (
+            None if vectors is None else tuple(vectors.ravel()),
+            tuple(light_direction),
+            _viewer_style_signature(),
+        )
+        if built == self._built:
+            return
+        self._built = built
+        self._renderer.RemoveAllViewProps()
+        self._renderer.RemoveAllLights()
+        self._renderer.AddLight(_pyvista_camera_light(pv, light_direction))
+        if vectors is None or float(np.max(np.linalg.norm(vectors, axis=1))) <= 1e-12:
+            return
+        for actor in self._axes_actors(pv, vectors):
+            self._renderer.AddViewProp(actor)
+
+    @staticmethod
+    def _axes_actors(pv, cell: np.ndarray) -> Iterator[object]:
+        from vtkmodules.vtkRenderingCore import vtkBillboardTextActor3D
+
         style = _viewer_style()
-        self._style_signature = _viewer_style_signature()
-
-        if float(np.max(np.linalg.norm(self._cell, axis=1))) <= 1e-12:
-            self._apply_camera()
-            return
-
-        directions = (
-            _normalized_vector(self._cell[0], np.array([1.0, 0.0, 0.0], dtype=float)),
-            _normalized_vector(self._cell[1], np.array([0.0, 1.0, 0.0], dtype=float)),
-            _normalized_vector(self._cell[2], np.array([0.0, 0.0, 1.0], dtype=float)),
-        )
-        colors = style.triad_axis_colors
-        labels = ("a", "b", "c")
         shaft_radius = 0.06
         shaft_length = 0.72
         cone_radius = 0.13
         cone_length = 0.24
         hub_radius = 0.11
-        label_offset = 0.08
-        label_points: list[np.ndarray] = []
+        label_offset = 0.26
+
+        def surface(mesh, color: str, *, ambient: float, diffuse: float):
+            smooth = mesh.compute_normals(cell_normals=False, split_vertices=False)
+            actor = pv.Actor(mapper=pv.DataSetMapper(smooth))
+            actor.prop.color = color
+            actor.prop.interpolation = "Phong"
+            actor.prop.ambient = ambient
+            actor.prop.diffuse = diffuse
+            actor.prop.specular = 0.0
+            return actor
 
         hub = _build_pyvista_sphere_mesh(
-            self._pv,
+            pv,
             radius=hub_radius,
             center=(0.0, 0.0, 0.0),
             resolution=_TRIAD_HUB_SPHERE_RESOLUTION,
         )
-        self._plotter.add_mesh(
-            hub,
-            color=style.triad_hub_mid,
-            smooth_shading=True,
-            ambient=0.52,
-            diffuse=0.34,
-            specular=0.0,
-            specular_power=1.0,
-            pbr=False,
-            pickable=False,
-            render=False,
-        )
-
-        for direction, color in zip(directions, colors):
-            shaft_start = direction * (hub_radius * 0.55)
-            shaft_end = direction * shaft_length
-            shaft_center = 0.5 * (shaft_start + shaft_end)
-            shaft_height = float(np.linalg.norm(shaft_end - shaft_start))
-            shaft = self._pv.Cylinder(
-                center=tuple(float(value) for value in shaft_center),
-                direction=tuple(float(value) for value in direction),
+        yield surface(hub, style.triad_hub_mid, ambient=0.52, diffuse=0.34)
+        for vector, fallback, color, label in zip(
+            cell, np.eye(3), style.triad_axis_colors, "abc", strict=True
+        ):
+            direction = _normalized_vector(vector, fallback)
+            shaft_start = 0.55 * hub_radius
+            shaft = pv.Cylinder(
+                center=0.5 * (shaft_start + shaft_length) * direction,
+                direction=direction,
                 radius=shaft_radius,
-                height=shaft_height,
+                height=shaft_length - shaft_start,
                 resolution=28,
             )
-            cone_center = direction * (shaft_length + 0.5 * cone_length)
-            cone = self._pv.Cone(
-                center=tuple(float(value) for value in cone_center),
-                direction=tuple(float(value) for value in direction),
+            cone = pv.Cone(
+                center=(shaft_length + 0.5 * cone_length) * direction,
+                direction=direction,
                 height=cone_length,
                 radius=cone_radius,
                 resolution=36,
             )
             for mesh in (shaft, cone):
-                self._plotter.add_mesh(
-                    mesh,
-                    color=color,
-                    smooth_shading=True,
-                    ambient=0.46,
-                    diffuse=0.36,
-                    specular=0.0,
-                    specular_power=1.0,
-                    pbr=False,
-                    pickable=False,
-                    render=False,
-                )
-            label_points.append(direction * (shaft_length + cone_length + label_offset))
+                yield surface(mesh, color, ambient=0.46, diffuse=0.36)
+            text = vtkBillboardTextActor3D()
+            text.SetInput(label)
+            text.SetPosition(*((shaft_length + cone_length + label_offset) * direction))
+            text_property = text.GetTextProperty()
+            text_property.SetFontFamilyToArial()
+            text_property.SetFontSize(15)
+            text_property.SetColor(*QColor(style.text_primary).getRgbF()[:3])
+            text_property.SetJustificationToCentered()
+            text_property.SetVerticalJustificationToCentered()
+            yield text
 
-        self._plotter.add_point_labels(
-            np.asarray(label_points, dtype=float),
-            list(labels),
-            font_size=15,
-            text_color=style.text_primary,
-            font_family="arial",
-            shape=None,
-            show_points=False,
-            always_visible=True,
-            pickable=False,
-            render=False,
-        )
-        self._apply_camera()
+    def _follow_scene(self, _renderer=None, _event=None) -> None:
+        """Take the scene camera's orientation and the corner of the window as it is now."""
 
-    def _apply_camera(self) -> None:
-        if self._plotter is None:
+        width, height = self._window.GetSize()
+        if self._renderer is None or width <= 0 or height <= 0:
             return
-        direction = _normalized_vector(
-            self._camera_position - self._camera_focal_point,
-            np.array([1.0, 0.0, 0.0], dtype=float),
-        )
-        position = 3.8 * direction
-        self._plotter.camera.position = tuple(float(value) for value in position)
-        self._plotter.camera.focal_point = (0.0, 0.0, 0.0)
-        self._plotter.camera.up = tuple(float(value) for value in self._camera_up)
-        self._plotter.camera.parallel_scale = 1.32
-        self._plotter.reset_camera_clipping_range()
-
-    def set_scene(
-        self,
-        *,
-        cell: np.ndarray | None,
-        camera_position: np.ndarray | tuple[float, float, float],
-        focal_point: np.ndarray | tuple[float, float, float],
-        view_up: np.ndarray | tuple[float, float, float],
-    ) -> None:
-        rebuild_scene = self._style_signature != _viewer_style_signature()
-        if cell is not None and np.asarray(cell).shape == (3, 3):
-            cell_array = np.asarray(cell, dtype=float)
-            if not np.allclose(cell_array, self._cell):
-                self._cell = cell_array
-                rebuild_scene = True
-        if rebuild_scene:
-            self._build_axes_scene()
-        self._camera_position = np.asarray(camera_position, dtype=float)
-        self._camera_focal_point = np.asarray(focal_point, dtype=float)
-        self._camera_up = _normalized_vector(
-            np.asarray(view_up, dtype=float), np.array([0.0, 0.0, 1.0], dtype=float)
-        )
-        if self._plotter is None:
-            return
-        self._configure_background()
-        self._apply_camera()
-
-    def set_light_direction(
-        self, direction: np.ndarray | tuple[float, float, float] | list[float]
-    ) -> None:
-        self._light_direction = _coerce_light_direction(direction)
-        self._build_axes_scene()
-
-    def refresh_theme(self, *, draw: bool = True) -> None:
-        """Rebuild the axes in the current palette; ``draw=False`` leaves the redraw to the caller."""
-
-        plotter = getattr(self, "_plotter", None)
-        if self._closed or self._refreshing_theme or plotter is None:
-            return
-        self._refreshing_theme = True
-        try:
-            self._build_axes_scene()
-            if draw:
-                self.draw_idle()
-        finally:
-            self._refreshing_theme = False
-
-    def draw_idle(self) -> None:
-        if self._closed or self._plotter is None:
-            return
-        self._plotter.render()
+        side = min(_TRIAD_SIZE_PX * self._pixel_ratio(), _TRIAD_LARGEST_SHARE * min(width, height))
+        self._renderer.SetViewport(0.0, 0.0, side / width, side / height)
+        scene_camera = self._scene_renderer.GetActiveCamera()
+        direction = np.negative(scene_camera.GetDirectionOfProjection())
+        camera = self._renderer.GetActiveCamera()
+        camera.SetFocalPoint(0.0, 0.0, 0.0)
+        camera.SetPosition(*(3.8 * direction))
+        camera.SetViewUp(*scene_camera.GetViewUp())
+        camera.SetParallelScale(1.46)
+        camera.SetClippingRange(1.0, 7.0)
 
     def shutdown(self) -> None:
-        _shutdown_pyvista_canvas(self)
+        """Stop following the scene; the window's own shutdown releases the rest."""
+
+        if self._scene_renderer is not None and self._observer is not None:
+            self._scene_renderer.RemoveObserver(self._observer)
+        self._observer = None
+        self._scene_renderer = None
+        self._renderer = None
+        self._window = None
 
 
 class AtomicStructureViewer(QWidget):
@@ -1749,7 +1694,6 @@ class AtomicStructureViewer(QWidget):
             tuple[tuple[float, float], tuple[float, float], tuple[float, float]] | None
         ) = None
         self._axis = _AxesProxy(self._camera_state)
-        self._triad_axis: _AxesProxy | None = None
         self._latched_selection_modifier = False
         self._native_selection_modifier = False
         self._pyvista_left_press_position: tuple[int, int] | None = None
@@ -1777,6 +1721,7 @@ class AtomicStructureViewer(QWidget):
         # Overlay actors drawn over the atoms, and the renderer that draws them.
         self._pyvista_on_top_actors: list[object] = []
         self._pyvista_on_top_renderer: Any = None
+        self._pyvista_overlay_layer: int | None = None
         self._pyvista_selection_actor = None
         # The atoms the selection highlight draws, one sphere each, in mesh order.
         self._pyvista_selection_atoms: tuple[int, ...] = ()
@@ -1801,22 +1746,20 @@ class AtomicStructureViewer(QWidget):
         self._theme_refresh_pending = False
         self._style_signature = _viewer_style_signature()
         # Drawing deferred while a batch_update() block is open or the viewer is not
-        # visible: a full scene rebuild, a redraw of in-place actor changes, and a
-        # redraw of the triad. A hidden viewer keeps them until showEvent.
+        # visible: a full scene rebuild and a redraw of in-place actor changes. A
+        # hidden viewer keeps them until showEvent.
         self._batch_depth = 0
         self._render_pending = False
         self._draw_pending = False
-        self._triad_draw_pending = False
 
         self._backend_name = _require_pyvista_backend()
-        # The canvases create their VTK interactors in _ensure_backend, on first show.
+        # The canvas creates its VTK interactor in _ensure_backend, on first show.
         self._canvas = _PyVistaCanvas(self)
         # Focus on a click, for the Shift key that Shift-click selection reads, but not
         # on Tab: the scene is used with the mouse.
         self._canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._canvas.installEventFilter(self)
-        self._triad_canvas = _PyVistaTriadCanvas(self)
-        self._triad_canvas.set_light_direction(self._pyvista_light_direction)
+        self._triad = _AxisTriad()
 
         self._show_cell = QCheckBox("Cell")
         self._show_cell.setChecked(True)
@@ -2109,8 +2052,6 @@ class AtomicStructureViewer(QWidget):
             position=4.0 * side, focal_point=(0.0, 0.0, 0.0), view_up=up
         )
         self._axis.set_from_state(self._camera_state)
-        if self._triad_axis is not None:
-            self._triad_axis.set_from_state(self._camera_state)
         self._view = (self._camera_state.elev, self._camera_state.azim)
         self._view_roll = self._camera_state.roll
 
@@ -2136,12 +2077,6 @@ class AtomicStructureViewer(QWidget):
 
         if self._backend_ready() or self._shutting_down:
             return
-        # The triad first: the viewer counts as ready once the main plotter exists,
-        # so a failure here leaves it unready and the next show tries again.
-        triad_plotter = self._triad_canvas.ensure_plotter()
-        if triad_plotter is not None:
-            # An interactor takes wheel focus, Tab included; the triad never needs focus.
-            triad_plotter.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         plotter = self._canvas.ensure_plotter()
         if plotter is None:
             return
@@ -2182,15 +2117,13 @@ class AtomicStructureViewer(QWidget):
         # Draw changes made while hidden first, so the camera poll below reads the
         # camera of the scene now on screen rather than the stale one.
         self._draw_stale_scene()
-        # Camera polling only matters while the view is visible (it syncs the
-        # axes/triad to user-driven camera moves). Resume it on show; it is
+        # Camera polling only matters while the view is visible (it stores
+        # user-driven camera moves). Resume it on show; it is
         # paused in hideEvent so it does not tick on tabs without the view.
         if not self._shutting_down and not self._pyvista_camera_timer.isActive():
             self._pyvista_camera_timer.start()
-            # Sync the axes/triad to the current camera immediately rather than
-            # waiting up to one tick: if the camera/structure changed while the
-            # view was hidden (the poll was paused), this avoids a brief stale
-            # gizmo on the first frame after the tab is shown.
+            # Store the camera now rather than a tick later: it may have changed
+            # while the view was hidden and the poll paused.
             self._poll_pyvista_camera()
         # Bound to the viewer, so the call is dropped if it is deleted first.
         QTimer.singleShot(0, self, self._refresh_interaction_hint_layout)
@@ -2254,7 +2187,7 @@ class AtomicStructureViewer(QWidget):
             return
         self._refreshing_theme = True
         try:
-            # One batch: the canvases leave their redraw to the scene rebuild, and a
+            # One batch: the canvas leaves its redraw to the scene rebuild, and a
             # rebuild already pending (from changes made while hidden) keeps the
             # camera it will fit rather than the stale live one.
             with self.batch_update():
@@ -2264,9 +2197,6 @@ class AtomicStructureViewer(QWidget):
                 canvas = getattr(self, "_canvas", None)
                 if hasattr(canvas, "refresh_theme"):
                     canvas.refresh_theme(draw=False)
-                triad_canvas = getattr(self, "_triad_canvas", None)
-                if hasattr(triad_canvas, "refresh_theme"):
-                    triad_canvas.refresh_theme(draw=False)
                 self._store_view()
                 self._render()
         finally:
@@ -2338,7 +2268,7 @@ class AtomicStructureViewer(QWidget):
                 except RuntimeError:
                     pass
 
-        _shutdown_pyvista_widget(self._triad_canvas)
+        self._triad.shutdown()
         _shutdown_pyvista_widget(self._canvas)
 
     def _build_layout(self) -> None:
@@ -2381,23 +2311,7 @@ class AtomicStructureViewer(QWidget):
         layout.addLayout(controls)
         layout.addWidget(self._interaction_hint)
 
-        viewer_row = QHBoxLayout()
-        viewer_row.setContentsMargins(0, 0, 0, 0)
-        viewer_row.setSpacing(8)
-
-        triad_column = QVBoxLayout()
-        triad_column.setContentsMargins(0, 0, 0, 0)
-        triad_column.setSpacing(0)
-        triad_column.addStretch(1)
-        triad_column.addWidget(
-            self._triad_canvas,
-            alignment=(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom),
-        )
-
-        viewer_row.addLayout(triad_column)
-        viewer_row.addWidget(self._canvas, stretch=1)
-
-        layout.addLayout(viewer_row, stretch=1)
+        layout.addWidget(self._canvas, stretch=1)
         layout.addWidget(self._selection_label)
 
     def has_structure(self) -> bool:
@@ -2456,7 +2370,6 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_left_press_camera_signature = None
         self._camera_state = _CameraState(*_DEFAULT_VIEW, _DEFAULT_VIEW_ROLL)
         self._axis.set_from_state(self._camera_state)
-        self._triad_axis = None
         self._pyvista_atom_positions = np.empty((0, 3), dtype=float)
         self._pyvista_atom_radii = np.empty((0,), dtype=float)
         self._pyvista_atom_colors = np.empty((0, 3), dtype=float)
@@ -2554,8 +2467,6 @@ class AtomicStructureViewer(QWidget):
         self._camera_state = previous_camera
         self._limits = previous_limits
         self._axis.set_from_state(previous_camera)
-        if self._triad_axis is not None:
-            self._triad_axis.set_from_state(previous_camera)
         self._view = (previous_camera.elev, previous_camera.azim)
         self._view_roll = previous_camera.roll
         self._pyvista_camera_snapshot = previous_pyvista_snapshot
@@ -3019,8 +2930,6 @@ class AtomicStructureViewer(QWidget):
         direction: np.ndarray | tuple[float, float, float] | list[float],
     ) -> None:
         self._pyvista_light_direction = _coerce_light_direction(direction)
-        if hasattr(self._triad_canvas, "set_light_direction"):
-            self._triad_canvas.set_light_direction(self._pyvista_light_direction)
         self._store_view()
         self._render()
 
@@ -3148,8 +3057,6 @@ class AtomicStructureViewer(QWidget):
     def _reset_view(self) -> None:
         self._camera_state = _CameraState(*_DEFAULT_VIEW, _DEFAULT_VIEW_ROLL)
         self._axis.set_from_state(self._camera_state)
-        if self._triad_axis is not None:
-            self._triad_axis.set_from_state(self._camera_state)
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
         self._limits = None
@@ -3207,8 +3114,6 @@ class AtomicStructureViewer(QWidget):
                 view_up=up_hint,
             )
         self._axis.set_from_state(self._camera_state)
-        if self._triad_axis is not None:
-            self._triad_axis.set_from_state(self._camera_state)
         self._view = (self._camera_state.elev, self._camera_state.azim)
         self._view_roll = self._camera_state.roll
         self._pyvista_camera_snapshot = None
@@ -3230,9 +3135,6 @@ class AtomicStructureViewer(QWidget):
         self._view = (self._camera_state.elev, self._camera_state.azim)
         self._view_roll = self._camera_state.roll
         self._axis.set_from_state(self._camera_state)
-        if self._triad_axis is not None:
-            self._triad_axis.set_from_state(self._camera_state)
-        self._draw_crystallographic_axes()
 
     def _store_view(self, *_args) -> None:
         previous_state = self._camera_state
@@ -3505,10 +3407,8 @@ class AtomicStructureViewer(QWidget):
             return
         render_pending = self._render_pending
         draw_pending = self._draw_pending
-        triad_draw_pending = self._triad_draw_pending
         self._render_pending = False
         self._draw_pending = False
-        self._triad_draw_pending = False
         if self._shutting_down:
             return
         if render_pending:
@@ -3516,9 +3416,6 @@ class AtomicStructureViewer(QWidget):
             return
         if draw_pending:
             self._draw_canvas()
-        if triad_draw_pending:
-            # Re-reads the camera, which a hidden viewer left untouched.
-            self._draw_crystallographic_axes()
 
     def _render(self) -> None:
         """Rebuild and draw the whole scene, or defer it to the end of a batch or to show.
@@ -3534,9 +3431,7 @@ class AtomicStructureViewer(QWidget):
         # The rebuild draws every change, including any deferred in-place one.
         self._render_pending = False
         self._draw_pending = False
-        self._triad_draw_pending = False
         self._render_pyvista()
-        self._draw_crystallographic_axes()
 
     def _update_scene(self, update_in_place: Callable[[], bool]) -> None:
         """Apply a change through ``update_in_place`` when it can, else rebuild the scene.
@@ -3563,12 +3458,6 @@ class AtomicStructureViewer(QWidget):
             self._draw_pending = True
             return
         self._canvas.draw_idle()
-
-    def _draw_triad(self) -> None:
-        if self._defers_drawing():
-            self._triad_draw_pending = True
-            return
-        self._triad_canvas.draw_idle()
 
     def _render_pyvista(self) -> None:
         if self._shutting_down:
@@ -3602,6 +3491,12 @@ class AtomicStructureViewer(QWidget):
         plotter.clear()
         _configure_transparent_pyvista_background(plotter)
         plotter.enable_parallel_projection()
+        self._triad.attach(plotter, self._pyvista_layers(plotter)[1])
+        self._triad.set_scene(
+            pv,
+            cell=None if self._atoms is None else np.asarray(self._atoms.cell, dtype=float),
+            light_direction=self._pyvista_light_direction,
+        )
 
         if self._atoms is None or len(self._atoms) == 0:
             self._configure_pyvista_lighting(plotter, pv)
@@ -3887,7 +3782,6 @@ class AtomicStructureViewer(QWidget):
         self._view = (self._camera_state.elev, self._camera_state.azim)
         self._view_roll = self._camera_state.roll
         self._axis.set_from_state(self._camera_state)
-        self._draw_crystallographic_axes()
         self.view_state_changed.emit()
 
     def _pyvista_event_position(self) -> tuple[int, int] | None:
@@ -4016,7 +3910,7 @@ class AtomicStructureViewer(QWidget):
         plotter.add_mesh(
             outline,
             color=_viewer_style().unit_cell,
-            line_width=2.0,
+            line_width=1.0,
             opacity=0.62,
             name="unit-cell-outline",
             render=False,
@@ -4154,7 +4048,7 @@ class AtomicStructureViewer(QWidget):
                 line_mesh,
                 color=color,
                 opacity=alpha,
-                line_width=width,
+                line_width=width if on_top else _SCENE_LINE_WIDTH_SCALE * width,
                 render_lines_as_tubes=True,
                 smooth_shading=True,
                 name=f"line-overlay-{group_index}",
@@ -4744,6 +4638,17 @@ class AtomicStructureViewer(QWidget):
                 continue
         return removed
 
+    def _pyvista_layers(self, plotter) -> tuple[int, int]:
+        """The window layers of the on-top overlays and, above them, the axis triad."""
+
+        if self._pyvista_overlay_layer is None:
+            window = getattr(plotter, "render_window", None)
+            if window is None:
+                return 1, 2
+            self._pyvista_overlay_layer = int(window.GetNumberOfLayers())
+            window.SetNumberOfLayers(self._pyvista_overlay_layer + 2)
+        return self._pyvista_overlay_layer, self._pyvista_overlay_layer + 1
+
     def _on_top_renderer(self, plotter):
         """The renderer drawn after the scene, over it, sharing its camera; made on first use.
 
@@ -4762,9 +4667,7 @@ class AtomicStructureViewer(QWidget):
             from vtkmodules.vtkRenderingCore import vtkRenderer
 
             renderer = vtkRenderer()
-            layer = int(window.GetNumberOfLayers())
-            window.SetNumberOfLayers(layer + 1)
-            renderer.SetLayer(layer)
+            renderer.SetLayer(self._pyvista_layers(plotter)[0])
             renderer.InteractiveOff()
             window.AddRenderer(renderer)
             self._pyvista_on_top_renderer = renderer
@@ -5042,91 +4945,88 @@ class AtomicStructureViewer(QWidget):
         radii: np.ndarray,
         *,
         visible_mask: np.ndarray | None = None,
-    ) -> list[_PyVistaBond]:
-        """The bonds between visible atoms at ``positions``, by covalent radii."""
+    ) -> _PyVistaBonds:
+        """The bonds between visible atoms at ``positions``, by covalent radii.
+
+        With a focus they join the focused images, across cell boundaries too
+        (``set_atom_focus``); without one, only atoms in the same cell.
+        """
 
         assert self._atoms is not None
+        cutoffs = 1.15 * covalent_radii[self._atoms.get_atomic_numbers()]
+        first, second, offsets = neighbor_list("ijS", self._atoms, cutoffs)
+        if self._atom_focus is not None and len(positions) == len(self._atoms):
+            return self._pyvista_focus_bonds(positions, colors, radii, first, second, offsets)
         if visible_mask is None or len(visible_mask) != len(positions):
             visible_mask = np.ones((len(positions),), dtype=bool)
             if len(positions) == len(self._atoms):
                 visible_mask = self._visible_atom_mask(positions)
-        cutoffs = 1.15 * covalent_radii[self._atoms.get_atomic_numbers()]
-        neighbour_list = NeighborList(cutoffs, self_interaction=False, bothways=True, skin=0.0)
-        neighbour_list.update(self._atoms)
-        cell = np.asarray(self._atoms.cell, dtype=float)
-        if self._atom_focus is not None and len(positions) == len(self._atoms):
-            return self._pyvista_focus_bonds(positions, colors, radii, neighbour_list, cell)
-        bonds: list[_PyVistaBond] = []
-        for atom_index in range(len(self._atoms)):
-            if atom_index >= len(positions) or not visible_mask[atom_index]:
-                continue
-            neighbours, offsets = neighbour_list.get_neighbors(atom_index)
-            start = positions[atom_index]
-            for neighbour_index, offset in zip(neighbours, offsets):
-                if neighbour_index <= atom_index or np.any(np.asarray(offset, dtype=int) != 0):
-                    continue
-                if neighbour_index >= len(positions) or not visible_mask[neighbour_index]:
-                    continue
-                end = positions[neighbour_index] + np.dot(offset, cell)
-                bond_radius = float(
-                    np.clip(0.18 * min(radii[atom_index], radii[neighbour_index]), 0.06, 0.16)
-                )
-                bonds.append(
-                    _PyVistaBond(
-                        atoms=(int(atom_index), int(neighbour_index)),
-                        start=start,
-                        end=end,
-                        start_color=colors[atom_index],
-                        end_color=colors[neighbour_index],
-                        radius=bond_radius,
-                        start_radius=float(radii[atom_index]),
-                        end_radius=float(radii[neighbour_index]),
-                    )
-                )
-        return bonds
+        # Each pair is listed from both of its atoms: keep it once.
+        kept = (second > first) & (second < len(positions)) & ~np.any(offsets, axis=1)
+        first, second = first[kept], second[kept]
+        shown = visible_mask[first] & visible_mask[second]
+        first, second = first[shown], second[shown]
+        return self._pyvista_bond_rows(
+            first, second, positions[first], positions[second], colors, radii
+        )
+
+    @staticmethod
+    def _pyvista_bond_rows(
+        first: np.ndarray,
+        second: np.ndarray,
+        starts: np.ndarray,
+        ends: np.ndarray,
+        colors: np.ndarray,
+        radii: np.ndarray,
+    ) -> _PyVistaBonds:
+        """The bonds from atoms ``first`` at ``starts`` to atoms ``second`` at ``ends``."""
+
+        return _PyVistaBonds(
+            atoms=np.column_stack([first, second]),
+            starts=starts,
+            ends=ends,
+            start_colors=colors[first],
+            end_colors=colors[second],
+            radii=np.clip(0.18 * np.minimum(radii[first], radii[second]), 0.06, 0.16),
+            start_radii=radii[first],
+            end_radii=radii[second],
+        )
 
     def _pyvista_focus_bonds(
         self,
         positions: np.ndarray,
         colors: np.ndarray,
         radii: np.ndarray,
-        neighbour_list: NeighborList,
-        cell: np.ndarray,
-    ) -> list[_PyVistaBond]:
-        """The bonds between focused images, across cell boundaries too (``set_atom_focus``)."""
+        first: np.ndarray,
+        second: np.ndarray,
+        offsets: np.ndarray,
+    ) -> _PyVistaBonds:
+        """The bonds between focused images, from the neighbour pairs and their cell offsets."""
 
+        assert self._atoms is not None
         indexes, shifts = self._focus_rows(positions)
+        # The few focused images are matched one by one; the pairs come as arrays.
         rows = {
-            (int(index), (int(shift[0]), int(shift[1]), int(shift[2]))): row
+            (int(index), *(int(value) for value in shift)): row
             for row, (index, shift) in enumerate(zip(indexes, shifts, strict=True))
         }
-        bonds: list[_PyVistaBond] = []
+        pairs: list[tuple[int, int]] = []
         for row, (atom_index, shift) in enumerate(zip(indexes, shifts, strict=True)):
-            neighbours, offsets = neighbour_list.get_neighbors(int(atom_index))
-            start = positions[atom_index] + shift @ cell
-            for neighbour_index, offset in zip(neighbours, offsets):
-                image = shift + np.asarray(offset, dtype=int)
-                other = rows.get(
-                    (int(neighbour_index), (int(image[0]), int(image[1]), int(image[2])))
-                )
-                if other is None or other <= row:
-                    continue
-                bond_radius = float(
-                    np.clip(0.18 * min(radii[atom_index], radii[neighbour_index]), 0.06, 0.16)
-                )
-                bonds.append(
-                    _PyVistaBond(
-                        atoms=(int(atom_index), int(neighbour_index)),
-                        start=start,
-                        end=positions[neighbour_index] + image @ cell,
-                        start_color=colors[atom_index],
-                        end_color=colors[neighbour_index],
-                        radius=bond_radius,
-                        start_radius=float(radii[atom_index]),
-                        end_radius=float(radii[neighbour_index]),
-                    )
-                )
-        return bonds
+            listed = np.flatnonzero(first == atom_index)
+            for neighbour, image in zip(second[listed], shift + offsets[listed], strict=True):
+                other = rows.get((int(neighbour), *(int(value) for value in image)))
+                if other is not None and other > row:
+                    pairs.append((row, other))
+        start_rows, end_rows = np.asarray(pairs, dtype=int).reshape(-1, 2).T
+        drawn = positions[indexes] + shifts @ np.asarray(self._atoms.cell, dtype=float)
+        return self._pyvista_bond_rows(
+            indexes[start_rows],
+            indexes[end_rows],
+            drawn[start_rows],
+            drawn[end_rows],
+            colors,
+            radii,
+        )
 
     def _draw_pyvista_ghost_atoms(
         self, plotter, pv, positions: np.ndarray, colors: np.ndarray, radii: np.ndarray
@@ -5159,36 +5059,24 @@ class AtomicStructureViewer(QWidget):
             render=False,
         )
 
-    def _pyvista_bond_mesh(self, pv, bonds: list[_PyVistaBond]):
+    @staticmethod
+    def _pyvista_bond_mesh(pv, bonds: _PyVistaBonds):
         """One tube mesh drawing every bond, or ``None`` when there is no bond to draw.
 
         Each bond is one tube from one atom's surface to the other's, each half up to
         its midpoint in its own atom's colour.
         """
 
-        tubes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]] = []
-        for bond in bonds:
-            visible_segment = _trim_bond_segment_to_surfaces(
-                bond.start,
-                bond.end,
-                start_radius=bond.start_radius,
-                end_radius=bond.end_radius,
-            )
-            if visible_segment is None:
-                continue
-            # The trim takes under half the bond from each end, so the midpoint
-            # always lies on the visible segment.
-            tubes.append(
-                (
-                    visible_segment[0],
-                    0.5 * (bond.start + bond.end),
-                    visible_segment[1],
-                    bond.start_color,
-                    bond.end_color,
-                    bond.radius,
-                )
-            )
-        return _build_pyvista_bond_tube_mesh(pv, bonds=tubes)
+        rows, starts, ends = _trim_bonds_to_surfaces(bonds)
+        return _build_pyvista_bond_tube_mesh(
+            pv,
+            starts=starts,
+            midpoints=0.5 * (bonds.starts[rows] + bonds.ends[rows]),
+            ends=ends,
+            start_colors=bonds.start_colors[rows],
+            end_colors=bonds.end_colors[rows],
+            radii=bonds.radii[rows],
+        )
 
     @staticmethod
     def _add_pyvista_bond_actors(plotter, mesh, *, alpha: float) -> list[object]:
@@ -5307,50 +5195,6 @@ class AtomicStructureViewer(QWidget):
             return False
         mesh.points = points
         return True
-
-    def _draw_crystallographic_axes(self) -> None:
-        if self._shutting_down:
-            return
-        if not self.isVisible() or not self._backend_ready() or self._render_deferred():
-            # Reading a fresh plotter's camera makes PyVista reset it, which
-            # renders. A hidden viewer syncs the triad when it is shown, and a
-            # pending rebuild syncs it when it draws.
-            self._triad_draw_pending = True
-            return
-        cell = None if self._atoms is None else np.asarray(self._atoms.cell, dtype=float)
-        plotter = getattr(self._canvas, "plotter", None)
-        camera = getattr(plotter, "camera", None)
-        if camera is None:
-            return
-        camera_position_raw = getattr(camera, "position", None)
-        focal_point_raw = getattr(camera, "focal_point", None)
-        view_up_raw = getattr(camera, "up", None)
-        if camera_position_raw is None or focal_point_raw is None or view_up_raw is None:
-            return
-        camera_position = np.asarray(camera_position_raw, dtype=float)
-        focal_point = np.asarray(focal_point_raw, dtype=float)
-        view_up = np.asarray(view_up_raw, dtype=float)
-        if cell is None:
-            self._triad_axis = None
-            self._triad_canvas.set_scene(
-                cell=np.zeros((3, 3), dtype=float),
-                camera_position=camera_position,
-                focal_point=focal_point,
-                view_up=view_up,
-            )
-            self._draw_triad()
-            return
-        if self._triad_axis is None:
-            self._triad_axis = _AxesProxy(self._camera_state)
-        else:
-            self._triad_axis.set_from_state(self._camera_state)
-        self._triad_canvas.set_scene(
-            cell=cell,
-            camera_position=camera_position,
-            focal_point=focal_point,
-            view_up=view_up,
-        )
-        self._draw_triad()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         self.shutdown()

@@ -27,13 +27,13 @@ from PySide6.QtTest import QTest
 from mufinder.app import theme as theme_module
 from mufinder.app.atomic_structure_viewer import (
     AtomicStructureViewer,
+    _AxisTriad,
     _blend_hex_colors,
     _camera_state_from_vectors,
     _camera_vectors_from_state,
     _CameraState,
     _configure_transparent_pyvista_background,
     _PyVistaCanvas,
-    _PyVistaTriadCanvas,
     _shutdown_pyvista_widget,
     _viewer_background_color,
     _viewer_style,
@@ -71,15 +71,14 @@ _magnetic_host = partial(
 
 
 class _RenderCounter:
-    """Count ``render`` calls on a viewer's main and triad plotters.
+    """Count ``render`` calls on a viewer's plotter.
 
-    The plotters exist only once the viewer is first shown, so the count is
+    The plotter exists only once the viewer is first shown, so the count is
     taken on the fake plotter class and attributed by the canvas that owns it.
     """
 
     def __init__(self, viewer: AtomicStructureViewer, monkeypatch: pytest.MonkeyPatch) -> None:
         self.main = 0
-        self.triad = 0
         self.add_mesh_render_flags: list[object] = []
         counter = self
         original_add_mesh = FakePlotter.add_mesh
@@ -87,8 +86,6 @@ class _RenderCounter:
         def counting_render(plotter: FakePlotter) -> None:
             if plotter.parent() is viewer._canvas:
                 counter.main += 1
-            elif plotter.parent() is viewer._triad_canvas:
-                counter.triad += 1
 
         def recording_add_mesh(plotter: FakePlotter, mesh, **kwargs):
             if plotter.parent() is viewer._canvas:
@@ -100,7 +97,6 @@ class _RenderCounter:
 
     def reset(self) -> None:
         self.main = 0
-        self.triad = 0
         self.add_mesh_render_flags = []
 
 
@@ -135,7 +131,6 @@ class TestViewerRenderBatching:
             assert counter.main == 0
 
         assert counter.main == 1
-        assert counter.triad == 1
         assert viewer._show_spins.isChecked()
         assert viewer._pyvista_spin_actors
 
@@ -212,15 +207,15 @@ class TestViewerRenderBatching:
         counter = _RenderCounter(viewer, monkeypatch)
 
         viewer.set_structure(_magnetic_host())
-        assert (counter.main, counter.triad) == (1, 1)
+        assert counter.main == 1
 
         counter.reset()
         viewer.set_spins([0.5, -0.5])
-        assert (counter.main, counter.triad) == (1, 1)
+        assert counter.main == 1
 
         counter.reset()
         viewer._show_cell.setChecked(False)
-        assert (counter.main, counter.triad) == (1, 1)
+        assert counter.main == 1
 
     def test_set_structure_preserving_view_renders_once(self, viewer, monkeypatch) -> None:
         viewer.set_structure(_magnetic_host())
@@ -263,7 +258,7 @@ class TestViewerRenderBatching:
         with viewer.batch_update():
             pass
 
-        assert (counter.main, counter.triad) == (0, 0)
+        assert counter.main == 0
 
     def test_a_batch_left_by_an_exception_still_renders_and_unwinds(
         self, viewer, monkeypatch
@@ -351,7 +346,7 @@ class TestViewerDeferredRendering:
         hidden_viewer.set_structure(_magnetic_host())
         hidden_viewer.set_spins([2.0, -2.0])
         hidden_viewer.select_atoms([0])
-        assert (counter.main, counter.triad) == (0, 0)
+        assert counter.main == 0
 
         hidden_viewer.show()
         assert counter.main == 1
@@ -372,7 +367,7 @@ class TestViewerDeferredRendering:
         viewer.set_point_overlays(_point_overlay())
         viewer.set_line_overlays(_line_overlay())
         viewer.set_structure_preserving_view(_magnetic_host(lattice=4.5))
-        assert (counter.main, counter.triad) == (0, 0)
+        assert counter.main == 0
 
         viewer.show()
         assert counter.main == 1
@@ -387,7 +382,7 @@ class TestViewerDeferredRendering:
         counter = _RenderCounter(hidden_viewer, monkeypatch)
 
         hidden_viewer.refresh_theme()
-        assert (counter.main, counter.triad) == (0, 0)
+        assert counter.main == 0
         assert hidden_viewer._style_signature == ("stale",)
 
         hidden_viewer.show()
@@ -428,20 +423,17 @@ class TestViewerDeferredRendering:
             renders = count_scene_renders(monkeypatch)
             viewer.show()
 
-            # One interactor for the scene and one for the triad, and one scene render.
-            assert len(interactors) == 2
-            assert {viewer._canvas.plotter, viewer._triad_canvas.plotter} == set(interactors)
+            # One interactor, which draws the axis triad too, and one scene render.
+            assert interactors == [viewer._canvas.plotter]
             assert viewer._canvas.plotter.isVisible()
             assert renders == {viewer: 1}
             assert viewer._pyvista_atom_actor is not None
             assert viewer._pyvista_spin_actors
             assert viewer._pyvista_point_overlay_actors
-            # The triad is built from the cell it was given, in its own interactor.
-            assert viewer._triad_canvas.plotter._actors
 
             viewer.hide()
             viewer.show()
-            assert len(interactors) == 2
+            assert len(interactors) == 1
         finally:
             viewer.close()
 
@@ -455,7 +447,6 @@ class TestViewerDeferredRendering:
         viewer.show()
 
         assert viewer._canvas.ensure_plotter() is None
-        assert viewer._triad_canvas.ensure_plotter() is None
         assert interactors == []
 
 
@@ -1156,7 +1147,6 @@ class TestViewerCanvasLifecycle:
         viewer = widget._viewer
         assert not viewer._show_bonds.isChecked()
         assert viewer._show_spins.isChecked()
-        assert viewer._triad_canvas.width() == 132
         assert (
             viewer._reset_view_button.minimumWidth() >= viewer._reset_view_button.sizeHint().width()
         )
@@ -1237,8 +1227,7 @@ class TestViewerCanvasLifecycle:
         viewer.show()
         qapp.processEvents()
 
-        assert len(interactors) == 2
-        assert {viewer._canvas.plotter, viewer._triad_canvas.plotter} == set(interactors)
+        assert interactors == [viewer._canvas.plotter]
         assert viewer._pyvista_camera_timer.isActive()
         viewer.close()
 
@@ -1265,14 +1254,14 @@ class TestViewerCanvasLifecycle:
         dialog.resize(600, 500)
         dialog.show()
         qapp.processEvents()
-        assert len(interactors) == 2
+        assert len(interactors) == 1
         assert all(plotter.render_window.finalize_calls == 0 for plotter in interactors)
 
         getattr(dialog, finish)()
         qapp.processEvents()
 
         assert all(plotter.internalWinId() == 0 for plotter in interactors)
-        assert [plotter.render_window.finalize_calls for plotter in interactors] == [1, 1]
+        assert [plotter.render_window.finalize_calls for plotter in interactors] == [1]
         # With no native window to draw in, a render would build a context on the destroyed one.
         assert all(plotter.suppress_rendering for plotter in interactors)
         assert all(plotter.paint_requests == 0 for plotter in interactors)
@@ -1287,7 +1276,7 @@ class TestViewerCanvasLifecycle:
             assert not plotter.suppress_rendering
             # The new native window is drawn even though the scene has not changed.
             assert plotter.paint_requests == 1
-        assert len(interactors) == 2
+        assert len(interactors) == 1
         viewer.shutdown()
         dialog.close()
 
@@ -1312,7 +1301,7 @@ class TestViewerCanvasLifecycle:
         interactors = count_created_interactors(
             monkeypatch, while_constructing=show_the_second_viewer
         )
-        # Built after the production canvases are installed, as the first viewer is.
+        # Built after the production canvas is installed, as the first viewer is.
         second = AtomicStructureViewer()
         second.set_structure(_magnetic_host())
         second.resize(600, 500)
@@ -1325,7 +1314,7 @@ class TestViewerCanvasLifecycle:
         assert ready_inside_construction == [False]
         assert first.backend_ready()
         assert second.backend_ready()
-        assert len(interactors) == 4
+        assert len(interactors) == 2
         first.close()
         second.close()
 
@@ -1366,7 +1355,7 @@ class TestViewerCanvasLifecycle:
     def test_atomic_structure_viewer_pauses_camera_poll_while_hidden(self, qapp) -> None:
         """The camera poll timer must stop while hidden and resume when shown again.
 
-        It only needs to tick while the view is visible (to sync axes/triad to
+        It only needs to tick while the view is visible (to store
         user-driven camera moves); leaving it running on tabs without the view is
         wasted work.
         """
@@ -1391,10 +1380,8 @@ class TestViewerCanvasLifecycle:
     def test_atomic_structure_viewer_resyncs_camera_on_show(self, qapp, monkeypatch) -> None:
         """showEvent must poll the camera once when it restarts the timer.
 
-        The poll timer is the only thing that syncs the axes/triad to the camera.
-        Because it is paused while hidden, a camera/structure change made off-screen
-        would otherwise leave a stale gizmo until the first tick; a one-shot poll on
-        show avoids that flicker.
+        The poll is paused while hidden, so a camera change made off-screen would
+        otherwise stay unstored until the first tick.
         """
 
         from PySide6.QtGui import QHideEvent, QShowEvent
@@ -1473,7 +1460,6 @@ class TestViewerSelectionAndPicking:
 
         viewer.set_structure(None)
         assert viewer._atoms is None
-        assert viewer._triad_axis is None
 
         viewer.set_spins([1.0, -1.0])
         assert viewer._spins is None
@@ -1720,34 +1706,6 @@ class TestViewerSelectionAndPicking:
 
 
 class TestViewerCameraAndShutdown:
-    def test_atomic_structure_viewer_pyvista_camera_poll_redraws_triad_canvas(
-        self, qapp, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        widget = HostStructureWidget()
-        widget.show()
-        widget.set_structure(magnetic_silicon_oxide_host())
-
-        viewer = widget._viewer
-        calls = {"triad": 0}
-        camera = SimpleNamespace(
-            position=(9.0, 8.0, 7.0),
-            focal_point=(1.0, 2.0, 3.0),
-            up=(0.0, 1.0, 0.0),
-            parallel_scale=2.5,
-        )
-        viewer._canvas = SimpleNamespace(plotter=SimpleNamespace(camera=camera))
-        viewer._pyvista_last_camera_signature = None
-        monkeypatch.setattr(
-            viewer,
-            "_draw_crystallographic_axes",
-            lambda: calls.__setitem__("triad", calls["triad"] + 1),
-        )
-
-        viewer._poll_pyvista_camera()
-
-        assert calls["triad"] == 1
-        widget.close()
-
     def test_viewer_background_helpers_and_color_blending_are_stable(self, qapp) -> None:
         assert _blend_hex_colors("#000000", "#ffffff", 0.5) == "#808080"
 
@@ -1770,11 +1728,10 @@ class TestViewerCameraAndShutdown:
 
         assert captured["color"] == style.background
 
-    @pytest.mark.parametrize("canvas_type", [_PyVistaCanvas, _PyVistaTriadCanvas])
     def test_canvas_shutdown_releases_the_interactor_once_even_if_finalize_fails(
-        self, qapp, canvas_type
+        self, qapp
     ) -> None:
-        canvas = canvas_type()
+        canvas = _PyVistaCanvas()
         plotter = Mock()
         plotter.ren_win.Finalize.side_effect = RuntimeError("render window already gone")
         canvas._plotter = plotter
@@ -1952,7 +1909,6 @@ class TestViewerCameraAndShutdown:
         )
         viewer._backend_name = "pyvista"
         viewer._canvas = SimpleNamespace(plotter=SimpleNamespace(camera=camera))
-        monkeypatch.setattr(viewer, "_draw_crystallographic_axes", lambda: None)
 
         viewer._capture_pyvista_camera_snapshot()
         viewer._pyvista_last_camera_signature = viewer._pyvista_camera_signature()
@@ -2003,7 +1959,7 @@ class TestViewerThemeAndControls:
     ) -> None:
         viewer = AtomicStructureViewer()
         viewer.show()
-        calls = {"store": 0, "render": 0, "canvas": 0, "triad": 0}
+        calls = {"store": 0, "render": 0, "canvas": 0}
 
         draws: list[bool] = []
 
@@ -2015,13 +1971,7 @@ class TestViewerThemeAndControls:
                 calls["canvas"] += 1
                 draws.append(draw)
 
-        class _Triad:
-            def refresh_theme(self, *, draw: bool = True) -> None:
-                calls["triad"] += 1
-                draws.append(draw)
-
         viewer._canvas = _Canvas()
-        viewer._triad_canvas = _Triad()
         monkeypatch.setattr(
             viewer, "_store_view", lambda: calls.__setitem__("store", calls["store"] + 1)
         )
@@ -2031,9 +1981,9 @@ class TestViewerThemeAndControls:
 
         viewer.refresh_theme()
 
-        assert calls == {"store": 1, "render": 1, "canvas": 1, "triad": 1}
-        # The scene rebuild draws the new palette; the canvases do not draw first.
-        assert draws == [False, False]
+        assert calls == {"store": 1, "render": 1, "canvas": 1}
+        # The scene rebuild draws the new palette; the canvas does not draw first.
+        assert draws == [False]
         viewer.close()
 
     def test_atomic_structure_viewer_coalesces_theme_change_events(
@@ -2076,11 +2026,9 @@ class TestViewerThemeAndControls:
                 self.close_calls += 1
 
         main_plotter = _FakePlotter()
-        triad_plotter = _FakePlotter()
         viewer._backend_name = "pyvista"
         viewer._pyvista_camera_timer = FakeRenderTimer()
         viewer._canvas = SimpleNamespace(plotter=main_plotter)
-        viewer._triad_canvas = SimpleNamespace(plotter=triad_plotter)
 
         viewer.shutdown()
         viewer.shutdown()
@@ -2092,9 +2040,7 @@ class TestViewerThemeAndControls:
         assert viewer._shutting_down is True
         assert viewer._pyvista_camera_timer.stop_calls == 1
         assert main_plotter.render_timer.stop_calls == 1
-        assert triad_plotter.render_timer.stop_calls == 1
         assert main_plotter.close_calls == 1
-        assert triad_plotter.close_calls == 1
         widget.close()
 
     def test_wrapping_hint_label_reports_height_for_width(self, qapp) -> None:
@@ -2188,7 +2134,8 @@ class TestViewerVectorsAndLabels:
         )
         assert host_shaft_actor.mesh.n_lines == 40
         assert host_shaft_actor.mesh.n_points == 80
-        assert host_shaft_actor.kwargs["line_width"] == pytest.approx(3.5)
+        # Among the atoms, so at half its width.
+        assert host_shaft_actor.kwargs["line_width"] == pytest.approx(1.75)
         assert host_shaft_actor.kwargs["opacity"] == pytest.approx(0.72)
         assert host_shaft_actor.kwargs["render_lines_as_tubes"] is True
 
@@ -2386,6 +2333,9 @@ class TestViewerPointOverlays:
         viewer._raise_pyvista_actor(plotter, actor)
 
         renderer = viewer._pyvista_on_top_renderer
+        viewer._triad.attach(plotter, viewer._pyvista_layers(plotter)[1])
+        layers = sorted(drawn.GetLayer() for drawn in window.GetRenderers())
+        assert layers == [scene.GetLayer(), renderer.GetLayer(), renderer.GetLayer() + 1]
         # A layer above the scene's starts from an empty depth buffer: nothing hides it.
         assert renderer.GetLayer() > scene.GetLayer()
         assert window.GetNumberOfLayers() > renderer.GetLayer()
@@ -2397,6 +2347,49 @@ class TestViewerPointOverlays:
 
         viewer._lower_pyvista_actor(actor)
         assert not renderer.GetActors().IsItemPresent(actor)
+
+    def test_the_axis_triad_turns_with_the_scene_and_keeps_its_corner_in_the_same_frame(
+        self, qapp
+    ) -> None:
+        import pyvista as pv
+        from vtkmodules.vtkRenderingCore import vtkRenderer, vtkRenderWindow
+
+        window = vtkRenderWindow()
+        window.SetSize(1600, 1000)
+        scene = vtkRenderer()
+        window.AddRenderer(scene)
+        plotter = SimpleNamespace(
+            renderer=scene, render_window=window, devicePixelRatioF=lambda: 2.0
+        )
+        triad = _AxisTriad()
+        triad.attach(plotter, 1)
+        triad.set_scene(pv, cell=np.diag([2.0, 3.0, 4.0]), light_direction=np.array([0, 0, 1.0]))
+        (renderer,) = (drawn for drawn in window.GetRenderers() if drawn is not scene)
+        # The hub, and a shaft, a head and a letter for each axis.
+        assert renderer.GetViewProps().GetNumberOfItems() == 10
+        assert not renderer.GetInteractive()
+
+        camera = scene.GetActiveCamera()
+        camera.SetFocalPoint(5.0, 5.0, 5.0)
+        camera.SetPosition(25.0, 5.0, 5.0)
+        camera.SetViewUp(0.0, 0.0, 1.0)
+        # VTK sends this as it starts to draw the scene, before the triad's layer.
+        scene.InvokeEvent("StartEvent")
+
+        followed = renderer.GetActiveCamera()
+        assert followed.GetDirectionOfProjection() == pytest.approx((-1.0, 0.0, 0.0))
+        assert followed.GetViewUp() == pytest.approx((0.0, 0.0, 1.0))
+        assert renderer.GetViewport() == pytest.approx((0.0, 0.0, 244 / 1600, 244 / 1000))
+
+        # A small view gives it a share of its shorter side instead.
+        window.SetSize(600, 300)
+        scene.InvokeEvent("StartEvent")
+        assert renderer.GetViewport() == pytest.approx((0.0, 0.0, 120 / 600, 120 / 300))
+
+        triad.set_scene(pv, cell=None, light_direction=np.array([0, 0, 1.0]))
+        assert renderer.GetViewProps().GetNumberOfItems() == 0
+        triad.shutdown()
+        assert not scene.HasObserver("StartEvent")
 
     @pytest.mark.parametrize("bad_shape", ["cube", "", "DIAMOND", 42])
     def test_point_overlays_reject_unknown_shape_without_corrupting_drawn_state(

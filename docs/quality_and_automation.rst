@@ -1070,10 +1070,9 @@ the call site or binds them once with ``functools.partial``.
   SSH runner; ``stage_quantum_row`` stages an eligible Quantum Corrections
   row, optionally with the legacy singlepoint job an older project holds.
 - ``tests/support/pyvista_fakes.py``: ``FakePlotter`` stands in for
-  pyvistaqt's ``QtInteractor``, and ``FakePyVistaCanvas`` and
-  ``FakePyVistaTriadCanvas`` for the structure viewer's canvases, which
-  ``tests/conftest.py`` installs in every Qt test;
-  ``count_created_interactors`` gives viewers their production canvases and
+  pyvistaqt's ``QtInteractor``, and ``FakePyVistaCanvas`` for the
+  structure viewer's canvas, which ``tests/conftest.py`` installs in every Qt test;
+  ``count_created_interactors`` gives viewers their production canvas and
   records each interactor (each VTK render window) they create, optionally
   running a callback mid-construction as a ``QOpenGLWidget`` constructor's
   events would, and optionally giving each a native window and a
@@ -1233,9 +1232,9 @@ pays that set-up once when it opens (:doc:`/architecture`). The project home
 creates its cell survey's viewer just after the page first paints, so opening a
 project still shows the home page first: on the same machine, opening the CoF₂
 example until its home page is painted takes 0.32 s with PyVista not yet
-imported, and the 3D view appears about 0.49 s later (PyVista's import and the
-session's first two render windows). The splash screen
-stays up for at least ``mufinder.main.MINIMUM_SPLASH_MS`` (0.8 s), so it does
+imported, and the 3D view follows once PyVista is imported and the
+session's first render window is made. A later viewer shows CoF₂ in about
+0.11 s. The splash screen stays up for at least ``mufinder.main.MINIMUM_SPLASH_MS`` (0.8 s), so it does
 not flash past on a fast start.
 
 Quantum Corrections' analysis window builds only the tab it opens on

@@ -1171,12 +1171,11 @@ def _fake_pyvista_qt_backend(request: pytest.FixtureRequest) -> Iterator[None]:
     pv = pytest.importorskip("pyvista")
 
     from mufinder.app import atomic_structure_viewer as atomic_structure_viewer_module
-    from tests.support.pyvista_fakes import FakePyVistaCanvas, FakePyVistaTriadCanvas
+    from tests.support.pyvista_fakes import FakePyVistaCanvas
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(atomic_structure_viewer_module, "_pyvista_modules", lambda: (pv, object()))
         patch.setattr(atomic_structure_viewer_module, "_PyVistaCanvas", FakePyVistaCanvas)
-        patch.setattr(atomic_structure_viewer_module, "_PyVistaTriadCanvas", FakePyVistaTriadCanvas)
         yield
 
 
