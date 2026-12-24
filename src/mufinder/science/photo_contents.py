@@ -109,9 +109,7 @@ def shown_atoms(
         ]
     elif edits.across == "molecules":
         molecules, endless_rows = _molecules(_neighbours(scene, home, edits))
-        images += [
-            (other, _moved(cell, step)) for row, cell in images for other, step in molecules[row]
-        ]
+        images += _completed(images, molecules)
         endless = tuple(dict.fromkeys(scene.atoms[row].group for row in endless_rows))
     images = list(dict.fromkeys(images))
     rows = [row for row, _cell in images]
@@ -147,20 +145,20 @@ def _neighbours(scene: PhotoScene, home: np.ndarray, edits: PhotoEdits) -> _Neig
         "ijdS", (True, True, True), np.asarray(scene.cell), home[rows], farthest
     )
     pairs = np.column_stack([first, second])
-    bonded = distances < _limits(scene.atoms, rows, pairs, edits)
+    bonded = _closer(distances, _limits(scene.atoms, rows, pairs, edits))
     for (one, other), (a, b, c) in zip(rows[pairs[bonded]], steps[bonded], strict=True):
         neighbours[one].append((int(other), (int(a), int(b), int(c))))
     return neighbours
 
 
-def _molecules(neighbours: _Neighbours) -> tuple[_Neighbours, list[int]]:
-    """The rest of each atom's molecule, as from that atom, and the atoms of endless ones.
+def _molecules(neighbours: _Neighbours) -> tuple[list[list[_Image]], list[int]]:
+    """One copy of each molecule, and the atoms whose bonds go on without end.
 
     Going round a molecule's bonds always leads back to the atom started from. Where it
     leads to the same atom in another cell, the bonds go on for ever.
     """
 
-    molecules: _Neighbours = [[] for _row in neighbours]
+    molecules: list[list[_Image]] = []
     endless: list[int] = []
     seen: set[int] = set()
     for start in range(len(neighbours)):
@@ -179,13 +177,25 @@ def _molecules(neighbours: _Neighbours) -> tuple[_Neighbours, list[int]]:
                 elif cells[other] != cell:
                     finite = False
         seen.update(cells)
-        if not finite:
+        if finite:
+            molecules.append(list(cells.items()))
+        else:
             endless.extend(sorted(cells))
-            continue
-        for row, (a, b, c) in cells.items():
-            back = (-a, -b, -c)
-            molecules[row] = [(other, _moved(cell, back)) for other, cell in cells.items()]
     return molecules, endless
+
+
+def _completed(images: list[_Image], molecules: list[list[_Image]]) -> list[_Image]:
+    """Every atom of each molecule that has one of ``images`` in it, each molecule once."""
+
+    place = {row: (at, cell) for at, atoms in enumerate(molecules) for row, cell in atoms}
+    copies = dict.fromkeys(
+        (place[row][0], _moved(cell, _back(place[row][1]))) for row, cell in images if row in place
+    )
+    return [(row, _moved(cell, step)) for at, step in copies for row, cell in molecules[at]]
+
+
+def _back(cell: tuple[int, int, int]) -> tuple[int, int, int]:
+    return (-cell[0], -cell[1], -cell[2])
 
 
 def _bonding(atoms: Sequence[PhotoAtom]) -> np.ndarray:
@@ -225,6 +235,15 @@ def _limits(
     return limits
 
 
+def _closer(distances: np.ndarray, limits: np.ndarray) -> np.ndarray:
+    """Which distances are below their limits, the same for a bond's copy in every cell.
+
+    Moving a bond to another cell changes its length in the last digits.
+    """
+
+    return np.round(distances, 9) < np.round(limits, 9)
+
+
 def bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
     """The pairs of rows of ``atoms`` close enough to bond, each once."""
 
@@ -234,5 +253,5 @@ def bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
     positions = np.array([atoms[row].position for row in rows])
     pairs = cKDTree(positions).query_pairs(_farthest(atoms, rows, edits), output_type="ndarray")
     distances = np.linalg.norm(positions[pairs[:, 0]] - positions[pairs[:, 1]], axis=1)
-    bonded = pairs[distances < _limits(atoms, rows, pairs, edits)]
+    bonded = pairs[_closer(distances, _limits(atoms, rows, pairs, edits))]
     return rows[bonded[np.lexsort((bonded[:, 1], bonded[:, 0]))]]

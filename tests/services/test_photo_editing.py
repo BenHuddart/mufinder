@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from mufinder.domain.photos import AtomStyle, BondStyle, PhotoScene
+from mufinder.domain.photos import ONE_CELL, AtomStyle, BondStyle, PhotoScene
+from mufinder.services import photo_editing
 from mufinder.services.photo_editing import PhotoEditor
 from tests.support.photo_fakes import photo_atom
 
@@ -63,6 +64,11 @@ def test_a_range_moves_whole_when_one_end_passes_the_other() -> None:
     assert editor.edits.boundary == ((2.0, 3.5), (0.0, 1.0), (0.0, 1.0))
     editor.set_high(0, 1.0)
     assert editor.edits.boundary[0] == (-0.5, 1.0)
+    editor.set_high(2, 0.6)
+    editor.set_low(2, 1.2)
+    assert editor.edits.boundary[2] == (1.2, 1.8)
+    editor.set_low(2, 1.8)
+    assert editor.edits.boundary[2] == (1.8, 1.8)
     editor.set_low(1, 10.0)
     assert editor.edits.boundary[1] == (10.0, 10.0)
     editor.undo()
@@ -78,6 +84,16 @@ def test_a_range_with_too_many_atoms_is_refused() -> None:
     with pytest.raises(ValueError, match=r"12,000 atoms.*10,000 at most"):
         editor.set_high(2, 10.0)
     assert editor.edits == before
+
+
+def test_one_cell_is_never_refused_however_many_atoms_it_has(monkeypatch) -> None:
+    monkeypatch.setattr(photo_editing, "MOST_ATOMS", 2)
+    editor = PhotoEditor(_SCENE)
+    editor.set_high(0, 0.9)
+    editor.set_high(0, 1.0)
+    assert editor.edits.boundary == ONE_CELL
+    with pytest.raises(ValueError, match="holds 6 atoms.*3 at most"):
+        editor.set_high(0, 2.0)
 
 
 def test_styles_and_hiding_are_for_one_image_and_a_group_clears_them_all() -> None:

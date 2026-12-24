@@ -130,3 +130,12 @@ def test_a_scene_with_no_cell_or_no_atoms_is_shown_as_it_is() -> None:
     atoms = (photo_atom("Fe", (7.0, 0.0, 0.0)),)
     assert shown_atoms(PhotoScene(atoms, flat), PhotoEdits(across="molecules")) == (atoms, ())
     assert shown_atoms(PhotoScene((), _CUBE), PhotoEdits()) == ((), ())
+
+
+def test_every_copy_of_a_bond_at_the_cutoff_is_treated_alike() -> None:
+    atoms = (photo_atom("O", (0.0, 2.0, 2.0)), photo_atom("O", (1.518, 2.0, 2.0)))
+    shown, _endless = shown_atoms(
+        PhotoScene(atoms, _CUBE), PhotoEdits(boundary=((0.0, 3.0), _UNIT, _UNIT))
+    )
+    assert len(shown) == 7
+    assert len(bonded_rows(shown, PhotoEdits())) == 0

@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import TypeVar
 
 from mufinder.domain.photos import (
+    ONE_CELL,
     AtomKey,
     AtomPair,
     AtomStyle,
@@ -26,7 +27,7 @@ from mufinder.science.photo_contents import count_within
 
 #: How far from the home cell a figure may reach along an axis, in cells.
 FARTHEST_CELL = 10.0
-#: The most atoms a boundary may take in: more could not be turned with the mouse.
+#: The most atoms a boundary may take in, unless one cell has more.
 MOST_ATOMS = 10_000
 
 KeyT = TypeVar("KeyT")
@@ -79,21 +80,22 @@ class PhotoEditor:
         """Start the range shown along an axis at ``low``, moved whole if it would be none."""
 
         before, high = self.edits.boundary[axis]
-        self._set_range(axis, low, high if low <= high else low + high - before)
+        self._set_range(axis, low, high if low <= high else round(low + high - before, 6))
 
     def set_high(self, axis: int, high: float) -> None:
         """End the range shown along an axis at ``high``, moved whole if it would be none."""
 
         low, before = self.edits.boundary[axis]
-        self._set_range(axis, low if low <= high else high - (before - low), high)
+        self._set_range(axis, low if low <= high else round(high - (before - low), 6), high)
 
     def _set_range(self, axis: int, low: float, high: float) -> None:
         limits = (max(low, -FARTHEST_CELL), min(high, FARTHEST_CELL))
         a, b, c = (limits if row == axis else kept for row, kept in enumerate(self.edits.boundary))
         atoms = count_within(self.scene, (a, b, c))
-        if atoms > MOST_ATOMS:
+        most = max(MOST_ATOMS, count_within(self.scene, ONE_CELL))
+        if atoms > most:
             raise ValueError(
-                f"That range has {atoms:,} atoms. A figure shows {MOST_ATOMS:,} at most."
+                f"That range holds {atoms:,} atoms. The boundary can hold {most:,} at most."
             )
         self.change(boundary=(a, b, c))
 

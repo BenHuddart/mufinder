@@ -45,7 +45,8 @@ atom at a corner shows at all eight. Muon sites and other markers repeat in the 
 
 An atom within 0.1 Å of the boundary counts as on it, because relaxed atoms are rarely
 exactly on a face. For larger displacements, widen the range a little, for example
-from -0.05 to 1.05. A range runs from -10 to 10, and a figure shows 10,000 atoms at most.
+from -0.05 to 1.05. A range runs from -10 to 10. The boundary can hold 10,000 atoms at most, or one
+cell if that has more; atoms that bonds bring in from outside it are not counted.
 ``Cell`` outlines one cell whatever the range.
 
 ``Bonds across the boundary`` says what to do where a bond leaves the range:

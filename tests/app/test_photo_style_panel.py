@@ -131,7 +131,7 @@ def test_the_boundary_takes_the_range_typed_or_says_why_not(panel) -> None:
     for low, high in panel.ranges:
         _type(low, "-10")
         _type(high, "10")
-    assert "A figure shows 10,000 at most." in panel.boundary_note.text()
+    assert "The boundary can hold 10,000 at most." in panel.boundary_note.text()
     assert high.text() != "10"
 
 
