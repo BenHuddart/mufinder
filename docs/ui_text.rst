@@ -106,6 +106,9 @@ Actions and confirmations
   cancellation keeps ``Cancel``.
 - **Remove** takes something out of a list or out of the project and keeps its
   files, or asks what to do with them (``Remove rows``, ``Remove cluster``).
+- **Hide** leaves something out of a view or a figure and changes nothing else. What is
+  hidden stays listed or can be shown again (``Hide selected``, ``Show all``), so it
+  needs no confirmation.
 - **Delete** destroys saved data or files (``Delete jobs``, ``Delete
   supercell``, ``Delete workspace``). The button and its confirmation use the
   same word.

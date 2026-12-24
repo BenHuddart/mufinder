@@ -2,29 +2,47 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene
+from mufinder.domain.photos import (
+    AtomStyle,
+    BondStyle,
+    PhotoAtom,
+    PhotoBond,
+    PhotoCamera,
+    PhotoDrawing,
+    PhotoEdits,
+    PhotoScene,
+    pair_of,
+)
 from mufinder.science.photo_scene import (
-    bonded_pairs,
+    bonded_groups,
+    default_longest,
+    drawing,
     fitted,
     looking_along,
     looking_from,
     moved,
+    picked,
     turned,
     view_axes,
     zoomed,
 )
+from tests.support.photo_fakes import photo_atom
 
 pytestmark = pytest.mark.unit
 
+_RED = (1.0, 0.0, 0.0)
+_BLUE = (0.0, 0.0, 1.0)
 _CUBE = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
 _SKEWED = ((4.0, 0.0, 0.0), (-2.0, 3.4, 0.0), (1.0, 0.5, 6.0))
 
 
-def _atom(symbol, position, *, opacity=1.0, radius=0.5) -> PhotoAtom:
-    return PhotoAtom(symbol, position, (1.0, 0.0, 0.0), radius, opacity)
+def _atom(symbol, position, *, opacity=1.0, radius=0.5, **kwargs) -> PhotoAtom:
+    return photo_atom(symbol, position, _RED, radius, opacity, **kwargs)
 
 
 def _on_page(camera: PhotoCamera, point) -> np.ndarray:
@@ -34,25 +52,155 @@ def _on_page(camera: PhotoCamera, point) -> np.ndarray:
     return camera.mm_per_ang * np.array([offset @ axis for axis in view_axes(camera)])
 
 
-def test_atoms_in_reach_bond_once_and_markers_and_faint_atoms_do_not() -> None:
-    scene = PhotoScene(
-        (
-            _atom("", (0.5, 0.0, 0.0)),
-            _atom("O", (0.0, 0.0, 0.0)),
-            _atom("H", (0.96, 0.0, 0.0)),
-            _atom("H", (0.0, 0.96, 0.0), opacity=0.3),
-            _atom("H", (0.0, 0.0, 0.96)),
-            _atom("O", (3.5, 3.5, 3.5)),
-        ),
-        _CUBE,
-    )
+def _joined(drawn) -> list[tuple[int, int]]:
+    return [(bond.first, bond.second) for bond in drawn.bonds]
 
-    assert bonded_pairs(scene).tolist() == [[1, 2], [1, 4]]
+
+_WATER = PhotoScene(
+    (
+        _atom("", (0.5, 0.0, 0.0)),
+        _atom("O", (0.0, 0.0, 0.0), radius=0.6),
+        _atom("H", (0.96, 0.0, 0.0), radius=0.3),
+        _atom("H", (0.0, 0.0, 0.96), radius=0.3, opacity=0.4),
+        _atom("O", (3.5, 3.5, 3.5), radius=0.6),
+    ),
+    _CUBE,
+)
+_BONDED = PhotoEdits(show_bonds=True)
+
+
+def test_atoms_in_reach_bond_once_and_markers_do_not() -> None:
+    drawn = drawing(_WATER, _BONDED)
+
+    assert _joined(drawn) == [(1, 2), (1, 3)]
+    # A bond is as faint as the fainter of its atoms, and as thick as the smaller allows.
+    assert [bond.opacity for bond in drawn.bonds] == [1.0, 0.4]
+    assert drawn.bonds[0].radius == pytest.approx(0.06)
+    assert drawing(_WATER, PhotoEdits()).bonds == ()
 
 
 @pytest.mark.parametrize("atoms", [(), (_atom("O", (0.0, 0.0, 0.0)),)])
 def test_fewer_than_two_atoms_have_no_bonds(atoms) -> None:
-    assert bonded_pairs(PhotoScene(atoms, _CUBE)).shape == (0, 2)
+    assert drawing(PhotoScene(atoms, _CUBE), _BONDED).bonds == ()
+
+
+def test_an_atoms_own_style_goes_before_its_groups_part_by_part() -> None:
+    first, second = _WATER.atoms[2], _WATER.atoms[3]
+    edits = PhotoEdits(
+        groups={"H": AtomStyle(radius=0.5, color=_BLUE)},
+        atoms={first.key: AtomStyle(radius=0.8), second.key: AtomStyle(opacity=0.9)},
+    )
+
+    atoms = drawing(_WATER, edits).atoms
+
+    assert (atoms[2].radius, atoms[2].color, atoms[2].opacity) == (0.8, _BLUE, 1.0)
+    assert (atoms[3].radius, atoms[3].color, atoms[3].opacity) == (0.5, _BLUE, 0.9)
+    assert atoms[1] == _WATER.atoms[1]
+
+
+def test_bond_styles_set_the_radius_colour_and_longest_length_of_a_pair() -> None:
+    style = BondStyle(radius=0.2, color=_BLUE, longest=1.4)
+    drawn = drawing(_WATER, replace(_BONDED, bonds={("H", "H"): style}))
+
+    # 1.36 Å between the two H, over their covalent reach; O–H keeps its defaults.
+    assert _joined(drawn) == [(1, 2), (1, 3), (2, 3)]
+    bond = drawn.bonds[2]
+    assert (bond.radius, bond.first_color, bond.second_color) == (0.2, _BLUE, _BLUE)
+    assert drawn.bonds[0].first_color == _RED
+
+    shorter = {("H", "O"): BondStyle(longest=0.9)}
+    assert _joined(drawing(_WATER, replace(_BONDED, bonds=shorter))) == []
+
+
+def test_hidden_atoms_take_their_bonds_with_them() -> None:
+    oxygen, hydrogen, other = (_WATER.atoms[row].key for row in (1, 2, 3))
+
+    drawn = drawing(_WATER, replace(_BONDED, hidden_atoms=frozenset({hydrogen})))
+    assert hydrogen not in {atom.key for atom in drawn.atoms}
+    assert _joined(drawn) == [(1, 2)]
+
+    drawn = drawing(_WATER, replace(_BONDED, hidden_bonds=frozenset({pair_of(other, oxygen)})))
+    assert (len(drawn.atoms), _joined(drawn)) == (5, [(1, 2)])
+
+
+def test_the_groups_that_bond_are_listed_first_with_their_reach() -> None:
+    assert bonded_groups(_WATER) == [("H", "O"), ("O", "O"), ("H", "H")]
+    # 1.15 × (0.31 + 0.66).
+    assert default_longest(_WATER, ("H", "O")) == pytest.approx(1.1155)
+
+
+def test_what_is_picked_is_what_is_drawn_frontmost() -> None:
+    near = _atom("O", (2.0, 2.0, 3.0), radius=0.5)
+    far = _atom("O", (2.0, 2.0, 1.0), radius=0.8)
+    side = _atom("O", (3.8, 2.0, 1.0), radius=0.3)
+    bond = PhotoBond(1, 2, 0.05, _RED, _RED, 1.0)
+    drawn = PhotoDrawing((near, far, side), (bond,), _CUBE)
+    camera = PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (2.0, 2.0, 0.0), 10.0)
+
+    def pick(right, up, drawn=drawn, slack=1.0):
+        return picked(drawn, camera, right, up, slack)
+
+    assert pick(0.0, 0.0) == near
+    assert pick(6.0, 0.0) == far
+    assert pick(12.0, 0.9) == bond
+    assert pick(12.0, 0.9, slack=0.0) is None
+    assert pick(25.0, 0.0) is None
+    assert pick(0.0, 0.0, replace(drawn, atoms=(near, replace(far, on_top=True), side))) == (
+        replace(far, on_top=True)
+    )
+    assert pick(0.0, 0.0, PhotoDrawing((), (), _CUBE)) is None
+
+
+def test_bonds_exactly_as_long_as_the_limit() -> None:
+    # 5.7 − 3.8 comes out just over 1.9, and all four bonds are drawn all the same.
+    chain = PhotoScene(
+        tuple(
+            _atom("Fe" if row % 2 == 0 else "O", (x, 0.0, 0.0))
+            for row, x in enumerate((0.0, 1.9, 3.8, 5.7, 7.6))
+        ),
+        _CUBE,
+    )
+    edits = replace(_BONDED, bonds={("Fe", "O"): BondStyle(longest=1.9)})
+    assert len(drawing(chain, edits).bonds) == 4
+
+    # Atoms exactly at their covalent reach do not bond, as in the structure viewer.
+    pair = PhotoScene((_atom("O", (0.0, 0.0, 0.0)), _atom("O", (1.518, 0.0, 0.0))), _CUBE)
+    assert drawing(pair, _BONDED).bonds == ()
+
+
+def test_picking_goes_by_the_shapes_drawn() -> None:
+    camera = PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 10.0)
+    diamond = _atom("", (0.0, 0.0, 0.0), radius=0.34, shape="diamond")
+    drawn = PhotoDrawing((diamond,), (), _CUBE)
+    assert picked(drawn, camera, 1.6, 1.6, 0.0) == diamond
+    assert picked(drawn, camera, 3.3, 0.0, 0.0) == diamond
+    assert picked(drawn, camera, 2.0, 2.0, 0.0) is None
+    tilted = looking_from((1.0, 1.0, 1.0), (0.0, 0.0, 1.0))
+    # Face on, a diamond is a hexagon with its corners at √(2/3) of its radius.
+    assert picked(drawn, replace(tilted, mm_per_ang=10.0), 0.0, 2.7, 0.0) == diamond
+    assert picked(drawn, replace(tilted, mm_per_ang=10.0), 0.0, 2.9, 0.0) is None
+
+    # A bond thicker than its atoms starts inside their surfaces, not at their centres.
+    ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (2.0, 0.0, 0.0), radius=0.2))
+    bond = PhotoBond(0, 1, 0.3, _RED, _RED, 1.0)
+    drawn = PhotoDrawing(ends, (bond,), _CUBE)
+    assert picked(drawn, camera, 0.0, 0.0, 1.0) == ends[0]
+    assert picked(drawn, camera, 2.5, 2.5, 0.0) == bond
+
+    # A steep bond is picked where it shows, however far around it still counts.
+    ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (0.8, 0.0, 1.9), radius=0.2))
+    bond = replace(bond, radius=0.15)
+    drawn = PhotoDrawing(ends, (bond,), _CUBE)
+    for slack in (0.0, 4.0):
+        assert picked(drawn, camera, 4.0, 0.0, slack) == bond
+
+
+def test_a_fitted_figure_has_room_for_bonds_thicker_than_their_atoms() -> None:
+    ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (0.2, 0.0, 1.9), radius=0.2))
+    bond = PhotoBond(0, 1, 0.3, _RED, _RED, 1.0)
+    drawn = PhotoDrawing(ends, (bond,), _CUBE, show_cell=False)
+    camera = fitted(looking_from((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)), drawn, 86.0, 70.0)
+    assert 2 * 0.3 * camera.mm_per_ang < 70.0
 
 
 @pytest.mark.parametrize("cell", [_CUBE, _SKEWED])
@@ -77,7 +225,7 @@ def test_the_view_axes_are_right_handed_towards_the_reader() -> None:
 @pytest.mark.parametrize("cell", [_CUBE, _SKEWED])
 def test_a_fitted_structure_is_whole_centred_and_fills_the_tighter_side(cell) -> None:
     atom = _atom("Fe", (5.0, -1.0, 2.0), radius=1.2)
-    scene = PhotoScene((atom,), cell)
+    scene = PhotoDrawing((atom,), (), cell)
     camera = fitted(looking_from((1.0, 0.7, 0.4), (0.0, 0.0, 1.0)), scene, 86.0, 60.0)
 
     corners = np.array(list(np.ndindex(2, 2, 2)), dtype=float) @ np.asarray(cell)
@@ -90,7 +238,7 @@ def test_a_fitted_structure_is_whole_centred_and_fills_the_tighter_side(cell) ->
 
 
 def test_a_hidden_cell_does_not_take_room_on_the_page() -> None:
-    scene = PhotoScene((_atom("Fe", (1.0, 1.0, 1.0)),), _CUBE, show_cell=False)
+    scene = PhotoDrawing((_atom("Fe", (1.0, 1.0, 1.0)),), (), _CUBE, show_cell=False)
 
     camera = fitted(looking_from((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)), scene, 50.0, 50.0)
 

@@ -1,4 +1,4 @@
-"""A stand-in for ``PhotoRenderer`` that draws flat images and records what was asked for."""
+"""Photo mode atoms, and a stand-in for ``PhotoRenderer`` that records what was asked for."""
 
 from __future__ import annotations
 
@@ -6,17 +6,25 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
-from mufinder.domain.photos import PhotoCamera, PhotoScene
+from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoDrawing
 from mufinder.science.photo_scene import view_axes
+
+
+def photo_atom(symbol, position, color=(1.0, 0.0, 0.0), radius=0.5, *args, **kwargs) -> PhotoAtom:
+    """An atom whose group is its symbol, and whose key is its position unless given."""
+
+    kwargs.setdefault("group", symbol or "Marker")
+    kwargs.setdefault("key", f"{kwargs['group']} {position}")
+    return PhotoAtom(symbol, position, color, radius, *args, **kwargs)
 
 
 class FakePhotoRenderer:
     def __init__(self) -> None:
-        self.scenes: list[PhotoScene] = []
+        self.scenes: list[PhotoDrawing] = []
         self.scene_images: list[tuple[PhotoCamera, int, int, float]] = []
         self.shut_down = False
 
-    def set_scene(self, scene: PhotoScene) -> None:
+    def set_scene(self, scene: PhotoDrawing) -> None:
         self.scenes.append(scene)
 
     def scene_image(self, camera: PhotoCamera, width: int, height: int, px_per_mm: float) -> QImage:

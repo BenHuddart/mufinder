@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from mufinder.app import photo_mode_dialog
 from mufinder.app.photo_mode_dialog import PhotoModeDialog
-from mufinder.domain.photos import PhotoAtom, PhotoScene
+from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
 from mufinder.science.photo_scene import looking_from
-from tests.support.photo_fakes import FakePhotoRenderer
+from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
+_FE = photo_atom("Fe", (2.0, 2.0, 2.0))
+_O, _FAR_O = photo_atom("O", (3.9, 2.0, 2.0)), photo_atom("O", (2.0, 0.1, 5.0))
 _SCENE = PhotoScene(
-    (PhotoAtom("Fe", (2.0, 2.0, 2.0), (1.0, 0.0, 0.0), 0.5),),
+    (_FE, _O, _FAR_O),
     ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 6.0)),
     show_bonds=True,
 )
@@ -47,9 +49,67 @@ def test_the_toggles_start_as_the_viewer_had_them_and_change_the_figure(dialog) 
 
     dialog._bonds.click()
     dialog._cell.click()
-    assert (renderer.scenes[-1].show_cell, renderer.scenes[-1].show_bonds) == (False, False)
+    assert (renderer.scenes[-1].show_cell, renderer.scenes[-1].bonds) == (False, ())
     dialog._axes.click()
     assert not dialog._canvas._triad.isVisible()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+def test_both_delete_keys_hide_the_selection_and_undo_brings_it_back(dialog, key) -> None:
+    canvas = dialog._canvas
+    canvas.setFocus()
+    canvas.select([_O.key], [pair_of(_FE.key, _O.key)])
+
+    QTest.keyClick(canvas, key)
+
+    assert dialog._editor.edits.hidden_atoms == {_O.key}
+    assert canvas.selected_atoms() == frozenset()
+    assert dialog._held_viewers[0].scenes[-1].atoms == (_FE, _FAR_O)
+
+    QTest.keySequence(dialog, QKeySequence.StandardKey.Undo)
+    assert len(dialog._held_viewers[0].scenes[-1].atoms) == 3
+    assert not dialog._undo.isEnabled()
+    QTest.keySequence(dialog, QKeySequence.StandardKey.Redo)
+    assert len(dialog._held_viewers[0].scenes[-1].atoms) == 2
+    assert not dialog._redo.isEnabled()
+
+
+def test_a_delete_key_in_a_field_edits_the_field_alone(dialog) -> None:
+    dialog._canvas.select([_FE.key])
+    field = dialog._panel.atom_radius
+    field.setFocus()
+    QTest.keyClick(field, Qt.Key.Key_Backspace)
+    assert dialog._editor.edits.hidden_atoms == frozenset()
+
+
+def test_undo_takes_back_a_toggle_and_a_style_typed_in_a_field(dialog) -> None:
+    dialog._bonds.click()
+    dialog._panel.atoms.setCurrentIndex(dialog._panel.atoms.findData("Fe"))
+    _type(dialog._panel.atom_radius, "0.8")
+    assert dialog._editor.edits.groups == {"Fe": AtomStyle(radius=0.8)}
+
+    # The field has the focus, with nothing typed since: the window's undo works from it.
+    QTest.keySequence(dialog._panel.atom_radius, QKeySequence.StandardKey.Undo)
+    assert dialog._editor.edits.groups == {}
+    assert dialog._panel.atom_radius.text() == "0.5"
+    dialog._undo.click()
+    assert dialog._bonds.isChecked()
+    assert dialog._held_viewers[0].scenes[-1].bonds
+
+
+def test_undo_works_from_every_number_field_with_nothing_typed(dialog) -> None:
+    for field in (dialog._width, dialog._height, dialog._axes_size, dialog._panel.cell_width):
+        dialog._bonds.click()
+        assert not dialog._bonds.isChecked()
+        QTest.keySequence(field, QKeySequence.StandardKey.Undo)
+        assert dialog._bonds.isChecked(), field.accessibleName()
+
+
+def test_select_all_selects_the_group_in_the_figure(dialog) -> None:
+    dialog._panel.atoms.setCurrentIndex(dialog._panel.atoms.findData("O"))
+    dialog._panel.select_group.click()
+    assert dialog._canvas.selected_atoms() == {_O.key, _FAR_O.key}
+    assert dialog._panel.selection_label.text() == "2 atoms selected"
 
 
 def test_the_view_buttons_look_along_the_lattice_and_reset_returns(dialog) -> None:

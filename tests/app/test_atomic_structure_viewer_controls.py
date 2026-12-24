@@ -327,7 +327,15 @@ def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monke
     assert parent is window
     assert [atom.symbol for atom in scene.atoms] == ["Fe", "X", "", ""]
     assert scene.atoms[1].color == (0.0, 1.0, 0.0)
-    assert scene.atoms[2] == PhotoAtom("", (1.0, 2.0, 3.0), (1.0, 0.0, 0.0), 0.3)
+    assert scene.atoms[2] == PhotoAtom(
+        "", (1.0, 2.0, 3.0), (1.0, 0.0, 0.0), 0.3, key="#1 Marker 1", group="Marker 1"
+    )
+    assert [atom.key for atom in scene.atoms] == [
+        "#1 Fe",
+        "#2 Muon",
+        "#1 Marker 1",
+        "#2 Marker 2",
+    ]
     diamond = scene.atoms[3]
     assert (diamond.opacity, diamond.shape, diamond.on_top) == (0.26, "diamond", True)
     assert scene.cell == ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))

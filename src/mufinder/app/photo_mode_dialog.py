@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -26,18 +27,28 @@ from mufinder.app.export_dialogs import (
 from mufinder.app.help_bubble import help_button
 from mufinder.app.photo_canvas import TRIAD_SIDES_MM, PhotoCanvas
 from mufinder.app.photo_renderer import PhotoRenderer
+from mufinder.app.photo_style_panel import PhotoStylePanel
 from mufinder.app.screen_utils import clamped_size
-from mufinder.app.theme import SPACING, page_margins, style_viewer_toggle_button
+from mufinder.app.theme import (
+    SPACING,
+    controls_scroll_area,
+    page_margins,
+    style_viewer_toggle_button,
+)
 from mufinder.app.viewer_dialog import StructureViewerDialog
+from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.photos import PhotoCamera, PhotoScene
 from mufinder.science.photo_scene import looking_along
+from mufinder.services.photo_editing import PhotoEditor
 
 #: The page a figure starts on: one column of a journal wide.
 _FIRST_PAGE_MM = (86.0, 70.0)
 _PAGE_SIDES_MM = (20.0, 400.0)
 _EXPORT_DPI = 600.0
 _MOUSE_HELP = """\
+Click an atom or a bond to select it
+Shift-click to add it to the selection or take it away
 Right-drag to rotate the structure
 Middle-drag to move it on the page
 Scroll to zoom the structure
@@ -57,13 +68,38 @@ class PhotoModeDialog(StructureViewerDialog):
         self._scene = scene
         self._first_camera = camera
         renderer = self.hold_viewer(PhotoRenderer())
-        self._canvas = PhotoCanvas(renderer, scene, camera, _FIRST_PAGE_MM, self)
+        self._editor = PhotoEditor(scene)
+        self._canvas = PhotoCanvas(renderer, self._editor.drawing(), camera, _FIRST_PAGE_MM, self)
+        self._panel = PhotoStylePanel(self._editor, self)
+        self._panel.edited.connect(self._show_edits)
+        self._panel.selection_wanted.connect(self._canvas.select)
+        self._canvas.selection_changed.connect(
+            lambda: self._panel.set_selection(
+                self._canvas.selected_atoms(), self._canvas.selected_bonds()
+            )
+        )
+        bind_delete_shortcuts(
+            self._canvas, self._panel.hide_selected, action="hiding the selected atoms"
+        )
 
         self._cell = _toggle("Cell", "Show or hide the unit-cell outline.", scene.show_cell)
         self._bonds = _toggle("Bonds", "Show or hide nearest-neighbour bonds.", scene.show_bonds)
         self._axes = _toggle("Axes", "Show or hide the lattice axes.", True)
-        for toggle in (self._cell, self._bonds, self._axes):
-            toggle.toggled.connect(self._show_parts)
+        self._cell.clicked.connect(lambda shown: self._show_part(show_cell=shown))
+        self._bonds.clicked.connect(lambda shown: self._show_part(show_bonds=shown))
+        self._axes.toggled.connect(self._canvas.show_triad)
+
+        self._undo = _button("Undo", "Take back the last change of style or hiding.")
+        self._redo = _button("Redo", "Make the change taken back again.")
+        for button, act, keys in (
+            (self._undo, self._editor.undo, QKeySequence.StandardKey.Undo),
+            (self._redo, self._editor.redo, QKeySequence.StandardKey.Redo),
+        ):
+            button.setEnabled(False)
+            button.clicked.connect(lambda _checked=False, act=act: self._step(act))
+            shortcut = QShortcut(self)
+            shortcut.setKeys(keys)
+            shortcut.activated.connect(lambda act=act: self._step(act))
 
         self._views = [self._view_button(axis, name) for axis, name in enumerate("abc")]
         self._reset = _button(
@@ -115,12 +151,16 @@ class PhotoModeDialog(StructureViewerDialog):
         self._close.clicked.connect(self.reject)
 
         self._build_layout()
+        undo_filter = _UndoPassesThrough(self)
+        for field in self.findChildren(QLineEdit):
+            field.installEventFilter(undo_filter)
         self.resize(clamped_size(self, 1200, 900))
 
     def _build_layout(self) -> None:
         above = WrappingRowLayout(spacing=SPACING.md)
         above.addWidget(self._group(self._cell, self._bonds, self._axes))
         above.addWidget(self._group(*self._views, self._reset))
+        above.addWidget(self._group(self._undo, self._redo))
         above.addWidget(
             self._group(QLabel("Page"), self._width, QLabel("×"), self._height, QLabel("mm"))
         )
@@ -153,7 +193,20 @@ class PhotoModeDialog(StructureViewerDialog):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.sm)
         layout.addLayout(above)
-        layout.addWidget(self._canvas, stretch=1)
+        styles = controls_scroll_area(self)
+        styles.setWidget(self._panel)
+        styles.setWidgetResizable(True)
+        styles.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        styles.setFixedWidth(
+            self._panel.minimumSizeHint().width()
+            + styles.verticalScrollBar().sizeHint().width()
+            + SPACING.xs
+        )
+        middle = QHBoxLayout()
+        middle.setSpacing(SPACING.sm)
+        middle.addWidget(self._canvas, stretch=1)
+        middle.addWidget(styles)
+        layout.addLayout(middle, stretch=1)
         layout.addLayout(below)
 
     def _group(self, *widgets: QWidget) -> QWidget:
@@ -191,12 +244,23 @@ class PhotoModeDialog(StructureViewerDialog):
         field.set_width_for_values("400.0", "400.0")
         return field
 
-    def _show_parts(self) -> None:
-        self._canvas.show_parts(
-            cell=self._cell.isChecked(),
-            bonds=self._bonds.isChecked(),
-            triad=self._axes.isChecked(),
-        )
+    def _show_part(self, **parts: bool) -> None:
+        self._editor.change(**parts)
+        self._show_edits()
+
+    def _step(self, act: Callable[[], None]) -> None:
+        act()
+        self._show_edits()
+
+    def _show_edits(self) -> None:
+        """Show the figure, and every control, as the edits now have them."""
+
+        self._canvas.set_drawing(self._editor.drawing())
+        self._panel.refresh()
+        self._cell.setChecked(self._editor.edits.show_cell)
+        self._bonds.setChecked(self._editor.edits.show_bonds)
+        self._undo.setEnabled(self._editor.can_undo())
+        self._redo.setEnabled(self._editor.can_redo())
 
     def _resize_page(self) -> None:
         self._canvas.set_page_mm(self._width.value(), self._height.value())
@@ -219,6 +283,22 @@ class PhotoModeDialog(StructureViewerDialog):
 
         if write_export(self, path, write):
             report_export_saved(self, path)
+
+
+class _UndoPassesThrough(QObject):
+    """Let the window's undo and redo keys work from a field with nothing of its own to undo.
+
+    A line edit claims both keys whenever it has the focus.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        if event.type() == QEvent.Type.ShortcutOverride and isinstance(watched, QLineEdit):
+            if (event.matches(QKeySequence.StandardKey.Undo) and not watched.isUndoAvailable()) or (
+                event.matches(QKeySequence.StandardKey.Redo) and not watched.isRedoAvailable()
+            ):
+                event.ignore()
+                return True
+        return super().eventFilter(watched, event)
 
 
 def _button(text: str, tooltip: str) -> QPushButton:

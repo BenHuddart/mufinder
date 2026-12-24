@@ -1,21 +1,38 @@
-"""The geometry of a Photo mode figure: which atoms bond, and the view onto the page."""
+"""What a Photo mode figure draws, and the view of it on the page."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from itertools import combinations_with_replacement, product
 import math
 
 from ase.data import atomic_numbers, covalent_radii
 import numpy as np
 from scipy.spatial import cKDTree
 
-from mufinder.domain.photos import PhotoCamera, PhotoScene, Vector
+from mufinder.domain.photos import (
+    AtomStyle,
+    BondStyle,
+    Pair,
+    PhotoAtom,
+    PhotoBond,
+    PhotoCamera,
+    PhotoDrawing,
+    PhotoEdits,
+    PhotoScene,
+    Vector,
+    pair_of,
+)
 
 #: Two atoms bond when they are closer than their covalent radii, scaled by this, reach.
 BOND_REACH = 1.15
 #: The share of the page a fitted structure fills along its tighter side.
 _FIT_SHARE = 0.92
+#: How far inside each atom's surface a bond's end lies, as a share of the atom's radius.
+_BOND_SURFACE_MARGIN = 0.06
+#: Atoms as far apart as the longest length set still bond, whatever rounding makes of it.
+_LENGTH_SLACK = 1e-6
 #: The closest an up vector may lie to the line of sight, as the cosine between them.
 _MOST_ALIGNED_UP = 0.96
 
@@ -28,29 +45,231 @@ def _vector(values: np.ndarray) -> Vector:
     return (float(values[0]), float(values[1]), float(values[2]))
 
 
-def bonded_pairs(scene: PhotoScene) -> np.ndarray:
-    """The pairs of ``scene.atoms`` rows that bond where they are drawn, each pair once.
+def default_bond_radii(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """The radii of bonds between atoms of radii ``first`` and ``second``."""
 
-    Only atoms drawn solid bond: a marker has no element, and a faint atom is there for
-    its position alone.
+    return np.clip(0.18 * np.minimum(first, second), 0.06, 0.16)
+
+
+def bond_trims(
+    first: np.ndarray, second: np.ndarray, lengths: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """How far from each atom's centre a bond is drawn: from just inside its surface.
+
+    Under half the bond from each end, so the midpoint always stays visible.
     """
 
-    rows = np.array(
-        [
-            row
-            for row, atom in enumerate(scene.atoms)
-            if atom.symbol in atomic_numbers and atom.opacity >= 1.0
-        ],
-        dtype=int,
+    inside = 1.0 - _BOND_SURFACE_MARGIN
+    return np.minimum(first * inside, 0.45 * lengths), np.minimum(second * inside, 0.45 * lengths)
+
+
+def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
+    """``scene`` as ``edits`` have it drawn."""
+
+    atoms = tuple(
+        styled(styled(atom, edits.groups.get(atom.group)), edits.atoms.get(atom.key))
+        for atom in scene.atoms
+        if atom.key not in edits.hidden_atoms
     )
+    return PhotoDrawing(
+        atoms=atoms,
+        bonds=_bonds(atoms, edits) if edits.show_bonds else (),
+        cell=scene.cell,
+        show_cell=edits.show_cell,
+        cell_line_pt=edits.cell_line_pt,
+        cell_color=edits.cell_color,
+        glossy=edits.glossy,
+    )
+
+
+def styled(atom: PhotoAtom, style: AtomStyle | None) -> PhotoAtom:
+    """``atom`` with the parts that ``style`` sets."""
+
+    if style is None:
+        return atom
+    return replace(
+        atom,
+        radius=atom.radius if style.radius is None else style.radius,
+        color=atom.color if style.color is None else style.color,
+        opacity=atom.opacity if style.opacity is None else style.opacity,
+    )
+
+
+def _bonds(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> tuple[PhotoBond, ...]:
+    """The bonds between ``atoms`` where they are drawn, each once.
+
+    A bond is as faint as the fainter of its atoms.
+    """
+
+    radii = np.array([atom.radius for atom in atoms])
+    bonds = []
+    for first, second in _bonded_rows(atoms, edits):
+        one, other = atoms[first], atoms[second]
+        if pair_of(one.key, other.key) in edits.hidden_bonds:
+            continue
+        style = edits.bonds.get(pair_of(one.group, other.group), BondStyle())
+        bonds.append(
+            PhotoBond(
+                first=int(first),
+                second=int(second),
+                radius=(
+                    float(default_bond_radii(radii[first], radii[second]))
+                    if style.radius is None
+                    else style.radius
+                ),
+                first_color=style.color or one.color,
+                second_color=style.color or other.color,
+                opacity=min(one.opacity, other.opacity),
+            )
+        )
+    return tuple(bonds)
+
+
+def _bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
+    """The pairs of rows close enough to bond. A marker has no element, so none has any."""
+
+    rows = np.array([row for row, atom in enumerate(atoms) if atom.symbol in atomic_numbers], int)
     if len(rows) < 2:
         return np.empty((0, 2), dtype=int)
-    positions = np.array([scene.atoms[row].position for row in rows])
-    reach = BOND_REACH * covalent_radii[[atomic_numbers[scene.atoms[row].symbol] for row in rows]]
-    pairs = cKDTree(positions).query_pairs(2.0 * float(reach.max()), output_type="ndarray")
+    positions = np.array([atoms[row].position for row in rows])
+    reach = BOND_REACH * covalent_radii[[atomic_numbers[atoms[row].symbol] for row in rows]]
+    lengths = {
+        groups: style.longest + _LENGTH_SLACK
+        for groups, style in edits.bonds.items()
+        if style.longest is not None
+    }
+    farthest = max([2.0 * float(reach.max()), *lengths.values()])
+    pairs = cKDTree(positions).query_pairs(farthest, output_type="ndarray")
     distances = np.linalg.norm(positions[pairs[:, 0]] - positions[pairs[:, 1]], axis=1)
-    bonded = pairs[distances < reach[pairs[:, 0]] + reach[pairs[:, 1]]]
+    limits = reach[pairs[:, 0]] + reach[pairs[:, 1]]
+    if lengths:
+        names = [atoms[row].group for row in rows]
+        for index, (one, other) in enumerate(pairs):
+            limits[index] = lengths.get(pair_of(names[one], names[other]), limits[index])
+    bonded = pairs[distances < limits]
     return rows[bonded[np.lexsort((bonded[:, 1], bonded[:, 0]))]]
+
+
+def default_longest(scene: PhotoScene, groups: Pair) -> float:
+    """How far apart atoms of two groups still bond when no length is set, in Å."""
+
+    symbols = {atom.group: atom.symbol for atom in scene.atoms}
+    return BOND_REACH * float(sum(covalent_radii[atomic_numbers[symbols[g]]] for g in groups))
+
+
+def bonded_groups(scene: PhotoScene) -> list[Pair]:
+    """Every pair of groups whose atoms may bond, those that do without edits first."""
+
+    groups = list(
+        dict.fromkeys(atom.group for atom in scene.atoms if atom.symbol in atomic_numbers)
+    )
+    bonding = dict.fromkeys(
+        pair_of(scene.atoms[one].group, scene.atoms[other].group)
+        for one, other in _bonded_rows(scene.atoms, PhotoEdits())
+    )
+    every = (pair_of(one, other) for one, other in combinations_with_replacement(groups, 2))
+    return [*bonding, *(groups for groups in every if groups not in bonding)]
+
+
+def on_page(camera: PhotoCamera, points: np.ndarray) -> np.ndarray:
+    """Where ``points`` are drawn, in mm right of and above the page's centre."""
+
+    offsets = np.asarray(points, dtype=float).reshape(-1, 3) - np.asarray(camera.focus)
+    return camera.mm_per_ang * offsets @ np.column_stack(view_axes(camera))
+
+
+def picked(
+    drawn: PhotoDrawing, camera: PhotoCamera, right_mm: float, up_mm: float, slack_mm: float
+) -> PhotoAtom | PhotoBond | None:
+    """What is drawn frontmost at a point of the page, or ``None``.
+
+    The point is in mm right of and above the page's centre. Where nothing is
+    drawn, a bond passing within ``slack_mm`` is picked, so a thin one is easy to click.
+    """
+
+    right, up = view_axes(camera)
+    toward = np.asarray(camera.direction)
+    point = np.asarray(camera.focus) + (right_mm * right + up_mm * up) / camera.mm_per_ang
+    found: list[tuple[bool, float, PhotoAtom | PhotoBond]] = []
+    for atom in drawn.atoms:
+        depth = _FRONTS[atom.shape](point - np.asarray(atom.position), toward, atom.radius)
+        if depth is not None:
+            found.append((atom.on_top, depth, atom))
+    if drawn.bonds:
+        beside = _beside_bonds(drawn, camera, np.array([right_mm, up_mm]))
+        widths = np.array([bond.radius for bond in drawn.bonds]) * camera.mm_per_ang
+        for row in np.flatnonzero(beside <= widths):
+            depth = _tube_front(drawn, drawn.bonds[row], point, toward)
+            if depth is not None:
+                found.append((False, depth, drawn.bonds[row]))
+        if not found and beside.min() <= slack_mm:
+            return drawn.bonds[int(beside.argmin())]
+    return max(found, key=lambda entry: entry[:2])[2] if found else None
+
+
+def _beside_bonds(drawn: PhotoDrawing, camera: PhotoCamera, place: np.ndarray) -> np.ndarray:
+    """How far from ``place`` each bond's axis passes on the page, in mm."""
+
+    places = on_page(camera, np.array([atom.position for atom in drawn.atoms]))
+    starts = places[[bond.first for bond in drawn.bonds]]
+    axes = places[[bond.second for bond in drawn.bonds]] - starts
+    shares = np.einsum("ij,ij->i", place - starts, axes) / np.maximum(
+        np.einsum("ij,ij->i", axes, axes), 1e-12
+    )
+    return np.linalg.norm(starts + np.clip(shares, 0.0, 1.0)[:, None] * axes - place, axis=1)
+
+
+# Each of these gives how far from ``point`` towards the viewer a line of sight meets the
+# front of a shape, or ``None`` where it misses it.
+
+
+def _sphere_front(point: np.ndarray, toward: np.ndarray, radius: float) -> float | None:
+    nearest = -float(point @ toward)
+    beside = float(point @ point) - nearest**2
+    return nearest + math.sqrt(radius**2 - beside) if beside <= radius**2 else None
+
+
+def _diamond_front(point: np.ndarray, toward: np.ndarray, radius: float) -> float | None:
+    """For an octahedron with its corners ``radius`` along each axis: eight faces."""
+
+    room = radius - _DIAMOND_NORMALS @ point
+    slopes = _DIAMOND_NORMALS @ toward
+    if np.any(room[np.abs(slopes) < 1e-12] < 0.0):
+        return None
+    front = float((room[slopes >= 1e-12] / slopes[slopes >= 1e-12]).min())
+    back = float((room[slopes <= -1e-12] / slopes[slopes <= -1e-12]).max())
+    return front if front >= back else None
+
+
+_DIAMOND_NORMALS = np.array(list(product((-1.0, 1.0), repeat=3)))
+_FRONTS = {"sphere": _sphere_front, "diamond": _diamond_front}
+
+
+def _tube_front(
+    drawn: PhotoDrawing, bond: PhotoBond, point: np.ndarray, toward: np.ndarray
+) -> float | None:
+    """For a bond's tube as drawn, open and trimmed to its atoms."""
+
+    first, second = drawn.atoms[bond.first], drawn.atoms[bond.second]
+    start = np.asarray(first.position)
+    axis = np.asarray(second.position) - start
+    length = float(np.linalg.norm(axis))
+    if length < 1e-12:
+        return None
+    axis = axis / length
+    trims = bond_trims(np.array(first.radius), np.array(second.radius), np.array(length))
+    along, slope = float((point - start) @ axis), float(toward @ axis)
+    offset, across = point - start - along * axis, toward - slope * axis
+    # Where the line is the tube's radius from its axis: a t² + 2 b t + c = 0.
+    a, b = float(across @ across), float(offset @ across)
+    c = float(offset @ offset) - bond.radius**2
+    if a < 1e-12 or b * b < a * c:
+        return None
+    root = math.sqrt(b * b - a * c)
+    for depth in ((-b + root) / a, (-b - root) / a):
+        if float(trims[0]) <= along + depth * slope <= length - float(trims[1]):
+            return depth
+    return None
 
 
 def view_axes(camera: PhotoCamera) -> tuple[np.ndarray, np.ndarray]:
@@ -90,13 +309,17 @@ def looking_along(scene: PhotoScene, axis: int) -> PhotoCamera:
 
 
 def fitted(
-    camera: PhotoCamera, scene: PhotoScene, width_mm: float, height_mm: float
+    camera: PhotoCamera, scene: PhotoDrawing, width_mm: float, height_mm: float
 ) -> PhotoCamera:
     """``camera`` moved and zoomed so all of ``scene`` is centred on the page and fills it."""
 
     right, up = view_axes(camera)
     points = np.array([atom.position for atom in scene.atoms], dtype=float).reshape(-1, 3)
     radii = np.array([atom.radius for atom in scene.atoms], dtype=float)
+    for bond in scene.bonds:
+        # A bond may be thicker than the atoms it joins.
+        for row in (bond.first, bond.second):
+            radii[row] = max(radii[row], bond.radius)
     if scene.show_cell or not len(points):
         corners = np.array(
             [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], dtype=float

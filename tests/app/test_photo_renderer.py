@@ -10,7 +10,8 @@ import pytest
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app.photo_renderer import PhotoRenderer
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene
+from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing
+from tests.support.photo_fakes import photo_atom
 
 # VTK crashes the process when it draws without OpenGL, as on CI's Windows runners.
 pytestmark = pytest.mark.skipif(
@@ -32,8 +33,8 @@ def renderer(qapp):
     renderer.shutdown()
 
 
-def _ball(x, y, z, color, **kwargs) -> PhotoAtom:
-    return PhotoAtom("", (x, y, z), color, 0.5, **kwargs)
+def _ball(x, y, z, color, **kwargs):
+    return photo_atom("", (x, y, z), color, 0.5, **kwargs)
 
 
 def _on_white(image: QImage) -> QImage:
@@ -47,7 +48,7 @@ def _on_white(image: QImage) -> QImage:
 
 def test_atoms_land_where_the_camera_puts_them_on_a_clear_background(renderer) -> None:
     atoms = (_ball(1.0, 3.0, 2.0, _RED), _ball(3.0, 1.0, 2.0, _BLUE, shape="diamond"))
-    renderer.set_scene(PhotoScene(atoms, _CUBE, show_cell=False))
+    renderer.set_scene(PhotoDrawing(atoms, (), _CUBE, show_cell=False))
 
     image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
 
@@ -64,7 +65,7 @@ def test_atoms_land_where_the_camera_puts_them_on_a_clear_background(renderer) -
 def test_a_translucent_atom_blends_with_the_paper_and_keeps_its_hue(renderer) -> None:
     solid = _ball(1.0, 2.0, 2.0, _RED)
     faint = _ball(3.0, 2.0, 2.0, _RED, opacity=0.25)
-    renderer.set_scene(PhotoScene((solid, faint), _CUBE, show_cell=False))
+    renderer.set_scene(PhotoDrawing((solid, faint), (), _CUBE, show_cell=False))
 
     image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
 
@@ -76,7 +77,7 @@ def test_a_translucent_atom_blends_with_the_paper_and_keeps_its_hue(renderer) ->
 
 def test_smoothed_edges_never_take_a_stray_colour(renderer) -> None:
     atoms = (_ball(1.5, 2.0, 2.0, _RED), _ball(2.3, 2.0, 2.5, _RED, opacity=0.26))
-    renderer.set_scene(PhotoScene(atoms, _CUBE, show_cell=False))
+    renderer.set_scene(PhotoDrawing(atoms, (), _CUBE, show_cell=False))
 
     paper = _on_white(renderer.scene_image(_CAMERA, 200, 200, 4.0))
 
@@ -89,15 +90,15 @@ def test_smoothed_edges_never_take_a_stray_colour(renderer) -> None:
 def test_a_marker_on_top_shows_through_the_atom_in_front_of_it(renderer) -> None:
     front = _ball(2.0, 2.0, 3.5, _RED)
     for on_top, colour in ((True, "blue"), (False, "red")):
-        behind = PhotoAtom("", (2.0, 2.0, 1.0), _BLUE, 0.3, on_top=on_top)
-        renderer.set_scene(PhotoScene((front, behind), _CUBE, show_cell=False))
+        behind = photo_atom("", (2.0, 2.0, 1.0), _BLUE, 0.3, on_top=on_top)
+        renderer.set_scene(PhotoDrawing((front, behind), (), _CUBE, show_cell=False))
         image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
         assert getattr(image.pixelColor(50, 50), colour)() > 150
         assert image.pixelColor(58, 50).red() > 150
 
 
 def test_a_scene_set_again_is_drawn_the_same(renderer) -> None:
-    scene = PhotoScene((_ball(2.0, 2.0, 2.0, _RED),), _CUBE)
+    scene = PhotoDrawing((_ball(2.0, 2.0, 2.0, _RED),), (), _CUBE)
     renderer.set_scene(scene)
     first = renderer.scene_image(_CAMERA, 100, 100, 2.0)
 
@@ -110,7 +111,7 @@ def test_a_scene_set_again_is_drawn_the_same(renderer) -> None:
 
 @pytest.mark.parametrize("px_per_mm", [12.0, 48.0])
 def test_cell_edges_have_one_width_on_paper_at_every_resolution(renderer, px_per_mm) -> None:
-    renderer.set_scene(PhotoScene((), _CUBE))
+    renderer.set_scene(PhotoDrawing((), (), _CUBE))
     side = round(50 * px_per_mm)
 
     image = renderer.scene_image(_CAMERA, side, side, px_per_mm)
@@ -120,18 +121,77 @@ def test_cell_edges_have_one_width_on_paper_at_every_resolution(renderer, px_per
     assert covered / px_per_mm / 2 == pytest.approx(0.5 * 25.4 / 72, rel=0.15)
 
 
-def test_bonds_and_the_cell_show_only_when_asked_for(renderer) -> None:
-    oxygen = PhotoAtom("O", (1.4, 2.0, 2.0), _RED, 0.2)
-    scene = PhotoScene((oxygen, PhotoAtom("O", (2.6, 2.0, 2.0), _RED, 0.2)), _CUBE, show_cell=False)
+def test_bonds_are_drawn_as_their_styles_say(renderer) -> None:
+    atoms = (
+        photo_atom("O", (1.0, 2.0, 2.0), _RED, 0.2),
+        photo_atom("O", (3.0, 2.0, 2.0), _RED, 0.2),
+    )
+    scene = PhotoDrawing(atoms, (), _CUBE, show_cell=False)
     renderer.set_scene(scene)
-    assert renderer.scene_image(_CAMERA, 100, 100, 2.0).pixelColor(50, 50).alpha() == 0
+    assert renderer.scene_image(_CAMERA, 100, 100, 2.0).pixelColor(45, 50).alpha() == 0
 
-    renderer.set_scene(PhotoScene(scene.atoms, _CUBE, show_cell=False, show_bonds=True))
-    assert renderer.scene_image(_CAMERA, 100, 100, 2.0).pixelColor(50, 50).alpha() == 255
+    bond = PhotoBond(0, 1, 0.3, _RED, _BLUE, 0.5)
+    renderer.set_scene(replace(scene, bonds=(bond,)))
+    image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+
+    left, right = image.pixelColor(42, 50), image.pixelColor(58, 50)
+    assert left.red() > 150 > 10 > left.blue()
+    assert right.blue() > 150 > 10 > right.red()
+    assert left.alpha() == pytest.approx(128, abs=4)
+    # 0.3 Å is 6 px either side of the axis.
+    assert image.pixelColor(42, 45).alpha() > 100
+    assert image.pixelColor(42, 42).alpha() == 0
+
+
+def test_the_cell_has_the_colour_and_width_it_is_given(renderer) -> None:
+    renderer.set_scene(PhotoDrawing((), (), _CUBE, cell_line_pt=5.0, cell_color=_BLUE))
+    image = renderer.scene_image(_CAMERA, 500, 500, 10.0)
+
+    covered = [x for x in range(250) if image.pixelColor(x, 250).alpha() > 127]
+    assert len(covered) == pytest.approx(5.0 * 10.0 * 25.4 / 72, abs=1)
+    assert image.pixelColor(covered[len(covered) // 2], 250).getRgb() == (0, 0, 255, 255)
+
+
+def test_a_glossy_atom_has_a_highlight(renderer) -> None:
+    scene = PhotoDrawing((_ball(2.0, 2.0, 2.0, _RED),), (), _CUBE, show_cell=False)
+    brightest = []
+    for glossy in (False, True):
+        renderer.set_scene(replace(scene, glossy=glossy))
+        image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+        brightest.append(
+            max(image.pixelColor(x, y).green() for x in range(40, 60) for y in range(40, 60))
+        )
+    assert brightest[0] < 10 < 60 < brightest[1]
+
+
+def test_a_solid_atom_in_front_of_a_faint_one_has_no_pale_outline(renderer) -> None:
+    faint = photo_atom("", (2.0, 2.0, 1.0), _BLUE, 1.5, 0.5)
+    solid = photo_atom("", (2.0, 2.0, 3.0), _RED, 0.5)
+    renderer.set_scene(PhotoDrawing((solid, faint), (), _CUBE, show_cell=False))
+    image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+
+    # Every pixel within the faint atom, the solid one's edge included, covers the page
+    # at least as much as the faint atom does alone.
+    alphas = [image.pixelColor(x, y).alpha() for x in range(35, 66) for y in range(35, 66)]
+    assert min(alphas) >= 126
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_nearer_of_two_faint_atoms_is_blended_over_the_other(renderer, reverse) -> None:
+    atoms = (
+        photo_atom("", (2.0, 2.0, 1.0), _BLUE, 0.5, 0.5),
+        photo_atom("", (2.0, 2.0, 3.0), _RED, 0.5, 0.6),
+    )
+    renderer.set_scene(PhotoDrawing(atoms[::-1] if reverse else atoms, (), _CUBE, show_cell=False))
+    front = renderer.scene_image(_CAMERA, 100, 100, 2.0).pixelColor(50, 50)
+    behind = replace(_CAMERA, direction=tuple(-part for part in _CAMERA.direction))
+    back = renderer.scene_image(behind, 100, 100, 2.0).pixelColor(50, 50)
+    assert front.red() > 1.5 * front.blue()
+    assert back.blue() > 1.1 * back.red()
 
 
 def test_the_triad_turns_with_the_camera(renderer) -> None:
-    renderer.set_scene(PhotoScene((), _CUBE))
+    renderer.set_scene(PhotoDrawing((), (), _CUBE))
 
     image = renderer.triad_image(_CAMERA, 100)
     places = renderer.triad_letter_places(_CAMERA)

@@ -1,0 +1,119 @@
+"""The Photo mode style panel on its own: what it shows and what it changes."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QColorDialog
+
+from mufinder.app.photo_style_panel import PhotoStylePanel
+from mufinder.domain.photos import AtomStyle, BondStyle, PhotoScene, pair_of
+from mufinder.services.photo_editing import PhotoEditor
+from tests.support.photo_fakes import photo_atom
+
+_CELL = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
+_FE = photo_atom("Fe", (0.0, 0.0, 0.0))
+_O1, _O2 = photo_atom("O", (1.9, 0.0, 0.0)), photo_atom("O", (0.0, 1.9, 0.0))
+
+
+@pytest.fixture
+def panel(qapp):
+    editor = PhotoEditor(PhotoScene((_FE, _O1, _O2), _CELL, show_bonds=True))
+    panel = PhotoStylePanel(editor)
+    panel.edited.connect(panel.refresh)
+    panel.show()
+    yield panel
+    panel.close()
+
+
+def _type(field, text: str) -> None:
+    field.selectAll()
+    QTest.keyClicks(field, text)
+    QTest.keyClick(field, Qt.Key.Key_Return)
+
+
+def _choose(combo, data) -> None:
+    combo.setCurrentIndex(combo.findData(data))
+    combo.activated.emit(combo.currentIndex())
+
+
+def test_a_species_or_the_selected_atoms_take_what_is_typed(panel) -> None:
+    edits = lambda: panel._editor.edits  # noqa: E731
+    _choose(panel.atoms, "O")
+    _type(panel.atom_radius, "0.7")
+    _type(panel.atom_opacity, "40")
+    assert edits().groups == {"O": AtomStyle(radius=0.7, opacity=0.4)}
+
+    panel.set_selection(frozenset({_O1.key}), frozenset())
+    assert panel.atoms.currentText() == "Selected atoms (1)"
+    assert panel.atom_radius.text() == "0.7"
+    _type(panel.atom_radius, "0.9")
+    assert edits().atoms == {_O1.key: AtomStyle(radius=0.9)}
+    panel.atom_default.click()
+    assert edits().atoms == {}
+    assert panel.atom_radius.text() == "0.7"
+
+    # Leaving a field without typing in it is no change.
+    before = edits()
+    panel.atom_radius.editingFinished.emit()
+    assert edits() is before
+
+
+def test_colours_come_from_the_colour_dialog_and_cancelling_keeps_them(panel, monkeypatch) -> None:
+    answers = [QColor(), QColor(0, 0, 255), QColor(0, 0, 255)]
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: answers.pop(0))
+    _choose(panel.atoms, "Fe")
+    panel.atom_colour.click()
+    assert panel._editor.edits.groups == {}
+    panel.atom_colour.click()
+    panel.cell_colour.click()
+    assert panel._editor.edits.groups == {"Fe": AtomStyle(color=(0.0, 0.0, 1.0))}
+    assert panel._editor.edits.cell_color == (0.0, 0.0, 1.0)
+
+
+def test_bond_controls_follow_and_set_the_pairs_style(panel) -> None:
+    assert panel.bonds.currentText() == "Fe–O"
+    assert not panel.bond_colour.isEnabled()
+    assert not panel.bond_longest.isEnabled()
+
+    panel.bond_split.click()
+    panel.bond_auto.click()
+    _type(panel.bond_longest, "1.5")
+    _type(panel.bond_radius, "0.2")
+    style = BondStyle(radius=0.2, color=_FE.color, longest=1.5)
+    assert panel._editor.edits.bonds == {("Fe", "O"): style}
+    assert panel._editor.drawing().bonds == ()
+
+    panel.bond_default.click()
+    assert panel._editor.edits.bonds == {}
+    assert panel.bond_auto.isChecked()
+
+
+def test_hidden_atoms_and_bonds_are_listed_and_shown_again(panel) -> None:
+    assert not panel.hide_button.isEnabled()
+    panel.set_selection(frozenset({_O2.key}), frozenset({pair_of(_FE.key, _O1.key)}))
+    assert panel.selection_label.text() == "1 atom and 1 bond selected"
+    panel.hide_button.click()
+
+    texts = [panel.hidden.item(row).text() for row in range(panel.hidden.count())]
+    assert texts == [_O2.key, f"{_FE.key} – {_O1.key}"]
+    assert not panel.show_button.isEnabled()
+    panel.hidden.item(1).setSelected(True)
+    panel.show_button.click()
+    assert panel._editor.edits.hidden_bonds == frozenset()
+    assert panel._editor.edits.hidden_atoms == {_O2.key}
+    panel.show_all.click()
+    assert panel._editor.edits.hidden_atoms == frozenset()
+
+
+def test_the_cell_and_finish_are_set_for_the_whole_figure(panel) -> None:
+    _type(panel.cell_width, "1.25")
+    _choose(panel.finish, True)
+    assert (panel._editor.edits.cell_line_pt, panel._editor.edits.glossy) == (1.25, True)
+
+
+def test_a_cell_with_no_atoms_has_nothing_to_style(qapp) -> None:
+    panel = PhotoStylePanel(PhotoEditor(PhotoScene((), _CELL)))
+    assert not any(c.isEnabled() for c in (panel.atoms, panel.atom_radius, panel.bonds))

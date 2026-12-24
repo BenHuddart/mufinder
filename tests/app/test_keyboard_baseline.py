@@ -574,13 +574,13 @@ def _displacement_analysis(ctx):
 
 def _photo_mode(ctx):
     from mufinder.app import photo_mode_dialog
-    from mufinder.domain.photos import PhotoAtom, PhotoScene
+    from mufinder.domain.photos import PhotoScene
     from mufinder.science.photo_scene import looking_from
-    from tests.support.photo_fakes import FakePhotoRenderer
+    from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
     ctx.monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
     scene = PhotoScene(
-        (PhotoAtom("Fe", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.5),),
+        (photo_atom("Fe", (0.0, 0.0, 0.0)), photo_atom("O", (1.9, 0.0, 0.0))),
         ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0)),
     )
     return photo_mode_dialog.PhotoModeDialog(scene, looking_from((1, 0, 0), (0, 0, 1)))

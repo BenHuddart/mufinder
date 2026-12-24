@@ -8,8 +8,10 @@ only changes how close the page is looked at.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
 
+import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
@@ -32,8 +34,15 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.theme import PAPER_COLOURS, current_palette
-from mufinder.domain.photos import PhotoCamera, PhotoScene
-from mufinder.science.photo_scene import fitted, moved, turned, zoomed
+from mufinder.domain.photos import (
+    Pair,
+    PhotoAtom,
+    PhotoBond,
+    PhotoCamera,
+    PhotoDrawing,
+    pair_of,
+)
+from mufinder.science.photo_scene import fitted, moved, on_page, picked, turned, zoomed
 
 MM_PER_INCH = 25.4
 MM_PER_PT = MM_PER_INCH / 72.0
@@ -50,6 +59,9 @@ _DESK_MM = 8.0
 #: The longest side an image of the structure is drawn at for the screen.
 _LONGEST_SCREEN_SIDE_PX = 4096
 _SHARPEN_AFTER_MS = 120
+#: How far beside a thin bond a click still selects it, and how wide a selection's ring is.
+_PICK_SLACK_PX = 4.0
+_RING_PX = 2
 #: Turning across the shorter side of the view turns the structure this far, as in VTK.
 _DEGREES_ACROSS_VIEW = 200.0
 #: The zoom of one wheel notch, which reports 120.
@@ -62,23 +74,26 @@ class PhotoCanvas(QGraphicsView):
 
     page_zoom_changed = Signal(float)
     triad_side_changed = Signal(float)
+    selection_changed = Signal()
 
     def __init__(
         self,
         renderer: PhotoRenderer,
-        scene: PhotoScene,
+        drawing: PhotoDrawing,
         camera: PhotoCamera,
         page_mm: tuple[float, float],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._renderer = renderer
-        self._photo = scene
+        self._drawing = drawing
+        self._selected_atoms: frozenset[str] = frozenset()
+        self._selected_bonds: frozenset[Pair] = frozenset()
         self._page = QRectF(0.0, 0.0, *page_mm)
-        self._camera = fitted(camera, scene, *page_mm)
+        self._camera = fitted(camera, drawing, *page_mm)
         self._page_fits = True
         self._drag_from: tuple[Qt.MouseButton, QPointF, bool] | None = None
-        renderer.set_scene(scene)
+        renderer.set_scene(drawing)
 
         self.setScene(QGraphicsScene(self))
         self._figure = _FigureItem(self)
@@ -123,17 +138,84 @@ class PhotoCanvas(QGraphicsView):
     def look(self, camera: PhotoCamera) -> None:
         """Look from ``camera``'s side with the whole structure fitted to the page."""
 
-        self.set_camera(fitted(camera, self._photo, self._page.width(), self._page.height()))
+        self.set_camera(fitted(camera, self._drawing, self._page.width(), self._page.height()))
 
-    def show_parts(self, *, cell: bool, bonds: bool, triad: bool) -> None:
-        """Show or hide the cell outline, the bonds and the axis triad."""
+    def set_drawing(self, drawing: PhotoDrawing) -> None:
+        """Draw ``drawing``, keeping what is selected and still in it."""
 
-        self._triad.setVisible(triad)
-        photo = replace(self._photo, show_cell=cell, show_bonds=bonds)
-        if photo != self._photo:
-            self._photo = photo
-            self._renderer.set_scene(photo)
+        if drawing != self._drawing:
+            self._drawing = drawing
+            self._renderer.set_scene(drawing)
             self._figure.forget_image()
+            self.select(self._selected_atoms, self._selected_bonds)
+
+    def show_triad(self, shown: bool) -> None:
+        self._triad.setVisible(shown)
+
+    def selected_atoms(self) -> frozenset[str]:
+        """The keys of the selected atoms."""
+
+        return self._selected_atoms
+
+    def selected_bonds(self) -> frozenset[Pair]:
+        """The pairs of atom keys the selected bonds join."""
+
+        return self._selected_bonds
+
+    def select(self, atoms: Iterable[str], bonds: Iterable[Pair] = ()) -> None:
+        """Select the atoms and bonds given, as far as the figure draws them."""
+
+        selected = (
+            frozenset(atoms).intersection(atom.key for atom in self._drawing.atoms),
+            frozenset(bonds).intersection(map(self._bond_key, self._drawing.bonds)),
+        )
+        if selected != (self._selected_atoms, self._selected_bonds):
+            self._selected_atoms, self._selected_bonds = selected
+            self._figure.update()
+            self.selection_changed.emit()
+
+    def _bond_key(self, bond: PhotoBond) -> Pair:
+        atoms = self._drawing.atoms
+        return pair_of(atoms[bond.first].key, atoms[bond.second].key)
+
+    def _pick(self, position: QPointF, *, additive: bool) -> None:
+        """Select what is at ``position``, or with ``additive`` add it or take it away."""
+
+        offset = self.mapToScene(position.toPoint()) - self._page.center()
+        slack = _PICK_SLACK_PX / self.transform().m11()
+        hit = picked(self._drawing, self._camera, offset.x(), -offset.y(), slack)
+        atoms = frozenset({hit.key}) if isinstance(hit, PhotoAtom) else frozenset()
+        bonds = frozenset({self._bond_key(hit)}) if isinstance(hit, PhotoBond) else frozenset()
+        if additive:
+            atoms, bonds = self._selected_atoms ^ atoms, self._selected_bonds ^ bonds
+        self.select(atoms, bonds)
+
+    def draw_selection(self, painter: QPainter) -> None:
+        """Ring the selected atoms and bonds. Only the screen shows this, not an export."""
+
+        if not self._selected_atoms and not self._selected_bonds:
+            return
+        atoms = self._drawing.atoms
+        middle = self._page.center()
+        places = [
+            QPointF(middle.x() + right, middle.y() - up)
+            for right, up in on_page(self._camera, np.array([atom.position for atom in atoms]))
+        ]
+        pen = QPen(QColor(current_palette().accent))
+        pen.setCosmetic(True)
+        pen.setWidth(_RING_PX)
+        painter.save()
+        painter.setClipRect(self._page)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for atom, place in zip(atoms, places, strict=True):
+            if atom.key in self._selected_atoms:
+                radius = atom.radius * self._camera.mm_per_ang
+                painter.drawEllipse(place, radius, radius)
+        for bond in self._drawing.bonds:
+            if self._bond_key(bond) in self._selected_bonds:
+                painter.drawLine(places[bond.first], places[bond.second])
+        painter.restore()
 
     def page_mm(self) -> tuple[float, float]:
         return self._page.width(), self._page.height()
@@ -143,8 +225,8 @@ class PhotoCanvas(QGraphicsView):
 
         if (width, height) == self.page_mm():
             return
-        before = fitted(self._camera, self._photo, *self.page_mm()).mm_per_ang
-        after = fitted(self._camera, self._photo, width, height).mm_per_ang
+        before = fitted(self._camera, self._drawing, *self.page_mm()).mm_per_ang
+        after = fitted(self._camera, self._drawing, width, height).mm_per_ang
         self._camera = replace(self._camera, mm_per_ang=self._camera.mm_per_ang * after / before)
         old = self._page
         self._figure.about_to_resize()
@@ -323,6 +405,16 @@ class PhotoCanvas(QGraphicsView):
                 self._drag_from = (event.button(), event.position(), on_page)
             event.accept()
             return
+        on_triad = self.itemAt(event.position().toPoint()) is self._triad
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._on_page(event.position())
+            and not on_triad
+        ):
+            additive = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._pick(event.position(), additive=additive)
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
@@ -411,6 +503,7 @@ class _FigureItem(QGraphicsItem):
             self._image = self._canvas.structure_image(wanted[1])
             self._drawn = wanted
         painter.drawImage(self.boundingRect(), self._image)
+        self._canvas.draw_selection(painter)
 
 
 class _TriadItem(QGraphicsObject):
