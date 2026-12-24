@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
@@ -132,9 +131,6 @@ class PhotoStylePanel(QWidget):
         )
 
         self._build_layout()
-        undo_filter = _UndoPassesThrough(self)
-        for field in self.findChildren(QLineEdit):
-            field.installEventFilter(undo_filter)
         self.refresh()
 
     def _build_layout(self) -> None:
@@ -376,22 +372,6 @@ class ColourButton(QPushButton):
         colour = QColorDialog.getColor(self._colour, self.window(), self._name)
         if colour.isValid():
             self.chosen.emit(_vector(colour))
-
-
-class _UndoPassesThrough(QObject):
-    """Let the window's undo and redo keys work from a field with nothing of its own to undo.
-
-    A line edit claims both keys whenever it has the focus.
-    """
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
-        if event.type() == QEvent.Type.ShortcutOverride and isinstance(watched, QLineEdit):
-            if (event.matches(QKeySequence.StandardKey.Undo) and not watched.isUndoAvailable()) or (
-                event.matches(QKeySequence.StandardKey.Redo) and not watched.isRedoAvailable()
-            ):
-                event.ignore()
-                return True
-        return super().eventFilter(watched, event)
 
 
 def _vector(colour: QColor) -> Vector:

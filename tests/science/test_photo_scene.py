@@ -16,7 +16,7 @@ from mufinder.domain.photos import (
     PhotoDrawing,
     PhotoEdits,
     PhotoScene,
-    pair,
+    pair_of,
 )
 from mufinder.science.photo_scene import (
     bonded_groups,
@@ -119,7 +119,7 @@ def test_hidden_atoms_take_their_bonds_with_them() -> None:
     assert hydrogen not in {atom.key for atom in drawn.atoms}
     assert _joined(drawn) == [(1, 2)]
 
-    drawn = drawing(_WATER, replace(_BONDED, hidden_bonds=frozenset({pair(other, oxygen)})))
+    drawn = drawing(_WATER, replace(_BONDED, hidden_bonds=frozenset({pair_of(other, oxygen)})))
     assert (len(drawn.atoms), _joined(drawn)) == (5, [(1, 2)])
 
 
@@ -149,6 +149,51 @@ def test_what_is_picked_is_what_is_drawn_frontmost() -> None:
         replace(far, on_top=True)
     )
     assert pick(0.0, 0.0, PhotoDrawing((), (), _CUBE)) is None
+
+
+def test_bonds_exactly_as_long_as_the_limit() -> None:
+    # 5.7 − 3.8 comes out just over 1.9, and all four bonds are drawn all the same.
+    chain = PhotoScene(
+        tuple(
+            _atom("Fe" if row % 2 == 0 else "O", (x, 0.0, 0.0))
+            for row, x in enumerate((0.0, 1.9, 3.8, 5.7, 7.6))
+        ),
+        _CUBE,
+    )
+    edits = replace(_BONDED, bonds={("Fe", "O"): BondStyle(longest=1.9)})
+    assert len(drawing(chain, edits).bonds) == 4
+
+    # Atoms exactly at their covalent reach do not bond, as in the structure viewer.
+    pair = PhotoScene((_atom("O", (0.0, 0.0, 0.0)), _atom("O", (1.518, 0.0, 0.0))), _CUBE)
+    assert drawing(pair, _BONDED).bonds == ()
+
+
+def test_picking_goes_by_the_shapes_drawn() -> None:
+    camera = PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 10.0)
+    diamond = _atom("", (0.0, 0.0, 0.0), radius=0.34, shape="diamond")
+    drawn = PhotoDrawing((diamond,), (), _CUBE)
+    assert picked(drawn, camera, 1.6, 1.6, 0.0) == diamond
+    assert picked(drawn, camera, 3.3, 0.0, 0.0) == diamond
+    assert picked(drawn, camera, 2.0, 2.0, 0.0) is None
+    tilted = looking_from((1.0, 1.0, 1.0), (0.0, 0.0, 1.0))
+    # Face on, a diamond is a hexagon with its corners at √(2/3) of its radius.
+    assert picked(drawn, replace(tilted, mm_per_ang=10.0), 0.0, 2.7, 0.0) == diamond
+    assert picked(drawn, replace(tilted, mm_per_ang=10.0), 0.0, 2.9, 0.0) is None
+
+    # A bond thicker than its atoms starts inside their surfaces, not at their centres.
+    ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (2.0, 0.0, 0.0), radius=0.2))
+    bond = PhotoBond(0, 1, 0.3, _RED, _RED, 1.0)
+    drawn = PhotoDrawing(ends, (bond,), _CUBE)
+    assert picked(drawn, camera, 0.0, 0.0, 1.0) == ends[0]
+    assert picked(drawn, camera, 2.5, 2.5, 0.0) == bond
+
+
+def test_a_fitted_figure_has_room_for_bonds_thicker_than_their_atoms() -> None:
+    ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (0.2, 0.0, 1.9), radius=0.2))
+    bond = PhotoBond(0, 1, 0.3, _RED, _RED, 1.0)
+    drawn = PhotoDrawing(ends, (bond,), _CUBE, show_cell=False)
+    camera = fitted(looking_from((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)), drawn, 86.0, 70.0)
+    assert 2 * 0.3 * camera.mm_per_ang < 70.0
 
 
 @pytest.mark.parametrize("cell", [_CUBE, _SKEWED])

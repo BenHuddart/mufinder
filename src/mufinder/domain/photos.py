@@ -20,7 +20,7 @@ Pair = tuple[str, str]
 CELL_LINE_PT = 0.5
 
 
-def pair(first: str, second: str) -> Pair:
+def pair_of(first: str, second: str) -> Pair:
     """The pair of two atom keys or two groups, the same whichever comes first."""
 
     return (first, second) if first <= second else (second, first)

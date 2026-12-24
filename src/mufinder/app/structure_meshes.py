@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from mufinder.science.photo_scene import default_bond_radii
+from mufinder.science.photo_scene import bond_trims, default_bond_radii
 
 
 def unit_cell_geometry(cell: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
@@ -546,10 +546,6 @@ def build_pyvista_bond_tube_mesh(
     return tubes
 
 
-#: How far inside each atom's surface a bond's end lies, as a share of the atom's radius.
-_BOND_SURFACE_MARGIN = 0.06
-
-
 def _trim_bonds_to_surfaces(bonds: PyVistaBonds) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The rows of ``bonds`` with a length, and where each one's visible part starts and ends."""
 
@@ -558,10 +554,7 @@ def _trim_bonds_to_surfaces(bonds: PyVistaBonds) -> tuple[np.ndarray, np.ndarray
     rows = np.flatnonzero(lengths > 1e-12)
     lengths = lengths[rows]
     directions = vectors[rows] / lengths[:, None]
-    # Under half the bond from each end, so the midpoint always stays visible.
-    inside = 1.0 - _BOND_SURFACE_MARGIN
-    start_trims = np.minimum(bonds.start_radii[rows] * inside, 0.45 * lengths)
-    end_trims = np.minimum(bonds.end_radii[rows] * inside, 0.45 * lengths)
+    start_trims, end_trims = bond_trims(bonds.start_radii[rows], bonds.end_radii[rows], lengths)
     return (
         rows,
         bonds.starts[rows] + directions * start_trims[:, None],

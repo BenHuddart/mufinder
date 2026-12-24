@@ -17,7 +17,7 @@ from mufinder.domain.photos import (
     PhotoDrawing,
     PhotoEdits,
     PhotoScene,
-    pair,
+    pair_of,
 )
 from mufinder.science.photo_scene import drawing
 
@@ -77,7 +77,7 @@ class PhotoEditor:
     def style_bonds(self, groups: Pair, **parts: object) -> None:
         """Set parts of the style of the bonds between two groups."""
 
-        self.change(bonds=_restyled(self.edits.bonds, (pair(*groups),), BondStyle, parts))
+        self.change(bonds=_restyled(self.edits.bonds, (pair_of(*groups),), BondStyle, parts))
 
     def clear_group(self, group: str) -> None:
         """Draw a group as at first, with every atom in it."""
@@ -96,14 +96,14 @@ class PhotoEditor:
     def clear_bonds(self, groups: Pair) -> None:
         """Draw the bonds between two groups as at first."""
 
-        self.change(bonds=_without(self.edits.bonds, (pair(*groups),)))
+        self.change(bonds=_without(self.edits.bonds, (pair_of(*groups),)))
 
     def hide(self, atoms: Iterable[str] = (), bonds: Iterable[Pair] = ()) -> None:
         """Leave atoms, with their bonds, and single bonds out of the figure."""
 
         self.change(
             hidden_atoms=self.edits.hidden_atoms.union(atoms),
-            hidden_bonds=self.edits.hidden_bonds.union(pair(*keys) for keys in bonds),
+            hidden_bonds=self.edits.hidden_bonds.union(pair_of(*keys) for keys in bonds),
         )
 
     def show(self, atoms: Iterable[str] = (), bonds: Iterable[Pair] = ()) -> None:
@@ -111,7 +111,7 @@ class PhotoEditor:
 
         self.change(
             hidden_atoms=self.edits.hidden_atoms.difference(atoms),
-            hidden_bonds=self.edits.hidden_bonds.difference(pair(*keys) for keys in bonds),
+            hidden_bonds=self.edits.hidden_bonds.difference(pair_of(*keys) for keys in bonds),
         )
 
 

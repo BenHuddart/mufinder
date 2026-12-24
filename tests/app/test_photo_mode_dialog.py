@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from mufinder.app import photo_mode_dialog
 from mufinder.app.photo_mode_dialog import PhotoModeDialog
-from mufinder.domain.photos import AtomStyle, PhotoScene, pair
+from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
 from mufinder.science.photo_scene import looking_from
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
@@ -58,7 +58,7 @@ def test_the_toggles_start_as_the_viewer_had_them_and_change_the_figure(dialog) 
 def test_both_delete_keys_hide_the_selection_and_undo_brings_it_back(dialog, key) -> None:
     canvas = dialog._canvas
     canvas.setFocus()
-    canvas.select([_O.key], [pair(_FE.key, _O.key)])
+    canvas.select([_O.key], [pair_of(_FE.key, _O.key)])
 
     QTest.keyClick(canvas, key)
 
@@ -95,6 +95,14 @@ def test_undo_takes_back_a_toggle_and_a_style_typed_in_a_field(dialog) -> None:
     dialog._undo.click()
     assert dialog._bonds.isChecked()
     assert dialog._held_viewers[0].scenes[-1].bonds
+
+
+def test_undo_works_from_every_number_field_with_nothing_typed(dialog) -> None:
+    for field in (dialog._width, dialog._height, dialog._axes_size, dialog._panel.cell_width):
+        dialog._bonds.click()
+        assert not dialog._bonds.isChecked()
+        QTest.keySequence(field, QKeySequence.StandardKey.Undo)
+        assert dialog._bonds.isChecked(), field.accessibleName()
 
 
 def test_select_all_selects_the_group_in_the_figure(dialog) -> None:

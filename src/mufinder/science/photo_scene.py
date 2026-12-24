@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, product
 import math
 
 from ase.data import atomic_numbers, covalent_radii
@@ -22,13 +22,17 @@ from mufinder.domain.photos import (
     PhotoEdits,
     PhotoScene,
     Vector,
-    pair,
+    pair_of,
 )
 
 #: Two atoms bond when they are closer than their covalent radii, scaled by this, reach.
 BOND_REACH = 1.15
 #: The share of the page a fitted structure fills along its tighter side.
 _FIT_SHARE = 0.92
+#: How far inside each atom's surface a bond's end lies, as a share of the atom's radius.
+_BOND_SURFACE_MARGIN = 0.06
+#: Atoms as far apart as the longest length set still bond, whatever rounding makes of it.
+_LENGTH_SLACK = 1e-6
 #: The closest an up vector may lie to the line of sight, as the cosine between them.
 _MOST_ALIGNED_UP = 0.96
 
@@ -45,6 +49,18 @@ def default_bond_radii(first: np.ndarray, second: np.ndarray) -> np.ndarray:
     """The radii of bonds between atoms of radii ``first`` and ``second``."""
 
     return np.clip(0.18 * np.minimum(first, second), 0.06, 0.16)
+
+
+def bond_trims(
+    first: np.ndarray, second: np.ndarray, lengths: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """How far from each atom's centre a bond is drawn: from just inside its surface.
+
+    Under half the bond from each end, so the midpoint always stays visible.
+    """
+
+    inside = 1.0 - _BOND_SURFACE_MARGIN
+    return np.minimum(first * inside, 0.45 * lengths), np.minimum(second * inside, 0.45 * lengths)
 
 
 def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
@@ -89,9 +105,9 @@ def _bonds(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> tuple[PhotoBond, ..
     bonds = []
     for first, second in _bonded_rows(atoms, edits):
         one, other = atoms[first], atoms[second]
-        if pair(one.key, other.key) in edits.hidden_bonds:
+        if pair_of(one.key, other.key) in edits.hidden_bonds:
             continue
-        style = edits.bonds.get(pair(one.group, other.group), BondStyle())
+        style = edits.bonds.get(pair_of(one.group, other.group), BondStyle())
         bonds.append(
             PhotoBond(
                 first=int(first),
@@ -118,7 +134,9 @@ def _bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
     positions = np.array([atoms[row].position for row in rows])
     reach = BOND_REACH * covalent_radii[[atomic_numbers[atoms[row].symbol] for row in rows]]
     lengths = {
-        groups: style.longest for groups, style in edits.bonds.items() if style.longest is not None
+        groups: style.longest + _LENGTH_SLACK
+        for groups, style in edits.bonds.items()
+        if style.longest is not None
     }
     farthest = max([2.0 * float(reach.max()), *lengths.values()])
     pairs = cKDTree(positions).query_pairs(farthest, output_type="ndarray")
@@ -127,8 +145,8 @@ def _bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
     if lengths:
         names = [atoms[row].group for row in rows]
         for index, (one, other) in enumerate(pairs):
-            limits[index] = lengths.get(pair(names[one], names[other]), limits[index])
-    bonded = pairs[distances <= limits]
+            limits[index] = lengths.get(pair_of(names[one], names[other]), limits[index])
+    bonded = pairs[distances < limits]
     return rows[bonded[np.lexsort((bonded[:, 1], bonded[:, 0]))]]
 
 
@@ -145,12 +163,11 @@ def bonded_groups(scene: PhotoScene) -> list[Pair]:
     groups = list(
         dict.fromkeys(atom.group for atom in scene.atoms if atom.symbol in atomic_numbers)
     )
-    joined = drawing(scene, PhotoEdits(show_bonds=True))
     bonding = dict.fromkeys(
-        pair(joined.atoms[bond.first].group, joined.atoms[bond.second].group)
-        for bond in joined.bonds
+        pair_of(scene.atoms[one].group, scene.atoms[other].group)
+        for one, other in _bonded_rows(scene.atoms, PhotoEdits())
     )
-    every = (pair(one, other) for one, other in combinations_with_replacement(groups, 2))
+    every = (pair_of(one, other) for one, other in combinations_with_replacement(groups, 2))
     return [*bonding, *(groups for groups in every if groups not in bonding)]
 
 
@@ -170,32 +187,91 @@ def picked(
     beside a thin bond still counts as on it.
     """
 
-    if not drawn.atoms:
-        return None
-    point = np.array([right_mm, up_mm])
-    positions = np.array([atom.position for atom in drawn.atoms])
-    places = on_page(camera, positions)
-    depths = positions @ np.asarray(camera.direction)
-    radii = np.array([atom.radius for atom in drawn.atoms])
-    beside = np.linalg.norm(places - point, axis=1) / camera.mm_per_ang
-    found: list[tuple[bool, float, PhotoAtom | PhotoBond]] = [
-        (
-            drawn.atoms[row].on_top,
-            float(depths[row] + math.sqrt(radii[row] ** 2 - beside[row] ** 2)),
-            drawn.atoms[row],
-        )
-        for row in np.flatnonzero(beside <= radii)
-    ]
-    for bond in drawn.bonds:
-        start, along = places[bond.first], places[bond.second] - places[bond.first]
-        share = float(np.dot(point - start, along)) / max(float(along @ along), 1e-12)
-        if not 0.0 <= share <= 1.0:
-            continue
-        off = float(np.linalg.norm(start + share * along - point))
-        if off <= max(bond.radius * camera.mm_per_ang, slack_mm):
-            depth = depths[bond.first] + share * (depths[bond.second] - depths[bond.first])
-            found.append((False, float(depth) + bond.radius, bond))
+    right, up = view_axes(camera)
+    toward = np.asarray(camera.direction)
+    point = np.asarray(camera.focus) + (right_mm * right + up_mm * up) / camera.mm_per_ang
+    slack = slack_mm / camera.mm_per_ang
+    found: list[tuple[bool, float, PhotoAtom | PhotoBond]] = []
+    for atom in drawn.atoms:
+        depth = _FRONTS[atom.shape](point - np.asarray(atom.position), toward, atom.radius)
+        if depth is not None:
+            found.append((atom.on_top, depth, atom))
+    for bond in _bonds_near(drawn, camera, np.array([right_mm, up_mm]), slack_mm):
+        depth = _tube_front(drawn, bond, point, toward, slack)
+        if depth is not None:
+            found.append((False, depth, bond))
     return max(found, key=lambda entry: entry[:2])[2] if found else None
+
+
+def _bonds_near(
+    drawn: PhotoDrawing, camera: PhotoCamera, place: np.ndarray, slack_mm: float
+) -> list[PhotoBond]:
+    """The bonds whose axis passes close enough to ``place`` for the tube to reach it."""
+
+    if not drawn.bonds:
+        return []
+    places = on_page(camera, np.array([atom.position for atom in drawn.atoms]))
+    starts = places[[bond.first for bond in drawn.bonds]]
+    axes = places[[bond.second for bond in drawn.bonds]] - starts
+    shares = np.einsum("ij,ij->i", place - starts, axes) / np.maximum(
+        np.einsum("ij,ij->i", axes, axes), 1e-12
+    )
+    beside = np.linalg.norm(starts + np.clip(shares, 0.0, 1.0)[:, None] * axes - place, axis=1)
+    reach = np.maximum([bond.radius * camera.mm_per_ang for bond in drawn.bonds], slack_mm)
+    return [drawn.bonds[row] for row in np.flatnonzero(beside <= reach)]
+
+
+# Each of these gives how far from ``point`` towards the viewer a line of sight meets the
+# front of a shape, or ``None`` where it misses it.
+
+
+def _sphere_front(point: np.ndarray, toward: np.ndarray, radius: float) -> float | None:
+    nearest = -float(point @ toward)
+    beside = float(point @ point) - nearest**2
+    return nearest + math.sqrt(radius**2 - beside) if beside <= radius**2 else None
+
+
+def _diamond_front(point: np.ndarray, toward: np.ndarray, radius: float) -> float | None:
+    """For an octahedron with its corners ``radius`` along each axis: eight faces."""
+
+    room = radius - _DIAMOND_NORMALS @ point
+    slopes = _DIAMOND_NORMALS @ toward
+    if np.any(room[np.abs(slopes) < 1e-12] < 0.0):
+        return None
+    front = float((room[slopes >= 1e-12] / slopes[slopes >= 1e-12]).min())
+    back = float((room[slopes <= -1e-12] / slopes[slopes <= -1e-12]).max())
+    return front if front >= back else None
+
+
+_DIAMOND_NORMALS = np.array(list(product((-1.0, 1.0), repeat=3)))
+_FRONTS = {"sphere": _sphere_front, "diamond": _diamond_front}
+
+
+def _tube_front(
+    drawn: PhotoDrawing, bond: PhotoBond, point: np.ndarray, toward: np.ndarray, slack: float
+) -> float | None:
+    """For a bond's tube as drawn, open and trimmed to its atoms, at least ``slack`` thick."""
+
+    first, second = drawn.atoms[bond.first], drawn.atoms[bond.second]
+    start = np.asarray(first.position)
+    axis = np.asarray(second.position) - start
+    length = float(np.linalg.norm(axis))
+    if length < 1e-12:
+        return None
+    axis = axis / length
+    trims = bond_trims(np.array(first.radius), np.array(second.radius), np.array(length))
+    along, slope = float((point - start) @ axis), float(toward @ axis)
+    offset, across = point - start - along * axis, toward - slope * axis
+    # Where the line is the tube's radius from its axis: a t² + 2 b t + c = 0.
+    a, b = float(across @ across), float(offset @ across)
+    c = float(offset @ offset) - max(bond.radius, slack) ** 2
+    if a < 1e-12 or b * b < a * c:
+        return None
+    root = math.sqrt(b * b - a * c)
+    for depth in ((-b + root) / a, (-b - root) / a):
+        if float(trims[0]) <= along + depth * slope <= length - float(trims[1]):
+            return depth
+    return None
 
 
 def view_axes(camera: PhotoCamera) -> tuple[np.ndarray, np.ndarray]:
@@ -242,6 +318,10 @@ def fitted(
     right, up = view_axes(camera)
     points = np.array([atom.position for atom in scene.atoms], dtype=float).reshape(-1, 3)
     radii = np.array([atom.radius for atom in scene.atoms], dtype=float)
+    for bond in scene.bonds:
+        # A bond may be thicker than the atoms it joins.
+        for row in (bond.first, bond.second):
+            radii[row] = max(radii[row], bond.radius)
     if scene.show_cell or not len(points):
         corners = np.array(
             [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], dtype=float

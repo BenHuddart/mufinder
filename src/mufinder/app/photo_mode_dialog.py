@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -150,6 +151,9 @@ class PhotoModeDialog(StructureViewerDialog):
         self._close.clicked.connect(self.reject)
 
         self._build_layout()
+        undo_filter = _UndoPassesThrough(self)
+        for field in self.findChildren(QLineEdit):
+            field.installEventFilter(undo_filter)
         self.resize(clamped_size(self, 1200, 900))
 
     def _build_layout(self) -> None:
@@ -279,6 +283,22 @@ class PhotoModeDialog(StructureViewerDialog):
 
         if write_export(self, path, write):
             report_export_saved(self, path)
+
+
+class _UndoPassesThrough(QObject):
+    """Let the window's undo and redo keys work from a field with nothing of its own to undo.
+
+    A line edit claims both keys whenever it has the focus.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        if event.type() == QEvent.Type.ShortcutOverride and isinstance(watched, QLineEdit):
+            if (event.matches(QKeySequence.StandardKey.Undo) and not watched.isUndoAvailable()) or (
+                event.matches(QKeySequence.StandardKey.Redo) and not watched.isRedoAvailable()
+            ):
+                event.ignore()
+                return True
+        return super().eventFilter(watched, event)
 
 
 def _button(text: str, tooltip: str) -> QPushButton:

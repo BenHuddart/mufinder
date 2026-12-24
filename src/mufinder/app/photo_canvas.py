@@ -40,7 +40,7 @@ from mufinder.domain.photos import (
     PhotoBond,
     PhotoCamera,
     PhotoDrawing,
-    pair,
+    pair_of,
 )
 from mufinder.science.photo_scene import fitted, moved, on_page, picked, turned, zoomed
 
@@ -176,7 +176,7 @@ class PhotoCanvas(QGraphicsView):
 
     def _bond_key(self, bond: PhotoBond) -> Pair:
         atoms = self._drawing.atoms
-        return pair(atoms[bond.first].key, atoms[bond.second].key)
+        return pair_of(atoms[bond.first].key, atoms[bond.second].key)
 
     def _pick(self, position: QPointF, *, additive: bool) -> None:
         """Select what is at ``position``, or with ``additive`` add it or take it away."""

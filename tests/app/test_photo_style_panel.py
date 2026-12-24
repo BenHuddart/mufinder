@@ -9,7 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QColorDialog
 
 from mufinder.app.photo_style_panel import PhotoStylePanel
-from mufinder.domain.photos import AtomStyle, BondStyle, PhotoScene, pair
+from mufinder.domain.photos import AtomStyle, BondStyle, PhotoScene, pair_of
 from mufinder.services.photo_editing import PhotoEditor
 from tests.support.photo_fakes import photo_atom
 
@@ -93,7 +93,7 @@ def test_bond_controls_follow_and_set_the_pairs_style(panel) -> None:
 
 def test_hidden_atoms_and_bonds_are_listed_and_shown_again(panel) -> None:
     assert not panel.hide_button.isEnabled()
-    panel.set_selection(frozenset({_O2.key}), frozenset({pair(_FE.key, _O1.key)}))
+    panel.set_selection(frozenset({_O2.key}), frozenset({pair_of(_FE.key, _O1.key)}))
     assert panel.selection_label.text() == "1 atom and 1 bond selected"
     panel.hide_button.click()
 

@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mufinder.app.photo_canvas import PhotoCanvas
-from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing, pair
+from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing, pair_of
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
 _FE = photo_atom("Fe", (2.0, 2.0, 2.0))
@@ -266,7 +266,7 @@ def test_clicks_select_atoms_and_bonds_and_only_the_screen_shows_it(canvas) -> N
 
     click(0.75, Qt.KeyboardModifier.ShiftModifier)
     assert canvas.selected_atoms() == {_FE.key}
-    assert canvas.selected_bonds() == {pair(_FE.key, atoms[2].key)}
+    assert canvas.selected_bonds() == {pair_of(_FE.key, atoms[2].key)}
     click(0.0, Qt.KeyboardModifier.ShiftModifier)
     assert canvas.selected_atoms() == frozenset()
 
