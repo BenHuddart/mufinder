@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import os
+import sys
 
 import pytest
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene
+
+# VTK crashes the process when it draws without OpenGL, as on CI's Windows runners.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32" and "CI" in os.environ,
+    reason="CI's Windows runners have no OpenGL",
+)
 
 _CUBE = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
 #: Looking down z at the middle of the cell, 10 mm to the Å.
