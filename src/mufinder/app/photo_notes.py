@@ -10,7 +10,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -42,6 +42,8 @@ _LEGEND_GAP_EMS = 0.45
 _LEGEND_ENTRY_GAP_EMS = 1.4
 _ARROW_LINE_PT = 0.6
 _ARROW_HEAD_MM = (1.7, 1.2)
+#: How long an arrow is at first, before its label is moved.
+_SHORT_ARROW_MM = 2.5
 #: How bright a sphere is from its middle to its edge, as the structure's light has it.
 _SHADES = ((0.0, 0.87), (0.6, 0.85), (0.85, 0.81), (1.0, 0.74))
 
@@ -226,6 +228,14 @@ def arrow_ends(text: QRectF, atom: QPointF, atom_mm: float) -> tuple[QPointF, QP
         QPointF(middle.x() + out * ux, middle.y() + out * uy),
         QPointF(middle.x() + into * ux, middle.y() + into * uy),
     )
+
+
+def distance_for_arrow(text: QSizeF, atom_mm: float) -> float:
+    """How far up and to the right of an atom a text's middle leaves room for an arrow."""
+
+    # The line of centres leaves the text through its nearer pair of edges.
+    out = min(text.width(), text.height()) + 2.0 * _TEXT_MARGIN_MM
+    return atom_mm + out / math.sqrt(2.0) + _SHORT_ARROW_MM
 
 
 def aligned(boxes: Sequence[QRectF], edge: str, page: QRectF) -> list[QPointF]:

@@ -201,3 +201,19 @@ def test_the_legend_is_named_and_ordered() -> None:
     assert editor.edits is before
     editor.move_in_legend("O", 1)
     assert editor.edits.notes.legend.order == ("Fe", "O")
+
+
+def test_labels_that_leave_the_legend_each_keep_their_own_name() -> None:
+    editor = PhotoEditor(_SCENE)
+    numbers = editor.add_labels(
+        [PhotoLabel(None, atom=_FE.key), PhotoLabel(None, atom=_O1.key), PhotoLabel("own")]
+    )
+    editor.name_kind("O", "O^{2-}")
+    texts = lambda: [label.text for label in editor.edits.notes.labels.values()]  # noqa: E731
+    editor.follow_legend(numbers, False)
+    assert texts() == ["Fe", "O^{2-}", "own"]
+    editor.undo()
+    assert texts() == [None, None, "own"]
+    editor.redo()
+    editor.follow_legend(numbers[:2], True)
+    assert texts() == [None, None, "own"]

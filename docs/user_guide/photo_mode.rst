@@ -128,7 +128,7 @@ There are two kinds of label:
 - ``Label selected atoms`` names each selected atom beside it. The label follows its atom
   as the structure turns, moves and grows, and shows only while the atom does. It has the
   legend's name, and changes with it, until ``Same as in the legend`` is off.
-  ``Arrow to the atom`` draws an arrow from the text to the atom's edge, and
+  ``Arrow to the atom`` draws an arrow from the text to the atom's edge, if there is room between them, and
   ``Same as the atom`` gives it the atom's colour.
 - ``Add text`` puts a line of text on the page, such as ``(a)``. It keeps its place
   between the page's edges when the page changes size.

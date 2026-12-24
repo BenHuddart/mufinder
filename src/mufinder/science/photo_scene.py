@@ -284,6 +284,21 @@ def _diamond_front(point: np.ndarray, toward: np.ndarray, radius: float) -> floa
     return front if front >= back else None
 
 
+def edge_of(atom: PhotoAtom, camera: PhotoCamera, right: float, up: float) -> float:
+    """How far from its middle an atom's outline is, in Å, in a direction on the page."""
+
+    away = right * view_axes(camera)[0] + up * view_axes(camera)[1]
+    length = float(np.linalg.norm(away))
+    if atom.shape != "diamond" or length < 1e-12:
+        return atom.radius
+    away = away / length
+    towards = np.asarray(camera.direction)
+    # Points of the page are lines through the octahedron |x| + |y| + |z| ≤ radius. One
+    # just touches it where the sum, least where some coordinate is 0, is the radius.
+    turns = [-away[axis] / towards[axis] for axis in range(3) if abs(towards[axis]) > 1e-12]
+    return atom.radius / min(float(np.abs(away + turn * towards).sum()) for turn in turns)
+
+
 _DIAMOND_NORMALS = np.array(list(product((-1.0, 1.0), repeat=3)))
 _FRONTS = {"sphere": _sphere_front, "diamond": _diamond_front}
 

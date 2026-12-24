@@ -41,6 +41,7 @@ from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.photos import PhotoCamera, PhotoLabel, PhotoScene
+from mufinder.science.photo_labels import name_of
 from mufinder.science.photo_scene import looking_along
 from mufinder.services.photo_editing import PhotoEditor
 
@@ -306,9 +307,15 @@ class PhotoModeDialog(StructureViewerDialog):
         """Label each selected atom beside it, and select the new labels."""
 
         chosen = self._canvas.selected_atoms()
-        atoms = [atom.key for atom in self._editor.drawing().atoms if atom.key in chosen]
+        edits = self._editor.edits
         added = self._editor.add_labels(
-            [PhotoLabel(None, self._canvas.beside(key), key) for key in atoms]
+            [
+                PhotoLabel(
+                    None, self._canvas.beside(atom, name_of(atom.styled_as, edits)), atom.key
+                )
+                for atom in self._editor.drawing().atoms
+                if atom.key in chosen
+            ]
         )
         self._show_edits()
         self._canvas.select_labels(added)

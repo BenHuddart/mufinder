@@ -27,7 +27,7 @@ from mufinder.domain.photos import (
 )
 from mufinder.science.photo_scene import drawing
 from mufinder.science.photo_contents import count_within
-from mufinder.science.photo_labels import default_name, drawn_notes, kinds_in_order
+from mufinder.science.photo_labels import default_name, drawn_notes, kinds_in_order, name_of
 
 #: How far from the home cell a figure may reach along an axis, in cells.
 FARTHEST_CELL = 10.0
@@ -225,6 +225,21 @@ class PhotoEditor:
 
         labels = self.edits.notes.labels
         changed = {number: replace(labels[number], **parts) for number in numbers}
+        self.change_notes(labels={**labels, **changed})
+
+    def follow_legend(self, numbers: Iterable[int], follow: bool) -> None:
+        """Let atoms' labels say what the legend does, or keep what each says now as its own."""
+
+        labels = self.edits.notes.labels
+        drawn = {atom.key.name: atom.styled_as for atom in self.scene.atoms}
+        changed = {}
+        for number in numbers:
+            label = labels[number]
+            if follow:
+                changed[number] = replace(label, text=None)
+            elif label.text is None and label.atom is not None:
+                name = name_of(drawn[label.atom.name], self.edits)
+                changed[number] = replace(label, text=name)
         self.change_notes(labels={**labels, **changed})
 
     def remove_labels(self, numbers: Collection[int]) -> None:

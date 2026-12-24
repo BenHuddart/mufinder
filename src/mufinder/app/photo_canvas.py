@@ -8,6 +8,7 @@ only changes how close the page is looked at.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import replace
 
@@ -37,6 +38,7 @@ from mufinder.app.photo_notes import (
     FigureText,
     LegendDrawing,
     aligned,
+    distance_for_arrow,
     paint_arrow,
 )
 from mufinder.app.photo_renderer import PhotoRenderer
@@ -53,7 +55,7 @@ from mufinder.domain.photos import (
     Vector,
     pair_of,
 )
-from mufinder.science.photo_scene import fitted, moved, on_page, picked, turned, zoomed
+from mufinder.science.photo_scene import edge_of, fitted, moved, on_page, picked, turned, zoomed
 
 #: The smallest and largest axis triad, along its square's side.
 TRIAD_SIDES_MM = (8.0, 60.0)
@@ -67,8 +69,6 @@ _NUDGES = {
     Qt.Key.Key_Up: (0, -1),
     Qt.Key.Key_Down: (0, 1),
 }
-#: Where a new label of an atom starts: from its edge, up and to the right.
-_BESIDE_MM = 2.0
 #: How far the view may be zoomed, as multiples of the page's true size.
 _PAGE_ZOOMS = (0.1, 16.0)
 _PAGE_ZOOM_STEP = 1.25
@@ -347,12 +347,19 @@ class PhotoCanvas(QGraphicsView):
         middle = self._page.center()
         return QPointF(middle.x() + right, middle.y() - up)
 
-    def beside(self, key: AtomKey) -> tuple[float, float]:
-        """The place for a new label of an atom: up and to the right of its edge."""
+    def beside(self, atom: PhotoAtom, name: str) -> tuple[float, float]:
+        """The place for a new label of an atom: up and to the right, with room for an arrow."""
 
-        atom = next(atom for atom in self._drawing.atoms if atom.key == key)
-        away = atom.radius * self._camera.mm_per_ang / np.sqrt(2.0) + _BESIDE_MM
-        return float(away), float(away)
+        text = FigureText(name, self._notes.font, self._notes.size_pt)
+        away = distance_for_arrow(
+            QSizeF(text.width, text.height), self._radius_mm(atom, 1.0, 1.0)
+        ) / math.sqrt(2.0)
+        return away, away
+
+    def _radius_mm(self, atom: PhotoAtom, right: float, up: float) -> float:
+        """How far an atom's edge is from its middle on the page, towards the right and up."""
+
+        return edge_of(atom, self._camera, right, up) * self._camera.mm_per_ang
 
     def selected_labels(self) -> frozenset[int]:
         """The numbers of the selected labels."""
@@ -415,13 +422,10 @@ class PhotoCanvas(QGraphicsView):
     def paint_arrows(self, painter: QPainter) -> None:
         for number, label in self._notes.labels.items():
             if label.arrow and label.atom is not None:
-                paint_arrow(
-                    painter,
-                    self._note_items[number].box(),
-                    self.atom_place(label.atom),
-                    label.atom.radius * self._camera.mm_per_ang,
-                    label.color,
-                )
+                box, atom = self._note_items[number].box(), self.atom_place(label.atom)
+                towards = box.center() - atom
+                radius = self._radius_mm(label.atom, towards.x(), -towards.y())
+                paint_arrow(painter, box, atom, radius, label.color)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API naming.
         nudge = _NUDGES.get(Qt.Key(event.key()))

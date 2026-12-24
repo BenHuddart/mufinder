@@ -72,6 +72,7 @@ class PhotoTextPanel(QWidget):
         self._editor = editor
         self._selected: frozenset[int] = frozenset()
         self._legend_selected = False
+        self._kinds_by_name = {atom.key.name: atom.styled_as for atom in editor.scene.atoms}
 
         self.font_family = QFontComboBox()
         self.font_family.setAccessibleName("Font")
@@ -259,8 +260,7 @@ class PhotoTextPanel(QWidget):
         """The kind of the atom a label follows."""
 
         assert label.atom is not None
-        atoms = self._editor.scene.atoms
-        return next(atom.styled_as for atom in atoms if atom.key.name == label.atom.name)
+        return self._kinds_by_name[label.atom.name]
 
     def _kind(self) -> str | None:
         item = self.kinds.currentItem()
@@ -344,9 +344,8 @@ class PhotoTextPanel(QWidget):
         self.edited.emit()
 
     def _follow_legend(self, follow: bool) -> None:
-        # Off, the label keeps the name it has as a text of its own.
-        text = None if follow else name_of(self._kind_of(self._first()), self._editor.edits)
-        self._change_labels(text=text)
+        self._editor.follow_legend(self._labels_chosen(), follow)
+        self.edited.emit()
 
     def remove_selected(self) -> None:
         """Take the selected labels off the figure, once confirmed."""

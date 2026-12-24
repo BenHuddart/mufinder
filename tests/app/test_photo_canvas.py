@@ -395,3 +395,25 @@ def test_the_export_has_the_text_and_arrow_but_no_selection(canvas) -> None:
     corner = image.pixelColor(round(10 * box.left()), round(10 * box.top()))
     assert corner.alpha() == 0
     assert image != bare
+
+
+@pytest.mark.parametrize("name", ["Fe", "μ(1)", "a long name of a site"])
+@pytest.mark.parametrize("shape", ["sphere", "diamond"])
+def test_a_new_label_leaves_room_for_an_arrow_that_meets_its_atom(canvas, name, shape) -> None:
+    canvas.show_triad(False)
+    atom = replace(_FE, shape=shape)
+    canvas.set_drawing(replace(_SCENE, atoms=(atom,)))
+    label = replace(_label(name, canvas.beside(atom, name), atom, arrow=True), color=None)
+    canvas.set_notes(DrawnNotes(labels={1: label}))
+    image = canvas.figure_image(508.0)
+    middle, radius = canvas.atom_place(atom), atom.radius * canvas.camera.mm_per_ang
+    # Along the diagonal, looking down an axis, a diamond is half as wide as a ball.
+    edge = radius / (2.0 if shape == "diamond" else 2.0**0.5)
+
+    def ink(away: float) -> int:
+        x, y = middle.x() + edge + away, middle.y() - edge - away
+        return image.pixelColor(round(20 * x), round(20 * y)).alpha()
+
+    assert ink(-0.3) == 0
+    assert ink(0.5) > 200
+    assert ink(1.5) > 100

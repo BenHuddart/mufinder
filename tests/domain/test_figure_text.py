@@ -29,6 +29,11 @@ def _runs(markup: str) -> list[tuple[str, str]]:
         (r"a\_b\*c\\ \q", [("a_b*c\\ \\q", "")]),
         (r"x^\^", [("x", ""), ("^", "^")]),
         (r"x^{a\}b}", [("x", ""), ("a}b", "^")]),
+        # One button after another puts marks inside braces, or braces inside marks.
+        ("T_{*N*}", [("T", ""), ("N", "i_")]),
+        ("*T_{N}*x", [("T", "i"), ("N", "i_"), ("x", "")]),
+        ("a^{b_{c}d}e", [("a", ""), ("b", "^"), ("c", "_"), ("d", "^"), ("e", "")]),
+        ("*a^{*}b", [("*a", ""), ("*", "^"), ("b", "")]),
         # Marks with nothing to act on stay as typed.
         ("x^", [("x^", "")]),
         ("x^{2", [("x^{2", "")]),
