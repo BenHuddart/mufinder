@@ -1,4 +1,4 @@
-"""The page of a Photo mode figure: the structure, and the axis triad laid over it.
+"""The page of a Photo mode figure: the structure, with the axis triad and text over it.
 
 The page is measured in mm. On screen it is drawn as white paper; an export paints
 the same items at a higher resolution and leaves the paper out. There are two zooms:
@@ -12,12 +12,11 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
-    QFont,
-    QFontInfo,
     QImage,
+    QKeyEvent,
     QNativeGestureEvent,
     QPainter,
     QPainterPath,
@@ -32,31 +31,50 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.photo_notes import (
+    MM_PER_INCH,
+    MM_PER_PT,
+    FigureText,
+    LegendDrawing,
+    aligned,
+    paint_arrow,
+)
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.theme import PAPER_COLOURS, current_palette
 from mufinder.domain.photos import (
     AtomKey,
     AtomPair,
+    DrawnLabel,
+    DrawnNotes,
     PhotoAtom,
     PhotoBond,
     PhotoCamera,
     PhotoDrawing,
+    Vector,
     pair_of,
 )
 from mufinder.science.photo_scene import fitted, moved, on_page, picked, turned, zoomed
 
-MM_PER_INCH = 25.4
-MM_PER_PT = MM_PER_INCH / 72.0
 #: The smallest and largest axis triad, along its square's side.
 TRIAD_SIDES_MM = (8.0, 60.0)
 
-_TRIAD_LETTER_PT = 8.0
 _TRIAD_LETTERS = ("a", "b", "c")
-_LETTER_FONTS = ["Arial", "Helvetica", "Liberation Sans"]
+#: How far an arrow key moves the selected text, and with Shift held.
+_NUDGES_MM = (0.5, 0.1)
+_NUDGES = {
+    Qt.Key.Key_Left: (-1, 0),
+    Qt.Key.Key_Right: (1, 0),
+    Qt.Key.Key_Up: (0, -1),
+    Qt.Key.Key_Down: (0, 1),
+}
+#: Where a new label of an atom starts: from its edge, up and to the right.
+_BESIDE_MM = 2.0
 #: How far the view may be zoomed, as multiples of the page's true size.
 _PAGE_ZOOMS = (0.1, 16.0)
 _PAGE_ZOOM_STEP = 1.25
 _DESK_MM = 8.0
+#: The space that text aligned with the page keeps from its edge, as the triad does at first.
+_PAGE_MARGIN_MM = 2.0
 #: The longest side an image of the structure is drawn at for the screen.
 _LONGEST_SCREEN_SIDE_PX = 4096
 _SHARPEN_AFTER_MS = 120
@@ -76,6 +94,13 @@ class PhotoCanvas(QGraphicsView):
     page_zoom_changed = Signal(float)
     triad_side_changed = Signal(float)
     selection_changed = Signal()
+    #: Which text is selected has changed.
+    notes_selected = Signal()
+    #: Labels' new places by number, the legend's or ``None``, and whether a key held
+    #: down moved them on.
+    notes_moved = Signal(object, object, bool)
+    #: A label was double-clicked, to change its text.
+    label_opened = Signal(int)
 
     def __init__(
         self,
@@ -101,7 +126,15 @@ class PhotoCanvas(QGraphicsView):
         self._triad = _TriadItem(self)
         self.scene().addItem(self._figure)
         self.scene().addItem(self._triad)
-        self._triad.setPos(2.0, self._page.height() - self._triad.side - 2.0)
+        self._notes = DrawnNotes()
+        self._arrows = _ArrowsItem(self)
+        self.scene().addItem(self._arrows)
+        self._note_items: dict[int, _NoteItem] = {}
+        self._legend: _NoteItem | None = None
+        self.scene().selectionChanged.connect(self.notes_selected)
+        self._triad.setPos(
+            _PAGE_MARGIN_MM, self._page.height() - self._triad.side - _PAGE_MARGIN_MM
+        )
         self._lay_out_desk()
 
         self.setAccessibleName("Figure")
@@ -135,6 +168,7 @@ class PhotoCanvas(QGraphicsView):
         self._camera = camera
         self._figure.update()
         self._triad.update()
+        self._place_notes()
 
     def look(self, camera: PhotoCamera) -> None:
         """Look from ``camera``'s side with the whole structure fitted to the page."""
@@ -154,6 +188,7 @@ class PhotoCanvas(QGraphicsView):
             ):
                 self._camera = self._refitted(drawing)
                 self._triad.update()
+                self._place_notes()
             self._drawing = drawing
             self._renderer.set_scene(drawing)
             self._figure.forget_image()
@@ -241,6 +276,177 @@ class PhotoCanvas(QGraphicsView):
                 painter.drawLine(places[bond.first], places[bond.second])
         painter.restore()
 
+    # -- The figure's text -------------------------------------------------------------
+
+    def set_notes(self, notes: DrawnNotes) -> None:
+        """Draw this text over the structure, keeping what is selected and still there."""
+
+        if notes == self._notes:
+            return
+        self._notes = notes
+        self._triad.update()
+        for number in [n for n in self._note_items if n not in notes.labels]:
+            self.scene().removeItem(self._note_items.pop(number))
+        for number, label in notes.labels.items():
+            item = self._note_items.get(number)
+            if item is None:
+                item = self._note_items[number] = _NoteItem(self, number)
+                self.scene().addItem(item)
+            item.show_label(label, notes.font)
+        if not notes.legend and self._legend is not None:
+            self.scene().removeItem(self._legend)
+            self._legend = None
+        elif notes.legend:
+            if self._legend is None:
+                self._legend = _NoteItem(self, None)
+                self.scene().addItem(self._legend)
+            self._legend.show_legend(notes)
+        self._place_notes()
+
+    def _place_notes(self) -> None:
+        for number, item in self._note_items.items():
+            label = self._notes.labels[number]
+            if label.atom is None:
+                item.setPos(self._corner_at(label.place, item))
+            else:
+                atom = self.atom_place(label.atom)
+                right, up = label.place
+                item.setPos(
+                    atom.x() + right - 0.5 * item.size.width(),
+                    atom.y() - up - 0.5 * item.size.height(),
+                )
+        if self._legend is not None:
+            self._legend.setPos(self._corner_at(self._notes.legend_place, self._legend))
+        self._arrows.update()
+
+    def _corner_at(self, place: tuple[float, float], item: _NoteItem) -> QPointF:
+        across, down = self._room(item)
+        return QPointF(place[0] * max(across, 0.0), place[1] * max(down, 0.0))
+
+    def _room(self, item: _NoteItem) -> tuple[float, float]:
+        """How far an item may move along the page's width and height."""
+
+        return self._page.width() - item.size.width(), self._page.height() - item.size.height()
+
+    def _place_of(self, item: _NoteItem, before: tuple[float, float]) -> tuple[float, float]:
+        """The place, as an edit holds it, of an item where it now lies."""
+
+        if item.atom is not None:
+            atom, middle = self.atom_place(item.atom), item.box().center()
+            return (middle.x() - atom.x(), atom.y() - middle.y())
+        places = zip((item.pos().x(), item.pos().y()), self._room(item), before, strict=True)
+        across, down = (
+            min(max(at / room, 0.0), 1.0) if room > 0.0 else kept for at, room, kept in places
+        )
+        return across, down
+
+    def atom_place(self, atom: PhotoAtom) -> QPointF:
+        """Where an atom's middle is on the page."""
+
+        ((right, up),) = on_page(self._camera, np.array([atom.position]))
+        middle = self._page.center()
+        return QPointF(middle.x() + right, middle.y() - up)
+
+    def beside(self, key: AtomKey) -> tuple[float, float]:
+        """The place for a new label of an atom: up and to the right of its edge."""
+
+        atom = next(atom for atom in self._drawing.atoms if atom.key == key)
+        away = atom.radius * self._camera.mm_per_ang / np.sqrt(2.0) + _BESIDE_MM
+        return float(away), float(away)
+
+    def selected_labels(self) -> frozenset[int]:
+        """The numbers of the selected labels."""
+
+        return frozenset(number for number, item in self._note_items.items() if item.isSelected())
+
+    def legend_is_selected(self) -> bool:
+        return self._legend is not None and self._legend.isSelected()
+
+    def select_labels(self, numbers: Iterable[int]) -> None:
+        """Select these labels, and no atoms or bonds."""
+
+        wanted = set(numbers)
+        if wanted:
+            self.select(())
+        # Told once, when all are as wanted.
+        with QSignalBlocker(self.scene()):
+            for number, item in self._note_items.items():
+                item.setSelected(number in wanted)
+            if self._legend is not None and wanted:
+                self._legend.setSelected(False)
+        self.notes_selected.emit()
+
+    def align_notes(self, edge: str) -> None:
+        """Line the selected text up with each other, or one by itself with the page."""
+
+        items = self._selected_notes()
+        margin = _PAGE_MARGIN_MM
+        page = self._page.adjusted(margin, margin, -margin, -margin)
+        corners = aligned([item.box() for item in items], edge, page)
+        for item, corner in zip(items, corners, strict=True):
+            item.setPos(corner)
+        self._tell_moves()
+
+    def _selected_notes(self) -> list[_NoteItem]:
+        items = [*self._note_items.values(), *([self._legend] if self._legend else [])]
+        return [item for item in items if item.isSelected()]
+
+    def _tell_moves(self, *, held: bool = False) -> None:
+        """Say which text now lies elsewhere than its places have it."""
+
+        labels = {}
+        for number, item in self._note_items.items():
+            before = self._notes.labels[number].place
+            place = self._place_of(item, before)
+            if not np.allclose(place, before, rtol=0.0, atol=1e-6):
+                labels[number] = place
+        legend = None
+        if self._legend is not None:
+            before = self._notes.legend_place
+            legend = self._place_of(self._legend, before)
+            if np.allclose(legend, before, rtol=0.0, atol=1e-6):
+                legend = None
+        if labels or legend is not None:
+            self.notes_moved.emit(labels, legend, held)
+
+    def note_dragged(self) -> None:
+        self._arrows.update()
+
+    def paint_arrows(self, painter: QPainter) -> None:
+        for number, label in self._notes.labels.items():
+            if label.arrow and label.atom is not None:
+                paint_arrow(
+                    painter,
+                    self._note_items[number].box(),
+                    self.atom_place(label.atom),
+                    label.atom.radius * self._camera.mm_per_ang,
+                    label.color,
+                )
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API naming.
+        nudge = _NUDGES.get(Qt.Key(event.key()))
+        items = self._selected_notes()
+        if nudge is None or not items:
+            super().keyPressEvent(event)
+            return
+        fine = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        for item in items:
+            item.moveBy(*(_NUDGES_MM[fine] * along for along in nudge))
+        self._tell_moves(held=event.isAutoRepeat())
+        event.accept()
+
+    def _note_at(self, position: QPointF) -> _NoteItem | None:
+        item = self.itemAt(position.toPoint())
+        return item if isinstance(item, _NoteItem) else None
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        note = self._note_at(event.position())
+        if note is not None and note.number is not None:
+            self.label_opened.emit(note.number)
+        super().mouseDoubleClickEvent(event)
+
+    # -- The page ----------------------------------------------------------------------
+
     def page_mm(self) -> tuple[float, float]:
         return self._page.width(), self._page.height()
 
@@ -267,6 +473,7 @@ class PhotoCanvas(QGraphicsView):
         )
         if self._page_fits:
             self.fit_page()
+        self._place_notes()
         # At once: the resolution before may be far too high for a larger page.
         self._sharpen()
         self._figure.forget_image()
@@ -300,8 +507,13 @@ class PhotoCanvas(QGraphicsView):
         painter.drawImage(0, 0, self.structure_image(px_per_mm))
         painter.scale(px_per_mm, px_per_mm)
         if self._triad.isVisible():
+            painter.save()
             painter.translate(self._triad.pos())
             self.draw_triad(painter, self._triad.side, px_per_mm)
+            painter.restore()
+        self.paint_arrows(painter)
+        for item in [*self._note_items.values(), *([self._legend] if self._legend else [])]:
+            item.paint_at(painter, item.pos())
         painter.end()
         image.setDotsPerMeterX(round(px_per_mm * 1000.0))
         image.setDotsPerMeterY(round(px_per_mm * 1000.0))
@@ -318,25 +530,22 @@ class PhotoCanvas(QGraphicsView):
         )
 
     def draw_triad(self, painter: QPainter, side: float, px_per_mm: float) -> None:
-        """Paint the axis triad, ``side`` mm across, with its letters as outlines."""
+        """Paint the axis triad, ``side`` mm across, with its letters in the figure's font."""
 
         pixels = max(round(side * px_per_mm), 1)
         painter.drawImage(
             QRectF(0.0, 0.0, side, side), self._renderer.triad_image(self._camera, pixels)
         )
-        painter.save()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(PAPER_COLOURS.ink))
         places = self._renderer.triad_letter_places(self._camera)
         for letter, (right, up) in zip(_TRIAD_LETTERS, places, strict=True):
-            glyph = _letter_path(letter)
-            centre = glyph.boundingRect().center()
-            painter.save()
-            painter.translate(0.5 * side * (1.0 + right), 0.5 * side * (1.0 - up))
-            painter.translate(-centre)
-            painter.drawPath(glyph)
-            painter.restore()
-        painter.restore()
+            text = FigureText(letter, self._notes.font, self._notes.size_pt)
+            x, y = 0.5 * side * (1.0 + right), 0.5 * side * (1.0 - up)
+            text.paint_beside(painter, x - 0.5 * text.width, y, None)
+
+    def triad_letter_mm(self) -> float:
+        """How tall the triad's letters are."""
+
+        return self._notes.size_pt * MM_PER_PT
 
     # -- The page on the screen ------------------------------------------------------
 
@@ -436,6 +645,17 @@ class PhotoCanvas(QGraphicsView):
             and not on_triad
         ):
             additive = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            note = self._note_at(event.position())
+            if note is not None and not additive:
+                self.select(())
+                super().mousePressEvent(event)
+                return
+            if note is not None:
+                note.setSelected(not note.isSelected())
+                event.accept()
+                return
+            if not additive:
+                self.scene().clearSelection()
             self._pick(event.position(), additive=additive)
             event.accept()
             return
@@ -469,6 +689,8 @@ class PhotoCanvas(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._tell_moves()
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         turned_by = event.angleDelta().y()
@@ -530,6 +752,91 @@ class _FigureItem(QGraphicsItem):
         self._canvas.draw_selection(painter)
 
 
+class _ArrowsItem(QGraphicsItem):
+    """The arrows from labels to their atoms, under the text."""
+
+    def __init__(self, canvas: PhotoCanvas) -> None:
+        super().__init__()
+        self._canvas = canvas
+        self.setZValue(1.0)
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 - Qt API naming.
+        return self._canvas.sceneRect()
+
+    def shape(self) -> QPainterPath:
+        return QPainterPath()
+
+    def paint(self, painter: QPainter, _option, _widget=None) -> None:
+        self._canvas.paint_arrows(painter)
+
+
+class _NoteItem(QGraphicsItem):
+    """A label, or the legend when it has no ``number``: selected with a click and dragged."""
+
+    def __init__(self, canvas: PhotoCanvas, number: int | None) -> None:
+        super().__init__()
+        self._canvas = canvas
+        self.number = number
+        self.atom: PhotoAtom | None = None
+        self.size = QSizeF()
+        self._drawn: LegendDrawing | FigureText | None = None
+        self._color: Vector | None = None
+        self.setZValue(2.0)
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def show_label(self, label: DrawnLabel, font: str) -> None:
+        self.atom, self._color = label.atom, label.color
+        self._show(FigureText(label.text, font, label.size_pt, bold=label.bold))
+
+    def show_legend(self, notes: DrawnNotes) -> None:
+        self._show(LegendDrawing(notes))
+
+    def _show(self, drawn: LegendDrawing | FigureText) -> None:
+        self.prepareGeometryChange()
+        self._drawn = drawn
+        self.size = QSizeF(drawn.width, drawn.height)
+        self.update()
+
+    def box(self) -> QRectF:
+        """Where it lies on the page."""
+
+        return QRectF(self.pos(), self.size)
+
+    def boundingRect(self) -> QRectF:  # noqa: N802 - Qt API naming.
+        # Room for slanted letters and the frame of a selection, and to take hold of.
+        return QRectF(QPointF(0.0, 0.0), self.size).adjusted(-0.5, -0.5, 0.5, 0.5)
+
+    def itemChange(self, change, value):  # noqa: N802 - Qt API naming.
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.atom is None:
+            width, height = self._canvas.page_mm()
+            return QPointF(
+                min(max(value.x(), 0.0), max(width - self.size.width(), 0.0)),
+                min(max(value.y(), 0.0), max(height - self.size.height(), 0.0)),
+            )
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            self._canvas.note_dragged()
+        return super().itemChange(change, value)
+
+    def paint(self, painter: QPainter, _option, _widget=None) -> None:
+        self.paint_at(painter, QPointF(0.0, 0.0))
+        if self.isSelected():
+            pen = QPen(QColor(current_palette().accent))
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.boundingRect())
+
+    def paint_at(self, painter: QPainter, corner: QPointF) -> None:
+        if isinstance(self._drawn, LegendDrawing):
+            self._drawn.paint(painter, corner.x(), corner.y())
+        elif self._drawn is not None:
+            self._drawn.paint(painter, corner.x(), corner.y(), self._color)
+
+
 class _TriadItem(QGraphicsObject):
     """The axis triad: dragged by its middle, and resized by its lower right corner."""
 
@@ -565,7 +872,7 @@ class _TriadItem(QGraphicsObject):
 
     def boundingRect(self) -> QRectF:  # noqa: N802 - Qt API naming.
         # A letter may reach past a small triad's square.
-        reach = _TRIAD_LETTER_PT * MM_PER_PT
+        reach = self._canvas.triad_letter_mm()
         return self._square().adjusted(-reach, -reach, reach, reach)
 
     def shape(self) -> QPainterPath:
@@ -626,15 +933,3 @@ class _TriadItem(QGraphicsObject):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         self._resizing = False
         super().mouseReleaseEvent(event)
-
-
-def _letter_path(letter: str) -> QPainterPath:
-    """The outline of a triad letter in mm, about its baseline's start."""
-
-    font = QFont(_LETTER_FONTS)
-    font.setStyleHint(QFont.StyleHint.SansSerif)
-    font.setPointSizeF(100.0)
-    path = QPainterPath()
-    path.addText(0.0, 0.0, font, letter)
-    scale = _TRIAD_LETTER_PT * MM_PER_PT / QFontInfo(font).pixelSize()
-    return QTransform.fromScale(scale, scale).map(path)

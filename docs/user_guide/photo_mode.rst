@@ -38,7 +38,7 @@ The structure
 The boundary
 ------------
 
-``Boundary`` in the panel beside the page sets how much of the crystal is shown: the range
+``Boundary`` in the ``Structure`` tab beside the page sets how much of the crystal is shown: the range
 along a, b and c, in cells. It starts at 0 to 1, one cell with both of its faces, so an
 atom at a corner shows at all eight. Muon sites and other markers repeat in the same way.
 
@@ -64,7 +64,7 @@ Undistorted positions
 
 From ``Analyse displacements`` (:doc:`structural_relaxation_analysis`), the figure also
 shows where the atoms were before the muon distorted the structure, taken from the
-``Comparison host``. ``Undistorted positions`` in the panel sets how:
+``Comparison host``. ``Undistorted positions`` in the ``Structure`` tab sets how:
 
 - ``Show`` shows or hides them all.
 - ``Opacity`` sets how solid they and their bonds are. It starts at 26%, as in the
@@ -92,10 +92,12 @@ Click an atom or a bond to select it, and ``Shift``-click to add to the selectio
 take away from it. Click empty paper to select nothing. The selection is ringed on the
 screen and never exported.
 
+Click a label or the legend to select it instead, and ``Shift``-click to add another.
+
 Styles
 ------
 
-The panel beside the page sets how the figure is drawn:
+The ``Structure`` tab beside the page sets how the figure is drawn:
 
 - ``Atoms`` sets the radius, colour and opacity of a species, of the muons or markers
   that look alike, or of the selected atoms. An atom's own style goes before its
@@ -109,6 +111,53 @@ The panel beside the page sets how the figure is drawn:
 ``Default style`` returns the atoms or bonds chosen to how they were first drawn. For a
 species, that includes atoms with a style of their own.
 
+Legend and labels
+-----------------
+
+The ``Text`` tab beside the page holds the figure's text. ``Font`` and ``Size`` set it for
+the legend, the labels and the letters of the axes: any font installed, 8 pt at first.
+
+``Legend`` shows a sphere and a name for each kind of atom the figure draws, one below
+another or side by side. Untick a kind to leave it out, and use ``Move up`` and ``Move
+down`` to put them in another order. The field below the list names the kind chosen;
+clear it for the default name. Muons are named ``μ``, or ``μ(1)``, ``μ(2)`` where they
+differ in colour: add the charge state yourself, as in ``μ^+(1)``.
+
+There are two kinds of label:
+
+- ``Label selected atoms`` names each selected atom beside it. The label follows its atom
+  as the structure turns, moves and grows, and shows only while the atom does. It has the
+  legend's name, and changes with it, until ``Same as in the legend`` is off.
+  ``Arrow to the atom`` draws an arrow from the text to the atom's edge, and
+  ``Same as the atom`` gives it the atom's colour.
+- ``Add text`` puts a line of text on the page, such as ``(a)``. It keeps its place
+  between the page's edges when the page changes size.
+
+A label is black at first and has the figure's text size until it gets its own. Labels lie
+over the structure, even when their atom is behind others.
+
+These marks work in every name and label, and the buttons below each field add them for
+the characters selected:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Typed
+     - Drawn
+   * - ``Ru_2``, ``CO_{12}``
+     - the next character, or all in the braces, lowered
+   * - ``μ^+``, ``Fe^{3+}``
+     - the same, raised
+   * - ``*T*_N``
+     - what is between the stars in italics
+   * - ``\_``, ``\^``, ``\*``
+     - the character itself
+
+Drag a label or the legend to move it. Arrow keys move what is selected by 0.5 mm, or 0.1 mm
+with ``Shift``. ``Align`` lines the selected text up with each other, or one by itself with
+the page. Double-click a label to change its text. ``Remove label``, ``Delete`` or
+``Backspace`` removes the selected labels, once confirmed.
+
 Hiding atoms and bonds
 ----------------------
 
@@ -118,8 +167,8 @@ not changed. Each image of an atom in another cell is hidden or styled by itself
 listed with that cell, as in ``#2 Co (1, 0, 0)``. ``Hidden`` lists what is left out: ``Show`` brings back the entries
 chosen, and ``Show all`` every one.
 
-``Undo`` and ``Redo`` step through changes of style, boundary, undistorted positions, hiding, and the ``Cell`` and
-``Bonds`` buttons. The view, the page and the axes are not part of these steps.
+``Undo`` and ``Redo`` step through every change to how the figure is drawn and to its text,
+the ``Cell``, ``Bonds`` and ``Legend`` buttons included. The view, the page and the axes are not part of these steps.
 
 The axes
 --------
@@ -127,8 +176,8 @@ The axes
 The axes point along the lattice vectors and turn with the structure. Drag them to
 move them, or drag their lower right corner to resize them; ``Axes size`` sets their
 size in mm. They stay on the page, and shrink if it
-becomes too small for them. ``Axes`` shows or hides them. Their letters are
-8 pt at any size.
+becomes too small for them. ``Axes`` shows or hides them. Their letters
+have the size and font of the figure's text.
 
 Looking closer
 --------------

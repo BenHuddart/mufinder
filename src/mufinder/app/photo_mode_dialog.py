@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -28,6 +29,7 @@ from mufinder.app.help_bubble import help_button
 from mufinder.app.photo_canvas import TRIAD_SIDES_MM, PhotoCanvas
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.photo_style_panel import PhotoStylePanel
+from mufinder.app.photo_text_panel import PhotoTextPanel
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     SPACING,
@@ -38,7 +40,7 @@ from mufinder.app.theme import (
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.app.wrapping_layout import WrappingRowLayout
-from mufinder.domain.photos import PhotoCamera, PhotoScene
+from mufinder.domain.photos import PhotoCamera, PhotoLabel, PhotoScene
 from mufinder.science.photo_scene import looking_along
 from mufinder.services.photo_editing import PhotoEditor
 
@@ -47,12 +49,14 @@ _FIRST_PAGE_MM = (86.0, 70.0)
 _PAGE_SIDES_MM = (20.0, 400.0)
 _EXPORT_DPI = 600.0
 _MOUSE_HELP = """\
-Click an atom or a bond to select it
+Click an atom, a bond or a text to select it
 Shift-click to add it to the selection or take it away
 Right-drag to rotate the structure
 Middle-drag to move it on the page
 Scroll to zoom the structure
-Drag the axes to move them, or their corner to resize them
+Drag the axes, the legend or a label to move it, or the axes' corner to resize them
+Arrow keys nudge the selected text, and with Shift by less
+Double-click a label to change its text
 Pinch, or hold {key} and scroll, to look closer at the page"""
 
 
@@ -78,8 +82,20 @@ class PhotoModeDialog(StructureViewerDialog):
                 self._canvas.selected_atoms(), self._canvas.selected_bonds()
             )
         )
+        self._text_panel = PhotoTextPanel(self._editor, self)
+        self._text_panel.edited.connect(self._show_edits)
+        self._text_panel.labels_wanted.connect(self._canvas.select_labels)
+        self._text_panel.atom_labels_wanted.connect(self._label_atoms)
+        self._text_panel.align_wanted.connect(self._canvas.align_notes)
+        self._text_panel.set_atoms_selected(0)
+        self._canvas.selection_changed.connect(
+            lambda: self._text_panel.set_atoms_selected(len(self._canvas.selected_atoms()))
+        )
+        self._canvas.notes_selected.connect(self._notes_selected)
+        self._canvas.notes_moved.connect(self._notes_moved)
+        self._canvas.label_opened.connect(self._open_label)
         bind_delete_shortcuts(
-            self._canvas, self._panel.hide_selected, action="hiding the selected atoms"
+            self._canvas, self._delete_pressed, action="hiding atoms or removing labels"
         )
 
         self._cell = _toggle("Cell", "Show or hide the unit-cell outline.", scene.show_cell)
@@ -88,8 +104,10 @@ class PhotoModeDialog(StructureViewerDialog):
         self._cell.clicked.connect(lambda shown: self._show_part(show_cell=shown))
         self._bonds.clicked.connect(lambda shown: self._show_part(show_bonds=shown))
         self._axes.toggled.connect(self._canvas.show_triad)
+        self._legend = _toggle("Legend", "Show or hide the legend.", False)
+        self._legend.clicked.connect(self._show_legend)
 
-        self._undo = _button("Undo", "Take back the last change of style or hiding.")
+        self._undo = _button("Undo", "Take back the last change to the figure.")
         self._redo = _button("Redo", "Make the change taken back again.")
         for button, act, keys in (
             (self._undo, self._editor.undo, QKeySequence.StandardKey.Undo),
@@ -158,7 +176,7 @@ class PhotoModeDialog(StructureViewerDialog):
 
     def _build_layout(self) -> None:
         above = WrappingRowLayout(spacing=SPACING.md)
-        above.addWidget(self._group(self._cell, self._bonds, self._axes))
+        above.addWidget(self._group(self._cell, self._bonds, self._axes, self._legend))
         above.addWidget(self._group(*self._views, self._reset))
         above.addWidget(self._group(self._undo, self._redo))
         above.addWidget(
@@ -193,19 +211,24 @@ class PhotoModeDialog(StructureViewerDialog):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.sm)
         layout.addLayout(above)
-        styles = controls_scroll_area(self)
-        styles.setWidget(self._panel)
-        styles.setWidgetResizable(True)
-        styles.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        styles.setFixedWidth(
-            self._panel.minimumSizeHint().width()
-            + styles.verticalScrollBar().sizeHint().width()
-            + SPACING.xs
+        self._tabs = QTabWidget()
+        self._tabs.setAccessibleName("Figure settings")
+        panels = (("Structure", self._panel), ("Text", self._text_panel))
+        for name, panel in panels:
+            scroll = controls_scroll_area(self)
+            scroll.setWidget(panel)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self._tabs.addTab(scroll, name)
+        self._tabs.setFixedWidth(
+            max(panel.minimumSizeHint().width() for _name, panel in panels)
+            + scroll.verticalScrollBar().sizeHint().width()
+            + SPACING.md
         )
         middle = QHBoxLayout()
         middle.setSpacing(SPACING.sm)
         middle.addWidget(self._canvas, stretch=1)
-        middle.addWidget(styles)
+        middle.addWidget(self._tabs)
         layout.addLayout(middle, stretch=1)
         layout.addLayout(below)
 
@@ -256,11 +279,50 @@ class PhotoModeDialog(StructureViewerDialog):
         """Show the figure, and every control, as the edits now have them."""
 
         self._canvas.set_drawing(self._editor.drawing())
+        self._canvas.set_notes(self._editor.drawn_notes())
         self._panel.refresh()
+        self._text_panel.refresh()
+        self._legend.setChecked(self._editor.edits.notes.legend.shown)
         self._cell.setChecked(self._editor.edits.show_cell)
         self._bonds.setChecked(self._editor.edits.show_bonds)
         self._undo.setEnabled(self._editor.can_undo())
         self._redo.setEnabled(self._editor.can_redo())
+
+    def _show_legend(self, shown: bool) -> None:
+        self._editor.change_legend(shown=shown)
+        self._show_edits()
+
+    def _notes_selected(self) -> None:
+        labels = self._canvas.selected_labels()
+        self._text_panel.set_selection(labels, legend=self._canvas.legend_is_selected())
+        if labels or self._canvas.legend_is_selected():
+            self._tabs.setCurrentIndex(1)
+
+    def _notes_moved(self, labels: object, legend: object, held: bool) -> None:
+        self._editor.place_notes(labels, legend, held=held)
+        self._show_edits()
+
+    def _label_atoms(self) -> None:
+        """Label each selected atom beside it, and select the new labels."""
+
+        chosen = self._canvas.selected_atoms()
+        atoms = [atom.key for atom in self._editor.drawing().atoms if atom.key in chosen]
+        added = self._editor.add_labels(
+            [PhotoLabel(None, self._canvas.beside(key), key) for key in atoms]
+        )
+        self._show_edits()
+        self._canvas.select_labels(added)
+
+    def _open_label(self, number: int) -> None:
+        self._canvas.select_labels([number])
+        self._tabs.setCurrentIndex(1)
+        self._text_panel.edit_text()
+
+    def _delete_pressed(self) -> None:
+        if self._canvas.selected_labels():
+            self._text_panel.remove_selected()
+        else:
+            self._panel.hide_selected()
 
     def _resize_page(self) -> None:
         self._canvas.set_page_mm(self._width.value(), self._height.value())

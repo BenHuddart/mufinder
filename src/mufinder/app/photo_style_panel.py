@@ -34,7 +34,6 @@ from mufinder.domain.photos import (
     AtomPair,
     BondStyle,
     PhotoAtom,
-    PhotoEdits,
     Vector,
 )
 from mufinder.domain.text import listed, plural
@@ -82,7 +81,7 @@ class PhotoStylePanel(QWidget):
         self.selection_label = QLabel()
         self.selection_label.setWordWrap(True)
         style_hint_text(self.selection_label)
-        self.hide_button = _button("Hide selected", "Leave the selected atoms and bonds out.")
+        self.hide_button = panel_button("Hide selected", "Leave the selected atoms and bonds out.")
         self.hide_button.clicked.connect(self.hide_selected)
 
         self.ranges = [self._range_fields(axis, name) for axis, name in enumerate("abc")]
@@ -106,28 +105,27 @@ class PhotoStylePanel(QWidget):
         self.undistorted_opacity.setAccessibleName("Opacity of undistorted positions")
         self.undistorted_opacity.setRange(*(int(limit) for limit in _OPACITIES))
         style_slider(self.undistorted_opacity)
-        self.undistorted_opacity.sliderPressed.connect(self._start_drag)
+        self.undistorted_opacity.sliderPressed.connect(editor.stop_following)
         self.undistorted_opacity.valueChanged.connect(self._set_undistorted_opacity)
-        self._dragged_to: PhotoEdits | None = None
         self.undistorted_percent = QLabel()
-        self.least_move = _field(
+        self.least_move = panel_field(
             "Least distance moved in Å", _MOVES, lambda: editor.edits.least_move
         )
         self.least_move.setToolTip("Show an undistorted position only if its atom moved this far.")
-        _on_edit(self.least_move, lambda value: self._change(least_move=value))
+        on_edit(self.least_move, lambda value: self._change(least_move=value))
 
         self.atoms = QComboBox()
         self.atoms.setAccessibleName("Atoms to style")
         self.atoms.activated.connect(self.refresh)
-        self.atom_radius = _field("Atom radius in Å", _ATOM_RADII, lambda: self._atom().radius)
-        self.atom_opacity = _field(
+        self.atom_radius = panel_field("Atom radius in Å", _ATOM_RADII, lambda: self._atom().radius)
+        self.atom_opacity = panel_field(
             "Atom opacity in percent", _OPACITIES, lambda: 100.0 * self._atom().opacity
         )
         self.atom_colour = ColourButton("Atom colour")
-        self.select_group = _button("Select all", "Select every atom of this kind.")
-        self.atom_default = _button("Default style", "Draw these atoms as at first.")
-        _on_edit(self.atom_radius, lambda value: self._style_atoms(radius=value))
-        _on_edit(self.atom_opacity, lambda value: self._style_atoms(opacity=value / 100.0))
+        self.select_group = panel_button("Select all", "Select every atom of this kind.")
+        self.atom_default = panel_button("Default style", "Draw these atoms as at first.")
+        on_edit(self.atom_radius, lambda value: self._style_atoms(radius=value))
+        on_edit(self.atom_opacity, lambda value: self._style_atoms(opacity=value / 100.0))
         self.atom_colour.chosen.connect(lambda colour: self._style_atoms(color=colour))
         self.select_group.clicked.connect(self._select_group)
         self.atom_default.clicked.connect(self._clear_atoms)
@@ -137,27 +135,27 @@ class PhotoStylePanel(QWidget):
         for groups in bonded_groups(editor.scene):
             self.bonds.addItem("–".join(groups), groups)
         self.bonds.activated.connect(self.refresh)
-        self.bond_radius = _field("Bond radius in Å", _BOND_RADII, self._bond_radius)
+        self.bond_radius = panel_field("Bond radius in Å", _BOND_RADII, self._bond_radius)
         self.bond_split = QCheckBox("Split between the atoms")
         self.bond_split.setAccessibleName("Split the bond colour between the atoms")
         self.bond_colour = ColourButton("Bond colour")
         self.bond_auto = QCheckBox("Automatic")
         self.bond_auto.setAccessibleName("Automatic longest bond")
         self.bond_auto.setToolTip("Bond atoms by their covalent radii.")
-        self.bond_longest = _field("Longest bond in Å", _BOND_LENGTHS, self._longest_bond)
-        self.bond_default = _button("Default style", "Draw these bonds as at first.")
-        _on_edit(self.bond_radius, lambda value: self._style_bonds(radius=value))
+        self.bond_longest = panel_field("Longest bond in Å", _BOND_LENGTHS, self._longest_bond)
+        self.bond_default = panel_button("Default style", "Draw these bonds as at first.")
+        on_edit(self.bond_radius, lambda value: self._style_bonds(radius=value))
         self.bond_split.clicked.connect(self._split_bonds)
         self.bond_colour.chosen.connect(lambda colour: self._style_bonds(color=colour))
         self.bond_auto.clicked.connect(self._set_automatic_length)
-        _on_edit(self.bond_longest, lambda value: self._style_bonds(longest=value))
+        on_edit(self.bond_longest, lambda value: self._style_bonds(longest=value))
         self.bond_default.clicked.connect(self._clear_bonds)
 
-        self.cell_width = _field(
+        self.cell_width = panel_field(
             "Cell line width in pt", _LINE_WIDTHS_PT, lambda: editor.edits.cell_line_pt
         )
         self.cell_colour = ColourButton("Cell colour")
-        _on_edit(self.cell_width, lambda value: self._change(cell_line_pt=value))
+        on_edit(self.cell_width, lambda value: self._change(cell_line_pt=value))
         self.cell_colour.chosen.connect(lambda colour: self._change(cell_color=colour))
 
         self.finish = QComboBox()
@@ -170,8 +168,8 @@ class PhotoStylePanel(QWidget):
         self.hidden.setAccessibleName("Hidden atoms and bonds")
         self.hidden.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.hidden.itemSelectionChanged.connect(self._sync_show_buttons)
-        self.show_button = _button("Show", "Bring the chosen atoms and bonds back.")
-        self.show_all = _button("Show all", "Bring every hidden atom and bond back.")
+        self.show_button = panel_button("Show", "Bring the chosen atoms and bonds back.")
+        self.show_all = panel_button("Show all", "Bring every hidden atom and bond back.")
         self.show_button.clicked.connect(
             lambda: self._show([index.row() for index in self.hidden.selectedIndexes()])
         )
@@ -185,12 +183,12 @@ class PhotoStylePanel(QWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.sm)
         layout.addWidget(self.selection_label)
-        layout.addLayout(_row(self.hide_button))
-        layout.addWidget(_title("Boundary"))
+        layout.addLayout(panel_row(self.hide_button))
+        layout.addWidget(panel_title("Boundary"))
         layout.addLayout(
-            _form(
+            panel_form(
                 *(
-                    (name, _row(low, QLabel("to"), high))
+                    (name, panel_row(low, QLabel("to"), high))
                     for name, (low, high) in zip("abc", self.ranges, strict=True)
                 )
             )
@@ -202,50 +200,50 @@ class PhotoStylePanel(QWidget):
         undistorted = QVBoxLayout(self.undistorted)
         undistorted.setContentsMargins(0, 0, 0, 0)
         undistorted.setSpacing(SPACING.sm)
-        undistorted.addWidget(_title("Undistorted positions"))
+        undistorted.addWidget(panel_title("Undistorted positions"))
         undistorted.addWidget(self.show_undistorted)
         opacity = QHBoxLayout()
         opacity.setSpacing(SPACING.xs)
         opacity.addWidget(self.undistorted_opacity, stretch=1)
         opacity.addWidget(self.undistorted_percent)
         undistorted.addLayout(
-            _form(
+            panel_form(
                 ("Opacity", opacity),
-                ("Moved at least", _with_unit(self.least_move, "Å")),
+                ("Moved at least", with_unit(self.least_move, "Å")),
             )
         )
-        layout.addWidget(_title("Atoms"))
+        layout.addWidget(panel_title("Atoms"))
         layout.addWidget(self.atoms)
         layout.addLayout(
-            _form(
-                ("Radius", _with_unit(self.atom_radius, "Å")),
-                ("Colour", _row(self.atom_colour)),
-                ("Opacity", _with_unit(self.atom_opacity, "%")),
+            panel_form(
+                ("Radius", with_unit(self.atom_radius, "Å")),
+                ("Colour", panel_row(self.atom_colour)),
+                ("Opacity", with_unit(self.atom_opacity, "%")),
             )
         )
-        layout.addLayout(_row(self.select_group, self.atom_default))
-        layout.addWidget(_title("Bonds"))
+        layout.addLayout(panel_row(self.select_group, self.atom_default))
+        layout.addWidget(panel_title("Bonds"))
         layout.addWidget(self.bonds)
         layout.addLayout(
-            _form(
-                ("Radius", _with_unit(self.bond_radius, "Å")),
-                ("Colour", _row(self.bond_colour, self.bond_split)),
-                ("Longest", _with_unit(self.bond_longest, "Å", self.bond_auto)),
+            panel_form(
+                ("Radius", with_unit(self.bond_radius, "Å")),
+                ("Colour", panel_row(self.bond_colour, self.bond_split)),
+                ("Longest", with_unit(self.bond_longest, "Å", self.bond_auto)),
             )
         )
-        layout.addLayout(_row(self.bond_default))
-        layout.addWidget(_title("Cell"))
+        layout.addLayout(panel_row(self.bond_default))
+        layout.addWidget(panel_title("Cell"))
         layout.addLayout(
-            _form(
-                ("Line width", _with_unit(self.cell_width, "pt")),
-                ("Colour", _row(self.cell_colour)),
+            panel_form(
+                ("Line width", with_unit(self.cell_width, "pt")),
+                ("Colour", panel_row(self.cell_colour)),
             )
         )
-        layout.addWidget(_title("Atoms and bonds"))
-        layout.addLayout(_form(("Finish", _row(self.finish))))
-        layout.addWidget(_title("Hidden"))
+        layout.addWidget(panel_title("Atoms and bonds"))
+        layout.addLayout(panel_form(("Finish", panel_row(self.finish))))
+        layout.addWidget(panel_title("Hidden"))
         layout.addWidget(self.hidden, stretch=1)
-        layout.addLayout(_row(self.show_button, self.show_all))
+        layout.addLayout(panel_row(self.show_button, self.show_all))
 
     def _range_fields(self, axis: int, name: str) -> tuple[DecimalLineEdit, DecimalLineEdit]:
         """Where the range shown along a lattice vector starts and ends, in cells."""
@@ -254,12 +252,12 @@ class PhotoStylePanel(QWidget):
         for end, (word, move) in enumerate(
             (("Start", self._editor.set_low), ("End", self._editor.set_high))
         ):
-            field = _field(
+            field = panel_field(
                 f"{word} of the range along {name}",
                 (-FARTHEST_CELL, FARTHEST_CELL),
                 lambda end=end: self._editor.edits.boundary[axis][end],
             )
-            _on_edit(field, lambda value, move=move: self._set_range(move, axis, value))
+            on_edit(field, lambda value, move=move: self._set_range(move, axis, value))
             fields.append(field)
         return fields[0], fields[1]
 
@@ -303,7 +301,7 @@ class PhotoStylePanel(QWidget):
 
         for fields, limits in zip(self.ranges, edits.boundary, strict=True):
             for field, limit in zip(fields, limits, strict=True):
-                _set_number(field, limit)
+                set_number(field, limit)
         self.across.setCurrentIndex(self.across.findData(edits.across))
         endless = editor.drawing().endless
         self._show_boundary_note(
@@ -319,15 +317,15 @@ class PhotoStylePanel(QWidget):
         self.undistorted_percent.setText(f"{percent}%")
         for control in (self.undistorted_opacity, self.least_move):
             control.setEnabled(edits.show_undistorted)
-        _set_number(self.least_move, edits.least_move)
+        set_number(self.least_move, edits.least_move)
 
         has_atoms = bool(editor.scene.atoms)
         for control in (self.atoms, self.atom_radius, self.atom_opacity, self.atom_colour):
             control.setEnabled(has_atoms)
         if has_atoms:
             atom = self._atom()
-            _set_number(self.atom_radius, atom.radius)
-            _set_number(self.atom_opacity, 100.0 * atom.opacity)
+            set_number(self.atom_radius, atom.radius)
+            set_number(self.atom_opacity, 100.0 * atom.opacity)
             self.atom_colour.set_colour(atom.color)
         group = self.atoms.currentData()
         self.select_group.setEnabled(bool(group))
@@ -349,11 +347,11 @@ class PhotoStylePanel(QWidget):
         self.bond_longest.setEnabled(style.longest is not None)
         self.bond_default.setEnabled(groups in edits.bonds)
         if groups is not None:
-            _set_number(self.bond_radius, self._bond_radius())
-            _set_number(self.bond_longest, self._longest_bond())
+            set_number(self.bond_radius, self._bond_radius())
+            set_number(self.bond_longest, self._longest_bond())
             self.bond_colour.set_colour(style.color or self._group_atom(groups[0]).color)
 
-        _set_number(self.cell_width, edits.cell_line_pt)
+        set_number(self.cell_width, edits.cell_line_pt)
         self.cell_colour.set_colour(edits.cell_color or _vector(QColor(PAPER_COLOURS.cell)))
         self.finish.setCurrentIndex(self.finish.findData(edits.glossy))
 
@@ -438,18 +436,12 @@ class PhotoStylePanel(QWidget):
         self._editor.change(**parts)
         self.edited.emit()
 
-    def _start_drag(self) -> None:
-        self._dragged_to = None
-
     def _set_undistorted_opacity(self, percent: int) -> None:
         """Follow the slider, with one drag of it one step to undo."""
 
-        dragged = self.undistorted_opacity.isSliderDown()
-        if dragged and self._editor.edits is self._dragged_to:
-            self._editor.amend(undistorted_opacity=percent / 100.0)
-        else:
-            self._editor.change(undistorted_opacity=percent / 100.0)
-        self._dragged_to = self._editor.edits
+        if not self.undistorted_opacity.isSliderDown():
+            self._editor.stop_following()
+        self._editor.follow("undistorted opacity", undistorted_opacity=percent / 100.0)
         self.edited.emit()
 
     def _style_atoms(self, **parts: object) -> None:
@@ -521,14 +513,16 @@ def _vector(colour: QColor) -> Vector:
     return (colour.redF(), colour.greenF(), colour.blueF())
 
 
-def _button(text: str, tooltip: str) -> QPushButton:
+def panel_button(text: str, tooltip: str) -> QPushButton:
     button = QPushButton(text)
     button.setToolTip(tooltip)
     button.setAutoDefault(False)
     return button
 
 
-def _field(name: str, limits: tuple[float, float], current: Callable[[], float]) -> DecimalLineEdit:
+def panel_field(
+    name: str, limits: tuple[float, float], current: Callable[[], float]
+) -> DecimalLineEdit:
     field = DecimalLineEdit(
         text="",
         minimum=limits[0],
@@ -543,23 +537,23 @@ def _field(name: str, limits: tuple[float, float], current: Callable[[], float])
     return field
 
 
-def _on_edit(field: DecimalLineEdit, act: Callable[[float], None]) -> None:
+def on_edit(field: DecimalLineEdit, act: Callable[[float], None]) -> None:
     """Call ``act`` with a number the user has typed, not when the field is only left."""
 
     field.editingFinished.connect(lambda: act(field.value()) if field.isModified() else None)
 
 
-def _set_number(field: DecimalLineEdit, value: float) -> None:
+def set_number(field: DecimalLineEdit, value: float) -> None:
     field.setText(f"{value:.2f}".rstrip("0").rstrip("."))
 
 
-def _title(text: str) -> QLabel:
+def panel_title(text: str) -> QLabel:
     label = QLabel(text)
     style_subsection_title(label)
     return label
 
 
-def _row(*widgets: QWidget) -> QHBoxLayout:
+def panel_row(*widgets: QWidget) -> QHBoxLayout:
     row = QHBoxLayout()
     row.setSpacing(SPACING.xs)
     for widget in widgets:
@@ -568,11 +562,11 @@ def _row(*widgets: QWidget) -> QHBoxLayout:
     return row
 
 
-def _with_unit(field: QWidget, unit: str, *others: QWidget) -> QHBoxLayout:
-    return _row(field, QLabel(unit), *others)
+def with_unit(field: QWidget, unit: str, *others: QWidget) -> QHBoxLayout:
+    return panel_row(field, QLabel(unit), *others)
 
 
-def _form(*rows: tuple[str, QHBoxLayout]) -> QFormLayout:
+def panel_form(*rows: tuple[str, QHBoxLayout]) -> QFormLayout:
     form = QFormLayout()
     form.setHorizontalSpacing(SPACING.sm)
     form.setVerticalSpacing(SPACING.xs)

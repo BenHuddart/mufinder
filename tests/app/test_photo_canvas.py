@@ -11,7 +11,15 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mufinder.app.photo_canvas import PhotoCanvas
-from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing, pair_of
+from mufinder.domain.photos import (
+    DrawnLabel,
+    DrawnNotes,
+    LegendEntry,
+    PhotoBond,
+    PhotoCamera,
+    PhotoDrawing,
+    pair_of,
+)
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
 _FE = photo_atom("Fe", (2.0, 2.0, 2.0))
@@ -277,3 +285,113 @@ def test_clicks_select_atoms_and_bonds_and_only_the_screen_shows_it(canvas) -> N
     click(1.7)
     assert canvas.selected_atoms() == frozenset()
     assert len(changes) == 6
+
+
+def _label(text: str, place, atom=None, *, arrow: bool = False) -> DrawnLabel:
+    return DrawnLabel(text, place, atom, 8.0, False, (0.0, 0.0, 1.0), arrow)
+
+
+_LEGEND = (LegendEntry("Fe", "Fe", (1.0, 0.0, 0.0), 1.0, 1.0, "sphere"),)
+_NOTES = DrawnNotes(
+    legend=_LEGEND, labels={1: _label("Free", (0.0, 0.0)), 2: _label("Fe", (8.0, 6.0), _FE)}
+)
+
+
+@pytest.fixture
+def moves(canvas) -> list:
+    """What the canvas says has moved, with a page that has text."""
+
+    canvas.set_notes(_NOTES)
+    moves: list = []
+    canvas.notes_moved.connect(lambda *move: moves.append(move))
+    return moves
+
+
+def _middle_of(canvas: PhotoCanvas, item) -> QPoint:
+    return canvas.mapFromScene(item.box().center())
+
+
+def test_a_label_follows_its_atom_and_free_text_the_page(canvas, moves) -> None:
+    free, of_atom = canvas._note_items[1], canvas._note_items[2]
+    assert (free.box().left(), free.box().top()) == pytest.approx((0.0, 0.0))
+    assert canvas._legend.box().right() == pytest.approx(
+        0.97 * 80.0 + 0.03 * canvas._legend.size.width()
+    )
+
+    canvas.set_camera(replace(canvas.camera, focus=(1.0, 0.0, 0.0)))
+    atom = canvas.atom_place(_FE)
+    middle = of_atom.box().center()
+    assert (middle.x() - atom.x(), atom.y() - middle.y()) == pytest.approx((8.0, 6.0))
+    canvas.set_page_mm(120.0, 60.0)
+    assert canvas._legend.box().right() > 0.97 * 120.0 - 1.0
+    assert moves == []
+
+
+def test_text_is_dragged_nudged_and_aligned(canvas, moves) -> None:
+    free, of_atom = canvas._note_items[1], canvas._note_items[2]
+    scale = canvas.transform().m11()
+    canvas.select([_FE.key])
+
+    _drag(canvas, Qt.MouseButton.LeftButton, _middle_of(canvas, of_atom), QPoint(30, -20))
+    assert canvas.selected_labels() == {2}
+    assert canvas.selected_atoms() == frozenset()
+    ((labels, legend, held),) = moves
+    assert labels == {2: pytest.approx((8.0 + 30 / scale, 6.0 + 20 / scale), abs=2 / scale)}
+    assert (legend, held) == (None, False)
+
+    # Shift adds to the selection, and arrow keys move all of it.
+    canvas.set_notes(replace(_NOTES, labels=dict(_NOTES.labels), size_pt=9.0))
+    moves.clear()
+    QTest.mouseClick(
+        canvas.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.ShiftModifier,
+        _middle_of(canvas, free),
+    )
+    assert canvas.selected_labels() == {1, 2}
+    QTest.keyClick(canvas, Qt.Key.Key_Right)
+    QTest.keyClick(canvas, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+    assert len(moves) == 2
+    assert (free.box().left(), free.box().top()) == pytest.approx((0.5, 0.1))
+    assert moves[-1][0][2] == pytest.approx((8.5, 5.9))
+
+    canvas.align_notes("top")
+    assert free.box().top() == pytest.approx(of_atom.box().top())
+    canvas.select_labels([1])
+    canvas.align_notes("bottom")
+    assert free.box().bottom() == pytest.approx(58.0)
+
+    # With nothing selected an arrow key moves nothing.
+    moves.clear()
+    canvas.select_labels([])
+    QTest.keyClick(canvas, Qt.Key.Key_Right)
+    assert moves == []
+
+
+def test_only_new_text_is_drawn_again_and_a_gone_label_is_not_selected(
+    canvas, moves, renderer
+) -> None:
+    drawn = len(renderer.scene_images)
+    canvas.select_labels([2])
+    canvas.set_notes(replace(_NOTES, labels={1: _NOTES.labels[1]}, legend=()))
+    assert canvas.selected_labels() == frozenset()
+    assert canvas._legend is None
+    canvas.grab()
+    assert len(renderer.scene_images) == drawn
+
+
+def test_the_export_has_the_text_and_arrow_but_no_selection(canvas) -> None:
+    canvas.show_triad(False)
+    bare = canvas.figure_image(254.0)
+    label = _label("Fe", (15.0, 0.0), _FE, arrow=True)
+    canvas.set_notes(DrawnNotes(labels={1: label}))
+    canvas.select_labels([1])
+    image = canvas.figure_image(254.0)
+
+    atom = canvas.atom_place(_FE)
+    along = image.pixelColor(round(10 * (atom.x() + 10.0)), round(10 * atom.y()))
+    assert (along.alpha() > 200, along.blue() > 200) == (True, True)
+    box = canvas._note_items[1].box().adjusted(-0.4, -0.4, 0.4, 0.4)
+    corner = image.pixelColor(round(10 * box.left()), round(10 * box.top()))
+    assert corner.alpha() == 0
+    assert image != bare
