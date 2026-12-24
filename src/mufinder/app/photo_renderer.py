@@ -26,19 +26,20 @@ from mufinder.app.structure_meshes import (
     sphere_resolution,
 )
 from mufinder.app.theme import PAPER_COLOURS
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene
-from mufinder.science.photo_scene import bonded_pairs, view_axes
+from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.science.photo_scene import view_axes
 
 _MULTISAMPLES = 8
-_CELL_LINE_PT = 0.5
 _MM_PER_PT = 25.4 / 72.0
+_MATT = {"ambient": 0.74, "diffuse": 0.22, "specular": 0.0}
+_GLOSSY = {"ambient": 0.55, "diffuse": 0.55, "specular": 0.6, "specular_power": 40.0}
 
 
 class PhotoRenderer:
     """The off-screen render windows of one Photo mode window."""
 
     def __init__(self) -> None:
-        self._scene: PhotoScene | None = None
+        self._scene: PhotoDrawing | None = None
         self._scene_plotter: Any = None
         # What is drawn over the structure has a render window of its own.
         self._top_plotter: Any = None
@@ -47,7 +48,7 @@ class PhotoRenderer:
         self._cell_scale = 0.0
         self._letter_positions = np.zeros((3, 3))
 
-    def set_scene(self, scene: PhotoScene) -> None:
+    def set_scene(self, scene: PhotoDrawing) -> None:
         """Draw ``scene`` from the next image on."""
 
         if self._scene is not None and scene.cell != self._scene.cell:
@@ -56,10 +57,11 @@ class PhotoRenderer:
         if self._scene_plotter is not None:
             # ``clear`` would take the light away with the actors.
             self._scene_plotter.clear_actors()
+            self._cell_actor = None
             self._add_scene(self._scene_plotter)
         if self._top_plotter is not None:
             self._top_plotter.clear_actors()
-            self._add_atoms(self._top_plotter, on_top=True)
+            self._add_scene(self._top_plotter, on_top=True)
 
     def scene_image(self, camera: PhotoCamera, width: int, height: int, px_per_mm: float) -> QImage:
         """The scene on a page of ``width`` by ``height`` pixels."""
@@ -75,7 +77,7 @@ class PhotoRenderer:
         if any(atom.on_top for atom in self._scene.atoms):
             if self._top_plotter is None:
                 self._top_plotter = self._new_plotter()
-                self._add_atoms(self._top_plotter, on_top=True)
+                self._add_scene(self._top_plotter, on_top=True)
             painter = QPainter(image)
             painter.drawImage(0, 0, self._image(self._top_plotter, *view))
             painter.end()
@@ -186,28 +188,35 @@ class PhotoRenderer:
                     axis_triad_actor(pv, mesh, colour, ambient=0.46, diffuse=0.36)
                 )
 
-    def _add_scene(self, plotter) -> None:
+    def _add_scene(self, plotter, *, on_top: bool = False) -> None:
+        """Draw the atoms that are ``on_top`` or those that are not, the latter with bonds."""
+
         import pyvista as pv
 
         scene = self._scene
         assert scene is not None
-        if scene.show_bonds:
-            self._add_bonds(plotter, pv, scene)
-        self._add_atoms(plotter, on_top=False)
-        self._cell_actor = None
-
-    def _add_atoms(self, plotter, *, on_top: bool) -> None:
-        import pyvista as pv
-
-        assert self._scene is not None
-        drawn = [atom for atom in self._scene.atoms if atom.on_top == on_top]
-        # Solid atoms first: what is translucent is then blended over them.
-        for opacity in sorted({atom.opacity for atom in drawn}, reverse=True):
+        atoms = [atom for atom in scene.atoms if atom.on_top == on_top]
+        faint = []
+        for opacity in sorted({atom.opacity for atom in atoms}):
             for shape, build in _SHAPES.items():
-                atoms = [a for a in drawn if a.opacity == opacity and a.shape == shape]
-                if atoms:
-                    mesh = build(pv, atoms, sphere_resolution(len(self._scene.atoms)))
-                    self._add_surface(plotter, mesh, "atom_rgb", opacity, smooth=shape == "sphere")
+                alike = [a for a in atoms if a.opacity == opacity and a.shape == shape]
+                if not alike:
+                    continue
+                mesh = build(pv, alike, sphere_resolution(len(scene.atoms)))
+                if opacity < 1.0:
+                    faint.append(_with_opacity(mesh, "atom_rgb", opacity))
+                else:
+                    self._add_surface(plotter, mesh, "atom_rgb", smooth=shape == "sphere")
+        for opacity in () if on_top else sorted({bond.opacity for bond in scene.bonds}):
+            mesh = _bond_mesh(pv, scene, opacity)
+            if mesh is None:
+                continue
+            if opacity < 1.0:
+                faint.append(_with_opacity(mesh, "rgb", opacity))
+            else:
+                self._add_surface(plotter, mesh, "rgb", smooth=True)
+        if faint:
+            self._add_faint_surface(plotter, pv.merge(faint, merge_points=False))
 
     def _draw_cell(self, mm_per_ang: float) -> None:
         """Draw the cell's edges at their width on the page.
@@ -225,7 +234,7 @@ class PhotoRenderer:
             self._cell_actor = None
         if not self._scene.show_cell:
             return
-        radius = 0.5 * _CELL_LINE_PT * _MM_PER_PT / mm_per_ang
+        radius = 0.5 * self._scene.cell_line_pt * _MM_PER_PT / mm_per_ang
         edges = build_pyvista_unit_cell_mesh(pv, np.asarray(self._scene.cell))
         corners = np.unique(np.asarray(edges.points), axis=0)
         balls = build_pyvista_atom_glyph_mesh(
@@ -238,44 +247,81 @@ class PhotoRenderer:
         tubes = edges.tube(radius=radius, n_sides=12)
         self._cell_actor = self._scene_plotter.add_mesh(
             pv.merge([tubes, balls], merge_points=False),
-            color=QColor(PAPER_COLOURS.cell).getRgbF()[:3],
+            color=self._scene.cell_color or QColor(PAPER_COLOURS.cell).getRgbF()[:3],
             lighting=False,
             render=False,
         )
         self._cell_scale = mm_per_ang
 
-    def _add_bonds(self, plotter, pv, scene: PhotoScene) -> None:
-        pairs = bonded_pairs(scene)
-        if not len(pairs):
-            return
-        positions = np.array([atom.position for atom in scene.atoms])
-        colours = np.array([atom.color for atom in scene.atoms])
-        radii = np.array([atom.radius for atom in scene.atoms])
-        first, second = pairs.T
-        mesh = build_pyvista_bond_mesh(
-            pv,
-            PyVistaBonds.between(
-                first, second, positions[first], positions[second], colours, radii
-            ),
-        )
-        if mesh is not None:
-            self._add_surface(plotter, mesh, "rgb", 1.0, smooth=True)
-
-    @staticmethod
-    def _add_surface(plotter, mesh, scalars: str, opacity: float, *, smooth: bool) -> None:
-        plotter.add_mesh(
+    def _add_surface(self, plotter, mesh, scalars: str, *, smooth: bool, **how):
+        assert self._scene is not None
+        return plotter.add_mesh(
             mesh,
             scalars=scalars,
             rgb=True,
-            opacity=opacity,
             smooth_shading=smooth,
-            ambient=0.74,
-            diffuse=0.22,
-            specular=0.0,
-            # A translucent sphere shows its near side only, not its far side through it.
-            culling="back" if opacity < 1.0 else None,
+            **(_GLOSSY if self._scene.glossy else _MATT),
             render=False,
+            **how,
         )
+
+    def _add_faint_surface(self, plotter, mesh) -> None:
+        """Draw everything translucent as one surface, blended from the back to the front.
+
+        VTK's own pass for translucent surfaces has no smoothed edges, which leaves a pale
+        line round every solid atom in front of one, so it is turned off.
+        """
+
+        from vtkmodules.vtkFiltersHybrid import vtkDepthSortPolyData
+
+        plotter.renderer.SetUseOIT(False)
+        actor = self._add_surface(
+            plotter,
+            mesh,
+            "rgba",
+            smooth=True,
+            # A diamond keeps its flat faces.
+            split_sharp_edges=True,
+            feature_angle=50.0,
+            # A translucent sphere shows its near side only, not its far side through it.
+            culling="back",
+        )
+        actor.ForceTranslucentOn()
+        in_order = vtkDepthSortPolyData()
+        in_order.SetInputData(actor.mapper.dataset)
+        in_order.SetCamera(plotter.renderer.GetActiveCamera())
+        in_order.SetDirectionToBackToFront()
+        actor.mapper.SetInputConnection(in_order.GetOutputPort())
+
+
+def _with_opacity(mesh, scalars: str, opacity: float):
+    """``mesh`` with its colours and ``opacity`` as the point array ``"rgba"`` alone."""
+
+    colours = np.asarray(mesh.point_data[scalars])
+    alpha = np.full((len(colours), 1), round(255.0 * opacity), dtype=np.uint8)
+    mesh.clear_data()
+    mesh.point_data["rgba"] = np.hstack([colours, alpha])
+    return mesh
+
+
+def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):
+    """The bonds of one opacity, or ``None`` when all are too short to draw."""
+
+    atoms = scene.atoms
+    bonds = [bond for bond in scene.bonds if bond.opacity == opacity]
+    return build_pyvista_bond_mesh(
+        pv,
+        PyVistaBonds(
+            atoms=np.array([(bond.first, bond.second) for bond in bonds]),
+            starts=np.array([atoms[bond.first].position for bond in bonds]),
+            ends=np.array([atoms[bond.second].position for bond in bonds]),
+            start_colors=np.array([bond.first_color for bond in bonds]),
+            end_colors=np.array([bond.second_color for bond in bonds]),
+            radii=np.array([bond.radius for bond in bonds]),
+            start_radii=np.array([atoms[bond.first].radius for bond in bonds]),
+            end_radii=np.array([atoms[bond.second].radius for bond in bonds]),
+        ),
+    )
 
 
 def _spheres(pv, atoms: list[PhotoAtom], resolution: int):

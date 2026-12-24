@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from copy import deepcopy
 from functools import wraps
 import importlib.util
@@ -208,6 +208,15 @@ _SOLID_MARKER_ALPHA = 0.9
 
 def _vector(values: np.ndarray) -> Vector:
     return (float(values[0]), float(values[1]), float(values[2]))
+
+
+def _look_names(name: str, looks: Sequence[object]) -> list[str]:
+    """``name`` for things that look alike; ``name 1``, ``name 2`` for each look of several."""
+
+    distinct = list(dict.fromkeys(looks))
+    if len(distinct) == 1:
+        return [name] * len(looks)
+    return [f"{name} {distinct.index(look) + 1}" for look in looks]
 
 
 def _display_toggle(text: str, tooltip: str) -> QPushButton:
@@ -1737,16 +1746,27 @@ class AtomicStructureViewer(QWidget):
         assert self._atoms is not None
         symbols = self._atoms.get_chemical_symbols()
         positions, _numbers, _symbols, colors, radii, _extra = self._scene_geometry()
+        muons = [_vector(color) for symbol, color in zip(symbols, colors) if symbol == "X"]
+        muon_groups = iter(_look_names("Muon", muons))
+        groups = [next(muon_groups) if symbol == "X" else symbol for symbol in symbols]
         atoms = [
-            PhotoAtom(symbol, _vector(position), _vector(color), float(radius))
-            for symbol, position, color, radius in zip(
-                symbols, positions, colors, radii, strict=True
+            PhotoAtom(
+                symbol,
+                _vector(position),
+                _vector(color),
+                float(radius),
+                key=f"#{number} {group}",
+                group=group,
+            )
+            for number, (symbol, group, position, color, radius) in enumerate(
+                zip(symbols, groups, positions, colors, radii, strict=True), start=1
             )
         ]
+        markers: list[PhotoAtom] = []
         for spec in self._point_overlay_specs:
             # The viewer's markers are a touch translucent; on paper that only dulls them.
             opacity = 1.0 if spec.alpha >= _SOLID_MARKER_ALPHA else spec.alpha
-            atoms.extend(
+            markers.extend(
                 PhotoAtom(
                     "",
                     _vector(position),
@@ -1755,11 +1775,20 @@ class AtomicStructureViewer(QWidget):
                     opacity,
                     spec.shape,
                     spec.on_top,
+                    key="",
+                    group="",
                 )
                 for position, color, radius in zip(
                     spec.positions, spec.colors, spec.radii, strict=True
                 )
             )
+        looks = [(m.color, m.radius, m.opacity, m.shape) for m in markers]
+        atoms.extend(
+            replace(marker, key=f"#{number} {group}", group=group)
+            for number, (marker, group) in enumerate(
+                zip(markers, _look_names("Marker", looks), strict=True), start=1
+            )
+        )
         a, b, c = np.asarray(self._atoms.cell, dtype=float)
         return PhotoScene(
             atoms=tuple(atoms),

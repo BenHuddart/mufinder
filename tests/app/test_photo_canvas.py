@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QImage, QPainter, QWheelEvent
@@ -9,11 +11,13 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mufinder.app.photo_canvas import PhotoCanvas
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene
-from tests.support.photo_fakes import FakePhotoRenderer
+from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing, pair
+from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
-_SCENE = PhotoScene(
-    (PhotoAtom("Fe", (2.0, 2.0, 2.0), (1.0, 0.0, 0.0), 0.5),),
+_FE = photo_atom("Fe", (2.0, 2.0, 2.0))
+_SCENE = PhotoDrawing(
+    (_FE,),
+    (),
     ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0)),
 )
 _CAMERA = PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 1.0)
@@ -200,7 +204,7 @@ def test_the_export_is_the_page_at_its_resolution_without_the_paper(canvas, rend
     assert image.pixelColor(30, 570).red() == 255
     assert image.pixelColor(10, 570).alpha() == 0
 
-    canvas.show_parts(cell=True, bonds=False, triad=False)
+    canvas.show_triad(False)
     assert canvas.figure_image(254.0).pixelColor(30, 570).alpha() == 0
 
 
@@ -217,7 +221,7 @@ def test_the_export_keeps_every_pixel_of_the_structure(canvas, renderer, monkeyp
 
     monkeypatch.setattr(renderer, "scene_image", striped)
     canvas.set_page_mm(85.0, 21.0)
-    canvas.show_parts(cell=True, bonds=False, triad=False)
+    canvas.show_triad(False)
 
     # 85 mm is 334.6 px at 100 dpi.
     image = canvas.figure_image(100.0)
@@ -225,9 +229,51 @@ def test_the_export_keeps_every_pixel_of_the_structure(canvas, renderer, monkeyp
     assert [image.pixelColor(x, 10).red() for x in range(335)] == [0, 255] * 167 + [0]
 
 
-def test_showing_parts_draws_the_scene_again_only_when_it_changes(canvas, renderer) -> None:
-    canvas.show_parts(cell=True, bonds=False, triad=False)
+def test_a_new_drawing_is_drawn_only_when_it_differs(canvas, renderer) -> None:
+    canvas.set_drawing(replace(_SCENE))
     assert renderer.scenes == [_SCENE]
 
-    canvas.show_parts(cell=False, bonds=True, triad=False)
-    assert (renderer.scenes[-1].show_cell, renderer.scenes[-1].show_bonds) == (False, True)
+    canvas.set_drawing(replace(_SCENE, show_cell=False))
+    assert [scene.show_cell for scene in renderer.scenes] == [True, False]
+
+
+def test_clicks_select_atoms_and_bonds_and_only_the_screen_shows_it(canvas) -> None:
+    atoms = (photo_atom("O", (0.5, 2.0, 2.0)), _FE, photo_atom("O", (3.5, 2.0, 2.0)))
+    bonds = (
+        PhotoBond(0, 1, 0.05, (1, 0, 0), (1, 0, 0), 1.0),
+        PhotoBond(1, 2, 0.05, (1, 0, 0), (1, 0, 0), 1.0),
+    )
+    canvas.set_drawing(replace(_SCENE, atoms=atoms, bonds=bonds))
+    exported = canvas.figure_image(100)
+    changes = []
+    canvas.selection_changed.connect(lambda: changes.append(canvas.selected_atoms()))
+    middle = _middle(canvas)
+    angstrom = canvas.camera.mm_per_ang * canvas.transform().m11()
+
+    def click(at_ang: float, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
+        QTest.mouseClick(
+            canvas.viewport(),
+            Qt.MouseButton.LeftButton,
+            modifiers,
+            middle + QPoint(round(at_ang * angstrom), 0),
+        )
+
+    before = canvas.grab().toImage()
+    click(0.0)
+    assert canvas.selected_atoms() == {_FE.key}
+    assert canvas.grab().toImage() != before
+    assert canvas.figure_image(100) == exported
+
+    click(0.75, Qt.KeyboardModifier.ShiftModifier)
+    assert canvas.selected_atoms() == {_FE.key}
+    assert canvas.selected_bonds() == {pair(_FE.key, atoms[2].key)}
+    click(0.0, Qt.KeyboardModifier.ShiftModifier)
+    assert canvas.selected_atoms() == frozenset()
+
+    # What a new drawing leaves out is no longer selected.
+    canvas.set_drawing(_SCENE)
+    assert canvas.selected_bonds() == frozenset()
+    click(0.0)
+    click(1.7)
+    assert canvas.selected_atoms() == frozenset()
+    assert len(changes) == 6

@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from mufinder.science.photo_scene import default_bond_radii
+
 
 def unit_cell_geometry(cell: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
     corners = np.array(
@@ -486,7 +488,7 @@ class PyVistaBonds:
             ends=ends,
             start_colors=colors[first],
             end_colors=colors[second],
-            radii=np.clip(0.18 * np.minimum(radii[first], radii[second]), 0.06, 0.16),
+            radii=default_bond_radii(radii[first], radii[second]),
             start_radii=radii[first],
             end_radii=radii[second],
         )

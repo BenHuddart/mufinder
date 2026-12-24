@@ -659,14 +659,18 @@ method may be defined by two of these modules, and a pinned count may only fall.
        widget.
    * - ``mufinder.domain.photos``, ``mufinder.science.photo_scene``,
        ``mufinder.app.photo_renderer``, ``mufinder.app.photo_canvas``,
-       ``mufinder.app.photo_mode_dialog``
+       ``mufinder.app.photo_mode_dialog``, ``mufinder.app.photo_style_panel``,
+       ``mufinder.services.photo_editing``
      - Photo mode. ``PhotoScene`` is a figure's own copy of the atoms, markers and
        cell (``AtomicStructureViewer.photo_scene`` makes it), ``PhotoCamera`` the
-       view of it on a page measured in mm, and ``photo_scene`` the bonds and the
-       camera's arithmetic. ``PhotoRenderer`` draws a scene off screen to a
-       transparent image of any size; ``PhotoCanvas`` lays the image and the axis
-       triad out on the page, for the screen and for export; ``PhotoModeDialog`` is
-       the window. Figures use ``PAPER_COLOURS`` in both themes.
+       view of it on a page measured in mm. ``PhotoEdits`` holds every style and what
+       is hidden, ``PhotoEditor`` changes it in steps that can be undone, and
+       ``photo_scene.drawing`` makes the ``PhotoDrawing`` of a scene and its edits,
+       bonds included; ``photo_scene`` also has the camera's arithmetic and picking.
+       ``PhotoStylePanel`` is the controls for the edits. ``PhotoRenderer`` draws
+       the drawing off screen to a transparent image of any size; ``PhotoCanvas``
+       lays the image and the axis triad out on the page, for the screen and for
+       export, and holds the selection; ``PhotoModeDialog`` is the window. Figures use ``PAPER_COLOURS`` in both themes.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):
        each viewer registered with ``hold_viewer`` is shut down once, when the

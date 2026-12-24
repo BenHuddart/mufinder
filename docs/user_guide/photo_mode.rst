@@ -33,9 +33,44 @@ The structure
   to zoom it about the pointer.
 - ``a``, ``b`` and ``c`` look along that lattice vector with the whole structure
   fitted to the page. ``Reset view`` returns to the side Photo mode opened on.
-- ``Cell`` shows the unit-cell outline, drawn 0.5 pt wide.
+- ``Cell`` shows the unit-cell outline.
 - ``Bonds`` shows bonds between neighbouring atoms, found as in the structure viewer.
-  Markers and translucent atoms have none.
+  Markers have none, and a bond is as translucent as the fainter of its atoms.
+
+Selecting
+---------
+
+Click an atom or a bond to select it, and ``Shift``-click to add to the selection or
+take away from it. Click empty paper to select nothing. The selection is ringed on the
+screen and never exported.
+
+Styles
+------
+
+The panel beside the page sets how the figure is drawn:
+
+- ``Atoms`` sets the radius, colour and opacity of a species, of the muons or markers
+  that look alike, or of the selected atoms. An atom's own style goes before its
+  species'. ``Select all`` selects every atom of the kind chosen.
+- ``Bonds`` sets, for each pair of species, the radius, the colour and the longest
+  bond. A bond is coloured half by each atom, or in one colour with ``Split between the
+  atoms`` off. With ``Automatic`` on, atoms bond by their covalent radii.
+- ``Cell`` sets the width and colour of the unit-cell outline, 0.5 pt wide at first.
+- ``Finish`` is matt, or glossy with a highlight on every atom and bond.
+
+``Default style`` returns the atoms or bonds chosen to how they were first drawn. For a
+species, that includes atoms with a style of their own.
+
+Hiding atoms and bonds
+----------------------
+
+``Hide selected``, ``Delete`` or ``Backspace`` leaves the selected atoms and bonds out
+of the figure; a hidden atom takes its bonds with it. The structure in the project is
+not changed. ``Hidden`` lists what is left out: ``Show`` brings back the entries
+chosen, and ``Show all`` every one.
+
+``Undo`` and ``Redo`` step through changes of style, hiding, and the ``Cell`` and
+``Bonds`` buttons. The view, the page and the axes are not part of these steps.
 
 The axes
 --------
