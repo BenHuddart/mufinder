@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job, MuonSite
+from mufinder.domain.models import CalculationDefinition, Job, MuonSite, StoppingSite
 from mufinder.services.analysis_workspaces import set_analysis_workspaces
 from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 from mufinder.services.project_service import ProjectService
@@ -168,6 +168,9 @@ def test_analysis_layers_label_sites_and_mark_the_pinned_workspace(tmp_path: Pat
         {"workspace_id": _ANALYSIS_WS_ID, "host_structure_id": str(project.host.id)},
     )
 
+    site = StoppingSite(workspace_id=UUID(_ANALYSIS_WS_ID), cluster_index=2)
+    document.stopping_sites[site.id] = site
+
     # The other host's workspace is left out; the pinned one is marked.
     (layer,) = project_survey._analysis_layers(document, project.host)
 
@@ -175,6 +178,7 @@ def test_analysis_layers_label_sites_and_mark_the_pinned_workspace(tmp_path: Pat
     assert [marker.label for marker in layer.markers] == ["3c", "Site 2"]
     assert _positions(layer)[1] == (0.2, 0.5, 0.75)
     assert layer.markers[0].weight == 3
+    assert [marker.source for marker in layer.markers] == [None, ("stopping_site", str(site.id))]
 
 
 def test_discovered_sites_prefer_the_pinned_summary_then_the_most_refined_stage(

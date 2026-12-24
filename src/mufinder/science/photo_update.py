@@ -5,8 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from ase.neighborlist import primitive_neighbor_list
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
 
 from mufinder.domain.photos import (
     AtomKey,
@@ -21,8 +24,8 @@ from mufinder.science.lattice import (
     cartesian_to_fractional,
     nearest_image_cartesian_delta,
     nearest_image_deltas,
-    nearest_image_distance_matrix,
 )
+from mufinder.science.photo_contents import bonds_of, home_cells, shown_atoms
 from mufinder.science.photo_scene import undistorted_atoms
 
 #: How far an atom may have moved, in Å, and still be taken for the same one. It is less
@@ -55,17 +58,28 @@ def matched_atoms(before: Sequence[PhotoAtom], now: NewAtoms) -> list[int | None
             # The usual change, and the same answer as below in a fraction of the time.
             return list(range(len(before)))
     rows: list[int | None] = [None] * len(new)
-    for symbol in dict.fromkeys(new_symbols):
-        theirs = [row for row, name in enumerate(new_symbols) if name == symbol]
-        ours = [row for row, name in enumerate(symbols) if name == symbol]
-        if not ours:
-            continue
-        apart = nearest_image_distance_matrix(new[theirs], old[ours], now.cell)
+    # Only those near each other are compared: every pair would take seconds in a large cell.
+    count = len(new)
+    near, far, apart = primitive_neighbor_list(
+        "ijd", (True,) * 3, np.asarray(now.cell), np.vstack([new, old]) @ now.cell, FARTHEST_MOVE
+    )
+    names = np.array([*new_symbols, *symbols])
+    pairs = (near < count) & (far >= count) & (names[near] == names[far])
+    near, far, apart = near[pairs], far[pairs], apart[pairs]
+    size = len(names)
+    _count, groups = connected_components(
+        coo_array((np.ones(len(near)), (near, far)), shape=(size, size)), directed=False
+    )
+    order = np.argsort(groups[near], kind="stable")
+    for group in np.split(order, np.flatnonzero(np.diff(groups[near][order])) + 1):
+        theirs, i = np.unique(near[group], return_inverse=True)
+        ours, j = np.unique(far[group], return_inverse=True)
         # One too far apart costs so much that it is paired only when nothing else is left.
-        cost = np.where(apart <= FARTHEST_MOVE, apart, 1e6)
-        for i, j in zip(*linear_sum_assignment(cost), strict=True):
-            if apart[i, j] <= FARTHEST_MOVE:
-                rows[theirs[i]] = ours[j]
+        cost = np.full((len(theirs), len(ours)), 1e6)
+        np.minimum.at(cost, (i, j), apart[group])
+        for one, other in zip(*linear_sum_assignment(cost), strict=True):
+            if cost[one, other] <= FARTHEST_MOVE:
+                rows[theirs[one]] = int(ours[other]) - count
     return rows
 
 
@@ -90,7 +104,7 @@ def with_structure(
         key = AtomKey(f"#{number} {like.group}")
         if row is not None:
             renamed[names[row]] = key.name
-        # An atom that crossed a face stays the copy it was, and keeps the edits of each copy.
+        # One that crossed a face goes on from where it was, for ``carried_edits`` to follow.
         place = (
             look.position
             if row is None
@@ -160,16 +174,50 @@ def with_places(scene: PhotoScene, places: Mapping[str, Vector]) -> PhotoScene:
 
 
 def carried_edits(
-    edits: PhotoEdits, renamed: Mapping[str, str | None]
+    edits: PhotoEdits, renamed: Mapping[str, str | None], before: PhotoScene, after: PhotoScene
 ) -> tuple[PhotoEdits, tuple[str, ...]]:
-    """``edits`` for atoms that have been ``renamed``, and what is lost with those gone.
+    """``edits`` of ``before`` for ``after``, and what is lost with atoms that are gone.
 
-    An atom that was hidden and is gone loses nothing.
+    ``renamed`` is what the atoms' names have become. An atom that was hidden and is gone
+    loses nothing. Where an atom crossed a face of the cell, the edits of each copy go with
+    it to its new cell. If that is outside the figure, they go to the copy that came in.
     """
 
-    def now(key: AtomKey) -> AtomKey | None:
+    were, are = home_cells(before), home_cells(after)
+    steps = {
+        old: step
+        for old, cell in were.items()
+        if (name := renamed.get(old, old)) in are
+        and (step := tuple(b - a for a, b in zip(cell, are[name], strict=True))) != (0, 0, 0)
+    }
+    shown_before, shown = (
+        {atom.key for atom in shown_atoms(scene, edits, bonds_of(scene, edits))[0]}
+        if steps
+        else set()
+        for scene in (before, after)
+    )
+
+    def followed(key: AtomKey) -> AtomKey | None:
         name = renamed.get(key.name, key.name)
-        return None if name is None else AtomKey(name, key.cell)
+        if name is None:
+            return None
+        a, b, c = (
+            n + step for n, step in zip(key.cell, steps.get(key.name, (0,) * 3), strict=True)
+        )
+        return AtomKey(name, (a, b, c))
+
+    edited = {*edits.atoms, *edits.hidden_atoms}
+    edited |= {label.atom for label in edits.notes.labels.values() if label.atom is not None}
+    taken = {followed(key) for key in edited}
+
+    def now(key: AtomKey) -> AtomKey | None:
+        new = followed(key)
+        if new is None or new in shown or key.name not in steps:
+            return new
+        a, b, c = (n - step for n, step in zip(key.cell, steps[key.name], strict=True))
+        came_in = AtomKey(key.name, (a, b, c)) not in shown_before
+        stayed = AtomKey(new.name, key.cell)
+        return stayed if stayed in shown and came_in and stayed not in taken else new
 
     lost = [f"the style of {key}" for key in edits.atoms if now(key) is None]
     labels = {}
@@ -179,7 +227,7 @@ def carried_edits(
             lost.append(f"the label of {label.atom}")
         else:
             labels[number] = replace(label, atom=key)
-    bonds = ((now(first), now(second)) for first, second in edits.hidden_bonds)
+    bonds = ((followed(first), followed(second)) for first, second in edits.hidden_bonds)
     return (
         replace(
             edits,

@@ -249,9 +249,10 @@ Out-of-date photos
 ~~~~~~~~~~~~~~~~~~
 
 A photo remembers the structure and the muon sites it was made from. The album and Photo
-mode compare them with the project each time they open, and say ``Out of date`` if atoms or
-sites have moved, or been added or removed, since then. A new name or new spins do not make a
-photo out of date. ``Source deleted`` means that a structure or a site is no longer in the
+mode compare them with the project each time they open, and say ``Out of date`` if the
+structure's atoms have moved, or been added or removed, or if one of the photo's muon sites
+has moved. A new name, new spins or a muon site found since then do not make a photo out of
+date. ``Source deleted`` means that a structure or a site is no longer in the
 project; the photo can still be edited and exported.
 
 ``Update figure``, in Photo mode, moves the atoms and sites to where the project has them

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 
 import numpy as np
 import pytest
@@ -20,7 +21,9 @@ from mufinder.domain.photos import (
 )
 from mufinder.science.photo_scene import undistorted_atoms
 from mufinder.science.relaxation_analysis import analyze_displacements, undistorted_positions
+from mufinder.persistence.photo_codec import figure_from_dict, figure_to_dict
 from mufinder.services.photo_sources import PhotoSources
+from tests.support.photo_fakes import photo_figure
 from tests.support.muon_sites import (
     POSITIVE_RELAXATION_CALC_TYPE,
     attach_completed_relaxation_result,
@@ -229,6 +232,16 @@ def test_undistorted_positions_are_worked_out_again(project) -> None:
     moved = {atom.partner: atom.moved / a for atom in update.scene.atoms if atom.undistorted}
     assert moved == pytest.approx({"#1 Si": 0.02, "#2 Si": 0.0}, abs=1e-6)
     assert PhotoSources(document).check(update.scene.sources).state is PhotoState.CURRENT
+
+    # Only the relaxed atoms are in another order, but both layers have new names.
+    relaxed.species, relaxed.fractional_positions = (
+        ["H:mu", "Si", "Si"],
+        [[0.25, 0.25, 0.25], [0.01, 0, 0], [0.5, 0.5, 0.5]],
+    )
+    update = PhotoSources(document).updated(update.scene, PhotoEdits(), _looks)
+    figure = replace(photo_figure(), scene=update.scene, edits=update.edits)
+    assert figure_from_dict(json.loads(json.dumps(figure_to_dict(figure)))) == figure
+    assert update.scene.sources[1].atoms == ("#2 Si, undistorted", "#3 Si, undistorted")
 
     # Each needs the other, so neither changes alone.
     relaxed.fractional_positions[0] = [0.02, 0, 0]

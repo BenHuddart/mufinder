@@ -4218,6 +4218,7 @@ def site_catalogue_survey_layer(rows: Sequence[SiteBrowserRow]) -> SurveyLayer |
                 if row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
                 else ("uep_minimum" if row.origin_kind == STOPPING_SITE_UEP_ORIGIN else "muon")
             ),
+            source=("stopping_site", str(row.site_id)),
         )
         for row in rows
     )

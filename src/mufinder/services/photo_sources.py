@@ -120,6 +120,7 @@ class PhotoSources:
         if the undistorted structure no longer matches the relaxed one.
         """
 
+        old = scene
         changed = {(source.kind, source.id) for source in self._changed(scene.sources)}
         renamed: dict[str, str | None] = {}
         names: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -156,14 +157,15 @@ class PhotoSources:
                 for name in source.atoms
             },
         )
-        edits, lost = carried_edits(edits, renamed)
+        edits, lost = carried_edits(edits, renamed, old, scene)
         sources = tuple(
             replace(
                 source,
                 atoms=names.get((source.kind, source.id), source.atoms),
                 digest=self._digest(source) or "",
             )
-            if (source.kind, source.id) in changed
+            # The atoms of both structures are named afresh even if only one has changed.
+            if (source.kind, source.id) in changed or (source.kind, source.id) in names
             else source
             for source in scene.sources
         )
@@ -202,7 +204,7 @@ class PhotoSources:
             if place is None:
                 return False
             places = [place] * len(atoms)
-        shown = [cartesian_to_fractional(atom.position, scene.cell) for atom in atoms]
+        shown = cartesian_to_fractional([atom.position for atom in atoms], scene.cell)
         apart = nearest_image_deltas(shown, places, scene.cell) @ np.asarray(scene.cell)
         return bool(np.all(np.linalg.norm(apart, axis=1) <= _SAME))
 

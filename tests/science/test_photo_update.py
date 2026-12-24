@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.photos import (
     AtomKey,
@@ -17,6 +18,8 @@ from mufinder.domain.photos import (
     UndistortedAtoms,
     pair_of,
 )
+from mufinder.science import photo_update
+from mufinder.science.photo_scene import drawing
 from mufinder.science.photo_update import (
     NewAtoms,
     carried_edits,
@@ -84,12 +87,28 @@ def test_an_atom_far_from_all_before_is_a_new_one() -> None:
     assert renamed == {"#1 Fe": None, "#2 O": "#2 O"}
 
 
-def test_an_atom_that_crosses_a_face_stays_the_copy_it_was() -> None:
-    edge = _named("Fe", (0.1, 1.0, 1.0), 1)
-    scene, _names, _renamed = with_structure(
-        _scene(edge), ("#1 Fe",), _now(("Fe", (9.9, 1.0, 1.0)))
+@pytest.mark.parametrize(
+    ("along_a", "styled", "drawn_at"),
+    [
+        # The copy at 0.2 Å goes to -0.2 Å and the one at -9.8 Å out of the figure.
+        ((-1.0, 1.0), (0, 0, 0), [-0.2]),
+        ((-1.0, 1.0), (-1, 0, 0), []),
+        # Where only the other copy shows, it takes the style over.
+        ((0.0, 1.0), (0, 0, 0), [9.8]),
+    ],
+)
+def test_edits_follow_a_copy_across_a_face_of_the_cell(along_a, styled, drawn_at) -> None:
+    before = _scene(_named("Fe", (0.2, 1.0, 1.0), 1))
+    after, _names, renamed = with_structure(before, ("#1 Fe",), _now(("Fe", (9.8, 1.0, 1.0))))
+    assert after.atoms[0].position == pytest.approx((-0.2, 1.0, 1.0))
+    edits = PhotoEdits(
+        atoms={AtomKey("#1 Fe", styled): AtomStyle(radius=2.0)},
+        boundary=(along_a, (0.0, 1.0), (0.0, 1.0)),
     )
-    assert scene.atoms[0].position == pytest.approx((-0.1, 1.0, 1.0))
+    edits, lost = carried_edits(edits, renamed, before, after)
+    drawn = drawing(after, edits).atoms
+    assert [atom.position[0] for atom in drawn if atom.radius == 2.0] == pytest.approx(drawn_at)
+    assert len(edits.atoms) == 1 and lost == ()
 
 
 def test_a_new_cell_takes_everything_else_along() -> None:
@@ -139,7 +158,9 @@ def test_edits_follow_their_atoms_and_those_of_atoms_gone_are_told_of() -> None:
             }
         ),
     )
-    now, lost = carried_edits(edits, {"#1 Fe": "#3 Fe", "#2 O": None})
+    before = _scene(_FE, _O)
+    after = _scene(replace(_FE, key=AtomKey("#3 Fe")))
+    now, lost = carried_edits(edits, {"#1 Fe": "#3 Fe", "#2 O": None}, before, after)
     moved = AtomKey("#3 Fe")
     assert now.atoms == {moved: AtomStyle(radius=1.0)}
     assert now.hidden_atoms == {moved}
@@ -157,3 +178,24 @@ def test_atoms_of_a_large_cell_are_matched_in_a_skewed_lattice() -> None:
     names = tuple(atom.key.name for atom in before)
     _scene_now, _names, renamed = with_structure(PhotoScene(tuple(before), cell), names, now)
     assert [renamed[names[row]] for row in order] == [f"#{n} Fe" for n in range(1, 126)]
+
+
+def test_one_atom_gone_from_a_large_cell_is_found_without_comparing_every_pair(
+    monkeypatch,
+) -> None:
+    sizes = []
+
+    def counted(cost):
+        sizes.append(cost.size)
+        return linear_sum_assignment(cost)
+
+    monkeypatch.setattr(photo_update, "linear_sum_assignment", counted)
+    cell = ((28.0, 0.0, 0.0), (0.0, 28.0, 0.0), (0.0, 0.0, 28.0))
+    grid = np.stack(np.meshgrid(*[np.arange(10) * 2.8] * 3), -1).reshape(-1, 3)
+    before = [_named("Fe", tuple(p), n) for n, p in enumerate(grid, start=1)]
+    now = _now(*(("Fe", tuple(p + 0.1)) for p in np.delete(grid, 400, axis=0)), cell=cell)
+    names = tuple(atom.key.name for atom in before)
+    _scene_now, _names, renamed = with_structure(PhotoScene(tuple(before), cell), names, now)
+    assert [name for name, new in renamed.items() if new is None] == ["#401 Fe"]
+    assert renamed["#402 Fe"] == "#401 Fe"
+    assert sum(sizes) == 999

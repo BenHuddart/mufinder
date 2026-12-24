@@ -70,6 +70,19 @@ def _home(scene: PhotoScene) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return leads, places - cells, positions - cells @ cell
 
 
+def home_cells(scene: PhotoScene) -> dict[str, tuple[int, int, int]]:
+    """The cell each atom's own position is in, by its name: its copy there is drawn in cell 0."""
+
+    if not _is_crystal(scene):
+        return {atom.key.name: (0, 0, 0) for atom in scene.atoms}
+    _leads_of, places, _positions = _home(scene)
+    own = np.array([atom.position for atom in scene.atoms]) @ np.linalg.inv(np.asarray(scene.cell))
+    return {
+        atom.key.name: (int(a), int(b), int(c))
+        for atom, (a, b, c) in zip(scene.atoms, np.rint(own - places), strict=True)
+    }
+
+
 def _face_slack(scene: PhotoScene) -> np.ndarray:
     # Never so wide that an atom would be near both faces of a thin cell at once.
     return np.minimum(FACE_SLACK / np.asarray(lattice_plane_heights(scene.cell)), 0.25)

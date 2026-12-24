@@ -26,6 +26,7 @@ from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.photos import SourceRef
 from mufinder.domain.models import (
+    STOPPING_SITE_CLUSTER_ORIGIN,
     Job,
     Structure,
     is_transition_state_for_charge,
@@ -292,6 +293,11 @@ def _relaxation_layers(document: ProjectDocument, host: Structure) -> list[Surve
 
 def _analysis_layers(document: ProjectDocument, host: Structure) -> list[SurveyLayer]:
     pinned_ids = _pinned_workspace_ids(document, host)
+    records = {
+        (str(site.workspace_id), site.cluster_index): str(site.id)
+        for site in document.stopping_sites.values()
+        if site.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN and not site.stale_reason
+    }
     layers = []
     for workspace in analysis_workspaces(document):
         if str(workspace.get("host_structure_id", "")) != str(host.id):
@@ -316,8 +322,16 @@ def _analysis_layers(document: ProjectDocument, host: Structure) -> list[SurveyL
             detail = f"{tag} · {size} relaxation{'s' if size != 1 else ''}"
             if energy is not None:
                 detail += f" · {energy:+.3f} eV"
+            record_id = records.get((str(workspace.get("id", "")), index))
             markers.append(
-                SurveyMarker(_wrap(position), SurveyMarkerKind.SITE, tag, detail, weight=size)
+                SurveyMarker(
+                    _wrap(position),
+                    SurveyMarkerKind.SITE,
+                    tag,
+                    detail,
+                    weight=size,
+                    source=None if record_id is None else ("stopping_site", record_id),
+                )
             )
         name = str(workspace.get("name", "")).strip() or "Analysis workspace"
         pinned = " (pinned)" if str(workspace.get("id", "")) in pinned_ids else ""
