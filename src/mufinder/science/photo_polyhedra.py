@@ -25,7 +25,7 @@ from mufinder.science.photo_contents import is_crystal
 
 #: Corners as far away as the longest distance set still count, whatever rounding makes of it.
 _LENGTH_SLACK = 1e-6
-#: Corners this near to one plane, in Å, make a flat shape: a square of relaxed atoms is
+#: Corners this near to their least-squares plane, in Å, make a flat shape: a square of relaxed atoms is
 #: rarely exactly flat.
 _FLAT = 0.1
 #: Faces turned from each other by less than this are drawn as one, with no edge between.

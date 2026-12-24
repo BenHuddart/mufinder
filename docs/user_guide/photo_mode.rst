@@ -106,7 +106,7 @@ under ``Centres`` and tick ``Show``; other kinds can have polyhedra of their own
 A polyhedron shows wherever its centre does, and with all its corners, even where the atoms
 there are hidden or outside the boundary. ``Add the bonded atoms`` in the ``Structure`` tab
 brings in those outside; hiding the centre atom leaves out its polyhedron. Corners within
-0.1 Å of one plane make a flat shape, such as the square of a CuO₄ unit. Fewer than three
+0.1 Å of the plane that fits them best, by least squares, make a flat shape, such as the square of a CuO₄ unit. Fewer than three
 corners make none.
 
 Undistorted positions have no polyhedra.
