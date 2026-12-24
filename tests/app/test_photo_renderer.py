@@ -12,7 +12,8 @@ from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app import photo_renderer
 from mufinder.app.photo_renderer import PhotoRenderer
-from mufinder.domain.photos import PhotoArrow, PhotoBond, PhotoCamera, PhotoDrawing
+from mufinder.domain.photos import PhotoArrow, PhotoBond, PhotoCamera, PhotoDrawing, PhotoPolyhedron
+from mufinder.science.photo_polyhedra import shape_of
 from tests.support.photo_fakes import photo_atom, photo_surface
 
 # VTK crashes the process when it draws without OpenGL, as on CI's Windows runners.
@@ -296,3 +297,28 @@ def test_a_surface_repeats_over_the_boundary_and_is_cut_to_it(renderer) -> None:
     for along_c in ((0.6, 0.9), (0.0, 0.0)):
         renderer.set_scene(replace(scene, boundary=(*scene.boundary[:2], along_c)))
         assert renderer.scene_image(_CAMERA, 200, 100, 1.0).pixelColor(100, 50).alpha() == 0
+
+
+@pytest.mark.parametrize("opacity", [1.0, 0.5])
+def test_a_polyhedron_has_flat_faces_and_darker_edges(renderer, opacity) -> None:
+    # A square pyramid seen from above its tip, 1 Å to the right of it and left.
+    corners = ((1.0, 1.0, 1.0), (3.0, 1.0, 1.0), (3.0, 3.0, 1.0), (1.0, 3.0, 1.0), (2.0, 2.0, 2.0))
+    _corners, triangles, edges = shape_of(np.array(corners))
+    shape = PhotoPolyhedron("Fe", corners, triangles, edges, _RED, opacity)
+    drawn = PhotoDrawing((), (), _CUBE, show_cell=False, cell_line_pt=2.0, polyhedra=(shape,))
+    renderer.set_scene(drawn)
+    image = renderer.scene_image(_CAMERA, 200, 200, 4.0)
+
+    faces = [image.pixelColor(*place) for place in ((70, 100), (70, 90), (100, 125), (92, 126))]
+    assert {round(face.alphaF(), 1) for face in faces} == {opacity}
+    # One shade over each face, though the light falls on them differently.
+    assert faces[0] == faces[1] and faces[2] == faces[3]
+    edge = image.pixelColor(80, 80)
+    assert edge.alpha() == 255
+    assert 100 < edge.red() < faces[0].red()
+    assert image.pixelColor(50, 100).alpha() == 0
+
+    renderer.set_scene(replace(drawn, polyhedra=(replace(shape, edges=()),)))
+    assert round(renderer.scene_image(_CAMERA, 200, 200, 4.0).pixelColor(80, 80).alphaF(), 1) == (
+        opacity
+    )

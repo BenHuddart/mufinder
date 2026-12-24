@@ -28,7 +28,14 @@ from mufinder.app.structure_meshes import (
     sphere_resolution,
 )
 from mufinder.app.theme import PAPER_COLOURS, STRUCTURE_OVERLAY_COLOURS
-from mufinder.domain.photos import MM_PER_PT, PhotoArrow, PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.domain.photos import (
+    MM_PER_PT,
+    PhotoArrow,
+    PhotoAtom,
+    PhotoPolyhedron,
+    PhotoCamera,
+    PhotoDrawing,
+)
 from mufinder.science.photo_scene import view_axes
 from mufinder.science.photo_surfaces import boundary_corners, surface_arrays
 
@@ -40,6 +47,8 @@ _TILE_PX = 2048
 _MATT = {"ambient": 0.74, "diffuse": 0.22, "specular": 0.0}
 #: A diamond and an arrow keep their flat faces.
 _SHARP = {"split_sharp_edges": True, "feature_angle": 50.0}
+#: How bright the edges of polyhedra are, as a share of their faces.
+_EDGE_SHADE = 0.55
 _GLOSSY = {"ambient": 0.55, "diffuse": 0.55, "specular": 0.6, "specular_power": 40.0}
 
 
@@ -52,8 +61,10 @@ class PhotoRenderer:
         # What is drawn over the structure has a render window of its own.
         self._top_plotter: Any = None
         self._triad_plotter: Any = None
-        self._cell_actor: Any = None
-        self._cell_scale = 0.0
+        self._edges_actor: Any = None
+        self._edges_scale = 0.0
+        #: The middle of each point of the edges, and which way it is out from there.
+        self._edges: tuple[np.ndarray, np.ndarray] | None = None
         self._letter_positions = np.zeros((3, 3))
 
     def set_scene(self, scene: PhotoDrawing) -> None:
@@ -65,7 +76,7 @@ class PhotoRenderer:
         if self._scene_plotter is not None:
             # ``clear`` would take the light away with the actors.
             self._scene_plotter.clear_actors()
-            self._cell_actor = None
+            self._edges_actor = None
             self._add_scene(self._scene_plotter)
         if self._top_plotter is not None:
             self._top_plotter.clear_actors()
@@ -121,7 +132,7 @@ class PhotoRenderer:
         if self._scene_plotter is None:
             self._scene_plotter = self._new_plotter()
             self._add_scene(self._scene_plotter)
-        self._draw_cell(camera.mm_per_ang)
+        self._draw_edges(camera.mm_per_ang)
         half_height = 0.5 * height / (camera.mm_per_ang * px_per_mm)
         view = (camera, focus, self._scene_reach(focus), half_height, width, height)
         image = self._image(self._scene_plotter, *view)
@@ -163,7 +174,7 @@ class PhotoRenderer:
         if self._top_plotter is not None:
             self._top_plotter.close()
             self._top_plotter = None
-        self._cell_actor = None
+        self._edges_actor = None
 
     def _close_triad(self) -> None:
         if self._triad_plotter is not None:
@@ -225,6 +236,7 @@ class PhotoRenderer:
         if self._scene.surfaces:
             corners.extend(boundary_corners(self._scene.cell, self._scene.boundary))
         ends = [end for arrow in self._scene.arrows for end in (arrow.start, arrow.end)]
+        ends.extend(corner for shape in self._scene.polyhedra for corner in shape.corners)
         points = np.array([atom.position for atom in self._scene.atoms] + ends + corners)
         largest = max(
             [atom.radius for atom in self._scene.atoms]
@@ -300,43 +312,60 @@ class PhotoRenderer:
                 faint += [mesh, other_side]
             else:
                 self._add_surface(plotter, mesh, "rgb", smooth=True)
+        for opacity in () if on_top else sorted({shape.opacity for shape in scene.polyhedra}):
+            mesh = _polyhedra_mesh(pv, [s for s in scene.polyhedra if s.opacity == opacity])
+            if opacity < 1.0:
+                faint.append(_with_opacity(mesh, "rgb", opacity))
+            else:
+                self._add_surface(plotter, mesh, "rgb", smooth=False)
         if faint:
             self._add_faint_surface(plotter, pv.merge(faint, merge_points=False))
 
-    def _draw_cell(self, mm_per_ang: float) -> None:
-        """Draw the cell's edges at their width on the page.
-
-        They are tubes joined by balls: plain lines meet in a notch at each corner.
-        """
+    def _draw_edges(self, mm_per_ang: float) -> None:
+        """Draw the edges of the cell and of polyhedra at their width on the page."""
 
         import pyvista as pv
 
-        assert self._scene is not None
-        if self._cell_actor is not None and mm_per_ang == self._cell_scale:
+        scene = self._scene
+        assert scene is not None
+        if self._edges_actor is not None and mm_per_ang == self._edges_scale:
             return
-        if self._cell_actor is not None:
-            self._scene_plotter.remove_actor(self._cell_actor, render=False)
-            self._cell_actor = None
-        if not self._scene.show_cell:
+        radius = 0.5 * scene.cell_line_pt * MM_PER_PT / mm_per_ang
+        self._edges_scale = mm_per_ang
+        if self._edges_actor is not None:
+            self._edges_actor.mapper.dataset.points = self._edges[0] + radius * self._edges[1]
             return
-        radius = 0.5 * self._scene.cell_line_pt * MM_PER_PT / mm_per_ang
-        edges = build_pyvista_unit_cell_mesh(pv, np.asarray(self._scene.cell))
-        corners = np.unique(np.asarray(edges.points), axis=0)
-        balls = build_pyvista_atom_glyph_mesh(
-            pv,
-            positions=corners,
-            radii=np.full(len(corners), radius),
-            colors=np.zeros((len(corners), 3)),
-            resolution=12,
-        )
-        tubes = edges.tube(radius=radius, n_sides=12)
-        self._cell_actor = self._scene_plotter.add_mesh(
-            pv.merge([tubes, balls], merge_points=False),
-            color=self._scene.cell_color or QColor(PAPER_COLOURS.cell).getRgbF()[:3],
+        parts = []
+        if scene.show_cell:
+            colour = scene.cell_color or QColor(PAPER_COLOURS.cell).getRgbF()[:3]
+            cell = build_pyvista_unit_cell_mesh(pv, np.asarray(scene.cell))
+            parts.append(_edge_mesh(pv, cell, colour))
+        for colour in sorted({shape.color for shape in scene.polyhedra if shape.edges}):
+            shapes = [s for s in scene.polyhedra if s.edges and s.color == colour]
+            starts = np.cumsum([0] + [len(shape.corners) for shape in shapes])
+            lines = pv.PolyData(
+                np.concatenate([shape.corners for shape in shapes]),
+                lines=np.concatenate(
+                    [
+                        np.insert(np.array(shape.edges) + start, 0, 2, axis=1).ravel()
+                        for shape, start in zip(shapes, starts)
+                    ]
+                ),
+            )
+            parts.append(_edge_mesh(pv, lines, _EDGE_SHADE * np.array(colour)))
+        if not parts:
+            return
+        mesh = pv.merge(parts, merge_points=False)
+        middles, out = np.array(mesh["middle"]), np.array(mesh.points) - mesh["middle"]
+        self._edges = (middles, out)
+        mesh.points = middles + radius * out
+        self._edges_actor = self._scene_plotter.add_mesh(
+            mesh,
+            scalars="rgb",
+            rgb=True,
             lighting=False,
             render=False,
         )
-        self._cell_scale = mm_per_ang
 
     def _add_surface(self, plotter, mesh, scalars: str, *, smooth: bool, **how):
         assert self._scene is not None
@@ -396,6 +425,48 @@ def _arrow_colours(arrows: list[PhotoArrow]) -> np.ndarray:
     )
     colours = [arrow.color or (down if arrow.against else up) for arrow in arrows]
     return np.round(255.0 * np.array(colours)).astype(np.uint8)
+
+
+def _edge_mesh(pv, lines, colour):
+    """``lines`` as tubes joined by balls: plain lines meet in a notch at each corner.
+
+    Both have a radius of 1, and the point array ``"middle"`` is what each point is that far
+    from, so another radius takes no new mesh.
+    """
+
+    corners = np.unique(np.round(np.asarray(lines.points, dtype=float), 6), axis=0)
+    balls = build_pyvista_atom_glyph_mesh(
+        pv,
+        positions=corners,
+        radii=np.ones(len(corners)),
+        colors=np.zeros((len(corners), 3)),
+        resolution=12,
+    )
+    lines.point_data["middle"] = np.asarray(lines.points)
+    tubes = lines.tube(radius=1.0, n_sides=12)
+    middles = np.concatenate(
+        [tubes["middle"], np.repeat(corners, balls.n_points // len(corners), axis=0)]
+    )
+    mesh = pv.merge([tubes, balls], merge_points=False)
+    mesh.clear_data()
+    mesh.point_data["middle"] = middles
+    rgb = np.round(255.0 * np.asarray(colour)).astype(np.uint8)
+    mesh.point_data["rgb"] = np.tile(rgb, (mesh.n_points, 1))
+    return mesh
+
+
+def _polyhedra_mesh(pv, polyhedra: list[PhotoPolyhedron]):
+    """The faces of ``polyhedra``. Triangles share no points, so every face stays flat."""
+
+    corners = np.concatenate(
+        [np.array(shape.corners)[np.array(shape.triangles)] for shape in polyhedra]
+    )
+    rows = np.arange(3 * len(corners)).reshape(-1, 3)
+    mesh = pv.PolyData.from_regular_faces(corners.reshape(-1, 3), rows)
+    colours = np.array([shape.color for shape in polyhedra])
+    counts = [3 * len(shape.triangles) for shape in polyhedra]
+    mesh.point_data["rgb"] = np.repeat(np.round(255.0 * colours).astype(np.uint8), counts, axis=0)
+    return mesh
 
 
 def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):

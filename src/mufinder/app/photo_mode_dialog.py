@@ -27,6 +27,7 @@ from mufinder.app.photo_canvas import PAGE_SIDES_MM, TRIAD_SIDES_MM, PhotoCanvas
 from mufinder.app.photo_export import FigureExport, export_figure
 from mufinder.app.photo_notes import MM_PER_INCH
 from mufinder.app.photo_renderer import PhotoRenderer
+from mufinder.app.photo_polyhedra_panel import PhotoPolyhedraPanel
 from mufinder.app.photo_spin_panel import PhotoSpinPanel
 from mufinder.app.photo_surface_panel import PhotoSurfacePanel
 from mufinder.app.photo_style_panel import PhotoStylePanel
@@ -52,6 +53,7 @@ from mufinder.domain.photos import (
 )
 from mufinder.domain.text import listed, plural
 from mufinder.science.photo_labels import name_of
+from mufinder.science.photo_polyhedra import centre_groups
 from mufinder.science.photo_spins import spin_groups
 from mufinder.science.photo_scene import looking_along
 from mufinder.services.photo_editing import PhotoEditor
@@ -132,6 +134,8 @@ class PhotoModeDialog(StructureViewerDialog):
                 self._canvas.selected_atoms(), self._canvas.selected_bonds()
             )
         )
+        self._polyhedra_panel = PhotoPolyhedraPanel(self._editor, self)
+        self._polyhedra_panel.edited.connect(self._show_edits)
         self._spin_panel = PhotoSpinPanel(self._editor, self)
         self._spin_panel.edited.connect(self._show_edits)
         self._surface_panel = PhotoSurfacePanel(self._editor, self)
@@ -316,6 +320,7 @@ class PhotoModeDialog(StructureViewerDialog):
         panels = (
             ("Structure", self._panel),
             ("Text", self._text_panel),
+            ("Polyhedra", self._polyhedra_panel),
             ("Spins", self._spin_panel),
             ("Isosurfaces", self._surface_panel),
         )
@@ -326,9 +331,12 @@ class PhotoModeDialog(StructureViewerDialog):
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self._tabs.addTab(scroll, name)
         self._tabs.setFixedWidth(
-            max(panel.minimumSizeHint().width() for _name, panel in panels)
-            + scroll.verticalScrollBar().sizeHint().width()
-            + SPACING.md
+            max(
+                max(panel.minimumSizeHint().width() for _name, panel in panels)
+                + scroll.verticalScrollBar().sizeHint().width()
+                + SPACING.md,
+                self._tabs.tabBar().sizeHint().width() + SPACING.md,
+            )
         )
         middle = QHBoxLayout()
         middle.setSpacing(SPACING.sm)
@@ -389,8 +397,10 @@ class PhotoModeDialog(StructureViewerDialog):
         self._text_panel.refresh()
         self._spin_panel.refresh()
         self._surface_panel.refresh()
-        self._tabs.setTabVisible(2, bool(spin_groups(self._editor.scene)))
-        self._tabs.setTabVisible(3, bool(self._editor.scene.surfaces))
+        self._polyhedra_panel.refresh()
+        self._tabs.setTabVisible(2, bool(centre_groups(self._editor.scene)))
+        self._tabs.setTabVisible(3, bool(spin_groups(self._editor.scene)))
+        self._tabs.setTabVisible(4, bool(self._editor.scene.surfaces))
         self._legend.setChecked(self._editor.edits.notes.legend.shown)
         self._cell.setChecked(self._editor.edits.show_cell)
         self._bonds.setChecked(self._editor.edits.show_bonds)

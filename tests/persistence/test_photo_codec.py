@@ -16,6 +16,7 @@ from mufinder.domain.photos import (
     PhotoLegend,
     PhotoNotes,
     PhotoSource,
+    PolyhedraStyle,
     SpinStyle,
     SurfaceStyle,
     pair_of,
@@ -52,6 +53,7 @@ _EDITS = PhotoEdits(
     show_spins=False,
     spins=SpinStyle(1.5, 0.2, False, _RED, (0.0, 1.0, 0.0), frozenset({"O", "Fe"})),
     surfaces={1: SurfaceStyle(False, _RED, 0.7)},
+    polyhedra={"Fe": PolyhedraStyle("O", 2.5, False, _RED, 0.7, False)},
     notes=PhotoNotes(
         font="Arial",
         size_pt=7.0,
