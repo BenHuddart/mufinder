@@ -1506,7 +1506,7 @@ class _PyVistaCanvas(QWidget):
 
 
 #: The axis triad's side in logical pixels, and the most of a small view's shorter side it takes.
-_TRIAD_SIZE_PX = 110
+_TRIAD_SIZE_PX = 122
 _TRIAD_LARGEST_SHARE = 0.4
 
 
@@ -1580,7 +1580,7 @@ class _AxisTriad:
         cone_radius = 0.13
         cone_length = 0.24
         hub_radius = 0.11
-        label_offset = 0.08
+        label_offset = 0.26
 
         def surface(mesh, color: str, *, ambient: float, diffuse: float):
             smooth = mesh.compute_normals(cell_normals=False, split_vertices=False)
@@ -1645,7 +1645,7 @@ class _AxisTriad:
         camera.SetFocalPoint(0.0, 0.0, 0.0)
         camera.SetPosition(*(3.8 * direction))
         camera.SetViewUp(*scene_camera.GetViewUp())
-        camera.SetParallelScale(1.32)
+        camera.SetParallelScale(1.46)
         camera.SetClippingRange(1.0, 7.0)
 
     def shutdown(self) -> None:

@@ -2379,7 +2379,7 @@ class TestViewerPointOverlays:
         followed = renderer.GetActiveCamera()
         assert followed.GetDirectionOfProjection() == pytest.approx((-1.0, 0.0, 0.0))
         assert followed.GetViewUp() == pytest.approx((0.0, 0.0, 1.0))
-        assert renderer.GetViewport() == pytest.approx((0.0, 0.0, 220 / 1600, 220 / 1000))
+        assert renderer.GetViewport() == pytest.approx((0.0, 0.0, 244 / 1600, 244 / 1000))
 
         # A small view gives it a share of its shorter side instead.
         window.SetSize(600, 300)
