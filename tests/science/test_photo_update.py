@@ -217,3 +217,14 @@ def test_one_atom_gone_from_a_large_cell_is_found_without_comparing_every_pair(
     assert [name for name, new in renamed.items() if new is None] == ["#401 Fe"]
     assert renamed["#402 Fe"] == "#401 Fe"
     assert sum(sizes) == 999
+
+
+@pytest.mark.parametrize(("spins", "expected"), [(True, [None, 2.0]), (False, [1.0, None])])
+def test_spins_are_taken_only_where_they_are_the_structure_s(spins, expected) -> None:
+    before = _scene(replace(_FE, spin=(0.0, 0.0, 1.0)))
+    now = _now(("Fe", (1.0, 1.0, 1.0)), ("Fe", (6.0, 6.0, 6.0)))
+    looks = (now.looks[0], replace(now.looks[1], spin=(0.0, 0.0, 2.0) if spins else None))
+    after, _names, _renamed = with_structure(
+        before, ("#1 Fe",), replace(now, looks=looks, spins=spins)
+    )
+    assert [atom.spin and atom.spin[2] for atom in after.atoms] == expected

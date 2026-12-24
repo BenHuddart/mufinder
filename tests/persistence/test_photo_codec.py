@@ -16,10 +16,18 @@ from mufinder.domain.photos import (
     PhotoLegend,
     PhotoNotes,
     PhotoSource,
+    SpinStyle,
+    SurfaceStyle,
     pair_of,
 )
-from mufinder.persistence.photo_codec import figure_from_dict, figure_to_dict, read_sources
-from tests.support.photo_fakes import photo_atom, photo_figure
+from mufinder.persistence.photo_codec import (
+    figure_from_dict,
+    figure_to_dict,
+    read_sources,
+    surface_file,
+    surface_file_name,
+)
+from tests.support.photo_fakes import photo_atom, photo_figure, photo_surface
 
 pytestmark = pytest.mark.unit
 
@@ -41,6 +49,9 @@ _EDITS = PhotoEdits(
     cell_line_pt=1.5,
     cell_color=_RED,
     glossy=True,
+    show_spins=False,
+    spins=SpinStyle(1.5, 0.2, False, _RED, (0.0, 1.0, 0.0), frozenset({"O", "Fe"})),
+    surfaces={1: SurfaceStyle(False, _RED, 0.7)},
     notes=PhotoNotes(
         font="Arial",
         size_pt=7.0,
@@ -56,11 +67,11 @@ _EDITS = PhotoEdits(
 
 def test_a_figure_comes_back_as_it_was() -> None:
     # Each part differs from its default, so one that is not written shows.
-    for record in (_EDITS, _EDITS.notes, _EDITS.notes.legend):
+    for record in (_EDITS, _EDITS.notes, _EDITS.notes.legend, _EDITS.spins):
         for part in fields(record):
             assert getattr(record, part.name) != getattr(type(record)(), part.name), part.name
     atoms = (
-        photo_atom("Fe", (0.1, 1 / 3, 2.0), key=_FE),
+        photo_atom("Fe", (0.1, 1 / 3, 2.0), key=_FE, spin=(0.0, 1.0, -2.5)),
         replace(
             photo_atom("Fe", (0.0, 0.0, 0.0), key=AtomKey("before")),
             undistorted=True,
@@ -117,3 +128,31 @@ def test_a_figure_s_sources_are_read_by_themselves_and_checked() -> None:
         payload["scene"]["sources"] = [{**written, part: damage}]
         with pytest.raises(ValueError, match="the figure is damaged"):
             figure_from_dict(payload)
+
+
+def test_a_surface_is_named_in_the_figure_and_kept_in_a_file() -> None:
+    surface = photo_surface()
+    figure = photo_figure()
+    figure = replace(figure, scene=replace(figure.scene, surfaces=(surface,)))
+    payload = json.loads(json.dumps(figure_to_dict(figure)))
+    files = {surface_file_name(surface): surface_file(surface)}
+    assert payload["scene"]["surfaces"][0].keys() == {"name", "color", "opacity", "file"}
+    assert figure_from_dict(payload, files.__getitem__) == figure
+
+    moved, restyled = photo_surface(z=1.0), replace(surface, opacity=0.9)
+    assert surface_file_name(moved) not in files
+    assert surface_file_name(restyled) in files
+
+    with pytest.raises(ValueError, match="file of one of its isosurfaces is missing"):
+        figure_from_dict(payload)
+    for damaged in (b"", b"text", next(iter(files.values()))[:-40]):
+        with pytest.raises(ValueError, match="the figure is damaged"):
+            figure_from_dict(payload, lambda _name, damaged=damaged: damaged)
+
+
+def test_a_photo_from_before_spins_and_surfaces_has_none() -> None:
+    payload = figure_to_dict(photo_figure())
+    del payload["scene"]["surfaces"], payload["scene"]["atoms"]["spin"]
+    for part in ("show_spins", "spins", "surfaces"):
+        del payload["edits"][part]
+    assert figure_from_dict(payload) == photo_figure()

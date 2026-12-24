@@ -16,7 +16,7 @@ from mufinder.domain.photos import PhotoState
 from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
 from mufinder.science.photo_scene import fitted, looking_from, zoomed
 from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
-from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
+from tests.support.photo_fakes import FakePhotoRenderer, photo_atom, photo_surface
 
 _FE = photo_atom("Fe", (2.0, 2.0, 2.0))
 _O, _FAR_O = photo_atom("O", (3.8, 2.0, 2.0)), photo_atom("O", (2.0, 0.5, 5.0))
@@ -387,3 +387,34 @@ def test_an_update_that_fails_says_why_and_changes_nothing(qapp, monkeypatch) ->
     assert said == ["It stays as it is: the structures do not match."]
     assert dialog.figure().scene is _SCENE
     dialog.close()
+
+
+def test_spins_and_surfaces_have_a_tab_only_when_the_figure_has_them(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    camera = looking_from((1, 0, 0), (0, 0, 1))
+
+    def tabs(dialog) -> list[str]:
+        shown = [n for n in range(dialog._tabs.count()) if dialog._tabs.isTabVisible(n)]
+        return [dialog._tabs.tabText(n) for n in shown]
+
+    plain = PhotoModeDialog(_SCENE, camera)
+    assert tabs(plain) == ["Structure", "Text"]
+    plain.close()
+
+    atoms = (replace(_SCENE.atoms[0], spin=(0.0, 0.0, 1.0)), *_SCENE.atoms[1:])
+    scene = replace(_SCENE, atoms=atoms, surfaces=(photo_surface(),), show_spins=False)
+    dialog = PhotoModeDialog(scene, camera, keeper=_keeper())
+    dialog.show()
+    assert tabs(dialog) == ["Structure", "Text", "Spins", "Isosurfaces"]
+    assert dialog._source_note.text() == "Isosurfaces are not checked, and stay as they are."
+    assert dialog._canvas._renderer.scenes[-1].arrows == ()
+    dialog._spin_panel.show_spins.click()
+    dialog._surface_panel.shown.click()
+    drawn = dialog._canvas._renderer.scenes[-1]
+    assert (len(drawn.arrows), drawn.surfaces) == (1, ())
+    dialog._undo.click()
+    assert dialog._surface_panel.shown.isChecked()
+    # With nothing left to save, closing does not ask.
+    dialog._undo.click()
+    dialog.close()
+    assert not dialog.isVisible()

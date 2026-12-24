@@ -1412,7 +1412,10 @@ class TestUepWizardIsosurfacesViewerAndExport:
 
         assert len(dialog._isosurface_layers) == 2
         assert all(layer.mesh is not None for layer in dialog._isosurface_layers)
-        assert len(dialog._potential_viewer._isosurface_specs) == 2
+        assert [surface.name for surface in dialog._potential_viewer.photo_scene().surfaces] == [
+            f"{layer.label}, {share * span:.2f} eV"
+            for layer, share in zip(dialog._isosurface_layers, (0.35, 0.7), strict=True)
+        ]
         assert not dialog._potential_status.text()
         dialog.close()
 

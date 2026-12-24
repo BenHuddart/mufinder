@@ -5,13 +5,13 @@ Photo mode lays a structure out as a figure for a paper. The camera button in th
 right-hand corner of every :doc:`/user_guide/structure_viewer` opens it, in a window
 of its own, on the structure that viewer shows.
 
-The figure starts with the viewer's atoms, point markers (such as muon sites),
-colours, and its ``Cell`` and ``Bonds`` settings, seen from the same side and fitted
+The figure starts with the viewer's atoms, point markers (such as muon sites), spins,
+isosurfaces, colours, and its ``Cell``, ``Bonds`` and ``Spins`` settings, seen from the same side and fitted
 to the page. It is a copy: nothing done in Photo mode changes the structure or the
 viewer. A marker drawn faintly in the viewer is translucent in the figure, and one the viewer draws over the
 atoms, such as a hop's end point, is drawn over them here too.
 
-Spin arrows, isosurfaces, slice planes and the lines and arrows a page draws are not
+Slice planes and the lines and arrows a page draws, such as a phonon mode's, are not
 carried over. A viewer that shows only the atoms along a path still hands over all of them.
 
 The page
@@ -88,6 +88,38 @@ always shows.
 They have the radius and colour of their species. To change them alone, choose the
 species' own entry under ``Atoms``, such as ``O, undistorted``; an opacity set there goes
 before the slider's.
+
+Spins
+-----
+
+The ``Spins`` tab beside the page is there when an atom of the figure has a spin or a
+moment. Each has an arrow through its atom, along its moment; a spin given as one number
+points along the Cartesian z axis, up or down by its sign.
+
+- ``Show`` shows or hides every arrow, and the list below it says which kinds of atom have
+  them. A hidden atom has no arrow.
+- ``Length`` is the length of an arrow for each μB, so arrows can be compared. It starts at
+  one that takes the longest arrow well out of its atom. A spin given as one number, in ħ/2,
+  counts as so many μB.
+- ``Shaft radius`` sets how thick the arrows are.
+- ``Colour by direction`` gives arrows that point against the others the ``Opposite`` colour.
+  The axis they are compared along is the one most of the moment lies along. Off, all have
+  the one ``Colour``.
+
+An arrow is as translucent as its atom. ``Default style`` returns the arrows to how they
+were first drawn. Undistorted positions have none.
+
+Isosurfaces
+-----------
+
+The ``Isosurfaces`` tab is there when Photo mode was opened from the ``Potential`` tab of the
+UEP analysis window (:doc:`uep_workflow`) with an isosurface shown. Choose one by its name and
+its level above the minimum of the potential, and set whether to ``Show`` it, its ``Colour``
+and its ``Opacity``. It starts as it is in that window. For another level, change it there and
+open Photo mode again.
+
+Isosurfaces repeat over the boundary, and are cut off at it. A range that would repeat them to
+more than two million triangles is refused.
 
 Selecting
 ---------
@@ -251,8 +283,9 @@ Out-of-date photos
 A photo remembers the structure and the muon sites it was made from. The album and Photo
 mode compare them with the project each time they open, and say ``Out of date`` if the
 structure's atoms have moved, or been added or removed, or if one of the photo's muon sites
-has moved. A new name, new spins or a muon site found since then do not make a photo out of
-date. ``Source deleted`` means that a structure or a site is no longer in the
+has moved. New spins count only where the figure's arrows are the structure's own spins, and
+not moments that a page worked out. A new name or a muon site found since then does not make
+a photo out of date. ``Source deleted`` means that a structure or a site is no longer in the
 project; the photo can still be edited and exported.
 
 ``Update figure``, in Photo mode, moves the atoms and sites to where the project has them
@@ -265,4 +298,5 @@ Photo mode says when a figure is not linked to the project, or some of its atoms
 are not. This is so where the project has nothing saved at the same place: a supercell being
 previewed, a frame of a vibration, the ends of a hop, a minimum in the UEP pages, or a site
 shown at a symmetry copy of its position. Those are never reported as out of date, and an
-update leaves them where they are in the cell.
+update leaves them where they are in the cell. The same goes for isosurfaces: an update
+keeps them as they were calculated, stretched with the cell if that has changed.

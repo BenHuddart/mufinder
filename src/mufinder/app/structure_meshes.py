@@ -8,14 +8,16 @@ actor that draws the mesh: nothing here reads the theme or a widget.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
 import numpy as np
 
+from mufinder.domain.photos import Boundary, PhotoArrow
 from mufinder.science.photo_scene import bond_trims, default_bond_radii
+from mufinder.science.photo_surfaces import cells_over
 
 
 def unit_cell_geometry(cell: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
@@ -383,6 +385,57 @@ def build_pyvista_spin_arrow_mesh(
     mesh = pv.PolyData(points, faces=cells.reshape(-1))
     mesh.point_data["spin_rgba"] = rgba.reshape(-1, 4)
     return mesh
+
+
+def build_pyvista_photo_arrow_mesh(pv, arrows: Sequence[PhotoArrow], colours: np.ndarray):
+    """The spin arrows of a figure as one mesh, coloured by its point array ``"rgb"``.
+
+    ``colours`` has a row of 0 to 255 for each.
+    """
+
+    starts, necks, ends = (
+        np.array([getattr(arrow, part) for arrow in arrows]) for part in ("start", "neck", "end")
+    )
+    along = ends - starts
+    layout = _SpinArrowLayout(
+        rows=np.arange(len(arrows)),
+        directions=along / np.linalg.norm(along, axis=1)[:, None],
+        tails=starts,
+        shaft_ends=necks,
+        tips=ends,
+        shaft_radii=np.array([arrow.radius for arrow in arrows]),
+        head_radii=np.array([arrow.head_radius for arrow in arrows]),
+        points_up=np.ones(len(arrows), dtype=bool),
+    )
+    mesh = build_pyvista_spin_arrow_mesh(pv, layout, up_rgb=(0, 0, 0), down_rgb=(0, 0, 0))
+    mesh.clear_data()
+    mesh.point_data["rgb"] = np.repeat(colours, mesh.n_points // len(arrows), axis=0)
+    return mesh
+
+
+def build_pyvista_repeated_surface_mesh(
+    pv,
+    points: np.ndarray,
+    triangles: np.ndarray,
+    cell: np.ndarray,
+    boundary: Boundary,
+):
+    """A surface over the home cell repeated in each cell that ``boundary`` takes in, cut to it.
+
+    ``None`` when nothing of it lies there.
+    """
+
+    shifts = cells_over(boundary) @ cell
+    repeated = (points[None] + shifts[:, None]).reshape(-1, 3)
+    rows = (triangles[None] + (np.arange(len(shifts)) * len(points))[:, None, None]).reshape(-1, 3)
+    mesh = pv.PolyData.from_regular_faces(repeated.astype(np.float32), rows)
+    reciprocal = np.linalg.inv(cell).T
+    for axis, limits in enumerate(boundary):
+        for limit, way in zip(limits, (1.0, -1.0), strict=True):
+            if limit != round(limit) and mesh.n_cells:
+                normal = reciprocal[axis] / np.linalg.norm(reciprocal[axis])
+                mesh = mesh.clip(normal=way * normal, origin=limit * cell[axis], invert=False)
+    return mesh.triangulate() if mesh.n_cells else None
 
 
 @cache

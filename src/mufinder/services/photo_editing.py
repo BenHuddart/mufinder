@@ -22,19 +22,23 @@ from mufinder.domain.photos import (
     PhotoLabel,
     PhotoNotes,
     PhotoScene,
+    SurfaceStyle,
     pair_of,
 )
 from mufinder.science.photo_scene import drawing
 from mufinder.science.photo_contents import count_within
 from mufinder.science.photo_labels import default_name, drawn_notes, kinds_in_order, name_of
+from mufinder.science.photo_surfaces import triangles_over
 
 #: How far from the home cell a figure may reach along an axis, in cells.
 FARTHEST_CELL = 10.0
 #: The most atoms a boundary may take in, unless one cell has more.
 MOST_ATOMS = 10_000
+#: The most triangles of isosurfaces it may repeat them to, unless one cell has more.
+MOST_TRIANGLES = 2_000_000
 
 KeyT = TypeVar("KeyT")
-StyleT = TypeVar("StyleT", AtomStyle, BondStyle)
+StyleT = TypeVar("StyleT", AtomStyle, BondStyle, SurfaceStyle)
 
 
 class PhotoEditor:
@@ -42,7 +46,9 @@ class PhotoEditor:
 
     def __init__(self, scene: PhotoScene, edits: PhotoEdits | None = None) -> None:
         self.scene = scene
-        self.edits = edits or PhotoEdits(show_cell=scene.show_cell, show_bonds=scene.show_bonds)
+        self.edits = edits or PhotoEdits(
+            show_cell=scene.show_cell, show_bonds=scene.show_bonds, show_spins=scene.show_spins
+        )
         self._undone: list[tuple[PhotoScene, PhotoEdits]] = []
         self._done: list[tuple[PhotoScene, PhotoEdits]] = []
         self._drawn: tuple[PhotoScene, PhotoEdits, PhotoDrawing] | None = None
@@ -134,6 +140,9 @@ class PhotoEditor:
             raise ValueError(
                 f"That range holds {atoms:,} atoms. The boundary can hold {most:,} at most."
             )
+        triangles = triangles_over(self.scene, (a, b, c))
+        if triangles > max(MOST_TRIANGLES, triangles_over(self.scene, ONE_CELL)):
+            raise ValueError("That range repeats the isosurfaces over too many cells to draw.")
         self.change(boundary=(a, b, c))
 
     def style_group(self, group: str, **parts: object) -> None:
@@ -150,6 +159,21 @@ class PhotoEditor:
         """Set parts of the style of the bonds between two groups."""
 
         self.change(bonds=_restyled(self.edits.bonds, (pair_of(*groups),), BondStyle, parts))
+
+    def style_spins(self, **parts: object) -> None:
+        """Set parts of the style of the spin arrows."""
+
+        self.change(spins=replace(self.edits.spins, **parts))
+
+    def style_surface(self, number: int, **parts: object) -> None:
+        """Set parts of the style of one of the scene's isosurfaces."""
+
+        self.change(surfaces=_restyled(self.edits.surfaces, (number,), SurfaceStyle, parts))
+
+    def clear_surface(self, number: int) -> None:
+        """Draw an isosurface as at first."""
+
+        self.change(surfaces=_without(self.edits.surfaces, (number,)))
 
     def clear_group(self, group: str) -> None:
         """Draw a group as at first, with every atom in it."""

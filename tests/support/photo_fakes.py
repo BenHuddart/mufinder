@@ -14,8 +14,10 @@ from mufinder.domain.photos import (
     PhotoEdits,
     PhotoFigure,
     PhotoScene,
+    PhotoSurface,
 )
 from mufinder.science.photo_scene import view_axes
+from mufinder.science.photo_surfaces import surface_of
 
 
 def photo_atom(symbol, position, color=(1.0, 0.0, 0.0), radius=0.5, *args, **kwargs) -> PhotoAtom:
@@ -24,6 +26,13 @@ def photo_atom(symbol, position, color=(1.0, 0.0, 0.0), radius=0.5, *args, **kwa
     kwargs.setdefault("group", symbol or "Marker")
     kwargs.setdefault("key", AtomKey(f"{kwargs['group']} {position}"))
     return PhotoAtom(symbol, position, color, radius, *args, **kwargs)
+
+
+def photo_surface(name="Isosurface 1", z=2.0, opacity=0.5, side=4.0) -> PhotoSurface:
+    """A red square across a cubic cell of ``side`` Å, ``z`` Å up."""
+
+    corners = [(0.0, 0.0, z), (side, 0.0, z), (side, side, z), (0.0, side, z)]
+    return surface_of(name, corners, [(0, 1, 2), (0, 2, 3)], (1.0, 0.0, 0.0), opacity)
 
 
 class FakePhotoRenderer:

@@ -3937,6 +3937,8 @@ class UepAnalysisDialog(QDialog):
                     "faces": mesh.faces,
                     "color": layer.color,
                     "alpha": 0.3,
+                    # The level is above the grid's minimum, as the window shows it.
+                    "name": f"{layer.label}, {float(mesh.level_ev):.2f} eV",
                 }
             )
         return surfaces

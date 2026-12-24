@@ -22,12 +22,15 @@ from mufinder.app.structure_meshes import (
     build_pyvista_atom_glyph_mesh,
     build_pyvista_bond_mesh,
     build_pyvista_diamond_glyph_mesh,
+    build_pyvista_photo_arrow_mesh,
+    build_pyvista_repeated_surface_mesh,
     build_pyvista_unit_cell_mesh,
     sphere_resolution,
 )
-from mufinder.app.theme import PAPER_COLOURS
-from mufinder.domain.photos import MM_PER_PT, PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.app.theme import PAPER_COLOURS, STRUCTURE_OVERLAY_COLOURS
+from mufinder.domain.photos import MM_PER_PT, PhotoArrow, PhotoAtom, PhotoCamera, PhotoDrawing
 from mufinder.science.photo_scene import view_axes
+from mufinder.science.photo_surfaces import boundary_corners, surface_arrays
 
 _MULTISAMPLES = 8
 #: The longest side of a render window, and of the tiles a longer image is drawn in: with
@@ -35,6 +38,8 @@ _MULTISAMPLES = 8
 _LARGEST_WINDOW_PX = 4096
 _TILE_PX = 2048
 _MATT = {"ambient": 0.74, "diffuse": 0.22, "specular": 0.0}
+#: A diamond and an arrow keep their flat faces.
+_SHARP = {"split_sharp_edges": True, "feature_angle": 50.0}
 _GLOSSY = {"ambient": 0.55, "diffuse": 0.55, "specular": 0.6, "specular_power": 40.0}
 
 
@@ -217,8 +222,15 @@ class PhotoRenderer:
         assert self._scene is not None
         cell = np.asarray(self._scene.cell)
         corners = [i * cell[0] + j * cell[1] + k * cell[2] for i, j, k in np.ndindex(2, 2, 2)]
-        points = np.array([atom.position for atom in self._scene.atoms] + corners)
-        largest = max((atom.radius for atom in self._scene.atoms), default=0.0)
+        if self._scene.surfaces:
+            corners.extend(boundary_corners(self._scene.cell, self._scene.boundary))
+        ends = [end for arrow in self._scene.arrows for end in (arrow.start, arrow.end)]
+        points = np.array([atom.position for atom in self._scene.atoms] + ends + corners)
+        largest = max(
+            [atom.radius for atom in self._scene.atoms]
+            + [arrow.head_radius for arrow in self._scene.arrows],
+            default=0.0,
+        )
         return float(np.linalg.norm(points - np.asarray(focus), axis=1).max()) + largest + 1.0
 
     def _add_triad(self, plotter) -> None:
@@ -260,6 +272,28 @@ class PhotoRenderer:
                 continue
             if opacity < 1.0:
                 faint.append(_with_opacity(mesh, "rgb", opacity))
+            else:
+                self._add_surface(plotter, mesh, "rgb", smooth=True)
+        for opacity in () if on_top else sorted({arrow.opacity for arrow in scene.arrows}):
+            arrows = [arrow for arrow in scene.arrows if arrow.opacity == opacity]
+            mesh = build_pyvista_photo_arrow_mesh(pv, arrows, _arrow_colours(arrows))
+            if opacity < 1.0:
+                faint.append(_with_opacity(mesh, "rgb", opacity))
+            else:
+                self._add_surface(plotter, mesh, "rgb", smooth=True, **_SHARP)
+        for surface in () if on_top else scene.surfaces:
+            mesh = build_pyvista_repeated_surface_mesh(
+                pv, *surface_arrays(surface), np.asarray(scene.cell), scene.boundary
+            )
+            if mesh is None:
+                continue
+            mesh.clear_data()
+            rgb = np.round(255.0 * np.asarray(surface.color)).astype(np.uint8)
+            mesh.point_data["rgb"] = np.tile(rgb, (mesh.n_points, 1))
+            if surface.opacity < 1.0:
+                # Only the side facing the camera is drawn, so it is there once from each.
+                _with_opacity(mesh, "rgb", surface.opacity)
+                faint += [mesh, mesh.flip_faces()]
             else:
                 self._add_surface(plotter, mesh, "rgb", smooth=True)
         if faint:
@@ -327,9 +361,7 @@ class PhotoRenderer:
             mesh,
             "rgba",
             smooth=True,
-            # A diamond keeps its flat faces.
-            split_sharp_edges=True,
-            feature_angle=50.0,
+            **_SHARP,
             # A translucent sphere shows its near side only, not its far side through it.
             culling="back",
         )
@@ -349,6 +381,17 @@ def _with_opacity(mesh, scalars: str, opacity: float):
     mesh.clear_data()
     mesh.point_data["rgba"] = np.hstack([colours, alpha])
     return mesh
+
+
+def _arrow_colours(arrows: list[PhotoArrow]) -> np.ndarray:
+    """A row of 0 to 255 for each of ``arrows``."""
+
+    up, down = (
+        QColor(colour).getRgbF()[:3]
+        for colour in (STRUCTURE_OVERLAY_COLOURS.spin_up, STRUCTURE_OVERLAY_COLOURS.spin_down)
+    )
+    colours = [arrow.color or (down if arrow.against else up) for arrow in arrows]
+    return np.round(255.0 * np.array(colours)).astype(np.uint8)
 
 
 def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):

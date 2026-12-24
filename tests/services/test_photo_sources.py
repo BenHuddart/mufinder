@@ -248,3 +248,21 @@ def test_undistorted_positions_are_worked_out_again(project) -> None:
     del document.structures[host.id]
     check = PhotoSources(document).check(update.scene.sources)
     assert (check.state, check.can_update) == (PhotoState.SOURCE_DELETED, False)
+
+
+def test_spins_are_followed_where_the_figure_draws_the_structure_s_own(project) -> None:
+    document, host = project
+    plain = _scene(host)
+    host.properties["atomic_spins"] = [1.0] + [0.0] * (len(host.species) - 1)
+
+    def linked(spin) -> PhotoScene:
+        atoms = (replace(plain.atoms[0], spin=(0.0, 0.0, spin)), *plain.atoms[1:])
+        return PhotoSources(document).linked(replace(plain, atoms=atoms))
+
+    own, of_a_page, without = linked(1.0), linked(2.0), PhotoSources(document).linked(plain)
+    host.properties["atomic_spins"][0] = -1.0
+    states = [PhotoSources(document).check(s.sources).state for s in (own, of_a_page, without)]
+    assert states == [PhotoState.OUT_OF_DATE, PhotoState.CURRENT, PhotoState.CURRENT]
+    update = PhotoSources(document).updated(own, PhotoEdits(), _looks)
+    assert update.scene.atoms[0].spin == (0.0, 0.0, -1.0)
+    assert PhotoSources(document).check(update.scene.sources).state is PhotoState.CURRENT

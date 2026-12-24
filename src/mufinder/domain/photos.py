@@ -53,6 +53,8 @@ UNDISTORTED_OPACITY = 0.26
 #: The least an atom must have moved, in Å, for its undistorted position to show. One that
 #: moved less lies within the atom's own surface.
 LEAST_MOVE = 0.05
+#: The radius of a spin arrow's shaft, in Å.
+SPIN_RADIUS = 0.1
 
 
 def pair_of(first: _EndT, second: _EndT) -> tuple[_EndT, _EndT]:
@@ -72,6 +74,8 @@ class PhotoAtom:
     An ``undistorted`` atom shows where one was before the structure relaxed. ``partner``
     is the name of that atom, which it lies beside, and ``moved`` how far it moved in Å.
     Both are ``None`` for one with no counterpart.
+
+    ``spin`` is the atom's moment in μB, ``None`` for one that has none.
     """
 
     symbol: str
@@ -86,6 +90,7 @@ class PhotoAtom:
     undistorted: bool = field(default=False, kw_only=True)
     partner: str | None = field(default=None, kw_only=True)
     moved: float | None = field(default=None, kw_only=True)
+    spin: Vector | None = field(default=None, kw_only=True)
 
     @property
     def styled_as(self) -> str:
@@ -107,12 +112,14 @@ class PhotoSource:
 
     A structure's atoms are named in its own order. ``digest`` tells whether the record's
     geometry is still what was copied; it is empty until the scene is linked to a project.
+    ``spins`` is whether the atoms' spins are the record's too, and the digest is of both.
     """
 
     kind: SourceKind
     id: str
     atoms: tuple[str, ...] = ()
     digest: str = ""
+    spins: bool = False
 
 
 class PhotoState(Enum):
@@ -125,8 +132,23 @@ class PhotoState(Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class PhotoSurface:
+    """An isosurface over the home cell, which repeats with the crystal.
+
+    ``points`` holds each corner as three little-endian 32-bit floats, and ``triangles``
+    each triangle as the rows of three points, in 32 bits.
+    """
+
+    name: str
+    color: Vector
+    opacity: float
+    points: bytes = field(repr=False)
+    triangles: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class PhotoScene:
-    """The atoms and markers of a figure, its cell, and whether bonds and the cell show.
+    """The atoms and markers of a figure, its cell, and whether bonds, cell and spins show.
 
     ``sources`` are the records of the project they were copied from. A scene of something
     never saved has none.
@@ -137,6 +159,8 @@ class PhotoScene:
     show_cell: bool = True
     show_bonds: bool = False
     sources: tuple[PhotoSource, ...] = ()
+    show_spins: bool = True
+    surfaces: tuple[PhotoSurface, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +183,33 @@ class BondStyle:
     radius: float | None = None
     color: Vector | None = None
     longest: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpinStyle:
+    """How spin arrows are drawn.
+
+    ``length`` is in Å for each μB, or ``None`` to suit the atoms, and ``radius`` that of the
+    shaft in Å. With ``split``, spins along the axis most of them lie closest to have
+    ``color`` and those against it ``against_color``, else all have ``color``. ``None`` is
+    the colour of a spin up or down in the structure viewer. Groups ``left_out`` have none.
+    """
+
+    length: float | None = None
+    radius: float = SPIN_RADIUS
+    split: bool = True
+    color: Vector | None = None
+    against_color: Vector | None = None
+    left_out: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceStyle:
+    """How an isosurface is drawn; ``None`` leaves a part as it is without the style."""
+
+    shown: bool = True
+    color: Vector | None = None
+    opacity: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +273,8 @@ class PhotoEdits:
 
     An atom's own style in ``atoms`` goes before its group's in ``groups``. Undistorted
     atoms are drawn like the group they belong to, but at ``undistorted_opacity``, and only
-    where the atom moved at least ``least_move`` Å.
+    where the atom moved at least ``least_move`` Å. ``surfaces`` go by their place in the
+    scene.
     """
 
     groups: Mapping[str, AtomStyle] = field(default_factory=dict)
@@ -240,6 +292,9 @@ class PhotoEdits:
     cell_line_pt: float = CELL_LINE_PT
     cell_color: Vector | None = None
     glossy: bool = False
+    show_spins: bool = True
+    spins: SpinStyle = SpinStyle()
+    surfaces: Mapping[int, SurfaceStyle] = field(default_factory=dict)
     notes: PhotoNotes = PhotoNotes()
 
 
@@ -252,6 +307,23 @@ class PhotoBond:
     radius: float
     first_color: Vector
     second_color: Vector
+    opacity: float
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoArrow:
+    """A spin arrow: a shaft from ``start`` to ``neck`` and a head from there to ``end``.
+
+    ``color`` is ``None`` for that of a spin up, or down if it points ``against``.
+    """
+
+    start: Vector
+    neck: Vector
+    end: Vector
+    radius: float
+    head_radius: float
+    against: bool
+    color: Vector | None
     opacity: float
 
 
@@ -273,6 +345,8 @@ class PhotoDrawing:
     boundary: Boundary = ONE_CELL
     across: AcrossBoundary = "stop"
     endless: tuple[str, ...] = ()
+    arrows: tuple[PhotoArrow, ...] = ()
+    surfaces: tuple[PhotoSurface, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,15 +2,23 @@
 
 Only what differs from a figure's defaults needs to be there: a part left out, as in a
 photo from a version before the part existed, takes its default. Atoms are written as
-columns, with each look they share written once, as a structure can have thousands.
+columns, with each look they share written once, as a structure can have thousands. The
+points of its isosurfaces are not in the JSON, which only names the file of each
+(``surface_file_name``), as they can take megabytes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import fields
+import hashlib
+import io
 from typing import Any, TypeVar, get_args
 from uuid import UUID
+from zipfile import BadZipFile
+import zlib
+
+import numpy as np
 
 from mufinder.domain.photos import (
     AtomKey,
@@ -25,11 +33,16 @@ from mufinder.domain.photos import (
     PhotoNotes,
     PhotoScene,
     PhotoSource,
+    PhotoSurface,
     SourceKind,
+    SpinStyle,
+    SurfaceStyle,
 )
 
 _T = TypeVar("_T")
 #: What atoms of one kind share.
+#: The parts of a surface that its file holds.
+_IN_FILE = ("points", "triangles")
 _LOOK = ("symbol", "color", "radius", "opacity", "shape", "on_top", "group", "undistorted")
 
 
@@ -38,13 +51,50 @@ def figure_to_dict(figure: PhotoFigure) -> dict[str, Any]:
 
     return {
         **_plain(figure, leave_out=("scene", "edits")),
-        "scene": {**_plain(figure.scene, leave_out=("atoms",)), "atoms": _atoms(figure.scene)},
+        "scene": {
+            **_plain(figure.scene, leave_out=("atoms", "surfaces")),
+            "atoms": _atoms(figure.scene),
+            "surfaces": [
+                {**_plain(surface, leave_out=_IN_FILE), "file": surface_file_name(surface)}
+                for surface in figure.scene.surfaces
+            ],
+        },
         "edits": _edits(figure.edits),
     }
 
 
-def figure_from_dict(payload: Mapping[str, Any]) -> PhotoFigure:
-    """The figure of a ``figure_to_dict``. Raises ``ValueError`` if it is not a whole one."""
+def surface_file_name(surface: PhotoSurface) -> str:
+    """A name for the file of ``surface``'s points, which is of what is in it.
+
+    A changed surface so never overwrites the file that an earlier save still names.
+    """
+
+    digest = hashlib.sha256(len(surface.points).to_bytes(8, "little"))
+    digest.update(surface.points)
+    digest.update(surface.triangles)
+    return f"surface-{digest.hexdigest()[:32]}.npz"
+
+
+def surface_file(surface: PhotoSurface) -> bytes:
+    """What the file of ``surface``'s points holds."""
+
+    buffer = io.BytesIO()
+    parts = {name: np.frombuffer(getattr(surface, name), np.uint8) for name in _IN_FILE}
+    np.savez_compressed(buffer, **parts)
+    return buffer.getvalue()
+
+
+def _no_files(name: str) -> bytes:
+    raise FileNotFoundError(name)
+
+
+def figure_from_dict(
+    payload: Mapping[str, Any], read_file: Callable[[str], bytes] = _no_files
+) -> PhotoFigure:
+    """The figure of a ``figure_to_dict``, with what ``read_file`` gives for its files.
+
+    Raises ``ValueError`` if it is not a whole one, or a file of it cannot be read.
+    """
 
     try:
         scene = payload["scene"]
@@ -55,13 +105,33 @@ def figure_from_dict(payload: Mapping[str, Any]) -> PhotoFigure:
         return _made(
             PhotoFigure,
             payload,
-            scene=_made(PhotoScene, scene, atoms=atoms, sources=sources),
+            scene=_made(
+                PhotoScene,
+                scene,
+                atoms=atoms,
+                sources=sources,
+                surfaces=tuple(
+                    _read_surface(surface, read_file) for surface in scene.get("surfaces", ())
+                ),
+            ),
             edits=_read_edits(payload["edits"]),
             camera=_made(PhotoCamera, payload["camera"]),
             first_camera=_made(PhotoCamera, payload["first_camera"]),
         )
+    except OSError as exc:
+        raise ValueError("the file of one of its isosurfaces is missing") from exc
     except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
         raise ValueError("the figure is damaged") from exc
+
+
+def _read_surface(payload: Mapping[str, Any], read_file: Callable[[str], bytes]) -> PhotoSurface:
+    written = read_file(payload["file"])
+    try:
+        with np.load(io.BytesIO(written), allow_pickle=False) as file:
+            parts = {name: file[name].tobytes() for name in _IN_FILE}
+    except (EOFError, BadZipFile, zlib.error) as exc:
+        raise ValueError("a file of the figure is damaged") from exc
+    return _made(PhotoSurface, payload, **parts)
 
 
 def read_sources(payload: Mapping[str, Any]) -> tuple[PhotoSource, ...]:
@@ -130,6 +200,7 @@ def _atoms(scene: PhotoScene) -> dict[str, Any]:
         "position": [_json(tuple(map(float, atom.position))) for atom in scene.atoms],
         "partner": [atom.partner for atom in scene.atoms],
         "moved": [_json(atom.moved) for atom in scene.atoms],
+        "spin": [_json(atom.spin) for atom in scene.atoms],
     }
 
 
@@ -138,7 +209,8 @@ def _read_atoms(payload: Mapping[str, Any]) -> tuple[PhotoAtom, ...]:
     if min(payload["look"], default=0) < 0:
         # Python would count from the end, and give an atom another's look.
         raise ValueError("an atom has no look")
-    columns = (payload[name] for name in ("look", "key", "position", "partner", "moved"))
+    columns = [payload[name] for name in ("look", "key", "position", "partner", "moved")]
+    columns.append(payload.get("spin", [None] * len(payload["look"])))
     return tuple(
         _made(
             PhotoAtom,
@@ -148,8 +220,9 @@ def _read_atoms(payload: Mapping[str, Any]) -> tuple[PhotoAtom, ...]:
             position=_tuples(position),
             partner=partner,
             moved=moved,
+            spin=_tuples(spin),
         )
-        for look, key, position, partner, moved in zip(*columns, strict=True)
+        for look, key, position, partner, moved, spin in zip(*columns, strict=True)
     )
 
 
@@ -163,7 +236,7 @@ def _read_pairs(payload: Any, key: Callable[[Any], Any], value: Callable[[Any], 
     return {key(first): value(second) for first, second in payload}
 
 
-_EDIT_MAPS = ("groups", "atoms", "bonds")
+_EDIT_MAPS = ("groups", "atoms", "bonds", "surfaces")
 
 
 def _edits(edits: PhotoEdits) -> dict[str, Any]:
@@ -182,6 +255,7 @@ def _edits(edits: PhotoEdits) -> dict[str, Any]:
 def _read_edits(payload: Mapping[str, Any]) -> PhotoEdits:
     notes = payload.get("notes", {})
     legend = notes.get("legend", {})
+    spins = payload.get("spins", {})
 
     def styles(kind: type[_T]) -> Callable[[Any], _T]:
         return lambda style: _made(kind, style)
@@ -196,6 +270,8 @@ def _read_edits(payload: Mapping[str, Any]) -> PhotoEdits:
         groups=_read_pairs(payload.get("groups", []), str, styles(AtomStyle)),
         atoms=_read_pairs(payload.get("atoms", []), _key, styles(AtomStyle)),
         bonds=_read_pairs(payload.get("bonds", []), _tuples, styles(BondStyle)),
+        surfaces=_read_pairs(payload.get("surfaces", []), int, styles(SurfaceStyle)),
+        spins=_made(SpinStyle, spins, left_out=frozenset(spins.get("left_out", []))),
         hidden_atoms=frozenset(map(_key, payload.get("hidden_atoms", []))),
         hidden_bonds=frozenset(
             (_key(first), _key(second)) for first, second in payload.get("hidden_bonds", [])

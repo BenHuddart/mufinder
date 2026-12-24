@@ -28,6 +28,7 @@ from mufinder.science.lattice import (
 )
 from mufinder.science.photo_contents import bonds_of, home_cells, shown_atoms
 from mufinder.science.photo_scene import undistorted_atoms
+from mufinder.science.photo_surfaces import in_cell
 
 #: How far an atom may have moved, in Å, and still be taken for the same one. It is less
 #: than the shortest distance between neighbours, apart from hydrogen's.
@@ -41,11 +42,13 @@ class NewAtoms:
     """What a structure's atoms are now: their looks, at their places, in its order.
 
     A look's name does not matter, and its colour and radius only where no atom of its
-    symbol was in the scene before.
+    symbol was in the scene before. With ``spins``, the atoms take the looks' spins, else
+    those from before keep theirs.
     """
 
     looks: tuple[PhotoAtom, ...]
     cell: tuple[Vector, Vector, Vector]
+    spins: bool = False
 
 
 def matched_atoms(before: Sequence[PhotoAtom], now: NewAtoms) -> list[int | None]:
@@ -113,7 +116,8 @@ def with_structure(
             if row is None
             else _nearest(like.position, cartesian_to_fractional(look.position, now.cell), now.cell)
         )
-        atoms.append(replace(like, position=place, key=key))
+        spin = look.spin if now.spins or row is None else like.spin
+        atoms.append(replace(like, position=place, key=key, spin=spin))
     rest = [atom for atom in scene.atoms if atom.key.name not in renamed]
     if now.cell != scene.cell:
         # The others stay at the same place of the cell.
@@ -122,6 +126,9 @@ def with_structure(
             replace(atom, position=(float(x), float(y), float(z)))
             for atom, (x, y, z) in zip(rest, moved, strict=True)
         ]
+        scene = replace(
+            scene, surfaces=tuple(in_cell(s, scene.cell, now.cell) for s in scene.surfaces)
+        )
     return (
         replace(scene, atoms=(*atoms, *rest), cell=now.cell),
         tuple(atom.key.name for atom in atoms),

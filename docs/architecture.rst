@@ -660,6 +660,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.domain.photos``, ``mufinder.science.photo_scene``,
        ``mufinder.app.photo_renderer``, ``mufinder.app.photo_canvas``,
        ``mufinder.app.photo_mode_dialog``, ``mufinder.app.photo_style_panel``,
+       ``mufinder.app.photo_spin_panel``, ``mufinder.app.photo_surface_panel``,
+       ``mufinder.science.photo_spins``, ``mufinder.science.photo_surfaces``,
        ``mufinder.services.photo_editing``, ``mufinder.science.photo_contents``,
        ``mufinder.domain.figure_text``, ``mufinder.science.photo_labels``,
        ``mufinder.app.photo_notes``, ``mufinder.app.photo_text_panel``,
@@ -680,7 +682,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``PhotoNotes`` in the edits is the figure's text: ``figure_text.text_runs`` reads its
        markup, ``photo_labels.drawn_notes`` settles what the legend and labels say, and
        ``photo_notes`` paints them as vectors, in mm.
-       ``PhotoStylePanel`` and ``PhotoTextPanel`` are the controls for the edits. ``PhotoRenderer`` draws
+       ``photo_spins`` makes the arrows of the atoms' moments. ``photo_surfaces`` holds and
+       checks isosurface meshes: a viewer hands over those that ``set_isosurfaces`` was given a
+       ``name`` for.
+       ``PhotoStylePanel``, ``PhotoTextPanel``, ``PhotoSpinPanel`` and ``PhotoSurfacePanel`` are
+       the controls for the edits. ``PhotoRenderer`` draws
        the drawing off screen to a transparent image of any size; ``PhotoCanvas``
        lays the image and the axis triad out on the page, for the screen and for
        export, and holds the selection; ``photo_export`` writes the page as PDF, SVG, PNG or
@@ -694,8 +700,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``PAGE_ROUTE_PROPERTY``. ``PhotoScene.sources`` are the records the atoms were copied
        from: a viewer's page names them with ``sources`` in ``set_structure`` and
        ``set_point_overlays``, ``services.photo_sources`` links, checks and updates them, and
-       ``science.photo_update`` matches the atoms. Thumbnails are files in ``photos/<id>/``, which
-       only ``services.photos`` writes and deletes.
+       ``science.photo_update`` matches the atoms. Thumbnails and the points of isosurfaces are
+       files in ``photos/<id>/``, which only ``services.photos`` writes and deletes.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):
        each viewer registered with ``hold_viewer`` is shut down once, when the

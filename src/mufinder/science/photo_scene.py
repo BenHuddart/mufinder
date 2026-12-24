@@ -27,6 +27,8 @@ from mufinder.domain.photos import (
     pair_of,
 )
 from mufinder.science.lattice import cartesian_to_fractional, nearest_image_cartesian_delta
+from mufinder.science.photo_spins import spin_arrows
+from mufinder.science.photo_surfaces import boundary_corners, drawn_surfaces
 from mufinder.science.photo_contents import BOND_REACH, bonded_rows, bonds_of, shown_atoms
 
 #: The share of the page a fitted structure fills along its tighter side.
@@ -97,6 +99,8 @@ def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
         boundary=edits.boundary,
         across=edits.across,
         endless=endless,
+        arrows=spin_arrows(scene, edits, atoms),
+        surfaces=drawn_surfaces(scene, edits),
     )
 
 
@@ -210,6 +214,7 @@ def undistorted_atoms(
                 undistorted=True,
                 partner=None if partner is None else partner.key.name,
                 moved=moved,
+                spin=None,
             )
         )
     return atoms
@@ -417,6 +422,14 @@ def _extent(
         ) @ np.asarray(scene.cell, dtype=float)
         points = np.vstack([points, corners])
         radii = np.concatenate([radii, np.full(len(corners), cell_radius)])
+    if scene.arrows:
+        ends = np.array([end for arrow in scene.arrows for end in (arrow.start, arrow.end)])
+        points = np.vstack([points, ends])
+        radii = np.concatenate([radii, np.repeat([a.head_radius for a in scene.arrows], 2)])
+    if scene.surfaces:
+        corners = boundary_corners(scene.cell, scene.boundary)
+        points = np.vstack([points, corners])
+        radii = np.concatenate([radii, np.zeros(len(corners))])
     across = points @ np.column_stack([right, up])
     low = (across - radii[:, None]).min(axis=0)
     high = (across + radii[:, None]).max(axis=0)

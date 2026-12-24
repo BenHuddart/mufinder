@@ -21,6 +21,7 @@ from mufinder.app.theme import SPACING
 from mufinder.app.workflow_table_utils import table_natural_width
 from mufinder.domain.models import Structure
 from mufinder.domain.photos import AtomKey, PhotoAtom
+from mufinder.science.photo_surfaces import surface_arrays
 from mufinder.science.relaxation_analysis import RelaxedMuonSite
 from tests.support.structures import host_structure
 
@@ -285,6 +286,30 @@ def test_relaxation_clustering_split_stops_rebalancing_once_the_user_drags_it(qa
         assert plot_pane < summary_pane
     finally:
         dialog.close()
+
+
+def test_photo_mode_gets_the_spins_and_the_surfaces_that_have_a_name(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    structure = host_structure(lattice=4.0, species=("Fe", "O"))
+    structure.properties["atomic_spins"] = [-2.0, 0.0]
+    viewer.set_structure(structure)
+    square = {"vertices": [[0, 0, 1], [4, 0, 1], [4, 4, 1]], "faces": [[0, 1, 2]], "alpha": 0.3}
+    viewer.set_isosurfaces([{**square, "color": "#ff0000", "name": "Isosurface 1"}, square])
+
+    scene = viewer.photo_scene()
+
+    assert [atom.spin for atom in scene.atoms] == [(0.0, 0.0, -2.0), None]
+    assert scene.show_spins
+    (surface,) = scene.surfaces
+    assert (surface.name, surface.color, surface.opacity) == ("Isosurface 1", (1.0, 0.0, 0.0), 0.3)
+    assert surface_arrays(surface)[0].tolist() == square["vertices"]
+    viewer._show_spins.setChecked(False)
+    assert not viewer.photo_scene().show_spins
+
+    structure.properties["atomic_spins"] = [float("nan"), 1.0]
+    viewer.set_structure(structure)
+    assert [atom.spin for atom in viewer.photo_scene().atoms] == [None, (0.0, 0.0, 1.0)]
+    viewer.close()
 
 
 def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monkeypatch) -> None:
