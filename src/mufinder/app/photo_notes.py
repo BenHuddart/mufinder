@@ -93,7 +93,7 @@ def figure_font(family: str, pixels: int, *, italic: bool = False, bold: bool = 
     font = QFont([family, *_DEFAULT_FONTS] if family else _DEFAULT_FONTS)
     font.setStyleHint(QFont.StyleHint.SansSerif)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-    font.setPixelSize(max(pixels, 1))
+    font.setPixelSize(pixels)
     font.setItalic(italic)
     font.setBold(bold)
     return font
