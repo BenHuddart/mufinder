@@ -10,8 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QMarginsF, QRectF, QSize, QSizeF, Qt
-from PySide6.QtGui import QColor, QPageSize, QPainter, QPdfWriter
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSaveFile, QSize, QSizeF, Qt
+from PySide6.QtGui import QColor, QImage, QImageWriter, QPageSize, QPainter, QPdfWriter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -81,21 +81,53 @@ def write_figure(
             "in memory. Choose a lower resolution or a smaller page"
         )
     paper = QColor(PAPER_COLOURS.paper) if export.white else None
-    if export.fmt not in _VECTOR:
-        image = canvas.figure_image(export.dpi, paper=paper, progress=progress)
-        if not image.save(str(path), export.fmt.name):
-            raise OSError("the image could not be written")
-        return
     # Drawn first, so that nothing is written if this is cancelled or fails.
-    structure = canvas.structure_image(export.dpi / MM_PER_INCH, progress)
-    if export.fmt is PDF_FORMAT:
-        device, per_mm = _pdf(path, canvas.page_mm()), _PDF_DPI / MM_PER_INCH
+    if export.fmt in _VECTOR:
+        image = canvas.structure_image(export.dpi / MM_PER_INCH, progress)
     else:
-        device, per_mm = _svg(path, canvas.page_mm()), 1.0
-    # Qt opens the file itself and tells of a failure only by not painting.
+        image = canvas.figure_image(export.dpi, paper=paper, progress=progress)
+    # Made in memory first: Qt's writers do not tell of a disk that fills up part of the way.
+    made = QBuffer()
+    made.open(QIODevice.OpenModeFlag.ReadWrite)
+    if export.fmt in _VECTOR:
+        written = _write_vectors(canvas, made, path.stem, export, image, paper)
+    else:
+        writer = QImageWriter(made, export.fmt.name.lower().encode())
+        if export.fmt is TIFF_FORMAT:
+            writer.setCompression(_TIFF_LZW)
+        written = writer.write(image)
+    if not written:
+        raise OSError("the figure could not be made")
+    # An earlier file is replaced only once all of the new one is on the disk.
+    file = QSaveFile(str(path))
+    if not file.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(file.errorString())
+    whole = file.write(made.data()) == made.size() and file.flush()
+    if not whole:
+        file.cancelWriting()
+        file.commit()
+        raise OSError("not all of the file could be written. The disk may be full")
+    if not file.commit():
+        raise OSError(file.errorString())
+
+
+def _write_vectors(
+    canvas: PhotoCanvas,
+    file: QIODevice,
+    title: str,
+    export: FigureExport,
+    structure: QImage,
+    paper: QColor | None,
+) -> bool:
+    """Write a PDF or SVG into ``file``. Whether it could be painted."""
+
+    if export.fmt is PDF_FORMAT:
+        device, per_mm = _pdf(file, title, canvas.page_mm()), _PDF_DPI / MM_PER_INCH
+    else:
+        device, per_mm = _svg(file, title, canvas.page_mm()), 1.0
     painter = QPainter()
     if not painter.begin(device):
-        raise OSError("the file could not be opened for writing")
+        return False
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     painter.setRenderHint(QPainter.RenderHint.LosslessImageRendering)
@@ -105,17 +137,18 @@ def write_figure(
         painter.fillRect(page, paper)
     painter.drawImage(page, structure)
     canvas.paint_over_structure(painter, export.dpi / MM_PER_INCH)
-    if not painter.end():
-        raise OSError("the file could not be written")
+    return painter.end()
 
 
 _PDF_DPI = 1200
+#: Qt's number for compression that loses nothing and that every reader knows.
+_TIFF_LZW = 1
 
 
-def _pdf(path: Path, page_mm: tuple[float, float]) -> QPdfWriter:
-    writer = QPdfWriter(str(path))
+def _pdf(file: QIODevice, title: str, page_mm: tuple[float, float]) -> QPdfWriter:
+    writer = QPdfWriter(file)
     writer.setCreator("MuFinder")
-    writer.setTitle(path.stem)
+    writer.setTitle(title)
     writer.setResolution(_PDF_DPI)
     writer.setPageSize(
         QPageSize(
@@ -129,12 +162,12 @@ def _pdf(path: Path, page_mm: tuple[float, float]) -> QPdfWriter:
     return writer
 
 
-def _svg(path: Path, page_mm: tuple[float, float]):
+def _svg(file: QIODevice, title: str, page_mm: tuple[float, float]):
     from PySide6.QtSvg import QSvgGenerator
 
     generator = QSvgGenerator()
-    generator.setFileName(str(path))
-    generator.setTitle(path.stem)
+    generator.setOutputDevice(file)
+    generator.setTitle(title)
     generator.setDescription("Made with MuFinder")
     generator.setResolution(round(_SVG_UNITS * MM_PER_INCH))
     width, height = page_mm
@@ -242,6 +275,8 @@ def export_figure(
 
     def progress(done: int, of: int) -> None:
         waiting.setMaximum(of)
+        # From the first piece on. A figure drawn in one tells of no progress and shows none.
+        waiting.show()
         # This also lets Cancel be pressed.
         waiting.setValue(done)
         if waiting.wasCanceled():

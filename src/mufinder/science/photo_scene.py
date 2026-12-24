@@ -11,6 +11,7 @@ from ase.data import atomic_numbers, covalent_radii
 import numpy as np
 
 from mufinder.domain.photos import (
+    MM_PER_PT,
     AtomKey,
     AtomStyle,
     BondStyle,
@@ -387,14 +388,21 @@ def extent_mm(
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """How far ``scene`` reaches left and right of the page's centre, and below and above it."""
 
-    low, high, _depth = _extent(camera, scene)
+    # The cell's edges have a width on the page, whatever the zoom.
+    line_mm = scene.cell_line_pt * MM_PER_PT if scene.show_cell else 0.0
+    low, high, _depth = _extent(camera, scene, 0.5 * line_mm / camera.mm_per_ang)
     centre = np.asarray(camera.focus) @ np.column_stack(view_axes(camera))
     (left, below), (right, above) = ((side - centre) * camera.mm_per_ang for side in (low, high))
     return (float(left), float(right)), (float(below), float(above))
 
 
-def _extent(camera: PhotoCamera, scene: PhotoDrawing) -> tuple[np.ndarray, np.ndarray, float]:
-    """The least and greatest reach right and up of ``scene``, and its middle's depth, in Å."""
+def _extent(
+    camera: PhotoCamera, scene: PhotoDrawing, cell_radius: float = 0.0
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """The least and greatest reach right and up of ``scene``, and its middle's depth, in Å.
+
+    The cell's edges are ``cell_radius`` thick, from their middle.
+    """
 
     right, up = view_axes(camera)
     points = np.array([atom.position for atom in scene.atoms], dtype=float).reshape(-1, 3)
@@ -408,7 +416,7 @@ def _extent(camera: PhotoCamera, scene: PhotoDrawing) -> tuple[np.ndarray, np.nd
             [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], dtype=float
         ) @ np.asarray(scene.cell, dtype=float)
         points = np.vstack([points, corners])
-        radii = np.concatenate([radii, np.zeros(len(corners))])
+        radii = np.concatenate([radii, np.full(len(corners), cell_radius)])
     across = points @ np.column_stack([right, up])
     low = (across - radii[:, None]).min(axis=0)
     high = (across + radii[:, None]).max(axis=0)

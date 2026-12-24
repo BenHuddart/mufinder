@@ -26,7 +26,7 @@ from mufinder.app.structure_meshes import (
     sphere_resolution,
 )
 from mufinder.app.theme import PAPER_COLOURS
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.domain.photos import MM_PER_PT, PhotoAtom, PhotoCamera, PhotoDrawing
 from mufinder.science.photo_scene import view_axes
 
 _MULTISAMPLES = 8
@@ -34,7 +34,6 @@ _MULTISAMPLES = 8
 #: smoothed edges, a tile of this size takes 270 MB of graphics memory.
 _LARGEST_WINDOW_PX = 4096
 _TILE_PX = 2048
-_MM_PER_PT = 25.4 / 72.0
 _MATT = {"ambient": 0.74, "diffuse": 0.22, "specular": 0.0}
 _GLOSSY = {"ambient": 0.55, "diffuse": 0.55, "specular": 0.6, "specular_power": 40.0}
 
@@ -282,7 +281,7 @@ class PhotoRenderer:
             self._cell_actor = None
         if not self._scene.show_cell:
             return
-        radius = 0.5 * self._scene.cell_line_pt * _MM_PER_PT / mm_per_ang
+        radius = 0.5 * self._scene.cell_line_pt * MM_PER_PT / mm_per_ang
         edges = build_pyvista_unit_cell_mesh(pv, np.asarray(self._scene.cell))
         corners = np.unique(np.asarray(edges.points), axis=0)
         balls = build_pyvista_atom_glyph_mesh(

@@ -156,3 +156,40 @@ def test_leaving_the_dialog_or_the_file_name_exports_nothing(
     monkeypatch.setattr(PhotoExportDialog, "choice", lambda _self: replace(last, dpi=1200))
     assert export_figure(canvas, canvas, last) == last
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("fmt", [PDF_FORMAT, SVG_FORMAT, PNG_FORMAT, TIFF_FORMAT])
+def test_a_disk_that_fills_up_is_told_of_and_keeps_the_earlier_file(
+    canvas, answers, tmp_path, monkeypatch, fmt
+) -> None:
+    path = tmp_path / f"sites{fmt.suffix}"
+    path.write_bytes(b"before")
+
+    class _FullDisk(photo_export.QSaveFile):
+        def write(self, data) -> int:
+            # Qt says how much was written, and gives no error.
+            return super().write(data.first(data.size() // 2))
+
+    monkeypatch.setattr(photo_export, "QSaveFile", _FullDisk)
+    export_figure(canvas, canvas, FigureExport(fmt, 300))
+    ((kind, _text),) = answers
+    assert kind == "warning"
+    assert path.read_bytes() == b"before"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_progress_shows_at_once_when_a_figure_is_drawn_in_pieces(
+    canvas, answers, monkeypatch
+) -> None:
+    showing = []
+
+    def draw(_canvas, _path, _choice, progress) -> None:
+        for done in range(3):
+            progress(done, 2)
+            (dialog,) = canvas.findChildren(photo_export.QProgressDialog)
+            showing.append(dialog.isVisible())
+
+    monkeypatch.setattr(photo_export, "write_figure", draw)
+    canvas.show()
+    export_figure(canvas, canvas, FigureExport(PNG_FORMAT, 300))
+    assert showing == [True] * 3

@@ -24,10 +24,9 @@ from PySide6.QtGui import (
 
 from mufinder.app.theme import PAPER_COLOURS
 from mufinder.domain.figure_text import text_runs
-from mufinder.domain.photos import DrawnNotes, LegendEntry, Vector
+from mufinder.domain.photos import MM_PER_PT, DrawnNotes, LegendEntry, Vector
 
 MM_PER_INCH = 25.4
-MM_PER_PT = MM_PER_INCH / 72.0
 
 _DEFAULT_FONTS = ["Arial", "Helvetica", "Liberation Sans"]
 #: The size a font is laid out at, before scaling: large, so that nothing is rounded.

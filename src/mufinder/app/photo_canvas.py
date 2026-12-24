@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.photo_notes import (
     MM_PER_INCH,
-    MM_PER_PT,
     FigureText,
     LegendDrawing,
     aligned,
@@ -44,6 +43,7 @@ from mufinder.app.photo_notes import (
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.theme import PAPER_COLOURS, current_palette
 from mufinder.domain.photos import (
+    MM_PER_PT,
     AtomKey,
     AtomPair,
     DrawnLabel,
@@ -529,6 +529,8 @@ class PhotoCanvas(QGraphicsView):
         triad = self._triad.pos() - page.topLeft()
         self._camera = moved(self._camera, middle.x() - centre.x(), centre.y() - middle.y())
         self._set_page(width, height)
+        # Axes that are hidden did not count, and may be too large for the page now.
+        self._triad.set_side(self._triad.side)
         self._triad.setPos(triad)
         self._place_notes()
         for item, corner in zip(notes, corners, strict=True):
@@ -555,20 +557,15 @@ class PhotoCanvas(QGraphicsView):
         """The whole page at ``dpi``, on ``paper`` of a colour or a transparent background."""
 
         px_per_mm = dpi / MM_PER_INCH
-        image = QImage(
-            max(round(self._page.width() * px_per_mm), 1),
-            max(round(self._page.height() * px_per_mm), 1),
-            QImage.Format.Format_ARGB32_Premultiplied,
-        )
-        if image.isNull():
-            raise ValueError("there is not enough memory for an image this large")
-        image.fill(paper or QColor(Qt.GlobalColor.transparent))
+        # The structure's own image is painted on, as a second one could take 800 MB.
+        image = self.structure_image(px_per_mm, progress)
         painter = QPainter(image)
+        if paper is not None:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOver)
+            painter.fillRect(image.rect(), paper)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        # Pixel for pixel: a page is rarely a whole number of pixels, and stretching the
-        # image over the fraction would repeat a row or a column of it.
-        painter.drawImage(0, 0, self.structure_image(px_per_mm, progress))
         painter.scale(px_per_mm, px_per_mm)
         self.paint_over_structure(painter, px_per_mm)
         painter.end()
