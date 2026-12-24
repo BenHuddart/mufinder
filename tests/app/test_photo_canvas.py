@@ -179,11 +179,12 @@ def test_a_page_too_small_for_the_axes_shrinks_them(canvas) -> None:
 
 def test_the_image_on_the_screen_has_a_size_limit(canvas, renderer) -> None:
     canvas.set_page_zoom(16.0)
-    QTest.qWait(200)
-    canvas.set_page_mm(400.0, 400.0)
-    QTest.qWait(200)
+    canvas._sharpen()
+    canvas.set_page_mm(400.0, 20.0)
+    QApplication.processEvents()
 
-    assert max(max(width, height) for _, width, height, _ in renderer.scene_images) <= 4096
+    assert renderer.scene_images[-1][1] == 4096
+    assert max(width for _, width, _, _ in renderer.scene_images) <= 4096
     assert canvas.figure_image(300.0).width() == 4724
 
 
