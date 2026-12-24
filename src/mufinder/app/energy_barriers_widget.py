@@ -1903,7 +1903,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = AtomicStructureViewer()
         viewer.setAccessibleName("Hop viewer")
         viewer.set_compact_chrome(True)
-        viewer.set_interaction_hint_as_tooltip(True)
         viewer.add_control_widget(self._clip_to_hop_check)
         viewer.add_control_widget(self._popout_viewer_button)
         # After Pop out, so Clip and Pop out keep the first line at the smallest

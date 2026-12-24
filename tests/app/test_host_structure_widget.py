@@ -507,9 +507,7 @@ def test_host_structure_widget_renders_spin_column_and_viewer(qapp) -> None:
     assert widget._atom_table.verticalHeaderItem(1).text() == "2"
     assert widget._atom_table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
     assert widget._viewer._atoms is not None
-    assert "Right drag: rotate" in widget._viewer._interaction_hint.text()
-    assert "Middle drag: pan" in widget._viewer._interaction_hint.text()
-    assert widget._viewer._selection_label.text() == "Selected atom: -"
+    assert widget._viewer._selection_label.text() == "Click an atom to select it"
     assert widget._viewer._show_spins.isChecked()
     assert not widget._viewer._show_bonds.isChecked()
     assert widget._supercell_button.isEnabled()

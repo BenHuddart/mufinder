@@ -11,7 +11,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QPushButton, QWidget
+from PySide6.QtWidgets import QAbstractButton, QCheckBox, QWidget
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
@@ -72,28 +72,33 @@ def test_view_direction_buttons_are_named_after_their_axis(qapp) -> None:
 
 def test_controls_share_one_line_when_wide(qapp) -> None:
     viewer = _shown_viewer(qapp, 720)
+    host_control = QCheckBox("Clip")
+    viewer.add_control_widget(host_control)
+    qapp.processEvents()
 
-    assert _top_in(viewer._reset_view_button, viewer) <= _top_in(viewer._show_cell, viewer) + 4
-    assert _right_edge_in(viewer._reset_view_button, viewer) == viewer.width()
+    # The toggles, the orientation buttons, a page's own control, then the help icon.
+    line = (viewer._show_cell, viewer._reset_view_button, host_control, viewer._mouse_help_button)
+    middles = [_top_in(control, viewer) + control.height() / 2 for control in line]
+    assert max(middles) - min(middles) <= 4
+    lefts = [control.mapTo(viewer, QPoint(0, 0)).x() for control in line]
+    assert lefts == sorted(lefts)
+    assert viewer._mouse_help_button.accessibleName() == "About the mouse controls"
+    assert "Right-drag to rotate" in viewer._mouse_help_button.help_text()
     viewer.close()
 
 
 def test_controls_wrap_onto_a_second_line_instead_of_clipping_when_narrow(qapp) -> None:
     viewer = _shown_viewer(qapp, _NARROW_VIEWER_WIDTH)
 
-    for control in viewer.findChildren(QPushButton) + [
-        viewer._show_cell,
-        viewer._show_bonds,
-        viewer._show_spins,
-    ]:
+    for control in viewer.findChildren(QAbstractButton):
         if control.isVisibleTo(viewer):
             assert _right_edge_in(control, viewer) <= viewer.width(), (
                 f"{control.text()!r} is clipped"
             )
     assert _top_in(viewer._reset_view_button, viewer) > _top_in(viewer._show_cell, viewer) + 10
-    # The second control line pushes the hint and the 3D canvas down rather than overlapping them.
+    # The second control line pushes the 3D canvas down rather than overlapping it.
     assert (
-        _top_in(viewer._interaction_hint, viewer)
+        _top_in(viewer._canvas, viewer)
         >= _top_in(viewer._reset_view_button, viewer) + viewer._reset_view_button.height()
     )
     viewer.close()
@@ -119,7 +124,7 @@ def test_long_selection_text_elides_instead_of_widening_the_viewer(qapp) -> None
     viewer.close()
 
 
-def test_compact_chrome_hides_the_hint_and_selection_lines_only(qapp) -> None:
+def test_compact_chrome_hides_the_status_line_only(qapp) -> None:
     viewer = AtomicStructureViewer()
     viewer.set_compact_chrome(True)
     viewer.set_structure(host_structure(lattice=4.0, species=("Fe", "O")))
@@ -128,7 +133,6 @@ def test_compact_chrome_hides_the_hint_and_selection_lines_only(qapp) -> None:
     for _ in range(3):
         qapp.processEvents()
 
-    assert viewer._interaction_hint.isHidden()
     assert viewer._selection_label.isHidden()
     for control in (
         viewer._show_cell,
@@ -136,29 +140,48 @@ def test_compact_chrome_hides_the_hint_and_selection_lines_only(qapp) -> None:
         viewer._show_spins,
         viewer._view_x_button,
         viewer._reset_view_button,
+        viewer._mouse_help_button,
     ):
         assert control.isVisible()
-    # Selecting still works and resizing still lays the viewer out; the lines stay hidden.
+    # Selecting still works and resizing still lays the viewer out; the line stays hidden.
     viewer.select_atom(1)
     assert viewer.selected_atom_indices() == (1,)
     viewer.resize(720, 480)
     qapp.processEvents()
-    assert viewer._interaction_hint.isHidden()
     assert viewer._selection_label.isHidden()
 
     viewer.set_compact_chrome(False)
     qapp.processEvents()
-    assert viewer._interaction_hint.isVisible()
     assert viewer._selection_label.isVisible()
     assert "#2 O" in viewer._selection_label.text()
     viewer.close()
 
 
-def test_a_viewer_shows_its_hint_and_selection_lines_by_default(qapp) -> None:
-    viewer = _shown_viewer(qapp, 720)
+def test_the_status_line_invites_a_selection_then_describes_it(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    qapp.processEvents()
+    label = viewer._selection_label
+    height = label.height()
 
-    assert viewer._interaction_hint.isVisible()
-    assert viewer._selection_label.isVisible()
+    # Nothing to click yet; the line keeps its room, so the view never jumps.
+    assert label.isVisible()
+    assert label.text() == ""
+
+    viewer.set_structure(host_structure(lattice=4.0, species=("Fe", "O")))
+    assert (label.text(), label.toolTip()) == ("Click an atom to select it", "")
+    assert label.objectName() == "hintText"
+
+    viewer.select_atom(1)
+    assert "#2 O" in label.text()
+    assert label.objectName() != "hintText"
+
+    viewer.select_atom(None)
+    assert label.objectName() == "hintText"
+
+    viewer.set_structure(None)
+    assert label.text() == ""
+    assert label.height() == height
     viewer.close()
 
 

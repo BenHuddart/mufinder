@@ -15,8 +15,9 @@ that workflow adds to it and links here.
 .. figure:: ../_generated/screenshots/fe_host_structure.webp
    :alt: The Host Structure page with bcc Fe loaded: the viewer on the right
          shows the cell looking along a, with parallel spin arrows on both
-         atoms, the Cell, Bonds and Spins toggles and the Along a, b, c and
-         Reset View buttons above it, and the axis triad at its bottom left.
+         atoms, the Cell, Bonds and Spins buttons, the a, b, c and Reset view
+         buttons and the help icon above it, and the axis triad at its bottom
+         left.
 
    The viewer on the ``Host Structure`` panel with the bcc Fe host of
    :doc:`/user_guide/examples/fe`, looking along a with ``Spins`` on.
@@ -24,19 +25,22 @@ that workflow adds to it and links here.
 The controls
 ------------
 
-The controls sit above the view:
+The controls sit in one row above the view. ``Cell``, ``Bonds`` and ``Spins``
+are on/off buttons, tinted while they are on:
 
 - ``Cell`` shows the unit-cell outline. It is on by default.
 - ``Bonds`` shows bonds between neighbouring atoms (see `What the viewer
   draws`_). It is off by default.
 - ``Spins`` shows the spin arrows (see `Spins`_).
-- ``Along:`` ``a``, ``b`` and ``c`` turn the camera to look along that lattice
+- ``a``, ``b`` and ``c`` turn the camera to look along that lattice
   vector (their accessible names are ``Look Along a``, ``Look Along b`` and
   ``Look Along c``). In a non-orthogonal cell they follow the lattice vectors,
   not the Cartesian axes.
 - ``Reset view`` returns to the default oblique orientation and zoom.
+- The ``?`` icon, last in the row, lists the mouse actions: hover over it, or
+  click it to keep the list open. A page's own controls sit before it.
 
-A hint line under the controls lists the mouse actions:
+The mouse actions are:
 
 - left-click an atom to select it;
 - ``Shift``-click an atom to add it to the selection or remove it;
@@ -54,7 +58,9 @@ or off to match the new structure's spins.
 The selection
 ~~~~~~~~~~~~~
 
-The line under the view describes the selection. One selected atom shows its
+The status line under the view says ``Click an atom to select it`` while nothing
+is selected, and is blank while there is no structure. With a selection it
+describes it. One selected atom shows its
 number and species label (including any suffix, such as ``H:mu``), its
 fractional position ``f`` and its Cartesian position ``r`` in Å
 (``Selected atom: #2 Co | f=(…) | r=(…) Å``). Several selected atoms
@@ -147,9 +153,9 @@ themes.
 Width
 -----
 
-The controls fit narrow panes. The display toggles and the orientation buttons
-share one line when there is room and wrap onto two when there is not, and the
-hint line wraps too. The viewer needs about 300 px of width, so a plot beside it
+The controls fit narrow panes. They share one line when there is room and wrap
+onto more when there is not. The compact form on the :doc:`/user_guide/project_home`
+and :doc:`/user_guide/energy_barriers` pages has no status line. The viewer needs about 300 px of width, so a plot beside it
 in an analysis dialog keeps the width it needs. A page can ask for more: the
 ``Host Structure`` panel keeps its viewer at least 380 px wide.
 

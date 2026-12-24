@@ -2,7 +2,8 @@
 
 ``help_button`` makes the icon. Hovering shows its text as a tooltip; clicking
 it, or Space or Enter while it has keyboard focus, opens the same text in a
-small bubble (``HelpBubble``) anchored under the icon. The bubble is a popup:
+small bubble (``HelpBubble``) anchored under the icon. In a dialog with a default
+button Enter presses that button instead. The bubble is a popup:
 it stays until Escape, a click elsewhere or the window losing focus closes it,
 and its text can be selected and copied. Longer explanations that need a
 dialog keep their own buttons.
@@ -11,7 +12,15 @@ dialog keep their own buttons.
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QSize, Qt
-from PySide6.QtWidgets import QFrame, QLabel, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from mufinder.app.icons import icon
 from mufinder.app.theme import (
@@ -108,12 +117,22 @@ class HelpButton(QToolButton):
         self._bubble.show_below(self)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        # A tool button clicks on Space only; Enter opens the bubble too.
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        # A tool button clicks on Space only; Enter opens the bubble too, unless it is
+        # a dialog's key for its default button.
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and not self._dialog_has_a_default()
+        ):
             self.show_bubble()
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def _dialog_has_a_default(self) -> bool:
+        window = self.window()
+        return isinstance(window, QDialog) and any(
+            button.isDefault() and button.isVisible() for button in window.findChildren(QPushButton)
+        )
 
 
 def help_button(text: str, *, accessible_name: str, parent: QWidget | None = None) -> HelpButton:

@@ -1967,6 +1967,12 @@ def style_small_checked_tool_button(button: QToolButton) -> None:
     button.setObjectName("mufinderCheckedToolButton")
 
 
+def style_viewer_toggle_button(button: QToolButton) -> None:
+    """Tag a structure viewer's on/off text button: push-button size, tinted while on."""
+
+    button.setObjectName("viewerToggleButton")
+
+
 def style_phonon_animation_controls(button: QAbstractButton, status_label: QLabel) -> None:
     """Tag the phonon-animation toggle button and status label for theme styling."""
 
@@ -2218,27 +2224,6 @@ def transparent_spin_box_stylesheet() -> str:
         QSpinBox::down-button {
             background: transparent;
         }
-        """
-
-
-def magnetic_structure_builder_stylesheet() -> str:
-    """Return the stylesheet the Magnetic Structure Builder sets on itself.
-
-    The viewer's Cell, Bonds and Spins checkboxes get larger indicators and
-    tighter spacing than the page's checkboxes.
-    """
-
-    return f"""
-        QWidget#atomicViewerDisplayControls QCheckBox {{
-            background: transparent;
-            spacing: 9px;
-            padding-left: {SPACING.xs}px;
-            padding-right: {SPACING.xs}px;
-        }}
-        QWidget#atomicViewerDisplayControls QCheckBox::indicator {{
-            width: 18px;
-            height: 18px;
-        }}
         """
 
 
@@ -3379,6 +3364,21 @@ def _button_styles(p: MuFinderPalette) -> str:
     }}
     QToolButton#mufinderCheckedToolButton:hover {{
         border-color: {p.accent_hover};
+    }}
+    QToolButton#viewerToggleButton {{
+        border: 1px solid {p.border};
+        border-radius: {RADIUS.control}px;
+        padding: {SPACING.xs}px {SPACING.sm}px;
+        min-height: {_STANDARD_BUTTON_HEIGHT - 2 * SPACING.xs - 2}px;
+        max-height: {_STANDARD_BUTTON_HEIGHT - 2 * SPACING.xs - 2}px;
+        background: {p.bg_surface};
+    }}
+    QToolButton#viewerToggleButton:hover {{
+        background: {p.bg_surface_alt};
+    }}
+    QToolButton#viewerToggleButton:checked {{
+        border-color: {p.accent};
+        background: {navigator_colours(p).selected_fill};
     }}
     """
 

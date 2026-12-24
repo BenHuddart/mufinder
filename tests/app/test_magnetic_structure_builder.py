@@ -103,7 +103,6 @@ def test_builder_panel_loads_document_host_spins_and_hides_row_numbers(qapp, tmp
         assert panel._classification.text() == "Structure type: commensurate"
         assert panel._viewer._spins is not None
         assert panel._viewer._spins.shape == (2, 3)
-        assert panel._viewer._show_cell.styleSheet() == ""
         assert len(panel.model().components) == 2
         # Legacy host-spin components display concise human-readable Apply to & Moment labels.
         assert [panel._component_table.item(row, 2).text() for row in range(2)] == ["Moment"] * 2

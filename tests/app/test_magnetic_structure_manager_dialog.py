@@ -663,7 +663,6 @@ def test_manager_layout_gives_viewer_at_least_half_right_pane_height(
 
 
 def test_manager_save_as_and_new_draft_discard_behaviour(qapp, tmp_path, monkeypatch) -> None:
-    from mufinder.app import theme as theme_module
 
     _service, doc, host = _make_project(tmp_path)
     first = create_magnetic_structure(doc, name="Alpha", model=_simple_model(2.0))
@@ -687,8 +686,6 @@ def test_manager_save_as_and_new_draft_discard_behaviour(qapp, tmp_path, monkeyp
         document=doc, source_structure=host, initial_structure_id=first.id, select_mode=True
     )
     try:
-        assert dialog.styleSheet() == theme_module.magnetic_structure_builder_stylesheet()
-
         # Clean saved asset: switching rows or clicking New never prompts.
         dialog._asset_table.selectRow(1)
         assert prompts == []

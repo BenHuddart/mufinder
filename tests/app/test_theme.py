@@ -944,14 +944,6 @@ def test_feature_dialog_stylesheet_emphasises_radio_buttons_on_request(qapp) -> 
     assert "font-weight: 600;" in emphasised.split("QRadioButton {")[-1].split("}")[0]
 
 
-def test_magnetic_field_stylesheets_hold_no_colours() -> None:
-    """Set on a widget, a colour would stay behind when the theme changes."""
-
-    stylesheet = theme_module.magnetic_structure_builder_stylesheet()
-    assert "#" not in stylesheet.replace("QWidget#", "")
-    assert "color" not in stylesheet
-
-
 def test_nuclear_direction_inputs_follow_the_theme(qapp) -> None:
     previous_sheet = qapp.styleSheet()
     try:
@@ -1342,7 +1334,6 @@ def _every_stylesheet() -> list[str]:
             include_scroll_area=True, emphasised_radio_buttons=True
         ),
         theme_module.clustering_toolbar_stylesheet(),
-        theme_module.magnetic_structure_builder_stylesheet(),
     ]
 
 

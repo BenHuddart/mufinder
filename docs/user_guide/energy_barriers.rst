@@ -221,7 +221,8 @@ The viewer
   and never less than 1.5 Å, of host on each side, so a hop of 1.5 Å or more spans
   a third of the view and the nearest atoms show. The
   view widens only to keep the saddle and the band's track inside it. The hop's
-  markers are drawn over the atoms so no atom hides them. Hover over the viewer for its mouse controls. With no hops
+  markers are drawn over the atoms so no atom hides them. The ``?`` at the end of the
+  viewer's controls lists the mouse actions. With no hops
   the viewer is blank and only the card speaks.
 
   ``Clip`` (Clip to hop), ticked when the page opens, shows at full strength only the
@@ -1065,7 +1066,7 @@ the start to the nearest periodic image of the end, so the migration direction
 is clear without relaxed host distortions. When a transition state is linked, a
 diamond marker shows its symmetry-mapped position near the hop midpoint. The
 markers and the arrow are drawn over the atoms, and the camera looks across the
-hop, so both ends are in view; ``Along:`` and dragging turn the view. With a
+hop, so both ends are in view; ``a``, ``b``, ``c`` and dragging turn the view. With a
 finished band the endpoints stay marked and the muon's track through the images
 replaces the arrow, with the selected image's muon drawn over the atoms too. A hop whose
 structure cannot be shown says why in the viewer's place.

@@ -38,7 +38,6 @@ from mufinder.app.atomic_structure_viewer import (
     _viewer_background_color,
     _viewer_style,
     _viewer_style_signature,
-    _WrappingHintLabel,
 )
 from mufinder.app.host_structure_widget import HostStructureWidget
 from mufinder.app.supercell_dialog import SupercellEditorDialog
@@ -1481,7 +1480,7 @@ class TestViewerSelectionAndPicking:
         assert "#2 O" in viewer._selection_label.text()
         viewer._on_pyvista_left_button_release()
 
-        assert viewer._selection_label.text() == "Selected atom: -"
+        assert viewer._selection_label.text() == "Click an atom to select it"
         widget.close()
 
     def test_atomic_structure_viewer_shift_selection_adds_and_removes_atoms(
@@ -1574,7 +1573,7 @@ class TestViewerSelectionAndPicking:
         viewer._on_pyvista_left_button_release()
 
         assert viewer._selected_indexes == []
-        assert viewer._selection_label.text() == "Selected atom: -"
+        assert viewer._selection_label.text() == "Click an atom to select it"
         widget.close()
 
     def test_camera_state_from_vectors_round_trips_default_view(self) -> None:
@@ -1677,7 +1676,7 @@ class TestViewerSelectionAndPicking:
 
         assert picker.calls == [(9, 11, 0, "renderer")]
         assert viewer._selected_indexes == []
-        assert viewer._selection_label.text() == "Selected atom: -"
+        assert viewer._selection_label.text() == "Click an atom to select it"
         widget.close()
 
     def test_atomic_structure_viewer_pyvista_drag_does_not_trigger_click_selection(
@@ -2042,20 +2041,6 @@ class TestViewerThemeAndControls:
         assert main_plotter.render_timer.stop_calls == 1
         assert main_plotter.close_calls == 1
         widget.close()
-
-    def test_wrapping_hint_label_reports_height_for_width(self, qapp) -> None:
-        label = _WrappingHintLabel(
-            "Left click atom: select | Left click empty: clear | Right drag: rotate | Middle drag: pan | Wheel: zoom"
-        )
-        label.setWordWrap(True)
-        label.resize(220, 10)
-        label.show()
-        qapp.processEvents()
-
-        assert label.hasHeightForWidth()
-        assert label.heightForWidth(220) > label.fontMetrics().lineSpacing()
-        assert label.minimumHeight() >= label.heightForWidth(220)
-        label.close()
 
 
 class TestViewerVectorsAndLabels:
