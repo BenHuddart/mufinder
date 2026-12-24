@@ -650,6 +650,13 @@ method may be defined by two of these modules, and a pinned count may only fall.
        runs out (``WrappingRowLayout``), with the widest item as its minimum
        width. The structure viewer's toolbar and the
        Host Structure page's propagation-vector row use it.
+   * - ``mufinder.app.structure_meshes``
+     - The meshes a 3D structure view draws: atom spheres and their detail by
+       atom count, bond tubes, spin arrows, line-overlay segments and arrowheads,
+       diamonds and the cell outline. One call to a builder makes one mesh of
+       every object it is given. The caller supplies any colours, to the builder
+       or to the actor that draws the mesh, so no builder reads the theme or a
+       widget.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):
        each viewer registered with ``hold_viewer`` is shut down once, when the

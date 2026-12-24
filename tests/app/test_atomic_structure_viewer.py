@@ -814,6 +814,10 @@ class TestViewerSpinArrows:
         arrow_points = pv.Cylinder(resolution=18).n_points + pv.Cone(resolution=18).n_points
         assert mesh.n_points == 2 * arrow_points
         assert viewer._pyvista_spin_rows.tolist() == [0, 1]
+        # The first atom's spin is up and drawn blue; the second's is down and drawn red.
+        colours = mesh.point_data["spin_rgba"][:, :3]
+        assert (colours[:arrow_points] == [0x1F, 0x78, 0xB4]).all()
+        assert (colours[arrow_points:] == [0xD7, 0x30, 0x1F]).all()
 
     @pytest.mark.parametrize(
         "update",
