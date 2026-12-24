@@ -216,19 +216,19 @@ def _active(window: QWidget) -> QWidget:
 
 
 def _assert_down_walks_the_navigator(
-    window: MainWindow, rows: tuple[str, str] = ("Journal", "Host Structure")
+    window: MainWindow, rows: tuple[str, ...] = ("Journal", "Photo album", "Host Structure")
 ) -> None:
     """Down from where the user is reaches ``rows`` in turn, and each opens its page.
 
-    From the project home that is Journal, then Host Structure: the Prepare
-    heading between them is stepped over.
+    From the project home that is Journal, Photo album, then Host Structure: the
+    Prepare heading before it is stepped over.
     """
 
     view = window._project_navigator.view
     assert QApplication.focusWidget() is view
 
     walked = []
-    for _press in range(2):
+    for _press in rows:
         QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Down)
         QApplication.processEvents()
         assert view.selectionModel().selectedIndexes() == [view.currentIndex()]

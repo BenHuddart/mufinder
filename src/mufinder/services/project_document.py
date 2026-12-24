@@ -33,6 +33,7 @@ from mufinder.domain.models import (
     StoppingSite,
     Structure,
 )
+from mufinder.domain.photos import Photo
 from mufinder.domain.workflows import (
     DEFINITION_JOB_MAPPINGS as DEFINITION_JOB_MAPPINGS,
     ENCODED_ROW_KEY_STAGES,
@@ -61,6 +62,7 @@ class ProjectDocument:
     magnetic_structures: dict[UUID, SavedMagneticStructure] = field(default_factory=dict)
     magnetic_samples: dict[UUID, SavedSample] = field(default_factory=dict)
     magnetic_field_rows: dict[UUID, MagneticFieldRow] = field(default_factory=dict)
+    photos: dict[UUID, Photo] = field(default_factory=dict)
     jobs: dict[UUID, Job] = field(default_factory=dict)
     provenance: list[ProvenanceRecord] = field(default_factory=list)
     ui_state: dict[str, Any] = field(default_factory=dict)

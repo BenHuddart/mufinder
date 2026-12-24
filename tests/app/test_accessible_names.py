@@ -80,6 +80,7 @@ PAGE_ROUTES = (
     "quantum_corrections",
     "energy_barriers",
     "provenance_log",
+    "photo_album",
 )
 
 #: The census's name for the Job Dashboard tray, counted after the pages.

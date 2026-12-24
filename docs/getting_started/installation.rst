@@ -117,6 +117,8 @@ key. Each key selects the navigator entry beside it:
      - ``Energy Barriers``
    * - ``provenance_log``
      - ``Journal``
+   * - ``photo_album``
+     - ``Photo album``
 
 An unknown page name shows a warning and leaves the project home showing.
 ``--page`` without a project is a usage error, and ``mufinder --help`` lists both

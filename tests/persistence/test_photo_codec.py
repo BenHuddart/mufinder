@@ -1,0 +1,91 @@
+"""A Photo mode figure written as JSON and read back."""
+
+from __future__ import annotations
+
+from dataclasses import fields, replace
+import json
+
+import pytest
+
+from mufinder.domain.photos import (
+    AtomKey,
+    AtomStyle,
+    BondStyle,
+    PhotoEdits,
+    PhotoLabel,
+    PhotoLegend,
+    PhotoNotes,
+    pair_of,
+)
+from mufinder.persistence.photo_codec import figure_from_dict, figure_to_dict
+from tests.support.photo_fakes import photo_atom, photo_figure
+
+pytestmark = pytest.mark.unit
+
+_FE, _FAR = AtomKey("#1 Fe"), AtomKey("#2 O", (1, 0, -1))
+_RED = (1.0, 0.0, 0.0)
+_EDITS = PhotoEdits(
+    groups={"Fe": AtomStyle(radius=0.4), "O, undistorted": AtomStyle(opacity=0.5)},
+    atoms={_FAR: AtomStyle(color=_RED)},
+    bonds={("Fe", "O"): BondStyle(0.1, _RED, 2.5)},
+    hidden_atoms=frozenset({_FE, _FAR}),
+    hidden_bonds=frozenset({pair_of(_FE, _FAR)}),
+    boundary=((-0.5, 1.5), (0.0, 1.0), (0.0, 2.0)),
+    across="molecules",
+    show_undistorted=False,
+    undistorted_opacity=0.3,
+    least_move=0.2,
+    show_cell=False,
+    show_bonds=True,
+    cell_line_pt=1.5,
+    cell_color=_RED,
+    glossy=True,
+    notes=PhotoNotes(
+        font="Arial",
+        size_pt=7.0,
+        names={"Fe": "Fe^{3+}"},
+        legend=PhotoLegend(True, True, (0.1, 0.2), ("O", "Fe"), frozenset({"Marker"})),
+        labels={
+            1: PhotoLabel("(a)", (0.0, 1.0), None, 10.0, True, _RED),
+            4: PhotoLabel(None, (3.0, -2.0), _FAR, like_atom=True, arrow=True),
+        },
+    ),
+)
+
+
+def test_a_figure_comes_back_as_it_was() -> None:
+    # Each part differs from its default, so one that is not written shows.
+    for record in (_EDITS, _EDITS.notes, _EDITS.notes.legend):
+        for part in fields(record):
+            assert getattr(record, part.name) != getattr(type(record)(), part.name), part.name
+    atoms = (
+        photo_atom("Fe", (0.1, 1 / 3, 2.0), key=_FE),
+        replace(
+            photo_atom("Fe", (0.0, 0.0, 0.0), key=AtomKey("before")),
+            undistorted=True,
+            partner=_FE.name,
+            moved=0.125,
+        ),
+        photo_atom("", (1.0, 1.0, 1.0), shape="diamond", on_top=True, opacity=0.5),
+    )
+    figure = photo_figure(atoms)
+    figure = replace(figure, edits=_EDITS, show_axes=False)
+    assert figure_from_dict(json.loads(json.dumps(figure_to_dict(figure)))) == figure
+
+
+def test_a_part_not_written_takes_its_default_and_one_not_known_is_left_out() -> None:
+    payload = figure_to_dict(photo_figure())
+    payload["edits"] = {"glossy": True, "later": 1}
+    payload["later"] = {}
+    del payload["show_axes"]
+    figure = figure_from_dict(payload)
+    assert figure.edits == PhotoEdits(glossy=True)
+    assert figure.show_axes
+
+
+@pytest.mark.parametrize("missing", ["scene", "edits", "camera", "page_mm"])
+def test_a_damaged_figure_says_so(missing) -> None:
+    payload = figure_to_dict(photo_figure())
+    del payload[missing]
+    with pytest.raises(ValueError, match="the figure is damaged"):
+        figure_from_dict(payload)

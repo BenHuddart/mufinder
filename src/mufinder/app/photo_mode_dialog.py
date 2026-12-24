@@ -3,30 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QColor, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.help_bubble import help_button
 from mufinder.app.photo_canvas import PAGE_SIDES_MM, TRIAD_SIDES_MM, PhotoCanvas
 from mufinder.app.photo_export import FigureExport, export_figure
+from mufinder.app.photo_notes import MM_PER_INCH
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.photo_style_panel import PhotoStylePanel
 from mufinder.app.photo_text_panel import PhotoTextPanel
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    PAPER_COLOURS,
     SPACING,
     controls_scroll_area,
     page_margins,
@@ -35,7 +40,7 @@ from mufinder.app.theme import (
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.app.wrapping_layout import WrappingRowLayout
-from mufinder.domain.photos import PhotoCamera, PhotoLabel, PhotoScene
+from mufinder.domain.photos import PhotoCamera, PhotoFigure, PhotoLabel, PhotoScene
 from mufinder.science.photo_labels import name_of
 from mufinder.science.photo_scene import looking_along
 from mufinder.services.photo_editing import PhotoEditor
@@ -56,20 +61,51 @@ Double-click a label to change its text
 Pinch, or hold {key} and scroll, to look closer at the page"""
 
 
+#: The longest side of the picture kept of a photo, in pixels.
+_THUMBNAIL_PX = 400
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoKeeper:
+    """Where Photo mode saves a figure.
+
+    ``save`` takes its name, the figure and a small picture of it, and says whether it was
+    saved. ``name`` is the photo's, or for a new one the name to suggest. ``saved`` is the
+    figure to open, or ``None`` for a new one.
+    """
+
+    save: Callable[[str, PhotoFigure, QImage], bool]
+    name: str
+    saved: PhotoFigure | None = None
+
+
 class PhotoModeDialog(StructureViewerDialog):
-    """Lay ``scene`` out on a page, starting from ``camera``'s side, and export it."""
+    """Lay ``scene`` out on a page, starting from ``camera``'s side, to export or keep it."""
 
     def __init__(
-        self, scene: PhotoScene, camera: PhotoCamera, parent: QWidget | None = None
+        self,
+        scene: PhotoScene,
+        camera: PhotoCamera,
+        parent: QWidget | None = None,
+        *,
+        keeper: PhotoKeeper | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Photo mode")
+        self._keeper = keeper
+        saved = keeper.saved if keeper is not None else None
+        self._name = keeper.name if keeper is not None and saved is not None else None
+        self._show_name()
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self._scene = scene
         self._first_camera = camera
         renderer = self.hold_viewer(PhotoRenderer())
-        self._editor = PhotoEditor(scene)
-        self._canvas = PhotoCanvas(renderer, self._editor.drawing(), camera, _FIRST_PAGE_MM, self)
+        self._editor = PhotoEditor(scene, saved.edits if saved is not None else None)
+        page_mm = saved.page_mm if saved is not None else _FIRST_PAGE_MM
+        self._canvas = PhotoCanvas(renderer, self._editor.drawing(), camera, page_mm, self)
+        if saved is not None:
+            self._canvas.set_camera(saved.camera)
+            self._canvas.place_triad(saved.axes_side_mm, saved.axes_corner_mm)
+            self._canvas.show_triad(saved.show_axes)
         self._panel = PhotoStylePanel(self._editor, self)
         self._panel.edited.connect(self._show_edits)
         self._panel.selection_wanted.connect(self._canvas.select)
@@ -94,9 +130,12 @@ class PhotoModeDialog(StructureViewerDialog):
             self._canvas, self._delete_pressed, action="hiding atoms or removing labels"
         )
 
-        self._cell = _toggle("Cell", "Show or hide the unit-cell outline.", scene.show_cell)
-        self._bonds = _toggle("Bonds", "Show or hide nearest-neighbour bonds.", scene.show_bonds)
-        self._axes = _toggle("Axes", "Show or hide the lattice axes.", True)
+        edits = self._editor.edits
+        self._cell = _toggle("Cell", "Show or hide the unit-cell outline.", edits.show_cell)
+        self._bonds = _toggle("Bonds", "Show or hide nearest-neighbour bonds.", edits.show_bonds)
+        self._axes = _toggle(
+            "Axes", "Show or hide the lattice axes.", self._canvas.triad_is_shown()
+        )
         self._cell.clicked.connect(lambda shown: self._show_part(show_cell=shown))
         self._bonds.clicked.connect(lambda shown: self._show_part(show_bonds=shown))
         self._axes.toggled.connect(self._canvas.show_triad)
@@ -172,10 +211,19 @@ class PhotoModeDialog(StructureViewerDialog):
         self._last_export = FigureExport()
         self._export = _button("Export…", "Save the page as a PDF, SVG, PNG or TIFF file.")
         self._export.clicked.connect(self._export_figure)
-        self._close = _button("Close", "Close Photo mode. The figure is not kept.")
+        self._save = _button("Save to album", "Keep the figure in the project's Photo album.")
+        self._save.clicked.connect(self.save_to_album)
+        if keeper is None:
+            self._save.setEnabled(False)
+            self._save.setToolTip("Open a project to keep figures in its Photo album.")
+        save_keys = QShortcut(QKeySequence.StandardKey.Save, self)
+        save_keys.activated.connect(self._save.click)
+        self._close = _button("Close", "Close Photo mode.")
         self._close.clicked.connect(self.reject)
 
         self._build_layout()
+        self._show_edits()
+        self._kept = self.figure()
         undo_filter = _UndoPassesThrough(self)
         for field in self.findChildren(QLineEdit):
             field.installEventFilter(undo_filter)
@@ -219,6 +267,7 @@ class PhotoModeDialog(StructureViewerDialog):
         ):
             below.addWidget(widget)
         below.addStretch(1)
+        below.addWidget(self._save)
         below.addWidget(self._export)
         below.addWidget(self._close)
 
@@ -370,7 +419,87 @@ class PhotoModeDialog(StructureViewerDialog):
         self._axes_size.setText(f"{side:.1f}".removesuffix(".0"))
 
     def _export_figure(self) -> None:
-        self._last_export = export_figure(self, self._canvas, self._last_export)
+        self.export_figure(self)
+
+    def export_figure(self, parent: QWidget) -> None:
+        """Ask how and where to export the figure, over ``parent``."""
+
+        name = self._name or "figure"
+        self._last_export = export_figure(parent, self._canvas, self._last_export, name)
+
+    def figure(self) -> PhotoFigure:
+        """The figure as it is now."""
+
+        return PhotoFigure(
+            self._scene,
+            self._editor.edits,
+            self._canvas.camera,
+            self._first_camera,
+            self._canvas.page_mm(),
+            self._canvas.triad_side_mm(),
+            self._canvas.triad_corner_mm(),
+            self._canvas.triad_is_shown(),
+        )
+
+    def save_to_album(self) -> bool:
+        """Keep the figure, asking for a name the first time. Whether it was kept."""
+
+        if self._keeper is None:
+            return False
+        name = self._name
+        if name is None:
+            entered, accepted = workflow_table_utils.prompt_text(
+                self, "Save to album", "Name", accept_label="Save", text=self._keeper.name
+            )
+            if not accepted:
+                return False
+            name = entered.strip() or self._keeper.name
+        figure = self.figure()
+        longest = max(figure.page_mm)
+        picture = self._canvas.figure_image(
+            _THUMBNAIL_PX * MM_PER_INCH / longest, paper=QColor(PAPER_COLOURS.paper)
+        )
+        if not self._keeper.save(name, figure, picture):
+            QMessageBox.warning(self, "Photo not saved", "The project could not be saved.")
+            return False
+        self._name = name
+        self._kept = figure
+        self._show_name()
+        return True
+
+    def _show_name(self) -> None:
+        self.setWindowTitle(f"Photo mode – {self._name}" if self._name else "Photo mode")
+
+    def _may_close(self) -> bool:
+        """Ask what to do with changes not saved. Whether to close."""
+
+        if self._keeper is None or self.figure() == self._kept:
+            return True
+        answer = workflow_table_utils.confirm_choice(
+            self,
+            "Save figure",
+            "Save the figure to the Photo album?",
+            [("save", "Save"), ("discard", "Discard"), ("keep", "Keep editing")],
+            default="save",
+            escape="keep",
+            detail="Without that, the changes since it was last saved are lost."
+            if self._name
+            else "Without that, the figure is lost.",
+            destructive=("discard",),
+        )
+        return answer == "discard" or (answer == "save" and self.save_to_album())
+
+    def reject(self) -> None:
+        if self._may_close():
+            super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API naming.
+        # Asked first, as closing gives up the renderer; a closed dialog is then rejected.
+        if self.isVisible() and not self._may_close():
+            event.ignore()
+            return
+        self._keeper = None
+        super().closeEvent(event)
 
 
 class _UndoPassesThrough(QObject):

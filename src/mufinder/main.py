@@ -144,6 +144,7 @@ PAGE_ROUTES = (
     "quantum_corrections",
     "energy_barriers",
     "provenance_log",
+    "photo_album",
 )
 
 

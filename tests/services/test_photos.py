@@ -1,0 +1,91 @@
+"""Keeping photos in a project: saving, loading, copying and deleting them."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from mufinder.domain.photos import PhotoEdits
+from mufinder.services.photos import (
+    copy_of,
+    copy_thumbnail,
+    delete_photo_files,
+    figure_of,
+    new_photo,
+    new_photo_name,
+    photos_in_order,
+    thumbnail_path,
+    with_figure,
+    write_thumbnail,
+)
+from mufinder.services.project_service import ProjectService
+from tests.support.photo_fakes import photo_figure
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def document(tmp_path):
+    return ProjectService().create_project(tmp_path / "study.mufinder", "Study")
+
+
+def test_a_photo_is_saved_and_opened_with_the_project(document) -> None:
+    service = ProjectService()
+    photo = new_photo("Sites", photo_figure(), ("Host Structure", "host_structure"))
+    document.photos[photo.id] = photo
+    service.save_project(document)
+    loaded = service.load_project(document.project_root)
+    assert loaded.photos == {photo.id: photo}
+    assert figure_of(loaded.photos[photo.id]) == photo_figure()
+
+    changed = with_figure(photo, photo_figure(edits=PhotoEdits(glossy=True)))
+    assert (changed.id, changed.created_at) == (photo.id, photo.created_at)
+    assert changed.modified_at > photo.modified_at
+    loaded.photos[photo.id] = changed
+    service.save_project(loaded)
+    path = document.project_root / "entities" / "photos" / f"{photo.id}.json"
+    assert figure_of(service.load_project(document.project_root).photos[photo.id]).edits.glossy
+
+    del loaded.photos[photo.id]
+    service.save_project(loaded)
+    assert not path.exists()
+
+
+def test_a_damaged_photo_does_not_keep_the_project_from_opening(document) -> None:
+    service = ProjectService()
+    photo = new_photo("Sites", photo_figure())
+    document.photos[photo.id] = photo
+    service.save_project(document)
+    path = document.project_root / "entities" / "photos" / f"{photo.id}.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["figure"] = {"scene": 3}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    loaded = service.load_project(document.project_root).photos[photo.id]
+    assert loaded.name == "Sites"
+    with pytest.raises(ValueError, match="damaged"):
+        figure_of(loaded)
+
+
+def test_names_are_of_the_source_and_each_different(document) -> None:
+    assert new_photo_name(document, "") == "Photo"
+    for expected in ("UEP", "UEP 2", "UEP 3"):
+        name = new_photo_name(document, "UEP")
+        assert name == expected
+        photo = new_photo(name, photo_figure())
+        document.photos[photo.id] = photo
+    assert [photo.name for photo in photos_in_order(document)] == ["UEP 3", "UEP 2", "UEP"]
+    copy = copy_of(document, photo)
+    assert (copy.name, copy.figure) == ("UEP 3 copy", photo.figure)
+    assert copy.id != photo.id
+
+
+def test_thumbnails_are_copied_and_go_with_their_photo(document) -> None:
+    first, second = (new_photo("a", photo_figure()) for _ in range(2))
+    copy_thumbnail(document, first.id, second.id)
+    assert not thumbnail_path(document, second.id).exists()
+    write_thumbnail(document, first.id, b"png")
+    copy_thumbnail(document, first.id, second.id)
+    delete_photo_files(document, [first.id])
+    assert not thumbnail_path(document, first.id).parent.exists()
+    assert thumbnail_path(document, second.id).read_bytes() == b"png"

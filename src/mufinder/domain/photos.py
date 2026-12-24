@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple, TypeVar
+from datetime import UTC, datetime
+from typing import Any, Literal, NamedTuple, TypeVar
+from uuid import UUID, uuid4
 
 Vector = tuple[float, float, float]
 PhotoShape = Literal["sphere", "diamond"]
@@ -301,3 +303,39 @@ class UndistortedAtoms:
     species: tuple[str, ...]
     fractional_positions: tuple[Vector, ...]
     partners: tuple[int | None, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoFigure:
+    """Everything Photo mode needs to show a figure again just as it was.
+
+    ``first_camera`` is the side the figure was first opened from. The axes lie in a square
+    of ``axes_side_mm`` with its top left corner at ``axes_corner_mm`` on the page.
+    """
+
+    scene: PhotoScene
+    edits: PhotoEdits
+    camera: PhotoCamera
+    first_camera: PhotoCamera
+    page_mm: tuple[float, float]
+    axes_side_mm: float
+    axes_corner_mm: tuple[float, float]
+    show_axes: bool = True
+
+
+@dataclass(slots=True)
+class Photo:
+    """A figure kept in a project's Photo album, in ``entities/photos/<id>.json``.
+
+    ``figure`` is a :class:`PhotoFigure` as ``mufinder.persistence.photo_codec`` writes it:
+    it is read only when the photo opens. ``source_route`` is the page the figure was made
+    from and ``source_name`` that page's title then; both are empty for a photo with none.
+    """
+
+    name: str
+    figure: dict[str, Any]
+    source_name: str = ""
+    source_route: str = ""
+    id: UUID = field(default_factory=uuid4)
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    modified_at: datetime = field(default_factory=lambda: datetime.now(UTC))

@@ -378,6 +378,15 @@ Compatibility ledger
        ``magnetic_field_workspaces`` when present; schema-11 rows saved without
        them decode cleanly with empty defaults.
      - Current schema-11 optional fields, not deprecated.
+   * - ``Photo`` records
+     - ``entities/photos/<id>.json``, with a thumbnail in ``photos/<id>/``;
+       ``mufinder.domain.photos``; ``mufinder.persistence.photo_codec``
+     - Optional additive records at schema 11: a project without them opens with an
+       empty Photo album. ``figure`` is read when its photo opens. A part it lacks takes
+       its default and one it does not know is ignored, so parts can be added. A
+       thumbnail that is missing shows as a blank page. A version without the album
+       ignores the records and leaves them in place.
+     - Current, not deprecated.
    * - ``"spin_polarized": null`` in row parameter mappings
      - ``parameter_values`` in workflow row configurations (Muon Relaxations,
        Quantum Corrections, Energy Barriers); ``mufinder.app.adapter_common``,

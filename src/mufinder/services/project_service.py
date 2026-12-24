@@ -659,6 +659,7 @@ class ProjectService:
                 "magnetic_field_rows",
                 [(str(r.id), r) for r in document.magnetic_field_rows.values()],
             ),
+            ("photos", [(str(p.id), p) for p in document.photos.values()]),
             ("jobs", [(str(j.id), j) for j in document.jobs.values()]),
         ]
 
@@ -729,6 +730,7 @@ class ProjectService:
                 "magnetic_structures",
                 "magnetic_samples",
                 "magnetic_field_rows",
+                "photos",
                 "jobs",
             )
         }

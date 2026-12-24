@@ -103,10 +103,7 @@ from mufinder.app.jobs_controller import JobsController, JobsControllerDeps
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.app.magnetic_field_widget import MagneticFieldWidget
 from mufinder.app.magnetic_fields_controller import MagneticFieldsController
-from mufinder.app.polarisation_controller import (
-    PolarisationController,
-    register_lazy_magnetic_fields_routes,
-)
+from mufinder.app.polarisation_controller import PolarisationController
 from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.new_project_dialog import NewProjectDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip, ProjectDefaultsSummary
@@ -1526,7 +1523,7 @@ class MainWindow(QMainWindow):
             lazy=True,
             on_show=self._refresh_muon_sites_summary,
         )
-        register_lazy_magnetic_fields_routes(registry, self._pages.magnetic_page)
+        self._pages.register_routes(registry)
         registry.register(
             WorkflowStage.HYPERFINE_COUPLING,
             lambda: self._hyperfine_coupling_view,

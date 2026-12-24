@@ -541,6 +541,18 @@ class PhotoCanvas(QGraphicsView):
     def page_rect(self) -> QRectF:
         return QRectF(self._page)
 
+    def triad_corner_mm(self) -> tuple[float, float]:
+        """Where the top left corner of the axes' square is on the page."""
+
+        return self._triad.x(), self._triad.y()
+
+    def triad_is_shown(self) -> bool:
+        return self._triad.isVisible()
+
+    def place_triad(self, side: float, corner: tuple[float, float]) -> None:
+        self._triad.set_side(side)
+        self._triad.setPos(*corner)
+
     def triad_side_mm(self) -> float:
         return self._triad.side
 

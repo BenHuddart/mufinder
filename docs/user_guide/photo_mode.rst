@@ -225,4 +225,22 @@ pixels, such as 400 × 400 mm at 1200 dpi, is refused.
 The background is transparent. ``White background`` fills the page with white, for a journal
 that takes no transparency. The page of a PDF is rounded to a whole point, 0.35 mm.
 
-The figure is not kept when the window closes: export it first.
+Photo album
+-----------
+
+``Save to album`` keeps the figure in the project. It asks for a name the first time, and
+after that saves the photo again under the same name. Closing Photo mode with changes not
+saved asks whether to ``Save``, ``Discard`` or ``Keep editing``. Without an open project
+there is no album, and the figure is lost when the window closes.
+
+``Photo album``, below ``Journal`` in the navigator, lists the project's photos with their
+name, the page each was made from and the date it was last saved:
+
+- ``Open``, a double-click or Enter opens a photo in Photo mode as it was saved. ``Undo``
+  starts afresh.
+- ``Rename…``, ``Duplicate`` and ``Export…`` work without opening it.
+- ``Open source page`` shows the page the photo was made from.
+- ``Delete``, or the Delete key, deletes the photos selected, after asking.
+
+A photo has its own copy of the structure, so it stays as it is when the project's structure
+changes or is removed.

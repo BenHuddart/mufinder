@@ -9,8 +9,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 
-from mufinder.app import photo_mode_dialog
-from mufinder.app.photo_mode_dialog import PhotoModeDialog
+from mufinder.app import photo_mode_dialog, workflow_table_utils
+from mufinder.app.photo_mode_dialog import PhotoKeeper, PhotoModeDialog
 from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
 from mufinder.science.photo_scene import fitted, looking_from, zoomed
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
@@ -172,7 +172,7 @@ def test_the_page_zoom_buttons_show_the_zoom(dialog) -> None:
 def test_export_starts_from_the_choices_made_last(dialog, monkeypatch) -> None:
     asked = []
 
-    def export(_parent, canvas, last):
+    def export(_parent, canvas, last, _name):
         asked.append((canvas, last))
         return replace(last, dpi=1200)
 
@@ -261,3 +261,44 @@ def test_a_double_click_opens_a_label_s_text(dialog) -> None:
     assert panel.label_text.line.selectedText() == "Text"
     _type(panel.label_text.line, "(a)")
     assert canvas._notes.labels[1].text == "(a)"
+
+
+@pytest.mark.parametrize("close", ["reject", "close"])
+@pytest.mark.parametrize(
+    ("answer", "kept", "closed"),
+    [("save", 1, True), ("discard", 0, True), ("keep", 0, False)],
+)
+def test_closing_asks_about_changes_not_saved(
+    qapp, monkeypatch, close, answer, kept, closed
+) -> None:
+    monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    asked, saved = [], []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_args, **_kwargs: asked.append(1) or answer,
+    )
+    monkeypatch.setattr(workflow_table_utils, "prompt_text", lambda *_a, **_k: ("Sites", True))
+    keeper = PhotoKeeper(lambda *photo: saved.append(photo) or True, "Host")
+    dialog = PhotoModeDialog(_SCENE, looking_from((1, 0, 0), (0, 0, 1)), keeper=keeper)
+    dialog.show()
+    dialog._cell.click()
+    getattr(dialog, close)()
+    assert (len(asked), len(saved)) == (1, kept)
+    assert dialog.isVisible() is not closed
+    assert dialog._canvas._renderer.shut_down is closed
+    answer = "discard"
+    dialog.close()
+
+
+def test_closing_asks_nothing_when_nothing_is_lost(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: pytest.fail())
+    camera = looking_from((1, 0, 0), (0, 0, 1))
+    for keeper in (None, PhotoKeeper(lambda *_photo: True, "Host")):
+        dialog = PhotoModeDialog(_SCENE, camera, keeper=keeper)
+        dialog.show()
+        if keeper is None:
+            dialog._cell.click()
+        dialog.reject()
+        assert not dialog.isVisible()
