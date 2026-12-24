@@ -8,7 +8,7 @@ import pytest
 from mufinder.domain.photos import BondStyle, PhotoEdits, PhotoScene, UndistortedAtoms
 from mufinder.science.photo_contents import bonded_rows, bonds_of, count_within
 from mufinder.science.photo_contents import shown_atoms as atoms_within
-from mufinder.science.photo_scene import drawing, undistorted_atoms
+from mufinder.science.photo_scene import BOND_REACH, default_longest, drawing, undistorted_atoms
 from tests.support.photo_fakes import photo_atom
 
 pytestmark = pytest.mark.unit
@@ -244,3 +244,29 @@ def test_an_undistorted_atom_with_no_counterpart_shows_once_whatever_the_least_m
         "O (3.0, 5.0, 5.0), undistorted",
     ]
     assert len(drawn.bonds) == 1
+
+
+@pytest.mark.parametrize("across", ["stop", "neighbours", "molecules"])
+def test_a_bond_brings_in_no_undistorted_position_without_its_atom(across) -> None:
+    # The H bonds to the undistorted O through the face at a = 1.
+    before = [("O", (0.05, 0.5, 0.5)), ("H", (0.955, 0.5, 0.5))]
+    scene = _with_undistorted([("O", (0.08, 0.5, 0.5))], before, _BOX, partners=(0, None))
+    relaxed, undistorted = _layers(drawing(scene, PhotoEdits(across=across)))
+    assert [atom.key.cell for atom in relaxed] == [(0, 0, 0)]
+    assert sorted((atom.group, atom.key.cell) for atom in undistorted) == [
+        ("H", (0, 0, 0)),
+        ("O", (0, 0, 0)),
+    ]
+
+
+def test_an_atom_that_moved_exactly_the_least_distance_shows() -> None:
+    cell = ((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0))
+    scene = _with_undistorted([("Fe", (0.49, 0.5, 0.5))], [("Fe", (0.5, 0.5, 0.5))], cell)
+    assert scene.atoms[1].moved < 0.05
+    assert len(_layers(drawing(scene, PhotoEdits(least_move=0.05)))[1]) == 1
+
+
+def test_an_undistorted_atom_looks_like_its_atom_whatever_its_label() -> None:
+    scene = _with_undistorted([("Fe", (0.5, 0.5, 0.5))], [("Fe1", (0.4, 0.5, 0.5))], _BOX)
+    assert {(atom.symbol, atom.group) for atom in scene.atoms} == {("Fe", "Fe")}
+    assert default_longest(scene, ("Fe", "Fe")) == pytest.approx(BOND_REACH * 2 * 1.32)

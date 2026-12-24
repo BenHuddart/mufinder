@@ -55,17 +55,19 @@ def _leads(scene: PhotoScene) -> np.ndarray:
     )
 
 
-def _home(scene: PhotoScene) -> tuple[np.ndarray, np.ndarray]:
+def _home(scene: PhotoScene) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Each atom's position in the home cell, or just below one of its faces.
 
-    The first is fractional and the second Cartesian, unchanged for an atom already there.
+    The first is the row each atom is placed by, the second fractional positions and the
+    third Cartesian ones, unchanged for an atom already there.
     """
 
     cell = np.asarray(scene.cell)
     positions = np.array([atom.position for atom in scene.atoms])
     places = positions @ np.linalg.inv(cell)
-    cells = np.floor(places + _face_slack(scene))[_leads(scene)]
-    return places - cells, positions - cells @ cell
+    leads = _leads(scene)
+    cells = np.floor(places + _face_slack(scene))[leads]
+    return leads, places - cells, positions - cells @ cell
 
 
 def _face_slack(scene: PhotoScene) -> np.ndarray:
@@ -73,10 +75,12 @@ def _face_slack(scene: PhotoScene) -> np.ndarray:
     return np.minimum(FACE_SLACK / np.asarray(lattice_plane_heights(scene.cell)), 0.25)
 
 
-def _within(scene: PhotoScene, boundary: Boundary) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Along each axis, the cells to try and whether each atom is within bounds in each."""
+def _within(
+    scene: PhotoScene, places: np.ndarray, boundary: Boundary
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Along each axis, the cells to try and whether each of ``places`` is within bounds in each."""
 
-    places, slack = _home(scene)[0][_leads(scene)], _face_slack(scene) + 1e-9
+    slack = _face_slack(scene) + 1e-9
     cells, inside = [], []
     for axis, (low, high) in enumerate(boundary):
         tried = np.arange(math.floor(low) - 1, math.ceil(high) + 2)
@@ -91,7 +95,8 @@ def count_within(scene: PhotoScene, boundary: Boundary) -> int:
 
     if not _is_crystal(scene):
         return len(scene.atoms)
-    _cells, inside = _within(scene, boundary)
+    leads, places, _positions = _home(scene)
+    _cells, inside = _within(scene, places[leads], boundary)
     return int(np.prod([along.sum(axis=1) for along in inside], axis=0).sum())
 
 
@@ -107,8 +112,8 @@ def shown_atoms(
 
     if not _is_crystal(scene):
         return scene.atoms, ()
-    leads = _leads(scene)
-    cells, inside = _within(scene, edits.boundary)
+    leads, places, home = _home(scene)
+    cells, inside = _within(scene, places[leads], edits.boundary)
     along_a, along_b, along_c = inside
     found = np.argwhere(
         along_a[:, :, None, None] & along_b[:, None, :, None] & along_c[:, None, None, :]
@@ -118,7 +123,6 @@ def shown_atoms(
         for row, a, b, c in found
         if leads[row] == row
     ]
-    home = _home(scene)[1]
     endless: tuple[str, ...] = ()
     if edits.across == "neighbours":
         images += [
@@ -131,8 +135,9 @@ def shown_atoms(
             dict.fromkeys(scene.atoms[row].group for row in endless_rows if leads[row] == row)
         )
     undistorted = {int(lead): row for row, lead in enumerate(leads) if lead != row}
+    # A bond may have brought in an undistorted atom where the atom itself does not show.
+    images = [image for image in dict.fromkeys(images) if leads[image[0]] == image[0]]
     images += [(undistorted[row], cell) for row, cell in images if row in undistorted]
-    images = list(dict.fromkeys(images))
     rows = [row for row, _cell in images]
     positions = home[rows] + np.array([cell for _row, cell in images]).reshape(-1, 3) @ (
         np.asarray(scene.cell)
@@ -170,7 +175,7 @@ def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
         return neighbours
     crystal = _is_crystal(scene)
     positions = np.array([atom.position for atom in scene.atoms])
-    home = (_home(scene)[1] if crystal else positions)[rows]
+    home = (_home(scene)[2] if crystal else positions)[rows]
     cell = np.asarray(scene.cell) if crystal else np.eye(3)
     reach = BOND_REACH * covalent_radii[[atomic_numbers[scene.atoms[row].symbol] for row in rows]]
     lengths = {

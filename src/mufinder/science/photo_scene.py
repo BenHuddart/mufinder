@@ -36,6 +36,10 @@ _BOND_SURFACE_MARGIN = 0.06
 _MOST_ALIGNED_UP = 0.96
 
 
+#: How far below the least distance moved still counts, in Å: rounding, and no more.
+_MOVE_SLACK = 1e-6
+
+
 def _unit(vector: np.ndarray) -> np.ndarray:
     return vector / np.linalg.norm(vector)
 
@@ -70,7 +74,7 @@ def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
     unmoved = {
         atom.key.name
         for atom in scene.atoms
-        if atom.moved is not None and atom.moved < edits.least_move
+        if atom.moved is not None and atom.moved < edits.least_move - _MOVE_SLACK
     }
     atoms = tuple(
         as_styled(atom, edits, edits.atoms.get(atom.key))
@@ -180,7 +184,8 @@ def undistorted_atoms(
 ) -> list[PhotoAtom]:
     """The undistorted atoms of a scene, each beside the ``relaxed`` atom it is compared with.
 
-    ``looks`` gives each one's symbol, colour and radius.
+    It looks like that atom, whatever its own label. ``looks`` gives the symbol, colour and
+    radius of one with no counterpart.
     """
 
     atoms = []
@@ -188,10 +193,9 @@ def undistorted_atoms(
         zip(undistorted.fractional_positions, undistorted.partners, looks, strict=True), start=1
     ):
         partner = None if row is None else relaxed[row]
-        group = look.group if partner is None else partner.group
         if partner is None:
             position = _vector(np.asarray(place) @ np.asarray(cell))
-            name, moved = f"#{number} {group}, undistorted, unmatched", None
+            name, moved = f"#{number} {look.group}, undistorted, unmatched", None
         else:
             at = cartesian_to_fractional(partner.position, cell)
             step = np.asarray(nearest_image_cartesian_delta(place, at, cell))
@@ -199,10 +203,9 @@ def undistorted_atoms(
             name, moved = f"{partner.key.name}, undistorted", float(np.linalg.norm(step))
         atoms.append(
             replace(
-                look,
+                look if partner is None else partner,
                 position=position,
                 key=AtomKey(name),
-                group=group,
                 undistorted=True,
                 partner=None if partner is None else partner.key.name,
                 moved=moved,
