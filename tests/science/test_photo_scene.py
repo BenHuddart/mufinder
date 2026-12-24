@@ -187,6 +187,13 @@ def test_picking_goes_by_the_shapes_drawn() -> None:
     assert picked(drawn, camera, 0.0, 0.0, 1.0) == ends[0]
     assert picked(drawn, camera, 2.5, 2.5, 0.0) == bond
 
+    # A steep bond is picked where it shows, however far around it still counts.
+    ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (0.8, 0.0, 1.9), radius=0.2))
+    bond = replace(bond, radius=0.15)
+    drawn = PhotoDrawing(ends, (bond,), _CUBE)
+    for slack in (0.0, 4.0):
+        assert picked(drawn, camera, 4.0, 0.0, slack) == bond
+
 
 def test_a_fitted_figure_has_room_for_bonds_thicker_than_their_atoms() -> None:
     ends = (_atom("O", (0.0, 0.0, 0.0), radius=0.2), _atom("O", (0.2, 0.0, 1.9), radius=0.2))

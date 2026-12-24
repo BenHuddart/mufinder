@@ -183,42 +183,40 @@ def picked(
 ) -> PhotoAtom | PhotoBond | None:
     """What is drawn frontmost at a point of the page, or ``None``.
 
-    The point is in mm right of and above the page's centre. ``slack_mm`` is how far
-    beside a thin bond still counts as on it.
+    The point is in mm right of and above the page's centre. Where nothing is
+    drawn, a bond passing within ``slack_mm`` is picked, so a thin one is easy to click.
     """
 
     right, up = view_axes(camera)
     toward = np.asarray(camera.direction)
     point = np.asarray(camera.focus) + (right_mm * right + up_mm * up) / camera.mm_per_ang
-    slack = slack_mm / camera.mm_per_ang
     found: list[tuple[bool, float, PhotoAtom | PhotoBond]] = []
     for atom in drawn.atoms:
         depth = _FRONTS[atom.shape](point - np.asarray(atom.position), toward, atom.radius)
         if depth is not None:
             found.append((atom.on_top, depth, atom))
-    for bond in _bonds_near(drawn, camera, np.array([right_mm, up_mm]), slack_mm):
-        depth = _tube_front(drawn, bond, point, toward, slack)
-        if depth is not None:
-            found.append((False, depth, bond))
+    if drawn.bonds:
+        beside = _beside_bonds(drawn, camera, np.array([right_mm, up_mm]))
+        widths = np.array([bond.radius for bond in drawn.bonds]) * camera.mm_per_ang
+        for row in np.flatnonzero(beside <= widths):
+            depth = _tube_front(drawn, drawn.bonds[row], point, toward)
+            if depth is not None:
+                found.append((False, depth, drawn.bonds[row]))
+        if not found and beside.min() <= slack_mm:
+            return drawn.bonds[int(beside.argmin())]
     return max(found, key=lambda entry: entry[:2])[2] if found else None
 
 
-def _bonds_near(
-    drawn: PhotoDrawing, camera: PhotoCamera, place: np.ndarray, slack_mm: float
-) -> list[PhotoBond]:
-    """The bonds whose axis passes close enough to ``place`` for the tube to reach it."""
+def _beside_bonds(drawn: PhotoDrawing, camera: PhotoCamera, place: np.ndarray) -> np.ndarray:
+    """How far from ``place`` each bond's axis passes on the page, in mm."""
 
-    if not drawn.bonds:
-        return []
     places = on_page(camera, np.array([atom.position for atom in drawn.atoms]))
     starts = places[[bond.first for bond in drawn.bonds]]
     axes = places[[bond.second for bond in drawn.bonds]] - starts
     shares = np.einsum("ij,ij->i", place - starts, axes) / np.maximum(
         np.einsum("ij,ij->i", axes, axes), 1e-12
     )
-    beside = np.linalg.norm(starts + np.clip(shares, 0.0, 1.0)[:, None] * axes - place, axis=1)
-    reach = np.maximum([bond.radius * camera.mm_per_ang for bond in drawn.bonds], slack_mm)
-    return [drawn.bonds[row] for row in np.flatnonzero(beside <= reach)]
+    return np.linalg.norm(starts + np.clip(shares, 0.0, 1.0)[:, None] * axes - place, axis=1)
 
 
 # Each of these gives how far from ``point`` towards the viewer a line of sight meets the
@@ -248,9 +246,9 @@ _FRONTS = {"sphere": _sphere_front, "diamond": _diamond_front}
 
 
 def _tube_front(
-    drawn: PhotoDrawing, bond: PhotoBond, point: np.ndarray, toward: np.ndarray, slack: float
+    drawn: PhotoDrawing, bond: PhotoBond, point: np.ndarray, toward: np.ndarray
 ) -> float | None:
-    """For a bond's tube as drawn, open and trimmed to its atoms, at least ``slack`` thick."""
+    """For a bond's tube as drawn, open and trimmed to its atoms."""
 
     first, second = drawn.atoms[bond.first], drawn.atoms[bond.second]
     start = np.asarray(first.position)
@@ -264,7 +262,7 @@ def _tube_front(
     offset, across = point - start - along * axis, toward - slope * axis
     # Where the line is the tube's radius from its axis: a t² + 2 b t + c = 0.
     a, b = float(across @ across), float(offset @ across)
-    c = float(offset @ offset) - max(bond.radius, slack) ** 2
+    c = float(offset @ offset) - bond.radius**2
     if a < 1e-12 or b * b < a * c:
         return None
     root = math.sqrt(b * b - a * c)
