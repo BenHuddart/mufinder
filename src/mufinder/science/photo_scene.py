@@ -28,7 +28,7 @@ from mufinder.domain.photos import (
     pair_of,
 )
 from mufinder.science.lattice import cartesian_to_fractional, nearest_image_cartesian_delta
-from mufinder.science.photo_polyhedra import drawn_polyhedra
+from mufinder.science.photo_polyhedra import centre_groups, drawn_polyhedra
 from mufinder.science.photo_spins import spin_arrows
 from mufinder.science.photo_surfaces import boundary_corners, drawn_surfaces
 from mufinder.science.photo_contents import BOND_REACH, bonded_rows, bonds_of, shown_atoms
@@ -169,17 +169,23 @@ def default_longest(scene: PhotoScene, groups: Pair) -> float:
     return BOND_REACH * float(sum(covalent_radii[atomic_numbers[symbols[g]]] for g in groups))
 
 
+def _bonding_groups(scene: PhotoScene) -> dict[Pair, None]:
+    """The pairs of groups whose atoms bond without edits."""
+
+    return dict.fromkeys(
+        pair_of(scene.atoms[row].group, scene.atoms[other].group)
+        for row, bonds in enumerate(bonds_of(scene, PhotoEdits()))
+        for other, _step in bonds
+    )
+
+
 def bonded_groups(scene: PhotoScene) -> list[Pair]:
     """Every pair of groups whose atoms may bond, those that do without edits first."""
 
     groups = list(
         dict.fromkeys(atom.group for atom in scene.atoms if atom.symbol in atomic_numbers)
     )
-    bonding = dict.fromkeys(
-        pair_of(scene.atoms[row].group, scene.atoms[other].group)
-        for row, bonds in enumerate(bonds_of(scene, PhotoEdits()))
-        for other, _step in bonds
-    )
+    bonding = _bonding_groups(scene)
     every = (pair_of(one, other) for one, other in combinations_with_replacement(groups, 2))
     return [*bonding, *(groups for groups in every if groups not in bonding)]
 
@@ -187,19 +193,22 @@ def bonded_groups(scene: PhotoScene) -> list[Pair]:
 def default_polyhedra(scene: PhotoScene, centre: str, neighbour: str = "") -> PolyhedraStyle:
     """The polyhedra about ``centre`` as they start: out to the atoms it bonds to.
 
-    Without a ``neighbour`` their corners are at a group that ``centre`` bonds to.
+    Without a ``neighbour`` their corners are at a group that ``centre`` bonds to, another
+    than its own if there is one.
     """
 
     if not neighbour:
-        others = [
-            one if two == centre else two
-            for one, two in bonded_groups(scene)
-            if centre in (one, two)
+        bonded = [
+            one if other == centre else other
+            for one, other in _bonding_groups(scene)
+            if centre in (one, other)
         ]
-        neighbour = next((group for group in others if group != centre), centre)
+        choices = bonded or centre_groups(scene)
+        neighbour = next((group for group in choices if group != centre), centre)
     longest = default_longest(scene, pair_of(centre, neighbour))
-    # Shown to 2 decimals, so set to 2: typing the same number again changes nothing.
-    return PolyhedraStyle(neighbour, round(longest, 2))
+    # Shown to 2 decimals, so set to 2: typing the same number again changes nothing. Rounded
+    # up, as the longest bond is to be within it.
+    return PolyhedraStyle(neighbour, math.ceil(100.0 * longest) / 100.0)
 
 
 def undistorted_atoms(

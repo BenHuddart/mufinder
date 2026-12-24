@@ -146,9 +146,9 @@ def _faces_and_edges(written: bytes) -> _Faces | None:
     _left, _sizes, axes = np.linalg.svd(corners - middle, full_matrices=True)
     places = (corners - middle) @ axes.T
     try:
-        if np.ptp(places[:, 2]) > _FLAT:
+        if np.abs(places[:, 2]).max() > _FLAT:
             return _faces(corners)
-        if np.ptp(places[:, 1]) <= _FLAT:
+        if np.abs(places[:, 1]).max() <= _FLAT:
             return None
         ring = [int(row) for row in ConvexHull(places[:, :2]).vertices]
     except QhullError:

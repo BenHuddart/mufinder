@@ -97,7 +97,7 @@ under ``Centres`` and tick ``Show``; other kinds can have polyhedra of their own
 
 - ``Corners`` is the kind of atom the corners are at, and ``Up to`` how far one may be from
   the centre. They start at a kind that the centre bonds to, and the longest such bond by
-  covalent radii.
+  covalent radii, rounded up to 0.01 Å.
 - ``Colour`` is that of the atom at the centre, or one of their own with ``Same as the
   centre`` off. ``Opacity`` starts at 40%.
 - ``Edges`` draws the edges in a darker shade, as wide as the unit cell's outline. Faces less than

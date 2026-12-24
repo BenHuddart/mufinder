@@ -10,7 +10,7 @@ import pytest
 
 from mufinder.domain.photos import AtomKey, AtomStyle, PhotoEdits, PhotoScene, PolyhedraStyle
 from mufinder.science.photo_polyhedra import centre_groups, shape_of
-from mufinder.science.photo_scene import drawing, extent_mm, looking_from
+from mufinder.science.photo_scene import default_polyhedra, drawing, extent_mm, looking_from
 from tests.support.photo_fakes import photo_atom
 
 pytestmark = pytest.mark.unit
@@ -74,6 +74,38 @@ def test_a_distance_set_to_the_bond_s_own_length_includes_it() -> None:
     assert len(drawing(_perovskite(), edits).polyhedra) == 8
 
 
+def test_the_first_distance_takes_in_every_automatic_bond() -> None:
+    # Co and F bond out to 2.1045 Å.
+    places = [(2.0, 0, 0), (-2.0, 0, 0), (0, 2.0, 0), (0, -2.0, 0), (0, 0, 2.102), (0, 0, -2.102)]
+    fluorines = [
+        photo_atom("F", (x + 5.0, y + 5.0, z + 5.0), key=AtomKey(f"#{number} F"))
+        for number, (x, y, z) in enumerate(places, start=2)
+    ]
+    cell = ((10.0, 0.0, 0.0), (0.0, 10.0, 0.0), (0.0, 0.0, 10.0))
+    scene = PhotoScene((photo_atom("Co", (5.0, 5.0, 5.0)), *fluorines), cell)
+    style = default_polyhedra(scene, "Co")
+    assert (style.neighbour, style.longest) == ("F", 2.11)
+    (shape,) = drawing(scene, PhotoEdits(polyhedra={"Co": style})).polyhedra
+    assert len(shape.corners) == 6
+
+
+def test_a_centre_that_bonds_to_its_own_kind_alone_starts_with_that() -> None:
+    faces = [(0, 0, 0), (0, 0.5, 0.5), (0.5, 0, 0.5), (0.5, 0.5, 0)]
+    places = [*faces, *((x + 0.25, y + 0.25, z + 0.25) for x, y, z in faces)]
+    silicon = [
+        photo_atom("Si", (5.43 * x, 5.43 * y, 5.43 * z), key=AtomKey(f"#{number} Si"))
+        for number, (x, y, z) in enumerate(places, start=1)
+    ]
+    muon = photo_atom("X", (2.715, 2.715, 2.715), group="Muon")
+    cell = ((5.43, 0.0, 0.0), (0.0, 5.43, 0.0), (0.0, 0.0, 5.43))
+    scene = PhotoScene((*silicon, muon), cell)
+    style = default_polyhedra(scene, "Si")
+    assert style.neighbour == "Si"
+    shapes = drawing(scene, PhotoEdits(polyhedra={"Si": style})).polyhedra
+    assert (len(shapes), {len(shape.edges) for shape in shapes}) == (18, {6})
+    assert default_polyhedra(scene, "Muon").neighbour == "Si"
+
+
 def test_undistorted_atoms_have_no_part_in_polyhedra() -> None:
     scene = _perovskite()
     ghosts = tuple(
@@ -94,7 +126,8 @@ def test_undistorted_atoms_have_no_part_in_polyhedra() -> None:
         # The two halves of a cube's square faces have no edge between them.
         (list(product((0.0, 1.0), repeat=3)), 12, 12),
         # Nor has a square, here a little buckled; it shows from both sides.
-        ([(1, 0, 0.02), (0, 1, -0.02), (-1, 0, 0.02), (0, -1, -0.02)], 4, 4),
+        ([(1.9, 0, 0.06), (0, 1.9, -0.06), (-1.9, 0, 0.06), (0, -1.9, -0.06)], 4, 4),
+        ([(1.9, 0, 0.12), (0, 1.9, -0.12), (-1.9, 0, 0.12), (0, -1.9, -0.12)], 4, 6),
         ([(1, 0, 0), (0, 1, 0), (-1, -1, 0)], 2, 3),
     ],
 )

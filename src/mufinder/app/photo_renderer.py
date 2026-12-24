@@ -434,7 +434,10 @@ def _edge_mesh(pv, lines, colour):
     from, so another radius takes no new mesh.
     """
 
-    corners = np.unique(np.round(np.asarray(lines.points, dtype=float), 6), axis=0)
+    points = np.asarray(lines.points, dtype=float)
+    # A corner of a polyhedron inside one of its faces has no edge, and so no ball.
+    ends = np.unique(np.asarray(lines.lines).reshape(-1, 3)[:, 1:])
+    corners = np.unique(np.round(points[ends], 6), axis=0)
     balls = build_pyvista_atom_glyph_mesh(
         pv,
         positions=corners,
@@ -442,12 +445,13 @@ def _edge_mesh(pv, lines, colour):
         colors=np.zeros((len(corners), 3)),
         resolution=12,
     )
-    lines.point_data["middle"] = np.asarray(lines.points)
+    balls.clear_data()
+    balls.point_data["middle"] = np.repeat(corners, balls.n_points // len(corners), axis=0)
+    lines.point_data["middle"] = points
     tubes = lines.tube(radius=1.0, n_sides=12)
-    middles = np.concatenate(
-        [tubes["middle"], np.repeat(corners, balls.n_points // len(corners), axis=0)]
-    )
+    # Which of the two comes first in the merged mesh depends on VTK's version.
     mesh = pv.merge([tubes, balls], merge_points=False)
+    middles = np.array(mesh.point_data["middle"])
     mesh.clear_data()
     mesh.point_data["middle"] = middles
     rgb = np.round(255.0 * np.asarray(colour)).astype(np.uint8)

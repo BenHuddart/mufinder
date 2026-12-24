@@ -299,6 +299,27 @@ def test_a_surface_repeats_over_the_boundary_and_is_cut_to_it(renderer) -> None:
         assert renderer.scene_image(_CAMERA, 200, 100, 1.0).pixelColor(100, 50).alpha() == 0
 
 
+def test_edges_keep_their_width_and_leave_corners_without_one_bare(renderer) -> None:
+    # The middle corner lies in the square's face, and so on no edge.
+    corners = ((1.0, 1.0, 2.0), (3.0, 1.0, 2.0), (3.0, 3.0, 2.0), (1.0, 3.0, 2.0), (2.0, 2.0, 2.0))
+    _corners, triangles, edges = shape_of(np.array(corners))
+    assert len(edges) == 4
+    shape = PhotoPolyhedron("Fe", corners, triangles, edges, _RED, 0.5)
+    renderer.set_scene(
+        PhotoDrawing((), (), _CUBE, show_cell=False, cell_line_pt=2.0, polyhedra=(shape,))
+    )
+    for mm_per_ang in (10.0, 20.0, 5.0):
+        camera = replace(_CAMERA, mm_per_ang=mm_per_ang)
+        image = renderer.scene_image(camera, 200, 200, 4.0)
+        middle = image.pixelColor(100, 100)
+        assert middle.alpha() == pytest.approx(128, abs=2)
+        beside = round(100 - 4.0 * mm_per_ang)
+        solid = [x for x in range(200) if image.pixelColor(x, 90).alpha() > 200]
+        # 2 pt at 4 px to the mm, on the edge to the left.
+        width = sum(abs(x - beside) < 8 for x in solid)
+        assert width == pytest.approx(2.8, abs=1.3)
+
+
 @pytest.mark.parametrize("opacity", [1.0, 0.5])
 def test_a_polyhedron_has_flat_faces_and_darker_edges(renderer, opacity) -> None:
     # A square pyramid seen from above its tip, 1 Å to the right of it and left.
