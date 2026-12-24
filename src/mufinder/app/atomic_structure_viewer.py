@@ -69,6 +69,8 @@ from mufinder.domain.photos import (
     PhotoAtom,
     PhotoCamera,
     PhotoScene,
+    PhotoSource,
+    SourceRef,
     UndistortedAtoms,
     Vector,
 )
@@ -150,6 +152,7 @@ class _ViewerPointOverlaySpec:
     shape: PointOverlayShape = "sphere"
     on_top: bool = False
     undistorted: UndistortedAtoms | None = None
+    sources: tuple[SourceRef | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +299,24 @@ def viewer_atom_style_for_species(species: Iterable[object]) -> tuple[np.ndarray
             number = atomic_numbers.get(lookup_key.capitalize())
         numbers[index] = 0 if number is None else int(number)
     return _get_atom_style(numbers, symbols)
+
+
+def photo_looks(species: Sequence[str]) -> list[PhotoAtom]:
+    """How Photo mode draws atoms of ``species`` until they are styled, all at the origin."""
+
+    symbols = _viewer_species_symbols(species)
+    colors, radii = viewer_atom_style_for_species(species)
+    return [
+        PhotoAtom(
+            symbol,
+            (0.0, 0.0, 0.0),
+            _vector(color),
+            float(radius),
+            key=AtomKey(""),
+            group="Muon" if symbol == "X" else symbol,
+        )
+        for symbol, color, radius in zip(symbols, colors, radii, strict=True)
+    ]
 
 
 def viewer_atomic_spins(structure: Structure | None) -> np.ndarray | None:
@@ -1105,6 +1126,8 @@ class AtomicStructureViewer(QWidget):
         super().__init__(parent)
 
         self._structure: Structure | None = None
+        # The records the atoms are from, where that is not the structure.
+        self._atom_sources: tuple[SourceRef | None, ...] | None = None
         self._atoms: Atoms | None = None
         self._empty_message = "Load a host structure to inspect it here."
         self._selected_index: int | None = None
@@ -1772,7 +1795,12 @@ class AtomicStructureViewer(QWidget):
         ]
         a, b, c = np.asarray(self._atoms.cell, dtype=float)
         cell = (_vector(a), _vector(b), _vector(c))
+        assert self._structure is not None
+        refs: list[SourceRef | None] = list(
+            self._atom_sources or [("structure", str(self._structure.id))] * len(atoms)
+        )
         markers: list[PhotoAtom] = []
+        marker_refs: list[SourceRef | None] = []
         undistorted: list[PhotoAtom] = []
         for spec in self._point_overlay_specs:
             # The viewer's markers are a touch translucent; on paper that only dulls them.
@@ -1795,6 +1823,7 @@ class AtomicStructureViewer(QWidget):
             ]
             if spec.undistorted is None:
                 markers.extend(looks)
+                marker_refs.extend(spec.sources)
                 continue
             species = _viewer_species_symbols(spec.undistorted.species)
             looks = [
@@ -1802,6 +1831,9 @@ class AtomicStructureViewer(QWidget):
                 for look, symbol in zip(looks, species, strict=True)
             ]
             undistorted.extend(undistorted_atoms(spec.undistorted, atoms, looks, cell))
+            structure_id = spec.undistorted.structure_id
+            ref: SourceRef | None = ("undistorted", structure_id) if structure_id else None
+            refs.extend([ref] * len(looks))
         atoms.extend(undistorted)
         kinds = [(m.color, m.radius, m.opacity, m.shape) for m in markers]
         atoms.extend(
@@ -1810,11 +1842,19 @@ class AtomicStructureViewer(QWidget):
                 zip(markers, _look_names("Marker", kinds), strict=True), start=1
             )
         )
+        names: dict[SourceRef, list[str]] = {}
+        for atom, ref in zip(atoms, [*refs, *marker_refs], strict=True):
+            if ref is not None:
+                names.setdefault(ref, []).append(atom.key.name)
         return PhotoScene(
             atoms=tuple(atoms),
             cell=cell,
             show_cell=self._show_cell.isChecked(),
             show_bonds=self._show_bonds.isChecked(),
+            sources=tuple(
+                PhotoSource(kind, record_id, tuple(of_it))
+                for (kind, record_id), of_it in names.items()
+            ),
         )
 
     def photo_camera(self) -> PhotoCamera:
@@ -1849,12 +1889,22 @@ class AtomicStructureViewer(QWidget):
         plotter.iren.add_observer("LeftButtonReleaseEvent", self._on_pyvista_left_button_release)
 
     @_renders_once
-    def set_structure(self, structure: Structure | None) -> None:
-        """Load a new structure into the viewer."""
+    def set_structure(
+        self,
+        structure: Structure | None,
+        *,
+        sources: Sequence[SourceRef | None] | None = None,
+    ) -> None:
+        """Load a new structure into the viewer.
+
+        ``sources`` names the record of the project that each atom is from, where that is
+        not ``structure`` itself. Photo mode tells by it when a figure is out of date.
+        """
         # Deferred to the end of this batch; marking it first skips in-place updates
         # (such as the spin toggle below) that the rebuild would discard.
         self._render()
         self._structure = structure
+        self._atom_sources = None if sources is None else tuple(sources)
         self._atoms = self._to_atoms(structure) if structure is not None else None
         self._photo_button.setEnabled(self._atoms is not None)
         self._spins = self._extract_spins(structure)
@@ -1995,6 +2045,7 @@ class AtomicStructureViewer(QWidget):
             return
 
         self._structure = structure
+        self._atom_sources = None
         self._atoms = self._to_atoms(structure)
         self._spins = self._extract_spins(structure)
         max_atom_index = len(structure.species)
@@ -2197,7 +2248,9 @@ class AtomicStructureViewer(QWidget):
         hidden behind them. An optional ``undistorted``
         (:class:`~mufinder.domain.photos.UndistortedAtoms`, one per point) says the
         points are where the structure's atoms were before it relaxed: Photo mode then
-        draws them as atoms, not as markers. Unknown ``shape`` values raise :class:`ValueError`.
+        draws them as atoms, not as markers. An optional ``sources`` names the record of the
+        project that each point is from, or ``None``, as in ``set_structure``.
+        Unknown ``shape`` values raise :class:`ValueError`.
         """
 
         specs: list[_ViewerPointOverlaySpec] = []
@@ -2301,6 +2354,7 @@ class AtomicStructureViewer(QWidget):
                         shape=shape,
                         on_top=bool(entry.get("on_top", False)),
                         undistorted=entry.get("undistorted"),
+                        sources=tuple(entry.get("sources") or [None] * len(positions)),
                     )
                 )
 

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import fields
-from typing import Any, TypeVar
+from typing import Any, TypeVar, get_args
+from uuid import UUID
 
 from mufinder.domain.photos import (
     AtomKey,
@@ -23,6 +24,8 @@ from mufinder.domain.photos import (
     PhotoLegend,
     PhotoNotes,
     PhotoScene,
+    PhotoSource,
+    SourceKind,
 )
 
 _T = TypeVar("_T")
@@ -45,16 +48,37 @@ def figure_from_dict(payload: Mapping[str, Any]) -> PhotoFigure:
 
     try:
         scene = payload["scene"]
+        atoms, sources = _read_atoms(scene["atoms"]), read_sources(payload)
+        names = {atom.key.name for atom in atoms}
+        if any(name not in names for source in sources for name in source.atoms):
+            raise ValueError("a source has atoms that the figure lacks")
         return _made(
             PhotoFigure,
             payload,
-            scene=_made(PhotoScene, scene, atoms=_read_atoms(scene["atoms"])),
+            scene=_made(PhotoScene, scene, atoms=atoms, sources=sources),
             edits=_read_edits(payload["edits"]),
             camera=_made(PhotoCamera, payload["camera"]),
             first_camera=_made(PhotoCamera, payload["first_camera"]),
         )
     except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
         raise ValueError("the figure is damaged") from exc
+
+
+def read_sources(payload: Mapping[str, Any]) -> tuple[PhotoSource, ...]:
+    """What the figure of a ``figure_to_dict`` was made from, without reading the rest.
+
+    Raises ``ValueError`` if that is damaged.
+    """
+
+    try:
+        sources = tuple(
+            _made(PhotoSource, source, id=str(UUID(source["id"])))
+            for source in payload["scene"].get("sources", ())
+        )
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError("the figure is damaged") from exc
+    # A kind that a later version added is not known here, and is not checked.
+    return tuple(source for source in sources if source.kind in get_args(SourceKind))
 
 
 def _json(value: Any) -> Any:

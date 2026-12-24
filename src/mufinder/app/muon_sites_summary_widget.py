@@ -48,6 +48,7 @@ from mufinder.app.workflow_table_utils import (
     create_workflow_table,
 )
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.photos import SourceRef
 from mufinder.domain.models import Structure
 from mufinder.science.structure_io import CifMuonSite
 from mufinder.services.muon_sites_summary import (
@@ -400,6 +401,7 @@ class _ChargeStatePanel(QFrame):
         species = list(host_structure.species)
         positions = [list(pos) for pos in host_structure.fractional_positions]
         base_index = len(species)
+        sources: list[SourceRef | None] = [("structure", str(host_structure.id))] * base_index
         muon_offset = 0
         for site in sites:
             fractional = site.get("fractional_position")
@@ -418,6 +420,8 @@ class _ChargeStatePanel(QFrame):
                 cluster_index = 0
             species.append(_MUON_SPECIES_LABEL)
             positions.append(coords)
+            site_id = site.get("site_id")
+            sources.append(("stopping_site", str(site_id)) if site_id else None)
             self._muon_atom_cluster[base_index + muon_offset] = cluster_index
             muon_offset += 1
         preview = Structure(
@@ -427,7 +431,7 @@ class _ChargeStatePanel(QFrame):
             species=species,
             fractional_positions=positions,
         )
-        self._viewer.set_structure(preview)
+        self._viewer.set_structure(preview, sources=sources)
 
     def _on_export_cif_clicked(self) -> None:
         host_structure = self._host_structure

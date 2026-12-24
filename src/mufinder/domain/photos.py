@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import Enum
 from typing import Any, Literal, NamedTuple, TypeVar
 from uuid import UUID, uuid4
 
@@ -93,14 +94,49 @@ class PhotoAtom:
         return f"{self.group}, undistorted" if self.undistorted else self.group
 
 
+#: What a photo's atoms can be copied from: a structure, the structure its undistorted
+#: atoms are of, a generated muon site, a stopping site, or a completed relaxation's muon.
+SourceKind = Literal["structure", "undistorted", "muon_site", "stopping_site", "relaxation"]
+#: One such record: its kind and id.
+SourceRef = tuple[SourceKind, str]
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoSource:
+    """A record of the project that ``atoms`` of a scene, by name, were copied from.
+
+    A structure's atoms are named in its own order. ``digest`` tells whether the record's
+    geometry is still what was copied; it is empty until the scene is linked to a project.
+    """
+
+    kind: SourceKind
+    id: str
+    atoms: tuple[str, ...] = ()
+    digest: str = ""
+
+
+class PhotoState(Enum):
+    """How a photo stands to the records it was made from."""
+
+    CURRENT = "current"
+    OUT_OF_DATE = "out_of_date"
+    SOURCE_DELETED = "source_deleted"
+    NOT_LINKED = "not_linked"
+
+
 @dataclass(frozen=True, slots=True)
 class PhotoScene:
-    """The atoms and markers of a figure, its cell, and whether bonds and the cell show."""
+    """The atoms and markers of a figure, its cell, and whether bonds and the cell show.
+
+    ``sources`` are the records of the project they were copied from. A scene of something
+    never saved has none.
+    """
 
     atoms: tuple[PhotoAtom, ...]
     cell: tuple[Vector, Vector, Vector]
     show_cell: bool = True
     show_bonds: bool = False
+    sources: tuple[PhotoSource, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,12 +333,14 @@ class UndistortedAtoms:
     """Where the atoms of a relaxed structure were before it relaxed.
 
     ``partners`` are the rows of those atoms in the relaxed structure, or ``None`` for an
-    atom with no counterpart there. Positions are fractional.
+    atom with no counterpart there. Positions are fractional. ``structure_id`` is the
+    structure they are of, before it was repeated or moved to compare it.
     """
 
     species: tuple[str, ...]
     fractional_positions: tuple[Vector, ...]
     partners: tuple[int | None, ...]
+    structure_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)

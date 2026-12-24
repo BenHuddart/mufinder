@@ -72,7 +72,8 @@ class PhotoTextPanel(QWidget):
         self._editor = editor
         self._selected: frozenset[int] = frozenset()
         self._legend_selected = False
-        self._kinds_by_name = {atom.key.name: atom.styled_as for atom in editor.scene.atoms}
+        self._kinds_by_name: dict[str, str] = {}
+        self._kinds_of: object = None
 
         self.font_family = QFontComboBox()
         self.font_family.setAccessibleName("Font")
@@ -208,6 +209,9 @@ class PhotoTextPanel(QWidget):
         """Show the figure's text as the edits now have it."""
 
         editor, notes = self._editor, self._editor.edits.notes
+        if self._kinds_of is not editor.scene:
+            self._kinds_of = editor.scene
+            self._kinds_by_name = {atom.key.name: atom.styled_as for atom in editor.scene.atoms}
         with QSignalBlocker(self.font_family):
             font = notes.font or QFontInfo(figure_font("", 100)).family()
             self.font_family.setCurrentIndex(self.font_family.findText(font))

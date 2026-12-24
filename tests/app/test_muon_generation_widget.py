@@ -642,6 +642,8 @@ def test_widget_clicking_selected_candidate_row_drops_selection_and_overlay(qapp
     widget._site_table.selectRow(0)
     qapp.processEvents()
     assert widget._viewer._point_overlay_specs
+    (_structure, site) = widget._viewer.photo_scene().sources
+    assert (site.kind, site.id) == ("muon_site", "site-a")
     assert widget._delete_btn.isEnabled()
 
     point = widget._site_table.visualItemRect(widget._site_table.item(0, 0)).center()

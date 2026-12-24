@@ -24,6 +24,7 @@ from uuid import UUID
 
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
+from mufinder.domain.photos import SourceRef
 from mufinder.domain.models import (
     Job,
     Structure,
@@ -82,6 +83,7 @@ class SurveyMarker:
     ``shape`` is the 3D overlay glyph (``"sphere"`` for stopping/candidate sites,
     ``"diamond"`` for transition states) and ``color_role`` names the semantic
     overlay colour token on :class:`~mufinder.app.theme.StructureOverlayColours`.
+    ``source`` is the record the position is from, if it is one of the project's.
     """
 
     position: Fractional
@@ -92,6 +94,7 @@ class SurveyMarker:
     weight: int = 1
     shape: SurveyMarkerShape = "sphere"
     color_role: str = "muon"
+    source: SourceRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +124,13 @@ def pinned_sites_layer(document: ProjectDocument) -> SurveyLayer | None:
         if site.relative_energy_ev is not None:
             detail += f" · {site.relative_energy_ev:+.3f} eV"
         markers.append(
-            SurveyMarker(_wrap(site.fractional_position), SurveyMarkerKind.SITE, tag, detail)
+            SurveyMarker(
+                _wrap(site.fractional_position),
+                SurveyMarkerKind.SITE,
+                tag,
+                detail,
+                source=None if site.site_id is None else ("stopping_site", str(site.site_id)),
+            )
         )
     if not markers:
         return None
@@ -210,6 +219,7 @@ def _candidate_layers(document: ProjectDocument, host: Structure) -> list[Survey
             detail=f"{site.label or 'Candidate'} · {generation_method_label(site.generation_method)} · {site.status}",
             shape="diamond" if site_transition_state_charges(site) else "sphere",
             color_role="transition_state_marker" if site_transition_state_charges(site) else "muon",
+            source=("muon_site", str(site.id)),
         )
         for site in sites
     )
@@ -259,12 +269,18 @@ def _relaxation_layers(document: ProjectDocument, host: Structure) -> list[Surve
                     SurveyMarkerKind.RELAXED,
                     detail=detail,
                     start=start,
+                    source=("relaxation", str(source.job_id)),
                 )
             )
         elif start is not None:
             status = job_status_word(job) if job is not None else "not submitted"
             markers.append(
-                SurveyMarker(start, SurveyMarkerKind.CANDIDATE, detail=f"{label} · {status}")
+                SurveyMarker(
+                    start,
+                    SurveyMarkerKind.CANDIDATE,
+                    detail=f"{label} · {status}",
+                    source=("muon_site", str(site_id)),
+                )
             )
     layers = []
     for charge_state, markers in by_charge_state.items():

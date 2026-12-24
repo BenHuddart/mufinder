@@ -327,8 +327,8 @@ def validated_muon_sites_summary_snapshot(
 
     The result is the stored pin (analysis id and name, host, grouping) with
     ``sites``: the pinned records in rank order, each as ``cluster_index``,
-    ``fractional_position``, ``relative_energy_ev``, ``wyckoff_label`` and
-    ``representative_job_id``. Positions are fractional in the analysed host's
+    ``fractional_position``, ``relative_energy_ev``, ``wyckoff_label``,
+    ``representative_job_id`` and ``site_id``. Positions are fractional in the analysed host's
     cell, so the pin is hidden (``None``) once a different host is active, as
     well as when it is missing or has no pinned sites.
     """
@@ -345,6 +345,7 @@ def validated_muon_sites_summary_snapshot(
             "representative_job_id": (
                 None if site.representative_job_id is None else str(site.representative_job_id)
             ),
+            "site_id": None if site.site_id is None else str(site.site_id),
         }
         for site in pinned_muon_sites(document, charge_state)
     ]

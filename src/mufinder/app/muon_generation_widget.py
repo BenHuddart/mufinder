@@ -1554,7 +1554,12 @@ class MuonGenerationWidget(QWidget):
             manual_row = self._manual_preview_row()
             if manual_row is not None:
                 rows.append(manual_row)
-        positions = [cart for row in rows if (cart := self._cartesian_from_row(row)) is not None]
+        placed = [
+            (cart, row.get("id"))
+            for row in rows
+            if (cart := self._cartesian_from_row(row)) is not None
+        ]
+        positions = [cart for cart, _site_id in placed]
         if not positions:
             self._viewer.set_point_overlays([])
             return
@@ -1565,6 +1570,10 @@ class MuonGenerationWidget(QWidget):
                     "colors": STRUCTURE_OVERLAY_COLOURS.muon,
                     "radii": [MUON_VIEWER_RADIUS_ANG] * len(positions),
                     "alpha": 0.96,
+                    "sources": [
+                        ("muon_site", str(site_id)) if site_id else None
+                        for _cart, site_id in placed
+                    ],
                 }
             ]
         )

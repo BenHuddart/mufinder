@@ -21,9 +21,11 @@ from mufinder.app.photo_album_page import THUMBNAIL_PX, PhotoAlbumPage, PhotoCar
 from mufinder.app.photo_mode_dialog import PhotoKeeper, PhotoModeDialog
 from mufinder.app.theme import PAPER_COLOURS
 from mufinder.app.viewer_dialog import release_viewer_dialog
-from mufinder.domain.photos import Photo, PhotoCamera, PhotoFigure, PhotoScene
+from mufinder.domain.photos import Photo, PhotoCamera, PhotoFigure, PhotoScene, PhotoState
 from mufinder.domain.routes import PAGE_ROUTE_PROPERTY, PHOTO_ALBUM_ROUTE
 from mufinder.domain.text import plural
+from mufinder.persistence.photo_codec import read_sources
+from mufinder.services.photo_sources import PhotoSources
 from mufinder.services.photos import (
     copy_of,
     copy_thumbnail,
@@ -88,6 +90,7 @@ class PhotoAlbumController(QObject):
             return
         document = self._deps.document()
         photos = [] if document is None else photos_in_order(document)
+        sources = None if document is None else PhotoSources(document)
         self._page.set_photos(
             [
                 PhotoCard(
@@ -96,6 +99,7 @@ class PhotoAlbumController(QObject):
                     photo.source_name,
                     f"{photo.modified_at.astimezone():%Y-%m-%d}",
                     _thumbnail(str(thumbnail_path(document, photo.id))),
+                    _warning(photo, sources),
                 )
                 for photo in photos
             ]
@@ -120,7 +124,8 @@ class PhotoAlbumController(QObject):
             saved = photo
             return True
 
-        keeper = PhotoKeeper(save, new_photo_name(document, source[0]))
+        scene = PhotoSources(document).linked(scene)
+        keeper = _keeper(document, save, new_photo_name(document, source[0]))
         _run(PhotoModeDialog(scene, camera, parent, keeper=keeper))
 
     def open(self, photo_id: UUID) -> None:
@@ -226,7 +231,7 @@ class PhotoAlbumController(QObject):
             figure.scene,
             figure.first_camera,
             self._deps.window,
-            keeper=PhotoKeeper(save, photo.name, saved=figure),
+            keeper=_keeper(document, save, photo.name, figure),
         )
 
     def _keep(
@@ -273,6 +278,38 @@ def page_route_of(widget: QWidget | None) -> str | None:
             return route
         widget = widget.parentWidget()
     return None
+
+
+def _keeper(
+    document: ProjectDocument,
+    save: Callable[[str, PhotoFigure, QImage], bool],
+    name: str,
+    saved: PhotoFigure | None = None,
+) -> PhotoKeeper:
+    # Imported here because the viewer opens Photo mode with this module.
+    from mufinder.app.atomic_structure_viewer import photo_looks
+
+    return PhotoKeeper(
+        save,
+        name,
+        check=lambda scene: PhotoSources(document).check(scene.sources, len(scene.atoms)),
+        update=lambda scene, edits: PhotoSources(document).updated(scene, edits, photo_looks),
+        saved=saved,
+    )
+
+
+def _warning(photo: Photo, sources: PhotoSources) -> str:
+    """What the album says of a photo that is not what the project has now."""
+
+    try:
+        state = sources.check(read_sources(photo.figure)).state
+    except ValueError:
+        # Opening it says that it is damaged.
+        return ""
+    return {
+        PhotoState.OUT_OF_DATE: "Out of date",
+        PhotoState.SOURCE_DELETED: "Source deleted",
+    }.get(state, "")
 
 
 def _run(dialog: PhotoModeDialog) -> None:

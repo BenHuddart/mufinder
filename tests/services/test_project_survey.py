@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -101,6 +101,10 @@ def test_relaxations_show_where_each_muon_started_and_ended(tmp_path: Path) -> N
     pending = next(marker for marker in layer.markers if marker.kind == SurveyMarkerKind.CANDIDATE)
     assert pending.position == pytest.approx((0.2, 0.5, 0.75))
     assert pending.detail == "mu2 · running"
+    # What Photo mode follows each by: the relaxation, and the site it is to start from.
+    assert relaxed.source is not None and pending.source is not None
+    assert relaxed.source[0] == "relaxation" and UUID(relaxed.source[1]) in project.document.jobs
+    assert pending.source[0] == "muon_site" and UUID(pending.source[1]) in project.document.sites
 
 
 def test_uep_minima_come_through_cartesian_into_the_host_cell(tmp_path: Path) -> None:

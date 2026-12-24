@@ -401,6 +401,7 @@ class CellSurveyWidget(QFrame):
                     "radii": [MUON_VIEWER_RADIUS_ANG],
                     "alpha": 0.96,
                     "shape": shape,
+                    "sources": [marker.source],
                 }
             )
             if index == self._highlighted:
@@ -410,6 +411,7 @@ class CellSurveyWidget(QFrame):
                     "radii": [HIGHLIGHT_RADIUS_ANG],
                     "alpha": HIGHLIGHT_ALPHA,
                     "shape": shape,
+                    "sources": [marker.source],
                 }
         if halo is not None:
             overlays.append(halo)

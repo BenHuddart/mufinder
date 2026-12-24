@@ -9,6 +9,7 @@ from uuid import UUID
 import numpy as np
 
 from mufinder.domain.models import Structure
+from mufinder.domain.photos import UndistortedAtoms
 from mufinder.science.atom_matching import match_structures
 from mufinder.science.feature_clustering import (
     FeatureClusteringConfig,
@@ -851,6 +852,25 @@ def analyze_displacements(
         points=tuple(points),
         warnings=tuple(warnings),
         comparison_structure=normalized.experimental,
+    )
+
+
+def undistorted_positions(
+    relaxed: Structure, result: DisplacementAnalysisResult, comparison_id: UUID
+) -> UndistortedAtoms:
+    """Where the ions of ``relaxed`` were in the structure it was compared with, and which was which."""
+
+    # The analysis counts the relaxed atoms without the muon.
+    host_rows = host_atom_rows(relaxed)
+    partners = {point.comparison_index: host_rows[point.relaxed_index] for point in result.points}
+    comparison = result.comparison_structure
+    return UndistortedAtoms(
+        species=tuple(str(species) for species in comparison.species),
+        fractional_positions=tuple(
+            (float(a), float(b), float(c)) for a, b, c in comparison.fractional_positions
+        ),
+        partners=tuple(partners.get(row) for row in range(len(comparison.species))),
+        structure_id=str(comparison_id),
     )
 
 
