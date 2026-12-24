@@ -26,11 +26,14 @@ from mufinder.app.structure_meshes import (
     sphere_resolution,
 )
 from mufinder.app.theme import PAPER_COLOURS
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.domain.photos import MM_PER_PT, PhotoAtom, PhotoCamera, PhotoDrawing
 from mufinder.science.photo_scene import view_axes
 
 _MULTISAMPLES = 8
-_MM_PER_PT = 25.4 / 72.0
+#: The longest side of a render window, and of the tiles a longer image is drawn in: with
+#: smoothed edges, a tile of this size takes 270 MB of graphics memory.
+_LARGEST_WINDOW_PX = 4096
+_TILE_PX = 2048
 _MATT = {"ambient": 0.74, "diffuse": 0.22, "specular": 0.0}
 _GLOSSY = {"ambient": 0.55, "diffuse": 0.55, "specular": 0.6, "specular_power": 40.0}
 
@@ -63,15 +66,59 @@ class PhotoRenderer:
             self._top_plotter.clear_actors()
             self._add_scene(self._top_plotter, on_top=True)
 
-    def scene_image(self, camera: PhotoCamera, width: int, height: int, px_per_mm: float) -> QImage:
-        """The scene on a page of ``width`` by ``height`` pixels."""
+    def scene_image(
+        self,
+        camera: PhotoCamera,
+        width: int,
+        height: int,
+        px_per_mm: float,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> QImage:
+        """The scene on a page of ``width`` by ``height`` pixels.
+
+        One too large for a render window is drawn in tiles. ``progress`` is told how many
+        are done, of how many, and may raise to give up.
+        """
+
+        if max(width, height) <= _LARGEST_WINDOW_PX:
+            return self._scene_part(camera, camera.focus, width, height, px_per_mm)
+        image = QImage(width, height, QImage.Format.Format_RGBA8888_Premultiplied)
+        if image.isNull():
+            raise ValueError("there is not enough memory for an image this large")
+        right, up = view_axes(camera)
+        corners = [
+            (left, top) for top in range(0, height, _TILE_PX) for left in range(0, width, _TILE_PX)
+        ]
+        painter = QPainter(image)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        try:
+            for done, (left, top) in enumerate(corners):
+                if progress is not None:
+                    progress(done, len(corners))
+                wide, tall = min(_TILE_PX, width - left), min(_TILE_PX, height - top)
+                # From the middle of the page to the middle of the tile, in Å.
+                across = (left + 0.5 * wide - 0.5 * width) / (px_per_mm * camera.mm_per_ang)
+                down = (top + 0.5 * tall - 0.5 * height) / (px_per_mm * camera.mm_per_ang)
+                focus = np.asarray(camera.focus) + across * right - down * up
+                part = self._scene_part(camera, focus, wide, tall, px_per_mm)
+                painter.drawImage(left, top, part)
+        finally:
+            painter.end()
+        if progress is not None:
+            progress(len(corners), len(corners))
+        return image
+
+    def _scene_part(
+        self, camera: PhotoCamera, focus, width: int, height: int, px_per_mm: float
+    ) -> QImage:
+        """What is ``width`` by ``height`` pixels about ``focus``, a point of the page."""
 
         if self._scene_plotter is None:
             self._scene_plotter = self._new_plotter()
             self._add_scene(self._scene_plotter)
         self._draw_cell(camera.mm_per_ang)
         half_height = 0.5 * height / (camera.mm_per_ang * px_per_mm)
-        view = (camera, camera.focus, self._scene_reach(camera.focus), half_height, width, height)
+        view = (camera, focus, self._scene_reach(focus), half_height, width, height)
         image = self._image(self._scene_plotter, *view)
         assert self._scene is not None
         if any(atom.on_top for atom in self._scene.atoms):
@@ -234,7 +281,7 @@ class PhotoRenderer:
             self._cell_actor = None
         if not self._scene.show_cell:
             return
-        radius = 0.5 * self._scene.cell_line_pt * _MM_PER_PT / mm_per_ang
+        radius = 0.5 * self._scene.cell_line_pt * MM_PER_PT / mm_per_ang
         edges = build_pyvista_unit_cell_mesh(pv, np.asarray(self._scene.cell))
         corners = np.unique(np.asarray(edges.points), axis=0)
         balls = build_pyvista_atom_glyph_mesh(

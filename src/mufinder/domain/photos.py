@@ -39,6 +39,8 @@ Pair = tuple[str, str]
 #: Two atoms' keys in sorted order.
 AtomPair = tuple[AtomKey, AtomKey]
 _EndT = TypeVar("_EndT", str, AtomKey)
+#: A point, the unit of text and line widths.
+MM_PER_PT = 25.4 / 72.0
 #: The width of the cell's edges on the page.
 CELL_LINE_PT = 0.5
 #: The size a figure's text starts at.

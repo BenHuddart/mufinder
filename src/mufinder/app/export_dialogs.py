@@ -79,8 +79,11 @@ CSV_FORMAT = ExportFormat("CSV", "CSV files", ".csv")
 MARKDOWN_FORMAT = ExportFormat("Markdown", "Markdown files", ".md")
 #: The UEP potential on its grid, for VESTA or XCrySDen.
 XSF_FORMAT = ExportFormat("XSF", "XSF files", ".xsf")
-#: A figure from Photo mode.
+#: The formats of a figure from Photo mode.
 PNG_FORMAT = ExportFormat("PNG", "PNG images", ".png")
+TIFF_FORMAT = ExportFormat("TIFF", "TIFF images", ".tiff")
+PDF_FORMAT = ExportFormat("PDF", "PDF files", ".pdf")
+SVG_FORMAT = ExportFormat("SVG", "SVG images", ".svg")
 _KNOWN_SUFFIXES = frozenset(fmt.suffix for fmt in STRUCTURE_FORMATS)
 #: Warning title when an exported muon site sits on or very near a host atom.
 MUON_HOST_OVERLAP_TITLE = "Muon sites coincide with host atoms"

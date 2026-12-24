@@ -217,7 +217,7 @@ def test_the_export_is_the_page_at_its_resolution_without_the_paper(canvas, rend
 
 
 def test_the_export_keeps_every_pixel_of_the_structure(canvas, renderer, monkeypatch) -> None:
-    def striped(_camera, width, height, _px_per_mm) -> QImage:
+    def striped(_camera, width, height, _px_per_mm, _progress) -> QImage:
         image = QImage(width, height, QImage.Format.Format_RGBA8888_Premultiplied)
         image.fill(Qt.GlobalColor.white)
         painter = QPainter(image)
@@ -417,3 +417,54 @@ def test_a_new_label_leaves_room_for_an_arrow_that_meets_its_atom(canvas, name, 
     assert ink(-0.3) == 0
     assert ink(0.5) > 200
     assert ink(1.5) > 100
+
+
+def test_a_page_fitted_to_the_figure_moves_nothing_on_it(canvas, moves) -> None:
+    # Its edges are 2 mm wide, so they reach 1 mm beyond the cell.
+    canvas.set_drawing(replace(_SCENE, cell_line_pt=2.0 * 72.0 / 25.4))
+    canvas.set_camera(replace(canvas.camera, mm_per_ang=5.0, focus=(3.0, 2.0, 2.0)))
+    canvas._triad.setPos(30.0, 35.0)
+    canvas.set_notes(replace(_NOTES, legend=(), labels={1: _label("Free", (0.5, 0.4))}))
+    atom, box = canvas.atom_place(_FE), canvas._note_items[1].box()
+    triad = canvas._triad.pos()
+    told = []
+    canvas.page_resized.connect(lambda: told.append(canvas.page_mm()))
+
+    canvas.fit_page_to_figure()
+
+    # The 4 Å cell is centred 5 mm left of the page's middle at 40, 30 mm.
+    left, top = min(24.0, box.left()) - 2.0, min(19.0, box.top()) - 2.0
+    assert canvas.page_mm()[0] == pytest.approx(48.0 + 2.0 - left, abs=0.11)
+    assert canvas.page_mm()[1] == pytest.approx(53.0 + 2.0 - top, abs=0.11)
+    assert told == [canvas.page_mm()]
+    shift = atom - canvas.atom_place(_FE)
+    assert (shift.x(), shift.y()) == pytest.approx((left, top), abs=0.06)
+    assert canvas.camera.mm_per_ang == 5.0
+    for before, now in (
+        (triad, canvas._triad.pos()),
+        (box.topLeft(), canvas._note_items[1].box().topLeft()),
+    ):
+        by = before - now
+        assert (by.x(), by.y()) == pytest.approx((shift.x(), shift.y()), abs=1e-6)
+    ((places, legend, held),) = moves
+    assert (set(places), legend, held) == ({1}, None, False)
+
+
+def test_a_page_fitted_to_a_tiny_figure_keeps_a_page_s_least_size(canvas) -> None:
+    canvas.show_triad(False)
+    canvas.set_camera(replace(canvas.camera, mm_per_ang=1.0))
+    canvas.fit_page_to_figure()
+    assert canvas.page_mm() == (20.0, 20.0)
+    atom = canvas.atom_place(_FE)
+    assert (atom.x(), atom.y()) == pytest.approx((10.0, 10.0))
+
+
+def test_hidden_axes_fit_the_page_they_come_back_on(canvas) -> None:
+    canvas.set_triad_side_mm(50.0)
+    canvas.show_triad(False)
+    canvas.set_camera(replace(canvas.camera, mm_per_ang=1.0))
+    canvas.fit_page_to_figure()
+    canvas.show_triad(True)
+    corner, side = canvas._triad.pos(), canvas.triad_side_mm()
+    assert canvas.page_mm() == (20.0, 20.0)
+    assert (corner.x(), corner.y(), side) == (0.0, 0.0, 20.0)

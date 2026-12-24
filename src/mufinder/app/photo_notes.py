@@ -24,10 +24,9 @@ from PySide6.QtGui import (
 
 from mufinder.app.theme import PAPER_COLOURS
 from mufinder.domain.figure_text import text_runs
-from mufinder.domain.photos import DrawnNotes, LegendEntry, Vector
+from mufinder.domain.photos import MM_PER_PT, DrawnNotes, LegendEntry, Vector
 
 MM_PER_INCH = 25.4
-MM_PER_PT = MM_PER_INCH / 72.0
 
 _DEFAULT_FONTS = ["Arial", "Helvetica", "Liberation Sans"]
 #: The size a font is laid out at, before scaling: large, so that nothing is rounded.
@@ -149,10 +148,10 @@ class LegendDrawing:
 def _paint_atom(painter: QPainter, box: QRectF, entry: LegendEntry, *, glossy: bool) -> None:
     """Draw a sphere or a diamond as the structure's atoms look, but in vectors."""
 
-    colour = QColor.fromRgbF(*entry.color)
+    # In the colours: a PDF leaves the painter's own opacity out of a gradient.
+    colour = QColor.fromRgbF(*entry.color, entry.opacity)
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setOpacity(painter.opacity() * entry.opacity)
     if entry.shape == "diamond":
         centre = box.center()
         top, bottom = QPointF(centre.x(), box.top()), QPointF(centre.x(), box.bottom())
@@ -169,7 +168,7 @@ def _paint_atom(painter: QPainter, box: QRectF, entry: LegendEntry, *, glossy: b
         painter.drawEllipse(box)
         if glossy:
             shine = QRadialGradient(box.center(), 0.2 * box.width())
-            shine.setColorAt(0.0, QColor(255, 255, 255, 190))
+            shine.setColorAt(0.0, QColor(255, 255, 255, round(190 * entry.opacity)))
             shine.setColorAt(1.0, QColor(255, 255, 255, 0))
             painter.setBrush(QBrush(shine))
             painter.drawEllipse(box.center(), 0.2 * box.width(), 0.2 * box.width())
@@ -270,9 +269,8 @@ def aligned(boxes: Sequence[QRectF], edge: str, page: QRectF) -> list[QPointF]:
 
 
 def _shaded(colour: QColor, brightness: float) -> QColor:
-    return QColor.fromRgbF(
-        colour.redF() * brightness, colour.greenF() * brightness, colour.blueF() * brightness
-    )
+    red, green, blue = colour.redF(), colour.greenF(), colour.blueF()
+    return QColor.fromRgbF(red * brightness, green * brightness, blue * brightness, colour.alphaF())
 
 
 def _colour(color: Vector | None) -> QColor:

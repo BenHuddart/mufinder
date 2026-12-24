@@ -19,7 +19,11 @@ The page
 
 The page is white paper of the size the figure has in print. ``Page`` sets its width
 and height in mm, from 20 to 400; it starts at 86 × 70 mm, a journal column wide. The
-structure keeps filling the same share of the page when the page changes size.
+structure keeps filling the same share of the page when the page changes size. The list
+beside them gives it the width of ``One column`` (86 mm) or ``Two columns`` (178 mm).
+
+``Fit page to figure`` trims the page to what is drawn, with a margin of 2 mm, and moves
+nothing on it. ``Undo`` does not change the page's size.
 
 The white is there to show how the figure will look on paper, in the light and dark
 appearance alike. It is not part of the figure, whose background is transparent.
@@ -196,7 +200,29 @@ Middle-drag or scroll outside the page to move a page larger than the window.
 Exporting
 ---------
 
-``Export PNG…`` saves the page at 600 dpi with a transparent background. The file
-records its resolution, so it is placed at the page's size in a document.
+``Export…`` asks for a format, a resolution and a background, and then where to save the
+page:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Format
+     - What it holds
+   * - ``PDF``
+     - The structure and the axes' arrows as images, the rest as vectors: text, legend
+       and labels stay sharp at any size. The fonts are included.
+   * - ``SVG``
+     - The same, with text that can be edited in a drawing program. The fonts are not
+       included, so another computer needs them to show the text alike.
+   * - ``PNG``, ``TIFF``
+     - The whole page as one image. The file records its resolution, so it is placed at the
+       page's size in a document.
+
+The resolution is 300, 600 or 1200 dpi. A large page at a high resolution is drawn in
+pieces, which takes a few seconds and can be cancelled. A page of more than 200 million
+pixels, such as 400 × 400 mm at 1200 dpi, is refused.
+
+The background is transparent. ``White background`` fills the page with white, for a journal
+that takes no transparency. The page of a PDF is rounded to a whole point, 0.35 mm.
 
 The figure is not kept when the window closes: export it first.

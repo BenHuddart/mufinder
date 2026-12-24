@@ -9,7 +9,7 @@ only changes how close the page is looked at.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 
 import numpy as np
@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.photo_notes import (
     MM_PER_INCH,
-    MM_PER_PT,
     FigureText,
     LegendDrawing,
     aligned,
@@ -44,6 +43,7 @@ from mufinder.app.photo_notes import (
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.theme import PAPER_COLOURS, current_palette
 from mufinder.domain.photos import (
+    MM_PER_PT,
     AtomKey,
     AtomPair,
     DrawnLabel,
@@ -55,10 +55,20 @@ from mufinder.domain.photos import (
     Vector,
     pair_of,
 )
-from mufinder.science.photo_scene import edge_of, fitted, moved, on_page, picked, turned, zoomed
+from mufinder.science.photo_scene import (
+    edge_of,
+    extent_mm,
+    fitted,
+    moved,
+    on_page,
+    picked,
+    turned,
+    zoomed,
+)
 
 #: The smallest and largest axis triad, along its square's side.
 TRIAD_SIDES_MM = (8.0, 60.0)
+PAGE_SIDES_MM = (20.0, 400.0)
 
 _TRIAD_LETTERS = ("a", "b", "c")
 #: How far an arrow key moves the selected text, and with Shift held.
@@ -101,6 +111,8 @@ class PhotoCanvas(QGraphicsView):
     notes_moved = Signal(object, object, bool)
     #: A label was double-clicked, to change its text.
     label_opened = Signal(int)
+    #: The page has fitted itself to the figure.
+    page_resized = Signal()
 
     def __init__(
         self,
@@ -462,25 +474,69 @@ class PhotoCanvas(QGraphicsView):
         before = fitted(self._camera, self._drawing, *self.page_mm()).mm_per_ang
         after = fitted(self._camera, self._drawing, width, height).mm_per_ang
         self._camera = replace(self._camera, mm_per_ang=self._camera.mm_per_ang * after / before)
-        old = self._page
-        self._figure.about_to_resize()
-        self._page = QRectF(0.0, 0.0, width, height)
-        self._lay_out_desk()
         # The triad shrinks to fit the page, and keeps its place between the page's edges.
+        old = self._page
         place = self._triad.pos()
         room = QPointF(old.width() - self._triad.side, old.height() - self._triad.side)
+        self._set_page(width, height)
         self._triad.set_side(self._triad.side)
         new_room = QPointF(width - self._triad.side, height - self._triad.side)
         self._triad.setPos(
             place.x() * new_room.x() / room.x() if room.x() > 0 else 0.0,
             place.y() * new_room.y() / room.y() if room.y() > 0 else 0.0,
         )
+        self._place_notes()
+
+    def _set_page(self, width: float, height: float) -> None:
+        self._figure.about_to_resize()
+        self._page = QRectF(0.0, 0.0, width, height)
+        self._lay_out_desk()
         if self._page_fits:
             self.fit_page()
-        self._place_notes()
         # At once: the resolution before may be far too high for a larger page.
         self._sharpen()
         self._figure.forget_image()
+
+    def fit_page_to_figure(self) -> None:
+        """Trim the page to what the figure draws, with a margin, and move nothing on it.
+
+        The page never becomes smaller or larger than ``PAGE_SIDES_MM``.
+        """
+
+        (left, right), (below, above) = extent_mm(self._camera, self._drawing)
+        middle = self._page.center()
+        drawn = QRectF(
+            QPointF(middle.x() + left, middle.y() - above),
+            QPointF(middle.x() + right, middle.y() - below),
+        )
+        notes = [*self._note_items.values(), *([self._legend] if self._legend else [])]
+        boxes = [item.box() for item in notes]
+        if self._triad.isVisible():
+            boxes.append(QRectF(self._triad.pos(), QSizeF(self._triad.side, self._triad.side)))
+        for box in boxes:
+            drawn = drawn.united(box)
+        margin = _PAGE_MARGIN_MM
+        drawn.adjust(-margin, -margin, margin, margin)
+        low, high = PAGE_SIDES_MM
+        # Tenths, as the page's fields show, and never cutting into the margin.
+        width, height = (
+            min(max(math.ceil(10.0 * side) / 10.0, low), high)
+            for side in (drawn.width(), drawn.height())
+        )
+        centre = drawn.center()
+        page = QRectF(centre.x() - 0.5 * width, centre.y() - 0.5 * height, width, height)
+        corners = [item.pos() - page.topLeft() for item in notes]
+        triad = self._triad.pos() - page.topLeft()
+        self._camera = moved(self._camera, middle.x() - centre.x(), centre.y() - middle.y())
+        self._set_page(width, height)
+        # Axes that are hidden did not count, and may be too large for the page now.
+        self._triad.set_side(self._triad.side)
+        self._triad.setPos(triad)
+        self._place_notes()
+        for item, corner in zip(notes, corners, strict=True):
+            item.setPos(corner)
+        self._tell_moves()
+        self.page_resized.emit()
 
     def page_rect(self) -> QRectF:
         return QRectF(self._page)
@@ -491,25 +547,38 @@ class PhotoCanvas(QGraphicsView):
     def set_triad_side_mm(self, side: float) -> None:
         self._triad.set_side(side)
 
-    def figure_image(self, dpi: float) -> QImage:
-        """The whole page at ``dpi`` with a transparent background."""
+    def figure_image(
+        self,
+        dpi: float,
+        *,
+        paper: QColor | None = None,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> QImage:
+        """The whole page at ``dpi``, on ``paper`` of a colour or a transparent background."""
 
         px_per_mm = dpi / MM_PER_INCH
-        image = QImage(
-            max(round(self._page.width() * px_per_mm), 1),
-            max(round(self._page.height() * px_per_mm), 1),
-            QImage.Format.Format_ARGB32_Premultiplied,
-        )
-        if image.isNull():
-            raise ValueError("there is not enough memory for an image this large")
-        image.fill(Qt.GlobalColor.transparent)
+        # The structure's own image is painted on, as a second one could take 800 MB.
+        image = self.structure_image(px_per_mm, progress)
         painter = QPainter(image)
+        if paper is not None:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOver)
+            painter.fillRect(image.rect(), paper)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        # Pixel for pixel: a page is rarely a whole number of pixels, and stretching the
-        # image over the fraction would repeat a row or a column of it.
-        painter.drawImage(0, 0, self.structure_image(px_per_mm))
         painter.scale(px_per_mm, px_per_mm)
+        self.paint_over_structure(painter, px_per_mm)
+        painter.end()
+        image.setDotsPerMeterX(round(px_per_mm * 1000.0))
+        image.setDotsPerMeterY(round(px_per_mm * 1000.0))
+        return image
+
+    def paint_over_structure(self, painter: QPainter, px_per_mm: float) -> None:
+        """Paint the axes, the arrows and the text, in mm of the page.
+
+        The axes are an image of ``px_per_mm``, and the rest is drawn as vectors.
+        """
+
         if self._triad.isVisible():
             painter.save()
             painter.translate(self._triad.pos())
@@ -518,12 +587,10 @@ class PhotoCanvas(QGraphicsView):
         self.paint_arrows(painter)
         for item in [*self._note_items.values(), *([self._legend] if self._legend else [])]:
             item.paint_at(painter, item.pos())
-        painter.end()
-        image.setDotsPerMeterX(round(px_per_mm * 1000.0))
-        image.setDotsPerMeterY(round(px_per_mm * 1000.0))
-        return image
 
-    def structure_image(self, px_per_mm: float) -> QImage:
+    def structure_image(
+        self, px_per_mm: float, progress: Callable[[int, int], None] | None = None
+    ) -> QImage:
         """The structure on the page at a resolution."""
 
         return self._renderer.scene_image(
@@ -531,6 +598,7 @@ class PhotoCanvas(QGraphicsView):
             max(round(self._page.width() * px_per_mm), 1),
             max(round(self._page.height() * px_per_mm), 1),
             px_per_mm,
+            progress,
         )
 
     def draw_triad(self, painter: QPainter, side: float, px_per_mm: float) -> None:

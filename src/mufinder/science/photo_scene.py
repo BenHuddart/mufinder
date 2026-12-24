@@ -11,6 +11,7 @@ from ase.data import atomic_numbers, covalent_radii
 import numpy as np
 
 from mufinder.domain.photos import (
+    MM_PER_PT,
     AtomKey,
     AtomStyle,
     BondStyle,
@@ -372,6 +373,38 @@ def fitted(
     """``camera`` moved and zoomed so all of ``scene`` is centred on the page and fills it."""
 
     right, up = view_axes(camera)
+    low, high, depth = _extent(camera, scene)
+    middle = 0.5 * (low + high)
+    span = np.maximum(high - low, 1e-6)
+    return replace(
+        camera,
+        focus=_vector(middle[0] * right + middle[1] * up + depth * np.asarray(camera.direction)),
+        mm_per_ang=_FIT_SHARE * float(min(width_mm / span[0], height_mm / span[1])),
+    )
+
+
+def extent_mm(
+    camera: PhotoCamera, scene: PhotoDrawing
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """How far ``scene`` reaches left and right of the page's centre, and below and above it."""
+
+    # The cell's edges have a width on the page, whatever the zoom.
+    line_mm = scene.cell_line_pt * MM_PER_PT if scene.show_cell else 0.0
+    low, high, _depth = _extent(camera, scene, 0.5 * line_mm / camera.mm_per_ang)
+    centre = np.asarray(camera.focus) @ np.column_stack(view_axes(camera))
+    (left, below), (right, above) = ((side - centre) * camera.mm_per_ang for side in (low, high))
+    return (float(left), float(right)), (float(below), float(above))
+
+
+def _extent(
+    camera: PhotoCamera, scene: PhotoDrawing, cell_radius: float = 0.0
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """The least and greatest reach right and up of ``scene``, and its middle's depth, in Å.
+
+    The cell's edges are ``cell_radius`` thick, from their middle.
+    """
+
+    right, up = view_axes(camera)
     points = np.array([atom.position for atom in scene.atoms], dtype=float).reshape(-1, 3)
     radii = np.array([atom.radius for atom in scene.atoms], dtype=float)
     for bond in scene.bonds:
@@ -383,20 +416,14 @@ def fitted(
             [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], dtype=float
         ) @ np.asarray(scene.cell, dtype=float)
         points = np.vstack([points, corners])
-        radii = np.concatenate([radii, np.zeros(len(corners))])
+        radii = np.concatenate([radii, np.full(len(corners), cell_radius)])
     across = points @ np.column_stack([right, up])
     low = (across - radii[:, None]).min(axis=0)
     high = (across + radii[:, None]).max(axis=0)
-    middle = 0.5 * (low + high)
-    span = np.maximum(high - low, 1e-6)
     direction = np.asarray(camera.direction)
     # On the plane through the middle of the structure, so depth stays balanced about it.
     depth = 0.5 * float((points @ direction).min() + (points @ direction).max())
-    return replace(
-        camera,
-        focus=_vector(middle[0] * right + middle[1] * up + depth * direction),
-        mm_per_ang=_FIT_SHARE * float(min(width_mm / span[0], height_mm / span[1])),
-    )
+    return low, high, depth
 
 
 def turned(camera: PhotoCamera, right_deg: float, up_deg: float) -> PhotoCamera:
