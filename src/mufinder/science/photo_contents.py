@@ -34,7 +34,9 @@ _Image = tuple[int, tuple[int, int, int]]
 Neighbours = list[list[_Image]]
 
 
-def _is_crystal(scene: PhotoScene) -> bool:
+def is_crystal(scene: PhotoScene) -> bool:
+    """Whether the scene repeats: it has atoms, and a cell with a volume."""
+
     return bool(scene.atoms) and abs(np.linalg.det(np.asarray(scene.cell))) > 1e-9
 
 
@@ -73,7 +75,7 @@ def _home(scene: PhotoScene) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 def home_cells(scene: PhotoScene) -> dict[str, tuple[int, int, int]]:
     """The cell each atom's own position is in, by its name: its copy there is drawn in cell 0."""
 
-    if not _is_crystal(scene):
+    if not is_crystal(scene):
         return {atom.key.name: (0, 0, 0) for atom in scene.atoms}
     _leads_of, places, _positions = _home(scene)
     own = np.array([atom.position for atom in scene.atoms]) @ np.linalg.inv(np.asarray(scene.cell))
@@ -106,7 +108,7 @@ def _within(
 def count_within(scene: PhotoScene, boundary: Boundary) -> int:
     """How many atoms and markers lie within ``boundary``."""
 
-    if not _is_crystal(scene):
+    if not is_crystal(scene):
         return len(scene.atoms)
     leads, places, _positions = _home(scene)
     _cells, inside = _within(scene, places[leads], boundary)
@@ -123,7 +125,7 @@ def shown_atoms(
     whose cell has no volume is shown as it is.
     """
 
-    if not _is_crystal(scene):
+    if not is_crystal(scene):
         return scene.atoms, ()
     leads, places, home = _home(scene)
     cells, inside = _within(scene, places[leads], edits.boundary)
@@ -186,7 +188,7 @@ def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
     )
     if not len(rows):
         return neighbours
-    crystal = _is_crystal(scene)
+    crystal = is_crystal(scene)
     positions = np.array([atom.position for atom in scene.atoms])
     home = (_home(scene)[2] if crystal else positions)[rows]
     cell = np.asarray(scene.cell) if crystal else np.eye(3)

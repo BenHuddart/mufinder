@@ -398,14 +398,14 @@ def test_spins_and_surfaces_have_a_tab_only_when_the_figure_has_them(qapp, monke
         return [dialog._tabs.tabText(n) for n in shown]
 
     plain = PhotoModeDialog(_SCENE, camera)
-    assert tabs(plain) == ["Structure", "Text"]
+    assert tabs(plain) == ["Structure", "Text", "Polyhedra"]
     plain.close()
 
     atoms = (replace(_SCENE.atoms[0], spin=(0.0, 0.0, 1.0)), *_SCENE.atoms[1:])
     scene = replace(_SCENE, atoms=atoms, surfaces=(photo_surface(),), show_spins=False)
     dialog = PhotoModeDialog(scene, camera, keeper=_keeper())
     dialog.show()
-    assert tabs(dialog) == ["Structure", "Text", "Spins", "Isosurfaces"]
+    assert tabs(dialog) == ["Structure", "Text", "Polyhedra", "Spins", "Isosurfaces"]
     assert dialog._source_note.text() == "Isosurfaces are not checked, and stay as they are."
     assert dialog._canvas._renderer.scenes[-1].arrows == ()
     dialog._spin_panel.show_spins.click()

@@ -89,6 +89,28 @@ They have the radius and colour of their species. To change them alone, choose t
 species' own entry under ``Atoms``, such as ``O, undistorted``; an opacity set there goes
 before the slider's.
 
+Polyhedra
+---------
+
+The ``Polyhedra`` tab beside the page draws coordination polyhedra. Choose a kind of atom
+under ``Centres`` and tick ``Show``; other kinds can have polyhedra of their own at the same time.
+
+- ``Corners`` is the kind of atom the corners are at, and ``Up to`` how far one may be from
+  the centre. They start at a kind that the centre bonds to, and the longest such bond by
+  covalent radii, rounded up to 0.01 Å.
+- ``Colour`` is that of the atom at the centre, or one of their own with ``Same as the
+  centre`` off. ``Opacity`` starts at 40%.
+- ``Edges`` draws the edges in a darker shade, as wide as the unit cell's outline. Faces less than
+  5° from being in one plane have no edge between them.
+
+A polyhedron shows wherever its centre does, and with all its corners, even where the atoms
+there are hidden or outside the boundary. ``Add the bonded atoms`` in the ``Structure`` tab
+brings in those outside; hiding the centre atom leaves out its polyhedron. Corners within
+0.1 Å of the plane that fits them best, by least squares, make a flat shape, such as the square of a CuO₄ unit. Fewer than three
+corners make none.
+
+Undistorted positions have no polyhedra.
+
 Spins
 -----
 

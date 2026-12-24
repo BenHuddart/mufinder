@@ -661,6 +661,7 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``mufinder.app.photo_renderer``, ``mufinder.app.photo_canvas``,
        ``mufinder.app.photo_mode_dialog``, ``mufinder.app.photo_style_panel``,
        ``mufinder.app.photo_spin_panel``, ``mufinder.app.photo_surface_panel``,
+       ``mufinder.app.photo_polyhedra_panel``, ``mufinder.science.photo_polyhedra``,
        ``mufinder.science.photo_spins``, ``mufinder.science.photo_surfaces``,
        ``mufinder.services.photo_editing``, ``mufinder.science.photo_contents``,
        ``mufinder.domain.figure_text``, ``mufinder.science.photo_labels``,
@@ -682,10 +683,12 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``PhotoNotes`` in the edits is the figure's text: ``figure_text.text_runs`` reads its
        markup, ``photo_labels.drawn_notes`` settles what the legend and labels say, and
        ``photo_notes`` paints them as vectors, in mm.
-       ``photo_spins`` makes the arrows of the atoms' moments. ``photo_surfaces`` holds and
+       ``photo_spins`` makes the arrows of the atoms' moments, and ``photo_polyhedra`` the
+       faces and edges of coordination polyhedra. ``photo_surfaces`` holds and
        checks isosurface meshes: a viewer hands over those that ``set_isosurfaces`` was given a
        ``name`` for.
-       ``PhotoStylePanel``, ``PhotoTextPanel``, ``PhotoSpinPanel`` and ``PhotoSurfacePanel`` are
+       ``PhotoStylePanel``, ``PhotoTextPanel``, ``PhotoPolyhedraPanel``, ``PhotoSpinPanel`` and
+       ``PhotoSurfacePanel`` are
        the controls for the edits. ``PhotoRenderer`` draws
        the drawing off screen to a transparent image of any size; ``PhotoCanvas``
        lays the image and the axis triad out on the page, for the screen and for

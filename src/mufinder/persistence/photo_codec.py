@@ -34,6 +34,7 @@ from mufinder.domain.photos import (
     PhotoScene,
     PhotoSource,
     PhotoSurface,
+    PolyhedraStyle,
     SourceKind,
     SpinStyle,
     SurfaceStyle,
@@ -239,7 +240,7 @@ def _read_pairs(payload: Any, key: Callable[[Any], Any], value: Callable[[Any], 
     return {key(first): value(second) for first, second in payload}
 
 
-_EDIT_MAPS = ("groups", "atoms", "bonds", "surfaces")
+_EDIT_MAPS = ("groups", "atoms", "bonds", "surfaces", "polyhedra")
 
 
 def _edits(edits: PhotoEdits) -> dict[str, Any]:
@@ -274,6 +275,7 @@ def _read_edits(payload: Mapping[str, Any]) -> PhotoEdits:
         atoms=_read_pairs(payload.get("atoms", []), _key, styles(AtomStyle)),
         bonds=_read_pairs(payload.get("bonds", []), _tuples, styles(BondStyle)),
         surfaces=_read_pairs(payload.get("surfaces", []), int, styles(SurfaceStyle)),
+        polyhedra=_read_pairs(payload.get("polyhedra", []), str, styles(PolyhedraStyle)),
         spins=_made(SpinStyle, spins, left_out=frozenset(spins.get("left_out", []))),
         hidden_atoms=frozenset(map(_key, payload.get("hidden_atoms", []))),
         hidden_bonds=frozenset(

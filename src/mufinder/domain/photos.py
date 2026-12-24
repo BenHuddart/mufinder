@@ -55,6 +55,8 @@ UNDISTORTED_OPACITY = 0.26
 LEAST_MOVE = 0.05
 #: The radius of a spin arrow's shaft, in Å.
 SPIN_RADIUS = 0.1
+#: How solid the faces of coordination polyhedra are at first.
+POLYHEDRA_OPACITY = 0.4
 
 
 def pair_of(first: _EndT, second: _EndT) -> tuple[_EndT, _EndT]:
@@ -186,6 +188,22 @@ class BondStyle:
 
 
 @dataclass(frozen=True, slots=True)
+class PolyhedraStyle:
+    """The polyhedra about a group: corners at ``neighbour`` atoms within ``longest`` Å.
+
+    ``color`` is ``None`` for that of the atom at the centre. ``edges`` are as wide as the
+    cell's.
+    """
+
+    neighbour: str
+    longest: float
+    shown: bool = True
+    color: Vector | None = None
+    opacity: float = POLYHEDRA_OPACITY
+    edges: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class SpinStyle:
     """How spin arrows are drawn.
 
@@ -273,8 +291,8 @@ class PhotoEdits:
 
     An atom's own style in ``atoms`` goes before its group's in ``groups``. Undistorted
     atoms are drawn like the group they belong to, but at ``undistorted_opacity``, and only
-    where the atom moved at least ``least_move`` Å. ``surfaces`` go by their place in the
-    scene.
+    where the atom moved at least ``least_move`` Å. ``polyhedra`` go by the group at their
+    centres, and ``surfaces`` by their place in the scene.
     """
 
     groups: Mapping[str, AtomStyle] = field(default_factory=dict)
@@ -295,6 +313,7 @@ class PhotoEdits:
     show_spins: bool = True
     spins: SpinStyle = SpinStyle()
     surfaces: Mapping[int, SurfaceStyle] = field(default_factory=dict)
+    polyhedra: Mapping[str, PolyhedraStyle] = field(default_factory=dict)
     notes: PhotoNotes = PhotoNotes()
 
 
@@ -328,6 +347,22 @@ class PhotoArrow:
 
 
 @dataclass(frozen=True, slots=True)
+class PhotoPolyhedron:
+    """A coordination polyhedron about an atom of ``group``.
+
+    ``triangles`` are three rows of ``corners`` each, going round so that they face
+    outwards, and ``edges`` two.
+    """
+
+    group: str
+    corners: tuple[Vector, ...]
+    triangles: tuple[tuple[int, int, int], ...]
+    edges: tuple[tuple[int, int], ...]
+    color: Vector
+    opacity: float
+
+
+@dataclass(frozen=True, slots=True)
 class PhotoDrawing:
     """A scene with its edits made: just what the figure draws.
 
@@ -347,6 +382,7 @@ class PhotoDrawing:
     endless: tuple[str, ...] = ()
     arrows: tuple[PhotoArrow, ...] = ()
     surfaces: tuple[PhotoSurface, ...] = ()
+    polyhedra: tuple[PhotoPolyhedron, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

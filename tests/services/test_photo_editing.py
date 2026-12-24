@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from mufinder.domain.photos import (
@@ -228,3 +230,21 @@ def test_labels_that_leave_the_legend_each_keep_their_own_name() -> None:
     editor.redo()
     editor.follow_legend(numbers[:2], True)
     assert texts() == [None, None, "own"]
+
+
+def test_polyhedra_start_at_the_atoms_a_centre_bonds_to() -> None:
+    iron, oxygen = photo_atom("Fe", (1.0, 1.0, 1.0)), photo_atom("O", (2.9, 1.0, 1.0))
+    editor = PhotoEditor(PhotoScene((iron, oxygen), _SCENE.cell))
+    start = editor.polyhedra("Fe")
+    assert (start.neighbour, start.shown) == ("O", False)
+    assert editor.edits.polyhedra == {}
+
+    editor.style_polyhedra("Fe", shown=True, longest=3.0)
+    assert editor.polyhedra("Fe") == replace(start, shown=True, longest=3.0)
+    # Another kind of corner starts at its own distance.
+    editor.style_polyhedra("Fe", neighbour="Fe")
+    style = editor.polyhedra("Fe")
+    assert style == replace(editor.default_polyhedra("Fe", "Fe"), neighbour="Fe")
+    assert style.longest > start.longest
+    editor.undo()
+    assert editor.polyhedra("Fe").longest == 3.0

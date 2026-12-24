@@ -22,10 +22,11 @@ from mufinder.domain.photos import (
     PhotoLabel,
     PhotoNotes,
     PhotoScene,
+    PolyhedraStyle,
     SurfaceStyle,
     pair_of,
 )
-from mufinder.science.photo_scene import drawing
+from mufinder.science.photo_scene import default_polyhedra, drawing
 from mufinder.science.photo_contents import count_within
 from mufinder.science.photo_labels import default_name, drawn_notes, kinds_in_order, name_of
 from mufinder.science.photo_surfaces import triangles_over
@@ -52,6 +53,8 @@ class PhotoEditor:
         self._undone: list[tuple[PhotoScene, PhotoEdits]] = []
         self._done: list[tuple[PhotoScene, PhotoEdits]] = []
         self._drawn: tuple[PhotoScene, PhotoEdits, PhotoDrawing] | None = None
+        #: The polyhedra a scene starts with, by their centre and corner groups.
+        self._starts: tuple[PhotoScene, dict[tuple[str, str], PolyhedraStyle]] | None = None
         # What the last ``follow`` was called, and the edits it left.
         self._followed: tuple[str, PhotoEdits] | None = None
 
@@ -174,6 +177,32 @@ class PhotoEditor:
         """Draw an isosurface as at first."""
 
         self.change(surfaces=_without(self.edits.surfaces, (number,)))
+
+    def polyhedra(self, centre: str) -> PolyhedraStyle:
+        """The polyhedra about the group ``centre``, not shown until some have been."""
+
+        return self.edits.polyhedra.get(centre) or replace(
+            self.default_polyhedra(centre), shown=False
+        )
+
+    def default_polyhedra(self, centre: str, neighbour: str = "") -> PolyhedraStyle:
+        """The polyhedra about ``centre`` as they start, with corners at ``neighbour``."""
+
+        if self._starts is None or self._starts[0] is not self.scene:
+            self._starts = (self.scene, {})
+        starts, wanted = self._starts[1], (centre, neighbour)
+        if wanted not in starts:
+            starts[wanted] = default_polyhedra(self.scene, centre, neighbour)
+        return starts[wanted]
+
+    def style_polyhedra(self, centre: str, **parts: object) -> None:
+        """Set parts of the polyhedra about ``centre``; a new corner has a distance of its own."""
+
+        if "neighbour" in parts:
+            start = self.default_polyhedra(centre, str(parts["neighbour"]))
+            parts = {"longest": start.longest, **parts}
+        style = replace(self.polyhedra(centre), **parts)
+        self.change(polyhedra={**self.edits.polyhedra, centre: style})
 
     def clear_group(self, group: str) -> None:
         """Draw a group as at first, with every atom in it."""
