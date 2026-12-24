@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoDrawing
+from mufinder.domain.photos import AtomKey, PhotoAtom, PhotoCamera, PhotoDrawing
 from mufinder.science.photo_scene import view_axes
 
 
@@ -14,7 +14,7 @@ def photo_atom(symbol, position, color=(1.0, 0.0, 0.0), radius=0.5, *args, **kwa
     """An atom whose group is its symbol, and whose key is its position unless given."""
 
     kwargs.setdefault("group", symbol or "Marker")
-    kwargs.setdefault("key", f"{kwargs['group']} {position}")
+    kwargs.setdefault("key", AtomKey(f"{kwargs['group']} {position}"))
     return PhotoAtom(symbol, position, color, radius, *args, **kwargs)
 
 

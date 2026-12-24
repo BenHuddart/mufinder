@@ -11,6 +11,9 @@ from dataclasses import replace
 from typing import TypeVar
 
 from mufinder.domain.photos import (
+    ONE_CELL,
+    AtomKey,
+    AtomPair,
     AtomStyle,
     BondStyle,
     Pair,
@@ -20,6 +23,12 @@ from mufinder.domain.photos import (
     pair_of,
 )
 from mufinder.science.photo_scene import drawing
+from mufinder.science.photo_contents import count_within
+
+#: How far from the home cell a figure may reach along an axis, in cells.
+FARTHEST_CELL = 10.0
+#: The most atoms a boundary may take in, unless one cell has more.
+MOST_ATOMS = 10_000
 
 KeyT = TypeVar("KeyT")
 StyleT = TypeVar("StyleT", AtomStyle, BondStyle)
@@ -33,11 +42,14 @@ class PhotoEditor:
         self.edits = PhotoEdits(show_cell=scene.show_cell, show_bonds=scene.show_bonds)
         self._undone: list[PhotoEdits] = []
         self._done: list[PhotoEdits] = []
+        self._drawn: tuple[PhotoEdits, PhotoDrawing] | None = None
 
     def drawing(self) -> PhotoDrawing:
         """What the figure draws now."""
 
-        return drawing(self.scene, self.edits)
+        if self._drawn is None or self._drawn[0] is not self.edits:
+            self._drawn = (self.edits, drawing(self.scene, self.edits))
+        return self._drawn[1]
 
     def can_undo(self) -> bool:
         return bool(self._done)
@@ -64,12 +76,35 @@ class PhotoEditor:
             self._undone.clear()
             self.edits = edits
 
+    def set_low(self, axis: int, low: float) -> None:
+        """Start the range shown along an axis at ``low``, moved whole if it would be none."""
+
+        before, high = self.edits.boundary[axis]
+        self._set_range(axis, low, high if low <= high else round(low + high - before, 6))
+
+    def set_high(self, axis: int, high: float) -> None:
+        """End the range shown along an axis at ``high``, moved whole if it would be none."""
+
+        low, before = self.edits.boundary[axis]
+        self._set_range(axis, low if low <= high else round(high - (before - low), 6), high)
+
+    def _set_range(self, axis: int, low: float, high: float) -> None:
+        limits = (max(low, -FARTHEST_CELL), min(high, FARTHEST_CELL))
+        a, b, c = (limits if row == axis else kept for row, kept in enumerate(self.edits.boundary))
+        atoms = count_within(self.scene, (a, b, c))
+        most = max(MOST_ATOMS, count_within(self.scene, ONE_CELL))
+        if atoms > most:
+            raise ValueError(
+                f"That range holds {atoms:,} atoms. The boundary can hold {most:,} at most."
+            )
+        self.change(boundary=(a, b, c))
+
     def style_group(self, group: str, **parts: object) -> None:
         """Set parts of the style of a group, for its atoms with none of their own."""
 
         self.change(groups=_restyled(self.edits.groups, (group,), AtomStyle, parts))
 
-    def style_atoms(self, keys: Iterable[str], **parts: object) -> None:
+    def style_atoms(self, keys: Iterable[AtomKey], **parts: object) -> None:
         """Set parts of the style of single atoms, which goes before their group's."""
 
         self.change(atoms=_restyled(self.edits.atoms, keys, AtomStyle, parts))
@@ -82,13 +117,14 @@ class PhotoEditor:
     def clear_group(self, group: str) -> None:
         """Draw a group as at first, with every atom in it."""
 
-        members = {atom.key for atom in self.scene.atoms if atom.group == group}
+        names = {atom.key.name for atom in self.scene.atoms if atom.group == group}
+        members = {key for key in self.edits.atoms if key.name in names}
         self.change(
             groups=_without(self.edits.groups, (group,)),
             atoms=_without(self.edits.atoms, members),
         )
 
-    def clear_atoms(self, keys: Collection[str]) -> None:
+    def clear_atoms(self, keys: Collection[AtomKey]) -> None:
         """Draw single atoms as their group is drawn."""
 
         self.change(atoms=_without(self.edits.atoms, keys))
@@ -98,7 +134,7 @@ class PhotoEditor:
 
         self.change(bonds=_without(self.edits.bonds, (pair_of(*groups),)))
 
-    def hide(self, atoms: Iterable[str] = (), bonds: Iterable[Pair] = ()) -> None:
+    def hide(self, atoms: Iterable[AtomKey] = (), bonds: Iterable[AtomPair] = ()) -> None:
         """Leave atoms, with their bonds, and single bonds out of the figure."""
 
         self.change(
@@ -106,7 +142,7 @@ class PhotoEditor:
             hidden_bonds=self.edits.hidden_bonds.union(pair_of(*keys) for keys in bonds),
         )
 
-    def show(self, atoms: Iterable[str] = (), bonds: Iterable[Pair] = ()) -> None:
+    def show(self, atoms: Iterable[AtomKey] = (), bonds: Iterable[AtomPair] = ()) -> None:
         """Bring hidden atoms and bonds back."""
 
         self.change(

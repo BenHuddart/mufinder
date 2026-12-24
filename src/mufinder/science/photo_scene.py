@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from itertools import combinations_with_replacement, product
 import math
 
 from ase.data import atomic_numbers, covalent_radii
 import numpy as np
-from scipy.spatial import cKDTree
 
 from mufinder.domain.photos import (
     AtomStyle,
@@ -24,15 +23,12 @@ from mufinder.domain.photos import (
     Vector,
     pair_of,
 )
+from mufinder.science.photo_contents import BOND_REACH, bonded_rows, bonds_of, shown_atoms
 
-#: Two atoms bond when they are closer than their covalent radii, scaled by this, reach.
-BOND_REACH = 1.15
 #: The share of the page a fitted structure fills along its tighter side.
 _FIT_SHARE = 0.92
 #: How far inside each atom's surface a bond's end lies, as a share of the atom's radius.
 _BOND_SURFACE_MARGIN = 0.06
-#: Atoms as far apart as the longest length set still bond, whatever rounding makes of it.
-_LENGTH_SLACK = 1e-6
 #: The closest an up vector may lie to the line of sight, as the cosine between them.
 _MOST_ALIGNED_UP = 0.96
 
@@ -66,19 +62,24 @@ def bond_trims(
 def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
     """``scene`` as ``edits`` have it drawn."""
 
+    bonds = bonds_of(scene, edits)
+    shown, endless = shown_atoms(scene, edits, bonds)
     atoms = tuple(
         styled(styled(atom, edits.groups.get(atom.group)), edits.atoms.get(atom.key))
-        for atom in scene.atoms
+        for atom in shown
         if atom.key not in edits.hidden_atoms
     )
     return PhotoDrawing(
         atoms=atoms,
-        bonds=_bonds(atoms, edits) if edits.show_bonds else (),
+        bonds=_bonds(atoms, edits, bonded_rows(scene, atoms, bonds)) if edits.show_bonds else (),
         cell=scene.cell,
         show_cell=edits.show_cell,
         cell_line_pt=edits.cell_line_pt,
         cell_color=edits.cell_color,
         glossy=edits.glossy,
+        boundary=edits.boundary,
+        across=edits.across,
+        endless=endless,
     )
 
 
@@ -95,23 +96,25 @@ def styled(atom: PhotoAtom, style: AtomStyle | None) -> PhotoAtom:
     )
 
 
-def _bonds(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> tuple[PhotoBond, ...]:
-    """The bonds between ``atoms`` where they are drawn, each once.
+def _bonds(
+    atoms: Sequence[PhotoAtom], edits: PhotoEdits, pairs: Iterable[tuple[int, int]]
+) -> tuple[PhotoBond, ...]:
+    """The bonds between the ``pairs`` of rows of ``atoms``, as they are drawn.
 
     A bond is as faint as the fainter of its atoms.
     """
 
     radii = np.array([atom.radius for atom in atoms])
     bonds = []
-    for first, second in _bonded_rows(atoms, edits):
+    for first, second in pairs:
         one, other = atoms[first], atoms[second]
         if pair_of(one.key, other.key) in edits.hidden_bonds:
             continue
         style = edits.bonds.get(pair_of(one.group, other.group), BondStyle())
         bonds.append(
             PhotoBond(
-                first=int(first),
-                second=int(second),
+                first=first,
+                second=second,
                 radius=(
                     float(default_bond_radii(radii[first], radii[second]))
                     if style.radius is None
@@ -123,31 +126,6 @@ def _bonds(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> tuple[PhotoBond, ..
             )
         )
     return tuple(bonds)
-
-
-def _bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
-    """The pairs of rows close enough to bond. A marker has no element, so none has any."""
-
-    rows = np.array([row for row, atom in enumerate(atoms) if atom.symbol in atomic_numbers], int)
-    if len(rows) < 2:
-        return np.empty((0, 2), dtype=int)
-    positions = np.array([atoms[row].position for row in rows])
-    reach = BOND_REACH * covalent_radii[[atomic_numbers[atoms[row].symbol] for row in rows]]
-    lengths = {
-        groups: style.longest + _LENGTH_SLACK
-        for groups, style in edits.bonds.items()
-        if style.longest is not None
-    }
-    farthest = max([2.0 * float(reach.max()), *lengths.values()])
-    pairs = cKDTree(positions).query_pairs(farthest, output_type="ndarray")
-    distances = np.linalg.norm(positions[pairs[:, 0]] - positions[pairs[:, 1]], axis=1)
-    limits = reach[pairs[:, 0]] + reach[pairs[:, 1]]
-    if lengths:
-        names = [atoms[row].group for row in rows]
-        for index, (one, other) in enumerate(pairs):
-            limits[index] = lengths.get(pair_of(names[one], names[other]), limits[index])
-    bonded = pairs[distances < limits]
-    return rows[bonded[np.lexsort((bonded[:, 1], bonded[:, 0]))]]
 
 
 def default_longest(scene: PhotoScene, groups: Pair) -> float:
@@ -164,8 +142,9 @@ def bonded_groups(scene: PhotoScene) -> list[Pair]:
         dict.fromkeys(atom.group for atom in scene.atoms if atom.symbol in atomic_numbers)
     )
     bonding = dict.fromkeys(
-        pair_of(scene.atoms[one].group, scene.atoms[other].group)
-        for one, other in _bonded_rows(scene.atoms, PhotoEdits())
+        pair_of(scene.atoms[row].group, scene.atoms[other].group)
+        for row, bonds in enumerate(bonds_of(scene, PhotoEdits()))
+        for other, _step in bonds
     )
     every = (pair_of(one, other) for one, other in combinations_with_replacement(groups, 2))
     return [*bonding, *(groups for groups in every if groups not in bonding)]

@@ -13,8 +13,7 @@ displacement view, is translucent in the figure, and one the viewer draws over t
 atoms, such as a hop's end point, is drawn over them here too.
 
 Spin arrows, isosurfaces, slice planes and the lines and arrows a page draws are not
-carried over. Every atom is drawn once in the cell, including in a viewer that shows
-only the atoms along a path.
+carried over. A viewer that shows only the atoms along a path still hands over all of them.
 
 The page
 --------
@@ -37,6 +36,30 @@ The structure
 - ``Bonds`` shows bonds between neighbouring atoms, found as in the structure viewer.
   Markers have none, and a bond is as translucent as the fainter of its atoms.
 
+The boundary
+------------
+
+``Boundary`` in the panel beside the page sets how much of the crystal is shown: the range
+along a, b and c, in cells. It starts at 0 to 1, one cell with both of its faces, so an
+atom at a corner shows at all eight. Muon sites and other markers repeat in the same way.
+
+An atom within 0.1 Å of the boundary counts as on it, because relaxed atoms are rarely
+exactly on a face. For larger displacements, widen the range a little, for example
+from -0.05 to 1.05. A range runs from -10 to 10. The boundary can hold 10,000 atoms at most, or one
+cell if that has more; atoms that bonds bring in from outside it are not counted.
+``Cell`` outlines one cell whatever the range.
+
+``Bonds across the boundary`` says what to do where a bond leaves the range:
+
+- ``Stop at the boundary`` shows only the atoms within it.
+- ``Add the bonded atoms`` adds the atom at the other end of each such bond.
+- ``Complete the molecules`` adds the rest of every molecule with an atom within it.
+  Atoms whose bonds go on through the whole crystal, as in a framework or a metal, have
+  no molecule to complete: they stop at the boundary, and a note names them.
+
+The bonds are those of the ``Bonds`` styles, whether or not bonds are shown. When the
+boundary changes, the structure keeps filling the same share of the page.
+
 Selecting
 ---------
 
@@ -51,7 +74,7 @@ The panel beside the page sets how the figure is drawn:
 
 - ``Atoms`` sets the radius, colour and opacity of a species, of the muons or markers
   that look alike, or of the selected atoms. An atom's own style goes before its
-  species'. ``Select all`` selects every atom of the kind chosen.
+  species'. ``Select all`` selects every atom of the kind chosen that is shown.
 - ``Bonds`` sets, for each pair of species, the radius, the colour and the longest
   bond. A bond is coloured half by each atom, or in one colour with ``Split between the
   atoms`` off. With ``Automatic`` on, atoms bond by their covalent radii.
@@ -66,10 +89,11 @@ Hiding atoms and bonds
 
 ``Hide selected``, ``Delete`` or ``Backspace`` leaves the selected atoms and bonds out
 of the figure; a hidden atom takes its bonds with it. The structure in the project is
-not changed. ``Hidden`` lists what is left out: ``Show`` brings back the entries
+not changed. Each image of an atom in another cell is hidden or styled by itself, and
+listed with that cell, as in ``#2 Co (1, 0, 0)``. ``Hidden`` lists what is left out: ``Show`` brings back the entries
 chosen, and ``Show all`` every one.
 
-``Undo`` and ``Redo`` step through changes of style, hiding, and the ``Cell`` and
+``Undo`` and ``Redo`` step through changes of style, boundary, hiding, and the ``Cell`` and
 ``Bonds`` buttons. The view, the page and the axes are not part of these steps.
 
 The axes

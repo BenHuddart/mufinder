@@ -14,8 +14,8 @@ from mufinder.services.photo_editing import PhotoEditor
 from tests.support.photo_fakes import photo_atom
 
 _CELL = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
-_FE = photo_atom("Fe", (0.0, 0.0, 0.0))
-_O1, _O2 = photo_atom("O", (1.9, 0.0, 0.0)), photo_atom("O", (0.0, 1.9, 0.0))
+_FE = photo_atom("Fe", (1.0, 1.0, 1.0))
+_O1, _O2 = photo_atom("O", (2.9, 1.0, 1.0)), photo_atom("O", (1.0, 2.9, 1.0))
 
 
 @pytest.fixture
@@ -98,7 +98,7 @@ def test_hidden_atoms_and_bonds_are_listed_and_shown_again(panel) -> None:
     panel.hide_button.click()
 
     texts = [panel.hidden.item(row).text() for row in range(panel.hidden.count())]
-    assert texts == [_O2.key, f"{_FE.key} – {_O1.key}"]
+    assert texts == [str(_O2.key), f"{_FE.key} – {_O1.key}"]
     assert not panel.show_button.isEnabled()
     panel.hidden.item(1).setSelected(True)
     panel.show_button.click()
@@ -117,3 +117,33 @@ def test_the_cell_and_finish_are_set_for_the_whole_figure(panel) -> None:
 def test_a_cell_with_no_atoms_has_nothing_to_style(qapp) -> None:
     panel = PhotoStylePanel(PhotoEditor(PhotoScene((), _CELL)))
     assert not any(c.isEnabled() for c in (panel.atoms, panel.atom_radius, panel.bonds))
+
+
+def test_the_boundary_takes_the_range_typed_or_says_why_not(panel) -> None:
+    low, high = panel.ranges[0]
+    _type(high, "2")
+    assert panel._editor.edits.boundary == ((0.0, 2.0), (0.0, 1.0), (0.0, 1.0))
+    assert panel.atoms.currentText() == "Fe (2)"
+    _type(low, "2.5")
+    assert (low.text(), high.text()) == ("2.5", "4.5")
+    assert panel.boundary_note.isHidden()
+
+    for low, high in panel.ranges:
+        _type(low, "-10")
+        _type(high, "10")
+    assert "The boundary can hold 10,000 at most." in panel.boundary_note.text()
+    assert high.text() != "10"
+
+
+def test_the_note_names_what_has_no_molecule_to_complete(qapp) -> None:
+    # Po on a simple cubic lattice bonds to its own images without end.
+    scene = PhotoScene(
+        (photo_atom("Po", (0.0, 0.0, 0.0)),), ((3.0, 0, 0), (0, 3.0, 0), (0, 0, 3.0))
+    )
+    panel = PhotoStylePanel(PhotoEditor(scene))
+    panel.edited.connect(panel.refresh)
+    assert panel.boundary_note.isHidden()
+    _choose(panel.across, "molecules")
+    assert panel._editor.edits.across == "molecules"
+    assert "Po" in panel.boundary_note.text()
+    assert not panel.boundary_note.isHidden()

@@ -38,6 +38,7 @@ pytestmark = pytest.mark.unit
 _RED = (1.0, 0.0, 0.0)
 _BLUE = (0.0, 0.0, 1.0)
 _CUBE = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
+_BOX = ((12.0, 0.0, 0.0), (0.0, 12.0, 0.0), (0.0, 0.0, 12.0))
 _SKEWED = ((4.0, 0.0, 0.0), (-2.0, 3.4, 0.0), (1.0, 0.5, 6.0))
 
 
@@ -58,13 +59,13 @@ def _joined(drawn) -> list[tuple[int, int]]:
 
 _WATER = PhotoScene(
     (
-        _atom("", (0.5, 0.0, 0.0)),
-        _atom("O", (0.0, 0.0, 0.0), radius=0.6),
-        _atom("H", (0.96, 0.0, 0.0), radius=0.3),
-        _atom("H", (0.0, 0.0, 0.96), radius=0.3, opacity=0.4),
-        _atom("O", (3.5, 3.5, 3.5), radius=0.6),
+        _atom("", (1.5, 1.0, 1.0)),
+        _atom("O", (1.0, 1.0, 1.0), radius=0.6),
+        _atom("H", (1.96, 1.0, 1.0), radius=0.3),
+        _atom("H", (1.0, 1.0, 1.96), radius=0.3, opacity=0.4),
+        _atom("O", (4.5, 4.5, 4.5), radius=0.6),
     ),
-    _CUBE,
+    _BOX,
 )
 _BONDED = PhotoEdits(show_bonds=True)
 
@@ -155,16 +156,16 @@ def test_bonds_exactly_as_long_as_the_limit() -> None:
     # 5.7 − 3.8 comes out just over 1.9, and all four bonds are drawn all the same.
     chain = PhotoScene(
         tuple(
-            _atom("Fe" if row % 2 == 0 else "O", (x, 0.0, 0.0))
-            for row, x in enumerate((0.0, 1.9, 3.8, 5.7, 7.6))
+            _atom("Fe" if row % 2 == 0 else "O", (x, 2.0, 2.0))
+            for row, x in enumerate((1.9, 3.8, 5.7, 7.6, 9.5))
         ),
-        _CUBE,
+        _BOX,
     )
     edits = replace(_BONDED, bonds={("Fe", "O"): BondStyle(longest=1.9)})
     assert len(drawing(chain, edits).bonds) == 4
 
-    # Atoms exactly at their covalent reach do not bond, as in the structure viewer.
-    pair = PhotoScene((_atom("O", (0.0, 0.0, 0.0)), _atom("O", (1.518, 0.0, 0.0))), _CUBE)
+    # Atoms just past their covalent reach do not bond, as in the structure viewer.
+    pair = PhotoScene((_atom("O", (2.0, 2.0, 2.0)), _atom("O", (2.0, 2.0, 3.5180001))), _BOX)
     assert drawing(pair, _BONDED).bonds == ()
 
 
