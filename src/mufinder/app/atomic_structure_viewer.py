@@ -1736,18 +1736,26 @@ class AtomicStructureViewer(QWidget):
 
         assert self._atoms is not None
         symbols = self._atoms.get_chemical_symbols()
-        colors, radii = _get_atom_style(self._atoms.get_atomic_numbers(), np.asarray(symbols))
+        positions, _numbers, _symbols, colors, radii, _extra = self._scene_geometry()
         atoms = [
             PhotoAtom(symbol, _vector(position), _vector(color), float(radius))
             for symbol, position, color, radius in zip(
-                symbols, self._atoms.get_positions(), colors, radii, strict=True
+                symbols, positions, colors, radii, strict=True
             )
         ]
         for spec in self._point_overlay_specs:
             # The viewer's markers are a touch translucent; on paper that only dulls them.
             opacity = 1.0 if spec.alpha >= _SOLID_MARKER_ALPHA else spec.alpha
             atoms.extend(
-                PhotoAtom("", _vector(position), _vector(color), float(radius), opacity, spec.shape)
+                PhotoAtom(
+                    "",
+                    _vector(position),
+                    _vector(color),
+                    float(radius),
+                    opacity,
+                    spec.shape,
+                    spec.on_top,
+                )
                 for position, color, radius in zip(
                     spec.positions, spec.colors, spec.radii, strict=True
                 )

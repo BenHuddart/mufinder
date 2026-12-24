@@ -304,7 +304,9 @@ def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monke
     layout.addWidget(viewer)
     assert not viewer._photo_button.isEnabled()
 
-    viewer.set_structure(host_structure(lattice=4.0, species=("Fe", "H:mu")))
+    structure = host_structure(lattice=4.0, species=("Fe", "H:mu"))
+    structure.properties["atom_colors"] = [None, "#00ff00"]
+    viewer.set_structure(structure)
     viewer.set_point_overlays(
         [
             {"positions": [[1.0, 2.0, 3.0]], "colors": "#ff0000", "radii": 0.3},
@@ -313,6 +315,7 @@ def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monke
                 "colors": "#0000ff",
                 "alpha": 0.26,
                 "shape": "diamond",
+                "on_top": True,
             },
         ]
     )
@@ -323,8 +326,10 @@ def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monke
     ((scene, camera, parent),) = opened
     assert parent is window
     assert [atom.symbol for atom in scene.atoms] == ["Fe", "X", "", ""]
+    assert scene.atoms[1].color == (0.0, 1.0, 0.0)
     assert scene.atoms[2] == PhotoAtom("", (1.0, 2.0, 3.0), (1.0, 0.0, 0.0), 0.3)
-    assert (scene.atoms[3].opacity, scene.atoms[3].shape) == (0.26, "diamond")
+    diamond = scene.atoms[3]
+    assert (diamond.opacity, diamond.shape, diamond.on_top) == (0.26, "diamond", True)
     assert scene.cell == ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
     assert (scene.show_cell, scene.show_bonds) == (True, True)
     assert camera.direction == pytest.approx((0.0, 0.0, 1.0), abs=1e-6)

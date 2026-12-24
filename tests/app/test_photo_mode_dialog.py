@@ -73,6 +73,11 @@ def test_the_page_and_axes_take_the_sizes_typed(dialog) -> None:
 
     dialog._canvas.set_triad_side_mm(12.0)
     assert dialog._axes_size.text() == "12"
+    # A blank field goes back to the size in use, however it was set.
+    for field, size in ((dialog._axes_size, "12"), (dialog._height, "90.5")):
+        field.clear()
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        assert field.text() == size
 
 
 def test_the_page_zoom_buttons_show_the_zoom(dialog) -> None:

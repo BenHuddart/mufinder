@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -70,12 +71,16 @@ class PhotoModeDialog(StructureViewerDialog):
         )
         self._reset.clicked.connect(lambda: self._canvas.look(self._first_camera))
 
-        self._width = self._mm_field("Page width in mm", _FIRST_PAGE_MM[0], _PAGE_SIDES_MM)
-        self._height = self._mm_field("Page height in mm", _FIRST_PAGE_MM[1], _PAGE_SIDES_MM)
+        self._width = self._mm_field(
+            "Page width in mm", lambda: self._canvas.page_mm()[0], _PAGE_SIDES_MM
+        )
+        self._height = self._mm_field(
+            "Page height in mm", lambda: self._canvas.page_mm()[1], _PAGE_SIDES_MM
+        )
         for field in (self._width, self._height):
             field.editingFinished.connect(self._resize_page)
         self._axes_size = self._mm_field(
-            "Axes size in mm", self._canvas.triad_side_mm(), TRIAD_SIDES_MM
+            "Axes size in mm", self._canvas.triad_side_mm, TRIAD_SIDES_MM
         )
         self._axes_size.editingFinished.connect(self._resize_axes)
         self._canvas.triad_side_changed.connect(self._show_axes_size)
@@ -167,18 +172,20 @@ class PhotoModeDialog(StructureViewerDialog):
         button.clicked.connect(lambda: self._canvas.look(looking_along(self._scene, axis)))
         return button
 
-    def _mm_field(self, name: str, value: float, limits: tuple[float, float]) -> DecimalLineEdit:
-        shown = [value]
+    def _mm_field(
+        self, name: str, current: Callable[[], float], limits: tuple[float, float]
+    ) -> DecimalLineEdit:
+        """A size in mm; a blank field goes back to the ``current`` one."""
+
         field = DecimalLineEdit(
             self,
-            text=f"{value:g}",
+            text=f"{current():g}",
             minimum=limits[0],
             maximum=limits[1],
             decimals=1,
             standard_notation=True,
-            restore_value=lambda: shown[0],
+            restore_value=current,
         )
-        field.editingFinished.connect(lambda: shown.__setitem__(0, field.value()))
         field.setAccessibleName(name)
         field.setToolTip(f"{name}, from {limits[0]:g} to {limits[1]:g}.")
         field.set_width_for_values("400.0", "400.0")

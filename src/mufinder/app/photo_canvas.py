@@ -150,9 +150,10 @@ class PhotoCanvas(QGraphicsView):
         self._figure.about_to_resize()
         self._page = QRectF(0.0, 0.0, width, height)
         self._lay_out_desk()
-        # The triad keeps its place between the page's edges.
+        # The triad shrinks to fit the page, and keeps its place between the page's edges.
         place = self._triad.pos()
         room = QPointF(old.width() - self._triad.side, old.height() - self._triad.side)
+        self._triad.set_side(self._triad.side)
         new_room = QPointF(width - self._triad.side, height - self._triad.side)
         self._triad.setPos(
             place.x() * new_room.x() / room.x() if room.x() > 0 else 0.0,
@@ -160,6 +161,8 @@ class PhotoCanvas(QGraphicsView):
         )
         if self._page_fits:
             self.fit_page()
+        # At once: the resolution before may be far too high for a larger page.
+        self._sharpen()
         self._figure.forget_image()
 
     def page_rect(self) -> QRectF:

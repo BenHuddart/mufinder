@@ -166,6 +166,27 @@ def test_a_resized_page_keeps_how_much_of_it_the_structure_fills(canvas) -> None
     assert canvas.camera.mm_per_ang == pytest.approx(before.mm_per_ang)
 
 
+def test_a_page_too_small_for_the_axes_shrinks_them(canvas) -> None:
+    sizes = []
+    canvas.triad_side_changed.connect(sizes.append)
+    canvas.set_triad_side_mm(50.0)
+
+    canvas.set_page_mm(80.0, 20.0)
+
+    assert sizes == [50.0, 20.0]
+    assert canvas.page_rect().contains(canvas._triad.mapRectToScene(canvas._triad._square()))
+
+
+def test_the_image_on_the_screen_has_a_size_limit(canvas, renderer) -> None:
+    canvas.set_page_zoom(16.0)
+    QTest.qWait(200)
+    canvas.set_page_mm(400.0, 400.0)
+    QTest.qWait(200)
+
+    assert max(max(width, height) for _, width, height, _ in renderer.scene_images) <= 4096
+    assert canvas.figure_image(300.0).width() == 4724
+
+
 def test_the_export_is_the_page_at_its_resolution_without_the_paper(canvas, renderer) -> None:
     canvas.set_page_zoom(3.0)
     image = canvas.figure_image(254.0)

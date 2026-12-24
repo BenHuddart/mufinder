@@ -9,7 +9,8 @@ The figure starts with the viewer's atoms, point markers (such as muon sites),
 colours, and its ``Cell`` and ``Bonds`` settings, seen from the same side and fitted
 to the page. It is a copy: nothing done in Photo mode changes the structure or the
 viewer. A marker drawn faintly in the viewer, such as an undistorted position in the
-displacement view, is translucent in the figure.
+displacement view, is translucent in the figure, and one the viewer draws over the
+atoms, such as a hop's end point, is drawn over them here too.
 
 Spin arrows, isosurfaces, slice planes and the lines and arrows a page draws are not
 carried over. Every atom is drawn once in the cell, including in a viewer that shows
@@ -41,7 +42,8 @@ The axes
 
 The axes point along the lattice vectors and turn with the structure. Drag them to
 move them, or drag their lower right corner to resize them; ``Axes size`` sets their
-size in mm. They stay on the page. ``Axes`` shows or hides them. Their letters are
+size in mm. They stay on the page, and shrink if it
+becomes too small for them. ``Axes`` shows or hides them. Their letters are
 8 pt at any size.
 
 Looking closer

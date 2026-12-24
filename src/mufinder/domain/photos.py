@@ -16,7 +16,10 @@ PhotoShape = Literal["sphere", "diamond"]
 
 @dataclass(frozen=True, slots=True)
 class PhotoAtom:
-    """One drawn atom or marker. ``symbol`` is empty for a marker, which forms no bonds."""
+    """One drawn atom or marker. ``symbol`` is empty for a marker, which forms no bonds.
+
+    One ``on_top`` is drawn over the rest of the structure, never hidden behind it.
+    """
 
     symbol: str
     position: Vector
@@ -24,6 +27,7 @@ class PhotoAtom:
     radius: float
     opacity: float = 1.0
     shape: PhotoShape = "sphere"
+    on_top: bool = False
 
 
 @dataclass(frozen=True, slots=True)

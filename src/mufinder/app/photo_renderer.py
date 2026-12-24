@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app.atomic_structure_viewer import pyvista_camera_light
 from mufinder.app.structure_meshes import (
@@ -40,6 +40,8 @@ class PhotoRenderer:
     def __init__(self) -> None:
         self._scene: PhotoScene | None = None
         self._scene_plotter: Any = None
+        # What is drawn over the structure has a render window of its own.
+        self._top_plotter: Any = None
         self._triad_plotter: Any = None
         self._cell_actor: Any = None
         self._cell_scale = 0.0
@@ -52,8 +54,12 @@ class PhotoRenderer:
             self._close_triad()
         self._scene = scene
         if self._scene_plotter is not None:
-            self._scene_plotter.clear()
+            # ``clear`` would take the light away with the actors.
+            self._scene_plotter.clear_actors()
             self._add_scene(self._scene_plotter)
+        if self._top_plotter is not None:
+            self._top_plotter.clear_actors()
+            self._add_atoms(self._top_plotter, on_top=True)
 
     def scene_image(self, camera: PhotoCamera, width: int, height: int, px_per_mm: float) -> QImage:
         """The scene on a page of ``width`` by ``height`` pixels."""
@@ -63,15 +69,17 @@ class PhotoRenderer:
             self._add_scene(self._scene_plotter)
         self._draw_cell(camera.mm_per_ang)
         half_height = 0.5 * height / (camera.mm_per_ang * px_per_mm)
-        return self._image(
-            self._scene_plotter,
-            camera,
-            camera.focus,
-            self._scene_reach(camera.focus),
-            half_height,
-            width,
-            height,
-        )
+        view = (camera, camera.focus, self._scene_reach(camera.focus), half_height, width, height)
+        image = self._image(self._scene_plotter, *view)
+        assert self._scene is not None
+        if any(atom.on_top for atom in self._scene.atoms):
+            if self._top_plotter is None:
+                self._top_plotter = self._new_plotter()
+                self._add_atoms(self._top_plotter, on_top=True)
+            painter = QPainter(image)
+            painter.drawImage(0, 0, self._image(self._top_plotter, *view))
+            painter.end()
+        return image
 
     def triad_image(self, camera: PhotoCamera, side: int) -> QImage:
         """The axis triad without its letters, on a square of ``side`` pixels."""
@@ -98,6 +106,9 @@ class PhotoRenderer:
         if self._scene_plotter is not None:
             self._scene_plotter.close()
             self._scene_plotter = None
+        if self._top_plotter is not None:
+            self._top_plotter.close()
+            self._top_plotter = None
         self._cell_actor = None
 
     def _close_triad(self) -> None:
@@ -182,14 +193,21 @@ class PhotoRenderer:
         assert scene is not None
         if scene.show_bonds:
             self._add_bonds(plotter, pv, scene)
-        # Solid atoms first: what is translucent is then blended over them.
-        for opacity in sorted({atom.opacity for atom in scene.atoms}, reverse=True):
-            for shape, build in _SHAPES.items():
-                atoms = [a for a in scene.atoms if a.opacity == opacity and a.shape == shape]
-                if atoms:
-                    mesh = build(pv, atoms, sphere_resolution(len(scene.atoms)))
-                    self._add_surface(plotter, mesh, "atom_rgb", opacity, smooth=shape == "sphere")
+        self._add_atoms(plotter, on_top=False)
         self._cell_actor = None
+
+    def _add_atoms(self, plotter, *, on_top: bool) -> None:
+        import pyvista as pv
+
+        assert self._scene is not None
+        drawn = [atom for atom in self._scene.atoms if atom.on_top == on_top]
+        # Solid atoms first: what is translucent is then blended over them.
+        for opacity in sorted({atom.opacity for atom in drawn}, reverse=True):
+            for shape, build in _SHAPES.items():
+                atoms = [a for a in drawn if a.opacity == opacity and a.shape == shape]
+                if atoms:
+                    mesh = build(pv, atoms, sphere_resolution(len(self._scene.atoms)))
+                    self._add_surface(plotter, mesh, "atom_rgb", opacity, smooth=shape == "sphere")
 
     def _draw_cell(self, mm_per_ang: float) -> None:
         """Draw the cell's edges at their width on the page.

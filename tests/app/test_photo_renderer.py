@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtGui import QColor, QImage, QPainter
 
@@ -74,6 +76,28 @@ def test_smoothed_edges_never_take_a_stray_colour(renderer) -> None:
     colours = [paper.pixelColor(x, y).getRgb() for x in range(200) for y in range(200)]
     assert all(red >= max(green, blue) - 1 for red, green, blue, _ in colours)
     assert len({colour for colour in colours}) > 10
+
+
+def test_a_marker_on_top_shows_through_the_atom_in_front_of_it(renderer) -> None:
+    front = _ball(2.0, 2.0, 3.5, _RED)
+    for on_top, colour in ((True, "blue"), (False, "red")):
+        behind = PhotoAtom("", (2.0, 2.0, 1.0), _BLUE, 0.3, on_top=on_top)
+        renderer.set_scene(PhotoScene((front, behind), _CUBE, show_cell=False))
+        image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+        assert getattr(image.pixelColor(50, 50), colour)() > 150
+        assert image.pixelColor(58, 50).red() > 150
+
+
+def test_a_scene_set_again_is_drawn_the_same(renderer) -> None:
+    scene = PhotoScene((_ball(2.0, 2.0, 2.0, _RED),), _CUBE)
+    renderer.set_scene(scene)
+    first = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+
+    renderer.set_scene(replace(scene, show_cell=False))
+    renderer.scene_image(_CAMERA, 100, 100, 2.0)
+    renderer.set_scene(scene)
+
+    assert renderer.scene_image(_CAMERA, 100, 100, 2.0) == first
 
 
 @pytest.mark.parametrize("px_per_mm", [12.0, 48.0])
