@@ -755,14 +755,20 @@ def folded_muon_position_from_structure(structure: Structure) -> tuple[float, fl
     return None
 
 
-def host_only_structure(structure: Structure) -> Structure:
-    """Return a copy of a relaxed structure without the implanted muon atom."""
+def host_atom_rows(structure: Structure) -> list[int]:
+    """The rows of a relaxed structure's atoms other than the implanted muon."""
 
-    keep = [
+    return [
         index
         for index, species in enumerate(structure.species)
         if str(species).strip().casefold() != "h:mu"
     ]
+
+
+def host_only_structure(structure: Structure) -> Structure:
+    """Return a copy of a relaxed structure without the implanted muon atom."""
+
+    keep = host_atom_rows(structure)
     return Structure(
         id=structure.id,
         label=structure.label,

@@ -41,6 +41,11 @@ AtomPair = tuple[AtomKey, AtomKey]
 _EndT = TypeVar("_EndT", str, AtomKey)
 #: The width of the cell's edges on the page.
 CELL_LINE_PT = 0.5
+#: How opaque undistorted atoms are, as in the displacement view.
+UNDISTORTED_OPACITY = 0.26
+#: The least an atom must have moved, in Å, for its undistorted position to show. One that
+#: moved less lies within the atom's own surface.
+LEAST_MOVE = 0.05
 
 
 def pair_of(first: _EndT, second: _EndT) -> tuple[_EndT, _EndT]:
@@ -56,6 +61,10 @@ class PhotoAtom:
     ``key`` names the atom, once in a scene or drawing, and ``group`` the atoms styled
     together: a species, or the muons or markers that look alike. One ``on_top`` is drawn
     over the rest of the structure, never hidden behind it.
+
+    An ``undistorted`` atom shows where one was before the structure relaxed. ``partner``
+    is the name of that atom, which it lies beside, and ``moved`` how far it moved in Å.
+    Both are ``None`` for one with no counterpart.
     """
 
     symbol: str
@@ -67,6 +76,15 @@ class PhotoAtom:
     on_top: bool = False
     key: AtomKey = field(kw_only=True)
     group: str = field(kw_only=True)
+    undistorted: bool = field(default=False, kw_only=True)
+    partner: str | None = field(default=None, kw_only=True)
+    moved: float | None = field(default=None, kw_only=True)
+
+    @property
+    def styled_as(self) -> str:
+        """The group whose style this atom has: undistorted atoms have one of their own."""
+
+        return f"{self.group}, undistorted" if self.undistorted else self.group
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +123,9 @@ class BondStyle:
 class PhotoEdits:
     """What a figure changes about its scene.
 
-    An atom's own style in ``atoms`` goes before its group's in ``groups``.
+    An atom's own style in ``atoms`` goes before its group's in ``groups``. Undistorted
+    atoms are drawn like the group they belong to, but at ``undistorted_opacity``, and only
+    where the atom moved at least ``least_move`` Å.
     """
 
     groups: Mapping[str, AtomStyle] = field(default_factory=dict)
@@ -115,6 +135,9 @@ class PhotoEdits:
     hidden_bonds: frozenset[AtomPair] = frozenset()
     boundary: Boundary = ONE_CELL
     across: AcrossBoundary = "stop"
+    show_undistorted: bool = True
+    undistorted_opacity: float = UNDISTORTED_OPACITY
+    least_move: float = LEAST_MOVE
     show_cell: bool = True
     show_bonds: bool = False
     cell_line_pt: float = CELL_LINE_PT
@@ -167,3 +190,16 @@ class PhotoCamera:
     up: Vector
     focus: Vector
     mm_per_ang: float
+
+
+@dataclass(frozen=True, slots=True)
+class UndistortedAtoms:
+    """Where the atoms of a relaxed structure were before it relaxed.
+
+    ``partners`` are the rows of those atoms in the relaxed structure, or ``None`` for an
+    atom with no counterpart there. Positions are fractional.
+    """
+
+    species: tuple[str, ...]
+    fractional_positions: tuple[Vector, ...]
+    partners: tuple[int | None, ...]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -25,14 +26,15 @@ from mufinder.app.theme import (
     SPACING,
     page_margins,
     style_hint_text,
+    style_slider,
     style_subsection_title,
 )
 from mufinder.domain.photos import (
     AtomKey,
     AtomPair,
-    AtomStyle,
     BondStyle,
     PhotoAtom,
+    PhotoEdits,
     Vector,
 )
 from mufinder.domain.text import listed, plural
@@ -40,7 +42,7 @@ from mufinder.science.photo_scene import (
     bonded_groups,
     default_bond_radii,
     default_longest,
-    styled,
+    as_styled,
 )
 from mufinder.services.photo_editing import FARTHEST_CELL, PhotoEditor
 
@@ -49,6 +51,7 @@ _BOND_RADII = (0.01, 1.0)
 _BOND_LENGTHS = (0.1, 10.0)
 _OPACITIES = (5.0, 100.0)
 _LINE_WIDTHS_PT = (0.1, 5.0)
+_MOVES = (0.0, 10.0)
 #: The entry of the atoms list that stands for the selected atoms, not for a group.
 _SELECTION = ""
 _ACROSS = (
@@ -92,6 +95,26 @@ class PhotoStylePanel(QWidget):
         self.boundary_note = QLabel()
         self.boundary_note.setWordWrap(True)
         style_hint_text(self.boundary_note)
+
+        self.undistorted = QWidget()
+        self.undistorted.setVisible(any(atom.undistorted for atom in editor.scene.atoms))
+        self.show_undistorted = QCheckBox("Show")
+        self.show_undistorted.setAccessibleName("Show undistorted positions")
+        self.show_undistorted.setToolTip("Show where the atoms were before they relaxed.")
+        self.show_undistorted.clicked.connect(lambda on: self._change(show_undistorted=on))
+        self.undistorted_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.undistorted_opacity.setAccessibleName("Opacity of undistorted positions")
+        self.undistorted_opacity.setRange(*(int(limit) for limit in _OPACITIES))
+        style_slider(self.undistorted_opacity)
+        self.undistorted_opacity.sliderPressed.connect(self._start_drag)
+        self.undistorted_opacity.valueChanged.connect(self._set_undistorted_opacity)
+        self._dragged_to: PhotoEdits | None = None
+        self.undistorted_percent = QLabel()
+        self.least_move = _field(
+            "Least distance moved in Å", _MOVES, lambda: editor.edits.least_move
+        )
+        self.least_move.setToolTip("Show an undistorted position only if its atom moved this far.")
+        _on_edit(self.least_move, lambda value: self._change(least_move=value))
 
         self.atoms = QComboBox()
         self.atoms.setAccessibleName("Atoms to style")
@@ -175,6 +198,22 @@ class PhotoStylePanel(QWidget):
         layout.addWidget(QLabel("Bonds across the boundary"))
         layout.addWidget(self.across)
         layout.addWidget(self.boundary_note)
+        layout.addWidget(self.undistorted)
+        undistorted = QVBoxLayout(self.undistorted)
+        undistorted.setContentsMargins(0, 0, 0, 0)
+        undistorted.setSpacing(SPACING.sm)
+        undistorted.addWidget(_title("Undistorted positions"))
+        undistorted.addWidget(self.show_undistorted)
+        opacity = QHBoxLayout()
+        opacity.setSpacing(SPACING.xs)
+        opacity.addWidget(self.undistorted_opacity, stretch=1)
+        opacity.addWidget(self.undistorted_percent)
+        undistorted.addLayout(
+            _form(
+                ("Opacity", opacity),
+                ("Moved at least", _with_unit(self.least_move, "Å")),
+            )
+        )
         layout.addWidget(_title("Atoms"))
         layout.addWidget(self.atoms)
         layout.addLayout(
@@ -237,9 +276,9 @@ class PhotoStylePanel(QWidget):
     def _list_atoms(self, wanted: str | None) -> None:
         """List the groups, after the selected atoms if there are any."""
 
-        counts = dict.fromkeys((atom.group for atom in self._editor.scene.atoms), 0)
+        counts = dict.fromkeys((atom.styled_as for atom in self._editor.scene.atoms), 0)
         for atom in self._editor.drawing().atoms:
-            counts[atom.group] += 1
+            counts[atom.styled_as] += 1
         self.atoms.clear()
         if self._selected_atoms:
             self.atoms.addItem(f"Selected atoms ({len(self._selected_atoms)})", _SELECTION)
@@ -273,6 +312,15 @@ class PhotoStylePanel(QWidget):
             else ""
         )
 
+        self.show_undistorted.setChecked(edits.show_undistorted)
+        percent = round(100.0 * edits.undistorted_opacity)
+        with QSignalBlocker(self.undistorted_opacity):
+            self.undistorted_opacity.setValue(percent)
+        self.undistorted_percent.setText(f"{percent}%")
+        for control in (self.undistorted_opacity, self.least_move):
+            control.setEnabled(edits.show_undistorted)
+        _set_number(self.least_move, edits.least_move)
+
         has_atoms = bool(editor.scene.atoms)
         for control in (self.atoms, self.atom_radius, self.atom_opacity, self.atom_colour):
             control.setEnabled(has_atoms)
@@ -283,7 +331,7 @@ class PhotoStylePanel(QWidget):
             self.atom_colour.set_colour(atom.color)
         group = self.atoms.currentData()
         self.select_group.setEnabled(bool(group))
-        names = {atom.key.name for atom in editor.scene.atoms if atom.group == group}
+        names = {atom.key.name for atom in editor.scene.atoms if atom.styled_as == group}
         own = [
             key
             for key in edits.atoms
@@ -338,14 +386,13 @@ class PhotoStylePanel(QWidget):
             return self._group_atom(group)
         key = min(self._selected_atoms)
         atom = next(atom for atom in self._editor.scene.atoms if atom.key.name == key.name)
-        return self._drawn(atom, self._editor.edits.atoms.get(key))
+        return as_styled(atom, self._editor.edits, self._editor.edits.atoms.get(key))
 
     def _group_atom(self, group: str) -> PhotoAtom:
-        atom = next(atom for atom in self._editor.scene.atoms if atom.group == group)
-        return self._drawn(atom, None)
-
-    def _drawn(self, atom: PhotoAtom, own: AtomStyle | None) -> PhotoAtom:
-        return styled(styled(atom, self._editor.edits.groups.get(atom.group)), own)
+        atom = next(
+            atom for atom in self._editor.scene.atoms if group in (atom.styled_as, atom.group)
+        )
+        return as_styled(atom, self._editor.edits)
 
     def _bond_radius(self) -> float:
         groups = self.bonds.currentData()
@@ -391,6 +438,20 @@ class PhotoStylePanel(QWidget):
         self._editor.change(**parts)
         self.edited.emit()
 
+    def _start_drag(self) -> None:
+        self._dragged_to = None
+
+    def _set_undistorted_opacity(self, percent: int) -> None:
+        """Follow the slider, with one drag of it one step to undo."""
+
+        dragged = self.undistorted_opacity.isSliderDown()
+        if dragged and self._editor.edits is self._dragged_to:
+            self._editor.amend(undistorted_opacity=percent / 100.0)
+        else:
+            self._editor.change(undistorted_opacity=percent / 100.0)
+        self._dragged_to = self._editor.edits
+        self.edited.emit()
+
     def _style_atoms(self, **parts: object) -> None:
         group = self.atoms.currentData()
         if group:
@@ -410,7 +471,7 @@ class PhotoStylePanel(QWidget):
     def _select_group(self) -> None:
         group = self.atoms.currentData()
         self.selection_wanted.emit(
-            [atom.key for atom in self._editor.drawing().atoms if atom.group == group]
+            [atom.key for atom in self._editor.drawing().atoms if atom.styled_as == group]
         )
 
     def _style_bonds(self, **parts: object) -> None:

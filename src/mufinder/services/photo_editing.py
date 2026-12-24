@@ -76,6 +76,11 @@ class PhotoEditor:
             self._undone.clear()
             self.edits = edits
 
+    def amend(self, **parts: object) -> None:
+        """Set parts of the edits within the last step, as while a slider is dragged."""
+
+        self.edits = replace(self.edits, **parts)
+
     def set_low(self, axis: int, low: float) -> None:
         """Start the range shown along an axis at ``low``, moved whole if it would be none."""
 
@@ -117,7 +122,7 @@ class PhotoEditor:
     def clear_group(self, group: str) -> None:
         """Draw a group as at first, with every atom in it."""
 
-        names = {atom.key.name for atom in self.scene.atoms if atom.group == group}
+        names = {atom.key.name for atom in self.scene.atoms if atom.styled_as == group}
         members = {key for key in self.edits.atoms if key.name in names}
         self.change(
             groups=_without(self.edits.groups, (group,)),

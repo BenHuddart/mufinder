@@ -8,8 +8,7 @@ of its own, on the structure that viewer shows.
 The figure starts with the viewer's atoms, point markers (such as muon sites),
 colours, and its ``Cell`` and ``Bonds`` settings, seen from the same side and fitted
 to the page. It is a copy: nothing done in Photo mode changes the structure or the
-viewer. A marker drawn faintly in the viewer, such as an undistorted position in the
-displacement view, is translucent in the figure, and one the viewer draws over the
+viewer. A marker drawn faintly in the viewer is translucent in the figure, and one the viewer draws over the
 atoms, such as a hop's end point, is drawn over them here too.
 
 Spin arrows, isosurfaces, slice planes and the lines and arrows a page draws are not
@@ -60,6 +59,32 @@ cell if that has more; atoms that bonds bring in from outside it are not counted
 The bonds are those of the ``Bonds`` styles, whether or not bonds are shown. When the
 boundary changes, the structure keeps filling the same share of the page.
 
+Undistorted positions
+---------------------
+
+From ``Analyse displacements`` (:doc:`structural_relaxation_analysis`), the figure also
+shows where the atoms were before the muon distorted the structure, taken from the
+``Comparison host``. ``Undistorted positions`` in the panel sets how:
+
+- ``Show`` shows or hides them all.
+- ``Opacity`` sets how solid they and their bonds are. It starts at 26%, as in the
+  displacement view.
+- ``Moved at least`` leaves out the positions of atoms that moved less than this, so the
+  figure shows only what the muon changed. It starts at 0.05 Å; at 0 every one shows. The
+  distance is the atom's whole displacement, not only the radial part in the plot.
+
+Undistorted atoms bond among themselves and never to the relaxed structure, with one
+exception: where an atom's position is left out because it hardly moved, bonds to it go
+to the relaxed atom instead.
+
+Each undistorted position stays beside its atom, even through a cell face: it shows
+wherever that atom does. A comparison atom with no counterpart in the relaxed structure
+always shows.
+
+They have the radius and colour of their species. To change them alone, choose the
+species' own entry under ``Atoms``, such as ``O, undistorted``; an opacity set there goes
+before the slider's.
+
 Selecting
 ---------
 
@@ -93,7 +118,7 @@ not changed. Each image of an atom in another cell is hidden or styled by itself
 listed with that cell, as in ``#2 Co (1, 0, 0)``. ``Hidden`` lists what is left out: ``Show`` brings back the entries
 chosen, and ``Show all`` every one.
 
-``Undo`` and ``Redo`` step through changes of style, boundary, hiding, and the ``Cell`` and
+``Undo`` and ``Redo`` step through changes of style, boundary, undistorted positions, hiding, and the ``Cell`` and
 ``Bonds`` buttons. The view, the page and the axes are not part of these steps.
 
 The axes

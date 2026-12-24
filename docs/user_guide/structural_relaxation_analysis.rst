@@ -255,7 +255,7 @@ removes the implanted muon from the relaxed structure, and matches the host atom
 of each element to their nearest periodic images, as the comparison table does
 (:doc:`comparison_table`). The structure view shows
 the relaxed structure with the comparison host atoms as transparent reference
-points. Distances are measured from the site the muon relaxed to in the
+points; its camera button makes a figure of both (:doc:`photo_mode`). Distances are measured from the site the muon relaxed to in the
 relaxed supercell. The plot reports radial ion displacement relative to the
 selected muon site against ion distance from the muon, in the style of Fig. 5(b) in the
 MuFinder paper. Positive radial displacement means the matched ion moved away
