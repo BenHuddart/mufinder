@@ -662,7 +662,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``mufinder.app.photo_mode_dialog``, ``mufinder.app.photo_style_panel``,
        ``mufinder.services.photo_editing``, ``mufinder.science.photo_contents``,
        ``mufinder.domain.figure_text``, ``mufinder.science.photo_labels``,
-       ``mufinder.app.photo_notes``, ``mufinder.app.photo_text_panel``
+       ``mufinder.app.photo_notes``, ``mufinder.app.photo_text_panel``,
+       ``mufinder.app.photo_export``
      - Photo mode. ``PhotoScene`` is a figure's own copy of the atoms, markers and
        cell (``AtomicStructureViewer.photo_scene`` makes it), ``PhotoCamera`` the
        view of it on a page measured in mm. ``PhotoEdits`` holds every style and what
@@ -680,7 +681,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``PhotoStylePanel`` and ``PhotoTextPanel`` are the controls for the edits. ``PhotoRenderer`` draws
        the drawing off screen to a transparent image of any size; ``PhotoCanvas``
        lays the image and the axis triad out on the page, for the screen and for
-       export, and holds the selection; ``PhotoModeDialog`` is the window. Figures use ``PAPER_COLOURS`` in both themes.
+       export, and holds the selection; ``photo_export`` writes the page as PDF, SVG, PNG or
+       TIFF; ``PhotoModeDialog`` is the window. Figures use ``PAPER_COLOURS`` in both themes.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):
        each viewer registered with ``hold_viewer`` is shut down once, when the

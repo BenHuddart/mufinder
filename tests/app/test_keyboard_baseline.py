@@ -586,6 +586,12 @@ def _photo_mode(ctx):
     return photo_mode_dialog.PhotoModeDialog(scene, looking_from((1, 0, 0), (0, 0, 1)))
 
 
+def _photo_export(ctx):
+    from mufinder.app.photo_export import FigureExport, PhotoExportDialog
+
+    return PhotoExportDialog((86.0, 70.0), FigureExport())
+
+
 def _supercell_suggestion(ctx):
     from mufinder.app.supercell_suggestion_dialog import SupercellSuggestionDialog
     from tests.app.test_supercell_suggestion_dialog import _three_candidate_suggestion
@@ -954,6 +960,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ParameterDialog": _parameter,
     "ParameterDialog (tall)": _parameter_tall,
     "ParameterHelpDialog": _parameter_help,
+    "PhotoExportDialog": _photo_export,
     "PhotoModeDialog": _photo_mode,
     "PolarisationConfigureDialog": _polarisation_configure,
     "PolarisationConfigureDialog (experiment)": lambda ctx: _polarisation_configure(

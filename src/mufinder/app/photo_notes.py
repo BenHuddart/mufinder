@@ -149,10 +149,10 @@ class LegendDrawing:
 def _paint_atom(painter: QPainter, box: QRectF, entry: LegendEntry, *, glossy: bool) -> None:
     """Draw a sphere or a diamond as the structure's atoms look, but in vectors."""
 
-    colour = QColor.fromRgbF(*entry.color)
+    # In the colours: a PDF leaves the painter's own opacity out of a gradient.
+    colour = QColor.fromRgbF(*entry.color, entry.opacity)
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setOpacity(painter.opacity() * entry.opacity)
     if entry.shape == "diamond":
         centre = box.center()
         top, bottom = QPointF(centre.x(), box.top()), QPointF(centre.x(), box.bottom())
@@ -169,7 +169,7 @@ def _paint_atom(painter: QPainter, box: QRectF, entry: LegendEntry, *, glossy: b
         painter.drawEllipse(box)
         if glossy:
             shine = QRadialGradient(box.center(), 0.2 * box.width())
-            shine.setColorAt(0.0, QColor(255, 255, 255, 190))
+            shine.setColorAt(0.0, QColor(255, 255, 255, round(190 * entry.opacity)))
             shine.setColorAt(1.0, QColor(255, 255, 255, 0))
             painter.setBrush(QBrush(shine))
             painter.drawEllipse(box.center(), 0.2 * box.width(), 0.2 * box.width())
@@ -270,9 +270,8 @@ def aligned(boxes: Sequence[QRectF], edge: str, page: QRectF) -> list[QPointF]:
 
 
 def _shaded(colour: QColor, brightness: float) -> QColor:
-    return QColor.fromRgbF(
-        colour.redF() * brightness, colour.greenF() * brightness, colour.blueF() * brightness
-    )
+    red, green, blue = colour.redF(), colour.greenF(), colour.blueF()
+    return QColor.fromRgbF(red * brightness, green * brightness, blue * brightness, colour.alphaF())
 
 
 def _colour(color: Vector | None) -> QColor:

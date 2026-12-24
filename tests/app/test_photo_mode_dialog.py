@@ -1,12 +1,13 @@
-"""The Photo mode window's controls and its PNG export."""
+"""The Photo mode window's controls."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QKeySequence
+from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from mufinder.app import photo_mode_dialog
 from mufinder.app.photo_mode_dialog import PhotoModeDialog
@@ -168,31 +169,35 @@ def test_the_page_zoom_buttons_show_the_zoom(dialog) -> None:
     assert dialog._zoom_label.text() == "100%"
 
 
-def test_export_writes_a_transparent_png_at_600_dpi(dialog, monkeypatch, tmp_path) -> None:
-    target = tmp_path / "sites"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(target), ""))
-    reports = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *args: reports.append(args[2]))
+def test_export_starts_from_the_choices_made_last(dialog, monkeypatch) -> None:
+    asked = []
 
+    def export(_parent, canvas, last):
+        asked.append((canvas, last))
+        return replace(last, dpi=1200)
+
+    monkeypatch.setattr(photo_mode_dialog, "export_figure", export)
     dialog._export.click()
-
-    image = QImage(str(tmp_path / "sites.png"))
-    assert (image.width(), image.height()) == (2031, 1654)
-    assert image.dotsPerMeterX() == pytest.approx(600 / 0.0254, abs=1)
-    assert image.pixelColor(2020, 10).alpha() == 0
-    assert "sites.png" in reports[0]
-
-
-def test_an_export_that_cannot_be_written_says_so(dialog, monkeypatch, tmp_path) -> None:
-    target = tmp_path / "folder.png"
-    target.mkdir()
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(target), ""))
-    warnings = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
-
     dialog._export.click()
+    assert [last.dpi for _canvas, last in asked] == [600, 1200]
+    assert asked[0][0] is dialog._canvas
 
-    assert warnings and "folder.png" in warnings[0]
+
+def test_the_page_takes_a_journal_s_width_and_fits_the_figure(dialog) -> None:
+    presets = dialog._width_preset
+    assert presets.currentText() == "One column (86 mm)"
+    presets.setCurrentIndex(2)
+    presets.activated.emit(2)
+    assert dialog._canvas.page_mm() == (178.0, 70.0)
+    assert dialog._width.text() == "178"
+    _type(dialog._width, "100")
+    assert presets.currentText() == "Other width"
+
+    dialog._axes.click()
+    dialog._trim.click()
+    width, height = dialog._canvas.page_mm()
+    assert (width, height) < (100.0, 70.0)
+    assert (dialog._width.value(), dialog._height.value()) == (width, height)
 
 
 def test_closing_releases_the_renderer(dialog) -> None:

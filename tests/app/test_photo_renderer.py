@@ -6,9 +6,11 @@ from dataclasses import replace
 import os
 import sys
 
+import numpy as np
 import pytest
 from PySide6.QtGui import QColor, QImage, QPainter
 
+from mufinder.app import photo_renderer
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing
 from tests.support.photo_fakes import photo_atom
@@ -204,3 +206,49 @@ def test_the_triad_turns_with_the_camera(renderer) -> None:
     assert a.red() > a.green()
     assert b.green() > b.red()
     assert image.pixelColor(20, 50).alpha() == 0
+
+
+def test_an_image_too_large_for_a_window_is_the_same_drawn_in_tiles(renderer, monkeypatch) -> None:
+    atoms = (
+        _ball(1.0, 3.0, 2.0, _RED),
+        _ball(2.0, 2.0, 1.0, _BLUE, opacity=0.4),
+        _ball(2.9, 1.2, 2.0, _BLUE, on_top=True),
+    )
+    bond = PhotoBond(0, 1, 0.1, _RED, _BLUE, 0.4)
+    renderer.set_scene(PhotoDrawing(atoms, (bond,), _CUBE))
+    camera = replace(_CAMERA, direction=(0.0, 0.6, 0.8), up=(0.0, 0.8, -0.6))
+    whole = renderer.scene_image(camera, 300, 260, 6.0)
+
+    monkeypatch.setattr(photo_renderer, "_LARGEST_WINDOW_PX", 200)
+    monkeypatch.setattr(photo_renderer, "_TILE_PX", 128)
+    done = []
+    tiled = renderer.scene_image(camera, 300, 260, 6.0, lambda *step: done.append(step))
+
+    assert done == [(step, 9) for step in range(10)]
+    assert (tiled.width(), tiled.height()) == (300, 260)
+    pixels = [
+        np.frombuffer(image.constBits(), np.uint8).reshape(260, 300, 4).astype(int)
+        for image in (whole, tiled)
+    ]
+    assert pixels[0].max() == 255
+    # Edges are smoothed at slightly different spots within a pixel.
+    difference = np.abs(pixels[0] - pixels[1]).max(axis=2)
+    assert (difference > 40).mean() < 0.002
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_a_tiled_image_can_be_given_up(renderer, monkeypatch) -> None:
+    monkeypatch.setattr(photo_renderer, "_LARGEST_WINDOW_PX", 50)
+    monkeypatch.setattr(photo_renderer, "_TILE_PX", 50)
+    renderer.set_scene(PhotoDrawing((), (), _CUBE))
+
+    def stop(done: int, _of: int) -> None:
+        if done == 1:
+            raise _Stop
+
+    with pytest.raises(_Stop):
+        renderer.scene_image(_CAMERA, 100, 100, 2.0, stop)
+    assert not renderer.scene_image(_CAMERA, 40, 40, 2.0).isNull()

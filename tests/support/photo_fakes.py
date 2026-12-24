@@ -27,7 +27,11 @@ class FakePhotoRenderer:
     def set_scene(self, scene: PhotoDrawing) -> None:
         self.scenes.append(scene)
 
-    def scene_image(self, camera: PhotoCamera, width: int, height: int, px_per_mm: float) -> QImage:
+    def scene_image(
+        self, camera: PhotoCamera, width: int, height: int, px_per_mm: float, progress=None
+    ) -> QImage:
+        if progress is not None:
+            progress(1, 1)
         self.scene_images.append((camera, width, height, px_per_mm))
         return self._clear(width, height)
 

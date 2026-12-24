@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -19,14 +19,9 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.decimal_input import DecimalLineEdit
-from mufinder.app.export_dialogs import (
-    PNG_FORMAT,
-    ask_save_path,
-    report_export_saved,
-    write_export,
-)
 from mufinder.app.help_bubble import help_button
-from mufinder.app.photo_canvas import TRIAD_SIDES_MM, PhotoCanvas
+from mufinder.app.photo_canvas import PAGE_SIDES_MM, TRIAD_SIDES_MM, PhotoCanvas
+from mufinder.app.photo_export import FigureExport, export_figure
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.photo_style_panel import PhotoStylePanel
 from mufinder.app.photo_text_panel import PhotoTextPanel
@@ -47,8 +42,8 @@ from mufinder.services.photo_editing import PhotoEditor
 
 #: The page a figure starts on: one column of a journal wide.
 _FIRST_PAGE_MM = (86.0, 70.0)
-_PAGE_SIDES_MM = (20.0, 400.0)
-_EXPORT_DPI = 600.0
+#: The page widths journals print at, in mm.
+_WIDTHS = (("Other width", None), ("One column", 86.0), ("Two columns", 178.0))
 _MOUSE_HELP = """\
 Click an atom, a bond or a text to select it
 Shift-click to add it to the selection or take it away
@@ -127,13 +122,25 @@ class PhotoModeDialog(StructureViewerDialog):
         self._reset.clicked.connect(lambda: self._canvas.look(self._first_camera))
 
         self._width = self._mm_field(
-            "Page width in mm", lambda: self._canvas.page_mm()[0], _PAGE_SIDES_MM
+            "Page width in mm", lambda: self._canvas.page_mm()[0], PAGE_SIDES_MM
         )
         self._height = self._mm_field(
-            "Page height in mm", lambda: self._canvas.page_mm()[1], _PAGE_SIDES_MM
+            "Page height in mm", lambda: self._canvas.page_mm()[1], PAGE_SIDES_MM
         )
         for field in (self._width, self._height):
             field.editingFinished.connect(self._resize_page)
+        self._width_preset = QComboBox()
+        self._width_preset.setAccessibleName("Page width preset")
+        self._width_preset.setToolTip("Give the page a width that journals print figures at.")
+        for name, width in _WIDTHS:
+            self._width_preset.addItem(name if width is None else f"{name} ({width:g} mm)", width)
+        self._width_preset.activated.connect(self._choose_width)
+        self._trim = _button(
+            "Fit page to figure", "Trim the page to what is drawn, with a margin of 2 mm."
+        )
+        self._trim.clicked.connect(self._canvas.fit_page_to_figure)
+        self._canvas.page_resized.connect(self._show_page_size)
+        self._show_page_size()
         self._axes_size = self._mm_field(
             "Axes size in mm", self._canvas.triad_side_mm, TRIAD_SIDES_MM
         )
@@ -162,10 +169,9 @@ class PhotoModeDialog(StructureViewerDialog):
             shortcut.setKeys(keys)
             shortcut.activated.connect(act)
 
-        self._export = _button(
-            "Export PNG…", "Save the page as a PNG at 600 dpi with a transparent background."
-        )
-        self._export.clicked.connect(self._export_png)
+        self._last_export = FigureExport()
+        self._export = _button("Export…", "Save the page as a PDF, SVG, PNG or TIFF file.")
+        self._export.clicked.connect(self._export_figure)
         self._close = _button("Close", "Close Photo mode. The figure is not kept.")
         self._close.clicked.connect(self.reject)
 
@@ -181,7 +187,15 @@ class PhotoModeDialog(StructureViewerDialog):
         above.addWidget(self._group(*self._views, self._reset))
         above.addWidget(self._group(self._undo, self._redo))
         above.addWidget(
-            self._group(QLabel("Page"), self._width, QLabel("×"), self._height, QLabel("mm"))
+            self._group(
+                QLabel("Page"),
+                self._width,
+                QLabel("×"),
+                self._height,
+                QLabel("mm"),
+                self._width_preset,
+                self._trim,
+            )
         )
         above.addWidget(self._group(QLabel("Axes size"), self._axes_size, QLabel("mm")))
         key = QKeySequence(Qt.KeyboardModifier.ControlModifier).toString(
@@ -333,6 +347,20 @@ class PhotoModeDialog(StructureViewerDialog):
 
     def _resize_page(self) -> None:
         self._canvas.set_page_mm(self._width.value(), self._height.value())
+        self._show_page_size()
+
+    def _choose_width(self, _row: int) -> None:
+        width = self._width_preset.currentData()
+        if width is not None:
+            self._canvas.set_page_mm(width, self._canvas.page_mm()[1])
+        self._show_page_size()
+
+    def _show_page_size(self) -> None:
+        for field, side in zip((self._width, self._height), self._canvas.page_mm(), strict=True):
+            field.setText(f"{side:.1f}".removesuffix(".0"))
+        widths = [width for _name, width in _WIDTHS]
+        width = self._canvas.page_mm()[0]
+        self._width_preset.setCurrentIndex(widths.index(width) if width in widths else 0)
 
     def _resize_axes(self) -> None:
         self._canvas.set_triad_side_mm(self._axes_size.value())
@@ -341,17 +369,8 @@ class PhotoModeDialog(StructureViewerDialog):
     def _show_axes_size(self, side: float) -> None:
         self._axes_size.setText(f"{side:.1f}".removesuffix(".0"))
 
-    def _export_png(self) -> None:
-        path = ask_save_path(self, "Export figure as PNG", "figure.png", (PNG_FORMAT,))
-        if path is None:
-            return
-
-        def write(target: Path) -> None:
-            if not self._canvas.figure_image(_EXPORT_DPI).save(str(target), "PNG"):
-                raise OSError("the image could not be written")
-
-        if write_export(self, path, write):
-            report_export_saved(self, path)
+    def _export_figure(self) -> None:
+        self._last_export = export_figure(self, self._canvas, self._last_export)
 
 
 class _UndoPassesThrough(QObject):
