@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from copy import deepcopy
-from functools import cache, wraps
+from functools import wraps
 import importlib.util
 import logging
 import math
@@ -31,6 +31,23 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.help_bubble import help_button
+from mufinder.app.structure_meshes import (
+    DIAMOND_UNIT_VERTICES,
+    PyVistaBonds,
+    build_pyvista_arrow_cones_mesh,
+    build_pyvista_atom_glyph_mesh,
+    build_pyvista_bond_mesh,
+    build_pyvista_diamond_glyph_mesh,
+    build_pyvista_line_segments_mesh,
+    build_pyvista_sphere_glyphs,
+    build_pyvista_sphere_mesh,
+    build_pyvista_spin_arrow_mesh,
+    build_pyvista_unit_cell_mesh,
+    sphere_resolution,
+    spin_arrow_layout,
+    translated_glyph_points,
+    unit_cell_geometry,
+)
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.app.theme import (
     SPACING,
@@ -132,20 +149,6 @@ class _ViewerLineOverlaySpec:
     on_top: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class _PyVistaBonds:
-    """Every bond to draw, one row each: ``atoms`` pairs joined from ``starts`` to ``ends``."""
-
-    atoms: np.ndarray
-    starts: np.ndarray
-    ends: np.ndarray
-    start_colors: np.ndarray
-    end_colors: np.ndarray
-    radii: np.ndarray
-    start_radii: np.ndarray
-    end_radii: np.ndarray
-
-
 class _AxesProxy:
     """Renderer-neutral camera proxy used by tests and viewer state."""
 
@@ -216,37 +219,6 @@ def _compact_text_button_width(button: QPushButton) -> int:
     return button.fontMetrics().horizontalAdvance(button.text()) + 28
 
 
-def _unit_cell_geometry(cell: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
-    corners = np.array(
-        [
-            [0.0, 0.0, 0.0],
-            cell[0],
-            cell[1],
-            cell[2],
-            cell[0] + cell[1],
-            cell[0] + cell[2],
-            cell[1] + cell[2],
-            cell[0] + cell[1] + cell[2],
-        ],
-        dtype=float,
-    )
-    edges = [
-        (0, 1),
-        (0, 2),
-        (0, 3),
-        (1, 4),
-        (1, 5),
-        (2, 4),
-        (2, 6),
-        (3, 5),
-        (3, 6),
-        (4, 7),
-        (5, 7),
-        (6, 7),
-    ]
-    return corners, edges
-
-
 def _renders_once(method):
     """Run a viewer method as one batch, so its scene draws at most once."""
 
@@ -256,14 +228,6 @@ def _renders_once(method):
             return method(self, *args, **kwargs)
 
     return wrapper
-
-
-def _build_pyvista_unit_cell_mesh(pv, cell: np.ndarray):
-    """Return the cell outline as one polyline mesh, so it is a single actor."""
-
-    corners, edges = _unit_cell_geometry(cell)
-    lines = np.array([[2, start, end] for start, end in edges], dtype=np.int64).reshape(-1)
-    return pv.PolyData(corners, lines=lines)
 
 
 def _get_atom_style(numbers: np.ndarray, symbols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -538,10 +502,6 @@ def _shutdown_pyvista_widget(widget: object | None) -> None:
                 pass
 
 
-_SPIN_ARROW_RESOLUTION = 18
-_SPIN_SHAFT_OPACITY = 0.88
-_SPIN_HEAD_OPACITY = 0.9
-_LINE_OVERLAY_ARROW_RESOLUTION = 20
 # Line overlays among the atoms are drawn at half their given width, on-top ones in full.
 _SCENE_LINE_WIDTH_SCALE = 0.5
 
@@ -628,18 +588,6 @@ def _pyvista_modules():
     return pv, QtInteractor
 
 
-# Segments round each atom sphere, by the number of atoms drawn: (most atoms, segments).
-# A small cell's atoms are large on screen and keep a fine sphere. In a large cell each atom
-# covers few pixels, and the sphere meshes are most of the rebuild time and memory. The counts
-# were chosen from rendered CoF2 supercells at the default viewer size, looking at the sphere
-# silhouettes there and with the view zoomed in four times.
-_SPHERE_RESOLUTION_BANDS: tuple[tuple[int, int], ...] = (
-    (24, 60),
-    (96, 40),
-    (384, 28),
-    (1536, 20),
-)
-_LARGEST_CELL_SPHERE_RESOLUTION = 16
 # The orientation triad's hub, a sphere a few pixels across in its own small view.
 _TRIAD_HUB_SPHERE_RESOLUTION = 32
 
@@ -650,462 +598,11 @@ def _bond_alpha(atom_alpha: float) -> float:
     return float(np.clip(0.84 * atom_alpha, 0.2, 0.8))
 
 
-def _sphere_resolution(atom_count: int) -> int:
-    """Segments round each sphere, in both directions, when ``atom_count`` atoms are drawn."""
-
-    for most_atoms, resolution in _SPHERE_RESOLUTION_BANDS:
-        if atom_count <= most_atoms:
-            return resolution
-    return _LARGEST_CELL_SPHERE_RESOLUTION
-
-
-def _build_pyvista_sphere_mesh(
-    pv,
-    *,
-    radius: float,
-    center: np.ndarray | tuple[float, float, float],
-    resolution: int,
-):
-    """A sphere of ``resolution`` segments both round its axis and from pole to pole."""
-
-    return pv.Sphere(
-        radius=float(radius),
-        center=tuple(float(value) for value in np.asarray(center, dtype=float)),
-        theta_resolution=int(resolution),
-        phi_resolution=int(resolution),
-    )
-
-
-def _build_pyvista_sphere_glyphs(
-    pv,
-    *,
-    positions: np.ndarray,
-    radii: np.ndarray,
-    resolution: int,
-    point_data: Mapping[str, np.ndarray] | None = None,
-):
-    """One mesh of a sphere per position, each sphere's points one block in position order."""
-
-    points = pv.PolyData(np.asarray(positions, dtype=float))
-    points["glyph_radius"] = np.asarray(radii, dtype=float)
-    for name, values in (point_data or {}).items():
-        points[name] = values
-    unit_sphere = _build_pyvista_sphere_mesh(
-        pv,
-        radius=1.0,
-        center=(0.0, 0.0, 0.0),
-        resolution=resolution,
-    )
-    return points.glyph(scale="glyph_radius", orient=False, geom=unit_sphere, factor=1.0)
-
-
-def _build_pyvista_atom_glyph_mesh(
-    pv,
-    *,
-    positions: np.ndarray,
-    radii: np.ndarray,
-    colors: np.ndarray,
-    resolution: int,
-):
-    rgb = np.asarray(np.clip(np.asarray(colors, dtype=float), 0.0, 1.0) * 255.0, dtype=np.uint8)
-    return _build_pyvista_sphere_glyphs(
-        pv,
-        positions=positions,
-        radii=radii,
-        resolution=resolution,
-        point_data={"atom_rgb": rgb},
-    )
-
-
-_DIAMOND_UNIT_VERTICES = np.array(
-    [
-        [1.0, 0.0, 0.0],
-        [-1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, -1.0, 0.0],
-        [0.0, 0.0, 1.0],
-        [0.0, 0.0, -1.0],
-    ],
-    dtype=float,
-)
-_DIAMOND_UNIT_TRIANGLES = np.array(
-    [
-        [0, 2, 4],
-        [2, 1, 4],
-        [1, 3, 4],
-        [3, 0, 4],
-        [2, 0, 5],
-        [1, 2, 5],
-        [3, 1, 5],
-        [0, 3, 5],
-    ],
-    dtype=np.int64,
-)
-
-
-def _build_pyvista_diamond_glyph_mesh(
-    pv,
-    *,
-    positions: np.ndarray,
-    radii: np.ndarray,
-    colors: np.ndarray,
-):
-    """One mesh of a regular octahedron per position, each diamond's 6 vertices in position order."""
-
-    coords = np.asarray(positions, dtype=float).reshape(-1, 3)
-    scales = np.asarray(radii, dtype=float).reshape(-1)
-    count = len(coords)
-    block_size = len(_DIAMOND_UNIT_VERTICES)
-    placed = coords[:, None, :] + scales[:, None, None] * _DIAMOND_UNIT_VERTICES[None, :, :]
-    offsets = (np.arange(count, dtype=np.int64) * block_size)[:, None, None]
-    triangles = _DIAMOND_UNIT_TRIANGLES[None, :, :] + offsets
-    padded = np.empty((count, len(_DIAMOND_UNIT_TRIANGLES), 4), dtype=np.int64)
-    padded[:, :, 0] = 3
-    padded[:, :, 1:] = triangles
-    rgb = np.asarray(np.clip(np.asarray(colors, dtype=float), 0.0, 1.0) * 255.0, dtype=np.uint8)
-    mesh = pv.PolyData(placed.reshape(-1, 3), faces=padded.reshape(-1))
-    mesh.point_data["atom_rgb"] = np.repeat(rgb, block_size, axis=0)
-    return mesh
-
-
-@dataclass(frozen=True, slots=True)
-class _SpinArrowLayout:
-    """Where each spin arrow sits: one entry per atom whose moment is not zero.
-
-    ``rows`` are the arrows' atoms as rows of the positions given. An arrow is
-    centred on its atom and points along the moment (a scalar spin points along
-    ``+z``); its shaft runs from ``tails`` to ``shaft_ends`` and its head from
-    ``shaft_ends`` to ``tips``. ``points_up`` is whether the moment's ``z``
-    component is not negative, which sets the arrow's colour.
-    """
-
-    rows: np.ndarray
-    directions: np.ndarray
-    tails: np.ndarray
-    shaft_ends: np.ndarray
-    tips: np.ndarray
-    shaft_radii: np.ndarray
-    head_radii: np.ndarray
-    points_up: np.ndarray
-
-
-def _spin_arrow_layout(
-    positions: np.ndarray, radii: np.ndarray, spins: np.ndarray
-) -> _SpinArrowLayout:
-    """Lay out the spin arrows of atoms at ``positions`` with ``radii`` and ``spins``.
-
-    ``spins`` holds one scalar spin or one moment vector per atom. The arrow's
-    length grows with the moment and the atom's radius; its head takes 38 % of
-    it, at least 0.12 Å and at most 45 %.
-    """
-
-    positions = np.asarray(positions, dtype=float).reshape(-1, 3)
-    radii = np.asarray(radii, dtype=float).reshape(-1)
-    spin_values = np.asarray(spins, dtype=float)
-    if spin_values.ndim == 2 and spin_values.shape[1] == 3:
-        vectors = spin_values.reshape(-1, 3)
-    else:
-        vectors = np.zeros((spin_values.size, 3), dtype=float)
-        vectors[:, 2] = spin_values.reshape(-1)
-    magnitudes = np.linalg.norm(vectors, axis=1)
-    rows = np.flatnonzero(magnitudes > 1e-10)
-    magnitudes = magnitudes[rows]
-    directions = vectors[rows] / magnitudes[:, None]
-    atom_radii = radii[rows]
-    centres = positions[rows]
-    arrow_lengths = np.maximum(0.3, magnitudes * 0.85) + 0.4 * atom_radii
-    half_lengths = 0.5 * arrow_lengths
-    head_lengths = np.minimum(np.maximum(0.12, arrow_lengths * 0.38), half_lengths * 0.9)
-    shaft_tip_offsets = np.maximum(half_lengths - head_lengths, 0.05)
-    return _SpinArrowLayout(
-        rows=rows,
-        directions=directions,
-        tails=centres - directions * half_lengths[:, None],
-        shaft_ends=centres + directions * shaft_tip_offsets[:, None],
-        tips=centres + directions * half_lengths[:, None],
-        shaft_radii=np.maximum(0.055, 0.12 * atom_radii),
-        head_radii=np.maximum(0.12, 0.2 * atom_radii),
-        points_up=directions[:, 2] >= 0.0,
-    )
-
-
-def _pyvista_cylinder_frames(directions: np.ndarray) -> np.ndarray:
-    """The rotation PyVista's ``Cylinder`` gives a cylinder along each of ``directions``.
-
-    Column 0 of each matrix is the direction; columns 1 and 2 are the frame
-    PyVista builds from the ``y`` axis, so the facets sit where ``Cylinder`` puts them.
-    """
-
-    count = len(directions)
-    helpers = np.tile(np.array([0.0, 1.0, 0.0]), (count, 1))
-    along_y = np.all(np.isclose(directions, [0.0, 1.0, 0.0], rtol=1e-5, atol=1e-8), axis=1)
-    along_minus_y = np.all(np.isclose(directions, [0.0, -1.0, 0.0], rtol=1e-5, atol=1e-8), axis=1)
-    helpers[along_y] = [-1.0, 0.0, 0.0]
-    helpers[along_minus_y] = [1.0, 0.0, 0.0]
-    normals_z = np.cross(directions, helpers)
-    normals_z /= np.linalg.norm(normals_z, axis=1)[:, None]
-    normals_y = np.cross(normals_z, directions)
-    return np.stack([directions, normals_y, normals_z], axis=2)
-
-
-def _vtk_cone_frames(directions: np.ndarray) -> np.ndarray:
-    """The rotation VTK's cone source gives a cone along each of ``directions``.
-
-    VTK turns its ``+x`` cone half a turn about the bisector of ``+x`` and the
-    direction; a direction with negative ``x`` is first turned half a turn about ``y``.
-    """
-
-    count = len(directions)
-    flip = directions[:, 0] < 0.0
-    axes = 0.5 * directions.copy()
-    axes[:, 0] += np.where(flip, -0.5, 0.5)
-    axes /= np.linalg.norm(axes, axis=1)[:, None]
-    frames = 2.0 * axes[:, :, None] * axes[:, None, :] - np.eye(3)[None, :, :]
-    half_turn_y = np.diag([-1.0, 1.0, -1.0])
-    frames[flip] = frames[flip] @ half_turn_y
-    return frames.reshape(count, 3, 3)
-
-
-def _padded_cells_index_mask(cells: np.ndarray) -> np.ndarray:
-    """Which entries of a padded VTK cell array (``n, i0, ..., n, ...``) are point indices."""
-
-    mask = np.ones(len(cells), dtype=bool)
-    cursor = 0
-    while cursor < len(cells):
-        mask[cursor] = False
-        cursor += int(cells[cursor]) + 1
-    return mask
-
-
-@cache
-def _spin_arrow_template(pv) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """One unit arrow along ``+x``: its shaft points, head points, padded cells and which
-    cell entries are point indices (the head's indices follow the shaft's points)."""
-
-    shaft = pv.Cylinder(radius=1.0, height=1.0, resolution=_SPIN_ARROW_RESOLUTION)
-    head = pv.Cone(radius=1.0, height=1.0, resolution=_SPIN_ARROW_RESOLUTION)
-    shaft_points = np.asarray(shaft.points, dtype=float)
-    head_points = np.asarray(head.points, dtype=float)
-    shaft_cells = np.asarray(shaft.faces, dtype=np.int64)
-    head_cells = np.asarray(head.faces, dtype=np.int64)
-    head_cells = np.where(
-        _padded_cells_index_mask(head_cells), head_cells + len(shaft_points), head_cells
-    )
-    arrow_cells = np.concatenate([shaft_cells, head_cells])
-    return shaft_points, head_points, arrow_cells, _padded_cells_index_mask(arrow_cells)
-
-
-def _build_pyvista_spin_arrow_mesh(pv, layout: _SpinArrowLayout):
-    """One mesh of every spin arrow in ``layout``: a cylinder shaft and a cone head each.
-
-    Each arrow is one equal block of points, in ``layout`` order, so the mesh
-    moves with its atoms like the atom glyphs. The arrows are the shapes
-    PyVista's ``Cylinder`` and ``Cone`` draw between the same points, with
-    ``spin_rgba`` colouring them by direction and giving shaft and head their
-    opacities. ``None`` when there is no arrow.
-    """
-
-    count = len(layout.rows)
-    if count == 0:
-        return None
-    shaft_points, head_points, arrow_cells, index_mask = _spin_arrow_template(pv)
-
-    def place(unit_points, frames, lengths, radii, centres) -> np.ndarray:
-        scaled = unit_points[None, :, :] * np.stack([lengths, radii, radii], axis=1)[:, None, :]
-        return np.einsum("nij,npj->npi", frames, scaled) + centres[:, None, :]
-
-    shaft_vectors = layout.shaft_ends - layout.tails
-    head_vectors = layout.tips - layout.shaft_ends
-    placed_shafts = place(
-        shaft_points,
-        _pyvista_cylinder_frames(layout.directions),
-        np.linalg.norm(shaft_vectors, axis=1),
-        layout.shaft_radii,
-        0.5 * (layout.tails + layout.shaft_ends),
-    )
-    placed_heads = place(
-        head_points,
-        _vtk_cone_frames(layout.directions),
-        np.linalg.norm(head_vectors, axis=1),
-        layout.head_radii,
-        0.5 * (layout.shaft_ends + layout.tips),
-    )
-    points = np.concatenate([placed_shafts, placed_heads], axis=1).reshape(-1, 3)
-
-    block_size = len(shaft_points) + len(head_points)
-    offsets = np.arange(count, dtype=np.int64)[:, None] * block_size
-    cells = arrow_cells[None, :] + offsets * index_mask[None, :]
-
-    up = QColor(STRUCTURE_OVERLAY_COLOURS.spin_up).getRgb()[:3]
-    down = QColor(STRUCTURE_OVERLAY_COLOURS.spin_down).getRgb()[:3]
-    rgb = np.where(layout.points_up[:, None], up, down).astype(np.uint8)
-    alpha = np.concatenate(
-        [
-            np.full(len(shaft_points), round(255 * _SPIN_SHAFT_OPACITY)),
-            np.full(len(head_points), round(255 * _SPIN_HEAD_OPACITY)),
-        ]
-    ).astype(np.uint8)
-    rgba = np.empty((count, block_size, 4), dtype=np.uint8)
-    rgba[:, :, :3] = rgb[:, None, :]
-    rgba[:, :, 3] = alpha[None, :]
-
-    mesh = pv.PolyData(points, faces=cells.reshape(-1))
-    mesh.point_data["spin_rgba"] = rgba.reshape(-1, 4)
-    return mesh
-
-
-@cache
-def _line_overlay_cone_template(pv) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """One unit cone along ``+x`` for line-overlay arrowheads: points, padded faces, index mask."""
-
-    head = pv.Cone(
-        radius=1.0,
-        height=1.0,
-        resolution=_LINE_OVERLAY_ARROW_RESOLUTION,
-        capping=True,
-    )
-    points = np.asarray(head.points, dtype=float)
-    faces = np.asarray(head.faces, dtype=np.int64)
-    return points, faces, _padded_cells_index_mask(faces)
-
-
-def _build_pyvista_line_segments_mesh(pv, starts: np.ndarray, ends: np.ndarray):
-    """One polyline mesh holding every ``(start, end)`` line segment."""
-
-    count = len(starts)
-    if count == 0:
-        return None
-    points = np.empty((2 * count, 3), dtype=float)
-    points[0::2] = starts
-    points[1::2] = ends
-    lines = np.empty((count, 3), dtype=np.int64)
-    lines[:, 0] = 2
-    lines[:, 1] = np.arange(0, 2 * count, 2, dtype=np.int64)
-    lines[:, 2] = np.arange(1, 2 * count, 2, dtype=np.int64)
-    return pv.PolyData(points, lines=lines.reshape(-1))
-
-
-def _build_pyvista_arrow_cones_mesh(
-    pv,
-    *,
-    centers: np.ndarray,
-    directions: np.ndarray,
-    heights: np.ndarray,
-    radius: float,
-):
-    """One surface mesh holding every cone arrowhead in a line-overlay style group."""
-
-    count = len(centers)
-    if count == 0:
-        return None
-    cone_points, cone_faces, index_mask = _line_overlay_cone_template(pv)
-    frames = _vtk_cone_frames(directions)
-    radii = np.full(count, float(radius), dtype=float)
-    scaled = cone_points[None, :, :] * np.stack([heights, radii, radii], axis=1)[:, None, :]
-    placed = np.einsum("nij,npj->npi", frames, scaled) + centers[:, None, :]
-    block_size = len(cone_points)
-    offsets = np.arange(count, dtype=np.int64)[:, None] * block_size
-    faces = cone_faces[None, :] + offsets * index_mask[None, :]
-    return pv.PolyData(placed.reshape(-1, 3), faces=faces.reshape(-1))
-
-
 def _pyvista_actor_dataset(actor: object | None):
     """The mesh a PyVista actor draws, or ``None`` when it draws none."""
 
     mapper = getattr(actor, "mapper", None) if actor is not None else None
     return getattr(mapper, "dataset", None)
-
-
-def _translated_glyph_points(mesh, offsets: np.ndarray) -> np.ndarray | None:
-    """The points of glyph ``mesh`` with the glyph of input point ``i`` moved by ``offsets[i]``.
-
-    A glyph mesh holds one equal block of points per input point, in input order.
-    ``None`` when ``mesh`` does not split into ``len(offsets)`` blocks.
-    """
-
-    count = len(offsets)
-    if mesh is None or count == 0:
-        return None
-    points = np.asarray(mesh.points, dtype=float)
-    if points.ndim != 2 or len(points) == 0 or len(points) % count:
-        return None
-    blocks = points.reshape(count, -1, 3) + np.asarray(offsets, dtype=float)[:, None, :]
-    return blocks.reshape(-1, 3)
-
-
-# Half the length of the step at a bond's midpoint where its colour changes, in Å.
-_BOND_COLOUR_STEP = 1e-3
-
-
-def _build_pyvista_bond_tube_mesh(
-    pv,
-    *,
-    starts: np.ndarray,
-    midpoints: np.ndarray,
-    ends: np.ndarray,
-    start_colors: np.ndarray,
-    end_colors: np.ndarray,
-    radii: np.ndarray,
-):
-    """One open tube per row, a bond from ``starts`` to ``ends``.
-
-    Each bond is one tube, so its two halves share their rings and meet without a
-    seam; the half from start to midpoint is in the start colour and the
-    rest in the end colour, the colour changing over a step of
-    ``2 * _BOND_COLOUR_STEP`` at the midpoint. Each tube keeps its own radius. The
-    colour is the point array ``"rgb"``. ``None`` when there is nothing to draw.
-    """
-
-    count = len(starts)
-    if count == 0:
-        return None
-
-    lengths = np.linalg.norm(ends - starts, axis=1)
-    axes = (ends - starts) / np.maximum(lengths, 1e-12)[:, None]
-    step = np.minimum(_BOND_COLOUR_STEP, 0.25 * lengths)[:, None] * axes
-    points = np.stack([starts, midpoints - step, midpoints + step, ends], axis=1)
-    lines = np.empty((count, 5), dtype=np.int64)
-    lines[:, 0] = 4
-    lines[:, 1:] = np.arange(4 * count).reshape(count, 4)
-    colours = np.stack([start_colors, start_colors, end_colors, end_colors], axis=1)
-
-    poly = pv.PolyData()
-    poly.points = points.reshape(-1, 3)
-    poly.lines = lines.ravel()
-    poly.point_data["rgb"] = np.asarray(
-        np.clip(colours.reshape(-1, 3), 0.0, 1.0) * 255.0, dtype=np.uint8
-    )
-    poly.point_data["tube_radius"] = np.repeat(np.maximum(radii, 1e-4), 4)
-    # Open tubes: the outer ends lie inside the atom spheres.
-    tubes = poly.tube(scalars="tube_radius", absolute=True, n_sides=18, capping=False)
-    if tubes.n_cells == 0:
-        # Every bond was too short for the tube filter to draw.
-        return None
-    tubes.point_data.remove("tube_radius")
-    return tubes
-
-
-#: How far inside each atom's surface a bond's end lies, as a share of the atom's radius.
-_BOND_SURFACE_MARGIN = 0.06
-
-
-def _trim_bonds_to_surfaces(bonds: _PyVistaBonds) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The rows of ``bonds`` with a length, and where each one's visible part starts and ends."""
-
-    vectors = bonds.ends - bonds.starts
-    lengths = np.linalg.norm(vectors, axis=1)
-    rows = np.flatnonzero(lengths > 1e-12)
-    lengths = lengths[rows]
-    directions = vectors[rows] / lengths[:, None]
-    # Under half the bond from each end, so the midpoint always stays visible.
-    inside = 1.0 - _BOND_SURFACE_MARGIN
-    start_trims = np.minimum(bonds.start_radii[rows] * inside, 0.45 * lengths)
-    end_trims = np.minimum(bonds.end_radii[rows] * inside, 0.45 * lengths)
-    return (
-        rows,
-        bonds.starts[rows] + directions * start_trims[:, None],
-        bonds.ends[rows] - directions * end_trims[:, None],
-    )
 
 
 def _pyvista_installed() -> bool:
@@ -1543,7 +1040,7 @@ class _AxisTriad:
             actor.prop.specular = 0.0
             return actor
 
-        hub = _build_pyvista_sphere_mesh(
+        hub = build_pyvista_sphere_mesh(
             pv,
             radius=hub_radius,
             center=(0.0, 0.0, 0.0),
@@ -3094,7 +2591,7 @@ class AtomicStructureViewer(QWidget):
             spin_tips = self._spin_extent_points(positions, radii, self._spins)
         extra_points = None
         if self._show_cell.isChecked():
-            corners, _edges = _unit_cell_geometry(np.asarray(self._atoms.cell, dtype=float))
+            corners, _edges = unit_cell_geometry(np.asarray(self._atoms.cell, dtype=float))
             extra_points = corners
         isosurface_vertices = [spec.vertices for spec in self._isosurface_specs if len(spec.faces)]
         if isosurface_vertices:
@@ -3287,7 +2784,7 @@ class AtomicStructureViewer(QWidget):
     def _spin_extent_points(
         self, positions: np.ndarray, radii: np.ndarray, spins: np.ndarray
     ) -> np.ndarray:
-        layout = _spin_arrow_layout(positions, radii, spins)
+        layout = spin_arrow_layout(positions, radii, spins)
         return np.vstack([layout.tips, layout.tails])
 
     @contextmanager
@@ -3475,12 +2972,12 @@ class AtomicStructureViewer(QWidget):
             self._canvas.draw_idle()
             return
         atom_alpha = 0.5 if self._show_spins.isChecked() and self._spins is not None else 1.0
-        atom_glyphs = _build_pyvista_atom_glyph_mesh(
+        atom_glyphs = build_pyvista_atom_glyph_mesh(
             pv,
             positions=draw_positions,
             radii=draw_radii,
             colors=draw_colors,
-            resolution=_sphere_resolution(len(draw_positions)),
+            resolution=sphere_resolution(len(draw_positions)),
         )
         self._pyvista_atom_actor = plotter.add_mesh(
             atom_glyphs,
@@ -3828,7 +3325,7 @@ class AtomicStructureViewer(QWidget):
 
     def _draw_pyvista_unit_cell(self, plotter, pv) -> None:
         assert self._atoms is not None
-        outline = _build_pyvista_unit_cell_mesh(pv, np.asarray(self._atoms.cell, dtype=float))
+        outline = build_pyvista_unit_cell_mesh(pv, np.asarray(self._atoms.cell, dtype=float))
         plotter.add_mesh(
             outline,
             color=_viewer_style().unit_cell,
@@ -3882,7 +3379,7 @@ class AtomicStructureViewer(QWidget):
         overlay_points = sum(
             len(spec.positions) for spec in self._point_overlay_specs if spec.shape == "sphere"
         )
-        return _sphere_resolution(max(len(self._pyvista_atom_positions), overlay_points))
+        return sphere_resolution(max(len(self._pyvista_atom_positions), overlay_points))
 
     def _draw_pyvista_point_overlays(self, plotter, pv) -> None:
         self._pyvista_point_overlay_actors = []
@@ -3893,14 +3390,14 @@ class AtomicStructureViewer(QWidget):
             if len(spec.positions) == 0:
                 continue
             if spec.shape == "diamond":
-                glyphs = _build_pyvista_diamond_glyph_mesh(
+                glyphs = build_pyvista_diamond_glyph_mesh(
                     pv,
                     positions=spec.positions,
                     radii=spec.radii,
                     colors=spec.colors,
                 )
             else:
-                glyphs = _build_pyvista_atom_glyph_mesh(
+                glyphs = build_pyvista_atom_glyph_mesh(
                     pv,
                     positions=spec.positions,
                     radii=spec.radii,
@@ -3963,7 +3460,7 @@ class AtomicStructureViewer(QWidget):
         ):
             starts = np.asarray([segment[0] for segment in segments], dtype=float)
             shaft_ends = np.asarray([segment[1] for segment in segments], dtype=float)
-            line_mesh = _build_pyvista_line_segments_mesh(pv, starts, shaft_ends)
+            line_mesh = build_pyvista_line_segments_mesh(pv, starts, shaft_ends)
             if line_mesh is None:
                 continue
             line_actor = plotter.add_mesh(
@@ -3986,7 +3483,7 @@ class AtomicStructureViewer(QWidget):
             cone_centers = np.asarray([segment[2] for segment in segments], dtype=float)
             cone_heights = np.asarray([segment[3] for segment in segments], dtype=float)
             cone_directions = np.asarray([segment[4] for segment in segments], dtype=float)
-            cone_mesh = _build_pyvista_arrow_cones_mesh(
+            cone_mesh = build_pyvista_arrow_cones_mesh(
                 pv,
                 centers=cone_centers,
                 directions=cone_directions,
@@ -4192,18 +3689,18 @@ class AtomicStructureViewer(QWidget):
                 if points.ndim != 2 or len(points) == 0 or len(points) % count:
                     return False
                 if new_spec.shape == "diamond" and len(points) != count * len(
-                    _DIAMOND_UNIT_VERTICES
+                    DIAMOND_UNIT_VERTICES
                 ):
                     return False
                 continue
             offsets = new_spec.positions - drawn_spec.positions
             if not np.isfinite(offsets).all():
                 return False
-            translated = _translated_glyph_points(mesh, offsets)
+            translated = translated_glyph_points(mesh, offsets)
             if translated is None or not np.isfinite(translated).all():
                 return False
             if new_spec.shape == "diamond" and len(translated) != len(new_spec.positions) * len(
-                _DIAMOND_UNIT_VERTICES
+                DIAMOND_UNIT_VERTICES
             ):
                 return False
             pending_updates.append((mesh, translated))
@@ -4377,12 +3874,12 @@ class AtomicStructureViewer(QWidget):
             return False
         offsets = positions - previous
         atom_mesh = _pyvista_actor_dataset(self._pyvista_atom_actor)
-        atom_points = _translated_glyph_points(atom_mesh, offsets[visible_indices])
+        atom_points = translated_glyph_points(atom_mesh, offsets[visible_indices])
         if atom_points is None:
             return False
         ghost_mesh = _pyvista_actor_dataset(self._pyvista_ghost_actor)
         ghost_points = (
-            _translated_glyph_points(ghost_mesh, offsets[ghost_indices])
+            translated_glyph_points(ghost_mesh, offsets[ghost_indices])
             if len(ghost_indices)
             else None
         )
@@ -4390,7 +3887,7 @@ class AtomicStructureViewer(QWidget):
             return False
         selection_mesh = _pyvista_actor_dataset(self._pyvista_selection_actor)
         selection_points = (
-            _translated_glyph_points(selection_mesh, offsets[list(self._pyvista_selection_atoms)])
+            translated_glyph_points(selection_mesh, offsets[list(self._pyvista_selection_atoms)])
             if self._pyvista_selection_atoms
             and self._pyvista_selection_atoms == self._selection_spheres(positions)[0]
             else None
@@ -4481,12 +3978,12 @@ class AtomicStructureViewer(QWidget):
             self._pyvista_atom_actor = None
 
         atom_alpha = 0.5 if self._show_spins.isChecked() and self._spins is not None else 1.0
-        atom_glyphs = _build_pyvista_atom_glyph_mesh(
+        atom_glyphs = build_pyvista_atom_glyph_mesh(
             pv,
             positions=draw_positions,
             radii=draw_radii,
             colors=draw_colors,
-            resolution=_sphere_resolution(len(draw_positions)),
+            resolution=sphere_resolution(len(draw_positions)),
         )
         self._pyvista_atom_actor = plotter.add_mesh(
             atom_glyphs,
@@ -4815,13 +4312,13 @@ class AtomicStructureViewer(QWidget):
         if not atoms:
             return
         style = _viewer_style()
-        highlight = _build_pyvista_sphere_glyphs(
+        highlight = build_pyvista_sphere_glyphs(
             pv,
             positions=centres,
             radii=1.18 * np.asarray(radii, dtype=float)[list(atoms)],
             # As fine as the atoms it wraps, or coarser when more atoms are selected than
             # drawn (slice planes hide atoms but not their highlight).
-            resolution=_sphere_resolution(max(len(self._pyvista_atom_positions), len(atoms))),
+            resolution=sphere_resolution(max(len(self._pyvista_atom_positions), len(atoms))),
         )
         self._pyvista_selection_atoms = atoms
         self._pyvista_selection_actor = plotter.add_mesh(
@@ -4867,7 +4364,7 @@ class AtomicStructureViewer(QWidget):
         radii: np.ndarray,
         *,
         visible_mask: np.ndarray | None = None,
-    ) -> _PyVistaBonds:
+    ) -> PyVistaBonds:
         """The bonds between visible atoms at ``positions``, by covalent radii.
 
         With a focus they join the focused images, across cell boundaries too
@@ -4900,10 +4397,10 @@ class AtomicStructureViewer(QWidget):
         ends: np.ndarray,
         colors: np.ndarray,
         radii: np.ndarray,
-    ) -> _PyVistaBonds:
+    ) -> PyVistaBonds:
         """The bonds from atoms ``first`` at ``starts`` to atoms ``second`` at ``ends``."""
 
-        return _PyVistaBonds(
+        return PyVistaBonds(
             atoms=np.column_stack([first, second]),
             starts=starts,
             ends=ends,
@@ -4922,7 +4419,7 @@ class AtomicStructureViewer(QWidget):
         first: np.ndarray,
         second: np.ndarray,
         offsets: np.ndarray,
-    ) -> _PyVistaBonds:
+    ) -> PyVistaBonds:
         """The bonds between focused images, from the neighbour pairs and their cell offsets."""
 
         assert self._atoms is not None
@@ -4959,12 +4456,12 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_ghost_indices = ghosts
         if len(ghosts) == 0:
             return None
-        glyphs = _build_pyvista_atom_glyph_mesh(
+        glyphs = build_pyvista_atom_glyph_mesh(
             pv,
             positions=positions[ghosts],
             radii=radii[ghosts],
             colors=colors[ghosts],
-            resolution=_sphere_resolution(len(positions)),
+            resolution=sphere_resolution(len(positions)),
         )
         return plotter.add_mesh(
             glyphs,
@@ -4979,25 +4476,6 @@ class AtomicStructureViewer(QWidget):
             pbr=False,
             pickable=False,
             render=False,
-        )
-
-    @staticmethod
-    def _pyvista_bond_mesh(pv, bonds: _PyVistaBonds):
-        """One tube mesh drawing every bond, or ``None`` when there is no bond to draw.
-
-        Each bond is one tube from one atom's surface to the other's, each half up to
-        its midpoint in its own atom's colour.
-        """
-
-        rows, starts, ends = _trim_bonds_to_surfaces(bonds)
-        return _build_pyvista_bond_tube_mesh(
-            pv,
-            starts=starts,
-            midpoints=0.5 * (bonds.starts[rows] + bonds.ends[rows]),
-            ends=ends,
-            start_colors=bonds.start_colors[rows],
-            end_colors=bonds.end_colors[rows],
-            radii=bonds.radii[rows],
         )
 
     @staticmethod
@@ -5037,7 +4515,7 @@ class AtomicStructureViewer(QWidget):
 
         bonds = self._pyvista_bonds(positions, colors, radii, visible_mask=visible_mask)
         return self._add_pyvista_bond_actors(
-            plotter, self._pyvista_bond_mesh(pv, bonds), alpha=alpha
+            plotter, build_pyvista_bond_mesh(pv, bonds), alpha=alpha
         )
 
     def _move_pyvista_bonds(
@@ -5058,7 +4536,7 @@ class AtomicStructureViewer(QWidget):
         """
 
         bonds = self._pyvista_bonds(positions, colors, radii, visible_mask=visible_mask)
-        mesh = self._pyvista_bond_mesh(pv, bonds)
+        mesh = build_pyvista_bond_mesh(pv, bonds)
         actors = self._pyvista_bond_actors
         if mesh is not None and len(actors) == 1:
             dataset = _pyvista_actor_dataset(actors[0])
@@ -5078,10 +4556,15 @@ class AtomicStructureViewer(QWidget):
         the same atoms with the same spins carries the arrows along in place.
         """
 
-        layout = _spin_arrow_layout(positions, radii, spins)
+        layout = spin_arrow_layout(positions, radii, spins)
         self._pyvista_spin_rows = layout.rows
         self._pyvista_drawn_spins = np.array(spins, dtype=float, copy=True)
-        mesh = _build_pyvista_spin_arrow_mesh(pv, layout)
+        mesh = build_pyvista_spin_arrow_mesh(
+            pv,
+            layout,
+            up_rgb=QColor(STRUCTURE_OVERLAY_COLOURS.spin_up).getRgb()[:3],
+            down_rgb=QColor(STRUCTURE_OVERLAY_COLOURS.spin_down).getRgb()[:3],
+        )
         if mesh is None:
             return []
         return [
@@ -5112,7 +4595,7 @@ class AtomicStructureViewer(QWidget):
         if drawn is None or drawn.shape != np.shape(spins) or not np.array_equal(drawn, spins):
             return False
         mesh = _pyvista_actor_dataset(self._pyvista_spin_actors[0])
-        points = _translated_glyph_points(mesh, np.asarray(offsets)[self._pyvista_spin_rows])
+        points = translated_glyph_points(mesh, np.asarray(offsets)[self._pyvista_spin_rows])
         if points is None:
             return False
         mesh.points = points
