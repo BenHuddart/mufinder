@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 import logging
 from uuid import UUID
 
@@ -28,14 +29,17 @@ from mufinder.persistence.photo_codec import read_sources
 from mufinder.services.photo_sources import PhotoSources
 from mufinder.services.photos import (
     copy_of,
+    copy_surfaces,
     copy_thumbnail,
     delete_photo_files,
+    drop_unused_surfaces,
     figure_of,
     new_photo,
     new_photo_name,
     photos_in_order,
     thumbnail_path,
     with_figure,
+    write_surfaces,
     write_thumbnail,
 )
 from mufinder.services.project_document import ProjectDocument
@@ -119,7 +123,7 @@ class PhotoAlbumController(QObject):
         def save(name: str, figure: PhotoFigure, thumbnail: QImage) -> bool:
             nonlocal saved
             photo = with_figure(saved, figure) if saved else new_photo(name, figure, source)
-            if not self._keep(document, photo, thumbnail):
+            if not self._keep(document, photo, thumbnail, figure):
                 return False
             saved = photo
             return True
@@ -162,7 +166,13 @@ class PhotoAlbumController(QObject):
         for photo_id in photo_ids:
             if (photo := document.photos.get(photo_id)) is not None:
                 copy = copy_of(document, photo)
-                if not self._put(document, copy.id, copy, "A copy could not be saved"):
+                if not self._put(
+                    document,
+                    copy.id,
+                    copy,
+                    "A copy could not be saved",
+                    partial(copy_surfaces, document, photo_id, copy.id),
+                ):
                     break
                 copy_thumbnail(document, photo_id, copy.id)
                 copies.append(copy.id)
@@ -217,7 +227,7 @@ class PhotoAlbumController(QObject):
         if document is None or photo is None:
             return None
         try:
-            figure = figure_of(photo)
+            figure = figure_of(document, photo)
         except ValueError as exc:
             QMessageBox.warning(
                 self._deps.window, "Photo not opened", f"'{photo.name}' cannot be shown: {exc}."
@@ -225,7 +235,7 @@ class PhotoAlbumController(QObject):
             return None
 
         def save(_name: str, changed: PhotoFigure, thumbnail: QImage) -> bool:
-            return self._keep(document, with_figure(photo, changed), thumbnail)
+            return self._keep(document, with_figure(photo, changed), thumbnail, changed)
 
         return PhotoModeDialog(
             figure.scene,
@@ -235,27 +245,49 @@ class PhotoAlbumController(QObject):
         )
 
     def _keep(
-        self, document: ProjectDocument, photo: Photo, thumbnail: QImage | None = None
+        self,
+        document: ProjectDocument,
+        photo: Photo,
+        thumbnail: QImage | None = None,
+        figure: PhotoFigure | None = None,
     ) -> bool:
-        """Save ``photo`` and list it. Whether that could be done."""
+        """Save ``photo``, with its ``figure`` if that is new, and list it.
 
-        kept = self._put(document, photo.id, photo, "The photo could not be saved")
+        Returns whether that could be done.
+        """
+
+        files = None if figure is None else partial(write_surfaces, document, photo.id, figure)
+        kept = self._put(document, photo.id, photo, "The photo could not be saved", files)
         if kept and thumbnail is not None:
             write_thumbnail(document, photo.id, _png(thumbnail))
         self.refresh()
         return kept
 
     def _put(
-        self, document: ProjectDocument, photo_id: UUID, photo: Photo | None, failure: str
+        self,
+        document: ProjectDocument,
+        photo_id: UUID,
+        photo: Photo | None,
+        failure: str,
+        write_files: Callable[[], None] | None = None,
     ) -> bool:
-        """Set or remove one photo, here and on disk, or say ``failure`` and do neither."""
+        """Set or remove one photo, here and on disk, or say ``failure`` and do neither.
+
+        ``write_files`` first writes the files that the photo names.
+        """
 
         try:
+            if write_files is not None:
+                write_files()
             self._deps.save_photo(document, photo_id, photo)
         except (OSError, ValueError) as exc:
             _LOG.warning("%s: %s", failure, exc)
             self._deps.show_status(failure)
             return False
+        finally:
+            # Those of the figure before, or after a failure those just written.
+            if write_files is not None:
+                drop_unused_surfaces(document, photo_id)
         return True
 
 

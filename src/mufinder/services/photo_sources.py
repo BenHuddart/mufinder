@@ -7,7 +7,7 @@ atoms moved is not.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 import hashlib
@@ -41,6 +41,7 @@ from mufinder.services.project_document import definitions_for_stage
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.project_summary import muon_relaxation_row_jobs
 from mufinder.services.source_candidates import completed_muon_relaxation_sources
+from mufinder.services.supercell_assets import structure_atomic_spins
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 
 #: How far what is drawn may be from its record, in Å, and still be a copy of it.
@@ -78,7 +79,7 @@ class PhotoSources:
 
     def __init__(self, document: ProjectDocument) -> None:
         self._document = document
-        self._digests: dict[tuple[str, str], str | None] = {}
+        self._digests: dict[tuple[str, str, bool], str | None] = {}
         self._relaxed: dict[UUID, Vector] | None = None
 
     def linked(self, scene: PhotoScene) -> PhotoScene:
@@ -91,7 +92,7 @@ class PhotoSources:
         atoms = {atom.key.name: atom for atom in scene.atoms}
         sources = [
             replace(source, digest=self._digest(source) or "")
-            for source in scene.sources
+            for source in (self._with_spins(source, atoms) for source in scene.sources)
             if self._shown_as_it_is(source, [atoms[name] for name in source.atoms], scene)
         ]
         if not any(source.kind == "structure" for source in sources):
@@ -130,7 +131,7 @@ class PhotoSources:
             structure = self._structure(host)
             assert structure is not None
             scene, relaxed, renamed = with_structure(
-                scene, host.atoms, _new_atoms(structure, looks)
+                scene, host.atoms, _new_atoms(structure, looks, spins=host.spins)
             )
             names[host.kind, host.id] = relaxed
             if before is not None:
@@ -208,10 +209,22 @@ class PhotoSources:
         apart = nearest_image_deltas(shown, places, scene.cell) @ np.asarray(scene.cell)
         return bool(np.all(np.linalg.norm(apart, axis=1) <= _SAME))
 
+    def _with_spins(self, source: PhotoSource, atoms: Mapping[str, PhotoAtom]) -> PhotoSource:
+        """``source``, marked if the spins drawn are its own and not those of a page."""
+
+        structure = self._structure(source) if source.kind == "structure" else None
+        spins = [] if structure is None else structure_atomic_spins(structure)
+        if not any(spins) or len(spins) != len(source.atoms):
+            return source
+        drawn = [atoms[name].spin or (0.0, 0.0, 0.0) for name in source.atoms]
+        return replace(
+            source, spins=bool(np.allclose(drawn, [(0.0, 0.0, spin) for spin in spins], atol=1e-6))
+        )
+
     def _digest(self, source: PhotoSource) -> str | None:
         """What tells the record of ``source`` from a changed one, or ``None`` if it is gone."""
 
-        key = (source.kind, source.id)
+        key = (source.kind, source.id, source.spins)
         if key not in self._digests:
             geometry: object
             if source.kind in _STRUCTURES:
@@ -220,6 +233,7 @@ class PhotoSources:
                     list(structure.species),
                     np.asarray(structure.lattice_vectors, dtype=float).tolist(),
                     np.asarray(structure.fractional_positions, dtype=float).tolist(),
+                    *([structure_atomic_spins(structure)] if source.spins else []),
                 ]
             else:
                 geometry = self._place(source)
@@ -257,15 +271,19 @@ def _vector(place: Sequence[float]) -> Vector:
     return (x, y, z)
 
 
-def _new_atoms(structure: Structure, looks: Looks) -> NewAtoms:
+def _new_atoms(structure: Structure, looks: Looks, *, spins: bool) -> NewAtoms:
     a, b, c = (_vector(row) for row in structure.lattice_vectors)
     positions = np.asarray(structure.fractional_positions, dtype=float) @ np.array([a, b, c])
+    written = structure_atomic_spins(structure) if spins else [0.0] * len(positions)
     return NewAtoms(
         tuple(
-            replace(look, position=_vector(position))
-            for look, position in zip(looks(structure.species), positions, strict=True)
+            replace(look, position=_vector(position), spin=(0.0, 0.0, spin) if spin else None)
+            for look, position, spin in zip(
+                looks(structure.species), positions, written, strict=True
+            )
         ),
         (a, b, c),
+        spins,
     )
 
 

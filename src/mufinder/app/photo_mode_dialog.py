@@ -27,6 +27,8 @@ from mufinder.app.photo_canvas import PAGE_SIDES_MM, TRIAD_SIDES_MM, PhotoCanvas
 from mufinder.app.photo_export import FigureExport, export_figure
 from mufinder.app.photo_notes import MM_PER_INCH
 from mufinder.app.photo_renderer import PhotoRenderer
+from mufinder.app.photo_spin_panel import PhotoSpinPanel
+from mufinder.app.photo_surface_panel import PhotoSurfacePanel
 from mufinder.app.photo_style_panel import PhotoStylePanel
 from mufinder.app.photo_text_panel import PhotoTextPanel
 from mufinder.app.screen_utils import clamped_size
@@ -50,6 +52,7 @@ from mufinder.domain.photos import (
 )
 from mufinder.domain.text import listed, plural
 from mufinder.science.photo_labels import name_of
+from mufinder.science.photo_spins import spin_groups
 from mufinder.science.photo_scene import looking_along
 from mufinder.services.photo_editing import PhotoEditor
 from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
@@ -129,6 +132,10 @@ class PhotoModeDialog(StructureViewerDialog):
                 self._canvas.selected_atoms(), self._canvas.selected_bonds()
             )
         )
+        self._spin_panel = PhotoSpinPanel(self._editor, self)
+        self._spin_panel.edited.connect(self._show_edits)
+        self._surface_panel = PhotoSurfacePanel(self._editor, self)
+        self._surface_panel.edited.connect(self._show_edits)
         self._text_panel = PhotoTextPanel(self._editor, self)
         self._text_panel.edited.connect(self._show_edits)
         self._text_panel.labels_wanted.connect(self._canvas.select_labels)
@@ -306,7 +313,12 @@ class PhotoModeDialog(StructureViewerDialog):
         layout.addLayout(source)
         self._tabs = QTabWidget()
         self._tabs.setAccessibleName("Figure settings")
-        panels = (("Structure", self._panel), ("Text", self._text_panel))
+        panels = (
+            ("Structure", self._panel),
+            ("Text", self._text_panel),
+            ("Spins", self._spin_panel),
+            ("Isosurfaces", self._surface_panel),
+        )
         for name, panel in panels:
             scroll = controls_scroll_area(self)
             scroll.setWidget(panel)
@@ -375,6 +387,10 @@ class PhotoModeDialog(StructureViewerDialog):
         self._canvas.set_notes(self._editor.drawn_notes())
         self._panel.refresh()
         self._text_panel.refresh()
+        self._spin_panel.refresh()
+        self._surface_panel.refresh()
+        self._tabs.setTabVisible(2, bool(spin_groups(self._editor.scene)))
+        self._tabs.setTabVisible(3, bool(self._editor.scene.surfaces))
         self._legend.setChecked(self._editor.edits.notes.legend.shown)
         self._cell.setChecked(self._editor.edits.show_cell)
         self._bonds.setChecked(self._editor.edits.show_bonds)
@@ -392,7 +408,7 @@ class PhotoModeDialog(StructureViewerDialog):
         text, can_update = "", False
         if self._keeper is not None:
             check = self._keeper.check(scene)
-            text, can_update = _source_text(check), check.can_update
+            text, can_update = _source_text(check, scene), check.can_update
         self._source_note.setText(text)
         self._source_note.setVisible(bool(text))
         self._update.setVisible(can_update)
@@ -586,7 +602,7 @@ class PhotoModeDialog(StructureViewerDialog):
         super().closeEvent(event)
 
 
-def _source_text(check: SourceCheck) -> str:
+def _source_text(check: SourceCheck, scene: PhotoScene) -> str:
     if check.state is PhotoState.NOT_LINKED:
         return (
             "Not linked to the project: it has nothing saved that matches this structure, so "
@@ -604,7 +620,8 @@ def _source_text(check: SourceCheck) -> str:
         if check.unlinked
         else ""
     )
-    return " ".join(filter(None, [texts[check.state], not_checked]))
+    surfaces = "Isosurfaces are not checked, and stay as they are." if scene.surfaces else ""
+    return " ".join(filter(None, [texts[check.state], not_checked, surfaces]))
 
 
 class _UndoPassesThrough(QObject):

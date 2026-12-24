@@ -12,8 +12,8 @@ from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app import photo_renderer
 from mufinder.app.photo_renderer import PhotoRenderer
-from mufinder.domain.photos import PhotoBond, PhotoCamera, PhotoDrawing
-from tests.support.photo_fakes import photo_atom
+from mufinder.domain.photos import PhotoArrow, PhotoBond, PhotoCamera, PhotoDrawing
+from tests.support.photo_fakes import photo_atom, photo_surface
 
 # VTK crashes the process when it draws without OpenGL, as on CI's Windows runners.
 pytestmark = pytest.mark.skipif(
@@ -252,3 +252,47 @@ def test_a_tiled_image_can_be_given_up(renderer, monkeypatch) -> None:
     with pytest.raises(_Stop):
         renderer.scene_image(_CAMERA, 100, 100, 2.0, stop)
     assert not renderer.scene_image(_CAMERA, 40, 40, 2.0).isNull()
+
+
+def test_a_spin_arrow_has_its_colour_and_a_wider_head(renderer) -> None:
+    arrow = PhotoArrow((2, 0.5, 2), (2, 2.5, 2), (2, 3.5, 2), 0.1, 0.3, False, None, 1.0)
+    against = replace(arrow, against=True)
+    for drawn, up in ((arrow, True), (against, False), (replace(against, color=_BLUE), True)):
+        renderer.set_scene(PhotoDrawing((), (), _CUBE, show_cell=False, arrows=(drawn,)))
+        image = renderer.scene_image(_CAMERA, 200, 200, 4.0)
+        shaft = image.pixelColor(100, 120)
+        assert (shaft.blue() > shaft.red()) is up
+        widths = [sum(image.pixelColor(x, y).alpha() > 128 for x in range(200)) for y in (120, 77)]
+        assert widths[0] == pytest.approx(8, abs=1)
+        assert widths[1] > 16
+
+
+@pytest.mark.parametrize("from_below", [False, True])
+def test_a_faint_surface_shows_once_from_either_side(renderer, from_below) -> None:
+    camera = replace(_CAMERA, direction=(0.0, 0.0, -1.0)) if from_below else _CAMERA
+    scene = PhotoDrawing((), (), _CUBE, show_cell=False, surfaces=(photo_surface(),))
+    renderer.set_scene(scene)
+    colour = renderer.scene_image(camera, 100, 100, 2.0).pixelColor(50, 50)
+    assert colour.alpha() == pytest.approx(128, abs=2)
+    assert colour.red() > 150 > 10 > colour.blue()
+
+
+def test_a_surface_repeats_over_the_boundary_and_is_cut_to_it(renderer) -> None:
+    surface = photo_surface(opacity=1.0)
+    scene = PhotoDrawing(
+        (),
+        (),
+        _CUBE,
+        show_cell=False,
+        surfaces=(surface,),
+        boundary=((-0.5, 1.25), (0.0, 1.0), (0.0, 1.0)),
+    )
+    renderer.set_scene(scene)
+    image = renderer.scene_image(_CAMERA, 200, 100, 1.0)
+    shown = [x for x in range(200) if image.pixelColor(x, 50).alpha() > 128]
+    # From -2 Å to 5 Å, at 10 px to the Å about the middle of the cell.
+    assert (min(shown), max(shown)) == pytest.approx((60, 129), abs=1)
+    # A range above the surface, and one that is a plane, have none of it.
+    for along_c in ((0.6, 0.9), (0.0, 0.0)):
+        renderer.set_scene(replace(scene, boundary=(*scene.boundary[:2], along_c)))
+        assert renderer.scene_image(_CAMERA, 200, 100, 1.0).pixelColor(100, 50).alpha() == 0

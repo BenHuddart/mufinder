@@ -14,7 +14,7 @@ from mufinder.domain.photos import (
 )
 from mufinder.services import photo_editing
 from mufinder.services.photo_editing import PhotoEditor
-from tests.support.photo_fakes import photo_atom
+from tests.support.photo_fakes import photo_atom, photo_surface
 
 _FE = photo_atom("Fe", (1.0, 1.0, 1.0))
 _O1, _O2 = photo_atom("O", (2.9, 1.0, 1.0)), photo_atom("O", (1.0, 2.9, 1.0))
@@ -101,6 +101,17 @@ def test_one_cell_is_never_refused_however_many_atoms_it_has(monkeypatch) -> Non
     assert editor.edits.boundary == ONE_CELL
     with pytest.raises(ValueError, match="holds 6 atoms.*3 at most"):
         editor.set_high(0, 2.0)
+
+
+def test_a_range_that_repeats_a_surface_too_often_is_refused(monkeypatch) -> None:
+    monkeypatch.setattr(photo_editing, "MOST_TRIANGLES", 4)
+    editor = PhotoEditor(PhotoScene((), _SCENE.cell, surfaces=(photo_surface(),)))
+    editor.set_high(0, 1.5)
+    with pytest.raises(ValueError, match="isosurfaces over too many cells"):
+        editor.set_high(1, 1.5)
+    monkeypatch.setattr(photo_editing, "MOST_TRIANGLES", 1)
+    editor.set_high(0, 0.9)
+    assert editor.edits.boundary[0] == (0.0, 0.9)
 
 
 def test_styles_and_hiding_are_for_one_image_and_a_group_clears_them_all() -> None:

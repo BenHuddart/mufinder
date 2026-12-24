@@ -75,6 +75,7 @@ from mufinder.domain.photos import (
     Vector,
 )
 from mufinder.science.photo_scene import BOND_REACH, looking_from, undistorted_atoms
+from mufinder.science.photo_surfaces import surface_of
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -124,6 +125,7 @@ class _ViewerIsosurfaceSpec:
     faces: np.ndarray
     color: str
     alpha: float
+    name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1770,7 +1772,7 @@ class AtomicStructureViewer(QWidget):
     def photo_scene(self) -> PhotoScene:
         """A copy of the structure and its point markers, for a Photo mode figure.
 
-        Spins, isosurfaces, slice planes and line overlays are left out, and every
+        Slice planes, line overlays and surfaces with no name are left out, and every
         atom is drawn once in the cell, whatever ``set_atom_focus`` shows.
         """
 
@@ -1780,6 +1782,7 @@ class AtomicStructureViewer(QWidget):
         muons = [_vector(color) for symbol, color in zip(symbols, colors) if symbol == "X"]
         muon_groups = iter(_look_names("Muon", muons))
         groups = [next(muon_groups) if symbol == "X" else symbol for symbol in symbols]
+        spins = self._spin_vectors(len(symbols))
         atoms = [
             PhotoAtom(
                 symbol,
@@ -1788,9 +1791,10 @@ class AtomicStructureViewer(QWidget):
                 float(radius),
                 key=AtomKey(f"#{number} {group}"),
                 group=group,
+                spin=_vector(spin) if np.any(spin) else None,
             )
-            for number, (symbol, group, position, color, radius) in enumerate(
-                zip(symbols, groups, positions, colors, radii, strict=True), start=1
+            for number, (symbol, group, position, color, radius, spin) in enumerate(
+                zip(symbols, groups, positions, colors, radii, spins, strict=True), start=1
             )
         ]
         a, b, c = np.asarray(self._atoms.cell, dtype=float)
@@ -1851,11 +1855,34 @@ class AtomicStructureViewer(QWidget):
             cell=cell,
             show_cell=self._show_cell.isChecked(),
             show_bonds=self._show_bonds.isChecked(),
+            show_spins=self._show_spins.isChecked(),
+            surfaces=tuple(
+                surface_of(
+                    spec.name,
+                    spec.vertices,
+                    spec.faces,
+                    _vector(QColor(spec.color).getRgbF()[:3]),
+                    spec.alpha,
+                )
+                for spec in self._isosurface_specs
+                if spec.name and len(spec.faces)
+            ),
             sources=tuple(
                 PhotoSource(kind, record_id, tuple(of_it))
                 for (kind, record_id), of_it in names.items()
             ),
         )
+
+    def _spin_vectors(self, count: int) -> np.ndarray:
+        """The moment of each of ``count`` atoms; a single number is one along z."""
+
+        vectors = np.zeros((count, 3))
+        if self._spins is not None and len(self._spins) == count:
+            if self._spins.ndim == 2:
+                vectors[:] = self._spins
+            else:
+                vectors[:, 2] = self._spins
+        return np.where(np.isfinite(vectors), vectors, 0.0)
 
     def photo_camera(self) -> PhotoCamera:
         """A camera on the side the structure is seen from now."""
@@ -2142,7 +2169,10 @@ class AtomicStructureViewer(QWidget):
 
     @_renders_once
     def set_isosurfaces(self, surfaces: Iterable[Mapping[str, object]] | None) -> None:
-        """Attach zero or more isosurface triangle mesh overlays."""
+        """Attach zero or more isosurface triangle mesh overlays.
+
+        One with a ``name`` is carried over into Photo mode.
+        """
 
         specs: list[_ViewerIsosurfaceSpec] = []
         if surfaces is not None:
@@ -2170,6 +2200,7 @@ class AtomicStructureViewer(QWidget):
                         faces=faces_array,
                         color=_viewer_style().isosurface if color is None else str(color),
                         alpha=float(alpha),
+                        name=str(surface.get("name", "")),
                     )
                 )
 

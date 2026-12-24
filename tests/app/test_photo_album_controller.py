@@ -22,7 +22,7 @@ from mufinder.domain.photos import PhotoSource
 from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.services.photos import figure_of, thumbnail_path
 from mufinder.services.project_service import ProjectService
-from tests.support.photo_fakes import FakePhotoRenderer, photo_figure
+from tests.support.photo_fakes import FakePhotoRenderer, photo_figure, photo_surface
 
 _FIGURE = photo_figure()
 
@@ -123,7 +123,7 @@ def test_a_new_figure_is_saved_once_and_then_changed(window, in_photo_mode, name
         "host_structure",
     )
     assert name.suggested == ["Host Structure"]
-    assert figure_of(photo).edits.show_bonds
+    assert figure_of(window.document, photo).edits.show_bonds
     assert thumbnail_path(window.document, photo_id).stat().st_size > 0
     assert window.listed() == ["Sites"]
 
@@ -156,7 +156,7 @@ def test_a_photo_opens_as_it_was_saved(window, in_photo_mode, name) -> None:
 
     in_photo_mode.append(check)
     window.album.open(photo_id)
-    assert not figure_of(window.on_disk()[photo_id]).edits.show_cell
+    assert not figure_of(window.document, window.on_disk()[photo_id]).edits.show_cell
     # The name is asked for once.
     assert len(name.suggested) == 1
 
@@ -180,7 +180,7 @@ def test_a_figure_that_cannot_be_saved_stays_unsaved(
     _new(window, in_photo_mode, fail)
     assert warned == ["Photo not saved"] * 2
     (photo,) = window.document.photos.values()
-    assert not figure_of(photo).edits.show_cell
+    assert not figure_of(window.document, photo).edits.show_cell
     assert window.on_disk() == {photo.id: photo}
     assert window.status == ["The photo could not be saved"] * 2
 
@@ -294,7 +294,9 @@ def test_what_is_still_being_typed_is_saved(window, in_photo_mode, name) -> None
 
     _new(window, in_photo_mode, label)
     (photo,) = window.on_disk().values()
-    assert [kept.text for kept in figure_of(photo).edits.notes.labels.values()] == ["(a)"]
+    assert [
+        kept.text for kept in figure_of(window.document, photo).edits.notes.labels.values()
+    ] == ["(a)"]
 
 
 def test_a_photo_whose_structure_changed_says_so_and_is_updated(
@@ -334,3 +336,40 @@ def test_a_photo_whose_structure_changed_says_so_and_is_updated(
     assert warning()[:2] == "20"
     del window.document.structures[host.id]
     assert warning() == "Source deleted"
+
+
+def test_a_figure_s_surfaces_are_kept_copied_and_survive_a_failed_save(
+    window, in_photo_mode, name, monkeypatch
+) -> None:
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[1:]))
+    scene = replace(_FIGURE.scene, surfaces=(photo_surface(),))
+    in_photo_mode.append(PhotoModeDialog.save_to_album)
+    window.album.new(scene, _FIGURE.camera, window.widget)
+    (photo_id,) = window.document.photos
+    window.album.duplicate([photo_id])
+    (copy_id,) = set(window.document.photos) - {photo_id}
+    for kept in (photo_id, copy_id):
+        assert figure_of(window.document, window.on_disk()[kept]).scene.surfaces == scene.surfaces
+
+    def fail(dialog) -> None:
+        dialog._cell.click()
+        window.saves_fail = True
+        assert not dialog.save_to_album()
+
+    in_photo_mode.append(fail)
+    window.album.open(photo_id)
+    assert figure_of(window.document, window.on_disk()[photo_id]).scene.surfaces == scene.surfaces
+
+    window.saves_fail = False
+    folder = thumbnail_path(window.document, photo_id).parent
+    for path in folder.glob("surface-*"):
+        path.unlink()
+    window.album.duplicate([photo_id])
+    assert set(window.document.photos) == set(window.on_disk()) == {photo_id, copy_id}
+    assert window.status[-1] == "A copy could not be saved"
+    window.album.open(photo_id)
+    assert warned[-1] == (
+        "Photo not opened",
+        "'Host Structure' cannot be shown: the file of one of its isosurfaces is missing.",
+    )
