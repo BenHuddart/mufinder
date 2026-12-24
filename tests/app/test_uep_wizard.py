@@ -42,6 +42,7 @@ from mufinder.app import theme as theme_module
 from mufinder.app import uep_wizard as uep_wizard_module
 from mufinder.app.icons import disclosure_icon
 from mufinder.app.theme import cluster_color_map, current_palette
+from mufinder.app.photo_album_controller import page_route_of
 from mufinder.app.uep_wizard import (
     UepAnalysisDialog,
     _AddSlicePlaneDialog,
@@ -275,6 +276,7 @@ class TestUepWizardDialogSlicePlanesAndMuons:
             castep_path=_fixture_path("Si2.castep"),
             cell_path=_fixture_path("Si2.cell"),
         )
+        assert page_route_of(dialog) == "uep"
         dialog.show()
         qapp.processEvents()
 

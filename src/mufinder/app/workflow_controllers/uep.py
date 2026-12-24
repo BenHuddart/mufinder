@@ -44,7 +44,6 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Structure
-from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.domain.text import plural
 from mufinder.science.uep import UepError
 from mufinder.services.definition_mappings import (
@@ -797,7 +796,6 @@ class UepController(LabelledRowController):
             lambda search, job_id=job.id: self.search_changed(job_id, search)
         )
         dialog.setModal(False)
-        dialog.setProperty(PAGE_ROUTE_PROPERTY, "uep")
         dialog.destroyed.connect(lambda *_args, job_id=job.id: self._drop_analysis_dialog(job_id))
         self._analysis_dialogs[job.id] = dialog
         dialog.show()

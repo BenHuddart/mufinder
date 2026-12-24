@@ -1400,9 +1400,6 @@ def test_open_analysis_allows_completed_same_structure_retry_sharing_folder(
         def setModal(self, _modal: bool) -> None:
             pass
 
-        def setProperty(self, _name: str, _value: object) -> None:
-            pass
-
         def show(self) -> None:
             self.shown = True
 
