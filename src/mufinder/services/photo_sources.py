@@ -18,7 +18,6 @@ import numpy as np
 
 from mufinder.domain.enums import WorkflowStage
 from mufinder.persistence.codec import uuid_or_none
-from mufinder.domain.magnetic_properties import written_atomic_spins
 from mufinder.domain.models import Structure
 from mufinder.domain.photos import (
     PhotoAtom,
@@ -42,6 +41,7 @@ from mufinder.services.project_document import definitions_for_stage
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.project_summary import muon_relaxation_row_jobs
 from mufinder.services.source_candidates import completed_muon_relaxation_sources
+from mufinder.services.supercell_assets import structure_atomic_spins
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 
 #: How far what is drawn may be from its record, in Å, and still be a copy of it.
@@ -213,8 +213,8 @@ class PhotoSources:
         """``source``, marked if the spins drawn are its own and not those of a page."""
 
         structure = self._structure(source) if source.kind == "structure" else None
-        spins = None if structure is None else written_atomic_spins(structure)
-        if spins is None or not any(spins) or len(spins) != len(source.atoms):
+        spins = [] if structure is None else structure_atomic_spins(structure)
+        if not any(spins) or len(spins) != len(source.atoms):
             return source
         drawn = [atoms[name].spin or (0.0, 0.0, 0.0) for name in source.atoms]
         return replace(
@@ -233,7 +233,7 @@ class PhotoSources:
                     list(structure.species),
                     np.asarray(structure.lattice_vectors, dtype=float).tolist(),
                     np.asarray(structure.fractional_positions, dtype=float).tolist(),
-                    *([written_atomic_spins(structure)] if source.spins else []),
+                    *([structure_atomic_spins(structure)] if source.spins else []),
                 ]
             else:
                 geometry = self._place(source)
@@ -274,7 +274,7 @@ def _vector(place: Sequence[float]) -> Vector:
 def _new_atoms(structure: Structure, looks: Looks, *, spins: bool) -> NewAtoms:
     a, b, c = (_vector(row) for row in structure.lattice_vectors)
     positions = np.asarray(structure.fractional_positions, dtype=float) @ np.array([a, b, c])
-    written = (written_atomic_spins(structure) if spins else None) or [0.0] * len(positions)
+    written = structure_atomic_spins(structure) if spins else [0.0] * len(positions)
     return NewAtoms(
         tuple(
             replace(look, position=_vector(position), spin=(0.0, 0.0, spin) if spin else None)

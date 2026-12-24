@@ -11,6 +11,7 @@ import pytest
 
 from mufinder.domain.photos import PhotoEdits
 from mufinder.persistence.json_store import ProjectStore
+from mufinder.services import photos
 from mufinder.services.photos import (
     copy_of,
     copy_surfaces,
@@ -156,6 +157,11 @@ def test_surfaces_are_files_that_go_with_their_photo(document, monkeypatch) -> N
     other = copy_of(document, photo)
     copy_surfaces(document, photo.id, other.id)
     assert figure_of(document, other) == figure
+
+    # An unchanged surface is not compressed again.
+    with monkeypatch.context() as unused:
+        unused.setattr(photos, "surface_file", lambda _surface: pytest.fail("compressed again"))
+        write_surfaces(document, photo.id, figure)
 
     changed = replace(figure, scene=replace(figure.scene, surfaces=(photo_surface(z=1.0),)))
     write_surfaces(document, photo.id, changed)

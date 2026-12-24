@@ -7,10 +7,11 @@ which only saves drawing the figure to list it: one that is missing is no fault.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 import contextlib
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 import shutil
 from uuid import UUID, uuid4
@@ -84,18 +85,19 @@ def write_surfaces(document: ProjectDocument, photo_id: UUID, figure: PhotoFigur
     """
 
     for surface in figure.scene.surfaces:
-        _write_new(_folder(document, photo_id) / surface_file_name(surface), surface_file(surface))
+        _write_new(
+            _folder(document, photo_id) / surface_file_name(surface),
+            partial(surface_file, surface),
+        )
 
 
 def copy_surfaces(document: ProjectDocument, photo_id: UUID, copy_id: UUID) -> None:
     """Copy the isosurfaces of one photo for another. Raises ``OSError`` if that fails."""
 
     for name in _surface_files(document.photos.get(photo_id)):
-        with contextlib.suppress(FileNotFoundError):
-            _write_new(
-                _folder(document, copy_id) / name,
-                (_folder(document, photo_id) / name).read_bytes(),
-            )
+        _write_new(
+            _folder(document, copy_id) / name, (_folder(document, photo_id) / name).read_bytes
+        )
 
 
 def drop_unused_surfaces(document: ProjectDocument, photo_id: UUID) -> None:
@@ -122,19 +124,20 @@ def _surface_files(photo: Photo | None) -> set[str]:
     }
 
 
-def _write_new(path: Path, data: bytes) -> None:
+def _write_new(path: Path, contents: Callable[[], bytes]) -> None:
     """Write a file whose name is of what it holds, whole or not at all."""
 
     if path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f"{path.name}.part")
+    data = contents()
+    unfinished = path.with_name(f"{path.name}.part")
     try:
-        partial.write_bytes(data)
-        partial.replace(path)
+        unfinished.write_bytes(data)
+        unfinished.replace(path)
     except OSError:
         with contextlib.suppress(OSError):
-            partial.unlink(missing_ok=True)
+            unfinished.unlink(missing_ok=True)
         raise
 
 

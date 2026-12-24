@@ -63,7 +63,6 @@ from mufinder.app.theme import (
     style_transparent_surface,
     style_viewer_toggle_button,
 )
-from mufinder.domain.magnetic_properties import written_atomic_spins
 from mufinder.domain.models import Structure
 from mufinder.domain.photos import (
     AtomKey,
@@ -332,8 +331,23 @@ def viewer_atomic_spins(structure: Structure | None) -> np.ndarray | None:
     if structure is None:
         return None
 
-    spins = written_atomic_spins(structure)
-    return np.zeros(len(structure.species)) if spins is None else np.asarray(spins, dtype=float)
+    count = len(structure.species)
+    raw_spins = structure.properties.get("atomic_spins")
+    if not isinstance(raw_spins, Iterable):
+        return np.zeros(count, dtype=float)
+
+    parsed: list[float] = []
+    for value in raw_spins:
+        try:
+            parsed.append(float(value))
+        except (TypeError, ValueError):
+            parsed.append(0.0)
+        if len(parsed) == count:
+            break
+
+    if len(parsed) < count:
+        parsed.extend([0.0] * (count - len(parsed)))
+    return np.asarray(parsed, dtype=float)
 
 
 def _atom_color_overrides(structure: Structure | None, atom_count: int) -> np.ndarray | None:

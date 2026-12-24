@@ -292,5 +292,7 @@ def test_a_surface_repeats_over_the_boundary_and_is_cut_to_it(renderer) -> None:
     shown = [x for x in range(200) if image.pixelColor(x, 50).alpha() > 128]
     # From -2 Å to 5 Å, at 10 px to the Å about the middle of the cell.
     assert (min(shown), max(shown)) == pytest.approx((60, 129), abs=1)
-    renderer.set_scene(replace(scene, boundary=(*scene.boundary[:2], (0.6, 0.9))))
-    assert renderer.scene_image(_CAMERA, 200, 100, 1.0).pixelColor(100, 50).alpha() == 0
+    # A range above the surface, and one that is a plane, have none of it.
+    for along_c in ((0.6, 0.9), (0.0, 0.0)):
+        renderer.set_scene(replace(scene, boundary=(*scene.boundary[:2], along_c)))
+        assert renderer.scene_image(_CAMERA, 200, 100, 1.0).pixelColor(100, 50).alpha() == 0

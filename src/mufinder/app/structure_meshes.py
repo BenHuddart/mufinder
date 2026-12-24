@@ -425,6 +425,8 @@ def build_pyvista_repeated_surface_mesh(
     ``None`` when nothing of it lies there.
     """
 
+    if any(low == high for low, high in boundary):
+        return None
     shifts = cells_over(boundary) @ cell
     repeated = (points[None] + shifts[:, None]).reshape(-1, 3)
     rows = (triangles[None] + (np.arange(len(shifts)) * len(points))[:, None, None]).reshape(-1, 3)

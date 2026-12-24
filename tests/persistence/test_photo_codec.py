@@ -145,7 +145,8 @@ def test_a_surface_is_named_in_the_figure_and_kept_in_a_file() -> None:
 
     with pytest.raises(ValueError, match="file of one of its isosurfaces is missing"):
         figure_from_dict(payload)
-    for damaged in (b"", b"text", next(iter(files.values()))[:-40]):
+    whole = next(iter(files.values()))
+    for damaged in (b"", b"text", whole[:-40], surface_file(moved)):
         with pytest.raises(ValueError, match="the figure is damaged"):
             figure_from_dict(payload, lambda _name, damaged=damaged: damaged)
 

@@ -131,7 +131,10 @@ def _read_surface(payload: Mapping[str, Any], read_file: Callable[[str], bytes])
             parts = {name: file[name].tobytes() for name in _IN_FILE}
     except (EOFError, BadZipFile, zlib.error) as exc:
         raise ValueError("a file of the figure is damaged") from exc
-    return _made(PhotoSurface, payload, **parts)
+    surface = _made(PhotoSurface, payload, **parts)
+    if surface_file_name(surface) != payload["file"]:
+        raise ValueError("a file of the figure holds another surface")
+    return surface
 
 
 def read_sources(payload: Mapping[str, Any]) -> tuple[PhotoSource, ...]:

@@ -293,7 +293,11 @@ class PhotoRenderer:
             if surface.opacity < 1.0:
                 # Only the side facing the camera is drawn, so it is there once from each.
                 _with_opacity(mesh, "rgb", surface.opacity)
-                faint += [mesh, mesh.flip_faces()]
+                other_side = pv.PolyData.from_regular_faces(
+                    mesh.points, mesh.regular_faces[:, ::-1]
+                )
+                other_side.point_data["rgba"] = mesh.point_data["rgba"]
+                faint += [mesh, other_side]
             else:
                 self._add_surface(plotter, mesh, "rgb", smooth=True)
         if faint:

@@ -361,9 +361,13 @@ def test_a_figure_s_surfaces_are_kept_copied_and_survive_a_failed_save(
     window.album.open(photo_id)
     assert figure_of(window.document, window.on_disk()[photo_id]).scene.surfaces == scene.surfaces
 
+    window.saves_fail = False
     folder = thumbnail_path(window.document, photo_id).parent
     for path in folder.glob("surface-*"):
         path.unlink()
+    window.album.duplicate([photo_id])
+    assert set(window.document.photos) == set(window.on_disk()) == {photo_id, copy_id}
+    assert window.status[-1] == "A copy could not be saved"
     window.album.open(photo_id)
     assert warned[-1] == (
         "Photo not opened",

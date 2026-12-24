@@ -12,8 +12,7 @@ the domain layer.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from itertools import islice
+from collections.abc import Mapping, Sequence
 import math
 from typing import Any
 
@@ -93,24 +92,6 @@ def atomic_spins_from_magnetic_moments(
             continue
         saw_numeric = True
     return spins if saw_numeric else None
-
-
-def written_atomic_spins(structure: Structure) -> list[float] | None:
-    """The spins of ``structure.properties["atomic_spins"]``: one per atom, zero if unreadable.
-
-    ``None`` when the structure has no such property.
-    """
-
-    raw = structure.properties.get("atomic_spins")
-    if not isinstance(raw, Iterable):
-        return None
-    spins: list[float] = []
-    for value in islice(raw, len(structure.species)):
-        try:
-            spins.append(float(value))
-        except (TypeError, ValueError):
-            spins.append(0.0)
-    return spins + [0.0] * (len(structure.species) - len(spins))
 
 
 def atomic_spins_from_structure(
