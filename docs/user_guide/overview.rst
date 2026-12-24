@@ -210,7 +210,8 @@ file. The source file is copied into the project, and MCIF magnetic metadata
 structure and the host's per-atom spins. The ``Host Structure`` panel switches
 between imported hosts, edits per-atom spins in units of ``ħ/2`` and the
 propagation vector in reciprocal-lattice units, and shows the structure in the
-:doc:`/user_guide/structure_viewer` that every workflow uses.
+:doc:`/user_guide/structure_viewer` that every workflow uses. The viewer's camera
+button opens :doc:`/user_guide/photo_mode`, which lays a structure out as a figure.
 
 See :doc:`/user_guide/host_structure`, and :doc:`/user_guide/structure_files` for
 what each format reads. :doc:`/user_guide/examples/cof2` starts

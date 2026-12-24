@@ -59,6 +59,7 @@ _ROLE_FILES: dict[str, str] = {
     "pan": "move",
     "zoom": "zoom-in",
     "save_figure": "save",
+    "photo_mode": "camera",
 }
 
 #: Job status word -> Lucide file; any other word gets ``dot``.

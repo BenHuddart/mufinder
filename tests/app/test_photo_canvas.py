@@ -1,0 +1,211 @@
+"""The Photo mode page: its mouse controls, its two zooms and the image it exports."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QImage, QPainter, QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from mufinder.app.photo_canvas import PhotoCanvas
+from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene
+from tests.support.photo_fakes import FakePhotoRenderer
+
+_SCENE = PhotoScene(
+    (PhotoAtom("Fe", (2.0, 2.0, 2.0), (1.0, 0.0, 0.0), 0.5),),
+    ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0)),
+)
+_CAMERA = PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 1.0)
+
+
+@pytest.fixture
+def renderer() -> FakePhotoRenderer:
+    return FakePhotoRenderer()
+
+
+@pytest.fixture
+def canvas(qapp, renderer):
+    canvas = PhotoCanvas(renderer, _SCENE, _CAMERA, (80.0, 60.0))
+    canvas.resize(700, 560)
+    canvas.show()
+    qapp.processEvents()
+    yield canvas
+    canvas.close()
+
+
+def _drag(canvas: PhotoCanvas, button: Qt.MouseButton, start: QPoint, by: QPoint) -> None:
+    view = canvas.viewport()
+    QTest.mousePress(view, button, pos=start)
+    QTest.mouseMove(view, start + by / 2)
+    QTest.mouseMove(view, start + by)
+    QTest.mouseRelease(view, button, pos=start + by)
+
+
+def _scroll(canvas: PhotoCanvas, at: QPoint, units: int, modifiers=None) -> None:
+    QApplication.sendEvent(
+        canvas.viewport(),
+        QWheelEvent(
+            QPointF(at),
+            QPointF(canvas.viewport().mapToGlobal(at)),
+            QPoint(),
+            QPoint(0, units),
+            Qt.MouseButton.NoButton,
+            modifiers or Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        ),
+    )
+
+
+def _middle(canvas: PhotoCanvas) -> QPoint:
+    return canvas.mapFromScene(canvas.page_rect().center())
+
+
+def test_the_page_opens_whole_with_the_structure_fitted(canvas) -> None:
+    shown = canvas.mapToScene(canvas.viewport().rect()).boundingRect()
+
+    assert shown.contains(canvas.page_rect())
+    # The cell is 4 Å tall on a page 60 mm tall.
+    assert canvas.camera.mm_per_ang == pytest.approx(0.92 * 60.0 / 4.0)
+
+
+def test_the_mouse_turns_and_moves_the_structure(canvas) -> None:
+    before = canvas.camera
+
+    _drag(canvas, Qt.MouseButton.RightButton, _middle(canvas), QPoint(40, 0))
+    turned = canvas.camera
+    assert turned.direction[0] < 0.0
+    assert turned.direction[1] == pytest.approx(0.0)
+    assert (turned.focus, turned.mm_per_ang) == (before.focus, before.mm_per_ang)
+
+    canvas.set_camera(before)
+    _drag(canvas, Qt.MouseButton.MiddleButton, _middle(canvas), QPoint(40, 0))
+    moved_mm = 40 / canvas.transform().m11()
+    assert canvas.camera.focus[0] == pytest.approx(before.focus[0] - moved_mm / before.mm_per_ang)
+    assert canvas.camera.direction == before.direction
+
+
+def test_scrolling_sizes_the_structure_and_ctrl_scrolling_only_the_view(canvas) -> None:
+    camera, page_zoom = canvas.camera, canvas.page_zoom()
+
+    _scroll(canvas, _middle(canvas), 120)
+    assert canvas.camera.mm_per_ang == pytest.approx(1.1 * camera.mm_per_ang)
+    assert canvas.page_zoom() == pytest.approx(page_zoom)
+
+    camera = canvas.camera
+    exported = canvas.figure_image(100)
+    under = canvas.mapToScene(QPoint(200, 200))
+    _scroll(canvas, QPoint(200, 200), 480, Qt.KeyboardModifier.ControlModifier)
+    assert canvas.camera == camera
+    assert canvas.page_zoom() == pytest.approx(1.1**4 * page_zoom)
+    now_under = canvas.mapToScene(QPoint(200, 200))
+    assert (now_under - under).manhattanLength() < 2 / canvas.transform().m11()
+    assert canvas.figure_image(100) == exported
+
+
+def test_a_new_page_zoom_draws_the_structure_again_once(canvas, renderer) -> None:
+    drawn = len(renderer.scene_images)
+
+    for _ in range(4):
+        canvas.zoom_page_in()
+        QApplication.processEvents()
+    assert len(renderer.scene_images) == drawn
+
+    QTest.qWait(200)
+    assert len(renderer.scene_images) == drawn + 1
+    assert renderer.scene_images[-1][3] == pytest.approx(
+        canvas.transform().m11() * canvas.devicePixelRatioF()
+    )
+
+
+def test_actual_size_and_fit_page(canvas) -> None:
+    canvas.set_page_zoom(1.0)
+    assert canvas.page_zoom() == pytest.approx(1.0)
+    # A page someone has zoomed stays at its size when the window does not.
+    canvas.resize(500, 400)
+    assert canvas.page_zoom() == pytest.approx(1.0)
+
+    canvas.fit_page()
+    fitted = canvas.page_zoom()
+    canvas.resize(700, 560)
+    assert canvas.page_zoom() > fitted
+
+
+def test_the_triad_is_dragged_and_resized_and_stays_on_the_page(canvas) -> None:
+    triad = canvas._triad
+    side = canvas.triad_side_mm()
+    centre = canvas.mapFromScene(triad.pos() + QPointF(side / 2, side / 2))
+    camera = canvas.camera
+
+    start = triad.pos()
+    _drag(canvas, Qt.MouseButton.LeftButton, centre, QPoint(60, -40))
+    moved = triad.pos() - start
+    scale = canvas.transform().m11()
+    assert (moved.x() * scale, moved.y() * scale) == pytest.approx((60, -40), abs=2)
+
+    _drag(canvas, Qt.MouseButton.LeftButton, centre + QPoint(60, -40), QPoint(5000, 5000))
+    assert (triad.pos().x(), triad.pos().y()) == (80.0 - side, 60.0 - side)
+
+    triad.setPos(10.0, 10.0)
+    corner = canvas.mapFromScene(triad.pos() + QPointF(side - 0.5, side - 0.5))
+    _drag(canvas, Qt.MouseButton.LeftButton, corner, QPoint(40, 40))
+    assert canvas.triad_side_mm() == pytest.approx(side - 0.5 + 40 / scale, abs=0.5)
+    assert (triad.pos().x(), triad.pos().y()) == (10.0, 10.0)
+    assert canvas.camera == camera
+
+
+def test_a_resized_page_keeps_how_much_of_it_the_structure_fills(canvas) -> None:
+    before = canvas.camera
+    canvas.set_page_mm(160.0, 120.0)
+    assert canvas.camera.mm_per_ang == pytest.approx(2.0 * before.mm_per_ang)
+    assert canvas.camera.focus == before.focus
+    canvas.set_page_mm(20.0, 20.0)
+    assert canvas.page_rect().contains(canvas._triad.pos())
+    canvas.set_page_mm(80.0, 60.0)
+    assert canvas.camera.mm_per_ang == pytest.approx(before.mm_per_ang)
+
+
+def test_the_export_is_the_page_at_its_resolution_without_the_paper(canvas, renderer) -> None:
+    canvas.set_page_zoom(3.0)
+    image = canvas.figure_image(254.0)
+
+    assert (image.width(), image.height()) == (800, 600)
+    assert image.dotsPerMeterX() == image.dotsPerMeterY() == 10_000
+    assert renderer.scene_images[-1][1:] == (800, 600, 10.0)
+    assert image.pixelColor(790, 10).alpha() == 0
+    # The fake triad is a red square 18 mm across, 2 mm from the lower left corner.
+    assert image.pixelColor(30, 570).red() == 255
+    assert image.pixelColor(10, 570).alpha() == 0
+
+    canvas.show_parts(cell=True, bonds=False, triad=False)
+    assert canvas.figure_image(254.0).pixelColor(30, 570).alpha() == 0
+
+
+def test_the_export_keeps_every_pixel_of_the_structure(canvas, renderer, monkeypatch) -> None:
+    def striped(_camera, width, height, _px_per_mm) -> QImage:
+        image = QImage(width, height, QImage.Format.Format_RGBA8888_Premultiplied)
+        image.fill(Qt.GlobalColor.white)
+        painter = QPainter(image)
+        painter.setPen(Qt.GlobalColor.black)
+        for x in range(0, width, 2):
+            painter.drawLine(x, 0, x, height)
+        painter.end()
+        return image
+
+    monkeypatch.setattr(renderer, "scene_image", striped)
+    canvas.set_page_mm(85.0, 21.0)
+    canvas.show_parts(cell=True, bonds=False, triad=False)
+
+    # 85 mm is 334.6 px at 100 dpi.
+    image = canvas.figure_image(100.0)
+    assert image.width() == 335
+    assert [image.pixelColor(x, 10).red() for x in range(335)] == [0, 255] * 167 + [0]
+
+
+def test_showing_parts_draws_the_scene_again_only_when_it_changes(canvas, renderer) -> None:
+    canvas.show_parts(cell=True, bonds=False, triad=False)
+    assert renderer.scenes == [_SCENE]
+
+    canvas.show_parts(cell=False, bonds=True, triad=False)
+    assert (renderer.scenes[-1].show_cell, renderer.scenes[-1].show_bonds) == (False, True)

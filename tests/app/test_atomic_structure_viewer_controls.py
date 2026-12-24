@@ -11,14 +11,16 @@ from __future__ import annotations
 from uuid import uuid4
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QVBoxLayout, QWidget
 import pytest
 
+from mufinder.app import photo_mode_dialog
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.theme import SPACING
 from mufinder.app.workflow_table_utils import table_natural_width
 from mufinder.domain.models import Structure
+from mufinder.domain.photos import PhotoAtom
 from mufinder.science.relaxation_analysis import RelaxedMuonSite
 from tests.support.structures import host_structure
 
@@ -78,12 +80,20 @@ def test_controls_share_one_line_when_wide(qapp) -> None:
     viewer.add_control_widget(host_control)
     qapp.processEvents()
 
-    # The toggles, the orientation buttons, a page's own control, then the help icon.
-    line = (viewer._show_cell, viewer._reset_view_button, host_control, viewer._mouse_help_button)
+    # The toggles, the orientation buttons, a page's own control, then the help icon,
+    # with the camera in the row's corner.
+    line = (
+        viewer._show_cell,
+        viewer._reset_view_button,
+        host_control,
+        viewer._mouse_help_button,
+        viewer._photo_button,
+    )
     middles = [_top_in(control, viewer) + control.height() / 2 for control in line]
     assert max(middles) - min(middles) <= 4
     lefts = [control.mapTo(viewer, QPoint(0, 0)).x() for control in line]
     assert lefts == sorted(lefts)
+    assert _right_edge_in(viewer._photo_button, viewer) == viewer.width()
     assert viewer._mouse_help_button.accessibleName() == "About the mouse controls"
     assert "Right-drag to rotate" in viewer._mouse_help_button.help_text()
     viewer.close()
@@ -275,3 +285,50 @@ def test_relaxation_clustering_split_stops_rebalancing_once_the_user_drags_it(qa
         assert plot_pane < summary_pane
     finally:
         dialog.close()
+
+
+def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monkeypatch) -> None:
+    opened = []
+
+    class _Dialog:
+        def __init__(self, scene, camera, parent) -> None:
+            opened.append((scene, camera, parent))
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr(photo_mode_dialog, "PhotoModeDialog", _Dialog)
+    window = QWidget()
+    layout = QVBoxLayout(window)
+    viewer = AtomicStructureViewer()
+    layout.addWidget(viewer)
+    assert not viewer._photo_button.isEnabled()
+
+    viewer.set_structure(host_structure(lattice=4.0, species=("Fe", "H:mu")))
+    viewer.set_point_overlays(
+        [
+            {"positions": [[1.0, 2.0, 3.0]], "colors": "#ff0000", "radii": 0.3},
+            {
+                "positions": [[0.0, 0.0, 1.0]],
+                "colors": "#0000ff",
+                "alpha": 0.26,
+                "shape": "diamond",
+            },
+        ]
+    )
+    viewer._show_bonds.setChecked(True)
+    viewer._view_z_button.click()
+    viewer._photo_button.click()
+
+    ((scene, camera, parent),) = opened
+    assert parent is window
+    assert [atom.symbol for atom in scene.atoms] == ["Fe", "X", "", ""]
+    assert scene.atoms[2] == PhotoAtom("", (1.0, 2.0, 3.0), (1.0, 0.0, 0.0), 0.3)
+    assert (scene.atoms[3].opacity, scene.atoms[3].shape) == (0.26, "diamond")
+    assert scene.cell == ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
+    assert (scene.show_cell, scene.show_bonds) == (True, True)
+    assert camera.direction == pytest.approx((0.0, 0.0, 1.0), abs=1e-6)
+
+    viewer.set_structure(None)
+    assert not viewer._photo_button.isEnabled()
+    window.close()
