@@ -10,17 +10,40 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, NamedTuple, TypeVar
 
 Vector = tuple[float, float, float]
 PhotoShape = Literal["sphere", "diamond"]
-#: Two atoms' keys, or two groups, in sorted order.
+#: What happens to bonds that cross the boundary: they stop there, bring in the atom at
+#: their other end, or bring in the rest of the molecule.
+AcrossBoundary = Literal["stop", "neighbours", "molecules"]
+#: The range shown along a, b and c, in cells.
+Boundary = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+ONE_CELL: Boundary = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
+
+
+class AtomKey(NamedTuple):
+    """One atom of a figure: which atom of the structure, and in which cell of the crystal."""
+
+    name: str
+    cell: tuple[int, int, int] = (0, 0, 0)
+
+    def __str__(self) -> str:
+        """``#2 Co`` in the home cell, and ``#2 Co (1, 0, 0)`` in another."""
+
+        return f"{self.name} {self.cell}" if any(self.cell) else self.name
+
+
+#: Two groups in sorted order.
 Pair = tuple[str, str]
+#: Two atoms' keys in sorted order.
+AtomPair = tuple[AtomKey, AtomKey]
+_EndT = TypeVar("_EndT", str, AtomKey)
 #: The width of the cell's edges on the page.
 CELL_LINE_PT = 0.5
 
 
-def pair_of(first: str, second: str) -> Pair:
+def pair_of(first: _EndT, second: _EndT) -> tuple[_EndT, _EndT]:
     """The pair of two atom keys or two groups, the same whichever comes first."""
 
     return (first, second) if first <= second else (second, first)
@@ -30,7 +53,7 @@ def pair_of(first: str, second: str) -> Pair:
 class PhotoAtom:
     """One drawn atom or marker. ``symbol`` is empty for a marker, which forms no bonds.
 
-    ``key`` names the atom, once in a scene (``#2 Co``), and ``group`` the atoms styled
+    ``key`` names the atom, once in a scene or drawing, and ``group`` the atoms styled
     together: a species, or the muons or markers that look alike. One ``on_top`` is drawn
     over the rest of the structure, never hidden behind it.
     """
@@ -42,7 +65,7 @@ class PhotoAtom:
     opacity: float = 1.0
     shape: PhotoShape = "sphere"
     on_top: bool = False
-    key: str = field(kw_only=True)
+    key: AtomKey = field(kw_only=True)
     group: str = field(kw_only=True)
 
 
@@ -86,10 +109,12 @@ class PhotoEdits:
     """
 
     groups: Mapping[str, AtomStyle] = field(default_factory=dict)
-    atoms: Mapping[str, AtomStyle] = field(default_factory=dict)
+    atoms: Mapping[AtomKey, AtomStyle] = field(default_factory=dict)
     bonds: Mapping[Pair, BondStyle] = field(default_factory=dict)
-    hidden_atoms: frozenset[str] = frozenset()
-    hidden_bonds: frozenset[Pair] = frozenset()
+    hidden_atoms: frozenset[AtomKey] = frozenset()
+    hidden_bonds: frozenset[AtomPair] = frozenset()
+    boundary: Boundary = ONE_CELL
+    across: AcrossBoundary = "stop"
     show_cell: bool = True
     show_bonds: bool = False
     cell_line_pt: float = CELL_LINE_PT
@@ -113,7 +138,8 @@ class PhotoBond:
 class PhotoDrawing:
     """A scene with its edits made: just what the figure draws.
 
-    ``cell_color`` is ``None`` for the colour a cell has on paper.
+    ``cell_color`` is ``None`` for the colour a cell has on paper. ``endless`` names the
+    groups with no molecule to complete, as their bonds go on through the whole crystal.
     """
 
     atoms: tuple[PhotoAtom, ...]
@@ -123,6 +149,9 @@ class PhotoDrawing:
     cell_line_pt: float = CELL_LINE_PT
     cell_color: Vector | None = None
     glossy: bool = False
+    boundary: Boundary = ONE_CELL
+    across: AcrossBoundary = "stop"
+    endless: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

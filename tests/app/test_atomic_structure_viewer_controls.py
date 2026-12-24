@@ -20,7 +20,7 @@ from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.theme import SPACING
 from mufinder.app.workflow_table_utils import table_natural_width
 from mufinder.domain.models import Structure
-from mufinder.domain.photos import PhotoAtom
+from mufinder.domain.photos import AtomKey, PhotoAtom
 from mufinder.science.relaxation_analysis import RelaxedMuonSite
 from tests.support.structures import host_structure
 
@@ -328,9 +328,9 @@ def test_the_camera_button_opens_photo_mode_on_what_the_viewer_shows(qapp, monke
     assert [atom.symbol for atom in scene.atoms] == ["Fe", "X", "", ""]
     assert scene.atoms[1].color == (0.0, 1.0, 0.0)
     assert scene.atoms[2] == PhotoAtom(
-        "", (1.0, 2.0, 3.0), (1.0, 0.0, 0.0), 0.3, key="#1 Marker 1", group="Marker 1"
+        "", (1.0, 2.0, 3.0), (1.0, 0.0, 0.0), 0.3, key=AtomKey("#1 Marker 1"), group="Marker 1"
     )
-    assert [atom.key for atom in scene.atoms] == [
+    assert [str(atom.key) for atom in scene.atoms] == [
         "#1 Fe",
         "#2 Muon",
         "#1 Marker 1",

@@ -11,11 +11,11 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from mufinder.app import photo_mode_dialog
 from mufinder.app.photo_mode_dialog import PhotoModeDialog
 from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
-from mufinder.science.photo_scene import looking_from
+from mufinder.science.photo_scene import fitted, looking_from, zoomed
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
 _FE = photo_atom("Fe", (2.0, 2.0, 2.0))
-_O, _FAR_O = photo_atom("O", (3.9, 2.0, 2.0)), photo_atom("O", (2.0, 0.1, 5.0))
+_O, _FAR_O = photo_atom("O", (3.8, 2.0, 2.0)), photo_atom("O", (2.0, 0.5, 5.0))
 _SCENE = PhotoScene(
     (_FE, _O, _FAR_O),
     ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 6.0)),
@@ -103,6 +103,25 @@ def test_undo_works_from_every_number_field_with_nothing_typed(dialog) -> None:
         assert not dialog._bonds.isChecked()
         QTest.keySequence(field, QKeySequence.StandardKey.Undo)
         assert dialog._bonds.isChecked(), field.accessibleName()
+
+
+def test_a_wider_boundary_keeps_the_figure_filling_the_page(dialog) -> None:
+    canvas = dialog._canvas
+    first = canvas.camera
+    panel = dialog._panel
+    _type(panel.ranges[2][1], "2")
+
+    assert len(canvas._drawing.atoms) == 6
+    assert canvas.camera.mm_per_ang < first.mm_per_ang
+    assert canvas.camera == fitted(first, canvas._drawing, *canvas.page_mm())
+
+    # Moved and zoomed since, it comes back just so.
+    canvas.set_camera(zoomed(canvas.camera, 1.5, 3.0, 2.0))
+    moved = canvas.camera
+    dialog._undo.click()
+    dialog._redo.click()
+    assert canvas.camera.mm_per_ang == pytest.approx(moved.mm_per_ang)
+    assert canvas.camera.focus == pytest.approx(moved.focus)
 
 
 def test_select_all_selects_the_group_in_the_figure(dialog) -> None:

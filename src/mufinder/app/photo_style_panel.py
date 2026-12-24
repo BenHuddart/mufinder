@@ -1,10 +1,10 @@
-"""The side panel of Photo mode: how the atoms, bonds and cell are drawn, and what is hidden."""
+"""The side panel of Photo mode: what the figure shows, how it is drawn, and what is hidden."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
-    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -28,15 +27,22 @@ from mufinder.app.theme import (
     style_hint_text,
     style_subsection_title,
 )
-from mufinder.domain.photos import AtomStyle, BondStyle, Pair, PhotoAtom, Vector
-from mufinder.domain.text import plural
+from mufinder.domain.photos import (
+    AtomKey,
+    AtomPair,
+    AtomStyle,
+    BondStyle,
+    PhotoAtom,
+    Vector,
+)
+from mufinder.domain.text import listed, plural
 from mufinder.science.photo_scene import (
     bonded_groups,
     default_bond_radii,
     default_longest,
     styled,
 )
-from mufinder.services.photo_editing import PhotoEditor
+from mufinder.services.photo_editing import FARTHEST_CELL, PhotoEditor
 
 _ATOM_RADII = (0.05, 5.0)
 _BOND_RADII = (0.01, 1.0)
@@ -45,6 +51,11 @@ _OPACITIES = (5.0, 100.0)
 _LINE_WIDTHS_PT = (0.1, 5.0)
 #: The entry of the atoms list that stands for the selected atoms, not for a group.
 _SELECTION = ""
+_ACROSS = (
+    ("Stop at the boundary", "stop"),
+    ("Add the bonded atoms", "neighbours"),
+    ("Complete the molecules", "molecules"),
+)
 
 
 class PhotoStylePanel(QWidget):
@@ -60,14 +71,27 @@ class PhotoStylePanel(QWidget):
     def __init__(self, editor: PhotoEditor, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._editor = editor
-        self._selected_atoms: frozenset[str] = frozenset()
-        self._selected_bonds: frozenset[Pair] = frozenset()
+        self._selected_atoms: frozenset[AtomKey] = frozenset()
+        self._selected_bonds: frozenset[AtomPair] = frozenset()
+        self._hidden_atoms: list[AtomKey] = []
+        self._hidden_bonds: list[AtomPair] = []
 
         self.selection_label = QLabel()
         self.selection_label.setWordWrap(True)
         style_hint_text(self.selection_label)
         self.hide_button = _button("Hide selected", "Leave the selected atoms and bonds out.")
         self.hide_button.clicked.connect(self.hide_selected)
+
+        self.ranges = [self._range_fields(axis, name) for axis, name in enumerate("abc")]
+        self.across = QComboBox()
+        self.across.setAccessibleName("Bonds across the boundary")
+        self.across.setToolTip("What to do where a bond leaves the range shown.")
+        for text, across in _ACROSS:
+            self.across.addItem(text, across)
+        self.across.activated.connect(lambda _row: self._change(across=self.across.currentData()))
+        self.boundary_note = QLabel()
+        self.boundary_note.setWordWrap(True)
+        style_hint_text(self.boundary_note)
 
         self.atoms = QComboBox()
         self.atoms.setAccessibleName("Atoms to style")
@@ -125,10 +149,10 @@ class PhotoStylePanel(QWidget):
         self.hidden.itemSelectionChanged.connect(self._sync_show_buttons)
         self.show_button = _button("Show", "Bring the chosen atoms and bonds back.")
         self.show_all = _button("Show all", "Bring every hidden atom and bond back.")
-        self.show_button.clicked.connect(lambda: self._show(self.hidden.selectedItems()))
-        self.show_all.clicked.connect(
-            lambda: self._show([self.hidden.item(row) for row in range(self.hidden.count())])
+        self.show_button.clicked.connect(
+            lambda: self._show([index.row() for index in self.hidden.selectedIndexes()])
         )
+        self.show_all.clicked.connect(lambda: self._show(range(self.hidden.count())))
 
         self._build_layout()
         self.refresh()
@@ -139,6 +163,18 @@ class PhotoStylePanel(QWidget):
         layout.setSpacing(SPACING.sm)
         layout.addWidget(self.selection_label)
         layout.addLayout(_row(self.hide_button))
+        layout.addWidget(_title("Boundary"))
+        layout.addLayout(
+            _form(
+                *(
+                    (name, _row(low, QLabel("to"), high))
+                    for name, (low, high) in zip("abc", self.ranges, strict=True)
+                )
+            )
+        )
+        layout.addWidget(QLabel("Bonds across the boundary"))
+        layout.addWidget(self.across)
+        layout.addWidget(self.boundary_note)
         layout.addWidget(_title("Atoms"))
         layout.addWidget(self.atoms)
         layout.addLayout(
@@ -172,9 +208,25 @@ class PhotoStylePanel(QWidget):
         layout.addWidget(self.hidden, stretch=1)
         layout.addLayout(_row(self.show_button, self.show_all))
 
+    def _range_fields(self, axis: int, name: str) -> tuple[DecimalLineEdit, DecimalLineEdit]:
+        """Where the range shown along a lattice vector starts and ends, in cells."""
+
+        fields = []
+        for end, (word, move) in enumerate(
+            (("Start", self._editor.set_low), ("End", self._editor.set_high))
+        ):
+            field = _field(
+                f"{word} of the range along {name}",
+                (-FARTHEST_CELL, FARTHEST_CELL),
+                lambda end=end: self._editor.edits.boundary[axis][end],
+            )
+            _on_edit(field, lambda value, move=move: self._set_range(move, axis, value))
+            fields.append(field)
+        return fields[0], fields[1]
+
     # -- What the panel shows ----------------------------------------------------------
 
-    def set_selection(self, atoms: frozenset[str], bonds: frozenset[Pair]) -> None:
+    def set_selection(self, atoms: frozenset[AtomKey], bonds: frozenset[AtomPair]) -> None:
         """Show what is selected in the figure, and style it when it holds atoms."""
 
         newly = bool(atoms) and atoms != self._selected_atoms
@@ -185,9 +237,9 @@ class PhotoStylePanel(QWidget):
     def _list_atoms(self, wanted: str | None) -> None:
         """List the groups, after the selected atoms if there are any."""
 
-        counts: dict[str, int] = {}
-        for atom in self._editor.scene.atoms:
-            counts[atom.group] = counts.get(atom.group, 0) + 1
+        counts = dict.fromkeys((atom.group for atom in self._editor.scene.atoms), 0)
+        for atom in self._editor.drawing().atoms:
+            counts[atom.group] += 1
         self.atoms.clear()
         if self._selected_atoms:
             self.atoms.addItem(f"Selected atoms ({len(self._selected_atoms)})", _SELECTION)
@@ -198,8 +250,7 @@ class PhotoStylePanel(QWidget):
     def refresh(self, *_args: object) -> None:
         """Show the figure as its edits now have it."""
 
-        if not self.atoms.count():
-            self._list_atoms(None)
+        self._list_atoms(self.atoms.currentData())
         editor, edits = self._editor, self._editor.edits
         parts = []
         if self._selected_atoms:
@@ -211,6 +262,17 @@ class PhotoStylePanel(QWidget):
         )
         self.hide_button.setEnabled(bool(parts))
 
+        for fields, limits in zip(self.ranges, edits.boundary, strict=True):
+            for field, limit in zip(fields, limits, strict=True):
+                _set_number(field, limit)
+        self.across.setCurrentIndex(self.across.findData(edits.across))
+        endless = editor.drawing().endless
+        self._show_boundary_note(
+            f"No molecule to complete: the bonds between {listed(endless)} go on without end."
+            if endless
+            else ""
+        )
+
         has_atoms = bool(editor.scene.atoms)
         for control in (self.atoms, self.atom_radius, self.atom_opacity, self.atom_colour):
             control.setEnabled(has_atoms)
@@ -221,8 +283,12 @@ class PhotoStylePanel(QWidget):
             self.atom_colour.set_colour(atom.color)
         group = self.atoms.currentData()
         self.select_group.setEnabled(bool(group))
-        members = {atom.key for atom in editor.scene.atoms if atom.group == group}
-        own = edits.atoms.keys() & (members if group else self._selected_atoms)
+        names = {atom.key.name for atom in editor.scene.atoms if atom.group == group}
+        own = [
+            key
+            for key in edits.atoms
+            if (key.name in names if group else key in self._selected_atoms)
+        ]
         self.atom_default.setEnabled(bool(own) or group in edits.groups)
 
         groups = self.bonds.currentData()
@@ -244,17 +310,21 @@ class PhotoStylePanel(QWidget):
         self.finish.setCurrentIndex(self.finish.findData(edits.glossy))
 
         self.hidden.clear()
-        order = {atom.key: row for row, atom in enumerate(editor.scene.atoms)}
-        for key in sorted(edits.hidden_atoms, key=order.__getitem__):
-            self._list_hidden(key, key)
-        for keys in sorted(edits.hidden_bonds, key=lambda keys: [order[key] for key in keys]):
-            self._list_hidden(" – ".join(sorted(keys, key=order.__getitem__)), keys)
+        order = {atom.key.name: row for row, atom in enumerate(editor.scene.atoms)}
+
+        def place(key: AtomKey) -> tuple[int, tuple[int, int, int]]:
+            return order[key.name], key.cell
+
+        self._hidden_atoms = sorted(edits.hidden_atoms, key=place)
+        bonds = [(min(keys, key=place), max(keys, key=place)) for keys in edits.hidden_bonds]
+        self._hidden_bonds = sorted(bonds, key=lambda keys: (place(keys[0]), place(keys[1])))
+        self.hidden.addItems([str(key) for key in self._hidden_atoms])
+        self.hidden.addItems([f"{one} – {other}" for one, other in self._hidden_bonds])
         self._sync_show_buttons()
 
-    def _list_hidden(self, text: str, what: str | Pair) -> None:
-        item = QListWidgetItem(text, self.hidden)
-        # In a list, as Qt would turn a tuple into one.
-        item.setData(Qt.ItemDataRole.UserRole, [what] if isinstance(what, str) else list(what))
+    def _show_boundary_note(self, text: str) -> None:
+        self.boundary_note.setText(text)
+        self.boundary_note.setVisible(bool(text))
 
     def _sync_show_buttons(self) -> None:
         self.show_button.setEnabled(bool(self.hidden.selectedItems()))
@@ -266,8 +336,9 @@ class PhotoStylePanel(QWidget):
         group = self.atoms.currentData()
         if group:
             return self._group_atom(group)
-        atom = next(a for a in self._editor.scene.atoms if a.key in self._selected_atoms)
-        return self._drawn(atom, self._editor.edits.atoms.get(atom.key))
+        key = min(self._selected_atoms)
+        atom = next(atom for atom in self._editor.scene.atoms if atom.key.name == key.name)
+        return self._drawn(atom, self._editor.edits.atoms.get(key))
 
     def _group_atom(self, group: str) -> PhotoAtom:
         atom = next(atom for atom in self._editor.scene.atoms if atom.group == group)
@@ -297,13 +368,24 @@ class PhotoStylePanel(QWidget):
             self._editor.hide(self._selected_atoms, self._selected_bonds)
             self.edited.emit()
 
-    def _show(self, items: list[QListWidgetItem]) -> None:
-        keys = [item.data(Qt.ItemDataRole.UserRole) for item in items]
+    def _show(self, rows: Sequence[int]) -> None:
+        """Bring back the entries of the hidden list in ``rows``."""
+
+        atoms = len(self._hidden_atoms)
         self._editor.show(
-            atoms=[key[0] for key in keys if len(key) == 1],
-            bonds=[(key[0], key[1]) for key in keys if len(key) == 2],
+            atoms=[self._hidden_atoms[row] for row in rows if row < atoms],
+            bonds=[self._hidden_bonds[row - atoms] for row in rows if row >= atoms],
         )
         self.edited.emit()
+
+    def _set_range(self, move: Callable[[int, float], None], axis: int, value: float) -> None:
+        try:
+            move(axis, value)
+        except ValueError as refusal:
+            self.refresh()
+            self._show_boundary_note(str(refusal))
+        else:
+            self.edited.emit()
 
     def _change(self, **parts: object) -> None:
         self._editor.change(**parts)
@@ -328,7 +410,7 @@ class PhotoStylePanel(QWidget):
     def _select_group(self) -> None:
         group = self.atoms.currentData()
         self.selection_wanted.emit(
-            [atom.key for atom in self._editor.scene.atoms if atom.group == group]
+            [atom.key for atom in self._editor.drawing().atoms if atom.group == group]
         )
 
     def _style_bonds(self, **parts: object) -> None:

@@ -35,7 +35,8 @@ from PySide6.QtWidgets import (
 from mufinder.app.photo_renderer import PhotoRenderer
 from mufinder.app.theme import PAPER_COLOURS, current_palette
 from mufinder.domain.photos import (
-    Pair,
+    AtomKey,
+    AtomPair,
     PhotoAtom,
     PhotoBond,
     PhotoCamera,
@@ -87,8 +88,8 @@ class PhotoCanvas(QGraphicsView):
         super().__init__(parent)
         self._renderer = renderer
         self._drawing = drawing
-        self._selected_atoms: frozenset[str] = frozenset()
-        self._selected_bonds: frozenset[Pair] = frozenset()
+        self._selected_atoms: frozenset[AtomKey] = frozenset()
+        self._selected_bonds: frozenset[AtomPair] = frozenset()
         self._page = QRectF(0.0, 0.0, *page_mm)
         self._camera = fitted(camera, drawing, *page_mm)
         self._page_fits = True
@@ -141,28 +142,51 @@ class PhotoCanvas(QGraphicsView):
         self.set_camera(fitted(camera, self._drawing, self._page.width(), self._page.height()))
 
     def set_drawing(self, drawing: PhotoDrawing) -> None:
-        """Draw ``drawing``, keeping what is selected and still in it."""
+        """Draw ``drawing``, keeping what is selected and still in it.
+
+        When it takes in more or less of the crystal, it fills as much of the page as before.
+        """
 
         if drawing != self._drawing:
+            if (drawing.boundary, drawing.across) != (
+                self._drawing.boundary,
+                self._drawing.across,
+            ):
+                self._camera = self._refitted(drawing)
+                self._triad.update()
             self._drawing = drawing
             self._renderer.set_scene(drawing)
             self._figure.forget_image()
             self.select(self._selected_atoms, self._selected_bonds)
 
+    def _refitted(self, drawing: PhotoDrawing) -> PhotoCamera:
+        """The camera that shows ``drawing`` as large and as far off centre as the one before."""
+
+        before = fitted(self._camera, self._drawing, *self.page_mm())
+        after = fitted(self._camera, drawing, *self.page_mm())
+        zoom = after.mm_per_ang / before.mm_per_ang
+        off_centre = np.asarray(self._camera.focus) - np.asarray(before.focus)
+        x, y, z = np.asarray(after.focus) + off_centre / zoom
+        return replace(
+            self._camera,
+            focus=(float(x), float(y), float(z)),
+            mm_per_ang=self._camera.mm_per_ang * zoom,
+        )
+
     def show_triad(self, shown: bool) -> None:
         self._triad.setVisible(shown)
 
-    def selected_atoms(self) -> frozenset[str]:
+    def selected_atoms(self) -> frozenset[AtomKey]:
         """The keys of the selected atoms."""
 
         return self._selected_atoms
 
-    def selected_bonds(self) -> frozenset[Pair]:
+    def selected_bonds(self) -> frozenset[AtomPair]:
         """The pairs of atom keys the selected bonds join."""
 
         return self._selected_bonds
 
-    def select(self, atoms: Iterable[str], bonds: Iterable[Pair] = ()) -> None:
+    def select(self, atoms: Iterable[AtomKey], bonds: Iterable[AtomPair] = ()) -> None:
         """Select the atoms and bonds given, as far as the figure draws them."""
 
         selected = (
@@ -174,7 +198,7 @@ class PhotoCanvas(QGraphicsView):
             self._figure.update()
             self.selection_changed.emit()
 
-    def _bond_key(self, bond: PhotoBond) -> Pair:
+    def _bond_key(self, bond: PhotoBond) -> AtomPair:
         atoms = self._drawing.atoms
         return pair_of(atoms[bond.first].key, atoms[bond.second].key)
 

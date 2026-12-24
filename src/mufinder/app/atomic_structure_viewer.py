@@ -64,7 +64,7 @@ from mufinder.app.theme import (
     style_viewer_toggle_button,
 )
 from mufinder.domain.models import Structure
-from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene, Vector
+from mufinder.domain.photos import AtomKey, PhotoAtom, PhotoCamera, PhotoScene, Vector
 from mufinder.science.photo_scene import BOND_REACH, looking_from
 
 _LOGGER = logging.getLogger(__name__)
@@ -1755,7 +1755,7 @@ class AtomicStructureViewer(QWidget):
                 _vector(position),
                 _vector(color),
                 float(radius),
-                key=f"#{number} {group}",
+                key=AtomKey(f"#{number} {group}"),
                 group=group,
             )
             for number, (symbol, group, position, color, radius) in enumerate(
@@ -1775,7 +1775,7 @@ class AtomicStructureViewer(QWidget):
                     opacity,
                     spec.shape,
                     spec.on_top,
-                    key="",
+                    key=AtomKey(""),
                     group="",
                 )
                 for position, color, radius in zip(
@@ -1784,7 +1784,7 @@ class AtomicStructureViewer(QWidget):
             )
         looks = [(m.color, m.radius, m.opacity, m.shape) for m in markers]
         atoms.extend(
-            replace(marker, key=f"#{number} {group}", group=group)
+            replace(marker, key=AtomKey(f"#{number} {group}"), group=group)
             for number, (marker, group) in enumerate(
                 zip(markers, _look_names("Marker", looks), strict=True), start=1
             )

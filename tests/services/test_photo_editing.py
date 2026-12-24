@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mufinder.domain.photos import AtomStyle, BondStyle, PhotoScene
 from mufinder.services.photo_editing import PhotoEditor
 from tests.support.photo_fakes import photo_atom
 
-_FE = photo_atom("Fe", (0.0, 0.0, 0.0))
-_O1, _O2 = photo_atom("O", (1.9, 0.0, 0.0)), photo_atom("O", (0.0, 1.9, 0.0))
+_FE = photo_atom("Fe", (1.0, 1.0, 1.0))
+_O1, _O2 = photo_atom("O", (2.9, 1.0, 1.0)), photo_atom("O", (1.0, 2.9, 1.0))
 _SCENE = PhotoScene(
     (_FE, _O1, _O2), ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0)), show_bonds=True
 )
@@ -52,6 +54,43 @@ def test_styles_add_up_part_by_part_and_clearing_a_group_clears_its_atoms() -> N
     editor.clear_group("Fe")
     editor.clear_group("O")
     assert (editor.edits.groups, editor.edits.atoms) == ({}, {})
+
+
+def test_a_range_moves_whole_when_one_end_passes_the_other() -> None:
+    editor = PhotoEditor(_SCENE)
+    editor.set_high(0, 1.5)
+    editor.set_low(0, 2.0)
+    assert editor.edits.boundary == ((2.0, 3.5), (0.0, 1.0), (0.0, 1.0))
+    editor.set_high(0, 1.0)
+    assert editor.edits.boundary[0] == (-0.5, 1.0)
+    editor.set_low(1, 10.0)
+    assert editor.edits.boundary[1] == (10.0, 10.0)
+    editor.undo()
+    assert editor.edits.boundary[1] == (0.0, 1.0)
+
+
+def test_a_range_with_too_many_atoms_is_refused() -> None:
+    editor = PhotoEditor(_SCENE)
+    for axis in (0, 1):
+        editor.set_low(axis, -10.0)
+        editor.set_high(axis, 10.0)
+    before = editor.edits
+    with pytest.raises(ValueError, match=r"12,000 atoms.*10,000 at most"):
+        editor.set_high(2, 10.0)
+    assert editor.edits == before
+
+
+def test_styles_and_hiding_are_for_one_image_and_a_group_clears_them_all() -> None:
+    corner = photo_atom("Fe", (0.0, 0.0, 0.0))
+    editor = PhotoEditor(PhotoScene((corner,), _SCENE.cell))
+    keys = [atom.key for atom in editor.drawing().atoms]
+    assert len(keys) == 8
+    editor.style_atoms(keys[:2], radius=0.9)
+    editor.hide([keys[7]])
+    assert [atom.radius for atom in editor.drawing().atoms] == [0.9] * 2 + [0.5] * 5
+
+    editor.clear_group("Fe")
+    assert {atom.radius for atom in editor.drawing().atoms} == {0.5}
 
 
 def test_a_pair_is_the_same_whichever_way_round_it_is_given() -> None:
