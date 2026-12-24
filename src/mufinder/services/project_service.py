@@ -1250,6 +1250,32 @@ class ProjectService:
         if removed:
             self._delete_saved_job_records(store, root_key, removed)
 
+    def save_photo(self, document: ProjectDocument, photo_id: UUID) -> None:
+        """Write the photo ``photo_id``, or remove it if ``document`` no longer has it.
+
+        Nothing else is written, so a failure leaves the project on disk as it was. A
+        project that opening upgraded is saved whole instead, as it has to be.
+        """
+
+        root_key = self._resolved_root(document.project_root)
+        if (
+            document.pending_migration_save
+            or root_key in self._pending_migration_save
+            or root_key in self._upgraded_from_schema
+        ):
+            self.save_project(document)
+            return
+        store = ProjectStore(document.project_root)
+        key = (root_key, "photos", str(photo_id))
+        photo = document.photos.get(photo_id)
+        if photo is None:
+            (store.entities_root / "photos" / f"{photo_id}.json").unlink(missing_ok=True)
+            self._content_hashes.pop(key, None)
+            return
+        payload = to_jsonable(photo)
+        store.write_entity("photos", str(photo_id), payload)
+        self._content_hashes[key] = self._payload_hash(payload)
+
     def _delete_saved_job_records(
         self, store: ProjectStore, root_key: str, job_ids: set[UUID]
     ) -> None:

@@ -29,7 +29,11 @@ from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.muon_sites_summary_widget import MuonSitesSummaryWidget
 from mufinder.app.page_layout import PageStack
 from mufinder.app.page_registry import PageRegistry
-from mufinder.app.photo_album_controller import PhotoAlbumController, PhotoAlbumDeps
+from mufinder.app.photo_album_controller import (
+    PhotoAlbumController,
+    PhotoAlbumDeps,
+    page_route_of,
+)
 from mufinder.app.photo_album_page import PhotoAlbumPage
 from mufinder.app.polarisation_controller import (
     MagneticFieldsPage,
@@ -629,9 +633,10 @@ class ProjectPages:
         return self.magnetic
 
     def _build_photo_album(self) -> PhotoAlbumController:
-        def current_page() -> tuple[str, str]:
+        def page_of(viewer: QWidget) -> tuple[str, str]:
             navigator = self.parent.findChild(ProjectNavigator)
-            route = navigator.active_route() if navigator is not None else None
+            # A window can stay open while the user looks at another page.
+            route = page_route_of(viewer) or (navigator and navigator.active_route())
             row = navigator.row(route) if route else None
             return (row.label, route) if row is not None and route else ("", "")
 
@@ -639,9 +644,11 @@ class ProjectPages:
             PhotoAlbumDeps(
                 document=self.context.document,
                 window=self.parent,
-                persist_document=self.context.persist_ui_state,
+                save_photo=lambda document, photo_id: self.context.project_service.save_photo(
+                    document, photo_id
+                ),
                 show_status=self.context.status_message,
-                current_page=current_page,
+                page_of=page_of,
                 show_page=self.show_page,
                 # After the journal, as in the navigator.
                 build_page=self._add_photo_album_page,

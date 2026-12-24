@@ -89,3 +89,30 @@ def test_thumbnails_are_copied_and_go_with_their_photo(document) -> None:
     delete_photo_files(document, [first.id])
     assert not thumbnail_path(document, first.id).parent.exists()
     assert thumbnail_path(document, second.id).read_bytes() == b"png"
+
+
+def test_saving_a_photo_writes_nothing_else(document) -> None:
+    service = ProjectService()
+    photo = new_photo("Sites", photo_figure())
+    document.photos[photo.id] = photo
+    document.ui_state["unrelated"] = True
+    service.save_photo(document, photo.id)
+    loaded = service.load_project(document.project_root)
+    assert loaded.photos == {photo.id: photo}
+    assert "unrelated" not in loaded.ui_state
+
+    del document.photos[photo.id]
+    service.save_photo(document, photo.id)
+    assert service.load_project(document.project_root).photos == {}
+
+
+def test_a_project_to_be_upgraded_is_saved_whole_with_its_photo(document) -> None:
+    service = ProjectService()
+    photo = new_photo("Sites", photo_figure())
+    document.photos[photo.id] = photo
+    document.ui_state["unrelated"] = True
+    document.pending_migration_save = True
+    service.save_photo(document, photo.id)
+    loaded = service.load_project(document.project_root)
+    assert loaded.photos == {photo.id: photo}
+    assert loaded.ui_state["unrelated"]

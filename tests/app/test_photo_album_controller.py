@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 import pytest
 
 from mufinder.app import photo_album_controller, photo_mode_dialog, workflow_table_utils
-from mufinder.app.photo_album_controller import PhotoAlbumController, PhotoAlbumDeps, album_of
+from mufinder.app.photo_album_controller import (
+    PhotoAlbumController,
+    PhotoAlbumDeps,
+    album_of,
+    page_route_of,
+)
 from mufinder.app.photo_album_page import PhotoAlbumPage
 from mufinder.app.photo_mode_dialog import PhotoModeDialog
+from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.services.photos import figure_of, thumbnail_path
 from mufinder.services.project_service import ProjectService
 from tests.support.photo_fakes import FakePhotoRenderer, photo_figure
@@ -32,26 +39,25 @@ class _Window:
             PhotoAlbumDeps(
                 document=lambda: self.document,
                 window=self.widget,
-                persist_document=self._save,
+                save_photo=self._save,
                 show_status=self.status.append,
-                current_page=lambda: ("Host Structure", "host_structure"),
+                page_of=lambda _viewer: ("Host Structure", "host_structure"),
                 show_page=lambda route: self.shown.append(route) or True,
                 build_page=lambda: PhotoAlbumPage(self.widget),
             )
         )
 
-    def _save(self, *, failure_message: str) -> bool | None:
+    def _save(self, document, photo_id) -> None:
         if self.saves_fail:
-            self.status.append(failure_message)
-            return False
-        self.service.save_project(self.document)
-        return None
+            raise OSError("the disk is full")
+        self.service.save_photo(document, photo_id)
 
     def on_disk(self):
         return self.service.load_project(self.document.project_root).photos
 
     def listed(self) -> list[str]:
         items = self.album.page().list
+        self.album.refresh()
         return [items.item(row).text().split("\n")[0] for row in range(items.count())]
 
 
@@ -173,6 +179,8 @@ def test_a_figure_that_cannot_be_saved_stays_unsaved(
     assert warned == ["Photo not saved"] * 2
     (photo,) = window.document.photos.values()
     assert not figure_of(photo).edits.show_cell
+    assert window.on_disk() == {photo.id: photo}
+    assert window.status == ["The photo could not be saved"] * 2
 
 
 def test_photos_are_renamed_duplicated_and_shown_at_their_source(
@@ -260,3 +268,28 @@ def test_a_viewer_finds_the_album_through_the_dialogs_it_is_in(window, qapp) -> 
     assert album_of(inner) is window.album
     assert album_of(QWidget()) is None
     assert photo_album_controller.album_of(None) is None
+
+
+def test_a_window_left_open_beside_other_pages_names_its_own(qapp) -> None:
+    window = QWidget()
+    analysis = QDialog(window)
+    analysis.setProperty(PAGE_ROUTE_PROPERTY, "uep")
+    assert page_route_of(QWidget(QDialog(analysis))) == "uep"
+    assert page_route_of(QWidget(window)) is None
+
+
+def test_what_is_still_being_typed_is_saved(window, in_photo_mode, name) -> None:
+    def label(dialog) -> None:
+        dialog.show()
+        dialog._text_panel.add_text.click()
+        line = dialog._text_panel.label_text.line
+        line.setFocus()
+        line.selectAll()
+        # Neither a shortcut nor, on macOS, a click on Save takes the focus from the field.
+        QTest.keyClicks(line, "(a)")
+        dialog._save.click()
+        assert dialog._may_close()
+
+    _new(window, in_photo_mode, label)
+    (photo,) = window.on_disk().values()
+    assert [kept.text for kept in figure_of(photo).edits.notes.labels.values()] == ["(a)"]

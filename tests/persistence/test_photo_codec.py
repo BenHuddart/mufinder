@@ -89,3 +89,11 @@ def test_a_damaged_figure_says_so(missing) -> None:
     del payload[missing]
     with pytest.raises(ValueError, match="the figure is damaged"):
         figure_from_dict(payload)
+
+
+@pytest.mark.parametrize("look", [-1, 99])
+def test_an_atom_without_a_look_is_damage_and_takes_no_other_s(look) -> None:
+    payload = figure_to_dict(photo_figure())
+    payload["scene"]["atoms"]["look"][0] = look
+    with pytest.raises(ValueError, match="the figure is damaged"):
+        figure_from_dict(payload)

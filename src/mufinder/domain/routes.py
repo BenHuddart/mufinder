@@ -10,6 +10,9 @@ MAGNETIC_FIELDS_POLARISATION_ROUTE = "magnetic_fields:polarisation"
 LEGACY_POLARISATION_ROUTE = "polarisation"
 #: The Photo album page.
 PHOTO_ALBUM_ROUTE = "photo_album"
+#: The Qt property with the route of the page that a window belongs to. Set on windows, or
+#: the page they come from, that stay open while the user looks at other pages.
+PAGE_ROUTE_PROPERTY = "page_route"
 
 
 def relaxation_analysis_workspace_route(workspace_id: str) -> str:

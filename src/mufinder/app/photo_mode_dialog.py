@@ -424,6 +424,7 @@ class PhotoModeDialog(StructureViewerDialog):
     def export_figure(self, parent: QWidget) -> None:
         """Ask how and where to export the figure, over ``parent``."""
 
+        self._finish_typing()
         name = self._name or "figure"
         self._last_export = export_figure(parent, self._canvas, self._last_export, name)
 
@@ -446,6 +447,7 @@ class PhotoModeDialog(StructureViewerDialog):
 
         if self._keeper is None:
             return False
+        self._finish_typing()
         name = self._name
         if name is None:
             entered, accepted = workflow_table_utils.prompt_text(
@@ -467,12 +469,23 @@ class PhotoModeDialog(StructureViewerDialog):
         self._show_name()
         return True
 
+    def _finish_typing(self) -> None:
+        """Take what is typed in a field that still has the focus.
+
+        A shortcut does not take the focus from it, nor does a click on a button on macOS.
+        """
+
+        field = self.focusWidget()
+        if isinstance(field, QLineEdit) and field.isModified() and field.hasAcceptableInput():
+            field.editingFinished.emit()
+
     def _show_name(self) -> None:
         self.setWindowTitle(f"Photo mode – {self._name}" if self._name else "Photo mode")
 
     def _may_close(self) -> bool:
         """Ask what to do with changes not saved. Whether to close."""
 
+        self._finish_typing()
         if self._keeper is None or self.figure() == self._kept:
             return True
         answer = workflow_table_utils.confirm_choice(

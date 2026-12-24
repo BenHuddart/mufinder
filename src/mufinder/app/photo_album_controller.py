@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+import logging
 from uuid import UUID
 
 from PySide6.QtCore import QBuffer, QIODevice, QObject, Qt
@@ -21,7 +22,7 @@ from mufinder.app.photo_mode_dialog import PhotoKeeper, PhotoModeDialog
 from mufinder.app.theme import PAPER_COLOURS
 from mufinder.app.viewer_dialog import release_viewer_dialog
 from mufinder.domain.photos import Photo, PhotoCamera, PhotoFigure, PhotoScene
-from mufinder.domain.routes import PHOTO_ALBUM_ROUTE
+from mufinder.domain.routes import PAGE_ROUTE_PROPERTY, PHOTO_ALBUM_ROUTE
 from mufinder.domain.text import plural
 from mufinder.services.photos import (
     copy_of,
@@ -38,17 +39,20 @@ from mufinder.services.photos import (
 from mufinder.services.project_document import ProjectDocument
 
 
+_LOG = logging.getLogger(__name__)
+
+
 @dataclass(frozen=True)
 class PhotoAlbumDeps:
     """What the controller needs of the window it belongs to."""
 
     document: Callable[[], ProjectDocument | None]
     window: QWidget
-    #: Saves the project; ``False`` when that failed.
-    persist_document: Callable[..., bool | None]
+    #: Saves one photo of the project, or its removal, and nothing else.
+    save_photo: Callable[[ProjectDocument, UUID], None]
     show_status: Callable[[str], None]
-    #: The title and route of the page showing.
-    current_page: Callable[[], tuple[str, str]]
+    #: The title and route of the page a structure viewer belongs to.
+    page_of: Callable[[QWidget], tuple[str, str]]
     show_page: Callable[[str], bool]
     build_page: Callable[[], PhotoAlbumPage]
 
@@ -62,7 +66,7 @@ class PhotoAlbumController(QObject):
         self._page: PhotoAlbumPage | None = None
 
     def page(self) -> PhotoAlbumPage:
-        """The page, built the first time it is asked for."""
+        """The page, built the first time it is asked for. ``refresh`` fills it."""
 
         if self._page is None:
             self._page = page = self._deps.build_page()
@@ -72,7 +76,6 @@ class PhotoAlbumController(QObject):
             page.source_requested.connect(self.show_source)
             page.duplicate_requested.connect(self.duplicate)
             page.delete_requested.connect(self.delete)
-            self.refresh()
         return self._page
 
     def register(self, registry: PageRegistry) -> None:
@@ -98,22 +101,24 @@ class PhotoAlbumController(QObject):
             ]
         )
 
-    def new(self, scene: PhotoScene, camera: PhotoCamera, parent: QWidget) -> None:
-        """Open a structure in Photo mode, to be saved to the album."""
+    def new(self, scene: PhotoScene, camera: PhotoCamera, viewer: QWidget) -> None:
+        """Open the structure of a ``viewer`` in Photo mode, to be saved to the album."""
 
+        parent = viewer.window()
         document = self._deps.document()
         if document is None:
             _run(PhotoModeDialog(scene, camera, parent))
             return
-        source = self._deps.current_page()
-        saved: list[Photo] = []
+        source = self._deps.page_of(viewer)
+        saved: Photo | None = None
 
         def save(name: str, figure: PhotoFigure, thumbnail: QImage) -> bool:
-            photo = with_figure(saved[-1], figure) if saved else new_photo(name, figure, source)
-            if self._keep(document, photo, thumbnail):
-                saved.append(photo)
-                return True
-            return False
+            nonlocal saved
+            photo = with_figure(saved, figure) if saved else new_photo(name, figure, source)
+            if not self._keep(document, photo, thumbnail):
+                return False
+            saved = photo
+            return True
 
         keeper = PhotoKeeper(save, new_photo_name(document, source[0]))
         _run(PhotoModeDialog(scene, camera, parent, keeper=keeper))
@@ -152,18 +157,15 @@ class PhotoAlbumController(QObject):
         for photo_id in photo_ids:
             if (photo := document.photos.get(photo_id)) is not None:
                 copy = copy_of(document, photo)
-                document.photos[copy.id] = copy
+                if not self._put(document, copy.id, copy, "A copy could not be saved"):
+                    break
                 copy_thumbnail(document, photo_id, copy.id)
                 copies.append(copy.id)
-        if self._save("The copy could not be saved"):
-            self._deps.show_status(f"Copied {plural(len(copies), 'photo')}")
         else:
-            for photo_id in copies:
-                del document.photos[photo_id]
-            delete_photo_files(document, copies)
+            self._deps.show_status(f"Copied {plural(len(copies), 'photo')}")
         self.refresh()
-        if self._page is not None and (left := [c for c in copies if c in document.photos]):
-            self._page.select(left)
+        if self._page is not None and copies:
+            self._page.select(copies)
 
     def delete(self, photo_ids: Sequence[UUID]) -> None:
         """Delete photos and their files, once confirmed."""
@@ -187,15 +189,13 @@ class PhotoAlbumController(QObject):
             detailed_text="" if one else "\n".join(names),
         ):
             return
-        before = dict(document.photos)
         for photo_id in going:
-            del document.photos[photo_id]
-        # The files go last: until the project is saved without them the photos are still in it.
-        if self._save("The photos could not be deleted"):
-            delete_photo_files(document, list(going))
-            self._deps.show_status(f"Deleted {plural(len(going), 'photo')}")
+            if not self._put(document, photo_id, None, "A photo could not be deleted"):
+                break
+            # Its files go last: until its record is gone the photo is still in the project.
+            delete_photo_files(document, [photo_id])
         else:
-            document.photos = before
+            self._deps.show_status(f"Deleted {plural(len(going), 'photo')}")
         self.refresh()
 
     def show_source(self, photo_id: UUID) -> None:
@@ -232,23 +232,29 @@ class PhotoAlbumController(QObject):
     def _keep(
         self, document: ProjectDocument, photo: Photo, thumbnail: QImage | None = None
     ) -> bool:
-        """Put ``photo`` into the project, as it was if the project cannot be saved."""
+        """Save ``photo`` and list it. Whether that could be done."""
 
-        before = document.photos.get(photo.id)
-        document.photos[photo.id] = photo
-        kept = self._save("The photo could not be saved")
-        if not kept:
-            if before is None:
-                del document.photos[photo.id]
-            else:
-                document.photos[photo.id] = before
-        elif thumbnail is not None:
+        kept = self._put(document, photo.id, photo, "The photo could not be saved")
+        if kept and thumbnail is not None:
             write_thumbnail(document, photo.id, _png(thumbnail))
         self.refresh()
         return kept
 
-    def _save(self, failure: str) -> bool:
-        return self._deps.persist_document(failure_message=failure) is not False
+    def _put(
+        self, document: ProjectDocument, photo_id: UUID, photo: Photo | None, failure: str
+    ) -> bool:
+        """Set or remove one photo, here and on disk, or say ``failure`` and do neither."""
+
+        before = document.photos.get(photo_id)
+        _set(document, photo_id, photo)
+        try:
+            self._deps.save_photo(document, photo_id)
+        except (OSError, ValueError) as exc:
+            _LOG.warning("%s: %s", failure, exc)
+            _set(document, photo_id, before)
+            self._deps.show_status(failure)
+            return False
+        return True
 
 
 def album_of(widget: QWidget | None) -> PhotoAlbumController | None:
@@ -260,6 +266,23 @@ def album_of(widget: QWidget | None) -> PhotoAlbumController | None:
                 return child
         widget = widget.parentWidget()
     return None
+
+
+def page_route_of(widget: QWidget | None) -> str | None:
+    """The page that ``widget`` or a window it is in says it belongs to, if one does."""
+
+    while widget is not None:
+        if route := widget.property(PAGE_ROUTE_PROPERTY):
+            return route
+        widget = widget.parentWidget()
+    return None
+
+
+def _set(document: ProjectDocument, photo_id: UUID, photo: Photo | None) -> None:
+    if photo is None:
+        document.photos.pop(photo_id, None)
+    else:
+        document.photos[photo_id] = photo
 
 
 def _run(dialog: PhotoModeDialog) -> None:

@@ -111,6 +111,9 @@ def _atoms(scene: PhotoScene) -> dict[str, Any]:
 
 def _read_atoms(payload: Mapping[str, Any]) -> tuple[PhotoAtom, ...]:
     looks = [{part: _tuples(value) for part, value in look.items()} for look in payload["looks"]]
+    if min(payload["look"], default=0) < 0:
+        # Python would count from the end, and give an atom another's look.
+        raise ValueError("an atom has no look")
     columns = (payload[name] for name in ("look", "key", "position", "partner", "moved"))
     return tuple(
         _made(

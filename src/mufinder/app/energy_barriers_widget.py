@@ -112,6 +112,7 @@ from mufinder.app.workflow_table_utils import (
     submitted_jobs_text,
     workflow_row_has_submitted_job,
 )
+from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
@@ -761,6 +762,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Energy Barriers workflow")
+        self.setProperty(PAGE_ROUTE_PROPERTY, "energy_barriers")
         self._settings = settings if settings is not None else application_settings()
         self._endpoints = AddHopsEndpoints()
         self._add_hops_handler: AddHopsHandler | None = None

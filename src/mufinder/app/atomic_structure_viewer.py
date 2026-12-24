@@ -1833,7 +1833,7 @@ class AtomicStructureViewer(QWidget):
 
         album = album_of(self)
         if album is not None:
-            album.new(self.photo_scene(), self.photo_camera(), self.window())
+            album.new(self.photo_scene(), self.photo_camera(), self)
             return
         dialog = PhotoModeDialog(self.photo_scene(), self.photo_camera(), self.window())
         try:
