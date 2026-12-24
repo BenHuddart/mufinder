@@ -47,10 +47,10 @@ class _Window:
             )
         )
 
-    def _save(self, document, photo_id) -> None:
+    def _save(self, *photo) -> None:
         if self.saves_fail:
             raise OSError("the disk is full")
-        self.service.save_photo(document, photo_id)
+        self.service.save_photo(*photo)
 
     def on_disk(self):
         return self.service.load_project(self.document.project_root).photos

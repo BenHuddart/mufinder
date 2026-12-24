@@ -644,9 +644,7 @@ class ProjectPages:
             PhotoAlbumDeps(
                 document=self.context.document,
                 window=self.parent,
-                save_photo=lambda document, photo_id: self.context.project_service.save_photo(
-                    document, photo_id
-                ),
+                save_photo=lambda *photo: self.context.project_service.save_photo(*photo),
                 show_status=self.context.status_message,
                 page_of=page_of,
                 show_page=self.show_page,

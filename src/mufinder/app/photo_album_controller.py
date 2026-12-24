@@ -49,7 +49,7 @@ class PhotoAlbumDeps:
     document: Callable[[], ProjectDocument | None]
     window: QWidget
     #: Saves one photo of the project, or its removal, and nothing else.
-    save_photo: Callable[[ProjectDocument, UUID], None]
+    save_photo: Callable[[ProjectDocument, UUID, Photo | None], None]
     show_status: Callable[[str], None]
     #: The title and route of the page a structure viewer belongs to.
     page_of: Callable[[QWidget], tuple[str, str]]
@@ -245,13 +245,10 @@ class PhotoAlbumController(QObject):
     ) -> bool:
         """Set or remove one photo, here and on disk, or say ``failure`` and do neither."""
 
-        before = document.photos.get(photo_id)
-        _set(document, photo_id, photo)
         try:
-            self._deps.save_photo(document, photo_id)
+            self._deps.save_photo(document, photo_id, photo)
         except (OSError, ValueError) as exc:
             _LOG.warning("%s: %s", failure, exc)
-            _set(document, photo_id, before)
             self._deps.show_status(failure)
             return False
         return True
@@ -276,13 +273,6 @@ def page_route_of(widget: QWidget | None) -> str | None:
             return route
         widget = widget.parentWidget()
     return None
-
-
-def _set(document: ProjectDocument, photo_id: UUID, photo: Photo | None) -> None:
-    if photo is None:
-        document.photos.pop(photo_id, None)
-    else:
-        document.photos[photo_id] = photo
 
 
 def _run(dialog: PhotoModeDialog) -> None:

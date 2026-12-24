@@ -21,6 +21,7 @@ from mufinder.domain.magnetic_properties import (
     is_built_magnetic_model,
     propagation_vector_from_structure,
 )
+from mufinder.domain.photos import Photo
 from mufinder.domain.models import (
     CalculationDefinition,
     ComparisonTable,
@@ -1250,11 +1251,12 @@ class ProjectService:
         if removed:
             self._delete_saved_job_records(store, root_key, removed)
 
-    def save_photo(self, document: ProjectDocument, photo_id: UUID) -> None:
-        """Write the photo ``photo_id``, or remove it if ``document`` no longer has it.
+    def save_photo(self, document: ProjectDocument, photo_id: UUID, photo: Photo | None) -> None:
+        """Make ``photo`` the one ``photo_id`` of ``document`` and write it; ``None`` removes it.
 
-        Nothing else is written, so a failure leaves the project on disk as it was. A
-        project that opening upgraded is saved whole instead, as it has to be.
+        Nothing else is written, and the document changes last, so a failure leaves both as
+        they were. A project that opening upgraded is first saved whole, as it has to be,
+        without the change to the photo.
         """
 
         root_key = self._resolved_root(document.project_root)
@@ -1264,17 +1266,17 @@ class ProjectService:
             or root_key in self._upgraded_from_schema
         ):
             self.save_project(document)
-            return
         store = ProjectStore(document.project_root)
         key = (root_key, "photos", str(photo_id))
-        photo = document.photos.get(photo_id)
         if photo is None:
             (store.entities_root / "photos" / f"{photo_id}.json").unlink(missing_ok=True)
             self._content_hashes.pop(key, None)
+            document.photos.pop(photo_id, None)
             return
         payload = to_jsonable(photo)
         store.write_entity("photos", str(photo_id), payload)
         self._content_hashes[key] = self._payload_hash(payload)
+        document.photos[photo_id] = photo
 
     def _delete_saved_job_records(
         self, store: ProjectStore, root_key: str, job_ids: set[UUID]

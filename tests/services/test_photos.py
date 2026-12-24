@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 
 import pytest
 
 from mufinder.domain.photos import PhotoEdits
+from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.photos import (
     copy_of,
     copy_thumbnail,
@@ -94,25 +96,41 @@ def test_thumbnails_are_copied_and_go_with_their_photo(document) -> None:
 def test_saving_a_photo_writes_nothing_else(document) -> None:
     service = ProjectService()
     photo = new_photo("Sites", photo_figure())
-    document.photos[photo.id] = photo
     document.ui_state["unrelated"] = True
-    service.save_photo(document, photo.id)
+    service.save_photo(document, photo.id, photo)
     loaded = service.load_project(document.project_root)
-    assert loaded.photos == {photo.id: photo}
+    assert loaded.photos == document.photos == {photo.id: photo}
     assert "unrelated" not in loaded.ui_state
 
-    del document.photos[photo.id]
-    service.save_photo(document, photo.id)
-    assert service.load_project(document.project_root).photos == {}
+    service.save_photo(document, photo.id, None)
+    assert service.load_project(document.project_root).photos == document.photos == {}
 
 
-def test_a_project_to_be_upgraded_is_saved_whole_with_its_photo(document) -> None:
+@pytest.mark.parametrize("fails", ["state.json", "photo"])
+def test_a_failed_save_keeps_the_earlier_photo_even_while_a_project_is_upgraded(
+    document, monkeypatch, fails
+) -> None:
     service = ProjectService()
     photo = new_photo("Sites", photo_figure())
-    document.photos[photo.id] = photo
+    service.save_photo(document, photo.id, photo)
     document.ui_state["unrelated"] = True
     document.pending_migration_save = True
-    service.save_photo(document, photo.id)
-    loaded = service.load_project(document.project_root)
-    assert loaded.photos == {photo.id: photo}
+
+    write = ProjectStore.write_json
+
+    def fail(store, path, payload) -> None:
+        if path.name == fails or payload.get("name") == "Discarded":
+            raise OSError("the disk is full")
+        write(store, path, payload)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(ProjectStore, "write_json", fail)
+        with pytest.raises(OSError, match="disk is full"):
+            service.save_photo(document, photo.id, replace(photo, name="Discarded"))
+    assert document.photos == {photo.id: photo}
+    assert ProjectService().load_project(document.project_root).photos == {photo.id: photo}
+
+    service.save_photo(document, photo.id, replace(photo, name="Kept"))
+    loaded = ProjectService().load_project(document.project_root)
+    assert loaded.photos[photo.id].name == "Kept"
     assert loaded.ui_state["unrelated"]
