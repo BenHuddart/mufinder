@@ -1561,7 +1561,8 @@ continuous integration and tag-driven publishing:
   ``windows-coverage-shard-*`` artifacts on pass. Test timing budgets apply only
   on Linux. Check both platforms before merging.
   Windows screenshot rendering needs a desktop with OpenGL and is checked
-  locally.
+  locally. So do the real images of ``tests/app/test_photo_renderer.py``, which
+  the Windows shards skip.
 
 - ``Preview Build`` is a manual GitHub Actions workflow that builds Windows
   and macOS artifacts from any branch, tag, or SHA without publishing a release

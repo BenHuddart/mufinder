@@ -42,6 +42,7 @@ and quality standards.
    user_guide/project_home
    user_guide/host_structure
    user_guide/structure_viewer
+   user_guide/photo_mode
    user_guide/structure_files
    user_guide/supercells
    user_guide/parameter_dialog

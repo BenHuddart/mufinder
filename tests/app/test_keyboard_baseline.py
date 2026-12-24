@@ -572,6 +572,20 @@ def _displacement_analysis(ctx):
     return _displacements()
 
 
+def _photo_mode(ctx):
+    from mufinder.app import photo_mode_dialog
+    from mufinder.domain.photos import PhotoAtom, PhotoScene
+    from mufinder.science.photo_scene import looking_from
+    from tests.support.photo_fakes import FakePhotoRenderer
+
+    ctx.monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    scene = PhotoScene(
+        (PhotoAtom("Fe", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.5),),
+        ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0)),
+    )
+    return photo_mode_dialog.PhotoModeDialog(scene, looking_from((1, 0, 0), (0, 0, 1)))
+
+
 def _supercell_suggestion(ctx):
     from mufinder.app.supercell_suggestion_dialog import SupercellSuggestionDialog
     from tests.app.test_supercell_suggestion_dialog import _three_candidate_suggestion
@@ -940,6 +954,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ParameterDialog": _parameter,
     "ParameterDialog (tall)": _parameter_tall,
     "ParameterHelpDialog": _parameter_help,
+    "PhotoModeDialog": _photo_mode,
     "PolarisationConfigureDialog": _polarisation_configure,
     "PolarisationConfigureDialog (experiment)": lambda ctx: _polarisation_configure(
         ctx, stage=1, edit_mode=True

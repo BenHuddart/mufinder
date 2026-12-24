@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
+from typing import Any
 
 import numpy as np
 
@@ -467,6 +468,29 @@ class PyVistaBonds:
     start_radii: np.ndarray
     end_radii: np.ndarray
 
+    @classmethod
+    def between(
+        cls,
+        first: np.ndarray,
+        second: np.ndarray,
+        starts: np.ndarray,
+        ends: np.ndarray,
+        colors: np.ndarray,
+        radii: np.ndarray,
+    ) -> PyVistaBonds:
+        """The bonds from atoms ``first`` at ``starts`` to atoms ``second`` at ``ends``."""
+
+        return cls(
+            atoms=np.column_stack([first, second]),
+            starts=starts,
+            ends=ends,
+            start_colors=colors[first],
+            end_colors=colors[second],
+            radii=np.clip(0.18 * np.minimum(radii[first], radii[second]), 0.06, 0.16),
+            start_radii=radii[first],
+            end_radii=radii[second],
+        )
+
 
 # Half the length of the step at a bond's midpoint where its colour changes, in Å.
 _BOND_COLOUR_STEP = 1e-3
@@ -560,3 +584,81 @@ def build_pyvista_bond_mesh(pv, bonds: PyVistaBonds):
         end_colors=bonds.end_colors[rows],
         radii=bonds.radii[rows],
     )
+
+
+#: Half the height of the view that shows an axis triad whole, letters included.
+AXIS_TRIAD_HALF_HEIGHT = 1.46
+_TRIAD_HUB_RADIUS = 0.11
+_TRIAD_HUB_RESOLUTION = 32
+_TRIAD_SHAFT_RADIUS = 0.06
+_TRIAD_SHAFT_END = 0.72
+_TRIAD_HEAD_RADIUS = 0.13
+_TRIAD_HEAD_LENGTH = 0.24
+_TRIAD_LETTER_OFFSET = 0.26
+
+
+@dataclass(frozen=True, slots=True)
+class AxisTriadParts:
+    """An axis triad about the origin: its hub, each axis's shaft and head, and where
+    the letters ``a``, ``b`` and ``c`` go."""
+
+    hub: Any
+    axes: tuple[tuple[Any, Any], ...]
+    letter_positions: np.ndarray
+
+
+def axis_triad_parts(pv, cell: np.ndarray) -> AxisTriadParts:
+    """The axis triad of ``cell``: arrows of one length along its three vectors.
+
+    A vector of no length is drawn along its Cartesian axis.
+    """
+
+    vectors = np.asarray(cell, dtype=float).reshape(3, 3)
+    lengths = np.linalg.norm(vectors, axis=1)
+    directions = np.where(
+        lengths[:, None] > 1e-12, vectors / np.maximum(lengths, 1e-12)[:, None], np.eye(3)
+    )
+    shaft_start = 0.55 * _TRIAD_HUB_RADIUS
+    axes = tuple(
+        (
+            pv.Cylinder(
+                center=0.5 * (shaft_start + _TRIAD_SHAFT_END) * direction,
+                direction=direction,
+                radius=_TRIAD_SHAFT_RADIUS,
+                height=_TRIAD_SHAFT_END - shaft_start,
+                resolution=28,
+            ),
+            pv.Cone(
+                center=(_TRIAD_SHAFT_END + 0.5 * _TRIAD_HEAD_LENGTH) * direction,
+                direction=direction,
+                height=_TRIAD_HEAD_LENGTH,
+                radius=_TRIAD_HEAD_RADIUS,
+                resolution=36,
+            ),
+        )
+        for direction in directions
+    )
+    return AxisTriadParts(
+        hub=build_pyvista_sphere_mesh(
+            pv,
+            radius=_TRIAD_HUB_RADIUS,
+            center=(0.0, 0.0, 0.0),
+            resolution=_TRIAD_HUB_RESOLUTION,
+        ),
+        axes=axes,
+        letter_positions=(_TRIAD_SHAFT_END + _TRIAD_HEAD_LENGTH + _TRIAD_LETTER_OFFSET)
+        * directions,
+    )
+
+
+def axis_triad_actor(pv, mesh, color: str, *, ambient: float, diffuse: float):
+    """The actor that draws one part of an axis triad, matt and in one colour."""
+
+    smooth = mesh.compute_normals(cell_normals=False, split_vertices=False)
+    actor = pv.Actor(mapper=pv.DataSetMapper(smooth))
+    actor.prop.color = color
+    actor.prop.interpolation = "Phong"
+    actor.prop.ambient = ambient
+    actor.prop.diffuse = diffuse
+    actor.prop.specular = 0.0
+    return actor

@@ -1776,6 +1776,20 @@ class StructureOverlayColours:
 STRUCTURE_OVERLAY_COLOURS = StructureOverlayColours()
 
 
+@dataclass(frozen=True, slots=True)
+class PaperColours:
+    """The colours of a Photo mode figure, which are for print and ignore the theme."""
+
+    paper: str = "#FFFFFF"
+    ink: str = "#000000"
+    cell: str = "#333333"
+    triad_axes: tuple[str, str, str] = ("#D62728", "#2CA02C", "#1F4FD8")
+    triad_hub: str = "#D9D9D9"
+
+
+PAPER_COLOURS = PaperColours()
+
+
 def structure_overlay_colours(
     palette: MuFinderPalette | None = None,
 ) -> StructureOverlayColours:

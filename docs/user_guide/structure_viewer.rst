@@ -16,7 +16,7 @@ that workflow adds to it and links here.
    :alt: The Host Structure page with bcc Fe loaded: the viewer on the right
          shows the cell looking along a, with parallel spin arrows on both
          atoms, the Cell, Bonds and Spins buttons, the a, b, c and Reset view
-         buttons and the help icon above it, and the axis triad at its bottom
+         buttons, the help icon and the camera button above it, and the axis triad at its bottom
          left.
 
    The viewer on the ``Host Structure`` panel with the bcc Fe host of
@@ -37,8 +37,11 @@ are on/off buttons, tinted while they are on:
   ``Look Along c``). In a non-orthogonal cell they follow the lattice vectors,
   not the Cartesian axes.
 - ``Reset view`` returns to the default oblique orientation and zoom.
-- The ``?`` icon, last in the row, lists the mouse actions: hover over it, or
+- The ``?`` icon after them lists the mouse actions: hover over it, or
   click it to keep the list open. A page's own controls sit before it.
+- The camera button, in the right-hand corner of the row, opens
+  :doc:`/user_guide/photo_mode` on the structure shown. It is disabled while
+  there is no structure.
 
 The mouse actions are:
 

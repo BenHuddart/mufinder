@@ -31,16 +31,19 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.help_bubble import help_button
+from mufinder.app.icons import icon
 from mufinder.app.structure_meshes import (
+    AXIS_TRIAD_HALF_HEIGHT,
     DIAMOND_UNIT_VERTICES,
     PyVistaBonds,
+    axis_triad_actor,
+    axis_triad_parts,
     build_pyvista_arrow_cones_mesh,
     build_pyvista_atom_glyph_mesh,
     build_pyvista_bond_mesh,
     build_pyvista_diamond_glyph_mesh,
     build_pyvista_line_segments_mesh,
     build_pyvista_sphere_glyphs,
-    build_pyvista_sphere_mesh,
     build_pyvista_spin_arrow_mesh,
     build_pyvista_unit_cell_mesh,
     sphere_resolution,
@@ -48,6 +51,7 @@ from mufinder.app.structure_meshes import (
     translated_glyph_points,
     unit_cell_geometry,
 )
+from mufinder.app.viewer_dialog import release_viewer_dialog
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.app.theme import (
     SPACING,
@@ -60,6 +64,8 @@ from mufinder.app.theme import (
     style_viewer_toggle_button,
 )
 from mufinder.domain.models import Structure
+from mufinder.domain.photos import PhotoAtom, PhotoCamera, PhotoScene, Vector
+from mufinder.science.photo_scene import BOND_REACH, looking_from
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -196,6 +202,12 @@ Right-drag to rotate
 Middle-drag to pan
 Scroll to zoom"""
 _SELECT_AN_ATOM = "Click an atom to select it"
+#: A marker at least this opaque counts as solid in a figure.
+_SOLID_MARKER_ALPHA = 0.9
+
+
+def _vector(values: np.ndarray) -> Vector:
+    return (float(values[0]), float(values[1]), float(values[2]))
 
 
 def _display_toggle(text: str, tooltip: str) -> QPushButton:
@@ -588,10 +600,6 @@ def _pyvista_modules():
     return pv, QtInteractor
 
 
-# The orientation triad's hub, a sphere a few pixels across in its own small view.
-_TRIAD_HUB_SPHERE_RESOLUTION = 32
-
-
 def _bond_alpha(atom_alpha: float) -> float:
     """The bonds' opacity for atoms drawn at ``atom_alpha``: a little more translucent."""
 
@@ -679,10 +687,10 @@ def _configure_pyvista_vesta_style(
     except Exception:  # noqa: BLE001
         pass
 
-    plotter.add_light(_pyvista_camera_light(pv, light_direction))
+    plotter.add_light(pyvista_camera_light(pv, light_direction))
 
 
-def _pyvista_camera_light(
+def pyvista_camera_light(
     pv, light_direction: np.ndarray | tuple[float, float, float] | list[float] | None
 ):
     """The scene's one light, from ``light_direction`` in camera coordinates."""
@@ -1012,7 +1020,7 @@ class _AxisTriad:
         self._built = built
         self._renderer.RemoveAllViewProps()
         self._renderer.RemoveAllLights()
-        self._renderer.AddLight(_pyvista_camera_light(pv, light_direction))
+        self._renderer.AddLight(pyvista_camera_light(pv, light_direction))
         if vectors is None or float(np.max(np.linalg.norm(vectors, axis=1))) <= 1e-12:
             return
         for actor in self._axes_actors(pv, vectors):
@@ -1023,54 +1031,16 @@ class _AxisTriad:
         from vtkmodules.vtkRenderingCore import vtkBillboardTextActor3D
 
         style = _viewer_style()
-        shaft_radius = 0.06
-        shaft_length = 0.72
-        cone_radius = 0.13
-        cone_length = 0.24
-        hub_radius = 0.11
-        label_offset = 0.26
-
-        def surface(mesh, color: str, *, ambient: float, diffuse: float):
-            smooth = mesh.compute_normals(cell_normals=False, split_vertices=False)
-            actor = pv.Actor(mapper=pv.DataSetMapper(smooth))
-            actor.prop.color = color
-            actor.prop.interpolation = "Phong"
-            actor.prop.ambient = ambient
-            actor.prop.diffuse = diffuse
-            actor.prop.specular = 0.0
-            return actor
-
-        hub = build_pyvista_sphere_mesh(
-            pv,
-            radius=hub_radius,
-            center=(0.0, 0.0, 0.0),
-            resolution=_TRIAD_HUB_SPHERE_RESOLUTION,
-        )
-        yield surface(hub, style.triad_hub_mid, ambient=0.52, diffuse=0.34)
-        for vector, fallback, color, label in zip(
-            cell, np.eye(3), style.triad_axis_colors, "abc", strict=True
+        parts = axis_triad_parts(pv, cell)
+        yield axis_triad_actor(pv, parts.hub, style.triad_hub_mid, ambient=0.52, diffuse=0.34)
+        for meshes, letter_position, color, label in zip(
+            parts.axes, parts.letter_positions, style.triad_axis_colors, "abc", strict=True
         ):
-            direction = _normalized_vector(vector, fallback)
-            shaft_start = 0.55 * hub_radius
-            shaft = pv.Cylinder(
-                center=0.5 * (shaft_start + shaft_length) * direction,
-                direction=direction,
-                radius=shaft_radius,
-                height=shaft_length - shaft_start,
-                resolution=28,
-            )
-            cone = pv.Cone(
-                center=(shaft_length + 0.5 * cone_length) * direction,
-                direction=direction,
-                height=cone_length,
-                radius=cone_radius,
-                resolution=36,
-            )
-            for mesh in (shaft, cone):
-                yield surface(mesh, color, ambient=0.46, diffuse=0.36)
+            for mesh in meshes:
+                yield axis_triad_actor(pv, mesh, color, ambient=0.46, diffuse=0.36)
             text = vtkBillboardTextActor3D()
             text.SetInput(label)
-            text.SetPosition(*((shaft_length + cone_length + label_offset) * direction))
+            text.SetPosition(*letter_position)
             text_property = text.GetTextProperty()
             text_property.SetFontFamilyToArial()
             text_property.SetFontSize(15)
@@ -1093,7 +1063,7 @@ class _AxisTriad:
         camera.SetFocalPoint(0.0, 0.0, 0.0)
         camera.SetPosition(*(3.8 * direction))
         camera.SetViewUp(*scene_camera.GetViewUp())
-        camera.SetParallelScale(1.46)
+        camera.SetParallelScale(AXIS_TRIAD_HALF_HEIGHT)
         camera.SetClippingRange(1.0, 7.0)
 
     def shutdown(self) -> None:
@@ -1233,6 +1203,13 @@ class AtomicStructureViewer(QWidget):
         self._mouse_help_button = help_button(
             _MOUSE_HELP, accessible_name="About the mouse controls"
         )
+        self._photo_button = QPushButton()
+        self._photo_button.setIcon(icon("photo_mode"))
+        self._photo_button.setAccessibleName("Photo mode")
+        self._photo_button.setToolTip("Lay this structure out as a figure for a paper.")
+        self._photo_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._photo_button.setFixedWidth(self._photo_button.iconSize().width() + 20)
+        self._photo_button.setEnabled(False)
         self._selection_label = ElidingLabel(_SELECT_AN_ATOM)
         self._selection_label.setWordWrap(False)
         self._selection_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -1249,6 +1226,7 @@ class AtomicStructureViewer(QWidget):
         self._view_y_button.clicked.connect(lambda: self._set_named_view("b"))
         self._view_z_button.clicked.connect(lambda: self._set_named_view("c"))
         self._reset_view_button.clicked.connect(self._reset_view)
+        self._photo_button.clicked.connect(self._open_photo_mode)
 
         self._pyvista_camera_timer = QTimer(self)
         self._pyvista_camera_timer.setInterval(40)
@@ -1709,7 +1687,16 @@ class AtomicStructureViewer(QWidget):
             for button in buttons:
                 group_layout.addWidget(button)
             controls.addWidget(group)
-        controls.addWidget(self._mouse_help_button)
+        # The help icon follows the controls, and the camera sits in the row's corner.
+        self._controls_end = QWidget(self)
+        self._controls_end.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        end_layout = QHBoxLayout(self._controls_end)
+        end_layout.setContentsMargins(0, 0, 0, 0)
+        end_layout.setSpacing(SPACING.md)
+        end_layout.addWidget(self._mouse_help_button)
+        end_layout.addStretch(1)
+        end_layout.addWidget(self._photo_button)
+        controls.addWidget(self._controls_end)
         self._controls_layout = controls
 
         layout.addLayout(controls)
@@ -1736,9 +1723,69 @@ class AtomicStructureViewer(QWidget):
     def add_control_widget(self, widget: QWidget) -> None:
         """Add a host's own control to the viewer's wrapping control row, before the help icon."""
 
-        self._controls_layout.removeWidget(self._mouse_help_button)
+        self._controls_layout.removeWidget(self._controls_end)
         self._controls_layout.addWidget(widget)
-        self._controls_layout.addWidget(self._mouse_help_button)
+        self._controls_layout.addWidget(self._controls_end)
+
+    def photo_scene(self) -> PhotoScene:
+        """A copy of the structure and its point markers, for a Photo mode figure.
+
+        Spins, isosurfaces, slice planes and line overlays are left out, and every
+        atom is drawn once in the cell, whatever ``set_atom_focus`` shows.
+        """
+
+        assert self._atoms is not None
+        symbols = self._atoms.get_chemical_symbols()
+        positions, _numbers, _symbols, colors, radii, _extra = self._scene_geometry()
+        atoms = [
+            PhotoAtom(symbol, _vector(position), _vector(color), float(radius))
+            for symbol, position, color, radius in zip(
+                symbols, positions, colors, radii, strict=True
+            )
+        ]
+        for spec in self._point_overlay_specs:
+            # The viewer's markers are a touch translucent; on paper that only dulls them.
+            opacity = 1.0 if spec.alpha >= _SOLID_MARKER_ALPHA else spec.alpha
+            atoms.extend(
+                PhotoAtom(
+                    "",
+                    _vector(position),
+                    _vector(color),
+                    float(radius),
+                    opacity,
+                    spec.shape,
+                    spec.on_top,
+                )
+                for position, color, radius in zip(
+                    spec.positions, spec.colors, spec.radii, strict=True
+                )
+            )
+        a, b, c = np.asarray(self._atoms.cell, dtype=float)
+        return PhotoScene(
+            atoms=tuple(atoms),
+            cell=(_vector(a), _vector(b), _vector(c)),
+            show_cell=self._show_cell.isChecked(),
+            show_bonds=self._show_bonds.isChecked(),
+        )
+
+    def photo_camera(self) -> PhotoCamera:
+        """A camera on the side the structure is seen from now."""
+
+        snapshot = self._current_pyvista_camera_snapshot()
+        position, focal_point, up = (
+            snapshot[:3] if snapshot is not None else _camera_vectors_from_state(self._camera_state)
+        )
+        return looking_from(np.asarray(position) - np.asarray(focal_point), up)
+
+    def _open_photo_mode(self) -> None:
+        # Imported here because Photo mode draws with this module's light.
+        from mufinder.app.photo_mode_dialog import PhotoModeDialog
+
+        dialog = PhotoModeDialog(self.photo_scene(), self.photo_camera(), self.window())
+        try:
+            dialog.exec()
+        finally:
+            release_viewer_dialog(dialog)
 
     def _configure_pyvista_interaction(self) -> None:
         plotter = self._canvas.plotter
@@ -1755,6 +1802,7 @@ class AtomicStructureViewer(QWidget):
         self._render()
         self._structure = structure
         self._atoms = self._to_atoms(structure) if structure is not None else None
+        self._photo_button.setEnabled(self._atoms is not None)
         self._spins = self._extract_spins(structure)
         self._isosurface_vertices = None
         self._isosurface_faces = None
@@ -4372,7 +4420,7 @@ class AtomicStructureViewer(QWidget):
         """
 
         assert self._atoms is not None
-        cutoffs = 1.15 * covalent_radii[self._atoms.get_atomic_numbers()]
+        cutoffs = BOND_REACH * covalent_radii[self._atoms.get_atomic_numbers()]
         first, second, offsets = neighbor_list("ijS", self._atoms, cutoffs)
         if self._atom_focus is not None and len(positions) == len(self._atoms):
             return self._pyvista_focus_bonds(positions, colors, radii, first, second, offsets)
@@ -4385,30 +4433,8 @@ class AtomicStructureViewer(QWidget):
         first, second = first[kept], second[kept]
         shown = visible_mask[first] & visible_mask[second]
         first, second = first[shown], second[shown]
-        return self._pyvista_bond_rows(
+        return PyVistaBonds.between(
             first, second, positions[first], positions[second], colors, radii
-        )
-
-    @staticmethod
-    def _pyvista_bond_rows(
-        first: np.ndarray,
-        second: np.ndarray,
-        starts: np.ndarray,
-        ends: np.ndarray,
-        colors: np.ndarray,
-        radii: np.ndarray,
-    ) -> PyVistaBonds:
-        """The bonds from atoms ``first`` at ``starts`` to atoms ``second`` at ``ends``."""
-
-        return PyVistaBonds(
-            atoms=np.column_stack([first, second]),
-            starts=starts,
-            ends=ends,
-            start_colors=colors[first],
-            end_colors=colors[second],
-            radii=np.clip(0.18 * np.minimum(radii[first], radii[second]), 0.06, 0.16),
-            start_radii=radii[first],
-            end_radii=radii[second],
         )
 
     def _pyvista_focus_bonds(
@@ -4438,7 +4464,7 @@ class AtomicStructureViewer(QWidget):
                     pairs.append((row, other))
         start_rows, end_rows = np.asarray(pairs, dtype=int).reshape(-1, 2).T
         drawn = positions[indexes] + shifts @ np.asarray(self._atoms.cell, dtype=float)
-        return self._pyvista_bond_rows(
+        return PyVistaBonds.between(
             indexes[start_rows],
             indexes[end_rows],
             drawn[start_rows],
