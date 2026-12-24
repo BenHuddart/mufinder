@@ -9,12 +9,10 @@ import math
 from ase.data import atomic_numbers, covalent_radii
 from ase.neighborlist import primitive_neighbor_list
 import numpy as np
-from scipy.spatial import cKDTree
 
 from mufinder.domain.photos import (
     AtomKey,
     Boundary,
-    Pair,
     PhotoAtom,
     PhotoEdits,
     PhotoScene,
@@ -33,7 +31,7 @@ FACE_SLACK = 0.1
 #: An atom of the scene, by row, in one cell of the crystal.
 _Image = tuple[int, tuple[int, int, int]]
 #: For each atom, the atoms it bonds to and how many cells away along each axis.
-_Neighbours = list[list[_Image]]
+Neighbours = list[list[_Image]]
 
 
 def _is_crystal(scene: PhotoScene) -> bool:
@@ -81,9 +79,9 @@ def count_within(scene: PhotoScene, boundary: Boundary) -> int:
 
 
 def shown_atoms(
-    scene: PhotoScene, edits: PhotoEdits
+    scene: PhotoScene, edits: PhotoEdits, bonds: Neighbours
 ) -> tuple[tuple[PhotoAtom, ...], tuple[str, ...]]:
-    """The atoms the boundary and the bonds across it bring in, and the endless groups.
+    """The atoms the boundary and the ``bonds`` across it bring in, and the endless groups.
 
     Atoms joined by bonds that go on through the whole crystal have no molecule to
     complete: their groups are the second value, and they stop at the boundary. A scene
@@ -103,12 +101,11 @@ def shown_atoms(
     home = _home(scene)[1]
     endless: tuple[str, ...] = ()
     if edits.across == "neighbours":
-        neighbours = _neighbours(scene, home, edits)
         images += [
-            (other, _moved(cell, step)) for row, cell in images for other, step in neighbours[row]
+            (other, _moved(cell, step)) for row, cell in images for other, step in bonds[row]
         ]
     elif edits.across == "molecules":
-        molecules, endless_rows = _molecules(_neighbours(scene, home, edits))
+        molecules, endless_rows = _molecules(bonds)
         images += _completed(images, molecules)
         endless = tuple(dict.fromkeys(scene.atoms[row].group for row in endless_rows))
     images = list(dict.fromkeys(images))
@@ -133,25 +130,71 @@ def _moved(cell: tuple[int, int, int], step: tuple[int, int, int]) -> tuple[int,
     return (cell[0] + step[0], cell[1] + step[1], cell[2] + step[2])
 
 
-def _neighbours(scene: PhotoScene, home: np.ndarray, edits: PhotoEdits) -> _Neighbours:
-    """What each atom of the scene bonds to throughout the crystal."""
+def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
+    """What each atom of the scene, in the home cell, bonds to throughout the crystal.
 
-    neighbours: _Neighbours = [[] for _atom in scene.atoms]
-    rows = _bonding(scene.atoms)
+    Each bond is judged once, there, and holds for its copies in every cell: moving two
+    atoms to another cell changes their distance in the last digits.
+    """
+
+    neighbours: Neighbours = [[] for _atom in scene.atoms]
+    rows = np.array(
+        [row for row, atom in enumerate(scene.atoms) if atom.symbol in atomic_numbers], int
+    )
     if not len(rows):
         return neighbours
-    farthest = _farthest(scene.atoms, rows, edits)
-    first, second, distances, steps = primitive_neighbor_list(
-        "ijdS", (True, True, True), np.asarray(scene.cell), home[rows], farthest
-    )
-    pairs = np.column_stack([first, second])
-    bonded = _closer(distances, _limits(scene.atoms, rows, pairs, edits))
-    for (one, other), (a, b, c) in zip(rows[pairs[bonded]], steps[bonded], strict=True):
-        neighbours[one].append((int(other), (int(a), int(b), int(c))))
+    crystal = _is_crystal(scene)
+    positions = np.array([atom.position for atom in scene.atoms])
+    home = (_home(scene)[1] if crystal else positions)[rows]
+    cell = np.asarray(scene.cell) if crystal else np.eye(3)
+    reach = BOND_REACH * covalent_radii[[atomic_numbers[scene.atoms[row].symbol] for row in rows]]
+    lengths = {
+        groups: style.longest + _LENGTH_SLACK
+        for groups, style in edits.bonds.items()
+        if style.longest is not None
+    }
+    farthest = max([2.0 * float(reach.max()), *lengths.values()])
+    first, second, steps = primitive_neighbor_list("ijS", (crystal,) * 3, cell, home, farthest)
+    # The list has every bond from both of its ends.
+    onwards = np.array([step > [0, 0, 0] for step in steps.tolist()], dtype=bool)
+    once = (first < second) | ((first == second) & onwards)
+    first, second, steps = first[once], second[once], steps[once]
+    distances = np.linalg.norm(home[second] + steps @ cell - home[first], axis=1)
+    limits = reach[first] + reach[second]
+    if lengths:
+        groups = [scene.atoms[row].group for row in rows]
+        for index, (one, other) in enumerate(zip(first, second, strict=True)):
+            limits[index] = lengths.get(pair_of(groups[one], groups[other]), limits[index])
+    bonded = distances < limits
+    for one, other, step in zip(
+        rows[first[bonded]].tolist(),
+        rows[second[bonded]].tolist(),
+        steps[bonded].tolist(),
+        strict=True,
+    ):
+        a, b, c = step
+        neighbours[one].append((other, (a, b, c)))
+        neighbours[other].append((one, (-a, -b, -c)))
     return neighbours
 
 
-def _molecules(neighbours: _Neighbours) -> tuple[list[list[_Image]], list[int]]:
+def bonded_rows(
+    scene: PhotoScene, atoms: Sequence[PhotoAtom], bonds: Neighbours
+) -> list[tuple[int, int]]:
+    """The pairs of rows of ``atoms``, drawn from ``scene``, that ``bonds`` join, each once."""
+
+    rows = {atom.key.name: row for row, atom in enumerate(scene.atoms)}
+    images = [(rows[atom.key.name], atom.key.cell) for atom in atoms]
+    places = {image: place for place, image in enumerate(images)}
+    return sorted(
+        (place, other)
+        for place, (row, cell) in enumerate(images)
+        for neighbour, step in bonds[row]
+        if (other := places.get((neighbour, _moved(cell, step)), -1)) > place
+    )
+
+
+def _molecules(neighbours: Neighbours) -> tuple[list[list[_Image]], list[int]]:
     """One copy of each molecule, and the atoms whose bonds go on without end.
 
     Going round a molecule's bonds always leads back to the atom started from. Where it
@@ -196,62 +239,3 @@ def _completed(images: list[_Image], molecules: list[list[_Image]]) -> list[_Ima
 
 def _back(cell: tuple[int, int, int]) -> tuple[int, int, int]:
     return (-cell[0], -cell[1], -cell[2])
-
-
-def _bonding(atoms: Sequence[PhotoAtom]) -> np.ndarray:
-    """The rows of the atoms that can bond. A marker has no element, so it cannot."""
-
-    return np.array([row for row, atom in enumerate(atoms) if atom.symbol in atomic_numbers], int)
-
-
-def _lengths(edits: PhotoEdits) -> dict[Pair, float]:
-    return {
-        groups: style.longest + _LENGTH_SLACK
-        for groups, style in edits.bonds.items()
-        if style.longest is not None
-    }
-
-
-def _reach(atoms: Sequence[PhotoAtom], rows: np.ndarray) -> np.ndarray:
-    return BOND_REACH * covalent_radii[[atomic_numbers[atoms[row].symbol] for row in rows]]
-
-
-def _farthest(atoms: Sequence[PhotoAtom], rows: np.ndarray, edits: PhotoEdits) -> float:
-    return max([2.0 * float(_reach(atoms, rows).max()), *_lengths(edits).values()])
-
-
-def _limits(
-    atoms: Sequence[PhotoAtom], rows: np.ndarray, pairs: np.ndarray, edits: PhotoEdits
-) -> np.ndarray:
-    """How close the two atoms of each of ``pairs``, places in ``rows``, must be to bond."""
-
-    reach = _reach(atoms, rows)
-    limits = reach[pairs[:, 0]] + reach[pairs[:, 1]]
-    lengths = _lengths(edits)
-    if lengths:
-        names = [atoms[row].group for row in rows]
-        for index, (one, other) in enumerate(pairs):
-            limits[index] = lengths.get(pair_of(names[one], names[other]), limits[index])
-    return limits
-
-
-def _closer(distances: np.ndarray, limits: np.ndarray) -> np.ndarray:
-    """Which distances are below their limits, the same for a bond's copy in every cell.
-
-    Moving a bond to another cell changes its length in the last digits.
-    """
-
-    return np.round(distances, 9) < np.round(limits, 9)
-
-
-def bonded_rows(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> np.ndarray:
-    """The pairs of rows of ``atoms`` close enough to bond, each once."""
-
-    rows = _bonding(atoms)
-    if len(rows) < 2:
-        return np.empty((0, 2), dtype=int)
-    positions = np.array([atoms[row].position for row in rows])
-    pairs = cKDTree(positions).query_pairs(_farthest(atoms, rows, edits), output_type="ndarray")
-    distances = np.linalg.norm(positions[pairs[:, 0]] - positions[pairs[:, 1]], axis=1)
-    bonded = pairs[_closer(distances, _limits(atoms, rows, pairs, edits))]
-    return rows[bonded[np.lexsort((bonded[:, 1], bonded[:, 0]))]]

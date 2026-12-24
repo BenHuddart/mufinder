@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from itertools import combinations_with_replacement, product
 import math
@@ -23,7 +23,7 @@ from mufinder.domain.photos import (
     Vector,
     pair_of,
 )
-from mufinder.science.photo_contents import BOND_REACH, bonded_rows, shown_atoms
+from mufinder.science.photo_contents import BOND_REACH, bonded_rows, bonds_of, shown_atoms
 
 #: The share of the page a fitted structure fills along its tighter side.
 _FIT_SHARE = 0.92
@@ -62,7 +62,8 @@ def bond_trims(
 def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
     """``scene`` as ``edits`` have it drawn."""
 
-    shown, endless = shown_atoms(scene, edits)
+    bonds = bonds_of(scene, edits)
+    shown, endless = shown_atoms(scene, edits, bonds)
     atoms = tuple(
         styled(styled(atom, edits.groups.get(atom.group)), edits.atoms.get(atom.key))
         for atom in shown
@@ -70,7 +71,7 @@ def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
     )
     return PhotoDrawing(
         atoms=atoms,
-        bonds=_bonds(atoms, edits) if edits.show_bonds else (),
+        bonds=_bonds(atoms, edits, bonded_rows(scene, atoms, bonds)) if edits.show_bonds else (),
         cell=scene.cell,
         show_cell=edits.show_cell,
         cell_line_pt=edits.cell_line_pt,
@@ -95,23 +96,25 @@ def styled(atom: PhotoAtom, style: AtomStyle | None) -> PhotoAtom:
     )
 
 
-def _bonds(atoms: Sequence[PhotoAtom], edits: PhotoEdits) -> tuple[PhotoBond, ...]:
-    """The bonds between ``atoms`` where they are drawn, each once.
+def _bonds(
+    atoms: Sequence[PhotoAtom], edits: PhotoEdits, pairs: Iterable[tuple[int, int]]
+) -> tuple[PhotoBond, ...]:
+    """The bonds between the ``pairs`` of rows of ``atoms``, as they are drawn.
 
     A bond is as faint as the fainter of its atoms.
     """
 
     radii = np.array([atom.radius for atom in atoms])
     bonds = []
-    for first, second in bonded_rows(atoms, edits):
+    for first, second in pairs:
         one, other = atoms[first], atoms[second]
         if pair_of(one.key, other.key) in edits.hidden_bonds:
             continue
         style = edits.bonds.get(pair_of(one.group, other.group), BondStyle())
         bonds.append(
             PhotoBond(
-                first=int(first),
-                second=int(second),
+                first=first,
+                second=second,
                 radius=(
                     float(default_bond_radii(radii[first], radii[second]))
                     if style.radius is None
@@ -138,10 +141,10 @@ def bonded_groups(scene: PhotoScene) -> list[Pair]:
     groups = list(
         dict.fromkeys(atom.group for atom in scene.atoms if atom.symbol in atomic_numbers)
     )
-    atoms, _endless = shown_atoms(scene, PhotoEdits())
     bonding = dict.fromkeys(
-        pair_of(atoms[one].group, atoms[other].group)
-        for one, other in bonded_rows(atoms, PhotoEdits())
+        pair_of(scene.atoms[row].group, scene.atoms[other].group)
+        for row, bonds in enumerate(bonds_of(scene, PhotoEdits()))
+        for other, _step in bonds
     )
     every = (pair_of(one, other) for one, other in combinations_with_replacement(groups, 2))
     return [*bonding, *(groups for groups in every if groups not in bonding)]
