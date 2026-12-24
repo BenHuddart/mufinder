@@ -7,12 +7,15 @@ from dataclasses import replace
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QMessageBox
 from PySide6.QtTest import QTest
 
 from mufinder.app import photo_mode_dialog, workflow_table_utils
 from mufinder.app.photo_mode_dialog import PhotoKeeper, PhotoModeDialog
+from mufinder.domain.photos import PhotoState
 from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
 from mufinder.science.photo_scene import fitted, looking_from, zoomed
+from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom
 
 _FE = photo_atom("Fe", (2.0, 2.0, 2.0))
@@ -32,6 +35,10 @@ def dialog(qapp, monkeypatch):
     qapp.processEvents()
     yield dialog
     dialog.close()
+
+
+def _keeper(save=lambda *_photo: True, check=SourceCheck(PhotoState.CURRENT), update=None):
+    return PhotoKeeper(save, "Host", lambda _scene: check, update)
 
 
 def _type(field, text: str) -> None:
@@ -279,7 +286,7 @@ def test_closing_asks_about_changes_not_saved(
         lambda *_args, **_kwargs: asked.append(1) or answer,
     )
     monkeypatch.setattr(workflow_table_utils, "prompt_text", lambda *_a, **_k: ("Sites", True))
-    keeper = PhotoKeeper(lambda *photo: saved.append(photo) or True, "Host")
+    keeper = _keeper(lambda *photo: saved.append(photo) or True)
     dialog = PhotoModeDialog(_SCENE, looking_from((1, 0, 0), (0, 0, 1)), keeper=keeper)
     dialog.show()
     dialog._cell.click()
@@ -295,10 +302,88 @@ def test_closing_asks_nothing_when_nothing_is_lost(qapp, monkeypatch) -> None:
     monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: pytest.fail())
     camera = looking_from((1, 0, 0), (0, 0, 1))
-    for keeper in (None, PhotoKeeper(lambda *_photo: True, "Host")):
+    for keeper in (None, _keeper()):
         dialog = PhotoModeDialog(_SCENE, camera, keeper=keeper)
         dialog.show()
         if keeper is None:
             dialog._cell.click()
         dialog.reject()
         assert not dialog.isVisible()
+
+
+@pytest.mark.parametrize(
+    ("check", "says", "can_update"),
+    [
+        (SourceCheck(PhotoState.CURRENT), "", False),
+        (SourceCheck(PhotoState.CURRENT, unlinked=2), "not checked: 2 atoms or markers", False),
+        (SourceCheck(PhotoState.NOT_LINKED, unlinked=2), "Not linked to the project", False),
+        (SourceCheck(PhotoState.OUT_OF_DATE, True), "Out of date", True),
+        (SourceCheck(PhotoState.SOURCE_DELETED), "Source deleted", False),
+    ],
+)
+def test_the_window_says_how_the_figure_stands_to_the_project(
+    qapp, monkeypatch, check, says, can_update
+) -> None:
+    monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    camera = looking_from((1, 0, 0), (0, 0, 1))
+    dialog = PhotoModeDialog(_SCENE, camera, keeper=_keeper(check=check))
+    dialog.show()
+    assert says in dialog._source_note.text()
+    assert dialog._source_note.isVisible() is bool(says)
+    assert dialog._update.isVisible() is can_update
+    dialog.close()
+
+
+def test_an_update_can_be_undone_and_asks_only_about_edits_it_loses(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "discard")
+    moved = replace(_SCENE, atoms=(replace(_SCENE.atoms[0], position=(1.0, 1.0, 1.0)),))
+    stale = SourceCheck(PhotoState.OUT_OF_DATE, can_update=True)
+    asked, answers, lost = [], [False, True], []
+
+    def confirm(*args, **_kwargs) -> bool:
+        asked.append(args[3])
+        return answers.pop(0)
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", confirm)
+    keeper = PhotoKeeper(
+        lambda *_photo: True,
+        "Host",
+        check=lambda scene: SourceCheck(PhotoState.CURRENT) if scene is moved else stale,
+        update=lambda _scene, edits: PhotoUpdate(moved, edits, tuple(lost)),
+    )
+    dialog = PhotoModeDialog(_SCENE, looking_from((1, 0, 0), (0, 0, 1)), keeper=keeper)
+    dialog.show()
+    dialog._update.click()
+    assert asked == []
+    assert dialog.figure().scene is moved
+    assert dialog._source_note.text() == ""
+    dialog._undo.click()
+    assert dialog.figure().scene is _SCENE
+    assert "Out of date" in dialog._source_note.text()
+
+    lost[:] = [f"the label of #{number} O" for number in range(1, 6)]
+    dialog._update.click()
+    assert dialog.figure().scene is _SCENE
+    dialog._update.click()
+    assert dialog.figure().scene is moved
+    assert asked[0] == (
+        "This leaves out the label of #1 O, the label of #2 O, the label of #3 O and 2 more."
+    )
+    dialog.close()
+
+
+def test_an_update_that_fails_says_why_and_changes_nothing(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(photo_mode_dialog, "PhotoRenderer", FakePhotoRenderer)
+    said = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: said.append(args[2]))
+
+    def fail(*_args):
+        raise ValueError("the structures do not match")
+
+    keeper = _keeper(check=SourceCheck(PhotoState.OUT_OF_DATE, True), update=fail)
+    dialog = PhotoModeDialog(_SCENE, looking_from((1, 0, 0), (0, 0, 1)), keeper=keeper)
+    dialog._update.click()
+    assert said == ["It stays as it is: the structures do not match."]
+    assert dialog.figure().scene is _SCENE
+    dialog.close()

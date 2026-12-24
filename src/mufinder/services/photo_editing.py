@@ -1,7 +1,6 @@
 """Editing a Photo mode figure: styles, what is hidden, and taking a change back.
 
-Edits are made to the figure alone. The scene, and the structure it was copied from,
-never change.
+Edits are made to the figure alone, never to the structure it was copied from.
 """
 
 from __future__ import annotations
@@ -44,9 +43,9 @@ class PhotoEditor:
     def __init__(self, scene: PhotoScene, edits: PhotoEdits | None = None) -> None:
         self.scene = scene
         self.edits = edits or PhotoEdits(show_cell=scene.show_cell, show_bonds=scene.show_bonds)
-        self._undone: list[PhotoEdits] = []
-        self._done: list[PhotoEdits] = []
-        self._drawn: tuple[PhotoEdits, PhotoDrawing] | None = None
+        self._undone: list[tuple[PhotoScene, PhotoEdits]] = []
+        self._done: list[tuple[PhotoScene, PhotoEdits]] = []
+        self._drawn: tuple[PhotoScene, PhotoEdits, PhotoDrawing] | None = None
         # What the last ``follow`` was called, and the edits it left.
         self._followed: tuple[str, PhotoEdits] | None = None
 
@@ -55,9 +54,9 @@ class PhotoEditor:
 
         # Text is drawn by itself, and changing it does not look for the bonds again.
         edits = replace(self.edits, notes=PhotoNotes())
-        if self._drawn is None or self._drawn[0] != edits:
-            self._drawn = (edits, drawing(self.scene, edits))
-        return self._drawn[1]
+        if self._drawn is None or self._drawn[0] is not self.scene or self._drawn[1] != edits:
+            self._drawn = (self.scene, edits, drawing(self.scene, edits))
+        return self._drawn[2]
 
     def drawn_notes(self) -> DrawnNotes:
         """The text the figure draws now."""
@@ -72,22 +71,27 @@ class PhotoEditor:
 
     def undo(self) -> None:
         if self._done:
-            self._undone.append(self.edits)
-            self.edits = self._done.pop()
+            self._undone.append((self.scene, self.edits))
+            self.scene, self.edits = self._done.pop()
 
     def redo(self) -> None:
         if self._undone:
-            self._done.append(self.edits)
-            self.edits = self._undone.pop()
+            self._done.append((self.scene, self.edits))
+            self.scene, self.edits = self._undone.pop()
 
     def change(self, **parts: object) -> None:
         """Set parts of the edits in one step; a change to nothing is no step."""
 
         edits = replace(self.edits, **parts)
         if edits != self.edits:
-            self._done.append(self.edits)
-            self._undone.clear()
-            self.edits = edits
+            self.replace_scene(self.scene, edits)
+
+    def replace_scene(self, scene: PhotoScene, edits: PhotoEdits) -> None:
+        """Show another ``scene``, with the edits made for it, in one step."""
+
+        self._done.append((self.scene, self.edits))
+        self._undone.clear()
+        self.scene, self.edits = scene, edits
 
     def follow(self, what: str, **parts: object) -> None:
         """As ``change``, but one step with the last ``follow`` of the same ``what``.

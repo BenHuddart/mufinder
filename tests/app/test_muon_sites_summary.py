@@ -261,6 +261,30 @@ def test_summary_row_click_emits_focus_site(qapp) -> None:
         widget.deleteLater()
 
 
+def test_a_photo_of_the_summary_is_of_the_host_and_its_sites(qapp) -> None:
+    host = host_structure()
+    snapshot = _snapshot("ws-1", host)
+    site_id = str(uuid4())
+    snapshot["sites"][1]["site_id"] = site_id
+    widget = MuonSitesSummaryWidget()
+    try:
+        widget.set_panel(
+            POSITIVE_MUON_CHARGE_STATE,
+            snapshot=snapshot,
+            host_structure=host,
+            placeholder_message="empty",
+        )
+        scene = widget._panels[POSITIVE_MUON_CHARGE_STATE]._viewer.photo_scene()
+        count = len(host.species)
+        names = [atom.key.name for atom in scene.atoms]
+        assert [(source.kind, source.id, list(source.atoms)) for source in scene.sources] == [
+            ("structure", str(host.id), names[:count]),
+            ("stopping_site", site_id, names[-1:]),
+        ]
+    finally:
+        widget.deleteLater()
+
+
 def test_summary_viewer_pick_emits_focus_site_only_for_muons(qapp) -> None:
     host = host_structure()
     widget = MuonSitesSummaryWidget()

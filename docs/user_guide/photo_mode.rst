@@ -244,3 +244,25 @@ name, the page each was made from and the date it was last saved:
 
 A photo has its own copy of the structure, so it stays as it is when the project's structure
 changes or is removed.
+
+Out-of-date photos
+~~~~~~~~~~~~~~~~~~
+
+A photo remembers the structure and the muon sites it was made from. The album and Photo
+mode compare them with the project each time they open, and say ``Out of date`` if the
+structure's atoms have moved, or been added or removed, or if one of the photo's muon sites
+has moved. A new name, new spins or a muon site found since then do not make a photo out of
+date. ``Source deleted`` means that a structure or a site is no longer in the
+project; the photo can still be edited and exported.
+
+``Update figure``, in Photo mode, moves the atoms and sites to where the project has them
+now. The view, the page, the text and every style stay. Atoms are recognised by element and
+by the nearest position, up to 1.5 Å away, so styles follow them if their order has changed.
+If changes were made to atoms that are gone, Photo mode names them and asks first. ``Undo``
+takes an update back, and the photo in the album changes only when it is saved.
+
+Photo mode says when a figure is not linked to the project, or some of its atoms or markers
+are not. This is so where the project has nothing saved at the same place: a supercell being
+previewed, a frame of a vibration, the ends of a hop, a minimum in the UEP pages, or a site
+shown at a symmetry copy of its position. Those are never reported as out of date, and an
+update leaves them where they are in the cell.

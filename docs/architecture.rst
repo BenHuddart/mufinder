@@ -689,8 +689,12 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``Photo``, a record of the document. ``PhotoAlbumController`` keeps photos and runs
        the ``Photo album`` page; a structure viewer finds it with ``album_of``, from any
        page or dialog of the project window. ``ProjectService.save_photo`` writes one photo
-       and nothing else, once a project that opening upgraded has been saved whole. A window that stays open beside other pages names its page in
-       ``PAGE_ROUTE_PROPERTY``. Thumbnails are files in ``photos/<id>/``, which
+       and nothing else, once a project that opening upgraded has been saved whole.
+       A window that stays open beside other pages names its page in
+       ``PAGE_ROUTE_PROPERTY``. ``PhotoScene.sources`` are the records the atoms were copied
+       from: a viewer's page names them with ``sources`` in ``set_structure`` and
+       ``set_point_overlays``, ``services.photo_sources`` links, checks and updates them, and
+       ``science.photo_update`` matches the atoms. Thumbnails are files in ``photos/<id>/``, which
        only ``services.photos`` writes and deletes.
    * - ``mufinder.app.viewer_dialog``
      - Dialogs that show a 3D structure viewer (``StructureViewerDialog``):

@@ -1238,6 +1238,7 @@ class RelaxationAnalysisWidget(QWidget):
                 "colors": viewer_colors,
                 "radii": [MUON_VIEWER_RADIUS_ANG] * len(viewer_positions),
                 "alpha": 0.96,
+                "sources": [("relaxation", str(site.job_id)) for site in sites],
             }
         ]
 

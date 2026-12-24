@@ -36,6 +36,8 @@ class PhotoCard:
     source_name: str
     date: str
     thumbnail: QPixmap
+    #: Whether it is out of date or its source is gone, in a few words.
+    warning: str = ""
 
 
 class PhotoAlbumPage(QWidget):
@@ -123,7 +125,7 @@ class PhotoAlbumPage(QWidget):
         with QSignalBlocker(self.list):
             self.list.clear()
             for card in cards:
-                lines = [card.name, *filter(None, [card.source_name]), card.date]
+                lines = [card.name, *filter(None, [card.source_name, card.date, card.warning])]
                 picture = QIcon(card.thumbnail)
                 # A selected photo keeps its colours; its name is marked instead.
                 picture.addPixmap(card.thumbnail, QIcon.Mode.Selected)

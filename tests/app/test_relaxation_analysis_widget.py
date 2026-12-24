@@ -459,7 +459,12 @@ def test_displacement_view_does_not_overlay_second_muon_when_relaxed_structure_c
     assert np.allclose(dialog._viewer._point_overlay_specs[0].colors, expected_colors)
 
     # Photo mode gets them as atoms of the structure before it relaxed, not as markers.
-    atoms = dialog._viewer.photo_scene().atoms
+    scene = dialog._viewer.photo_scene()
+    assert [(source.kind, source.id, len(source.atoms)) for source in scene.sources] == [
+        ("structure", str(relaxed_id), 3),
+        ("undistorted", str(comparison_id), 2),
+    ]
+    atoms = scene.atoms
     assert [atom.key.name for atom in atoms] == [
         "#1 Muon",
         "#2 Cu",

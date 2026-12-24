@@ -132,8 +132,7 @@ class PhotoStylePanel(QWidget):
 
         self.bonds = QComboBox()
         self.bonds.setAccessibleName("Bonds to style")
-        for groups in bonded_groups(editor.scene):
-            self.bonds.addItem("–".join(groups), groups)
+        self._bonds_listed: object = None
         self.bonds.activated.connect(self.refresh)
         self.bond_radius = panel_field("Bond radius in Å", _BOND_RADII, self._bond_radius)
         self.bond_split = QCheckBox("Split between the atoms")
@@ -319,6 +318,13 @@ class PhotoStylePanel(QWidget):
             control.setEnabled(edits.show_undistorted)
         set_number(self.least_move, edits.least_move)
 
+        if self._bonds_listed is not editor.scene:
+            self._bonds_listed = editor.scene
+            kept = self.bonds.currentText()
+            self.bonds.clear()
+            for groups in bonded_groups(editor.scene):
+                self.bonds.addItem("–".join(groups), groups)
+            self.bonds.setCurrentIndex(max(self.bonds.findText(kept), 0))
         has_atoms = bool(editor.scene.atoms)
         for control in (self.atoms, self.atom_radius, self.atom_opacity, self.atom_colour):
             control.setEnabled(has_atoms)

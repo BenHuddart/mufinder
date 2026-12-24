@@ -40,10 +40,19 @@ from mufinder.app.theme import (
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.app.wrapping_layout import WrappingRowLayout
-from mufinder.domain.photos import PhotoCamera, PhotoFigure, PhotoLabel, PhotoScene
+from mufinder.domain.photos import (
+    PhotoCamera,
+    PhotoEdits,
+    PhotoFigure,
+    PhotoLabel,
+    PhotoScene,
+    PhotoState,
+)
+from mufinder.domain.text import listed, plural
 from mufinder.science.photo_labels import name_of
 from mufinder.science.photo_scene import looking_along
 from mufinder.services.photo_editing import PhotoEditor
+from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
 
 #: The page a figure starts on: one column of a journal wide.
 _FIRST_PAGE_MM = (86.0, 70.0)
@@ -61,6 +70,8 @@ Double-click a label to change its text
 Pinch, or hold {key} and scroll, to look closer at the page"""
 
 
+#: How many of the changes lost in an update the question names.
+_LOST_NAMED = 3
 #: The longest side of the picture kept of a photo, in pixels.
 _THUMBNAIL_PX = 400
 
@@ -72,10 +83,15 @@ class PhotoKeeper:
     ``save`` takes its name, the figure and a small picture of it, and says whether it was
     saved. ``name`` is the photo's, or for a new one the name to suggest. ``saved`` is the
     figure to open, or ``None`` for a new one.
+
+    ``check`` says how a scene stands to what the project has now. ``update`` brings one up
+    to date with its edits, or raises ``ValueError``.
     """
 
     save: Callable[[str, PhotoFigure, QImage], bool]
     name: str
+    check: Callable[[PhotoScene], SourceCheck]
+    update: Callable[[PhotoScene, PhotoEdits], PhotoUpdate]
     saved: PhotoFigure | None = None
 
 
@@ -96,7 +112,6 @@ class PhotoModeDialog(StructureViewerDialog):
         self._name = keeper.name if keeper is not None and saved is not None else None
         self._show_name()
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        self._scene = scene
         self._first_camera = camera
         renderer = self.hold_viewer(PhotoRenderer())
         self._editor = PhotoEditor(scene, saved.edits if saved is not None else None)
@@ -208,6 +223,15 @@ class PhotoModeDialog(StructureViewerDialog):
             shortcut.setKeys(keys)
             shortcut.activated.connect(act)
 
+        self._source_note = QLabel()
+        self._source_note.setAccessibleName("Figure and project")
+        self._source_note.setWordWrap(True)
+        self._update = _button(
+            "Update figure", "Move the atoms and sites to where the project has them now."
+        )
+        self._update.clicked.connect(self._update_scene)
+        self._checked: PhotoScene | None = None
+
         self._last_export = FigureExport()
         self._export = _button("Export…", "Save the page as a PDF, SVG, PNG or TIFF file.")
         self._export.clicked.connect(self._export_figure)
@@ -275,6 +299,11 @@ class PhotoModeDialog(StructureViewerDialog):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.sm)
         layout.addLayout(above)
+        source = QHBoxLayout()
+        source.setSpacing(SPACING.sm)
+        source.addWidget(self._source_note, stretch=1)
+        source.addWidget(self._update)
+        layout.addLayout(source)
         self._tabs = QTabWidget()
         self._tabs.setAccessibleName("Figure settings")
         panels = (("Structure", self._panel), ("Text", self._text_panel))
@@ -309,7 +338,7 @@ class PhotoModeDialog(StructureViewerDialog):
         button = _button(name, f"Look along the {name} lattice vector.")
         button.setAccessibleName(f"Look along {name}")
         button.setFixedWidth(button.fontMetrics().horizontalAdvance(name) + 28)
-        button.clicked.connect(lambda: self._canvas.look(looking_along(self._scene, axis)))
+        button.clicked.connect(lambda: self._canvas.look(looking_along(self._editor.scene, axis)))
         return button
 
     def _mm_field(
@@ -351,6 +380,48 @@ class PhotoModeDialog(StructureViewerDialog):
         self._bonds.setChecked(self._editor.edits.show_bonds)
         self._undo.setEnabled(self._editor.can_undo())
         self._redo.setEnabled(self._editor.can_redo())
+        self._check_sources()
+
+    def _check_sources(self) -> None:
+        """Say how the figure stands to the project, once for each scene shown."""
+
+        scene = self._editor.scene
+        if self._checked is scene:
+            return
+        self._checked = scene
+        text, can_update = "", False
+        if self._keeper is not None:
+            check = self._keeper.check(scene)
+            text, can_update = _source_text(check), check.can_update
+        self._source_note.setText(text)
+        self._source_note.setVisible(bool(text))
+        self._update.setVisible(can_update)
+
+    def _update_scene(self) -> None:
+        """Bring the figure up to date, once what would be lost is confirmed."""
+
+        if self._keeper is None:
+            return
+        self._finish_typing()
+        try:
+            update = self._keeper.update(self._editor.scene, self._editor.edits)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Figure not updated", f"It stays as it is: {exc}.")
+            return
+        named, more = list(update.lost[:_LOST_NAMED]), len(update.lost) - _LOST_NAMED
+        if more > 0:
+            named.append(f"{more} more")
+        if update.lost and not workflow_table_utils.confirm_destructive(
+            self,
+            "Update figure",
+            "Update the figure and lose the changes made to atoms that are gone?",
+            f"This leaves out {listed(named)}.",
+            accept_label="Update figure",
+            detailed_text="\n".join(update.lost) if more > 0 else "",
+        ):
+            return
+        self._editor.replace_scene(update.scene, update.edits)
+        self._show_edits()
 
     def _show_legend(self, shown: bool) -> None:
         self._editor.change_legend(shown=shown)
@@ -432,7 +503,7 @@ class PhotoModeDialog(StructureViewerDialog):
         """The figure as it is now."""
 
         return PhotoFigure(
-            self._scene,
+            self._editor.scene,
             self._editor.edits,
             self._canvas.camera,
             self._first_camera,
@@ -513,6 +584,27 @@ class PhotoModeDialog(StructureViewerDialog):
             return
         self._keeper = None
         super().closeEvent(event)
+
+
+def _source_text(check: SourceCheck) -> str:
+    if check.state is PhotoState.NOT_LINKED:
+        return (
+            "Not linked to the project: it has nothing saved that matches this structure, so "
+            "Photo mode cannot tell when the figure is out of date."
+        )
+    texts = {
+        PhotoState.CURRENT: "",
+        PhotoState.OUT_OF_DATE: "Out of date: the project's atoms or sites have changed since "
+        "this figure was made.",
+        PhotoState.SOURCE_DELETED: "Source deleted: a structure or site this figure was made "
+        "from is no longer in the project.",
+    }
+    not_checked = (
+        f"Not linked to the project, and not checked: {plural(check.unlinked, 'atom')} or markers."
+        if check.unlinked
+        else ""
+    )
+    return " ".join(filter(None, [texts[check.state], not_checked]))
 
 
 class _UndoPassesThrough(QObject):

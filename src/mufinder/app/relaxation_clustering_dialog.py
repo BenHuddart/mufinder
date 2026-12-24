@@ -1123,7 +1123,8 @@ class RelaxationClusteringDialog(StructureViewerDialog):
 
     def _render_viewer(self) -> None:
         colors = cluster_color_map(self._current_labels)
-        positions = [site.cartesian_position_ang for site in normalize_site_energies(self._sites)]
+        sites = normalize_site_energies(self._sites)
+        positions = [site.cartesian_position_ang for site in sites]
         overlays = [
             {
                 "positions": positions,
@@ -1133,6 +1134,7 @@ class RelaxationClusteringDialog(StructureViewerDialog):
                 ],
                 "radii": [MUON_VIEWER_RADIUS_ANG] * len(positions),
                 "alpha": 0.96,
+                "sources": [("relaxation", str(site.job_id)) for site in sites],
             }
         ]
         with self._viewer.batch_update():

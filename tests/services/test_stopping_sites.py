@@ -1058,6 +1058,9 @@ class TestStoppingSitesReconciliationAndBrowserRows:
         assert layer is not None and layer.title == ""
         assert [marker.detail for marker in layer.markers] == [row.name for row in rows]
         assert layer.markers[0].position == (0.25, 0.25, 0.25)
+        assert [marker.source for marker in layer.markers] == [
+            ("stopping_site", str(row.site_id)) for row in rows
+        ]
         assert site_catalogue_survey_layer([]) is None
 
     def test_relaxed_with_reads_the_row_s_cell_and_the_relaxation_s_files(

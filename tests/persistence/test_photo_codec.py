@@ -15,9 +15,10 @@ from mufinder.domain.photos import (
     PhotoLabel,
     PhotoLegend,
     PhotoNotes,
+    PhotoSource,
     pair_of,
 )
-from mufinder.persistence.photo_codec import figure_from_dict, figure_to_dict
+from mufinder.persistence.photo_codec import figure_from_dict, figure_to_dict, read_sources
 from tests.support.photo_fakes import photo_atom, photo_figure
 
 pytestmark = pytest.mark.unit
@@ -97,3 +98,22 @@ def test_an_atom_without_a_look_is_damage_and_takes_no_other_s(look) -> None:
     payload["scene"]["atoms"]["look"][0] = look
     with pytest.raises(ValueError, match="the figure is damaged"):
         figure_from_dict(payload)
+
+
+def test_a_figure_s_sources_are_read_by_themselves_and_checked() -> None:
+    figure = photo_figure()
+    name, record_id = figure.scene.atoms[0].key.name, "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"
+    source = PhotoSource("structure", record_id, (name,), "digest")
+    figure = replace(figure, scene=replace(figure.scene, sources=(source,)))
+    payload = json.loads(json.dumps(figure_to_dict(figure)))
+    assert figure_from_dict(payload) == figure
+    assert read_sources(payload) == (source,)
+
+    written = payload["scene"]["sources"][0]
+    written["kind"] = "of a later version"
+    assert figure_from_dict(payload).scene.sources == ()
+    written["kind"] = "structure"
+    for part, damage in (("atoms", ["#9 Fe"]), ("id", "none")):
+        payload["scene"]["sources"] = [{**written, part: damage}]
+        with pytest.raises(ValueError, match="the figure is damaged"):
+            figure_from_dict(payload)

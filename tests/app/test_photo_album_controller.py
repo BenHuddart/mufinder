@@ -17,6 +17,8 @@ from mufinder.app.photo_album_controller import (
 )
 from mufinder.app.photo_album_page import PhotoAlbumPage
 from mufinder.app.photo_mode_dialog import PhotoModeDialog
+from mufinder.domain.models import Structure
+from mufinder.domain.photos import PhotoSource
 from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.services.photos import figure_of, thumbnail_path
 from mufinder.services.project_service import ProjectService
@@ -293,3 +295,42 @@ def test_what_is_still_being_typed_is_saved(window, in_photo_mode, name) -> None
     _new(window, in_photo_mode, label)
     (photo,) = window.on_disk().values()
     assert [kept.text for kept in figure_of(photo).edits.notes.labels.values()] == ["(a)"]
+
+
+def test_a_photo_whose_structure_changed_says_so_and_is_updated(
+    window, in_photo_mode, name
+) -> None:
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.5, 0.5, 0.5]],
+    )
+    window.service.add_structure(window.document, host)
+    atom = _FIGURE.scene.atoms[0]
+    scene = replace(
+        _FIGURE.scene, sources=(PhotoSource("structure", str(host.id), (atom.key.name,)),)
+    )
+    in_photo_mode.append(PhotoModeDialog.save_to_album)
+    window.album.new(scene, _FIGURE.camera, window.widget)
+
+    def warning() -> str:
+        page = window.album.page()
+        window.album.refresh()
+        return page.list.item(0).text().split("\n")[-1]
+
+    assert warning()[:2] == "20"
+    host.fractional_positions[0] = [0.55, 0.5, 0.5]
+    assert warning() == "Out of date"
+
+    def update(dialog) -> None:
+        dialog._update.click()
+        assert dialog.figure().scene.atoms[0].position == pytest.approx((2.2, 2.0, 2.0))
+        assert dialog.save_to_album()
+
+    in_photo_mode.append(update)
+    (photo_id,) = window.document.photos
+    window.album.open(photo_id)
+    assert warning()[:2] == "20"
+    del window.document.structures[host.id]
+    assert warning() == "Source deleted"
