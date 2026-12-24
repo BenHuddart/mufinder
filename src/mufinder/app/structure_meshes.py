@@ -1,9 +1,9 @@
 """Meshes the structure viewer draws: spheres, bonds, arrows and the cell outline.
 
-Each builder turns arrays into one PyVista mesh, so a kind of object is a single
-actor however many there are. They take PyVista as ``pv``, since importing it is
-left to the first view shown, and every colour as an argument: nothing here reads
-the theme or a widget.
+One call to a builder turns arrays into one PyVista mesh, so many objects can be
+drawn by a single actor. Builders take PyVista as ``pv``, since importing it is left
+to the first view shown. The caller supplies any colours, to the builder or to the
+actor that draws the mesh: nothing here reads the theme or a widget.
 """
 
 from __future__ import annotations
