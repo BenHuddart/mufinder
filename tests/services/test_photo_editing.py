@@ -122,3 +122,32 @@ def test_a_pair_is_the_same_whichever_way_round_it_is_given() -> None:
     assert len(editor.drawing().bonds) == 1
     editor.show(bonds=[(_FE.key, _O1.key)])
     assert len(editor.drawing().bonds) == 2
+
+
+def test_undistorted_atoms_follow_their_species_and_can_differ_from_it() -> None:
+    before = photo_atom("O", (2.5, 1.0, 1.0), undistorted=True, partner=_O1.key.name, moved=0.4)
+    editor = PhotoEditor(PhotoScene((_FE, _O1, _O2, before), _SCENE.cell))
+    drawn = lambda: {a.key.name: a for a in editor.drawing().atoms}  # noqa: E731
+
+    editor.style_group("O", radius=0.8, opacity=0.9)
+    old = drawn()[before.key.name]
+    assert (old.radius, old.opacity) == (0.8, 0.26)
+    editor.change(undistorted_opacity=0.5)
+    editor.style_group("O, undistorted", color=(0.0, 0.0, 1.0))
+    old, new = drawn()[before.key.name], drawn()[_O1.key.name]
+    assert (old.radius, old.opacity, old.color) == (0.8, 0.5, (0.0, 0.0, 1.0))
+    assert (new.opacity, new.color) == (0.9, _O1.color)
+    editor.clear_group("O, undistorted")
+    assert drawn()[before.key.name].color == before.color
+    assert drawn()[_O1.key.name].radius == 0.8
+
+
+def test_amending_belongs_to_the_step_before_it() -> None:
+    editor = PhotoEditor(_SCENE)
+    first = editor.edits
+    editor.change(undistorted_opacity=0.3)
+    editor.amend(undistorted_opacity=0.4)
+    assert editor.drawing() is editor.drawing()
+    assert editor.edits.undistorted_opacity == 0.4
+    editor.undo()
+    assert editor.edits == first

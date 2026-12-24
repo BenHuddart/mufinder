@@ -667,7 +667,10 @@ method may be defined by two of these modules, and a pinned count may only fall.
        is hidden, ``PhotoEditor`` changes it in steps that can be undone, and
        ``photo_scene.drawing`` makes the ``PhotoDrawing`` of a scene and its edits,
        bonds included; ``photo_contents`` finds the atoms within the boundary, the
-       molecules completed across it and what bonds; ``photo_scene`` also has the
+       molecules completed across it and what bonds. A page whose viewer shows where the
+       atoms were before a relaxation gives that point overlay an ``UndistortedAtoms``,
+       and ``photo_scene.undistorted_atoms`` makes the figure's translucent layer of it.
+       ``photo_scene`` also has the
        camera's arithmetic and picking.
        ``PhotoStylePanel`` is the controls for the edits. ``PhotoRenderer`` draws
        the drawing off screen to a transparent image of any size; ``PhotoCanvas``

@@ -147,3 +147,53 @@ def test_the_note_names_what_has_no_molecule_to_complete(qapp) -> None:
     assert panel._editor.edits.across == "molecules"
     assert "Po" in panel.boundary_note.text()
     assert not panel.boundary_note.isHidden()
+
+
+def test_undistorted_positions_have_controls_only_where_there_are_any(panel) -> None:
+    assert not panel.undistorted.isVisible()
+
+    before = photo_atom("O", (2.5, 1.0, 1.0), undistorted=True, partner=_O1.key.name, moved=0.4)
+    editor = PhotoEditor(PhotoScene((_FE, _O1, before), _CELL))
+    panel = PhotoStylePanel(editor)
+    panel.edited.connect(panel.refresh)
+    panel.show()
+    try:
+        assert panel.undistorted.isVisible()
+        assert panel.undistorted_percent.text() == "26%"
+        assert [panel.atoms.itemText(row) for row in range(panel.atoms.count())] == [
+            "Fe (1)",
+            "O (1)",
+            "O, undistorted (1)",
+        ]
+
+        # A drag is one step, however many values it passes through.
+        slider = panel.undistorted_opacity
+        for drag in ((30, 40, 50), (60, 70)):
+            slider.setSliderDown(True)
+            for value in drag:
+                slider.setValue(value)
+            slider.setSliderDown(False)
+        assert editor.edits.undistorted_opacity == 0.7
+        assert panel.undistorted_percent.text() == "70%"
+        editor.undo()
+        assert editor.edits.undistorted_opacity == 0.5
+        editor.undo()
+        assert not editor.can_undo()
+        # Undone in the middle of a drag, what is left of it is a step of its own.
+        slider.setSliderDown(True)
+        slider.setValue(30)
+        editor.undo()
+        slider.setValue(35)
+        slider.setSliderDown(False)
+        editor.undo()
+        assert editor.edits.undistorted_opacity == 0.26
+        panel.refresh()
+
+        _type(panel.least_move, "0.5")
+        assert editor.edits.least_move == 0.5
+        assert panel.atoms.itemText(2) == "O, undistorted (0)"
+        panel.show_undistorted.click()
+        assert not editor.edits.show_undistorted
+        assert not slider.isEnabled() and not panel.least_move.isEnabled()
+    finally:
+        panel.close()

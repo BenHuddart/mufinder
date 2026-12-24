@@ -64,8 +64,15 @@ from mufinder.app.theme import (
     style_viewer_toggle_button,
 )
 from mufinder.domain.models import Structure
-from mufinder.domain.photos import AtomKey, PhotoAtom, PhotoCamera, PhotoScene, Vector
-from mufinder.science.photo_scene import BOND_REACH, looking_from
+from mufinder.domain.photos import (
+    AtomKey,
+    PhotoAtom,
+    PhotoCamera,
+    PhotoScene,
+    UndistortedAtoms,
+    Vector,
+)
+from mufinder.science.photo_scene import BOND_REACH, looking_from, undistorted_atoms
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -142,6 +149,7 @@ class _ViewerPointOverlaySpec:
     alpha: float
     shape: PointOverlayShape = "sphere"
     on_top: bool = False
+    undistorted: UndistortedAtoms | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1762,11 +1770,14 @@ class AtomicStructureViewer(QWidget):
                 zip(symbols, groups, positions, colors, radii, strict=True), start=1
             )
         ]
+        a, b, c = np.asarray(self._atoms.cell, dtype=float)
+        cell = (_vector(a), _vector(b), _vector(c))
         markers: list[PhotoAtom] = []
+        undistorted: list[PhotoAtom] = []
         for spec in self._point_overlay_specs:
             # The viewer's markers are a touch translucent; on paper that only dulls them.
             opacity = 1.0 if spec.alpha >= _SOLID_MARKER_ALPHA else spec.alpha
-            markers.extend(
+            looks = [
                 PhotoAtom(
                     "",
                     _vector(position),
@@ -1781,18 +1792,27 @@ class AtomicStructureViewer(QWidget):
                 for position, color, radius in zip(
                     spec.positions, spec.colors, spec.radii, strict=True
                 )
-            )
-        looks = [(m.color, m.radius, m.opacity, m.shape) for m in markers]
+            ]
+            if spec.undistorted is None:
+                markers.extend(looks)
+                continue
+            species = _viewer_species_symbols(spec.undistorted.species)
+            looks = [
+                replace(look, symbol=symbol, group=symbol)
+                for look, symbol in zip(looks, species, strict=True)
+            ]
+            undistorted.extend(undistorted_atoms(spec.undistorted, atoms, looks, cell))
+        atoms.extend(undistorted)
+        kinds = [(m.color, m.radius, m.opacity, m.shape) for m in markers]
         atoms.extend(
             replace(marker, key=AtomKey(f"#{number} {group}"), group=group)
             for number, (marker, group) in enumerate(
-                zip(markers, _look_names("Marker", looks), strict=True), start=1
+                zip(markers, _look_names("Marker", kinds), strict=True), start=1
             )
         )
-        a, b, c = np.asarray(self._atoms.cell, dtype=float)
         return PhotoScene(
             atoms=tuple(atoms),
-            cell=(_vector(a), _vector(b), _vector(c)),
+            cell=cell,
             show_cell=self._show_cell.isChecked(),
             show_bonds=self._show_bonds.isChecked(),
         )
@@ -2169,7 +2189,10 @@ class AtomicStructureViewer(QWidget):
         ``alpha`` (default ``0.92``), and optional ``shape`` (``"sphere"`` or
         ``"diamond"``, default ``"sphere"``), and optional ``on_top``
         (default ``False``): an overlay on top is drawn over the atoms, never
-        hidden behind them. Unknown ``shape`` values raise :class:`ValueError`.
+        hidden behind them. An optional ``undistorted``
+        (:class:`~mufinder.domain.photos.UndistortedAtoms`, one per point) says the
+        points are where the structure's atoms were before it relaxed: Photo mode then
+        draws them as atoms, not as markers. Unknown ``shape`` values raise :class:`ValueError`.
         """
 
         specs: list[_ViewerPointOverlaySpec] = []
@@ -2272,6 +2295,7 @@ class AtomicStructureViewer(QWidget):
                         alpha=float(np.clip(alpha, 0.0, 1.0)),
                         shape=shape,
                         on_top=bool(entry.get("on_top", False)),
+                        undistorted=entry.get("undistorted"),
                     )
                 )
 

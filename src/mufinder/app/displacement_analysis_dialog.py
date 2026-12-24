@@ -38,10 +38,12 @@ from mufinder.app.theme import (
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.domain.models import Structure
+from mufinder.domain.photos import UNDISTORTED_OPACITY, UndistortedAtoms
 from mufinder.science.relaxation_analysis import (
     DisplacementAnalysisResult,
     RelaxedMuonSite,
     analyze_displacements,
+    host_atom_rows,
     normalize_site_energies,
 )
 
@@ -187,7 +189,7 @@ class DisplacementAnalysisDialog(StructureViewerDialog):
             return
         self._result = result
         self._message.setText(" ".join(result.warnings) if result.warnings else "")
-        self._render_viewer(relaxed, result.comparison_structure, site)
+        self._render_viewer(relaxed, result, site)
         self._render_plot(result)
 
     @staticmethod
@@ -195,15 +197,21 @@ class DisplacementAnalysisDialog(StructureViewerDialog):
         return any(str(species).strip().casefold().endswith(":mu") for species in structure.species)
 
     def _render_viewer(
-        self, relaxed: Structure, comparison: Structure, site: RelaxedMuonSite
+        self, relaxed: Structure, result: DisplacementAnalysisResult, site: RelaxedMuonSite
     ) -> None:
         with self._viewer.batch_update():
-            self._show_relaxed_site(relaxed, comparison, site)
+            self._show_relaxed_site(relaxed, result, site)
 
     def _show_relaxed_site(
-        self, relaxed: Structure, comparison: Structure, site: RelaxedMuonSite
+        self, relaxed: Structure, result: DisplacementAnalysisResult, site: RelaxedMuonSite
     ) -> None:
         self._viewer.set_structure(relaxed)
+        comparison = result.comparison_structure
+        # The analysis counts the relaxed atoms without the muon.
+        host_rows = host_atom_rows(relaxed)
+        partners = {
+            point.comparison_index: host_rows[point.relaxed_index] for point in result.points
+        }
         comp_lattice = np.asarray(comparison.lattice_vectors, dtype=float)
         comparison_positions = (
             np.asarray(comparison.fractional_positions, dtype=float) @ comp_lattice
@@ -214,7 +222,15 @@ class DisplacementAnalysisDialog(StructureViewerDialog):
                 "positions": comparison_positions,
                 "colors": comparison_colors.tolist(),
                 "radii": comparison_radii.tolist(),
-                "alpha": 0.26,
+                "alpha": UNDISTORTED_OPACITY,
+                "undistorted": UndistortedAtoms(
+                    species=tuple(str(species) for species in comparison.species),
+                    fractional_positions=tuple(
+                        (float(a), float(b), float(c))
+                        for a, b, c in comparison.fractional_positions
+                    ),
+                    partners=tuple(partners.get(row) for row in range(len(comparison.species))),
+                ),
             }
         ]
         if not self._structure_contains_muon(relaxed):

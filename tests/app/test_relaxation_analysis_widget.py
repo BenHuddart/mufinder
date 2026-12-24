@@ -429,8 +429,8 @@ def test_displacement_view_does_not_overlay_second_muon_when_relaxed_structure_c
         id=relaxed_id,
         label="Relaxed",
         lattice_vectors=comparison.lattice_vectors,
-        species=["Cu", "Cu", "H:mu"],
-        fractional_positions=[[0.22, 0.5, 0.5], [0.41, 0.5, 0.5], [0.0, 0.5, 0.5]],
+        species=["H:mu", "Cu", "Cu"],
+        fractional_positions=[[0.0, 0.5, 0.5], [0.22, 0.5, 0.5], [0.41, 0.5, 0.5]],
     )
     site = RelaxedMuonSite(
         job_id=uuid4(),
@@ -457,6 +457,20 @@ def test_displacement_view_does_not_overlay_second_muon_when_relaxed_structure_c
     expected_colors = np.asarray(jmol_colors[expected_numbers], dtype=float)
     assert np.allclose(dialog._viewer._point_overlay_specs[0].radii, expected_radii)
     assert np.allclose(dialog._viewer._point_overlay_specs[0].colors, expected_colors)
+
+    # Photo mode gets them as atoms of the structure before it relaxed, not as markers.
+    atoms = dialog._viewer.photo_scene().atoms
+    assert [atom.key.name for atom in atoms] == [
+        "#1 Muon",
+        "#2 Cu",
+        "#3 Cu",
+        "#2 Cu, undistorted",
+        "#3 Cu, undistorted",
+    ]
+    assert [atom.partner for atom in atoms[3:]] == ["#2 Cu", "#3 Cu"]
+    assert [atom.moved for atom in atoms[3:]] == pytest.approx([0.2, 0.1])
+    assert np.allclose([atom.position for atom in atoms[3:]], [[2.0, 5.0, 5.0], [4.0, 5.0, 5.0]])
+    assert np.allclose([atom.color for atom in atoms[3:]], expected_colors)
 
     dialog.close()
 

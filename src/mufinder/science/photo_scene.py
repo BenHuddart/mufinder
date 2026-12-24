@@ -11,6 +11,7 @@ from ase.data import atomic_numbers, covalent_radii
 import numpy as np
 
 from mufinder.domain.photos import (
+    AtomKey,
     AtomStyle,
     BondStyle,
     Pair,
@@ -20,9 +21,11 @@ from mufinder.domain.photos import (
     PhotoDrawing,
     PhotoEdits,
     PhotoScene,
+    UndistortedAtoms,
     Vector,
     pair_of,
 )
+from mufinder.science.lattice import cartesian_to_fractional, nearest_image_cartesian_delta
 from mufinder.science.photo_contents import BOND_REACH, bonded_rows, bonds_of, shown_atoms
 
 #: The share of the page a fitted structure fills along its tighter side.
@@ -31,6 +34,10 @@ _FIT_SHARE = 0.92
 _BOND_SURFACE_MARGIN = 0.06
 #: The closest an up vector may lie to the line of sight, as the cosine between them.
 _MOST_ALIGNED_UP = 0.96
+
+
+#: How far below the least distance moved still counts, in Å: rounding, and no more.
+_MOVE_SLACK = 1e-6
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
@@ -64,14 +71,23 @@ def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
 
     bonds = bonds_of(scene, edits)
     shown, endless = shown_atoms(scene, edits, bonds)
+    unmoved = {
+        atom.key.name
+        for atom in scene.atoms
+        if atom.moved is not None and atom.moved < edits.least_move - _MOVE_SLACK
+    }
     atoms = tuple(
-        styled(styled(atom, edits.groups.get(atom.group)), edits.atoms.get(atom.key))
+        as_styled(atom, edits, edits.atoms.get(atom.key))
         for atom in shown
         if atom.key not in edits.hidden_atoms
+        and not (atom.undistorted and not edits.show_undistorted)
+        and atom.key.name not in unmoved
     )
     return PhotoDrawing(
         atoms=atoms,
-        bonds=_bonds(atoms, edits, bonded_rows(scene, atoms, bonds)) if edits.show_bonds else (),
+        bonds=_bonds(atoms, edits, bonded_rows(scene, atoms, bonds, unmoved))
+        if edits.show_bonds
+        else (),
         cell=scene.cell,
         show_cell=edits.show_cell,
         cell_line_pt=edits.cell_line_pt,
@@ -94,6 +110,16 @@ def styled(atom: PhotoAtom, style: AtomStyle | None) -> PhotoAtom:
         color=atom.color if style.color is None else style.color,
         opacity=atom.opacity if style.opacity is None else style.opacity,
     )
+
+
+def as_styled(atom: PhotoAtom, edits: PhotoEdits, own: AtomStyle | None = None) -> PhotoAtom:
+    """``atom`` in its group's style, and then in its ``own``."""
+
+    atom = styled(atom, edits.groups.get(atom.group))
+    if atom.undistorted:
+        atom = replace(atom, opacity=edits.undistorted_opacity)
+        atom = styled(atom, edits.groups.get(atom.styled_as))
+    return styled(atom, own)
 
 
 def _bonds(
@@ -148,6 +174,44 @@ def bonded_groups(scene: PhotoScene) -> list[Pair]:
     )
     every = (pair_of(one, other) for one, other in combinations_with_replacement(groups, 2))
     return [*bonding, *(groups for groups in every if groups not in bonding)]
+
+
+def undistorted_atoms(
+    undistorted: UndistortedAtoms,
+    relaxed: Sequence[PhotoAtom],
+    looks: Sequence[PhotoAtom],
+    cell: tuple[Vector, Vector, Vector],
+) -> list[PhotoAtom]:
+    """The undistorted atoms of a scene, each beside the ``relaxed`` atom it is compared with.
+
+    It looks like that atom, whatever its own label. ``looks`` gives the symbol, colour and
+    radius of one with no counterpart.
+    """
+
+    atoms = []
+    for number, (place, row, look) in enumerate(
+        zip(undistorted.fractional_positions, undistorted.partners, looks, strict=True), start=1
+    ):
+        partner = None if row is None else relaxed[row]
+        if partner is None:
+            position = _vector(np.asarray(place) @ np.asarray(cell))
+            name, moved = f"#{number} {look.group}, undistorted, unmatched", None
+        else:
+            at = cartesian_to_fractional(partner.position, cell)
+            step = np.asarray(nearest_image_cartesian_delta(place, at, cell))
+            position = _vector(np.asarray(partner.position) + step)
+            name, moved = f"{partner.key.name}, undistorted", float(np.linalg.norm(step))
+        atoms.append(
+            replace(
+                look if partner is None else partner,
+                position=position,
+                key=AtomKey(name),
+                undistorted=True,
+                partner=None if partner is None else partner.key.name,
+                moved=moved,
+            )
+        )
+    return atoms
 
 
 def on_page(camera: PhotoCamera, points: np.ndarray) -> np.ndarray:

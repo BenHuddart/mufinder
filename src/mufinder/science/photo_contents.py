@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 import math
 
@@ -38,17 +38,36 @@ def _is_crystal(scene: PhotoScene) -> bool:
     return bool(scene.atoms) and abs(np.linalg.det(np.asarray(scene.cell))) > 1e-9
 
 
-def _home(scene: PhotoScene) -> tuple[np.ndarray, np.ndarray]:
+def _leads(scene: PhotoScene) -> np.ndarray:
+    """The row each atom is placed by: its partner's for an undistorted atom, else its own.
+
+    An undistorted atom so stays beside the atom it is compared with, even where the two
+    lie on either side of a cell face.
+    """
+
+    rows = {atom.key.name: row for row, atom in enumerate(scene.atoms)}
+    return np.array(
+        [
+            row if atom.partner is None else rows[atom.partner]
+            for row, atom in enumerate(scene.atoms)
+        ],
+        dtype=int,
+    )
+
+
+def _home(scene: PhotoScene) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Each atom's position in the home cell, or just below one of its faces.
 
-    The first is fractional and the second Cartesian, unchanged for an atom already there.
+    The first is the row each atom is placed by, the second fractional positions and the
+    third Cartesian ones, unchanged for an atom already there.
     """
 
     cell = np.asarray(scene.cell)
     positions = np.array([atom.position for atom in scene.atoms])
     places = positions @ np.linalg.inv(cell)
-    cells = np.floor(places + _face_slack(scene))
-    return places - cells, positions - cells @ cell
+    leads = _leads(scene)
+    cells = np.floor(places + _face_slack(scene))[leads]
+    return leads, places - cells, positions - cells @ cell
 
 
 def _face_slack(scene: PhotoScene) -> np.ndarray:
@@ -56,10 +75,12 @@ def _face_slack(scene: PhotoScene) -> np.ndarray:
     return np.minimum(FACE_SLACK / np.asarray(lattice_plane_heights(scene.cell)), 0.25)
 
 
-def _within(scene: PhotoScene, boundary: Boundary) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Along each axis, the cells to try and whether each atom is within bounds in each."""
+def _within(
+    scene: PhotoScene, places: np.ndarray, boundary: Boundary
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Along each axis, the cells to try and whether each of ``places`` is within bounds in each."""
 
-    places, slack = _home(scene)[0], _face_slack(scene) + 1e-9
+    slack = _face_slack(scene) + 1e-9
     cells, inside = [], []
     for axis, (low, high) in enumerate(boundary):
         tried = np.arange(math.floor(low) - 1, math.ceil(high) + 2)
@@ -74,7 +95,8 @@ def count_within(scene: PhotoScene, boundary: Boundary) -> int:
 
     if not _is_crystal(scene):
         return len(scene.atoms)
-    _cells, inside = _within(scene, boundary)
+    leads, places, _positions = _home(scene)
+    _cells, inside = _within(scene, places[leads], boundary)
     return int(np.prod([along.sum(axis=1) for along in inside], axis=0).sum())
 
 
@@ -90,15 +112,17 @@ def shown_atoms(
 
     if not _is_crystal(scene):
         return scene.atoms, ()
-    cells, inside = _within(scene, edits.boundary)
+    leads, places, home = _home(scene)
+    cells, inside = _within(scene, places[leads], edits.boundary)
     along_a, along_b, along_c = inside
     found = np.argwhere(
         along_a[:, :, None, None] & along_b[:, None, :, None] & along_c[:, None, None, :]
     )
     images: list[_Image] = [
-        (int(row), (int(cells[0][a]), int(cells[1][b]), int(cells[2][c]))) for row, a, b, c in found
+        (int(row), (int(cells[0][a]), int(cells[1][b]), int(cells[2][c])))
+        for row, a, b, c in found
+        if leads[row] == row
     ]
-    home = _home(scene)[1]
     endless: tuple[str, ...] = ()
     if edits.across == "neighbours":
         images += [
@@ -107,8 +131,13 @@ def shown_atoms(
     elif edits.across == "molecules":
         molecules, endless_rows = _molecules(bonds)
         images += _completed(images, molecules)
-        endless = tuple(dict.fromkeys(scene.atoms[row].group for row in endless_rows))
-    images = list(dict.fromkeys(images))
+        endless = tuple(
+            dict.fromkeys(scene.atoms[row].group for row in endless_rows if leads[row] == row)
+        )
+    undistorted = {int(lead): row for row, lead in enumerate(leads) if lead != row}
+    # A bond may have brought in an undistorted atom where the atom itself does not show.
+    images = [image for image in dict.fromkeys(images) if leads[image[0]] == image[0]]
+    images += [(undistorted[row], cell) for row, cell in images if row in undistorted]
     rows = [row for row, _cell in images]
     positions = home[rows] + np.array([cell for _row, cell in images]).reshape(-1, 3) @ (
         np.asarray(scene.cell)
@@ -133,8 +162,9 @@ def _moved(cell: tuple[int, int, int], step: tuple[int, int, int]) -> tuple[int,
 def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
     """What each atom of the scene, in the home cell, bonds to throughout the crystal.
 
-    Each bond is judged once, there, and holds for its copies in every cell: moving two
-    atoms to another cell changes their distance in the last digits.
+    Undistorted atoms bond among themselves only. Each bond is judged once, there, and
+    holds for its copies in every cell: moving two atoms to another cell changes their
+    distance in the last digits.
     """
 
     neighbours: Neighbours = [[] for _atom in scene.atoms]
@@ -145,7 +175,7 @@ def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
         return neighbours
     crystal = _is_crystal(scene)
     positions = np.array([atom.position for atom in scene.atoms])
-    home = (_home(scene)[1] if crystal else positions)[rows]
+    home = (_home(scene)[2] if crystal else positions)[rows]
     cell = np.asarray(scene.cell) if crystal else np.eye(3)
     reach = BOND_REACH * covalent_radii[[atomic_numbers[scene.atoms[row].symbol] for row in rows]]
     lengths = {
@@ -165,7 +195,8 @@ def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
         groups = [scene.atoms[row].group for row in rows]
         for index, (one, other) in enumerate(zip(first, second, strict=True)):
             limits[index] = lengths.get(pair_of(groups[one], groups[other]), limits[index])
-    bonded = distances < limits
+    layers = np.array([scene.atoms[row].undistorted for row in rows])
+    bonded = (distances < limits) & (layers[first] == layers[second])
     for one, other, step in zip(
         rows[first[bonded]].tolist(),
         rows[second[bonded]].tolist(),
@@ -179,19 +210,37 @@ def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
 
 
 def bonded_rows(
-    scene: PhotoScene, atoms: Sequence[PhotoAtom], bonds: Neighbours
+    scene: PhotoScene,
+    atoms: Sequence[PhotoAtom],
+    bonds: Neighbours,
+    unmoved: Collection[str] = (),
 ) -> list[tuple[int, int]]:
-    """The pairs of rows of ``atoms``, drawn from ``scene``, that ``bonds`` join, each once."""
+    """The pairs of rows of ``atoms``, drawn from ``scene``, that ``bonds`` join, each once.
+
+    ``unmoved`` names undistorted atoms left out because the atom hardly moved: bonds to
+    one go to its partner.
+    """
 
     rows = {atom.key.name: row for row, atom in enumerate(scene.atoms)}
     images = [(rows[atom.key.name], atom.key.cell) for atom in atoms]
     places = {image: place for place, image in enumerate(images)}
-    return sorted(
-        (place, other)
+    stand_ins = {
+        rows[atom.partner]: rows[atom.key.name]
+        for atom in scene.atoms
+        if atom.partner is not None and atom.key.name in unmoved
+    }
+    places.update(
+        ((stand_ins[row], cell), place)
         for place, (row, cell) in enumerate(images)
-        for neighbour, step in bonds[row]
-        if (other := places.get((neighbour, _moved(cell, step)), -1)) > place
+        if row in stand_ins
     )
+    pairs = set()
+    for place, (row, cell) in enumerate(images):
+        for neighbour, step in bonds[row]:
+            other = places.get((neighbour, _moved(cell, step)))
+            if other is not None:
+                pairs.add((min(place, other), max(place, other)))
+    return sorted(pairs)
 
 
 def _molecules(neighbours: Neighbours) -> tuple[list[list[_Image]], list[int]]:
