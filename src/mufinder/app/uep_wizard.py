@@ -2893,8 +2893,6 @@ class UepAnalysisDialog(QDialog):
         viewer._camera_state = previous_camera
         viewer._limits = previous_limits
         viewer._axis.set_from_state(previous_camera)
-        if getattr(viewer, "_triad_axis", None) is not None:
-            viewer._triad_axis.set_from_state(previous_camera)
         viewer._view = (previous_camera.elev, previous_camera.azim)
         viewer._view_roll = previous_camera.roll
         viewer._pyvista_camera_snapshot = previous_pyvista_snapshot

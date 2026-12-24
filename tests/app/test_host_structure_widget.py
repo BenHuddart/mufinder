@@ -389,7 +389,7 @@ def test_empty_host_page_defers_render_windows_until_a_structure_is_loaded(qapp,
     widget.set_structure(magnetic_silicon_oxide_host())
     qapp.processEvents()
     assert widget._atom_table.isVisible() and widget._viewer.isVisible()
-    assert len(interactors) == 2
+    assert len(interactors) == 1
 
     widget.set_structure(None)
     qapp.processEvents()
@@ -538,19 +538,12 @@ def test_host_structure_widget_syncs_table_selection_into_viewer(qapp) -> None:
     assert widget._viewer._view_z_button.text() == "c"
 
     widget._viewer._set_named_view("b")
-    assert widget._viewer._triad_axis is not None
     assert widget._viewer._axis is not None
-    assert widget._viewer._triad_axis.elev == widget._viewer._axis.elev
-    assert widget._viewer._triad_axis.azim == widget._viewer._axis.azim
 
     widget._viewer._axis.view_init(elev=31.0, azim=77.0)
     if _supports_roll(widget._viewer._axis):
         widget._viewer._axis.view_init(elev=31.0, azim=77.0, roll=23.0)
     widget._viewer._store_view()
-    assert widget._viewer._triad_axis.elev == widget._viewer._axis.elev
-    assert widget._viewer._triad_axis.azim == widget._viewer._axis.azim
-    if _supports_roll(widget._viewer._axis):
-        assert widget._viewer._triad_axis.roll == widget._viewer._axis.roll
 
     widget.close()
 
@@ -1269,9 +1262,9 @@ def test_a_new_source_name_updates_the_facts_without_rebuilding_the_viewer(
 
 
 def _shown_host_page_with_render_windows(qapp, monkeypatch) -> HostStructureWidget:
-    """Host Structure with a structure, shown and active, its viewer on production canvases.
+    """Host Structure with a structure, shown and active, its viewer on its production canvas.
 
-    The canvases are the viewer's own, each holding a ``FakePlotter`` with the focus
+    The canvas is the viewer's own, holding a ``FakePlotter`` with the focus
     policy of the real ``QtInteractor``, so the Tab path is the one the app has.
     """
     interactors = count_created_interactors(monkeypatch)
@@ -1283,16 +1276,14 @@ def _shown_host_page_with_render_windows(qapp, monkeypatch) -> HostStructureWidg
     assert QTest.qWaitForWindowActive(widget)
     qapp.processEvents()
     viewer = widget._viewer
-    assert {viewer._canvas.plotter, viewer._triad_canvas.plotter} == set(interactors)
+    assert interactors == [viewer._canvas.plotter]
     return widget
 
 
 def _in_render_area(viewer, focus) -> bool:
-    """Whether ``focus`` is the viewer's scene or triad canvas, or inside either."""
-    return any(
-        focus is canvas or (focus is not None and canvas.isAncestorOf(focus))
-        for canvas in (viewer._canvas, viewer._triad_canvas)
-    )
+    """Whether ``focus`` is the viewer's canvas, or inside it."""
+    canvas = viewer._canvas
+    return focus is canvas or (focus is not None and canvas.isAncestorOf(focus))
 
 
 @pytest.mark.parametrize(

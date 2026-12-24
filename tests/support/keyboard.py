@@ -42,7 +42,6 @@ WALK_LIMIT = 300
 _VIEWER_CANVASES = {
     "FakePlotter",
     "FakePyVistaCanvas",
-    "FakePyVistaTriadCanvas",
     "QtInteractor",
     "QVTKRenderWindowInteractor",
 }

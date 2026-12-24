@@ -481,14 +481,14 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     assert viewer is home.survey.viewer
     assert announced == [True]
     assert home.survey.isAncestorOf(viewer)
-    assert len(created) == 2  # the scene and the axes triad
+    assert len(created) == 1
     assert viewer._interaction_hint.isHidden()
     assert viewer._selection_label.isHidden()
     assert viewer.accessibleName() == "Cell Survey"
     assert home.survey.placeholder_label.isHidden()
     # A second call keeps the viewer it has, and announces nothing.
     assert home.survey.create_viewer() is viewer
-    assert len(created) == 2
+    assert len(created) == 1
     assert announced == [True]
     home.close()
 
@@ -517,7 +517,7 @@ def test_a_viewer_requested_while_another_builds_its_render_window_is_created_af
     assert viewer is not None
     assert viewer.backend_ready()
     assert home.survey.placeholder_label.text() != VIEWER_UNAVAILABLE_TEXT
-    assert len(created) == 4  # the scene and the axes triad of each viewer
+    assert len(created) == 2  # one for each viewer
     other.close()
     home.close()
 

@@ -85,9 +85,8 @@ def test_building_the_window_creates_no_render_window_until_a_viewer_page_shows(
         qapp.processEvents()
 
         host_viewer = window._host_structure_view._viewer
-        # The host viewer's scene and triad, rendered once; no other viewer.
-        assert len(interactors) == 2
-        assert {host_viewer._canvas.plotter, host_viewer._triad_canvas.plotter} == set(interactors)
+        # The host viewer's scene, rendered once; no other viewer.
+        assert interactors == [host_viewer._canvas.plotter]
         assert renders == Counter({host_viewer: 1})
     finally:
         window.close()

@@ -3287,7 +3287,7 @@ One render per structure-viewer change
 adds every mesh with ``render=False`` and ends with a single ``render()``; the
 cell outline is one polyline actor. Each public setter (``set_structure``,
 ``set_spins``, the overlay setters, ``select_atoms`` and the rest) renders the
-scene and the axis triad at most once. A caller that makes several changes for
+scene at most once. A caller that makes several changes for
 one update, such as a structure with its spins, overlays or muon highlight,
 wraps them in ``with viewer.batch_update():``. Inside the block the setters
 record their state and defer drawing; the outermost block's exit rebuilds the
@@ -3319,6 +3319,14 @@ atom meshes, and a change of species, order or cell loads the structure as
 new. Stepping an NEB band or animating a phonon mode therefore adds no atom
 mesh per frame.
 
+A viewer has one render window, whose layers are the scene, the overlays drawn
+on top of it and the axis triad. The triad is a renderer in the bottom-left corner
+that takes the scene camera's orientation as each frame starts, so it turns with
+the scene in the same render. The window is multisampled, or supersampled where
+the driver has no multisamples. Order-independent translucency is off in the
+scene, so translucent actors blend in the order they were added and the spin
+arrows stay solid over the half-transparent atoms.
+
 A point or line overlay entry with ``"on_top": True`` is drawn over the atoms:
 its actors go to a second renderer on the next render-window layer, which shares
 the scene's camera and takes no interaction, so the depth test never hides them.
@@ -3349,7 +3357,7 @@ and marks the scene stale; the viewer's ``showEvent`` draws a stale scene once,
 and a viewer shown inside a ``batch_update()`` block draws when the block ends.
 Callers therefore update a viewer the same way whether or not it is showing,
 and need no visibility check of their own. A viewer creates its VTK render
-windows, and imports PyVista and pyvistaqt, on its first show, so a viewer on a
+window, and imports PyVista and pyvistaqt, on its first show, so a viewer on a
 page that is never opened costs only its Qt controls. Interactors are built one
 at a time: building one can send the viewer a show event, and pyvistaqt patches
 ``BasePlotter.__init__`` for the whole process while it builds one, so a show
@@ -3361,11 +3369,10 @@ window in it is finalized as Qt drops its native window and is pointed at the
 new one when the window shows again. A window may therefore keep a viewer
 without shutting it down when it closes.
 
-Calling ``AtomicStructureViewer.shutdown()`` permanently closes the axis triad
-and then the main scene. Both canvases use the same shutdown routine. Each
-stops its interactor's timer, finalizes the render window and closes and
+Calling ``AtomicStructureViewer.shutdown()`` permanently closes the viewer: it
+stops the interactor's timer, finalizes the render window and closes and
 detaches the interactor. Repeated shutdown does nothing, and shutdown before
-first show leaves both interactors uncreated.
+first show leaves the interactor uncreated.
 
 The pages that a dashboard
 refresh updates check what their viewer draws with ``structure_render_guard``

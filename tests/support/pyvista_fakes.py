@@ -1,9 +1,9 @@
-"""Light Qt fakes for PyVista's ``QtInteractor`` and the structure viewer's canvases.
+"""Light Qt fakes for PyVista's ``QtInteractor`` and the structure viewer's canvas.
 
-``tests/conftest.py`` installs ``FakePyVistaCanvas`` and ``FakePyVistaTriadCanvas``
-in every Qt test, since real VTK render windows are slow and crash-prone under
+``tests/conftest.py`` installs ``FakePyVistaCanvas`` in
+every Qt test, since real VTK render windows are slow and crash-prone under
 the test runner. ``FakePlotter`` also stands in for ``QtInteractor`` itself in
-tests that exercise the production canvases.
+tests that exercise the production canvas.
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from PySide6.QtWidgets import QWidget
 
 from mufinder.app import atomic_structure_viewer as _viewer_module
 
-# Imported with this module, before the autouse fixture swaps in the fakes below.
-_PRODUCTION_CANVASES = (_viewer_module._PyVistaCanvas, _viewer_module._PyVistaTriadCanvas)
+# Imported with this module, before the autouse fixture swaps in the fake below.
+_PRODUCTION_CANVAS = _viewer_module._PyVistaCanvas
 
 
 class FakeRenderTimer:
@@ -39,6 +39,16 @@ class FakeRenderWindow:
     def __init__(self, window_id: int) -> None:
         self.window_info = str(window_id)
         self.finalize_calls = 0
+        self.layers = 1
+
+    def GetNumberOfLayers(self) -> int:
+        return self.layers
+
+    def SetNumberOfLayers(self, layers: int) -> None:
+        self.layers = layers
+
+    def AddRenderer(self, _renderer) -> None:
+        return
 
     def Finalize(self) -> None:
         self.finalize_calls += 1
@@ -77,6 +87,12 @@ class FakeActor:
 
 
 class FakeRenderer:
+    def AddObserver(self, _event: str, _callback) -> int:
+        return 1
+
+    def RemoveObserver(self, _tag: int) -> None:
+        return
+
     def AutomaticLightCreationOff(self) -> None:
         return
 
@@ -239,44 +255,13 @@ class FakePyVistaCanvas(QWidget):
             self._plotter.render()
 
 
-class FakePyVistaTriadCanvas(QWidget):
-    """Like the production triad: no plotter until the viewer's first show."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._plotter: FakePlotter | None = None
-        self._scene = None
-        self._light_direction = None
-        self.setFixedWidth(132)
-        self.setFixedHeight(130)
-
-    @property
-    def plotter(self):
-        return self._plotter
-
-    def ensure_plotter(self):
-        if self._plotter is None:
-            self._plotter = FakePlotter(self)
-        return self._plotter
-
-    def set_scene(self, **kwargs) -> None:
-        self._scene = dict(kwargs)
-
-    def set_light_direction(self, direction) -> None:
-        self._light_direction = direction
-
-    def draw_idle(self) -> None:
-        if self._plotter is not None:
-            self._plotter.render()
-
-
 def count_created_interactors(
     monkeypatch: pytest.MonkeyPatch,
     *,
     while_constructing: Callable[[QWidget | None], None] | None = None,
     native_windows: bool = False,
 ) -> list[FakePlotter]:
-    """Give viewers their production canvases, building a ``FakePlotter`` per interactor.
+    """Give viewers their production canvas, building a ``FakePlotter`` per interactor.
 
     Returns the list each new interactor (each would-be VTK render window) is
     appended to, so a test can count the render windows a viewer creates.
@@ -305,9 +290,7 @@ def count_created_interactors(
             # QtInteractor's: render at the next paint event, and schedule one.
             self.paint_requests = getattr(self, "paint_requests", 0) + 1
 
-    canvas, triad_canvas = _PRODUCTION_CANVASES
-    monkeypatch.setattr(_viewer_module, "_PyVistaCanvas", canvas)
-    monkeypatch.setattr(_viewer_module, "_PyVistaTriadCanvas", triad_canvas)
+    monkeypatch.setattr(_viewer_module, "_PyVistaCanvas", _PRODUCTION_CANVAS)
     monkeypatch.setattr(_viewer_module, "_pyvista_modules", lambda: (pv, _CountedInteractor))
     return created
 

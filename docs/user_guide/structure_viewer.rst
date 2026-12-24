@@ -90,8 +90,8 @@ their centres, so atoms at the edges are not clipped.
   the atom at its end, and a bond runs from one atom's surface to the other's.
   Only bonds between atoms in the same cell are drawn: a bond that would cross
   a cell face is not.
-- **The axis triad** at the bottom left, in a narrow column beside the view,
-  shows the directions of ``a``, ``b`` and ``c`` and turns with the camera.
+- **The axis triad** in the bottom-left corner of the view shows the directions
+  of ``a``, ``b`` and ``c`` and turns with the camera.
 
 The viewer draws the atoms the structure lists and does not repeat them into
 neighbouring cells; a page that previews several cells, such as the supercell
@@ -164,6 +164,6 @@ For developers
 --------------
 
 The viewer is ``mufinder.app.atomic_structure_viewer.AtomicStructureViewer``,
-built on the PyVista/VTK and ``pyvistaqt`` stack. It creates its render windows
+built on the PyVista/VTK and ``pyvistaqt`` stack. It creates its render window
 on first show and draws each change with one render; see "One render per
 structure-viewer change" in :doc:`/architecture`.

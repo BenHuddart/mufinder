@@ -10,6 +10,7 @@ from collections.abc import Sequence
 import dataclasses
 from types import SimpleNamespace
 
+from ase.data import atomic_numbers, covalent_radii
 import numpy as np
 import pytest
 
@@ -906,10 +907,12 @@ def test_build_pyvista_bond_tube_mesh_draws_each_bond_as_one_two_coloured_tube()
 
     bond_mesh = _build_pyvista_bond_tube_mesh(
         pv,
-        bonds=[
-            (origin, np.array([0.5, 0.0, 0.0]), corner, red, green, 0.1),
-            (corner, np.array([1.0, 0.5, 0.0]), np.array([1.0, 1.0, 0.0]), green, blue, 0.2),
-        ],
+        starts=np.array([origin, corner]),
+        midpoints=np.array([[0.5, 0.0, 0.0], [1.0, 0.5, 0.0]]),
+        ends=np.array([corner, [1.0, 1.0, 0.0]]),
+        start_colors=np.array([red, green]),
+        end_colors=np.array([green, blue]),
+        radii=np.array([0.1, 0.2]),
     )
 
     assert bond_mesh is not None
@@ -932,14 +935,64 @@ def test_build_pyvista_bond_tube_mesh_draws_each_bond_as_one_two_coloured_tube()
 
 def test_build_pyvista_bond_tube_mesh_draws_nothing_for_bonds_too_short_to_tube() -> None:
     pv = pytest.importorskip("pyvista")
-    start = np.zeros(3)
-    colour = np.array([1.0, 0.0, 0.0])
 
-    assert _build_pyvista_bond_tube_mesh(pv, bonds=[]) is None
-    assert (
-        _build_pyvista_bond_tube_mesh(pv, bonds=[(start, start, start, colour, colour, 0.1)])
-        is None
+    for count in (0, 1):
+        points = np.zeros((count, 3))
+        assert (
+            _build_pyvista_bond_tube_mesh(
+                pv,
+                starts=points,
+                midpoints=points,
+                ends=points,
+                start_colors=points,
+                end_colors=points,
+                radii=np.full(count, 0.1),
+            )
+            is None
+        )
+
+
+@pytest.mark.parametrize("cell", ["cubic", "skewed"])
+@pytest.mark.parametrize("hidden", [(), (3,)])
+def test_bonds_join_every_visible_pair_within_the_cell_once(qapp, cell, hidden) -> None:
+    lattice = {
+        "cubic": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        "skewed": [[4.0, 0.0, 0.0], [1.4, 3.7, 0.0], [0.6, 0.9, 3.9]],
+    }[cell]
+    fractions = [(x, y, z) for x in (0.05, 0.45) for y in (0.05, 0.45) for z in (0.05, 0.45, 0.85)]
+    species = ["Si", "O"] * 6
+    viewer = AtomicStructureViewer()
+    viewer.set_structure(
+        dataclasses.replace(
+            host_structure(species=tuple(species), positions=tuple(fractions)),
+            lattice_vectors=lattice,
+        )
     )
+    positions, _numbers, _symbols, colors, radii, _extra = viewer._scene_geometry()
+    visible = np.ones(len(positions), dtype=bool)
+    visible[list(hidden)] = False
+
+    bonds = viewer._pyvista_bonds(positions, colors, radii, visible_mask=visible)
+
+    # The rule, pair by pair: closer than the covalent radii, each scaled by 1.15.
+    reach = [1.15 * covalent_radii[atomic_numbers[symbol]] for symbol in species]
+    expected = {
+        (i, j)
+        for i in range(len(positions))
+        for j in range(i + 1, len(positions))
+        if visible[i]
+        and visible[j]
+        and np.linalg.norm(positions[j] - positions[i]) < reach[i] + reach[j]
+    }
+    assert expected
+    assert len(bonds.atoms) == len(expected)
+    assert {tuple(pair) for pair in bonds.atoms.tolist()} == expected
+    first, second = bonds.atoms.T
+    np.testing.assert_allclose(bonds.starts, positions[first])
+    np.testing.assert_allclose(bonds.ends, positions[second])
+    np.testing.assert_allclose(bonds.start_colors, colors[first])
+    np.testing.assert_allclose(bonds.end_colors, colors[second])
+    viewer.close()
 
 
 def test_atomic_structure_viewer_draws_pyvista_isosurfaces_and_tracks_primary_actor(
@@ -1321,9 +1374,9 @@ def test_atom_focus_draws_the_focused_images_and_ghosts_the_other_atoms(qapp) ->
             viewer._pyvista_all_atom_colors,
             viewer._pyvista_all_atom_radii,
         )
-        assert [bond.atoms for bond in bonds] == [(0, 1)]
-        np.testing.assert_allclose(bonds[0].start, [5.25, 2.5, 2.5])
-        np.testing.assert_allclose(bonds[0].end, [4.0, 2.5, 2.5])
+        assert bonds.atoms.tolist() == [[0, 1]]
+        np.testing.assert_allclose(bonds.starts, [[5.25, 2.5, 2.5]])
+        np.testing.assert_allclose(bonds.ends, [[4.0, 2.5, 2.5]])
         assert len(viewer._pyvista_bond_actors) == 1
 
         # The image outside the cell picks its atom; a ghost picks nothing.
