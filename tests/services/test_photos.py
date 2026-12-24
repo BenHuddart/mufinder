@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 import json
 
 import pytest
@@ -71,10 +72,12 @@ def test_a_damaged_photo_does_not_keep_the_project_from_opening(document) -> Non
 
 def test_names_are_of_the_source_and_each_different(document) -> None:
     assert new_photo_name(document, "") == "Photo"
-    for expected in ("UEP", "UEP 2", "UEP 3"):
+    for day, expected in enumerate(("UEP", "UEP 2", "UEP 3"), start=1):
         name = new_photo_name(document, "UEP")
         assert name == expected
-        photo = new_photo(name, photo_figure())
+        # Windows can give photos made one after the other the same time.
+        made = datetime(2026, 1, day, tzinfo=UTC)
+        photo = replace(new_photo(name, photo_figure()), created_at=made)
         document.photos[photo.id] = photo
     assert [photo.name for photo in photos_in_order(document)] == ["UEP 3", "UEP 2", "UEP"]
     copy = copy_of(document, photo)
