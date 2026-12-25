@@ -17,6 +17,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
     QRadialGradient,
@@ -39,7 +40,7 @@ _TEXT_MARGIN_MM = 0.5
 #: Legend spheres, across, in ems: the smallest drawn, and what a larger radius adds.
 _LEGEND_SPHERE_EMS = (0.6, 0.7)
 _LEGEND_GAP_EMS = 0.45
-_LEGEND_ENTRY_GAP_EMS = 1.4
+_LEGEND_ENTRY_GAP_EMS = 2.0
 _ARROW_LINE_PT = 0.6
 _ARROW_HEAD_MM = (1.7, 1.2)
 #: How long an arrow is at first, before its label is moved.
@@ -48,6 +49,9 @@ _SHORT_ARROW_MM = 2.5
 _DIAMOND_FACES = ((-0.7, 0.0, 0.7), (0.7, 0.0, 0.7))
 #: How far across a legend sphere its highlight is.
 _SHINE = 0.4
+#: How opaque each disc of a highlight is, about: too little to show by itself, and enough
+#: not to be rounded away in an image.
+_SHINE_STEP = 6 / 255
 _SHADE_STEPS = 8
 
 
@@ -185,14 +189,34 @@ def _paint_atom(
             # It is where a surface faces halfway between the lamp and the reader.
             out = math.sqrt(2.0 + 2.0 * lamps(lighting)[0].direction[2])
             centre = box.center() + radius / out * QPointF(x, -y)
-            shine = QRadialGradient(centre, _SHINE * radius)
-            strength = min(1.0, 2.0 * lighting.highlights)
-            shine.setColorAt(0.0, QColor(255, 255, 255, round(255 * strength * entry.opacity)))
-            shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-            painter.setBrush(QBrush(shine))
-            # Over the sphere, not past its edge, where a light from the side puts it.
-            painter.drawEllipse(box)
+            strength = min(1.0, 2.0 * lighting.highlights) * entry.opacity
+            _paint_shine(painter, box, centre, _SHINE * radius, strength)
     painter.restore()
+
+
+def _paint_shine(
+    painter: QPainter, sphere: QRectF, centre: QPointF, radius: float, strength: float
+) -> None:
+    """Whiten a sphere round ``centre``, by ``strength`` there and by nothing at ``radius``.
+
+    It is discs on top of each other, each of one opacity. Qt writes a gradient that fades
+    out into a PDF as one that does not, which would paint the whole sphere white.
+    """
+
+    # Over the sphere, not past its edge, where a light from the side puts it.
+    edge = QPainterPath()
+    edge.addEllipse(sphere)
+    steps = max(1, round(strength / _SHINE_STEP))
+    below = 0.0
+    for step in range(steps):
+        reach = radius * (1.0 - step / steps)
+        disc = QPainterPath()
+        disc.addEllipse(centre, reach, reach)
+        # What this disc adds to those below it to make the opacity halfway across its rim.
+        whole = strength * (step + 0.5) / steps
+        painter.setBrush(QColor.fromRgbF(1.0, 1.0, 1.0, (whole - below) / (1.0 - below)))
+        painter.drawPath(disc.intersected(edge))
+        below = whole
 
 
 def paint_arrow(
