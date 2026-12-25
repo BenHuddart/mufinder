@@ -2561,14 +2561,25 @@ class TestClusterQuantumAndBatchHandling:
         runner._scheduler = SimpleNamespace(
             cancel=lambda _ssh, remote_job_id: scheduler_cancels.append(remote_job_id)
         )
+        started = threading.Event()
         gate = threading.Event()
 
         def stuck_submit(**_kwargs) -> str:
+            started.set()
             gate.wait(5.0)
             return "4242"
 
         monkeypatch.setattr(runner, "submit", stuck_submit)
         _use_a_fast_submission_watchdog(monkeypatch)
+        abandon_batch = window._cluster_runner.abandon_batch
+
+        def abandon_once_submitting(batch_id: int) -> None:
+            # On a busy machine the fast watchdog can fire before the worker takes the
+            # job, which it would then rightly never submit.
+            assert started.wait(5.0)
+            abandon_batch(batch_id)
+
+        monkeypatch.setattr(window._cluster_runner, "abandon_batch", abandon_once_submitting)
         job_id = uuid4()
 
         # The submit outlasts the dialog's wait, then succeeds.
