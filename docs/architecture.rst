@@ -1053,13 +1053,15 @@ method may be defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.seasonal_decorations``
      - The release season's decorations (``SeasonalDecorations``) and their
        ``View`` submenu: ``SnowBank``, one cached pixmap along the dashboard
-       dock's top edge, and ``SnowFlurry``, which redraws only around its flakes
-       and ends after ``FLURRY_SECONDS``, because falling snow makes Qt redraw
-       every widget under it. Both lie over the window outside its layouts and
-       let the mouse through. Neither covers a 3D view that VTK draws straight to
-       the screen (``screen_painted_region`` in
-       ``mufinder.app.atomic_structure_viewer``), where Qt can blend nothing. The season is ``mufinder.release_season``, stamped
-       in each version-bump commit, never the user's clock.
+       dock's top edge, and ``SnowFlurry``, which redraws only around its flakes,
+       because falling snow makes Qt redraw every widget under it. The flurry
+       starts once the window has settled after a project opens, so building the
+       first 3D viewer does not use it up, and ends after ``FLURRY_SECONDS``.
+       Both lie over the window outside its layouts and let the mouse through.
+       Neither covers a 3D view that VTK draws straight to the screen
+       (``screen_painted_region`` in ``mufinder.app.atomic_structure_viewer``),
+       where Qt can blend nothing. The season is ``mufinder.release_season``,
+       stamped in each version-bump commit, never the user's clock.
    * - ``mufinder.app.settings_values``
      - Reading application settings that ``QSettings`` may hand back as text:
        ``read_bool_setting``, used wherever a saved flag is read.

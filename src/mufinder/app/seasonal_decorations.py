@@ -49,9 +49,13 @@ _MENU_ENTRIES = (
 )
 
 #: How long the flurry lasts after a project opens.
-FLURRY_SECONDS = 2.0
-_FADE_SECONDS = 0.4
+FLURRY_SECONDS = 5.0
+_FADE_SECONDS = 0.6
 _FRAME_MS = 33
+#: The most one frame moves the flurry on, so a stall pauses the snow, not skips it.
+_LONGEST_FRAME_SECONDS = 0.1
+#: The flurry waits for this many frames in a row to come on time.
+_SETTLED_FRAMES = 8
 _FLAKE_COUNT = 90
 #: How far the bank stands above the dock's top edge, and hangs over it.
 _BANK_RISE = 11
@@ -180,7 +184,7 @@ class SnowFlurry(QWidget):
         ]
         self._sprites = {size: self._sprite(size) for size in {flake[2] for flake in self._flakes}}
         self._elapsed = 0.0
-        self._started: float | None = None
+        self._last_frame = monotonic()
         self._timer = QTimer(self)
         self._timer.setInterval(_FRAME_MS)
         self._timer.timeout.connect(self._advance)
@@ -224,13 +228,10 @@ class SnowFlurry(QWidget):
         return region.united(region.translated(1, 1)).united(region.translated(-1, -1))
 
     def _advance(self) -> None:
-        # The clock starts at the first tick, when the opened project's page has
-        # been built, so building it does not use up the flurry.
         now = monotonic()
-        if self._started is None:
-            self._started = now
         old = self._flake_region()
-        self._elapsed = now - self._started
+        self._elapsed += min(now - self._last_frame, _LONGEST_FRAME_SECONDS)
+        self._last_frame = now
         window = self.window()
         if self._elapsed >= FLURRY_SECONDS or window.isMinimized() or window.isHidden():
             self.stop()
@@ -282,6 +283,11 @@ class SeasonalDecorations(QObject):
         self._choice = load_decorations(settings)
         self._bank: SnowBank | None = None
         self._flurry: SnowFlurry | None = None
+        self._settling = QTimer(self)
+        self._settling.setInterval(_FRAME_MS)
+        self._settling.timeout.connect(self._check_settled)
+        self._settled_frames = 0
+        self._last_check = 0.0
         self._show_bank()
 
     def add_menu(self, view_menu: QMenu) -> None:
@@ -308,14 +314,29 @@ class SeasonalDecorations(QObject):
         self.play_flurry()
 
     def play_flurry(self) -> None:
-        """Let it snow for a moment, if the user chose the animation and can see it."""
+        """Let it snow once the window has settled, if the user chose the animation.
 
-        window = self._window
-        if not self._in_season or self._choice != DECORATIONS_ANIMATED:
+        The first project's page builds its 3D viewer after its first paint, which
+        stalls the window for seconds and can turn the window's children native.
+        """
+
+        self._stop_flurry()
+        if self._in_season and self._choice == DECORATIONS_ANIMATED:
+            self._settled_frames = 0
+            self._last_check = monotonic()
+            self._settling.start()
+
+    def _check_settled(self) -> None:
+        now = monotonic()
+        on_time = now - self._last_check < _LONGEST_FRAME_SECONDS
+        self._last_check = now
+        self._settled_frames = self._settled_frames + 1 if on_time else 0
+        if self._settled_frames < _SETTLED_FRAMES:
             return
+        self._settling.stop()
+        window = self._window
         if not window.isVisible() or window.isMinimized():
             return
-        self._stop_flurry()
         self._flurry = SnowFlurry(window)
         self._flurry.finished.connect(self._forget_flurry)
 
@@ -329,6 +350,7 @@ class SeasonalDecorations(QObject):
             self._bank = None
 
     def _stop_flurry(self) -> None:
+        self._settling.stop()
         if self._flurry is not None:
             self._flurry.stop()
 

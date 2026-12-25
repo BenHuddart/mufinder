@@ -36,6 +36,15 @@ def _decorations(window: QMainWindow, season: str = "winter") -> SeasonalDecorat
     return SeasonalDecorations(window, dock, application_settings(), season=season)
 
 
+def _settle(decorations: SeasonalDecorations) -> None:
+    assert pump_until(lambda: not decorations._settling.isActive())
+
+
+def _play(decorations: SeasonalDecorations) -> None:
+    decorations.play_flurry()
+    _settle(decorations)
+
+
 def _shown(window: QMainWindow, kind: type[QWidget]) -> list[QWidget]:
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
     return [widget for widget in window.findChildren(kind) if widget.isVisible()]
@@ -103,7 +112,7 @@ def test_saved_choice_decides_what_shows(
     if saved is not None:
         application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, saved)
     decorations = _decorations(window)
-    decorations.play_flurry()
+    _play(decorations)
 
     assert len(_shown(window, SnowBank)) == bank
     assert len(_shown(window, SnowFlurry)) == flurry
@@ -119,6 +128,7 @@ def test_choosing_shows_at_once_and_is_saved(window: QMainWindow) -> None:
         (mod.DECORATIONS_STILL, 1, 0),
     ):
         decorations.choose(choice)
+        _settle(decorations)
         assert len(_shown(window, SnowBank)) == bank
         assert len(_shown(window, SnowFlurry)) == flurry
         assert mod.load_decorations(application_settings()) == choice
@@ -133,7 +143,7 @@ def test_flurry_ends_by_itself_and_can_play_again(
 
     for _ in range(2):
         decorations.play_flurry()
-        decorations.play_flurry()
+        _play(decorations)
         (flurry,) = _shown(window, SnowFlurry)
         assert flurry.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         assert pump_until(lambda: not _shown(window, SnowFlurry))
@@ -144,9 +154,35 @@ def test_flurry_does_not_play_in_a_hidden_window(window: QMainWindow) -> None:
     application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
     decorations = _decorations(window)
     window.hide()
-    decorations.play_flurry()
+    _play(decorations)
 
     assert not window.findChildren(SnowFlurry)
+
+
+def test_a_stall_neither_starts_the_flurry_nor_uses_it_up(
+    window: QMainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first project's 3D viewer loads after the page's first paint, for seconds.
+    clock = [0.0]
+    monkeypatch.setattr(mod, "monotonic", lambda: clock[0])
+    decorations = _decorations(window)
+    decorations.play_flurry()
+    decorations._settling.stop()
+
+    for _ in range(mod._SETTLED_FRAMES - 1):
+        decorations._check_settled()
+    clock[0] += 10
+    for _ in range(mod._SETTLED_FRAMES):
+        assert not _shown(window, SnowFlurry)
+        decorations._check_settled()
+    assert not _shown(window, SnowFlurry)
+    decorations._check_settled()
+    (flurry,) = _shown(window, SnowFlurry)
+
+    clock[0] += 10
+    flurry._advance()
+    assert flurry.isVisible()
+    assert flurry._elapsed == pytest.approx(mod._LONGEST_FRAME_SECONDS)
 
 
 def test_flurry_leaves_a_view_painted_on_the_screen_uncovered(
@@ -158,7 +194,7 @@ def test_flurry_leaves_a_view_painted_on_the_screen_uncovered(
     monkeypatch.setattr(viewer_module, "_interactors", {view})
     decorations = _decorations(window)
     application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
-    decorations.play_flurry()
+    _play(decorations)
     (flurry,) = _shown(window, SnowFlurry)
     view.show()
     flurry._advance()
@@ -190,7 +226,7 @@ def test_bank_covers_only_what_it_draws(window: QMainWindow) -> None:
 def test_other_seasons_have_no_decorations_and_no_menu(window: QMainWindow, season: str) -> None:
     application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
     decorations = _decorations(window, season)
-    decorations.play_flurry()
+    _play(decorations)
 
     assert not _shown(window, SnowBank)
     assert not _shown(window, SnowFlurry)
