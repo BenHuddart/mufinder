@@ -354,6 +354,15 @@ Compatibility ledger
        ``MagneticFieldWidget`` uses the shared ``theme.py`` scales and
        application stylesheet without a page-specific stylesheet.
      - Removed; no compatibility shim needed.
+   * - ``uep_analysis_tabs_stylesheet``,
+       ``uep_isosurface_layer_button_stylesheet``,
+       ``uep_slice_plane_dialog_stylesheet`` and the
+       ``emphasised_radio_buttons`` argument of ``feature_dialog_stylesheet``
+     - ``mufinder.app.theme``
+     - The UEP window uses ``style_tab_widget``, ``style_icon_button``,
+       ``style_option_card`` and the application stylesheet, which also
+       draws the radio buttons on option cards.
+     - Removed; no compatibility shim needed.
    * - ``preserved_site_annotations`` on ``RelaxationAnalysisWorkspace``
      - ``entities/analysis_workspaces/<id>.json``; ``mufinder.domain.models``;
        ``mufinder.persistence.project_codec``;
