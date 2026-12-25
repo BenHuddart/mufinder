@@ -82,6 +82,7 @@ from mufinder.app.theme import (
     make_empty_state_label,
     muted_text_brush,
     style_hint_text,
+    style_link_button,
     style_section_title,
     style_warning_text,
 )
@@ -860,7 +861,7 @@ class MuonSitesDialog(StructureViewerDialog):
         self.empty_label = make_empty_state_label(EMPTY_TEXT, parent=page)
         layout.addWidget(self.empty_label)
         self.go_to_muon_sites_button = QPushButton(GO_TO_MUON_SITES_TEXT, page)
-        self.go_to_muon_sites_button.setObjectName("overviewActionButton")
+        style_link_button(self.go_to_muon_sites_button)
         self.go_to_muon_sites_button.clicked.connect(
             lambda: self._request_route(MUON_SITES_ROUTE, "", "")
         )
@@ -1357,7 +1358,7 @@ class MuonSitesDialog(StructureViewerDialog):
             button = QPushButton(self.facts_area.widget())
             button.setProperty(_LINK_TEXT_PROPERTY, text)
             button.setAccessibleName(text)
-            button.setObjectName("overviewActionButton")
+            style_link_button(button)
             button.setToolTip("Close the catalogue and open this row on its page.")
             # Choosing sites opens no other page.
             button.setEnabled(self._select is None)

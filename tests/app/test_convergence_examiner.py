@@ -945,6 +945,35 @@ class TestConvergenceExaminerHoverAndPopOut:
         _move_mouse(dialog, force_ax, (300.0 * 400.0) ** 0.5)
         assert dialog._hover_annotation.get_visible() is False
 
+    def test_hover_note_keeps_its_proportion_to_the_axis_labels_when_the_text_size_changes(
+        self, designed_text_scale
+    ) -> None:
+        dialog = ConvergenceExaminerDialog(
+            {
+                300.0: _completed_state(-10.0, 0.30),
+                400.0: _completed_state(-10.01, 0.20),
+                500.0: _completed_state(-10.0105, 0.19),
+            },
+            num_atoms=2,
+        )
+        dialog._run_analysis()
+
+        def proportion() -> float:
+            axes = dialog._figure.axes[0]
+            dialog._hover_annotation = None
+            _move_mouse(dialog, axes, 300.0)
+            return dialog._hover_annotation.get_fontsize() / axes.yaxis.label.get_fontsize()
+
+        before = proportion()
+        # Undone at once: the fixture restores the real function before ``monkeypatch`` would.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(theme_module, "text_scale", lambda: 1.5)
+            theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
+            designed_text_scale.processEvents()
+
+        assert proportion() == pytest.approx(before)
+        dialog.close()
+
     def test_convergence_examiner_plot_colors_follow_active_theme(self, qapp) -> None:
         theme_module.apply_theme(qapp, theme_module.THEME_DARK)
         try:

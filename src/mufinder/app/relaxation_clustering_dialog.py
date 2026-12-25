@@ -38,6 +38,7 @@ from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    SPACING,
     categorical_colour,
     cluster_color_map,
     current_palette,
@@ -516,8 +517,8 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         controls.setObjectName("analysisSliderPanel")
         controls_layout = QGridLayout(controls)
         controls_layout.setContentsMargins(14, 12, 14, 12)
-        controls_layout.setHorizontalSpacing(12)
-        controls_layout.setVerticalSpacing(8)
+        controls_layout.setHorizontalSpacing(SPACING.md)
+        controls_layout.setVerticalSpacing(SPACING.sm)
         controls_layout.addWidget(QLabel("Method", controls), 0, 0)
         controls_layout.addWidget(self._method_combo, 0, 1)
         self._tolerance_label = QLabel("Distance tolerance (Å)", controls)
@@ -567,7 +568,6 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         self._hier_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._hier_toolbar.setMovable(False)
         self._hier_toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
-        self._hier_toolbar.setObjectName("clusteringDendrogramToolbar")
         soprano_layout.addWidget(self._hier_toolbar)
         self._left_frame = PlotFrame(
             self._left_canvas, title="Clustering plot", parent=self._soprano_panel

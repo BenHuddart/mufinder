@@ -1246,10 +1246,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        because no application-wide event filter discovers views.
        Matplotlib axes and legends take the palette through
        ``style_plot_axes`` and ``style_plot_legend``.
-       Feature stylesheets a widget sets on itself come from here too.
-       ``feature_dialog_stylesheet`` takes the palette current when a dialog
-       opens, so it suits dialogs built each time they are opened; the coloured
-       rules of long-lived widgets are sections of the application stylesheet. Painted widgets take their colours from
+       Dialogs and widgets take their coloured rules from sections of the
+       application stylesheet, so they follow a theme change while open. Painted widgets take their colours from
        here (``texture_preview_colors`` for the magnetic texture preview).
        Long-lived item views and modeless dialogs that set explicit foreground
        brushes (``status_brush``, ``muted_text_brush``,

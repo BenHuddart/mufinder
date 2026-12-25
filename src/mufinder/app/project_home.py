@@ -37,6 +37,7 @@ from mufinder.app.theme import (
     make_empty_state_label,
     style_hint_text,
     style_section_title,
+    style_subsection_title,
 )
 from mufinder.app.workflow_table_utils import (
     balance_table_columns,
@@ -180,7 +181,7 @@ class ProjectHomeWidget(QWidget):
         text.setSpacing(SPACING.xs)
         title_row = QHBoxLayout()
         self.stage_title = QLabel(card)
-        self.stage_title.setObjectName("overviewCardTitle")
+        style_subsection_title(self.stage_title)
         title_row.addWidget(self.stage_title)
         self.stage_date = QLabel(card)
         style_hint_text(self.stage_date)

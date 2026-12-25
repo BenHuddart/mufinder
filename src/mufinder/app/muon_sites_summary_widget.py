@@ -41,6 +41,8 @@ from mufinder.app.theme import (
     make_empty_state_label,
     page_margins,
     style_hint_text,
+    style_link_button,
+    style_subsection_title,
 )
 from mufinder.app.workflow_table_utils import (
     balance_table_columns,
@@ -148,12 +150,12 @@ class _ChargeStatePanel(QFrame):
         self._render_signature: object | None = None
 
         self._title = QLabel(_charge_state_title(charge_state), self)
-        self._title.setObjectName("overviewCardTitle")
+        style_subsection_title(self._title)
 
         # Always enabled: deep-links to the pinned workspace when populated, and
         # otherwise routes to the next workflow step for this charge state.
         self._open_button = QPushButton(self._OPEN_EMPTY_TEXT, self)
-        self._open_button.setObjectName("overviewActionButton")
+        style_link_button(self._open_button)
         self._open_button.clicked.connect(self._on_open_clicked)
 
         header_row = QHBoxLayout()

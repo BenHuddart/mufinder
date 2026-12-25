@@ -48,7 +48,6 @@ from mufinder.app.theme import (
     card_margins,
     controls_scroll_area,
     current_palette,
-    feature_dialog_stylesheet,
     form_spacing,
     page_margins,
     scaled_to_text,
@@ -301,7 +300,6 @@ class QBasisDialog(QDialog):
 
         self.setWindowTitle("Edit propagation-vector basis")
         self.resize(clamped_size(self, 620, 260))
-        self.setStyleSheet(feature_dialog_stylesheet())
 
         self._table = create_q_basis_table(editable=True)
         self._table.setAccessibleName("Propagation-vector basis")
@@ -477,7 +475,6 @@ class MagneticComponentDialog(QDialog):
         self._atom_phase_turns: dict[int, float] = (
             dict(component.atom_phase_turns) if component is not None else {}
         )
-        self.setStyleSheet(feature_dialog_stylesheet(include_scroll_area=True))
 
         # Controls are created in top-to-bottom, left-to-right layout order so natural Tab order matches.
         self._kind_combo = QComboBox()
@@ -1672,7 +1669,6 @@ class MagneticComponentDialog(QDialog):
         dialog = QDialog(self)
         dialog.setWindowTitle("Component representation")
         dialog.resize(clamped_size(dialog, 720, 620))
-        dialog.setStyleSheet(feature_dialog_stylesheet())
 
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(page_margins())
@@ -1873,7 +1869,6 @@ class AtomPhaseDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Per-atom phases")
         self.resize(clamped_size(self, 620, 460))
-        self.setStyleSheet(feature_dialog_stylesheet())
         self._atom_indices = tuple(int(index) for index in atom_indices)
 
         self._table = create_workflow_table(

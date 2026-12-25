@@ -39,6 +39,7 @@ from mufinder.app.convergence_display import (
     format_kpoint_grid,
 )
 from mufinder.app.theme import (
+    SPACING,
     form_spacing,
     refresh_widget_style,
     style_hint_text,
@@ -264,7 +265,7 @@ class ProjectDefaultsDialog(QDialog):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(4)
+        grid.setVerticalSpacing(SPACING.xs)
         grid.setColumnStretch(1, 1)
         grid.addWidget(QLabel("XC functional"), 0, 0)
         grid.addWidget(self._xc_combo, 0, 1)

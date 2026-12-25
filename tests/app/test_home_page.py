@@ -38,7 +38,7 @@ def _button(page: HomePage, text: str) -> QPushButton:
 
 
 def test_the_welcome_page_shows_its_three_cards_until_a_project_opens(page: HomePage) -> None:
-    titles = [label.text() for label in page.welcome_page.findChildren(QLabel, "cardTitle")]
+    titles = [label.text() for label in page.welcome_page.findChildren(QLabel, "subsectionTitle")]
 
     assert titles == ["New project", "Open project", "Recent projects"]
     assert page.content_stack.currentWidget() is page.welcome_page
@@ -134,8 +134,8 @@ def test_card_titles_share_a_height_when_one_body_wraps_further(page: HomePage) 
     host.show()
     QApplication.processEvents()
 
-    short_title = short.findChild(QLabel, "cardTitle")
-    tall_title = tall.findChild(QLabel, "cardTitle")
+    short_title = short.findChild(QLabel, "subsectionTitle")
+    tall_title = tall.findChild(QLabel, "subsectionTitle")
 
     assert short.height() == tall.height()
     assert short_title.height() == tall_title.height() == short_title.sizeHint().height()
