@@ -89,8 +89,8 @@ def test_bank_is_drawn_again_only_when_its_look_changes(
 @pytest.mark.parametrize(
     ("saved", "bank", "flurry", "ticked"),
     [
-        (None, 1, 0, "Decorations only"),
-        ("nonsense", 1, 0, "Decorations only"),
+        (None, 1, 1, "Decorations and animation"),
+        ("nonsense", 1, 1, "Decorations and animation"),
         (mod.DECORATIONS_OFF, 0, 0, "Off"),
         (mod.DECORATIONS_STILL, 1, 0, "Decorations only"),
         (mod.DECORATIONS_ANIMATED, 1, 1, "Decorations and animation"),

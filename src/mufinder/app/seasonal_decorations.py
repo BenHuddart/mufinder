@@ -55,10 +55,10 @@ _BANK_DROOP = 6
 
 
 def load_decorations(settings: QSettings) -> str:
-    """Return the saved choice, or ``DECORATIONS_STILL`` when there is none to use."""
+    """Return the saved choice, or ``DECORATIONS_ANIMATED`` when there is none to use."""
 
-    value = str(settings.value(SEASONAL_DECORATIONS_KEY, DECORATIONS_STILL)).strip().lower()
-    return value if value in {choice for choice, _text in _MENU_ENTRIES} else DECORATIONS_STILL
+    value = str(settings.value(SEASONAL_DECORATIONS_KEY, DECORATIONS_ANIMATED)).strip().lower()
+    return value if value in {choice for choice, _text in _MENU_ENTRIES} else DECORATIONS_ANIMATED
 
 
 class SnowBank(QWidget):
