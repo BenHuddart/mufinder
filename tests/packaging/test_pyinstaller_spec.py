@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+import ast
+import importlib
 from pathlib import Path
+import runpy
+
+import pytest
+
+from tests.support.bundled_vtk import BUNDLE_CONTENTS
 
 
 BUNDLED_FONT_ASSETS = [
@@ -70,15 +77,79 @@ def test_pyinstaller_spec_bundles_ase_spacegroup_data() -> None:
     assert 'collect_data_files("ase")' in spec_text
 
 
-def test_pyinstaller_spec_bundles_pyvista_and_vtk_runtime_assets() -> None:
+def test_pyinstaller_spec_bundles_pyvista_and_only_the_vtk_modules_in_use() -> None:
     spec_text = _pyinstaller_spec_text()
 
     assert 'collect_data_files("pyvista")' in spec_text
-    assert 'collect_data_files("vtkmodules")' in spec_text
-    assert 'collect_dynamic_libs("vtkmodules")' in spec_text
-    assert 'collect_submodules("pyvista")' in spec_text
+    assert 'collect_submodules("pyvista", filter=_is_wanted)' in spec_text
     assert 'collect_submodules("pyvistaqt")' in spec_text
-    assert 'collect_submodules("vtkmodules")' in spec_text
+    assert 'contents["VTK_MODULES"]' in spec_text
+    assert 'excludes=list(contents["EXCLUDED_MODULES"])' in spec_text
+    # Either would bring back every VTK library.
+    assert 'collect_submodules("vtkmodules")' not in spec_text
+    assert 'collect_dynamic_libs("vtkmodules")' not in spec_text
+
+
+def test_the_bundle_keeps_what_mufinder_imports() -> None:
+    contents = runpy.run_path(str(BUNDLE_CONTENTS))
+    vtk_modules, excluded = contents["VTK_MODULES"], contents["EXCLUDED_MODULES"]
+    assert list(vtk_modules) == sorted(set(vtk_modules))
+    assert "vtk" in excluded
+
+    imported: set[str] = set()
+    for source in (_repo_root() / "src" / "mufinder").rglob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                imported.add(node.module)
+                imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+
+    used_vtk = {name.split(".")[1] for name in imported if name.startswith("vtkmodules.vtk")}
+    assert used_vtk and used_vtk <= set(vtk_modules)
+    left_out = {
+        name
+        for name in imported
+        if any(name == module or name.startswith(f"{module}.") for module in excluded)
+    }
+    assert left_out == set()
+
+
+def test_tests_refuse_a_vtk_module_left_out_of_the_bundle() -> None:
+    with pytest.raises(ImportError, match="VTK_MODULES"):
+        importlib.import_module("vtkmodules.vtkIOExodus")
+
+
+@pytest.mark.parametrize(
+    ("path", "unused"),
+    [
+        ("PySide6/Qt/plugins/imageformats/libqpdf.so", True),
+        ("PySide6\\plugins\\imageformats\\qpdf.dll", True),
+        ("PySide6/Qt/lib/QtQuick.framework/Versions/A/QtQuick", True),
+        ("PySide6\\Qt6Qml.dll", True),
+        ("PySide6\\translations\\qtbase_de.qm", True),
+        ("PySide6/Qt/plugins/platforms/libqcocoa.dylib", False),
+        ("PySide6\\Qt6Svg.dll", False),
+        ("PySide6/Qt/plugins/imageformats/libqsvg.so", False),
+        ("matplotlib/mpl-data/fonts/pdfcorefonts/Quick.afm", False),
+    ],
+)
+def test_only_unused_parts_of_qt_are_left_out(path: str, unused: bool) -> None:
+    assert runpy.run_path(str(BUNDLE_CONTENTS))["is_unused_qt_file"](path) is unused
+
+
+def test_pyinstaller_spec_bundles_the_vector_formats_of_plots() -> None:
+    spec_text = _pyinstaller_spec_text()
+
+    assert '"matplotlib.backends.backend_pdf"' in spec_text
+    assert '"matplotlib.backends.backend_svg"' in spec_text
+
+
+def test_macos_bundle_has_the_version_and_no_local_symbols() -> None:
+    spec_text = _pyinstaller_spec_text()
+
+    assert "version=app_version" in spec_text
+    assert '["strip", "-x", str(copy)]' in spec_text
 
 
 def test_pyinstaller_spec_bundles_soprano_clustering_modules() -> None:
@@ -115,3 +186,10 @@ def test_windows_installer_uses_application_icon() -> None:
     assert "UninstallDisplayIcon={app}\\mufinder.ico" in iss_text
     assert 'Source: "{#IconFile}"; DestDir: "{app}"; DestName: "mufinder.ico"' in iss_text
     assert 'IconFilename: "{app}\\mufinder.ico"' in iss_text
+
+
+def test_windows_upgrade_removes_the_libraries_of_the_old_version() -> None:
+    iss_text = (_repo_root() / "packaging" / "windows" / "mufinder.iss").read_text(encoding="utf-8")
+
+    assert "[InstallDelete]" in iss_text
+    assert 'Type: filesandordirs; Name: "{app}\\_internal"' in iss_text

@@ -181,12 +181,27 @@ def _parse_arguments(arguments: list[str], *, before_qt: bool = False) -> argpar
         help="workflow page to show once the project is open, by route key: "
         + ", ".join(PAGE_ROUTES),
     )
+    parser.add_argument(
+        "--self-test",
+        metavar="REPORT",
+        type=Path,
+        help="check that this installation is complete, write the outcome to REPORT and exit",
+    )
+    parser.add_argument(
+        "--no-drawing",
+        action="store_true",
+        help="with --self-test, draw nothing, for a computer without OpenGL",
+    )
     if before_qt:
         options, _qt_options = parser.parse_known_args(arguments)
     else:
         options = parser.parse_args(arguments)
     if options.page is not None and options.project is None:
         parser.error("--page needs a project to open")
+    if options.self_test is not None and options.project is not None:
+        parser.error("--self-test opens no project")
+    if options.no_drawing and options.self_test is None:
+        parser.error("--no-drawing needs --self-test")
     return options
 
 
@@ -205,6 +220,17 @@ def _open_project_on_start(window: object, project: Path | None, page: str | Non
             window.show_page(page)
 
     QTimer.singleShot(0, open_requested)
+
+
+def _self_test_on_start(app: QApplication, report: Path, *, draw: bool) -> None:
+    """Run the self-test once the event loop is running, then end with its exit code."""
+
+    def self_test() -> None:
+        from mufinder.app.self_test import run_self_test
+
+        app.exit(run_self_test(report, draw=draw))
+
+    QTimer.singleShot(0, self_test)
 
 
 def _process_events(app: QApplication, *, max_ms: int | None = None) -> None:
@@ -305,9 +331,13 @@ def run() -> int:
     splash.set_progress(100, "Ready")
     _process_events(app, max_ms=10)
     splash.finish(window)
-    _open_project_on_start(window, options.project, options.page)
-    _prompt_for_keyword_catalog(window)
-    _start_pyvista_import()
+    if options.self_test is not None:
+        # Nothing here may wait for an answer, and the self-test imports PyVista itself.
+        _self_test_on_start(app, options.self_test, draw=not options.no_drawing)
+    else:
+        _open_project_on_start(window, options.project, options.page)
+        _prompt_for_keyword_catalog(window)
+        _start_pyvista_import()
     error_hook = _install_unexpected_error_hook(app)
     try:
         code = app.exec()

@@ -14,7 +14,8 @@ badge_icon = None
 icon_size = 128
 text_size = 14
 
-format = "UDZO"
+# LZMA, which macOS 10.15 and later opens; a third smaller than the zlib of UDZO.
+format = "ULMO"
 default_view = "icon-view"
 background = str(background)
 

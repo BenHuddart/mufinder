@@ -1790,6 +1790,11 @@ class AtomicStructureViewer(QWidget):
 
         return self._structure is not None
 
+    def has_drawn_atoms(self) -> bool:
+        """Return whether atoms are drawn in the 3D view, which is built when first shown."""
+
+        return self._pyvista_atom_actor is not None
+
     def has_line_overlays(self) -> bool:
         """Return whether line overlays are shown (loading a structure clears them)."""
 

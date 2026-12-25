@@ -22,6 +22,10 @@ if TYPE_CHECKING:
     from mufinder.app.gui_garbage_collector import GuiGarbageCollector
 
 
+from tests.support.bundled_vtk import import_bundled_vtk_only
+
+import_bundled_vtk_only()
+
 _HARNESS_TEST_PATH = Path(__file__).resolve().with_name("test_agent_harness.py")
 
 
