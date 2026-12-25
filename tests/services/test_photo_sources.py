@@ -97,6 +97,7 @@ def test_what_is_not_shown_as_the_project_has_it_is_not_linked(project) -> None:
     other = replace(host, fractional_positions=[[0.4, 0.4, 0.4]] * len(host.species))
     for scene in (
         _scene(other),
+        _scene(replace(host, species=["Ge"] * len(host.species))),
         _scene(replace(host, lattice_vectors=(1.1 * np.array(host.lattice_vectors)).tolist())),
         _scene(
             Structure(
@@ -108,6 +109,16 @@ def test_what_is_not_shown_as_the_project_has_it_is_not_linked(project) -> None:
         assert linked.sources == ()
         check = PhotoSources(document).check(linked.sources, len(scene.atoms))
         assert (check.state, check.can_update) == (PhotoState.NOT_LINKED, False)
+
+
+def test_a_species_label_is_the_element_it_is_drawn_as(project) -> None:
+    document, host = project
+    host.species = ["Fe:1", "Fe:2", "H:mu"]
+    host.fractional_positions = [[0, 0, 0], [0.5, 0.5, 0.5], [0.25, 0.25, 0.25]]
+    # The structure viewer draws a muon as X.
+    scene = _scene(replace(host, species=["Fe", "Fe", "X"]))
+    linked = PhotoSources(document).linked(scene)
+    assert PhotoSources(document).check(linked.sources).state is PhotoState.CURRENT
 
 
 def test_an_update_moves_the_atoms_and_keeps_the_edits(project) -> None:
