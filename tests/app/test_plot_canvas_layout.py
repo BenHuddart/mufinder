@@ -548,6 +548,25 @@ def test_plot_dialog_keeps_axis_decorations_inside_canvas_on_small_screens(
         dialog.close()
 
 
+def test_square_cell_plot_keeps_its_labels_on_nearly_square_canvases(qapp) -> None:
+    """The cell is drawn square, so the sizes where width or height limits it are the hard ones."""
+
+    dialog = _texture_magnitude_map()
+    try:
+        # Qt holds back a canvas's resizes until it is shown.
+        dialog.show()
+        qapp.processEvents()
+        canvas = dialog._magnitude_canvas
+        for width, height in ((360, 280), (420, 340), (480, 380), (500, 400), (520, 420)):
+            canvas.resize(width, height)
+            assert canvas.figure.bbox.width == width * canvas.devicePixelRatioF()
+            for draw in ("first", "second"):
+                overflow = _decoration_overflow_px(canvas)
+                assert not overflow, f"{width}x{height}, {draw} draw: clipped by {overflow} px"
+    finally:
+        dialog.close()
+
+
 @pytest.mark.parametrize(
     "fractions",
     [_SPREAD_SITE_FRACTIONS, _CHAIN_SITE_FRACTIONS],

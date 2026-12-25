@@ -7,6 +7,8 @@ from dataclasses import asdict
 from html import escape
 
 import numpy as np
+from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.transforms import Bbox
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
@@ -430,6 +432,25 @@ def _beside_square_cell(cell_axis):
     return locate
 
 
+class _SquareCellLayout(ConstrainedLayoutEngine):
+    """Constrained layout that makes room for the labels before it squares the cell.
+
+    Constrained layout measures the labels around the cell as drawn. A squared cell is
+    narrower than its place, so on a nearly square canvas the measured margins come out
+    too small and the labels run off the edge.
+    """
+
+    def execute(self, fig: Figure) -> None:
+        squared = [axes for axes in fig.axes if axes.get_aspect() == 1.0]
+        for axes in squared:
+            axes.set_aspect("auto")
+        try:
+            super().execute(fig)
+        finally:
+            for axes in squared:
+                axes.set_aspect("equal")
+
+
 class CornerHelpGroupBox(QGroupBox):
     """Group box with a help button positioned in the title band."""
 
@@ -630,6 +651,7 @@ class MagneticTextureDialog(QDialog):
         self._magnitude_figure, self._magnitude_canvas = create_plot_canvas(
             figsize=(4.0, 3.6), facecolor=palette.bg_surface, minimum_size=(300, 260)
         )
+        self._magnitude_figure.set_layout_engine(_SquareCellLayout())
         self._magnitude_frame = PlotFrame(
             self._magnitude_canvas, title="Moment magnitude", parent=self
         )
