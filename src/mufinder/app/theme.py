@@ -1841,6 +1841,12 @@ def style_subsection_title(label: QLabel) -> None:
     label.setObjectName("subsectionTitle")
 
 
+def style_field_heading(label: QLabel) -> None:
+    """Tag a label as the heading of a field or a small group of fields inside a group box."""
+
+    label.setObjectName("fieldHeading")
+
+
 def style_hint_text(label: QLabel) -> None:
     """Tag a label as helper hint text for theme-based styling."""
 
@@ -1962,14 +1968,17 @@ def style_inline_help_button(button: QToolButton) -> None:
 INLINE_HELP_ICON_SIZE = 16
 
 
-def style_tab_widget(tabs: QTabWidget) -> None:
+def style_tab_widget(tabs: QTabWidget, *, window_background: bool = False) -> None:
     """Give a tab widget the rounded, accent-marked MuFinder tabs.
 
     The tabs keep their natural width (no stretching across the bar) and long
-    titles are elided rather than clipped.
+    titles are elided rather than clipped. The pages have the card colour;
+    ``window_background`` gives them the window's, for pages that hold cards and
+    structure viewers of their own.
     """
 
     tabs.setObjectName("mufinderTabs")
+    tabs.setProperty("windowBackground", window_background)
     tabs.setDocumentMode(False)
     tabs.tabBar().setExpanding(False)
     tabs.setElideMode(Qt.TextElideMode.ElideRight)
@@ -1979,6 +1988,15 @@ def style_small_checked_tool_button(button: QToolButton) -> None:
     """Tag a small checkable tool button for shared feature-dialog styling."""
 
     button.setObjectName("mufinderCheckedToolButton")
+
+
+def style_icon_button(button: QPushButton) -> None:
+    """Tag a push button that shows its icon alone, so the padding leaves room for it.
+
+    The caller gives the button its size.
+    """
+
+    button.setObjectName("mufinderIconButton")
 
 
 def style_viewer_toggle_button(button: QPushButton) -> None:
@@ -2088,29 +2106,13 @@ def _base_widget_styles(p: MuFinderPalette) -> str:
     """
 
 
-def feature_dialog_stylesheet(
-    *, include_scroll_area: bool = False, emphasised_radio_buttons: bool = False
-) -> str:
+def feature_dialog_stylesheet(*, include_scroll_area: bool = False) -> str:
     """Return the stylesheet a feature dialog sets on itself.
 
-    ``include_scroll_area`` makes scroll areas transparent and borderless;
-    ``emphasised_radio_buttons`` draws radio buttons semibold with room around
-    them, for dialogs whose choices are radio-button option cards.
+    ``include_scroll_area`` makes scroll areas transparent and borderless.
     """
 
     palette = current_palette()
-    radio_buttons = (
-        f"""
-        QRadioButton {{
-            font-weight: 600;
-            spacing: 10px;
-            padding-top: {SPACING.xs}px;
-            padding-bottom: {SPACING.xs}px;
-        }}
-        """
-        if emphasised_radio_buttons
-        else ""
-    )
     scroll_area = (
         """
         QScrollArea {
@@ -2181,7 +2183,6 @@ def feature_dialog_stylesheet(
             border: 1px solid {palette.accent_hover};
         }}
         {scroll_area}
-        {radio_buttons}
         """
 
 
@@ -2255,70 +2256,6 @@ def contrasting_swatch_text_color(fill: QColor) -> QColor:
     return QColor(_SWATCH_DARK_TEXT if luminance > 0.62 else _SWATCH_LIGHT_TEXT)
 
 
-def uep_analysis_tabs_stylesheet() -> str:
-    """Return the stylesheet for the UEP analysis window's top-level tabs."""
-
-    palette = current_palette()
-    return f"""
-            QTabWidget#uepAnalysisTabs::pane {{
-                border: 1px solid {palette.border};
-                border-radius: 14px;
-                top: -1px;
-                background: {palette.bg_surface};
-                margin-top: 0px;
-            }}
-            QTabWidget#uepAnalysisTabs QTabBar::tab {{
-                background: {palette.bg_surface_alt};
-                color: {palette.text_muted};
-                border: 1px solid {palette.border};
-                border-bottom: none;
-                border-top-left-radius: 12px;
-                border-top-right-radius: 12px;
-                padding: 10px 18px;
-                margin-right: 6px;
-                min-width: 148px;
-                font-family: "{body_font_family()}";
-                font-weight: 700;
-            }}
-            QTabWidget#uepAnalysisTabs QTabBar::tab:selected {{
-                background: {palette.bg_surface};
-                color: {palette.text_primary};
-                border-color: {palette.accent};
-            }}
-            QTabWidget#uepAnalysisTabs QTabBar::tab:hover:!selected {{
-                background: {palette.bg_surface};
-                color: {palette.text_primary};
-            }}
-            """
-
-
-def uep_isosurface_layer_button_stylesheet() -> str:
-    """Return the stylesheet for the UEP isosurface '+' and '−' layer buttons."""
-
-    palette = current_palette()
-    return (
-        "QPushButton#uepIsosurfaceLayerButton {"
-        "border: 1px solid rgba(0, 0, 0, 0.14);"
-        f"background: {palette.bg_surface_alt};"
-        f"color: {palette.text_primary};"
-        "border-radius: 7px;"
-        "font-size: 15px;"
-        "font-weight: 700;"
-        "padding: 0px;"
-        "}"
-        "QPushButton#uepIsosurfaceLayerButton:hover:!disabled {"
-        f"border-color: {palette.accent};"
-        "}"
-        "QPushButton#uepIsosurfaceLayerButton:pressed:!disabled {"
-        f"background: {palette.bg_surface};"
-        "}"
-        "QPushButton#uepIsosurfaceLayerButton:disabled {"
-        f"color: {palette.text_disabled};"
-        f"background: {palette.bg_surface};"
-        "}"
-    )
-
-
 def uep_color_swatch_stylesheet(color: str) -> str:
     """Return the stylesheet for a round colour swatch in the UEP viewer legend."""
 
@@ -2332,98 +2269,6 @@ def uep_color_button_stylesheet(color: str) -> str:
         "min-width: 64px; "
         f"border: 1px solid rgba(0, 0, 0, 0.14); background: {color}; "
         f"color: {_SWATCH_LIGHT_TEXT};"
-    )
-
-
-def uep_slice_plane_dialog_stylesheet() -> str:
-    """Return the stylesheet for the UEP Add Slice Plane dialog."""
-
-    palette = current_palette()
-    return (
-        "QDialog {"
-        f"background: {palette.bg_primary};"
-        "}"
-        "QGroupBox {"
-        f"background: {palette.bg_surface};"
-        f"border: 1px solid {palette.border};"
-        "border-radius: 16px;"
-        "margin-top: 14px;"
-        "padding-top: 16px;"
-        "font-weight: 700;"
-        f"color: {palette.text_primary};"
-        "}"
-        "QGroupBox::title {"
-        "subcontrol-origin: margin;"
-        "left: 14px;"
-        "padding: 0 8px;"
-        f"color: {palette.text_primary};"
-        "}"
-        "QFrame#slicePlaneMethodCard {"
-        f"background: {palette.bg_surface_alt};"
-        f"border: 1px solid {palette.border};"
-        "border-radius: 14px;"
-        "}"
-        'QFrame#slicePlaneMethodCard[selected="true"] {'
-        f"background: {palette.bg_surface};"
-        f"border: 1px solid {palette.accent};"
-        "}"
-        'QFrame#slicePlaneMethodCard[unavailable="true"] {'
-        f"background: {palette.bg_primary};"
-        f"border: 1px solid {palette.border};"
-        "}"
-        "QRadioButton {"
-        "background: transparent;"
-        "font-size: 15px;"
-        "font-weight: 600;"
-        f"color: {palette.text_primary};"
-        "spacing: 10px;"
-        "padding-top: 4px;"
-        "padding-bottom: 4px;"
-        "min-height: 28px;"
-        "}"
-        "QRadioButton::indicator {"
-        "width: 16px;"
-        "height: 16px;"
-        "border-radius: 8px;"
-        f"border: 1px solid {palette.border};"
-        f"background: {palette.bg_surface};"
-        "}"
-        "QRadioButton::indicator:checked {"
-        f"background: {palette.accent};"
-        f"border: 1px solid {palette.accent_pressed};"
-        "}"
-        "QRadioButton::indicator:disabled {"
-        f"background: {palette.bg_surface_alt};"
-        f"border: 1px solid {palette.border};"
-        "}"
-        "QLabel#slicePlaneFieldHeading {"
-        "background: transparent;"
-        f"color: {palette.text_primary};"
-        "font-weight: 700;"
-        "}"
-        "QLabel#slicePlaneFieldHint {"
-        "background: transparent;"
-        "}"
-        "QWidget#slicePlaneGeometryBlock {"
-        "background: transparent;"
-        "}"
-        "QWidget#slicePlaneTripleInput {"
-        "background: transparent;"
-        "}"
-        "QPushButton {"
-        "padding: 8px 16px;"
-        "border-radius: 12px;"
-        f"border: 1px solid {palette.border};"
-        f"background: {palette.bg_surface_alt};"
-        f"color: {palette.text_primary};"
-        "font-weight: 600;"
-        "}"
-        "QPushButton:hover {"
-        f"background: {palette.bg_surface};"
-        "}"
-        "QPushButton:pressed {"
-        f"background: {palette.bg_primary};"
-        "}"
     )
 
 
@@ -3013,6 +2858,11 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         color: {p.text_primary};
         border-color: {p.accent};
     }}
+    QTabWidget#mufinderTabs[windowBackground="true"]::pane,
+    QTabWidget#mufinderTabs[windowBackground="true"] > QStackedWidget > QWidget,
+    QTabWidget#mufinderTabs[windowBackground="true"] QTabBar::tab:selected {{
+        background: {p.bg_primary};
+    }}
     QTabWidget#mufinderTabs QTabBar::tab:hover:!selected,
     QTabWidget#jobTableTabs QTabBar::tab:hover:!selected,
     QTabWidget#analysisWorkspaceTabs QTabBar::tab:hover:!selected,
@@ -3293,6 +3143,10 @@ def _button_styles(p: MuFinderPalette) -> str:
     QCheckBox#rowCheckBox[multiRowTarget="true"]::indicator {{
         border: 2px solid {p.text_primary};
     }}
+    QPushButton#mufinderIconButton {{
+        padding: 0px;
+        min-height: 0px;
+    }}
     QPushButton#overviewActionButton {{
         border-color: {p.accent};
         background: {p.bg_surface};
@@ -3405,6 +3259,10 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
         font-family: "{heading_font}";
         color: {p.text_primary};
     }}
+    QLabel#fieldHeading {{
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
     QLabel#hintText {{
         font-size: {t.caption}px;
         color: {p.text_muted};
@@ -3464,27 +3322,10 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
         color: {p.text_muted};
         font-size: {t.body}px;
     }}
-    QLabel#uepIsosurfacePanelTitle {{
-        color: {p.text_primary};
-        font-size: {t.emphasis}px;
-        font-weight: 700;
-        font-family: "{heading_font}";
-    }}
     QLabel#uepIsosurfaceMinorLabel {{
         color: {p.text_muted};
         font-size: {t.caption}px;
         font-weight: 600;
-    }}
-    QLabel#uepIsosurfaceLegendTitle {{
-        color: {p.text_primary};
-        font-size: {t.emphasis}px;
-        font-weight: 700;
-        font-family: "{heading_font}";
-    }}
-    QLabel#uepIsosurfaceRangeValue {{
-        color: {p.text_primary};
-        font-size: {t.body}px;
-        font-weight: 500;
     }}
     QLabel#uepIsosurfaceBound {{
         color: {p.text_muted};
@@ -3657,6 +3498,10 @@ def _card_and_menu_styles(p: MuFinderPalette) -> str:
     QFrame#mufinderOptionCard[unavailable="true"] {{
         border-color: {p.border};
         background: {p.bg_primary};
+    }}
+    QFrame#mufinderOptionCard QRadioButton {{
+        font-weight: 600;
+        spacing: {SPACING.sm}px;
     }}
     QWidget#mufinderInlineGroup,
     QWidget#mufinderInlineGroup QLabel {{
