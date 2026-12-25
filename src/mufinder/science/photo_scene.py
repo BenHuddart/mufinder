@@ -145,6 +145,8 @@ def _bonds(
         if pair_of(one.key, other.key) in edits.hidden_bonds:
             continue
         style = edits.bonds.get(pair_of(one.group, other.group), BondStyle())
+        if not style.shown:
+            continue
         bonds.append(
             PhotoBond(
                 first=first,

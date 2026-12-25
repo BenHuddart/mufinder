@@ -176,15 +176,17 @@ class AtomStyle:
 
 @dataclass(frozen=True, slots=True)
 class BondStyle:
-    """How the bonds between two groups are drawn, and how long they may be.
+    """Whether and how the bonds between two groups are drawn, and how long they may be.
 
     ``None`` leaves the radius to follow the atoms', the colour split between the two
-    atoms', and the length to their covalent radii.
+    atoms', and the length to their covalent radii. Bonds not ``shown`` still count for
+    what lies across the boundary.
     """
 
     radius: float | None = None
     color: Vector | None = None
     longest: float | None = None
+    shown: bool = True
 
 
 @dataclass(frozen=True, slots=True)

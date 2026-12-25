@@ -60,7 +60,8 @@ cell if that has more; atoms that bonds bring in from outside it are not counted
   Atoms whose bonds go on through the whole crystal, as in a framework or a metal, have
   no molecule to complete: they stop at the boundary, and a note names them.
 
-The bonds are those of the ``Bonds`` styles, whether or not bonds are shown. When the
+The bonds are those of the ``Bonds`` styles, whether or not bonds are shown: hiding all of
+them, or those of one pair of species, neither adds nor removes atoms. When the
 boundary changes, the structure keeps filling the same share of the page.
 
 Undistorted positions
@@ -160,8 +161,9 @@ The ``Structure`` tab beside the page sets how the figure is drawn:
 - ``Atoms`` sets the radius, colour and opacity of a species, of the muons or markers
   that look alike, or of the selected atoms. An atom's own style goes before its
   species'. ``Select all`` selects every atom of the kind chosen that is shown.
-- ``Bonds`` sets, for each pair of species, the radius, the colour and the longest
-  bond. A bond is coloured half by each atom, or in one colour with ``Split between the
+- ``Bonds`` lists each pair of species. Untick a pair to leave its bonds out of the figure,
+  and choose one to set its radius, colour and longest bond. Selecting a bond in the figure
+  chooses its pair. The ``Bonds`` button above the page shows or hides all of them. A bond is coloured half by each atom, or in one colour with ``Split between the
   atoms`` off. With ``Automatic`` on, atoms bond by their covalent radii.
 - ``Cell`` sets the width and colour of the unit-cell outline, 0.5 pt wide at first.
 - ``Finish`` is matt, or glossy with a highlight on every atom and bond.
@@ -223,7 +225,8 @@ Hiding atoms and bonds
 of the figure; a hidden atom takes its bonds with it. The structure in the project is
 not changed. Each image of an atom in another cell is hidden or styled by itself, and
 listed with that cell, as in ``#2 Co (1, 0, 0)``. ``Hidden`` lists what is left out: ``Show`` brings back the entries
-chosen, and ``Show all`` every one.
+chosen, and ``Show all`` every one. To hide every bond between two species, untick their
+pair under ``Bonds`` instead (`Styles`_).
 
 ``Undo`` and ``Redo`` step through every change to how the figure is drawn and to its text,
 the ``Cell``, ``Bonds`` and ``Legend`` buttons included. The view, the page and the axes are not part of these steps.

@@ -37,7 +37,7 @@ _RED = (1.0, 0.0, 0.0)
 _EDITS = PhotoEdits(
     groups={"Fe": AtomStyle(radius=0.4), "O, undistorted": AtomStyle(opacity=0.5)},
     atoms={_FAR: AtomStyle(color=_RED)},
-    bonds={("Fe", "O"): BondStyle(0.1, _RED, 2.5)},
+    bonds={("Fe", "O"): BondStyle(0.1, _RED, 2.5, False)},
     hidden_atoms=frozenset({_FE, _FAR}),
     hidden_bonds=frozenset({pair_of(_FE, _FAR)}),
     boundary=((-0.5, 1.5), (0.0, 1.0), (0.0, 2.0)),
@@ -89,11 +89,11 @@ def test_a_figure_comes_back_as_it_was() -> None:
 
 def test_a_part_not_written_takes_its_default_and_one_not_known_is_left_out() -> None:
     payload = figure_to_dict(photo_figure())
-    payload["edits"] = {"glossy": True, "later": 1}
+    payload["edits"] = {"glossy": True, "later": 1, "bonds": [[["Fe", "O"], {"radius": 0.1}]]}
     payload["later"] = {}
     del payload["show_axes"]
     figure = figure_from_dict(payload)
-    assert figure.edits == PhotoEdits(glossy=True)
+    assert figure.edits == PhotoEdits(glossy=True, bonds={("Fe", "O"): BondStyle(radius=0.1)})
     assert figure.show_axes
 
 

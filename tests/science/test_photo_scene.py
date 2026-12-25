@@ -113,6 +113,21 @@ def test_bond_styles_set_the_radius_colour_and_longest_length_of_a_pair() -> Non
     shorter = {("H", "O"): BondStyle(longest=0.9)}
     assert _joined(drawing(_WATER, replace(_BONDED, bonds=shorter))) == []
 
+    hidden = {("H", "H"): style, ("H", "O"): BondStyle(shown=False)}
+    assert _joined(drawing(_WATER, replace(_BONDED, bonds=hidden))) == [(2, 3)]
+
+
+@pytest.mark.parametrize("across", ["stop", "neighbours", "molecules"])
+def test_bonds_not_shown_still_bring_in_atoms_across_the_boundary(across) -> None:
+    ends = (_atom("O", (0.3, 2.0, 2.0)), _atom("H", (3.6, 2.0, 2.0)))
+    edits = replace(_BONDED, across=across)
+    shown = drawing(PhotoScene(ends, _CUBE), edits)
+    hidden = drawing(
+        PhotoScene(ends, _CUBE), replace(edits, bonds={("H", "O"): BondStyle(shown=False)})
+    )
+    assert bool(shown.bonds) == (across != "stop")
+    assert (hidden.atoms, hidden.bonds) == (shown.atoms, ())
+
 
 def test_hidden_atoms_take_their_bonds_with_them() -> None:
     oxygen, hydrogen, other = (_WATER.atoms[row].key for row in (1, 2, 3))
