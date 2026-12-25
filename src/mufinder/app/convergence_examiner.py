@@ -246,8 +246,16 @@ class ConvergenceExaminerDialog(QDialog):
 
         self._build_layout()
         # As short as the header, the results and the plot's minimum allow, at any text size;
-        # at the minimum width the list of differing parameters wraps to the most lines.
+        # at the minimum width the list of differing parameters wraps to the most lines. The
+        # adopt button is measured with the widest value it is likely to name.
+        neutral_text = self._adopt_button.text()
+        self._adopt_button.setText(
+            "Set 0000.0000 eV as project default cutoff"
+            if self._sweep_kind == "cutoff"
+            else "Set 0000 k-points as project default k-point grid"
+        )
         needed = self.layout().minimumSize()
+        self._adopt_button.setText(neutral_text)
         width = max(880, needed.width())
         self.setMinimumSize(width, needed.height() + self._difference_lines_height(width))
         self._connect_signals()

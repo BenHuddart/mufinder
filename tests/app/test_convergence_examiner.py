@@ -812,7 +812,7 @@ class TestConvergenceExaminerLegendsAndLayout:
     def test_convergence_examiner_opened_wide_and_shrunk_shows_the_whole_plot_and_buttons(
         self, qapp, monkeypatch, light_theme_at_text_scale
     ) -> None:
-        # On a desktop-sized screen the dialog opens at 1080 wide; shrunk to its
+        # On a desktop-sized screen the dialog opens at least 1080 wide; shrunk to its
         # minimum, nothing is clipped.
         monkeypatch.setattr(
             screen_utils, "_available_geometry", lambda widget: QRect(0, 0, 1920, 1080)
@@ -821,7 +821,7 @@ class TestConvergenceExaminerLegendsAndLayout:
         try:
             dialog.show()
             _settle(qapp)
-            assert dialog.width() == 1080
+            assert dialog.width() == max(1080, dialog.minimumWidth())
             dialog.resize(100, 100)
             _settle(qapp)
             _ensure_drawn(dialog)
@@ -1337,8 +1337,11 @@ class TestConvergenceExaminerAnalysisAndDifferences:
         finally:
             dialog.close()
 
+    @pytest.mark.parametrize(
+        "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+    )
     def test_convergence_examiner_actions_sit_beside_the_title_at_the_minimum_width(
-        self, qapp, designed_text_scale
+        self, qapp, light_theme_at_text_scale
     ) -> None:
         dialog = _kpoint_dialog()
         try:
@@ -1354,6 +1357,8 @@ class TestConvergenceExaminerAnalysisAndDifferences:
             assert title.right() < buttons[0].left()
             assert buttons[0].right() < buttons[1].left() < buttons[1].right() < buttons[2].left()
             assert all(button.bottom() < fields.top() for button in buttons)
+            for button in (dialog._run_button, dialog._adopt_button, dialog._close_button):
+                assert button.width() >= button.sizeHint().width(), button.text()
             assert all(dialog.rect().contains(button) for button in buttons)
         finally:
             dialog.close()
