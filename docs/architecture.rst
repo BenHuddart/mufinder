@@ -1050,6 +1050,14 @@ method may be defined by two of these modules, and a pinned count may only fall.
        clipped while the tray needs its room without changing the window's
        minimum size. The main window builds it and wires it; it holds no
        other logic for the tray.
+   * - ``mufinder.app.seasonal_decorations``
+     - The release season's decorations (``SeasonalDecorations``) and their
+       ``View`` submenu: ``SnowBank``, one cached pixmap along the dashboard
+       dock's top edge, and ``SnowFlurry``, which redraws only around its flakes
+       and ends after ``FLURRY_SECONDS``, because falling snow makes Qt redraw
+       every widget under it. Both lie over the window outside its layouts and
+       let the mouse through. The season is ``mufinder.release_season``, stamped
+       in each version-bump commit, never the user's clock.
    * - ``mufinder.app.settings_values``
      - Reading application settings that ``QSettings`` may hand back as text:
        ``read_bool_setting``, used wherever a saved flag is read.

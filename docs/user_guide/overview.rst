@@ -70,6 +70,12 @@ Application shell
 - ``View > Appearance`` switches between ``Light``, ``Dark`` and ``System``
   themes. MuFinder bundles its own fonts, icons and control styling, so it looks
   the same on macOS, Windows and Linux.
+- ``View > Seasonal decorations`` appears in winter releases, which lay snow
+  along the top of the ``Job Dashboard``. ``Decorations and animation`` also lets
+  snow fall for the first two seconds after a project opens, and ``Off`` removes
+  both. The season is that of the release (December to February is winter), not
+  of today's date, so snow in summer means a newer version of MuFinder is
+  probably available.
 - The ``Help`` menu opens the documentation site (``User guide``) and shows the
   installed version with links to the documentation and source code
   (``About MuFinder``).

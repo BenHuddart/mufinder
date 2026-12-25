@@ -1,0 +1,159 @@
+"""The winter decorations: the snow bank, the flurry and the menu that chooses them."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtWidgets import QApplication, QDockWidget, QMainWindow, QMenu, QWidget
+import pytest
+
+from mufinder.app import seasonal_decorations as mod
+from mufinder.app.seasonal_decorations import SeasonalDecorations, SnowBank, SnowFlurry
+from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme
+from mufinder.settings import application_settings
+from tests.support.qt import pump_until, shown_text
+
+
+@pytest.fixture
+def window(restore_app_theme: QApplication) -> Iterator[QMainWindow]:
+    apply_theme(restore_app_theme, THEME_LIGHT)
+    window = QMainWindow()
+    window.setCentralWidget(QWidget())
+    dock = QDockWidget("Jobs", window)
+    dock.setWidget(QWidget())
+    window.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
+    window.resize(600, 400)
+    window.show()
+    QApplication.processEvents()
+    yield window
+    window.close()
+
+
+def _decorations(window: QMainWindow, season: str = "winter") -> SeasonalDecorations:
+    dock = window.findChild(QDockWidget)
+    return SeasonalDecorations(window, dock, application_settings(), season=season)
+
+
+def _shown(window: QMainWindow, kind: type[QWidget]) -> list[QWidget]:
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    return [widget for widget in window.findChildren(kind) if widget.isVisible()]
+
+
+def _menu_texts(decorations: SeasonalDecorations) -> dict[str, bool]:
+    view = QMenu()
+    decorations.add_menu(view)
+    menus = view.findChildren(QMenu)
+    return {shown_text(a.text()): a.isChecked() for menu in menus for a in menu.actions()}
+
+
+def test_bank_stays_on_the_dock_edge_and_lets_the_mouse_through(window: QMainWindow) -> None:
+    _decorations(window)
+    dock = window.findChild(QDockWidget)
+    (bank,) = _shown(window, SnowBank)
+
+    for height in (120, 200):
+        window.resizeDocks([dock], [height], Qt.Orientation.Vertical)
+        window.resize(window.width() + 50, window.height())
+        QApplication.processEvents()
+        assert bank.geometry().top() < dock.geometry().top() < bank.geometry().bottom()
+        assert bank.width() == dock.width()
+    on_edge = QPoint(dock.width() // 2, dock.geometry().top() + 2)
+    assert window.childAt(on_edge) is not bank
+
+    dock.hide()
+    assert not bank.isVisible()
+    dock.show()
+    assert bank.isVisible()
+
+
+def test_bank_is_drawn_again_only_when_its_look_changes(
+    window: QMainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawn: list[int] = []
+    draw = mod._bank_pixmap
+    monkeypatch.setattr(
+        mod, "_bank_pixmap", lambda width, scale: drawn.append(width) or draw(width, scale)
+    )
+    _decorations(window)
+    (bank,) = _shown(window, SnowBank)
+    light = bank.grab().toImage()
+    bank.grab()
+    assert len(drawn) == 1
+
+    apply_theme(QApplication.instance(), THEME_DARK)
+    assert bank.grab().toImage() != light
+    assert len(drawn) == 2
+
+
+@pytest.mark.parametrize(
+    ("saved", "bank", "flurry", "ticked"),
+    [
+        (None, 1, 0, "Decorations only"),
+        ("nonsense", 1, 0, "Decorations only"),
+        (mod.DECORATIONS_OFF, 0, 0, "Off"),
+        (mod.DECORATIONS_STILL, 1, 0, "Decorations only"),
+        (mod.DECORATIONS_ANIMATED, 1, 1, "Decorations and animation"),
+    ],
+)
+def test_saved_choice_decides_what_shows(
+    window: QMainWindow, saved: str | None, bank: int, flurry: int, ticked: str
+) -> None:
+    if saved is not None:
+        application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, saved)
+    decorations = _decorations(window)
+    decorations.play_flurry()
+
+    assert len(_shown(window, SnowBank)) == bank
+    assert len(_shown(window, SnowFlurry)) == flurry
+    assert [text for text, checked in _menu_texts(decorations).items() if checked] == [ticked]
+
+
+def test_choosing_shows_at_once_and_is_saved(window: QMainWindow) -> None:
+    decorations = _decorations(window)
+
+    for choice, bank, flurry in (
+        (mod.DECORATIONS_ANIMATED, 1, 1),
+        (mod.DECORATIONS_OFF, 0, 0),
+        (mod.DECORATIONS_STILL, 1, 0),
+    ):
+        decorations.choose(choice)
+        assert len(_shown(window, SnowBank)) == bank
+        assert len(_shown(window, SnowFlurry)) == flurry
+        assert mod.load_decorations(application_settings()) == choice
+
+
+def test_flurry_ends_by_itself_and_can_play_again(
+    window: QMainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mod, "FLURRY_SECONDS", 0.1)
+    application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
+    decorations = _decorations(window)
+
+    for _ in range(2):
+        decorations.play_flurry()
+        decorations.play_flurry()
+        (flurry,) = _shown(window, SnowFlurry)
+        assert flurry.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        assert pump_until(lambda: not _shown(window, SnowFlurry))
+        assert not window.findChildren(SnowFlurry)
+
+
+def test_flurry_does_not_play_in_a_hidden_window(window: QMainWindow) -> None:
+    application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
+    decorations = _decorations(window)
+    window.hide()
+    decorations.play_flurry()
+
+    assert not window.findChildren(SnowFlurry)
+
+
+@pytest.mark.parametrize("season", ["spring", "summer", "autumn"])
+def test_other_seasons_have_no_decorations_and_no_menu(window: QMainWindow, season: str) -> None:
+    application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
+    decorations = _decorations(window, season)
+    decorations.play_flurry()
+
+    assert not _shown(window, SnowBank)
+    assert not _shown(window, SnowFlurry)
+    assert not _menu_texts(decorations)

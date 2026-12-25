@@ -103,11 +103,13 @@ allow_zero_version = true
 commit_parser = "conventional"
 tag_format = "v{version}"
 version_toml = ["pyproject.toml:project.version"]
+# Stamp the season whose decorations the version shows (mufinder.release_season).
 # Re-lock after the version bump so the release commit carries a uv.lock that
 # matches pyproject.toml; CI's `uv sync --locked` rejects a stale lock.
 build_command = """
 uv lock --upgrade-package "$PACKAGE_NAME"
-git add uv.lock
+uv run --no-project python scripts/stamp_release_season.py
+git add uv.lock src/mufinder/release_season.py
 """
 
 [tool.semantic_release.branches.main]

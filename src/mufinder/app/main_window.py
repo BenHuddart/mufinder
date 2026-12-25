@@ -120,6 +120,7 @@ from mufinder.app.screen_utils import clamp_to_screen, clamped_size
 from mufinder.app.supercell_dialog import SupercellEditorDialog, run_supercell_editor
 from mufinder.app.viewer_dialog import consume_viewer_dialog
 from mufinder.app.workflow_row_widget import RowTableWidget
+from mufinder.app.seasonal_decorations import SeasonalDecorations
 from mufinder.app.theme import (
     THEME_DARK,
     THEME_LIGHT,
@@ -613,6 +614,7 @@ class MainWindow(QMainWindow):
 
         self._job_tray = JobDashboardTray(self, self._job_dashboard, self._page_area)
         self._jobs_dock = self._job_tray.dock
+        self._seasonal_decorations = SeasonalDecorations(self, self._jobs_dock, self._settings)
         self._build_menu()
         # After the File menu's own connection, so Open Recent is rebuilt first.
         self._recent_projects.changed.connect(self._home_page.refresh_recent_projects)
@@ -912,31 +914,19 @@ class MainWindow(QMainWindow):
         appearance_group = QActionGroup(self)
         appearance_group.setExclusive(True)
 
-        light_action = appearance_menu.addAction(icon("appearance_light"), "&Light")
-        light_action.setCheckable(True)
-        light_action.triggered.connect(
-            lambda _checked=False: self._set_appearance_mode(THEME_LIGHT)
-        )
-        appearance_group.addAction(light_action)
-
-        dark_action = appearance_menu.addAction(icon("appearance_dark"), "&Dark")
-        dark_action.setCheckable(True)
-        dark_action.triggered.connect(lambda _checked=False: self._set_appearance_mode(THEME_DARK))
-        appearance_group.addAction(dark_action)
-
-        system_action = appearance_menu.addAction(icon("appearance_system"), "&System")
-        system_action.setCheckable(True)
-        system_action.triggered.connect(
-            lambda _checked=False: self._set_appearance_mode(THEME_SYSTEM)
-        )
-        appearance_group.addAction(system_action)
-
-        if self._appearance_mode == THEME_DARK:
-            dark_action.setChecked(True)
-        elif self._appearance_mode == THEME_LIGHT:
-            light_action.setChecked(True)
-        else:
-            system_action.setChecked(True)
+        for mode, icon_name, text in (
+            (THEME_LIGHT, "appearance_light", "&Light"),
+            (THEME_DARK, "appearance_dark", "&Dark"),
+            (THEME_SYSTEM, "appearance_system", "&System"),
+        ):
+            action = appearance_menu.addAction(icon(icon_name), text)
+            action.setCheckable(True)
+            action.setChecked(mode == self._appearance_mode)
+            action.triggered.connect(
+                lambda _checked=False, mode=mode: self._set_appearance_mode(mode)
+            )
+            appearance_group.addAction(action)
+        self._seasonal_decorations.add_menu(view_menu)
 
         help_menu = self.menuBar().addMenu("&Help")
         user_guide_action = help_menu.addAction("&User guide")
@@ -1199,6 +1189,7 @@ class MainWindow(QMainWindow):
         # First, so a project is reachable even if a refresh below fails, and the
         # jobs table is measured in view rather than over all its rows.
         self._sync_project_panels()
+        self._seasonal_decorations.play_flurry()
         trace = PerfTrace(label="project change refresh", logger=_LOG)
         # Several steps below cascade into the Relaxation Analysis page (the
         # jobs table, the muon relaxation form restore, the explicit calls).
