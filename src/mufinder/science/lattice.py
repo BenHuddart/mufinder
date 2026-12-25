@@ -568,6 +568,29 @@ def nearest_image_within(
     return within
 
 
+def matching_atom_order(
+    species: Sequence[str],
+    positions: Sequence[Sequence[float]],
+    of_species: Sequence[str],
+    of_positions: Sequence[Sequence[float]],
+    lattice_vectors: Sequence[Sequence[float]],
+    tolerance: float,
+) -> list[int] | None:
+    """Return, for each of the ``of`` atoms, the index of the same atom in the first list.
+
+    Positions are fractional in the one cell, ``tolerance`` is in Angstrom and a species
+    is compared as given. ``None`` unless the two lists pair off one to one.
+    """
+
+    if len(species) != len(of_species):
+        return None
+    same = nearest_image_within(of_positions, positions, lattice_vectors, tolerance)
+    same &= np.asarray(of_species)[:, None] == np.asarray(species)[None, :]
+    if not (np.all(same.sum(axis=0) == 1) and np.all(same.sum(axis=1) == 1)):
+        return None
+    return [int(index) for index in same.argmax(axis=1)]
+
+
 def nearest_image_delta_matrix(
     left: Sequence[Sequence[float]] | np.ndarray,
     right: Sequence[Sequence[float]] | np.ndarray,

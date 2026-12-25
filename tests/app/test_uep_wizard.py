@@ -10,6 +10,7 @@ import threading
 import time
 
 from mufinder.persistence.codec import to_jsonable
+from mufinder.services.photo_sources import PhotoSources
 from mufinder.services.project_service import ProjectService
 from mufinder.services.uep_results import (
     UEP_ANALYSIS_STATES_KEY,
@@ -47,6 +48,7 @@ from mufinder.app.uep_wizard import (
     UepAnalysisDialog,
     _AddSlicePlaneDialog,
     _EditSlicePlaneDialog,
+    _ManagedViewerMuonState,
     _SlicePlaneState,
 )
 from mufinder.app.atomic_structure_viewer import (
@@ -461,6 +463,57 @@ class TestUepWizardDialogSlicePlanesAndMuons:
         assert asked == [(dialog, "Remove slice plane", "Remove plane 2?", "Remove plane")]
         assert deleted == ([True] if confirmed else [])
         assert dialog.result() == (2 if confirmed else 0)
+        dialog.close()
+
+    def test_photos_are_linked_to_the_source_structure(self, qapp) -> None:
+        # The atoms of Si2.castep, listed the other way round, as CASTEP's output
+        # does for a structure whose species are interleaved.
+        structure = Structure(
+            id=uuid4(),
+            label="Source host",
+            lattice_vectors=[
+                [2.6954645, 2.6954645, 0.0],
+                [2.6954645, 0.0, 2.6954645],
+                [0.0, 2.6954645, 2.6954645],
+            ],
+            species=["Si", "Si"],
+            fractional_positions=[[0.25, 0.25, 0.25], [0.0, 0.0, 0.0]],
+        )
+        dialog = UepAnalysisDialog(
+            source_job_label="uep_source_row1",
+            source_structure_id=str(structure.id),
+            source_structure=structure,
+            den_fmt_path=_fixture_path("Si2.den_fmt"),
+            castep_path=_fixture_path("Si2.castep"),
+            cell_path=_fixture_path("Si2.cell"),
+        )
+        sources = PhotoSources(SimpleNamespace(structures={structure.id: structure}))
+        dialog._tabs.setCurrentWidget(dialog._potential_tab)
+        dialog._viewer_muons = [
+            _ManagedViewerMuonState(
+                key="muon",
+                label="Muon",
+                source_label="Manual",
+                source_kind="custom",
+                fractional_position=(0.5, 0.5, 0.5),
+                cartesian_position_ang=(0.0, 0.0, 0.0),
+            )
+        ]
+        dialog._sync_potential_viewer()
+
+        for viewer, atom_count in ((dialog._batch_viewer, 2), (dialog._potential_viewer, 3)):
+            scene = sources.linked(viewer.photo_scene())
+            (source,) = scene.sources
+            assert (source.kind, source.id) == ("structure", str(structure.id))
+            assert source.atoms == tuple(atom.key.name for atom in scene.atoms[:2])
+            assert len(scene.atoms) == atom_count
+
+        # Other elements at the same places are another structure.
+        structure.species = ["Ge", "Ge"]
+        structure.fractional_positions = [[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]]
+        dialog._viewer_host_structure = dialog._build_viewer_host_structure()
+        dialog._clear_batch_results()
+        assert sources.linked(dialog._batch_viewer.photo_scene()).sources == ()
         dialog.close()
 
     def test_uep_wizard_has_no_direct_promotion_workflow(self, qapp) -> None:
@@ -1915,8 +1968,10 @@ class TestUepWizardIsosurfacesViewerAndExport:
 
         viewer_structure = dialog._build_viewer_host_structure()
 
-        assert viewer_structure.species == ["F", "F", "Co", "Co"]
-        assert viewer_structure.properties["atomic_spins"] == pytest.approx([0.0, 0.0, 1.0, -1.0])
+        # In the project structure's order, each spin with its atom.
+        assert viewer_structure.species == ["Co", "Co", "F", "F"]
+        assert viewer_structure.fractional_positions == source_structure.fractional_positions
+        assert viewer_structure.properties["atomic_spins"] == pytest.approx([1.0, -1.0, 0.0, 0.0])
 
     def test_uep_wizard_viewer_aligns_project_spins_across_periodic_cell_boundaries(
         self, qapp
