@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QColorDialog
+from PySide6.QtWidgets import QApplication, QColorDialog
 
 from mufinder.app.photo_style_panel import PhotoStylePanel
 from mufinder.domain.photos import LIGHTING_STYLES, AtomStyle, BondStyle, PhotoScene, pair_of
@@ -224,6 +224,22 @@ def test_undistorted_positions_have_controls_only_where_there_are_any(panel) -> 
         slider.setSliderDown(False)
         editor.undo()
         assert editor.edits.undistorted_opacity == 0.26
+        panel.refresh()
+        # So is an arrow key held down.
+        for repeat in (False, True, True):
+            QApplication.sendEvent(
+                slider,
+                QKeyEvent(
+                    QKeyEvent.Type.KeyPress,
+                    Qt.Key.Key_Right,
+                    Qt.KeyboardModifier.NoModifier,
+                    autorep=repeat,
+                ),
+            )
+        assert editor.edits.undistorted_opacity == 0.29
+        editor.undo()
+        assert editor.edits.undistorted_opacity == 0.26
+        assert not editor.can_undo()
         panel.refresh()
 
         _type(panel.least_move, "0.5")
