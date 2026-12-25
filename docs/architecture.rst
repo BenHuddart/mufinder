@@ -4860,7 +4860,8 @@ each platform's native look:
 - A dialog's default button, the one Enter presses, is filled: with the accent
   in dark, and with the primary text colour in light, where a red accent would
   make a safe answer such as ``Don't cancel`` read as the dangerous one
-  (``default_button_colours``). Only an answer in the dialog's
+  (``default_button_colours``). ``Close`` commits nothing, so it stays plain
+  where it is the default. Only an answer in the dialog's
   ``QDialogButtonBox`` takes the fill. The base style is Fusion wrapped in a
   proxy whose ``polish`` makes a reset, help or destructive button in a button
   box not auto-default, and every push button outside the box too when the box

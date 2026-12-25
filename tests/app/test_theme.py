@@ -687,14 +687,13 @@ def test_disabled_menu_items_take_the_disabled_colour_and_are_never_highlighted(
 
 
 @pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
-def test_a_disabled_link_button_loses_its_accent_border(qapp, palette_factory: str) -> None:
+def test_a_disabled_link_button_loses_its_heavier_text(qapp, palette_factory: str) -> None:
     palette = getattr(theme_module, palette_factory)()
     stylesheet = theme_module._build_stylesheet(palette)
 
     rule = stylesheet[stylesheet.index("QPushButton#linkButton:disabled {") :]
     block = rule[: rule.index("}")]
-    assert f"border-color: {palette.border};" in block
-    assert f"color: {palette.text_disabled};" in block
+    assert "font-weight: normal;" in block
     # Declared after the enabled rule, so it wins for a disabled link.
     assert stylesheet.index("QPushButton#linkButton {") < stylesheet.index(
         "QPushButton#linkButton:disabled {"
@@ -2024,6 +2023,31 @@ def test_ring_stands_out_on_a_row_button_in_a_selected_row(focus_scene, mode: st
     assert keyline == QColor(palette.bg_surface)
     # The keyline separates the ring from the selected row's accent bar.
     assert _wcag_ratio(keyline, QColor(palette.accent)) >= 3
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_a_default_close_button_stays_plain_and_a_default_answer_is_filled(
+    restore_app_theme, mode: str
+) -> None:
+    theme_module.apply_theme(restore_app_theme, mode)
+    palette = theme_module.current_palette()
+    fills = {
+        QDialogButtonBox.StandardButton.Close: palette.bg_surface,
+        QDialogButtonBox.StandardButton.Ok: theme_module.default_button_colours(palette).fill,
+    }
+    for standard, fill in fills.items():
+        dialog = QDialog()
+        box = QDialogButtonBox(standard, dialog)
+        QVBoxLayout(dialog).addWidget(box)
+        button = box.button(standard)
+        button.setDefault(True)
+        dialog.show()
+        QApplication.processEvents()
+
+        assert button.isDefault()
+        image = button.grab().toImage()
+        assert image.pixelColor(image.width() // 2, 5) == QColor(fill), standard
+        dialog.close()
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
