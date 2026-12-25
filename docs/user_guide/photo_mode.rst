@@ -163,7 +163,8 @@ The ``Structure`` tab beside the page sets how the figure is drawn:
   species'. ``Select all`` selects every atom of the kind chosen that is shown.
 - ``Bonds`` lists each pair of species. Untick a pair to leave its bonds out of the figure,
   and choose one to set its radius, colour and longest bond. Selecting a bond in the figure
-  chooses its pair. The ``Bonds`` button above the page shows or hides all of them. A bond is coloured half by each atom, or in one colour with ``Split between the
+  chooses its pair. The ``Bonds`` button above the page shows or hides the bonds of every ticked
+  pair. A bond is coloured half by each atom, or in one colour with ``Split between the
   atoms`` off. With ``Automatic`` on, atoms bond by their covalent radii.
 - ``Cell`` sets the width and colour of the unit-cell outline, 0.5 pt wide at first.
 - ``Finish`` is matt, or glossy with a highlight on every atom and bond.
