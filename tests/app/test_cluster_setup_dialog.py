@@ -806,7 +806,12 @@ def test_cluster_setup_dialog_shows_store_instructions_for_redwood(
     assert dialog._keychain_help_button.toolTip() == f"Show setup instructions for {store}."
     assert dialog._keychain_help_button.accessibleName() == f"Setup instructions for {store}"
     shown = []
+    titles = []
     monkeypatch.setattr(dialog_module.QMessageBox, "exec", lambda box: shown.append(box))
+    # macOS drops a message box's title, so record what the dialog asks for.
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "setWindowTitle", lambda _box, title: titles.append(title)
+    )
     dialog._keychain_help_button.click()
     assert marker in shown[0].text()
     assert "username" in shown[0].text()
@@ -815,7 +820,7 @@ def test_cluster_setup_dialog_shows_store_instructions_for_redwood(
     dialog._keychain_help_button.click()
     box = shown[-1]
     title = "System keyring" if platform == "linux" else store
-    assert box.windowTitle() == f"{title} setup"
+    assert titles[-1] == f"{title} setup"
     assert box.textFormat() == Qt.TextFormat.PlainText
     assert box.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByKeyboard
     assert "physics-user" in box.text() and "cluster-user" in box.text()
