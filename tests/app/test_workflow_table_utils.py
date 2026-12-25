@@ -3387,6 +3387,12 @@ def test_tree_table_rows_look_like_a_workflow_tables(qapp, light_theme_at_text_s
     qapp.processEvents()
 
     image = tree.viewport().grab().toImage()
+
+    def colour_at(x: int, y: int) -> QColor:
+        # The middle of the logical pixel: a HiDPI grab has several device pixels to each.
+        ratio = image.devicePixelRatio()
+        return image.pixelColor(int((x + 0.5) * ratio), int((y + 0.5) * ratio))
+
     gridline = QColor(table_gridline())
     palette = current_palette()
     group_row, plain_row, selected_row = (
@@ -3395,12 +3401,12 @@ def test_tree_table_rows_look_like_a_workflow_tables(qapp, light_theme_at_text_s
     assert group_row.height() == plain_row.height() == table.rowHeight(0)
     # The right edge of the Size column, where no text is drawn.
     edge = tree.columnViewportPosition(1) + tree.columnWidth(1) - 1
-    assert image.pixelColor(edge, plain_row.center().y()) == gridline
-    assert image.pixelColor(edge, selected_row.center().y()) == gridline
-    assert image.pixelColor(edge, group_row.center().y()) == QColor(palette.bg_surface)
-    assert image.pixelColor(edge - 5, plain_row.top() + 2) == QColor(palette.bg_surface_alt)
-    assert image.pixelColor(edge - 5, plain_row.bottom()) == gridline
+    assert colour_at(edge, plain_row.center().y()) == gridline
+    assert colour_at(edge, selected_row.center().y()) == gridline
+    assert colour_at(edge, group_row.center().y()) == QColor(palette.bg_surface)
+    assert colour_at(edge - 5, plain_row.top() + 2) == QColor(palette.bg_surface_alt)
+    assert colour_at(edge - 5, plain_row.bottom()) == gridline
     # A selected row keeps its own underline.
-    assert image.pixelColor(edge, selected_row.bottom()) != gridline
+    assert colour_at(edge, selected_row.bottom()) != gridline
     for view in (tree, table):
         view.close()
