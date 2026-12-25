@@ -24,7 +24,8 @@ from PySide6.QtGui import (
 
 from mufinder.app.theme import PAPER_COLOURS
 from mufinder.domain.figure_text import text_runs
-from mufinder.domain.photos import MM_PER_PT, DrawnNotes, LegendEntry, Vector
+from mufinder.domain.photos import MM_PER_PT, DrawnNotes, LegendEntry, PhotoLighting, Vector
+from mufinder.science.photo_lighting import brightness, lamps
 
 MM_PER_INCH = 25.4
 
@@ -43,8 +44,11 @@ _ARROW_LINE_PT = 0.6
 _ARROW_HEAD_MM = (1.7, 1.2)
 #: How long an arrow is at first, before its label is moved.
 _SHORT_ARROW_MM = 2.5
-#: How bright a sphere is from its middle to its edge, as the structure's light has it.
-_SHADES = ((0.0, 0.87), (0.6, 0.85), (0.85, 0.81), (1.0, 0.74))
+#: Which way the two halves of a legend's diamond face.
+_DIAMOND_FACES = ((-0.7, 0.0, 0.7), (0.7, 0.0, 0.7))
+#: How far across a legend sphere its highlight is.
+_SHINE = 0.4
+_SHADE_STEPS = 8
 
 
 class FigureText:
@@ -113,7 +117,7 @@ class LegendDrawing:
 
     def __init__(self, notes: DrawnNotes) -> None:
         em = notes.size_pt * MM_PER_PT
-        self._glossy = notes.glossy
+        self._lighting = notes.lighting
         largest = max((entry.radius for entry in notes.legend), default=1.0)
         smallest, more = _LEGEND_SPHERE_EMS
         sides = [em * (smallest + more * entry.radius / largest) for entry in notes.legend]
@@ -140,12 +144,14 @@ class LegendDrawing:
         painter.save()
         painter.translate(left, top)
         for placed in self._placed:
-            _paint_atom(painter, placed.sphere, placed.entry, glossy=self._glossy)
+            _paint_atom(painter, placed.sphere, placed.entry, self._lighting)
             placed.name.paint_beside(painter, placed.name_at.x(), placed.name_at.y(), None)
         painter.restore()
 
 
-def _paint_atom(painter: QPainter, box: QRectF, entry: LegendEntry, *, glossy: bool) -> None:
+def _paint_atom(
+    painter: QPainter, box: QRectF, entry: LegendEntry, lighting: PhotoLighting
+) -> None:
     """Draw a sphere or a diamond as the structure's atoms look, but in vectors."""
 
     # In the colours: a PDF leaves the painter's own opacity out of a gradient.
@@ -156,22 +162,35 @@ def _paint_atom(painter: QPainter, box: QRectF, entry: LegendEntry, *, glossy: b
         centre = box.center()
         top, bottom = QPointF(centre.x(), box.top()), QPointF(centre.x(), box.bottom())
         left, right = QPointF(box.left(), centre.y()), QPointF(box.right(), centre.y())
-        painter.setBrush(_shaded(colour, _SHADES[0][1]))
-        painter.drawPolygon(QPolygonF([top, bottom, left]))
-        painter.setBrush(_shaded(colour, _SHADES[-1][1]))
-        painter.drawPolygon(QPolygonF([top, right, bottom]))
+        for corner, face in zip((left, right), _DIAMOND_FACES, strict=True):
+            painter.setBrush(_shaded(colour, brightness(lighting, face)))
+            painter.drawPolygon(QPolygonF([top, corner, bottom]))
     else:
-        shades = QRadialGradient(box.center(), 0.5 * box.width())
-        for along, brightness in _SHADES:
-            shades.setColorAt(along, _shaded(colour, brightness))
+        radius = 0.5 * box.width()
+        x, y = lighting.light
+        aside = math.hypot(x, y)
+        # From the point nearest the lamp out to the edge farthest from it.
+        shades = QRadialGradient(
+            box.center() + radius * QPointF(x, -y), max(radius * (1.0 + aside), 1e-6)
+        )
+        for step in range(_SHADE_STEPS + 1):
+            along = step / _SHADE_STEPS
+            out = aside - along * (1.0 + aside)
+            right, up = (x / aside, y / aside) if aside else (1.0, 0.0)
+            normal = (out * right, out * up, math.sqrt(max(0.0, 1.0 - out * out)))
+            shades.setColorAt(along, _shaded(colour, brightness(lighting, normal)))
         painter.setBrush(QBrush(shades))
         painter.drawEllipse(box)
-        if glossy:
-            shine = QRadialGradient(box.center(), 0.2 * box.width())
-            shine.setColorAt(0.0, QColor(255, 255, 255, round(190 * entry.opacity)))
+        if lighting.highlights:
+            # It is where a surface faces halfway between the lamp and the reader.
+            out = math.sqrt(2.0 + 2.0 * lamps(lighting)[0].direction[2])
+            centre = box.center() + radius / out * QPointF(x, -y)
+            shine = QRadialGradient(centre, _SHINE * radius)
+            strength = min(1.0, 2.0 * lighting.highlights)
+            shine.setColorAt(0.0, QColor(255, 255, 255, round(255 * strength * entry.opacity)))
             shine.setColorAt(1.0, QColor(255, 255, 255, 0))
             painter.setBrush(QBrush(shine))
-            painter.drawEllipse(box.center(), 0.2 * box.width(), 0.2 * box.width())
+            painter.drawEllipse(centre, _SHINE * radius, _SHINE * radius)
     painter.restore()
 
 

@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from mufinder.domain.photos import (
+    LIGHTING_STYLES,
     ONE_CELL,
     AtomStyle,
     BondStyle,
@@ -48,7 +49,7 @@ def test_each_change_is_one_step_and_a_change_to_nothing_is_none() -> None:
 
     # A new change leaves nothing to redo.
     editor.undo()
-    editor.change(glossy=True)
+    editor.change(show_cell=False)
     assert not editor.can_redo()
 
 
@@ -256,3 +257,13 @@ def test_polyhedra_start_at_the_atoms_a_centre_bonds_to() -> None:
     assert style.longest > start.longest
     editor.undo()
     assert editor.polyhedra("Fe").longest == 3.0
+
+
+def test_changing_the_light_does_not_look_for_the_atoms_and_bonds_again() -> None:
+    editor = PhotoEditor(_SCENE)
+    before = editor.drawing()
+    editor.change(lighting=LIGHTING_STYLES["studio"])
+    after = editor.drawing()
+    assert after.lighting == LIGHTING_STYLES["studio"]
+    assert after.atoms is before.atoms
+    assert editor.drawing() is after

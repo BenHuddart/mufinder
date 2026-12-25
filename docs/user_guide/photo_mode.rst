@@ -167,10 +167,35 @@ The ``Structure`` tab beside the page sets how the figure is drawn:
   pair. A bond is coloured half by each atom, or in one colour with ``Split between the
   atoms`` off. With ``Automatic`` on, atoms bond by their covalent radii.
 - ``Cell`` sets the width and colour of the unit-cell outline, 0.5 pt wide at first.
-- ``Finish`` is matt, or glossy with a highlight on every atom and bond.
 
 ``Default style`` returns the atoms or bonds chosen to how they were first drawn. For a
 species, that includes atoms with a style of their own.
+
+Lighting
+--------
+
+``Lighting`` in the ``Structure`` tab lights the whole figure. ``Style`` sets every control
+below it, and ``Default style`` returns them to that style:
+
+- ``Soft``, which a new figure starts in, shows the shape of the atoms without highlights.
+- ``Studio`` adds highlights and a light from behind, for the most depth.
+- ``Dramatic`` has one strong light from the side. The dark sides hide some of the colour.
+- ``Matt`` is nearly even in colour.
+- ``Glossy`` is a little deeper, with a small highlight on every atom and bond.
+
+To adjust a style:
+
+- ``Light from`` is where the light comes from. Drag the dot over the ball, or move it with
+  the arrow keys: at the ball's middle the light is in front of the page, and at its edge
+  beside it. The light keeps its side of the page as the structure turns.
+- ``Shadows`` is how dark the side away from the light gets.
+- ``Highlights`` is how bright the shine is, with none at 0%.
+- ``Contact shading`` darkens atoms and bonds where they are close to other atoms, wherever
+  the light is. It tells large atoms that overlap apart. Atoms do not cast shadows on each
+  other. With thousands of atoms, each change to the figure takes longer unless it is 0%.
+
+Polyhedra, spin arrows and isosurfaces are lit in the same way, but have no contact shading.
+The spheres of the legend match the style, and the axes always look the same.
 
 Legend and labels
 -----------------

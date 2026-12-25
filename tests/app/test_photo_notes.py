@@ -14,7 +14,7 @@ from mufinder.app.photo_notes import (
     arrow_ends,
     paint_arrow,
 )
-from mufinder.domain.photos import DrawnNotes, LegendEntry
+from mufinder.domain.photos import LIGHTING_STYLES, DrawnNotes, LegendEntry
 
 
 def _painted(paint, mm: tuple[int, int] = (40, 20), px_per_mm: int = 10) -> QImage:
@@ -76,7 +76,9 @@ def test_the_legend_is_laid_out_down_or_across(qapp) -> None:
         )
     )
     down = LegendDrawing(DrawnNotes(legend=entries))
-    across = LegendDrawing(DrawnNotes(legend=entries, legend_across=True, glossy=True))
+    across = LegendDrawing(
+        DrawnNotes(legend=entries, legend_across=True, lighting=LIGHTING_STYLES["glossy"])
+    )
     assert down.height > 1.8 * across.height
     assert across.width > 1.8 * down.width
     for legend in (down, across):

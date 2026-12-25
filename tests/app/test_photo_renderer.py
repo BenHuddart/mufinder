@@ -12,7 +12,14 @@ from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app import photo_renderer
 from mufinder.app.photo_renderer import PhotoRenderer
-from mufinder.domain.photos import PhotoArrow, PhotoBond, PhotoCamera, PhotoDrawing, PhotoPolyhedron
+from mufinder.domain.photos import (
+    LIGHTING_STYLES,
+    PhotoArrow,
+    PhotoBond,
+    PhotoCamera,
+    PhotoDrawing,
+    PhotoPolyhedron,
+)
 from mufinder.science.photo_polyhedra import shape_of
 from tests.support.photo_fakes import photo_atom, photo_surface
 
@@ -59,8 +66,8 @@ def test_atoms_land_where_the_camera_puts_them_on_a_clear_background(renderer) -
     # 1 Å is 20 px, and the page's centre is the cell's: up is towards the first row.
     red, blue = image.pixelColor(30, 30), image.pixelColor(70, 70)
     assert (red.alpha(), blue.alpha()) == (255, 255)
-    assert red.red() > 150 > 10 > red.blue()
-    assert blue.blue() > 150 > 10 > blue.red()
+    assert red.red() > 120 > 10 > red.blue()
+    assert blue.blue() > 120 > 10 > blue.red()
     for x, y in ((50, 50), (2, 2), (70, 30), (30, 70)):
         assert image.pixelColor(x, y).alpha() == 0
 
@@ -96,8 +103,8 @@ def test_a_marker_on_top_shows_through_the_atom_in_front_of_it(renderer) -> None
         behind = photo_atom("", (2.0, 2.0, 1.0), _BLUE, 0.3, on_top=on_top)
         renderer.set_scene(PhotoDrawing((front, behind), (), _CUBE, show_cell=False))
         image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
-        assert getattr(image.pixelColor(50, 50), colour)() > 150
-        assert image.pixelColor(58, 50).red() > 150
+        assert getattr(image.pixelColor(50, 50), colour)() > 120
+        assert image.pixelColor(58, 50).red() > 120
 
 
 def test_a_scene_set_again_is_drawn_the_same(renderer) -> None:
@@ -158,13 +165,44 @@ def test_the_cell_has_the_colour_and_width_it_is_given(renderer) -> None:
 def test_a_glossy_atom_has_a_highlight(renderer) -> None:
     scene = PhotoDrawing((_ball(2.0, 2.0, 2.0, _RED),), (), _CUBE, show_cell=False)
     brightest = []
-    for glossy in (False, True):
-        renderer.set_scene(replace(scene, glossy=glossy))
+    for style in ("matt", "glossy"):
+        renderer.set_scene(replace(scene, lighting=LIGHTING_STYLES[style]))
         image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
         brightest.append(
             max(image.pixelColor(x, y).green() for x in range(40, 60) for y in range(40, 60))
         )
     assert brightest[0] < 10 < 60 < brightest[1]
+
+
+def test_the_light_comes_from_its_side_and_moving_it_keeps_the_meshes(
+    renderer, monkeypatch
+) -> None:
+    scene = PhotoDrawing((_ball(2.0, 2.0, 2.0, _RED),), (), _CUBE, show_cell=False)
+    renderer.set_scene(scene)
+    renderer.scene_image(_CAMERA, 100, 100, 2.0)
+    monkeypatch.setattr(renderer, "_add_scene", lambda *_args, **_kwargs: pytest.fail("built"))
+    for side in (-1, 1):
+        lighting = replace(LIGHTING_STYLES["dramatic"], light=(0.8 * side, 0.0))
+        renderer.set_scene(replace(scene, lighting=lighting))
+        image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+        assert image.pixelColor(50 + 6 * side, 50).red() > 200
+        assert image.pixelColor(50 - 8 * side, 50).red() < 100
+
+
+def test_contact_shading_darkens_an_atom_beside_another_and_a_bond(renderer) -> None:
+    pair = (_ball(1.4, 2.0, 2.0, _RED), _ball(2.6, 2.0, 2.0, _RED))
+    bond = PhotoBond(0, 1, 0.2, _BLUE, _BLUE, 1.0)
+    scene = PhotoDrawing(pair, (bond,), _CUBE, show_cell=False)
+    reds = []
+    for contact in (0.0, 1.0):
+        lighting = replace(LIGHTING_STYLES["matt"], contact=contact)
+        renderer.set_scene(replace(scene, lighting=lighting))
+        image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+        # The first atom's sides away from the other and towards it.
+        reds.append([image.pixelColor(x, 47).red() for x in (30, 46)])
+    (away, toward), (away_shaded, toward_shaded) = reds
+    assert away_shaded == away
+    assert toward_shaded < 0.9 * toward
 
 
 def test_a_solid_atom_in_front_of_a_faint_one_has_no_pale_outline(renderer) -> None:

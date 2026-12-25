@@ -97,7 +97,7 @@ def drawing(scene: PhotoScene, edits: PhotoEdits) -> PhotoDrawing:
         show_cell=edits.show_cell,
         cell_line_pt=edits.cell_line_pt,
         cell_color=edits.cell_color,
-        glossy=edits.glossy,
+        lighting=edits.lighting,
         boundary=edits.boundary,
         across=edits.across,
         endless=endless,

@@ -47,7 +47,7 @@ def test_a_photo_is_saved_and_opened_with_the_project(document) -> None:
     assert loaded.photos == {photo.id: photo}
     assert figure_of(document, loaded.photos[photo.id]) == photo_figure()
 
-    changed = with_figure(photo, photo_figure(edits=PhotoEdits(glossy=True)))
+    changed = with_figure(photo, photo_figure(edits=PhotoEdits(show_bonds=True)))
     assert (changed.id, changed.created_at) == (photo.id, photo.created_at)
     assert changed.modified_at > photo.modified_at
     loaded.photos[photo.id] = changed
@@ -55,7 +55,7 @@ def test_a_photo_is_saved_and_opened_with_the_project(document) -> None:
     path = document.project_root / "entities" / "photos" / f"{photo.id}.json"
     assert figure_of(
         document, service.load_project(document.project_root).photos[photo.id]
-    ).edits.glossy
+    ).edits.show_bonds
 
     del loaded.photos[photo.id]
     service.save_project(loaded)

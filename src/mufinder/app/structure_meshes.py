@@ -549,6 +549,9 @@ class PyVistaBonds:
         )
 
 
+_BOND_SIDES = 18
+#: How many points in a row of a bond mesh are one bond's.
+BOND_POINTS = 4 * _BOND_SIDES
 # Half the length of the step at a bond's midpoint where its colour changes, in Å.
 _BOND_COLOUR_STEP = 1e-3
 
@@ -593,7 +596,7 @@ def build_pyvista_bond_tube_mesh(
     )
     poly.point_data["tube_radius"] = np.repeat(np.maximum(radii, 1e-4), 4)
     # Open tubes: the outer ends lie inside the atom spheres.
-    tubes = poly.tube(scalars="tube_radius", absolute=True, n_sides=18, capping=False)
+    tubes = poly.tube(scalars="tube_radius", absolute=True, n_sides=_BOND_SIDES, capping=False)
     if tubes.n_cells == 0:
         # Every bond was too short for the tube filter to draw.
         return None

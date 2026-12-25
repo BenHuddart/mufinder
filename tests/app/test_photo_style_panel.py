@@ -9,7 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QColorDialog
 
 from mufinder.app.photo_style_panel import PhotoStylePanel
-from mufinder.domain.photos import AtomStyle, BondStyle, PhotoScene, pair_of
+from mufinder.domain.photos import LIGHTING_STYLES, AtomStyle, BondStyle, PhotoScene, pair_of
 from mufinder.services.photo_editing import PhotoEditor
 from tests.support.photo_fakes import photo_atom
 
@@ -144,10 +144,11 @@ def test_hidden_atoms_and_bonds_are_listed_and_shown_again(panel) -> None:
     assert panel._editor.edits.hidden_atoms == frozenset()
 
 
-def test_the_cell_and_finish_are_set_for_the_whole_figure(panel) -> None:
+def test_the_cell_and_lighting_are_set_for_the_whole_figure(panel) -> None:
     _type(panel.cell_width, "1.25")
-    _choose(panel.finish, True)
-    assert (panel._editor.edits.cell_line_pt, panel._editor.edits.glossy) == (1.25, True)
+    _choose(panel.lighting.style_choice, "studio")
+    assert panel._editor.edits.cell_line_pt == 1.25
+    assert panel._editor.edits.lighting == LIGHTING_STYLES["studio"]
 
 
 def test_a_cell_with_no_atoms_has_nothing_to_style(qapp) -> None:

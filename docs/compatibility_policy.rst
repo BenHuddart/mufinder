@@ -396,7 +396,9 @@ Compatibility ledger
        its default and one it does not know is ignored, so parts can be added. A
        thumbnail that is missing shows as a blank page; without the file of an isosurface
        the photo does not open, and says why. A version without the album
-       ignores the records and leaves them in place.
+       ignores the records and leaves them in place. ``figure.edits.lighting`` replaces
+       ``figure.edits.glossy``: a figure without ``lighting`` is ``Glossy`` where
+       ``glossy`` is true and ``Matt`` otherwise.
      - Current, not deprecated.
    * - ``"spin_polarized": null`` in row parameter mappings
      - ``parameter_values`` in workflow row configurations (Muon Relaxations,

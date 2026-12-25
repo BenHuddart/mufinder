@@ -20,6 +20,7 @@ from mufinder.domain.photos import (
     PhotoDrawing,
     PhotoEdits,
     PhotoLabel,
+    PhotoLighting,
     PhotoNotes,
     PhotoScene,
     PolyhedraStyle,
@@ -61,10 +62,13 @@ class PhotoEditor:
     def drawing(self) -> PhotoDrawing:
         """What the figure draws now."""
 
-        # Text is drawn by itself, and changing it does not look for the bonds again.
-        edits = replace(self.edits, notes=PhotoNotes())
+        # Text is drawn by itself, and changing it or the light does not look for the bonds again.
+        lighting = self.edits.lighting
+        edits = replace(self.edits, notes=PhotoNotes(), lighting=PhotoLighting())
         if self._drawn is None or self._drawn[0] is not self.scene or self._drawn[1] != edits:
             self._drawn = (self.scene, edits, drawing(self.scene, edits))
+        if self._drawn[2].lighting != lighting:
+            self._drawn = (self.scene, edits, replace(self._drawn[2], lighting=lighting))
         return self._drawn[2]
 
     def drawn_notes(self) -> DrawnNotes:

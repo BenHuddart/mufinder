@@ -20,6 +20,7 @@ PhotoShape = Literal["sphere", "diamond"]
 #: What happens to bonds that cross the boundary: they stop there, bring in the atom at
 #: their other end, or bring in the rest of the molecule.
 AcrossBoundary = Literal["stop", "neighbours", "molecules"]
+LightingStyle = Literal["matt", "glossy", "soft", "studio", "dramatic"]
 #: The range shown along a, b and c, in cells.
 Boundary = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
 ONE_CELL: Boundary = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
@@ -288,6 +289,32 @@ class PhotoNotes:
 
 
 @dataclass(frozen=True, slots=True)
+class PhotoLighting:
+    """How a figure is lit. The light keeps its side of the page as the structure turns.
+
+    ``light`` is where the main lamp is over a ball seen from the front: how far right and
+    up of its middle, in radii. The rest go from 0 to 1: how dark the side away from the
+    light is, how bright highlights are, and how much atoms darken what is close to them.
+    """
+
+    style: LightingStyle = "soft"
+    light: tuple[float, float] = (-0.46, 0.585)
+    shadows: float = 0.55
+    highlights: float = 0.0
+    contact: float = 0.6
+
+
+#: Each style as it is before it is adjusted.
+LIGHTING_STYLES: Mapping[LightingStyle, PhotoLighting] = {
+    "matt": PhotoLighting("matt", (0.2546, 0.3273), 0.1556, 0.0, 0.0),
+    "glossy": PhotoLighting("glossy", (0.2546, 0.3273), 0.3827, 0.372, 0.0),
+    "soft": PhotoLighting(),
+    "studio": PhotoLighting("studio", (-0.46, 0.585), 0.68, 0.38, 0.6),
+    "dramatic": PhotoLighting("dramatic", (-0.664, 0.622), 0.86, 0.3, 0.6),
+}
+
+
+@dataclass(frozen=True, slots=True)
 class PhotoEdits:
     """What a figure changes about its scene.
 
@@ -311,7 +338,7 @@ class PhotoEdits:
     show_bonds: bool = False
     cell_line_pt: float = CELL_LINE_PT
     cell_color: Vector | None = None
-    glossy: bool = False
+    lighting: PhotoLighting = PhotoLighting()
     show_spins: bool = True
     spins: SpinStyle = SpinStyle()
     surfaces: Mapping[int, SurfaceStyle] = field(default_factory=dict)
@@ -378,7 +405,7 @@ class PhotoDrawing:
     show_cell: bool = True
     cell_line_pt: float = CELL_LINE_PT
     cell_color: Vector | None = None
-    glossy: bool = False
+    lighting: PhotoLighting = PhotoLighting()
     boundary: Boundary = ONE_CELL
     across: AcrossBoundary = "stop"
     endless: tuple[str, ...] = ()
@@ -421,7 +448,7 @@ class DrawnNotes:
     legend: tuple[LegendEntry, ...] = ()
     legend_across: bool = False
     legend_place: tuple[float, float] = (0.97, 0.03)
-    glossy: bool = False
+    lighting: PhotoLighting = PhotoLighting()
     labels: Mapping[int, DrawnLabel] = field(default_factory=dict)
 
 

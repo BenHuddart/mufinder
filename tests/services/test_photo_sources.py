@@ -12,6 +12,7 @@ from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Job, MuonSite, StoppingSite, Structure
 from mufinder.domain.photos import (
+    LIGHTING_STYLES,
     AtomKey,
     AtomStyle,
     PhotoEdits,
@@ -139,7 +140,7 @@ def test_an_update_moves_the_atoms_and_keeps_the_edits(project) -> None:
     document, host = project
     scene = PhotoSources(document).linked(_scene(host))
     key = scene.atoms[0].key
-    edits = PhotoEdits(atoms={key: AtomStyle(radius=2.0)}, glossy=True)
+    edits = PhotoEdits(atoms={key: AtomStyle(radius=2.0)}, lighting=LIGHTING_STYLES["glossy"])
     host.fractional_positions[0][2] += 0.02
     sources = PhotoSources(document)
     assert sources.check(scene.sources).can_update

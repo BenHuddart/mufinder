@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.photo_lighting_controls import PhotoLightingControls
 from mufinder.app.theme import (
     PAPER_COLOURS,
     SPACING,
@@ -170,11 +171,8 @@ class PhotoStylePanel(QWidget):
         on_edit(self.cell_width, lambda value: self._change(cell_line_pt=value))
         self.cell_colour.chosen.connect(lambda colour: self._change(cell_color=colour))
 
-        self.finish = QComboBox()
-        self.finish.setAccessibleName("Finish")
-        self.finish.addItem("Matt", False)
-        self.finish.addItem("Glossy", True)
-        self.finish.activated.connect(lambda _row: self._change(glossy=self.finish.currentData()))
+        self.lighting = PhotoLightingControls(editor)
+        self.lighting.edited.connect(self.edited)
 
         self.hidden = QListWidget()
         self.hidden.setAccessibleName("Hidden atoms and bonds")
@@ -252,8 +250,8 @@ class PhotoStylePanel(QWidget):
                 ("Colour", panel_row(self.cell_colour)),
             )
         )
-        layout.addWidget(panel_title("Atoms and bonds"))
-        layout.addLayout(panel_form(("Finish", panel_row(self.finish))))
+        layout.addWidget(panel_title("Lighting"))
+        layout.addWidget(self.lighting)
         layout.addWidget(panel_title("Hidden"))
         layout.addWidget(self.hidden, stretch=1)
         layout.addLayout(panel_row(self.show_button, self.show_all))
@@ -419,7 +417,7 @@ class PhotoStylePanel(QWidget):
 
         set_number(self.cell_width, edits.cell_line_pt)
         self.cell_colour.set_colour(edits.cell_color or _vector(QColor(PAPER_COLOURS.cell)))
-        self.finish.setCurrentIndex(self.finish.findData(edits.glossy))
+        self.lighting.refresh()
 
         self.hidden.clear()
         order = {atom.key.name: row for row, atom in enumerate(editor.scene.atoms)}
