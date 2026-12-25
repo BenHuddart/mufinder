@@ -35,6 +35,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QDockWidget, QMainWindow, QMenu, QWidget
 
 from mufinder.app.atomic_structure_viewer import screen_painted_region
+from mufinder.app.pyvista_import import pyvista_import_running
 from mufinder.app.theme import current_palette, snow_colours
 from mufinder.release_season import RELEASE_SEASON
 
@@ -324,8 +325,8 @@ class SeasonalDecorations(QObject):
     def play_flurry(self) -> None:
         """Let it snow once the window has settled, if the user chose the animation.
 
-        The first project's page builds its 3D viewer after its first paint, which
-        stalls the window for seconds and can turn the window's children native.
+        The first project's page builds its 3D viewer after its first paint and once
+        PyVista is imported, which stalls the window and can turn its children native.
         """
 
         self._stop_flurry()
@@ -336,7 +337,9 @@ class SeasonalDecorations(QObject):
 
     def _check_settled(self) -> None:
         now = monotonic()
-        on_time = now - self._last_check < _LATE_FRAME_SECONDS
+        # While PyVista is imported in the background the project's 3D viewer is still to
+        # be built, and building it would stall the snow.
+        on_time = now - self._last_check < _LATE_FRAME_SECONDS and not pyvista_import_running()
         self._last_check = now
         self._settled_frames = self._settled_frames + 1 if on_time else 0
         if self._settled_frames < _SETTLED_FRAMES:

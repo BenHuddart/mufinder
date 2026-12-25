@@ -201,6 +201,28 @@ def test_a_stall_neither_starts_the_flurry_nor_uses_it_up(
     assert frames == mod.FLURRY_SECONDS / 0.5
 
 
+def test_flurry_waits_for_the_background_pyvista_import(
+    window: QMainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The project's 3D viewer is built when the import ends, which would stall the snow.
+    importing = [True]
+    monkeypatch.setattr(mod, "pyvista_import_running", lambda: importing[0])
+    monkeypatch.setattr(mod, "monotonic", lambda: 0.0)
+    decorations = _decorations(window)
+    decorations.play_flurry()
+    decorations._settling.stop()
+
+    for _ in range(3 * mod._SETTLED_FRAMES):
+        decorations._check_settled()
+    assert not _shown(window, SnowFlurry)
+
+    importing[0] = False
+    for _ in range(mod._SETTLED_FRAMES):
+        assert not _shown(window, SnowFlurry)
+        decorations._check_settled()
+    assert len(_shown(window, SnowFlurry)) == 1
+
+
 def test_flurry_leaves_a_view_painted_on_the_screen_uncovered(
     window: QMainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> None:

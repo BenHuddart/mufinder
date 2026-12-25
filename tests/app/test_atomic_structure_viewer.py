@@ -23,6 +23,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
+import shiboken6
 
 from mufinder.app import theme as theme_module
 from mufinder.app.atomic_structure_viewer import (
@@ -53,6 +54,7 @@ from tests.support.pyvista_fakes import (
     count_created_interactors,
     count_scene_renders,
     install_fake_picker,
+    held_pyvista_import,
 )
 from tests.support.symmetry_hosts import cof2_host
 from tests.support.structures import (
@@ -1320,6 +1322,31 @@ class TestViewerCanvasLifecycle:
         assert len(interactors) == 2
         first.close()
         second.close()
+
+    def test_a_viewer_shown_during_the_pyvista_import_is_built_when_it_ends(
+        self, qapp, monkeypatch
+    ) -> None:
+        interactors = count_created_interactors(monkeypatch)
+        finish_import = held_pyvista_import(monkeypatch)
+        shown, hidden_again, deleted = (AtomicStructureViewer() for _ in range(3))
+        for viewer in (shown, hidden_again, deleted):
+            viewer.set_structure(_magnetic_host())
+            viewer.show()
+        hidden_again.hide()
+        shiboken6.delete(deleted)
+        qapp.processEvents()
+        assert interactors == []
+
+        finish_import()
+        qapp.processEvents()
+
+        assert shown.backend_ready()
+        assert not hidden_again.backend_ready()
+        assert len(interactors) == 1
+        hidden_again.show()
+        assert hidden_again.backend_ready()
+        shown.close()
+        hidden_again.close()
 
     def test_a_failed_interactor_construction_is_not_retried_by_its_own_viewer(
         self, qapp, monkeypatch

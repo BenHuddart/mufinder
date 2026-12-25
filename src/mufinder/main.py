@@ -109,6 +109,14 @@ def _force_x11_platform_on_wayland() -> None:
     os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 
+def _start_pyvista_import() -> None:
+    """Import PyVista in the background, so the first 3D view does not freeze the window."""
+
+    from mufinder.app.pyvista_import import start_pyvista_import
+
+    start_pyvista_import()
+
+
 def _apply_saved_castep_environment(settings: QSettings) -> None:
     from mufinder.castep_setup import apply_saved_castep_environment
 
@@ -299,6 +307,7 @@ def run() -> int:
     splash.finish(window)
     _open_project_on_start(window, options.project, options.page)
     _prompt_for_keyword_catalog(window)
+    _start_pyvista_import()
     error_hook = _install_unexpected_error_hook(app)
     try:
         code = app.exec()

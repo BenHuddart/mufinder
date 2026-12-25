@@ -1226,16 +1226,33 @@ other cores kept busy by spinning processes:
      - 10 ms
      - 24 ms
 
-Structure viewers are created on first show: building the main window creates
-no VTK render window and imports no PyVista, and the first page with a viewer
-pays that set-up once when it opens (:doc:`/architecture`). The project home
-creates its cell survey's viewer just after the page first paints, so opening a
-project still shows the home page first: on the same machine, opening the CoF₂
-example until its home page is painted takes 0.32 s with PyVista not yet
-imported, and the 3D view follows once PyVista is imported and the
-session's first render window is made. A later viewer shows CoF₂ in about
-0.11 s. The splash screen stays up for at least ``mufinder.main.MINIMUM_SPLASH_MS`` (0.8 s), so it does
-not flash past on a fast start.
+Structure viewers are created on first show, so building the main window creates
+no VTK render window and imports no PyVista. PyVista is imported on a worker
+thread once the main window shows (``mufinder.app.pyvista_import``), and the
+project home creates its cell survey's viewer just after the page first paints
+or, if that is later, when the import ends (:doc:`/architecture`). Opening the
+first project of a session, with a five-atom host, on an Apple M2 with 8 GB
+(median of five, files already read once since the machine started):
+
+.. list-table::
+   :header-rows: 1
+
+   * - PyVista is imported
+     - Longest freeze
+     - Until the 3D view shows
+   * - in the background, before the project opens
+     - 0.33 s
+     - 0.51 s
+   * - by the viewer, on the GUI thread
+     - 2.09 s
+     - 2.26 s
+
+What is left is mostly the session's first render window, which must be made on
+the GUI thread. The import takes 1.3 to 2.3 s and adds about 100 MB to the
+process, whether or not a project is opened; the first one after an install can
+take far longer. The splash screen stays up for at least
+``mufinder.main.MINIMUM_SPLASH_MS`` (0.8 s), so it does not flash past on a fast
+start.
 
 Quantum Corrections' analysis window builds only the tab it opens on
 (``Phonon modes``) and refreshes its structure viewer once; the other tabs are

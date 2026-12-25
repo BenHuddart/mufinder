@@ -10,9 +10,11 @@ translucent halo around its glyph. The positions come from
 :mod:`mufinder.services.project_survey`.
 
 The viewer is created after the card's first paint, so opening a project shows
-the home page before PyVista is imported and the VTK render windows are made.
-With no host no viewer is created; if the viewer cannot be created, the card
-says so and the rest of the page keeps working.
+the home page before the VTK render windows are made. While PyVista is still being
+imported in the background (:mod:`mufinder.app.pyvista_import`) the card says the
+view is loading, and the viewer is created once the import ends. With no host no
+viewer is created; if the viewer cannot be created, the card says so and the rest of
+the page keeps working.
 """
 
 from __future__ import annotations
@@ -26,9 +28,9 @@ from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from mufinder.app.atomic_structure_viewer import (
     AtomicStructureViewer,
     MUON_VIEWER_RADIUS_ANG,
-    call_after_interactor_construction,
-    interactor_construction_in_progress,
+    wait_to_build_interactor,
 )
+from mufinder.app.pyvista_import import pyvista_import_running
 from mufinder.app.structure_render_guard import (
     ViewerStructureCheck,
     structure_geometry_fingerprint,
@@ -56,6 +58,8 @@ VIEW_MINIMUM_HEIGHT = 320
 
 NO_HOST_TEXT = "Load a host structure to survey its cell."
 VIEWER_UNAVAILABLE_TEXT = "The 3D view is unavailable."
+#: Shown while PyVista is still being imported in the background.
+LOADING_VIEWER_TEXT = "Loading 3D view…"
 
 
 class _ViewArea(QWidget):
@@ -198,8 +202,9 @@ class CellSurveyWidget(QFrame):
         hidden, so a viewer is only ever created to be shown. Creating and first
         showing the viewer imports PyVista and makes its render windows; if that
         fails the card says the 3D view is unavailable and no viewer is kept.
-        While another viewer's render window is being built, none can start, so
-        the viewer is created once that one is complete and this returns ``None``.
+        While PyVista is still being imported, or another viewer's render window is
+        being built, none can start: the viewer is created once that is done and
+        this returns ``None``. The card says the view is loading during the import.
         """
 
         if (
@@ -209,8 +214,10 @@ class CellSurveyWidget(QFrame):
             or not self.isVisible()
         ):
             return self._viewer
-        if interactor_construction_in_progress():
-            call_after_interactor_construction(self, self.create_viewer)
+        if wait_to_build_interactor(self, self.create_viewer):
+            # Only once: refreshing the card repaints it, and a paint asks for the viewer.
+            if pyvista_import_running() and self.placeholder_label.text() != LOADING_VIEWER_TEXT:
+                self._sync()
             return None
         try:
             # Parentless until it is built, so a failed build leaves no half-made child.
@@ -328,6 +335,8 @@ class CellSurveyWidget(QFrame):
             placeholder = NO_HOST_TEXT
         elif self._viewer_failed:
             placeholder = VIEWER_UNAVAILABLE_TEXT
+        elif pyvista_import_running():
+            placeholder = LOADING_VIEWER_TEXT
         else:
             # The view fills in once the viewer exists; until then the area stays blank.
             placeholder = ""

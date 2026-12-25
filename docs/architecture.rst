@@ -896,6 +896,18 @@ method may be defined by two of these modules, and a pinned count may only fall.
        Fields calculations and the file copies of a relaxation import use it. ``wait_for_event`` waits the same way, up
        to a time limit, for work already running on another thread; closing
        the window waits for the cluster worker with it.
+   * - ``mufinder.app.pyvista_import``
+     - Importing PyVista, pyvistaqt and VTK on a worker thread
+       (``start_pyvista_import``), which ``mufinder.main`` starts once the main
+       window shows, so the first 3D view does not freeze it. The thread only
+       imports modules; widgets and OpenGL contexts are made on the GUI thread,
+       where a timer notices the import ending. Nothing builds a render window
+       while it runs (``pyvista_import_running``): what needs one is called back
+       when the import ends, whether it succeeded or failed
+       (``call_after_pyvista_import``, which structure viewers use through
+       ``wait_to_build_interactor`` in ``mufinder.app.atomic_structure_viewer``).
+       A failed import is reported by the first 3D view, which imports PyVista
+       again.
    * - ``mufinder.app.gui_garbage_collector``
      - Freeing reference cycles on the GUI thread only
        (``GuiGarbageCollector``, ``install_gui_garbage_collector``). Automatic
@@ -1055,8 +1067,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``View`` submenu: ``SnowBank``, one cached pixmap along the dashboard
        dock's top edge, and ``SnowFlurry``, which redraws only around its flakes,
        because falling snow makes Qt redraw every widget under it. The flurry
-       starts once the window has settled after a project opens, so building the
-       first 3D viewer does not use it up, and ends after ``FLURRY_SECONDS``.
+       starts once the window has settled after a project opens and PyVista is
+       imported, so building the first 3D viewer does not use it up or stall it,
+       and ends after ``FLURRY_SECONDS``.
        Both lie over the window outside its layouts and let the mouse through.
        Neither covers a 3D view that VTK draws straight to the screen
        (``screen_painted_region`` in ``mufinder.app.atomic_structure_viewer``),
@@ -3424,8 +3437,10 @@ and marks the scene stale; the viewer's ``showEvent`` draws a stale scene once,
 and a viewer shown inside a ``batch_update()`` block draws when the block ends.
 Callers therefore update a viewer the same way whether or not it is showing,
 and need no visibility check of their own. A viewer creates its VTK render
-window, and imports PyVista and pyvistaqt, on its first show, so a viewer on a
-page that is never opened costs only its Qt controls. Interactors are built one
+window on its first show, so a viewer on a page that is never opened costs only
+its Qt controls. A viewer shown while PyVista is still being imported in the
+background (``mufinder.app.pyvista_import``) finishes its show when the import
+ends. Interactors are built one
 at a time: building one can send the viewer a show event, and pyvistaqt patches
 ``BasePlotter.__init__`` for the whole process while it builds one, so a show
 event that arrives then is finished once the construction returns, and a cell
@@ -4950,7 +4965,9 @@ each platform's native look:
   embeds an ``AtomicStructureViewer`` with ``set_compact_chrome(True)``, which
   hides the viewer's status line. The survey creates the
   viewer only for a project with a host, from a single-shot timer its card's
-  first paint starts, so the page is on screen before PyVista is imported. Each
+  first paint starts, so the page is on screen before the render window is made.
+  While PyVista is still being imported the card says ``Loading 3D view…``, and
+  the viewer is created when the import ends. Each
   ``project_survey`` marker is one point overlay, converted with
   ``lattice_frac_to_cart``, and the highlighted marker gets a second, larger
   translucent overlay in ``STRUCTURE_OVERLAY_COLOURS.highlight``. The viewer
