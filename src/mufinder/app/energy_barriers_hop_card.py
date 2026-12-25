@@ -51,6 +51,7 @@ from mufinder.app.theme import (
     status_brush,
     style_hint_text,
     style_inline_group,
+    style_link_button,
     style_subsection_title,
     style_warning_text,
 )
@@ -336,7 +337,7 @@ class _CardLine:
             style_inline_group(self.link_indent)
             link_layout.addWidget(self.link_indent)
             self.link = QPushButton(text, self.link_row)
-            self.link.setObjectName("overviewActionButton")
+            style_link_button(self.link)
             self.link.setAccessibleName(accessible_name)
             link_layout.addWidget(self.link)
             link_layout.addStretch(1)

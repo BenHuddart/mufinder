@@ -45,6 +45,7 @@ from mufinder.app.page_layout import PageHeader
 from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.app.theme import (
+    SPACING,
     STRUCTURE_OVERLAY_COLOURS,
     mark_main_action,
     page_margins,
@@ -402,7 +403,7 @@ class MuonGenerationWidget(QWidget):
         form_layout = QFormLayout(form_box)
         form_layout.setContentsMargins(10, 10, 10, 8)
         form_layout.setHorizontalSpacing(10)
-        form_layout.setVerticalSpacing(4)
+        form_layout.setVerticalSpacing(SPACING.xs)
         self._method_combo = QComboBox(form_box)
         for method, method_label in GENERATION_METHOD_LABELS.items():
             self._method_combo.addItem(method_label, method)
@@ -581,7 +582,7 @@ class MuonGenerationWidget(QWidget):
     @staticmethod
     def _compact_form_layout(layout: QFormLayout) -> None:
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setHorizontalSpacing(8)
+        layout.setHorizontalSpacing(SPACING.sm)
         layout.setVerticalSpacing(3)
 
     def _configure_site_table_columns(self) -> None:

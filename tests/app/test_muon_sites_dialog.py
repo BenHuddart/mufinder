@@ -340,7 +340,7 @@ def test_selecting_another_site_leaves_only_its_own_links(qapp, project) -> None
         return [
             button
             for button in panel.findChildren(QPushButton)
-            if button.objectName() == "overviewActionButton" and not button.isHidden()
+            if button.objectName() == "linkButton" and not button.isHidden()
         ]
 
     assert len(shown_links()) == 1

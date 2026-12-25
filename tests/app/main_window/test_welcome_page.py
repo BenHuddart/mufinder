@@ -67,7 +67,7 @@ def test_no_demo_action_exists(main_window: MainWindow) -> None:
     action_texts = [action.text() for action in main_window.findChildren(QAction)]
     card_titles = [
         label.text()
-        for label in main_window._home_page.welcome_page.findChildren(QLabel, "cardTitle")
+        for label in main_window._home_page.welcome_page.findChildren(QLabel, "subsectionTitle")
     ]
 
     assert card_titles == ["New project", "Open project", "Recent projects"]
@@ -107,7 +107,7 @@ def test_the_three_welcome_card_titles_share_a_height(
     window.resize(*size)
     QApplication.processEvents()
 
-    titles = window._home_page.welcome_page.findChildren(QLabel, "cardTitle")
+    titles = window._home_page.welcome_page.findChildren(QLabel, "subsectionTitle")
 
     assert len(titles) == 3
     assert len({title.height() for title in titles}) == 1

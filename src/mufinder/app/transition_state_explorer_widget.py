@@ -55,6 +55,7 @@ from mufinder.app.theme import (
     structure_overlay_colours,
     style_hint_text,
     style_inline_group,
+    style_link_button,
     style_plot_axes,
     style_plot_legend,
     style_slider,
@@ -1815,7 +1816,7 @@ class TransitionStateExplorerWidget(QWidget):
         style_hint_text(self._model_label)
         # Styled as the hop card's links; a button keeps the Tab walk whole.
         self._judged_link = QPushButton(CANDIDATES_JUDGED_TEXT, self._explorer_group)
-        self._judged_link.setObjectName("overviewActionButton")
+        style_link_button(self._judged_link)
         # A link, not the dialog's default: Enter in the table or an edit must not open it.
         self._judged_link.setAutoDefault(False)
         self._judged_link.setDefault(False)

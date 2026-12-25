@@ -723,7 +723,13 @@ def test_styling_stays_in_the_theme_module() -> None:
 
 
 #: The layout and font calls whose literal values should come from the scales.
-LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
+LITERAL_STYLE_CALLS = (
+    "setContentsMargins",
+    "setSpacing",
+    "setHorizontalSpacing",
+    "setVerticalSpacing",
+    "setPixelSize",
+)
 
 #: How many calls outside ``theme.py`` still pass each one a literal size. Zero is
 #: "none" and not a step on a scale, so a call whose literals are all zero is not
@@ -731,6 +737,8 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
     "setContentsMargins": 29,
     "setSpacing": 43,
+    "setHorizontalSpacing": 4,
+    "setVerticalSpacing": 2,
     "setPixelSize": 3,
 }
 

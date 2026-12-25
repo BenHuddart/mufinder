@@ -295,8 +295,8 @@ class ClusterSetupDialog(QDialog):
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(8)
+        form.setHorizontalSpacing(SPACING.md)
+        form.setVerticalSpacing(SPACING.sm)
         return form
 
     @staticmethod

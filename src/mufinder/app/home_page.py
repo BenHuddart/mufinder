@@ -31,6 +31,7 @@ from mufinder.app.icons import icon
 from mufinder.app.project_home import ProjectHomeWidget
 from mufinder.app.recent_project_button import RecentProjectButton
 from mufinder.app.recent_projects import RecentProjects
+from mufinder.app.theme import SPACING, style_subsection_title
 from mufinder.branding import logo_path
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ class HomePage(QWidget):
         layout = QVBoxLayout(card)
 
         title_label = QLabel(title, card)
-        title_label.setObjectName("cardTitle")
+        style_subsection_title(title_label)
         # A card beside a taller one has height to spare. The body takes it, so
         # every title keeps one height and the buttons line up at the bottom.
         title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -160,8 +161,8 @@ class HomePage(QWidget):
         layout.addLayout(hero_row)
 
         actions_grid = QGridLayout()
-        actions_grid.setHorizontalSpacing(12)
-        actions_grid.setVerticalSpacing(12)
+        actions_grid.setHorizontalSpacing(SPACING.md)
+        actions_grid.setVerticalSpacing(SPACING.md)
 
         new_card, new_layout = self.make_card(
             "New project",

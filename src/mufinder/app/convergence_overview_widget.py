@@ -27,14 +27,16 @@ from mufinder.app.convergence_plot import (
 from mufinder.app.page_layout import PageHeader
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.theme import (
-    SPACING,
     MuFinderPalette,
+    SPACING,
     current_palette,
     is_theme_change_event,
     make_empty_state_label,
     page_margins,
     reading_scroll_area,
     style_hint_text,
+    style_link_button,
+    style_subsection_title,
 )
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.workflows import stage_spec
@@ -222,9 +224,9 @@ class _OverviewCard(QFrame):
         self.setObjectName("overviewCard")
 
         self._title = QLabel(title, self)
-        self._title.setObjectName("overviewCardTitle")
+        style_subsection_title(self._title)
         self._action_button = QPushButton(action_text, self)
-        self._action_button.setObjectName("overviewActionButton")
+        style_link_button(self._action_button)
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)

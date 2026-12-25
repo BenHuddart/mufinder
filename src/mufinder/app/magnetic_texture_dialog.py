@@ -62,7 +62,6 @@ from mufinder.app.theme import (
     card_margins,
     controls_scroll_area,
     current_palette,
-    feature_dialog_stylesheet,
     form_spacing,
     page_margins,
     scaled_to_text,
@@ -664,7 +663,6 @@ class MagneticTextureDialog(QDialog):
         self._diagnostics.setWordWrap(True)
         style_hint_text(self._diagnostics)
 
-        self.setStyleSheet(feature_dialog_stylesheet(include_scroll_area=True))
         self._build_layout()
         self._connect_preview_updates()
 
@@ -1110,7 +1108,6 @@ class MagneticTextureDialog(QDialog):
         dialog = QDialog(self)
         dialog.setWindowTitle("Magnitude normalisation and pruning")
         dialog.resize(clamped_size(dialog, 760, 640))
-        dialog.setStyleSheet(feature_dialog_stylesheet())
 
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(page_margins())

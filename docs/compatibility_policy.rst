@@ -3102,6 +3102,11 @@ available as a pure science helper:
 - ``magnetic_structure_builder_stylesheet`` (``mufinder.app.theme``): removed; it
   styled only the viewer's checkboxes, which are buttons styled by
   ``style_viewer_toggle_button`` in the application stylesheet.
+- ``feature_dialog_stylesheet``, ``clustering_toolbar_stylesheet`` and
+  ``transparent_spin_box_stylesheet`` (``mufinder.app.theme``): removed; the
+  application stylesheet draws the magnetic dialogs' group boxes, cards and
+  scroll areas, and the dendrogram's buttons are plain buttons and
+  ``style_viewer_toggle_button`` ones. The third had no users.
 
 UEP generated-site coordinate frame
 -----------------------------------

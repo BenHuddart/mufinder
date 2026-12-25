@@ -426,17 +426,6 @@ def test_feature_dialog_style_helpers_tag_reusable_widgets(qapp) -> None:
     assert checked_button.objectName() == "mufinderCheckedToolButton"
 
 
-def test_feature_dialog_stylesheet_uses_shared_feature_selectors(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
-
-    stylesheet = theme_module.feature_dialog_stylesheet(include_scroll_area=True)
-
-    assert "QFrame#mufinderOptionCard" in stylesheet
-    assert "QWidget#mufinderInlineGroup" in stylesheet
-    assert "QToolButton#mufinderCheckedToolButton" in stylesheet
-    assert "QScrollArea" in stylesheet
-
-
 def test_dark_palette_uses_night_expedition_accent(qapp) -> None:
     theme_module.apply_theme(qapp, theme_module.THEME_DARK)
 
@@ -698,17 +687,17 @@ def test_disabled_menu_items_take_the_disabled_colour_and_are_never_highlighted(
 
 
 @pytest.mark.parametrize("palette_factory", ["light_palette", "dark_palette"])
-def test_a_disabled_overview_link_loses_its_accent_border(qapp, palette_factory: str) -> None:
+def test_a_disabled_link_button_loses_its_accent_border(qapp, palette_factory: str) -> None:
     palette = getattr(theme_module, palette_factory)()
     stylesheet = theme_module._build_stylesheet(palette)
 
-    rule = stylesheet[stylesheet.index("QPushButton#overviewActionButton:disabled {") :]
+    rule = stylesheet[stylesheet.index("QPushButton#linkButton:disabled {") :]
     block = rule[: rule.index("}")]
     assert f"border-color: {palette.border};" in block
     assert f"color: {palette.text_disabled};" in block
     # Declared after the enabled rule, so it wins for a disabled link.
-    assert stylesheet.index("QPushButton#overviewActionButton {") < stylesheet.index(
-        "QPushButton#overviewActionButton:disabled {"
+    assert stylesheet.index("QPushButton#linkButton {") < stylesheet.index(
+        "QPushButton#linkButton:disabled {"
     )
 
 
@@ -1195,7 +1184,6 @@ def test_labels_and_checkboxes_in_cards_show_the_card_behind_them(qapp, mode) ->
     theme_module.apply_theme(qapp, mode)
     try:
         dialog = QDialog()
-        dialog.setStyleSheet(theme_module.feature_dialog_stylesheet())
         layout = QVBoxLayout(dialog)
         group = QGroupBox("Options", dialog)
         group_layout = QVBoxLayout(group)
@@ -1333,24 +1321,15 @@ def _stylesheet_rules(stylesheet: str) -> list[tuple[str, str]]:
     ]
 
 
-def _every_stylesheet() -> list[str]:
-    return [
-        theme_module._build_stylesheet(theme_module.light_palette()),
-        theme_module.feature_dialog_stylesheet(include_scroll_area=True),
-        theme_module.clustering_toolbar_stylesheet(),
-    ]
-
-
 def _declared_pixels(property_pattern: str) -> list[tuple[str, int]]:
-    """Return (selector, pixels) for each value of the matching properties in every stylesheet."""
+    """Return (selector, pixels) for each value of the matching properties in the stylesheet."""
 
     found = []
-    for stylesheet in _every_stylesheet():
-        for selector, body in _stylesheet_rules(stylesheet):
-            for values in re.findall(rf"(?:^|[;\s])(?:{property_pattern})\s*:\s*([^;]+);", body):
-                found.extend(
-                    (selector, int(value)) for value in re.findall(r"(\d+)(?:px)?\b", values)
-                )
+    for selector, body in _stylesheet_rules(
+        theme_module._build_stylesheet(theme_module.light_palette())
+    ):
+        for values in re.findall(rf"(?:^|[;\s])(?:{property_pattern})\s*:\s*([^;]+);", body):
+            found.extend((selector, int(value)) for value in re.findall(r"(\d+)(?:px)?\b", values))
     return found
 
 
@@ -1559,8 +1538,6 @@ def test_larger_desktop_text_scales_the_stylesheet_and_application_font(qapp, de
     rules = dict(_stylesheet_rules(qapp.styleSheet()))
     assert f"font-size: {round(28 * factor)}px" in rules["QLabel#homeHeroTitle"]
     assert f"font-size: {round(11 * factor)}px" in rules["QLabel#hintText"]
-    toolbar = theme_module.clustering_toolbar_stylesheet()
-    assert f"font-size: {round(13 * factor)}px" in toolbar
 
 
 def test_desktop_text_size_is_read_in_points_as_well_as_pixels(qapp, desktop_font) -> None:
@@ -2047,28 +2024,6 @@ def test_ring_stands_out_on_a_row_button_in_a_selected_row(focus_scene, mode: st
     assert keyline == QColor(palette.bg_surface)
     # The keyline separates the ring from the selected row's accent bar.
     assert _wcag_ratio(keyline, QColor(palette.accent)) >= 3
-
-
-@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
-def test_ring_stands_out_on_a_checked_accent_filled_button(focus_scene, mode: str) -> None:
-    button = QPushButton("Cluster")
-    button.setObjectName("clusteringToolbarButton")
-    button.setCheckable(True)
-    button.setChecked(True)
-    scene = focus_scene(button, mode)
-    button.setStyleSheet(theme_module.clustering_toolbar_stylesheet())
-    QApplication.processEvents()
-    scene.tab_to_control()
-
-    image = button.grab().toImage()
-    ratio = button.devicePixelRatioF()
-    y = int(button.height() / 2 * ratio)
-    ring, keyline, fill = (image.pixelColor(int(x * ratio), y) for x in (1, 2, 4))
-
-    palette = theme_module.current_palette()
-    assert fill == QColor(palette.accent)
-    assert ring == fill
-    assert _wcag_ratio(keyline, fill) >= 3
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])

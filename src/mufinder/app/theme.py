@@ -2109,8 +2109,14 @@ def style_icon_button(button: QPushButton) -> None:
     button.setObjectName("mufinderIconButton")
 
 
+def style_link_button(button: QPushButton) -> None:
+    """Tag a compact button that opens another page, window or document."""
+
+    button.setObjectName("linkButton")
+
+
 def style_viewer_toggle_button(button: QPushButton) -> None:
-    """Tag a structure viewer's on/off button, which is tinted while on."""
+    """Tag an on/off button of a structure viewer or a plot, which is tinted while on."""
 
     button.setObjectName("viewerToggleButton")
 
@@ -2214,142 +2220,6 @@ def _base_widget_styles(p: MuFinderPalette) -> str:
         color: {p.text_primary};
     }}
     """
-
-
-def feature_dialog_stylesheet(*, include_scroll_area: bool = False) -> str:
-    """Return the stylesheet a feature dialog sets on itself.
-
-    ``include_scroll_area`` makes scroll areas transparent and borderless.
-    """
-
-    palette = current_palette()
-    scroll_area = (
-        """
-        QScrollArea {
-            background: transparent;
-            border: none;
-        }
-        QScrollArea > QWidget > QWidget {
-            background: transparent;
-        }
-        """
-        if include_scroll_area
-        else ""
-    )
-    return f"""
-        QDialog {{
-            background: {palette.bg_primary};
-        }}
-        QGroupBox {{
-            background: {palette.bg_surface};
-            border: 1px solid {palette.border};
-            border-radius: {RADIUS.card}px;
-            margin-top: 12px;
-            padding-top: {SPACING.md}px;
-            font-weight: 700;
-            color: {palette.text_primary};
-        }}
-        QGroupBox::title {{
-            subcontrol-origin: margin;
-            left: 12px;
-            padding: 0px {SPACING.sm}px;
-        }}
-        QFrame#mufinderOptionCard {{
-            background: {palette.bg_surface_alt};
-            border: 1px solid {palette.border};
-            border-radius: {RADIUS.card}px;
-        }}
-        QFrame#mufinderOptionCard[selected="true"] {{
-            background: {palette.bg_surface};
-            border: 1px solid {palette.accent};
-        }}
-        QFrame#mufinderOptionCard[unavailable="true"] {{
-            background: {palette.bg_primary};
-            border: 1px solid {palette.border};
-        }}
-        QWidget#mufinderInlineGroup,
-        QWidget#mufinderInlineGroup QLabel {{
-            background: transparent;
-        }}
-        QRadioButton {{
-            background: transparent;
-        }}
-        QCheckBox {{
-            background: transparent;
-        }}
-        QToolButton#mufinderCheckedToolButton {{
-            background: {palette.bg_surface_alt};
-            border: 1px solid {palette.border};
-            border-radius: {RADIUS.control}px;
-            padding: {SPACING.xs}px;
-            min-width: 24px;
-            min-height: 24px;
-        }}
-        QToolButton#mufinderCheckedToolButton:checked {{
-            background: {palette.bg_surface};
-            border: 1px solid {palette.accent};
-        }}
-        QToolButton#mufinderCheckedToolButton:hover {{
-            border: 1px solid {palette.accent_hover};
-        }}
-        {scroll_area}
-        """
-
-
-def clustering_toolbar_stylesheet() -> str:
-    """Return the stylesheet of the clustering dendrogram's navigation toolbar."""
-
-    palette = current_palette()
-    t = type_scale()
-    return f"""
-        QToolBar#clusteringDendrogramToolbar {{
-            border: none;
-            background: transparent;
-            spacing: 8px;
-            padding: 0px;
-        }}
-        QPushButton#clusteringToolbarButton {{
-            border: 1px solid {palette.border};
-            border-radius: {RADIUS.control}px;
-            padding: {SPACING.xs}px {SPACING.md}px;
-            background: {palette.bg_surface};
-            color: {palette.text_primary};
-            font-size: {t.body}px;
-            font-weight: 600;
-        }}
-        QPushButton#clusteringToolbarButton:hover {{
-            border-color: {palette.accent};
-            background: {palette.bg_surface_alt};
-        }}
-        QPushButton#clusteringToolbarButton:pressed {{
-            border-color: {palette.accent_hover};
-            background: {palette.bg_surface_alt};
-        }}
-        QPushButton#clusteringToolbarButton:checked,
-        QPushButton#clusteringToolbarButton[active="true"] {{
-            border-color: {palette.accent_pressed};
-            background: {palette.accent};
-            color: {text_on_accent(palette)};
-        }}
-        QPushButton#clusteringToolbarButton:checked:hover,
-        QPushButton#clusteringToolbarButton[active="true"]:hover {{
-            background: {palette.accent_hover};
-        }}
-        """
-
-
-def transparent_spin_box_stylesheet() -> str:
-    """Return the stylesheet of a spin box drawn straight on its card, arrows included."""
-
-    return """
-        QSpinBox {
-            background: transparent;
-        }
-        QSpinBox::up-button,
-        QSpinBox::down-button {
-            background: transparent;
-        }
-        """
 
 
 #: Default colour of a newly created UEP electrostatic-potential isosurface layer.
@@ -3263,19 +3133,19 @@ def _button_styles(p: MuFinderPalette) -> str:
         padding: 0px;
         min-height: 0px;
     }}
-    QPushButton#overviewActionButton {{
+    QPushButton#linkButton {{
         border-color: {p.accent};
         background: {p.bg_surface};
         font-weight: 600;
         padding: {SPACING.xs}px {SPACING.sm}px;
         min-height: 0px;
     }}
-    QPushButton#overviewActionButton:hover {{
+    QPushButton#linkButton:hover {{
         background: {p.bg_surface_alt};
     }}
     /* A disabled link (the Site catalogue's Used in links while choosing
        sites) takes the plain disabled button look, so it does not read as clickable. */
-    QPushButton#overviewActionButton:disabled {{
+    QPushButton#linkButton:disabled {{
         border-color: {p.border};
         color: {p.text_disabled};
         font-weight: normal;
@@ -3349,6 +3219,12 @@ def _button_styles(p: MuFinderPalette) -> str:
     QToolButton#mufinderCheckedToolButton:hover {{
         border-color: {p.accent_hover};
     }}
+    QToolBar#clusteringDendrogramToolbar {{
+        border: none;
+        background: transparent;
+        spacing: {SPACING.sm}px;
+        padding: 0px;
+    }}
     QPushButton#viewerToggleButton:checked {{
         border-color: {p.accent};
         background: {navigator_colours(p).selected_fill};
@@ -3406,11 +3282,6 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
         font-size: {t.emphasis}px;
         color: {p.text_muted};
     }}
-    QLabel#cardTitle {{
-        font-size: {t.emphasis}px;
-        font-weight: 600;
-        font-family: "{heading_font}";
-    }}
     QLabel#cardBody {{
         font-size: {t.body}px;
         color: {p.text_muted};
@@ -3423,12 +3294,6 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
     QLabel#recentProjectFolder {{
         font-size: {t.caption}px;
         color: {p.text_muted};
-    }}
-    QLabel#overviewCardTitle {{
-        font-size: {t.emphasis}px;
-        font-weight: 700;
-        font-family: "{heading_font}";
-        color: {p.text_primary};
     }}
     QLabel#overviewSummaryValue {{
         color: {p.text_primary};
@@ -3465,28 +3330,6 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
     }}
     QLabel#uepIsosurfaceStatusLabel[statusKind="error"] {{
         color: {p.status_failed};
-    }}
-    QLabel#expeditionTrailTitle {{
-        font-size: {t.emphasis}px;
-        font-weight: 700;
-        font-family: "{heading_font}";
-        color: {p.text_primary};
-    }}
-    QLabel#expeditionTrailHint {{
-        font-size: {t.body}px;
-        color: {p.text_muted};
-    }}
-    QLabel#expeditionLegendComplete {{
-        color: {p.seal_gold};
-        font-weight: 600;
-    }}
-    QLabel#expeditionLegendCurrent {{
-        color: {p.accent};
-        font-weight: 600;
-    }}
-    QLabel#expeditionLegendPending {{
-        color: {p.text_muted};
-        font-weight: 600;
     }}
     QLabel#journalDayHeader {{
         font-size: {t.section}px;

@@ -13,8 +13,8 @@ from scipy.cluster import hierarchy
 
 from mufinder.app.theme import (
     cluster_color_map,
-    clustering_toolbar_stylesheet,
     plot_series_colours,
+    style_viewer_toggle_button,
 )
 from mufinder.science.feature_clustering import FeatureClusteringResult, dendrogram_node_clusters
 
@@ -34,7 +34,7 @@ class ClusterDendrogramToolbar(NavigationToolbar2QT):
         for action in tuple(self.actions()):
             self.removeAction(action)
 
-        self.setStyleSheet(clustering_toolbar_stylesheet())
+        self.setObjectName("clusteringDendrogramToolbar")
         self._home_button = self._add_button("home", "Reset", checkable=False)
         self._pan_button = self._add_button("pan", "Pan", checkable=True)
         self._zoom_button = self._add_button("zoom", "Zoom", checkable=True)
@@ -42,10 +42,10 @@ class ClusterDendrogramToolbar(NavigationToolbar2QT):
 
     def _add_button(self, callback_name: str, label: str, *, checkable: bool) -> QPushButton:
         button = QPushButton(label, self)
-        button.setObjectName("clusteringToolbarButton")
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setCheckable(checkable)
-        button.setProperty("active", False)
+        if checkable:
+            button.setCheckable(True)
+            style_viewer_toggle_button(button)
         button.clicked.connect(getattr(self, callback_name))
         self.addWidget(button)
         self._button_widgets[callback_name] = button
@@ -60,10 +60,6 @@ class ClusterDendrogramToolbar(NavigationToolbar2QT):
             blocked = button.blockSignals(True)
             button.setChecked(active)
             button.blockSignals(blocked)
-            button.setProperty("active", active)
-            button.style().unpolish(button)
-            button.style().polish(button)
-            button.update()
 
     def _update_buttons_checked(self) -> None:
         super()._update_buttons_checked()
