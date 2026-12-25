@@ -9,6 +9,7 @@ import math
 from typing import Any
 
 import numpy as np
+from matplotlib.axes import Axes
 from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
@@ -443,6 +444,16 @@ class ConvergenceExaminerDialog(QDialog):
     def _annotation_box_style() -> dict[str, object]:
         return plot_badge_box(pad=0.3)
 
+    @staticmethod
+    def _annotation_text_size(axes: Axes) -> float:
+        """Return a caption's size beside the labels of ``axes``.
+
+        The labels keep the size they were drawn at when the text size changes.
+        """
+
+        sizes = plot_text_sizes()
+        return axes.yaxis.label.get_fontsize() * sizes.caption / sizes.body
+
     def _annotation_text_color(self) -> str:
         return current_palette().text_primary
 
@@ -571,7 +582,7 @@ class ConvergenceExaminerDialog(QDialog):
                 nearest[2],
                 xy=(nearest[0], nearest[1]),
                 bbox=self._annotation_box_style(),
-                fontsize=plot_text_sizes().caption,
+                fontsize=self._annotation_text_size(anchor_ax),
                 color=self._annotation_text_color(),
             )
         else:
@@ -592,7 +603,7 @@ class ConvergenceExaminerDialog(QDialog):
                     nearest[2],
                     xy=(nearest[0], nearest[1]),
                     bbox=self._annotation_box_style(),
-                    fontsize=plot_text_sizes().caption,
+                    fontsize=self._annotation_text_size(anchor_ax),
                     color=self._annotation_text_color(),
                 )
 
