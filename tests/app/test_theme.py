@@ -16,10 +16,19 @@ import warnings
 from matplotlib.figure import Figure
 import pytest
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, QSize, Qt
-from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QKeyEvent
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QItemSelectionModel,
+    QPoint,
+    QSettings,
+    QSize,
+    Qt,
+)
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -44,6 +53,7 @@ from PySide6.QtWidgets import (
     QTabBar,
     QTabWidget,
     QTableWidget,
+    QTableWidgetItem,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -1024,31 +1034,33 @@ def _contrast_ratio(foreground: str, background: str) -> float:
 # must reach on each. A colour added to ``MuFinderPalette`` has to be added here.
 # Text needs 4.5:1; borders, the stage seal and a pressed control's edge are
 # graphics and need 3:1; disabled text is exempt from 4.5:1 and kept at 3:1.
-# ``text_on_accent`` is the text of a selected row or a highlighted menu item.
+# ``text_on_accent`` is the text of a highlighted menu item. Any text colour can be
+# drawn in a table cell, so each one is also held on the tint of a selected row.
 _PAGE_BACKGROUNDS = ("bg_primary", "bg_surface", "bg_surface_alt")
 _TEXT, _GRAPHIC = 4.5, 3.0
+_CELL_BACKGROUNDS = (*_PAGE_BACKGROUNDS, "selected_row_fill")
 CONTRAST_PAIRS: dict[str, tuple[tuple[str, ...], float]] = {
-    "text_primary": (_PAGE_BACKGROUNDS, _TEXT),
-    "text_muted": (_PAGE_BACKGROUNDS, _TEXT),
-    "text_disabled": (_PAGE_BACKGROUNDS, _GRAPHIC),
-    "accent": (_PAGE_BACKGROUNDS, _TEXT),
+    "text_primary": (_CELL_BACKGROUNDS, _TEXT),
+    "text_muted": (_CELL_BACKGROUNDS, _TEXT),
+    "text_disabled": (_CELL_BACKGROUNDS, _GRAPHIC),
+    "accent": (_CELL_BACKGROUNDS, _TEXT),
     "accent_hover": (_PAGE_BACKGROUNDS, _TEXT),
     "accent_pressed": (_PAGE_BACKGROUNDS, _GRAPHIC),
     "border": (_PAGE_BACKGROUNDS, _GRAPHIC),
     "seal_gold": ((*_PAGE_BACKGROUNDS, "navigator_selected_fill"), _GRAPHIC),
-    "success": (_PAGE_BACKGROUNDS, _TEXT),
-    "warning": (_PAGE_BACKGROUNDS, _TEXT),
-    "danger": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_ready": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_defined": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_submitting": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_queued": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_running": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_retrieving": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_stopped": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_completed": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_failed": (_PAGE_BACKGROUNDS, _TEXT),
-    "status_cancelled": (_PAGE_BACKGROUNDS, _TEXT),
+    "success": (_CELL_BACKGROUNDS, _TEXT),
+    "warning": (_CELL_BACKGROUNDS, _TEXT),
+    "danger": (_CELL_BACKGROUNDS, _TEXT),
+    "status_ready": (_CELL_BACKGROUNDS, _TEXT),
+    "status_defined": (_CELL_BACKGROUNDS, _TEXT),
+    "status_submitting": (_CELL_BACKGROUNDS, _TEXT),
+    "status_queued": (_CELL_BACKGROUNDS, _TEXT),
+    "status_running": (_CELL_BACKGROUNDS, _TEXT),
+    "status_retrieving": (_CELL_BACKGROUNDS, _TEXT),
+    "status_stopped": (_CELL_BACKGROUNDS, _TEXT),
+    "status_completed": (_CELL_BACKGROUNDS, _TEXT),
+    "status_failed": (_CELL_BACKGROUNDS, _TEXT),
+    "status_cancelled": (_CELL_BACKGROUNDS, _TEXT),
     "text_on_accent": (("accent", "accent_hover", "accent_pressed"), _TEXT),
     # A dialog's default button: its fill against the page and the focus ring's
     # surface keyline, and its text on every fill it takes.
@@ -1070,6 +1082,8 @@ def _palette_colour(palette: theme_module.MuFinderPalette, name: str) -> str:
         )
     if name == "navigator_selected_fill":
         return theme_module.navigator_colours(palette).selected_fill
+    if name == "selected_row_fill":
+        return theme_module.selected_row_fill(palette)
     return getattr(palette, name)
 
 
@@ -2031,7 +2045,7 @@ def test_ring_stands_out_on_a_row_button_in_a_selected_row(focus_scene, mode: st
     palette = theme_module.current_palette()
     assert accent == QColor(palette.accent)
     assert keyline == QColor(palette.bg_surface)
-    # The keyline separates the ring from the selected row's accent fill.
+    # The keyline separates the ring from the selected row's accent bar.
     assert _wcag_ratio(keyline, QColor(palette.accent)) >= 3
 
 
@@ -2171,10 +2185,11 @@ def test_ring_stands_out_on_a_selected_row_at_the_view_edge(focus_scene, mode: s
     y = int(table.rowViewportPosition(1) + table.viewport().y() + table.rowHeight(1) / 2)
     ring, keyline, fill = (image.pixelColor(int(x * ratio), int(y * ratio)) for x in (1, 2, 5))
 
-    # Fusion shades a selected row, so its fill is only close to the accent colour.
+    # The keyline keeps the ring apart from the row's accent bar, which starts beside it.
     assert ring == QColor(theme_module.current_palette().accent)
-    assert _wcag_ratio(ring, fill) < 1.2
-    assert _wcag_ratio(keyline, fill) >= 3
+    assert fill == QColor(theme_module.selected_row_fill())
+    assert _wcag_ratio(ring, fill) >= 3
+    assert _wcag_ratio(ring, keyline) >= 3
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
@@ -2720,6 +2735,130 @@ def test_navigator_rows_stay_readable_when_selected_or_hovered(palette) -> None:
     # A quiet label is drawn on the plain or hovered surface, never on the selected one.
     for fill in (colours.hover_fill, palette.bg_surface):
         assert contrast(colours.quiet_text, fill) >= 4.5, fill
+
+
+def _selection_view(kind: str, status_colour: str) -> QWidget:
+    """Return a two-row, three-column view whose second row is selected."""
+
+    brush = QBrush(QColor(status_colour))
+    if kind == "list":
+        view = QListWidget()
+        view.addItems(["first", "second"])
+        view.item(1).setForeground(brush)
+    elif kind == "tree":
+        view = QTreeWidget()
+        view.setColumnCount(3)
+        parent = QTreeWidgetItem(["first", "", ""])
+        view.addTopLevelItem(parent)
+        child = QTreeWidgetItem(["", "failed", ""])
+        child.setForeground(1, brush)
+        parent.addChild(child)
+        view.expandAll()
+    else:
+        view = QTableWidget(2, 3)
+        view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        view.setItem(1, 1, QTableWidgetItem("failed"))
+        view.item(1, 1).setForeground(brush)
+        view.setItem(1, 2, QTableWidgetItem(""))
+        view.setColumnHidden(0, kind == "table with its first column hidden")
+        view.setItem(1, 0, QTableWidgetItem(""))
+    return view
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+@pytest.mark.parametrize("kind", ["table", "table with its first column hidden", "tree", "list"])
+def test_a_selected_row_is_tinted_with_an_accent_bar_and_keeps_its_text_colours(
+    restore_app_theme, mode: str, kind: str
+) -> None:
+    theme_module.apply_theme(restore_app_theme, mode)
+    palette = theme_module.current_palette()
+    fill = theme_module.selected_row_fill()
+    view = _selection_view(kind, palette.status_failed)
+    view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    view.resize(420, 200)
+    view.show()
+    restore_app_theme.processEvents()
+    model = view.model()
+    row = model.index(0, 0, model.index(0, 0)) if kind == "tree" else model.index(1, 0)
+    view.selectionModel().select(
+        row,
+        QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+    )
+
+    image = view.viewport().grab().toImage()
+    status_rect = view.visualRect(row if kind == "list" else row.siblingAtColumn(1))
+    y = status_rect.bottom() - 2
+    status = QColor(palette.status_failed)
+    # The text's edges are blended with the tint, so take the pixel nearest its colour.
+    nearest = min(
+        max(
+            abs(pixel.red() - status.red()),
+            abs(pixel.green() - status.green()),
+            abs(pixel.blue() - status.blue()),
+        )
+        for x in range(status_rect.left() + 3, status_rect.right())
+        for line in range(status_rect.top(), status_rect.bottom())
+        for pixel in (image.pixelColor(x, line),)
+    )
+
+    assert [image.pixelColor(x, y).name() for x in range(3)] == [
+        palette.accent.lower(),
+        palette.accent.lower(),
+        fill.lower(),
+    ]
+    assert image.pixelColor(status_rect.right() - 4, y).name() == fill.lower()
+    assert nearest <= 40
+    # Only the row's left edge carries the bar.
+    if kind in ("table", "tree"):
+        assert image.pixelColor(status_rect.left(), y).name() == fill.lower()
+    view.close()
+
+
+@pytest.mark.parametrize("palette", [theme_module.light_palette(), theme_module.dark_palette()])
+def test_a_selected_rows_underline_stands_out_from_plain_and_striped_rows(palette) -> None:
+    underline = theme_module.selected_row_underline(palette)
+    for background in (palette.bg_surface, palette.bg_surface_alt):
+        assert _contrast_ratio(underline, background) >= 3
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_every_kind_of_selection_is_marked_with_more_than_the_tint(
+    restore_app_theme, mode: str
+) -> None:
+    theme_module.apply_theme(restore_app_theme, mode)
+    accent = QColor(theme_module.current_palette().accent)
+    table = workflow_table_utils.create_workflow_table(
+        ("A", "B"),
+        selection_behavior=QAbstractItemView.SelectionBehavior.SelectItems,
+        show_vertical_header=True,
+    )
+    table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    table.setRowCount(3)
+    for row in range(3):
+        for column in range(2):
+            table.setItem(row, column, QTableWidgetItem(""))
+    table.resize(420, 200)
+    table.show()
+    table.item(1, 1).setSelected(True)
+    restore_app_theme.processEvents()
+
+    # A cell selected on its own carries the bar, and a striped table the underline.
+    image = table.viewport().grab().toImage()
+    cell = table.visualItemRect(table.item(1, 1))
+    assert image.pixelColor(cell.left(), cell.center().y()) == accent
+    assert image.pixelColor(cell.center().x(), cell.bottom()) == QColor(
+        theme_module.selected_row_underline()
+    )
+
+    # A row's number is marked too, for a table whose controls cover its cells.
+    table.selectRow(1)
+    restore_app_theme.processEvents()
+    header = table.verticalHeader()
+    image = header.viewport().grab().toImage()
+    middle = header.sectionViewportPosition(1) + header.sectionSize(1) // 2
+    assert image.pixelColor(0, middle) == accent
+    assert image.pixelColor(header.width() - 3, middle) == QColor(theme_module.selected_row_fill())
+    table.close()
 
 
 def test_is_theme_change_event_matches_palette_and_style_events() -> None:

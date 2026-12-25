@@ -6051,13 +6051,13 @@ class TestUepWizardPersistenceWorkersAndVisibility:
         assert rect1.height() >= 22
         assert rect0.bottom() < rect1.top()
 
-        # Selected checked row's indicator box uses bg_surface so it contrasts with the accent highlight.
+        # A selected row's checked box is the accent box of every other checkbox, on the row's tint.
         rendered = dialog._slice_plane_list.viewport().grab().toImage()
         indicator_colors = {
             rendered.pixelColor(x, y).name().lower()
             for x in range(rect0.left() + 6, rect0.left() + 24)
             for y in range(rect0.top() + 3, rect0.bottom() - 2)
         }
-        assert palette.bg_surface.lower() in indicator_colors
+        assert theme_module.selected_row_fill().lower() in indicator_colors
         assert palette.accent.lower() in indicator_colors
         dialog.close()

@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib.resources import files
 import logging
+from functools import lru_cache
 from pathlib import Path
 import sys
 import tempfile
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QLabel,
     QLineEdit,
+    QListWidget,
     QProxyStyle,
     QPushButton,
     QRadioButton,
@@ -47,6 +49,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyleOptionButton,
+    QStyleOptionViewItem,
     QTabBar,
     QTableWidget,
     QTabWidget,
@@ -517,13 +520,13 @@ def text_on_accent(p: MuFinderPalette) -> str:
     """Return the colour of text and glyphs drawn on an ``accent`` fill.
 
     It is the palette's lightest or darkest surface, whichever reads better on
-    the accent: a selected row's text, a highlighted menu item and a ticked
-    box's check use it.
+    the accent: a highlighted menu item and a ticked box's check use it.
     """
 
     return max((p.bg_surface, p.bg_primary), key=lambda ink: _contrast_ratio(ink, p.accent))
 
 
+@lru_cache(maxsize=256)
 def _mixed_colour(colour: str, other: str, share: float) -> str:
     """Return ``share`` of ``colour`` over ``other``."""
 
@@ -621,6 +624,24 @@ def navigator_colours(palette: MuFinderPalette | None = None) -> NavigatorColour
         heading_text=p.text_muted,
         rail=p.border,
     )
+
+
+def selected_row_fill(palette: MuFinderPalette | None = None) -> str:
+    """Return the fill of a selected table, tree or list row, by default in the current theme.
+
+    It is the accent mixed into the table's surface, as strongly as every text
+    colour drawn in a cell, the job-state colours included, stays readable on.
+    """
+
+    p = palette or current_palette()
+    return _mixed_colour(p.accent, p.bg_surface, 0.09 if p.mode == THEME_DARK else 0.13)
+
+
+def selected_row_underline(palette: MuFinderPalette | None = None) -> str:
+    """Return the line under a selected row of a striped table: a softened accent, at 3:1."""
+
+    p = palette or current_palette()
+    return _mixed_colour(p.accent, p.bg_surface, 0.75)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1006,6 +1027,7 @@ _FOCUS_RING_CONTROLS = (
     QAbstractSpinBox,
     QComboBox,
     QLineEdit,
+    QListWidget,
     QSlider,
     QTabBar,
 )
@@ -1037,10 +1059,10 @@ class _FocusRing(QWidget):
     ring follows a theme change.
 
     The accent colour disappears against an accent fill, so a surface-coloured keyline
-    runs along the ring's inner edge, for a checked button or a selected row inside the
-    ring, and, for a control in an item view, along its outer edge too, for the selected
-    row around the control. Outside an item view nothing around a control is filled with
-    the accent, and the ring stays at the control's edge.
+    runs along the ring's inner edge, for a checked button inside the ring or a selected
+    row's accent bar, and, for a control in an item view, along its outer edge too, for
+    the selected row's bar and tint around the control. Outside an item view nothing around
+    a control takes the accent, and the ring stays at the control's edge.
     """
 
     def __init__(self, control: QWidget, tracker: "_FocusRingTracker") -> None:
@@ -2997,6 +3019,12 @@ def _header_styles(p: MuFinderPalette) -> str:
         padding: {SPACING.xs}px;
         font-weight: 600;
     }}
+    /* A selected row's number, which shows the selection where controls fill the cells. */
+    QTableWidget QHeaderView::section:vertical:checked {{
+        background: {selected_row_fill(p)};
+        color: {p.text_primary};
+        border-left: {_SELECTED_ROW_BAR}px solid {p.accent};
+    }}
     QHeaderView {{
         background: transparent;
     }}
@@ -3115,8 +3143,8 @@ def _button_styles(p: MuFinderPalette) -> str:
         font-weight: normal;
     }}
     /* A row control that will act on the whole multi-row selection. The
-       selected row behind it is filled with the accent colour, so the marker
-       uses the text colour to stay visible, and the padding gives back the
+       selected row behind it is tinted with the accent colour, so the marker
+       uses the text colour to stand apart from it, and the padding gives back the
        extra border pixel so the control (and its column) keeps its size. */
     QPushButton[multiRowTarget="true"],
     QToolButton[multiRowTarget="true"],
@@ -3561,11 +3589,9 @@ def _card_and_menu_styles(p: MuFinderPalette) -> str:
 def _indicator_styles(
     p: MuFinderPalette,
     check_glyph: str,
-    check_accent_glyph: str,
     check_disabled_glyph: str,
     dash_glyph: str,
     dash_disabled_glyph: str,
-    dash_accent_glyph: str,
     dot_glyph: str,
 ) -> str:
     # The same treatment is applied to standalone QCheckBox/QRadioButton widgets
@@ -3596,13 +3622,6 @@ def _indicator_styles(
         border-color: {p.accent};
         image: url("{check_glyph}");
     }}
-    QTreeView::indicator:checked:selected,
-    QTableView::indicator:checked:selected,
-    QListView::indicator:checked:selected {{
-        background: {p.bg_surface};
-        border-color: {p.bg_surface};
-        image: url("{check_accent_glyph}");
-    }}
     QCheckBox::indicator:checked:hover {{
         background: {p.accent_hover};
         border-color: {p.accent_hover};
@@ -3612,13 +3631,6 @@ def _indicator_styles(
         background: {p.accent};
         border-color: {p.accent};
         image: url("{dash_glyph}");
-    }}
-    QTreeView::indicator:indeterminate:selected,
-    QTableView::indicator:indeterminate:selected,
-    QListView::indicator:indeterminate:selected {{
-        background: {p.bg_surface};
-        border-color: {p.bg_surface};
-        image: url("{dash_accent_glyph}");
     }}
     QRadioButton::indicator:checked {{
         border-color: {p.accent};
@@ -3655,11 +3667,9 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
     arrow_down = _arrow_asset_path("down", p.text_primary)
     arrow_up = _arrow_asset_path("up", p.text_primary)
     check_glyph = _indicator_glyph_path("check", text_on_accent(p))
-    check_accent_glyph = _indicator_glyph_path("check", p.accent)
     check_disabled_glyph = _indicator_glyph_path("check", p.text_disabled)
     dash_glyph = _indicator_glyph_path("dash", text_on_accent(p))
     dash_disabled_glyph = _indicator_glyph_path("dash", p.text_disabled)
-    dash_accent_glyph = _indicator_glyph_path("dash", p.accent)
     dot_glyph = _indicator_glyph_path("dot", p.accent)
     sections = (
         _base_widget_styles(p),
@@ -3667,11 +3677,9 @@ def _build_stylesheet(p: MuFinderPalette) -> str:
         _indicator_styles(
             p,
             check_glyph,
-            check_accent_glyph,
             check_disabled_glyph,
             dash_glyph,
             dash_disabled_glyph,
-            dash_accent_glyph,
             dot_glyph,
         ),
         _item_view_styles(p),
@@ -3762,6 +3770,72 @@ _STANDARD_ICON_ROLES = {
 }
 
 
+#: The width of the accent bar of a selected table, tree or list row. A cell's text
+#: starts 3 px in, so the navigator's wider bar would touch it.
+_SELECTED_ROW_BAR = 2
+
+#: The backgrounds an item view draws behind a row and behind each of its cells.
+_ITEM_PANELS = (
+    QStyle.PrimitiveElement.PE_PanelItemViewRow,
+    QStyle.PrimitiveElement.PE_PanelItemViewItem,
+)
+
+
+def _is_selected_item(option: Any, widget: QWidget | None) -> bool:
+    """Whether ``option`` is a selected cell of a table, tree or list, not of a combo box's popup."""
+
+    return (
+        isinstance(widget, (QTableWidget, QTreeWidget, QListWidget))
+        and isinstance(option, QStyleOptionViewItem)
+        and bool(option.state & QStyle.StateFlag.State_Selected)
+    )
+
+
+def _own_text_colour_option(option: QStyleOptionViewItem) -> QStyleOptionViewItem:
+    """Return a copy of ``option`` whose selected text takes the cell's own text colour."""
+
+    own_text = QStyleOptionViewItem(option)
+    palette = QPalette(option.palette)
+    for group in (
+        QPalette.ColorGroup.Active,
+        QPalette.ColorGroup.Inactive,
+        QPalette.ColorGroup.Disabled,
+    ):
+        palette.setBrush(
+            group,
+            QPalette.ColorRole.HighlightedText,
+            palette.brush(group, QPalette.ColorRole.Text),
+        )
+    own_text.palette = palette
+    return own_text
+
+
+def _draw_selected_row_marks(painter: QPainter, rect: QRect, view: QAbstractItemView) -> None:
+    """Draw a selected row's accent bar and, in a striped view, its underline.
+
+    The stripe is as light as the tint, so a striped row needs the line to read as
+    selected. The painter is clipped to one cell, so the bar at the row's left edge
+    shows only in the leftmost shown cell; a view that selects single cells gets a bar
+    in each selected one.
+    """
+
+    accent = current_palette().accent
+    if view.alternatingRowColors():
+        painter.fillRect(
+            QRect(rect.left(), rect.bottom(), rect.width(), 1), QColor(selected_row_underline())
+        )
+    left = rect.left()
+    whole_rows = view.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectRows
+    if whole_rows and isinstance(view, (QTableWidget, QTreeWidget)):
+        header = view.horizontalHeader() if isinstance(view, QTableWidget) else view.header()
+        shown = (header.logicalIndex(position) for position in range(header.count()))
+        first = next((column for column in shown if not header.isSectionHidden(column)), None)
+        if first is None:
+            return
+        left = header.sectionViewportPosition(first)
+    painter.fillRect(QRect(left, rect.top(), _SELECTED_ROW_BAR, rect.height()), QColor(accent))
+
+
 class _MuFinderStyle(QProxyStyle):
     """The Fusion style, with only a dialog's answers auto-default and MuFinder's icons.
 
@@ -3782,6 +3856,10 @@ class _MuFinderStyle(QProxyStyle):
     family's icon instead of the desktop theme's, the ink for information and
     questions, the theme's warning and danger colours for warnings and errors. A
     message box asks again when the theme changes, so an open box follows it.
+
+    A selected row of a table, tree or list is tinted with the accent and marked by an
+    accent bar at its left edge, and each cell keeps its own text colour. Its current cell
+    has an accent outline while the view has the keyboard focus.
     """
 
     def __init__(self, key: str) -> None:
@@ -3809,6 +3887,36 @@ class _MuFinderStyle(QProxyStyle):
         if helper:
             target.setAutoDefault(False)
         return result
+
+    def drawPrimitive(self, element, option, painter, widget=None) -> None:  # noqa: N802 - Qt API.
+        if element in _ITEM_PANELS and _is_selected_item(option, widget):
+            painter.fillRect(option.rect, QColor(selected_row_fill()))
+            if element == QStyle.PrimitiveElement.PE_PanelItemViewRow and isinstance(
+                widget, QTreeWidget
+            ):
+                # The row's indentation, left of its first cell.
+                _draw_selected_row_marks(painter, option.rect, widget)
+            return
+        super().drawPrimitive(element, option, painter, widget)
+
+    def drawControl(self, element, option, painter, widget=None) -> None:  # noqa: N802 - Qt API.
+        if element != QStyle.ControlElement.CE_ItemViewItem or not _is_selected_item(
+            option, widget
+        ):
+            super().drawControl(element, option, painter, widget)
+            return
+        cell = _own_text_colour_option(option)
+        # Fusion's focus rectangle is a translucent fill over the text, which dulls it.
+        cell.state &= ~QStyle.StateFlag.State_HasFocus
+        super().drawControl(element, cell, painter, widget)
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            painter.setPen(QPen(QColor(current_palette().accent), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
+            painter.restore()
+        _draw_selected_row_marks(painter, option.rect, widget)
 
     def standardIcon(self, standard_icon, option=None, widget=None):  # noqa: N802 - Qt API.
         role = _STANDARD_ICON_ROLES.get(standard_icon)

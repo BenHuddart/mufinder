@@ -99,9 +99,14 @@ and ``bg_surface_alt``, and ``tests/app/test_theme.py`` checks each token:
   are drawn at half the border's strength; its frame keeps the full border.
 - ``text_disabled`` is exempt from 4.5:1 and keeps 3:1. It is fainter than
   ``text_muted``, so a disabled control reads apart from a hint or caption.
-- A selected row, a highlighted menu item and a ticked box draw their text and
-  check in ``text_on_accent()``, whichever of the two surfaces reads better on
-  the accent.
+- A highlighted menu item and a ticked box draw their text and check in
+  ``text_on_accent()``, whichever of the two surfaces reads better on the accent.
+- A selected row of a table, tree or list is tinted with ``selected_row_fill()``
+  and marked by an accent bar at its left edge. Each cell keeps its own text
+  colour, and the tint is weaker in the dark theme so that text and job-state
+  colours reach 4.5:1 on it in both. A striped table also underlines the row, a
+  cell that is selected on its own carries its own bar, and a row number shown
+  beside the cells takes the same tint and bar.
 
 Tooltips take ``bg_surface`` and ``text_primary`` in both themes, whatever the
 desktop's own tooltip colours.
