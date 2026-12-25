@@ -74,6 +74,7 @@ from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.cell_survey_widget import CellSurveyWidget
 from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.fact_card import FactCard
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
@@ -575,6 +576,7 @@ class MuonSitesDialog(StructureViewerDialog):
         self.requested_route: tuple[str, str, str] | None = None
 
         layout = QVBoxLayout(self)
+        layout.addWidget(PageHeader(self.windowTitle(), parent=self))
         self._stack = QStackedWidget(self)
         layout.addWidget(self._stack, 1)
         self._stack.addWidget(self._build_catalogue())

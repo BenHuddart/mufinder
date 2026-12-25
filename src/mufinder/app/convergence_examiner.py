@@ -13,7 +13,6 @@ from matplotlib.axes import Axes
 from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
-    QBoxLayout,
     QCheckBox,
     QDialog,
     QGroupBox,
@@ -30,6 +29,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.convergence_plot import ConvergencePlotData, draw_convergence_plot
 from mufinder.app.convergence_types import KPointGrid, SweepPointRunState
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.page_layout import PageHeader
 from mufinder.app.plot_canvas import (
     PlotFrame,
     add_hover_annotation,
@@ -246,13 +246,18 @@ class ConvergenceExaminerDialog(QDialog):
 
         self._build_layout()
         # As short as the header, the results and the plot's minimum allow, at any text size;
-        # at the minimum width the actions wrap under the thresholds, the tallest header, and
-        # the list of differing parameters wraps to the most lines.
-        self._header.setDirection(QBoxLayout.Direction.TopToBottom)
+        # at the minimum width the list of differing parameters wraps to the most lines. The
+        # adopt button is measured with the widest value it is likely to name.
+        neutral_text = self._adopt_button.text()
+        self._adopt_button.setText(
+            "Set 0000.0000 eV as project default cutoff"
+            if self._sweep_kind == "cutoff"
+            else "Set 0000 k-points as project default k-point grid"
+        )
         needed = self.layout().minimumSize()
+        self._adopt_button.setText(neutral_text)
         width = max(880, needed.width())
         self.setMinimumSize(width, needed.height() + self._difference_lines_height(width))
-        self._arrange_header()
         self._connect_signals()
         self._update_availability()
         self._write_initial_summary()
@@ -316,18 +321,14 @@ class ConvergenceExaminerDialog(QDialog):
         # The row keeps its buttons' full height, so the dialog's minimum counts them whole.
         self._actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-        self._header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self._header.setSpacing(SPACING.md)
-        self._header.addWidget(self._criteria_group, 1)
-        self._header.addWidget(self._actions)
-        layout.addLayout(self._header)
+        title = "Cutoff convergence" if self._sweep_kind == "cutoff" else "K-point convergence"
+        layout.addWidget(PageHeader(title, trailing=self._actions, parent=self))
+        layout.addWidget(self._criteria_group)
 
         self._results.setFixedHeight(_RESULTS_HEIGHT)
         layout.addWidget(self._results)
         layout.addWidget(self._differences)
         layout.addWidget(PlotFrame(self._canvas, title="Convergence plot", parent=self), 1)
-
-        self._arrange_header()
 
     def _differences_text(self, named: int) -> str:
         """Return the line naming the first ``named`` differing parameters and counting the rest."""
@@ -389,35 +390,8 @@ class ConvergenceExaminerDialog(QDialog):
             if not field.hasFocus():
                 field.setCursorPosition(0)
 
-    def _header_width_needed(self) -> int:
-        """Return the dialog width that fits the actions beside the thresholds."""
-
-        margins = self.layout().contentsMargins()
-        return (
-            margins.left()
-            + self._criteria_group.sizeHint().width()
-            + self._header.spacing()
-            + self._actions.sizeHint().width()
-            + margins.right()
-        )
-
-    def _arrange_header(self) -> None:
-        """Put the actions beside the thresholds when they fit, and under them when not.
-
-        The adopt button names the recommendation, so its text can outgrow the
-        row even when the dialog keeps its size.
-        """
-
-        self._actions.layout().activate()
-        self._header.setDirection(
-            QBoxLayout.Direction.LeftToRight
-            if self._header_width_needed() <= self.width()
-            else QBoxLayout.Direction.TopToBottom
-        )
-
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        self._arrange_header()
         self._fit_differences()
 
     def _connect_signals(self) -> None:
@@ -1065,7 +1039,6 @@ class ConvergenceExaminerDialog(QDialog):
             else "Set as project default k-point grid"
         )
         self._adopt_button.setToolTip("")
-        self._arrange_header()
 
     def _offer_adoption(self) -> None:
         """Name the recommendation on the adopt button, enabled when it can be set."""
@@ -1074,7 +1047,6 @@ class ConvergenceExaminerDialog(QDialog):
         self._adopt_button.setEnabled(settable)
         self._adopt_button.setText(self._adopt_button_text())
         self._adopt_button.setToolTip("" if settable else _NO_RECOMMENDED_GRID_TOOLTIP)
-        self._arrange_header()
 
     def _adopt_button_text(self) -> str:
         if self._sweep_kind == "cutoff":

@@ -205,7 +205,7 @@ class _ChargeStatePanel(QFrame):
         self._viewer_frame = QFrame(self)
         self._viewer_frame.setObjectName("muonSummaryViewerFrame")
         viewer_frame_layout = QVBoxLayout(self._viewer_frame)
-        viewer_frame_layout.setContentsMargins(1, 1, 1, 1)
+        viewer_frame_layout.setContentsMargins(card_margins())
         viewer_frame_layout.addWidget(self._viewer)
 
         # A plain QWidget fills with the palette Window colour (the mid beige),
