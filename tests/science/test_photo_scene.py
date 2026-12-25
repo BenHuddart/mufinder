@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ase.utils import rotate
 import numpy as np
 import pytest
 
@@ -19,6 +20,7 @@ from mufinder.domain.photos import (
     pair_of,
 )
 from mufinder.science.photo_scene import (
+    at_angles,
     bonded_groups,
     default_longest,
     drawing,
@@ -28,7 +30,9 @@ from mufinder.science.photo_scene import (
     looking_from,
     moved,
     picked,
+    rolled,
     turned,
+    view_angles,
     view_axes,
     zoomed,
 )
@@ -275,6 +279,40 @@ def test_turning_carries_the_near_side_with_the_mouse() -> None:
         over = turned(over, 0.0, 10.0)
     assert over.direction == pytest.approx(camera.direction)
     assert over.up == pytest.approx(camera.up)
+
+
+def test_rolling_turns_the_figure_anticlockwise_on_the_page() -> None:
+    camera = replace(looking_from((1.0, 0.7, 0.4), (0.0, 0.0, 1.0)), focus=(1.0, 2.0, 3.0))
+    right, _up = view_axes(camera)
+
+    after = rolled(camera, 30.0)
+
+    assert _on_page(after, camera.focus + right) == pytest.approx([np.sqrt(0.75), 0.5])
+    assert (after.direction, after.focus) == (camera.direction, camera.focus)
+
+
+@pytest.mark.parametrize(
+    ("angles", "shown"),
+    [
+        ((10.0, 20.0, 30.0), (10.0, 20.0, 30.0)),
+        ((-170.0, -80.0, 100.0), (-170.0, -80.0, 100.0)),
+        # Past 90 in y, the same view has another set of angles.
+        ((10.0, 120.0, 20.0), (-170.0, 60.0, -160.0)),
+        # Looking along x, only the sum or difference of x and z counts.
+        ((10.0, -90.0, -90.0), (0.0, -90.0, -80.0)),
+        ((10.0, 90.0, 30.0), (0.0, 90.0, 20.0)),
+    ],
+)
+def test_the_angles_are_those_of_ase_and_read_back_from_the_view(angles, shown) -> None:
+    before = PhotoCamera((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 2.0, 3.0), 7.0)
+
+    camera = at_angles(before, angles)
+
+    x, y, z = angles
+    axes = np.column_stack([*view_axes(camera), camera.direction])
+    assert axes == pytest.approx(rotate(f"{x}x,{y}y,{z}z"))
+    assert (camera.focus, camera.mm_per_ang) == (before.focus, before.mm_per_ang)
+    assert view_angles(camera) == pytest.approx(shown)
 
 
 def test_moving_and_zooming_follow_the_page() -> None:

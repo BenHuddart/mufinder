@@ -54,6 +54,8 @@ _ROLE_FILES: dict[str, str] = {
     "chevron_left": "chevron-left",
     "chevron_right": "chevron-right",
     "reset_view": "house",
+    "rotate_anticlockwise": "rotate-ccw",
+    "rotate_clockwise": "rotate-cw",
     "back": "arrow-left",
     "forward": "arrow-right",
     "pan": "move",
