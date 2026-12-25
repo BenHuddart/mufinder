@@ -122,6 +122,8 @@ platform:
   Display, Libre Baskerville and Georgia.
 - Body text and controls use Inter (``body_font_family()``), falling back to
   Helvetica Neue and Arial.
+- Plots use Inter too, falling back to DejaVu Sans for a symbol it lacks and for
+  italic variables.
 
 Hero and major section headings use the serif; controls and dense scientific
 content use the sans-serif. Copy is plain and actionable.

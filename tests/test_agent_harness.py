@@ -639,6 +639,27 @@ def test_app_figures_do_not_use_fractional_subplot_margins() -> None:
     )
 
 
+#: A plot text size typed as a number or as one of matplotlib's named sizes.
+TYPED_PLOT_TEXT_SIZE = re.compile(
+    r"\b(?:fontsize|labelsize|tick_labelsize|title_fontsize)\s*=\s*"
+    r"(?:\d|[\"'](?:xx-|x-)?(?:small|large)[\"']|[\"']medium[\"'])"
+)
+
+
+def test_plot_text_sizes_come_from_the_theme() -> None:
+    """Keep plot text at the interface's sizes, which follow the desktop's text size."""
+
+    offenders = sorted(
+        str(path.relative_to(PROJECT_ROOT))
+        for path in _python_files("app")
+        if TYPED_PLOT_TEXT_SIZE.search(_read_text(path))
+    )
+    assert not offenders, (
+        f"Typed plot text sizes found in {offenders}. Leave the size out for the default, "
+        "or use mufinder.app.theme.plot_text_sizes()."
+    )
+
+
 #: The modules that define the look of the application and may hold colour literals.
 THEME_STYLING_HOMES = frozenset({"app/theme.py", "app/splash_screen.py"})
 

@@ -4321,6 +4321,11 @@ or box layout from squeezing a plot into an unreadable strip.
 
 Rules for plot widgets:
 
+- leave text sizes and the font to ``create_plot_canvas``, which sets the
+  interface's font and its body size for labels and ticks, its caption size for
+  legends and its emphasis size for titles. A smaller or larger text takes its
+  size from ``mufinder.app.theme.plot_text_sizes()``. The sizes follow the
+  desktop's text size, and larger text also raises the canvas's minimum height;
 - build new figures with ``create_plot_canvas``; pass a larger
   ``minimum_size`` when a plot needs more room (the magnetic field distribution
   uses 400x280), never a smaller one;
@@ -4373,8 +4378,8 @@ Rules for plot widgets:
   in points: a point-sized marker keeps its size as the canvas shrinks and
   spills past the axes.
 
-``tests/test_agent_harness.py`` rejects ``subplots_adjust`` anywhere in
-``mufinder.app`` and pins the modules that still build a ``FigureCanvasQTAgg``
+``tests/test_agent_harness.py`` rejects ``subplots_adjust`` and typed plot text
+sizes anywhere in ``mufinder.app`` and pins the modules that still build a ``FigureCanvasQTAgg``
 directly (the set may only shrink). ``tests/app/test_plot_canvas_layout.py``
 opens each plot dialog at its minimum size and at small-laptop window sizes and
 fails if any tick label, axis label, title or legend extends past its canvas,

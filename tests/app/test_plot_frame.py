@@ -69,6 +69,35 @@ def host(qapp):
     dialog.close()
 
 
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0, 1.5], indirect=True)
+def test_plot_text_takes_the_interfaces_font_and_sizes(light_theme_at_text_scale) -> None:
+    # The desktop's own matplotlib settings do not change it.
+    with mpl.rc_context({"font.size": 30, "figure.dpi": 200, "font.family": "serif"}):
+        figure, canvas = create_plot_canvas(figsize=(4.0, 3.0), minimum_size=(300, 200))
+        axes = figure.add_subplot(111)
+        axes.plot([0, 1], [0, 1], label="Series")
+        axes.set_title("Title")
+        axes.set_xlabel("x")
+        legend = axes.legend()
+        texts = {
+            "emphasis": [axes.title],
+            "body": [axes.xaxis.label, *axes.get_xticklabels(), *axes.get_yticklabels()],
+            "caption": legend.get_texts(),
+        }
+
+        scale = theme_module.type_scale()
+        for step, artists in texts.items():
+            for text in artists:
+                pixels = text.get_fontsize() * figure.dpi / 72 / canvas.devicePixelRatioF()
+                assert pixels == pytest.approx(getattr(scale, step)), (step, text)
+                assert text.get_fontname() == "Inter"
+        # Larger text gets a taller plot at its smallest, in proportion to its labels.
+        assert canvas.minimumWidth() == 300
+        assert canvas.minimumHeight() == pytest.approx(
+            200 * (1 + light_theme_at_text_scale) / 2, abs=5
+        )
+
+
 def _callback_counts(canvas: FigureCanvasQTAgg) -> dict[str, int]:
     return {name: len(callbacks) for name, callbacks in canvas.callbacks.callbacks.items()}
 

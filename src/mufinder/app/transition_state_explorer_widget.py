@@ -50,6 +50,7 @@ from mufinder.app.theme import (
     is_theme_change_event,
     make_empty_state_label,
     plot_series_colours,
+    plot_text_sizes,
     status_brush,
     structure_overlay_colours,
     style_hint_text,
@@ -1449,7 +1450,7 @@ class _HopProfilePlot(QWidget):
         axes.set_title(
             "Hop clearance and UEP profile" if has_uep else "Hop clearance profile",
             loc="left",
-            fontsize="medium",
+            fontsize=plot_text_sizes().body,
             color=palette.text_primary,
             pad=15.0,
         )
@@ -1467,7 +1468,7 @@ class _HopProfilePlot(QWidget):
         handles.append(clearance_line)
         labels.append("Clearance (Å)")
         axes.set_xlabel("Reaction coordinate s")
-        axes.set_ylabel("Clearance (Å)", color=series.energy, fontsize="small")
+        axes.set_ylabel("Clearance (Å)", color=series.energy, fontsize=plot_text_sizes().caption)
         axes.tick_params(axis="y", colors=series.energy)
         axes.set_xlim(0.0, 1.0)
 
@@ -1511,7 +1512,9 @@ class _HopProfilePlot(QWidget):
             )
             handles.append(uep_line)
             labels.append(_UEP_LEGEND_LABEL)
-            uep_axes.set_ylabel("ΔUEP (meV)", color=series.stress, fontsize="small")
+            uep_axes.set_ylabel(
+                "ΔUEP (meV)", color=series.stress, fontsize=plot_text_sizes().caption
+            )
             uep_axes.tick_params(axis="y", colors=series.stress)
             if (
                 self._ts_reaction_coord is not None
@@ -1531,7 +1534,7 @@ class _HopProfilePlot(QWidget):
                 )
 
         if len(handles) > 1:
-            legend = axes.legend(handles, labels, loc="upper left", fontsize="small")
+            legend = axes.legend(handles, labels, loc="upper left")
             style_plot_legend(legend, frame_alpha=0.88)
 
         self._canvas.draw_idle()

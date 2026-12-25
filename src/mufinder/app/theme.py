@@ -1543,6 +1543,76 @@ def save_theme_mode(settings: QSettings, mode: str) -> None:
     settings.setValue(THEME_MODE_KEY, normalized)
 
 
+#: The resolution every embedded plot is drawn at, before the screen's own scaling.
+PLOT_DPI = 100
+
+
+@dataclass(frozen=True, slots=True)
+class PlotTextSizes:
+    """Plot text sizes in points, matching the interface text around a plot.
+
+    ``body`` is a plot's default, for axis and tick labels; ``caption`` is for legends,
+    notes and small panels, and ``emphasis`` for a title.
+    """
+
+    caption: float
+    body: float
+    emphasis: float
+
+
+def plot_text_sizes() -> PlotTextSizes:
+    """Return the plot text sizes that match the type scale in use."""
+
+    scale = type_scale()
+    points = 72.0 / PLOT_DPI
+    return PlotTextSizes(
+        caption=scale.caption * points, body=scale.body * points, emphasis=scale.emphasis * points
+    )
+
+
+@lru_cache(maxsize=1)
+def _register_plot_fonts() -> None:
+    from matplotlib import font_manager
+
+    for font_path in sorted(_bundled_font_dir().glob(f"{_BUNDLED_BODY_FAMILY}-*.ttf")):
+        font_manager.fontManager.addfont(str(font_path))
+
+
+def plot_font_families() -> list[str]:
+    """Return the font families of plot text: the interface's, then one with every symbol."""
+
+    _register_plot_fonts()
+    return [_BUNDLED_BODY_FAMILY, "DejaVu Sans"]
+
+
+def apply_plot_text_style() -> None:
+    """Make the interface's font and text size the default of plots drawn from now on.
+
+    Matplotlib reads its defaults when a text is created, so they are set for the whole
+    process and not for one figure. Mathematical variables stay italic, in the fallback
+    font, because Inter is bundled without an italic.
+    """
+
+    import matplotlib
+
+    sizes = plot_text_sizes()
+    matplotlib.rcParams.update(
+        {
+            "font.family": plot_font_families(),
+            "font.size": sizes.body,
+            "axes.labelsize": sizes.body,
+            "axes.titlesize": sizes.emphasis,
+            "xtick.labelsize": sizes.body,
+            "ytick.labelsize": sizes.body,
+            "legend.fontsize": sizes.caption,
+            "mathtext.fontset": "custom",
+            "mathtext.rm": _BUNDLED_BODY_FAMILY,
+            "mathtext.it": "DejaVu Sans:italic",
+            "mathtext.bf": f"{_BUNDLED_BODY_FAMILY}:bold",
+        }
+    )
+
+
 def style_plot_axes(
     axis: Axes,
     *,

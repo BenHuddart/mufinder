@@ -41,6 +41,7 @@ from mufinder.app.theme import (
     categorical_colour,
     cluster_color_map,
     current_palette,
+    plot_font_families,
     plot_series_colours,
     style_hint_text,
     style_plot_axes,
@@ -271,7 +272,7 @@ def _graph_node_label(text: str, centre: tuple[float, float], radius: float) -> 
     ``Text`` artist keeps a fixed point size however small the canvas gets.
     """
 
-    path = TextPath((0.0, 0.0), text, size=1.0, prop=FontProperties(family="serif"))
+    path = TextPath((0.0, 0.0), text, size=1.0, prop=FontProperties(family=plot_font_families()))
     extents = path.get_extents()
     scale = min(
         _GRAPH_LABEL_HEIGHT_FRACTION * radius / max(extents.height, 1e-9),

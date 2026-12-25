@@ -923,7 +923,6 @@ class PolarisationResultsDialog(QDialog):
             labels,
             loc="outside lower center",
             ncol=ncol,
-            fontsize="small",
         )
         style_plot_legend(self._figure_legend)
 
