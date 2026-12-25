@@ -8,12 +8,14 @@ import json
 import pytest
 
 from mufinder.domain.photos import (
+    LIGHTING_STYLES,
     AtomKey,
     AtomStyle,
     BondStyle,
     PhotoEdits,
     PhotoLabel,
     PhotoLegend,
+    PhotoLighting,
     PhotoNotes,
     PhotoSource,
     PolyhedraStyle,
@@ -49,7 +51,7 @@ _EDITS = PhotoEdits(
     show_bonds=True,
     cell_line_pt=1.5,
     cell_color=_RED,
-    glossy=True,
+    lighting=PhotoLighting("studio", (0.1, -0.2), 0.3, 0.4, 0.5),
     show_spins=False,
     spins=SpinStyle(1.5, 0.2, False, _RED, (0.0, 1.0, 0.0), frozenset({"O", "Fe"})),
     surfaces={1: SurfaceStyle(False, _RED, 0.7)},
@@ -69,7 +71,7 @@ _EDITS = PhotoEdits(
 
 def test_a_figure_comes_back_as_it_was() -> None:
     # Each part differs from its default, so one that is not written shows.
-    for record in (_EDITS, _EDITS.notes, _EDITS.notes.legend, _EDITS.spins):
+    for record in (_EDITS, _EDITS.notes, _EDITS.notes.legend, _EDITS.spins, _EDITS.lighting):
         for part in fields(record):
             assert getattr(record, part.name) != getattr(type(record)(), part.name), part.name
     atoms = (
@@ -89,12 +91,27 @@ def test_a_figure_comes_back_as_it_was() -> None:
 
 def test_a_part_not_written_takes_its_default_and_one_not_known_is_left_out() -> None:
     payload = figure_to_dict(photo_figure())
-    payload["edits"] = {"glossy": True, "later": 1, "bonds": [[["Fe", "O"], {"radius": 0.1}]]}
+    payload["edits"] = {
+        "lighting": {"style": "studio"},
+        "later": 1,
+        "bonds": [[["Fe", "O"], {"radius": 0.1}]],
+    }
     payload["later"] = {}
     del payload["show_axes"]
     figure = figure_from_dict(payload)
-    assert figure.edits == PhotoEdits(glossy=True, bonds={("Fe", "O"): BondStyle(radius=0.1)})
+    assert figure.edits == PhotoEdits(
+        lighting=PhotoLighting("studio"), bonds={("Fe", "O"): BondStyle(radius=0.1)}
+    )
     assert figure.show_axes
+
+
+@pytest.mark.parametrize(
+    ("written", "style"), [({}, "matt"), ({"glossy": False}, "matt"), ({"glossy": True}, "glossy")]
+)
+def test_a_photo_from_before_lighting_keeps_its_finish(written, style) -> None:
+    payload = figure_to_dict(photo_figure())
+    payload["edits"] = written
+    assert figure_from_dict(payload).edits.lighting == LIGHTING_STYLES[style]
 
 
 @pytest.mark.parametrize("missing", ["scene", "edits", "camera", "page_mm"])

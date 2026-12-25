@@ -21,6 +21,7 @@ import zlib
 import numpy as np
 
 from mufinder.domain.photos import (
+    LIGHTING_STYLES,
     AtomKey,
     AtomStyle,
     BondStyle,
@@ -30,6 +31,7 @@ from mufinder.domain.photos import (
     PhotoFigure,
     PhotoLabel,
     PhotoLegend,
+    PhotoLighting,
     PhotoNotes,
     PhotoScene,
     PhotoSource,
@@ -260,6 +262,8 @@ def _read_edits(payload: Mapping[str, Any]) -> PhotoEdits:
     notes = payload.get("notes", {})
     legend = notes.get("legend", {})
     spins = payload.get("spins", {})
+    # A photo from before there was lighting was matt, or ``glossy``.
+    before = LIGHTING_STYLES["glossy" if payload.get("glossy") else "matt"]
 
     def styles(kind: type[_T]) -> Callable[[Any], _T]:
         return lambda style: _made(kind, style)
@@ -277,6 +281,7 @@ def _read_edits(payload: Mapping[str, Any]) -> PhotoEdits:
         surfaces=_read_pairs(payload.get("surfaces", []), int, styles(SurfaceStyle)),
         polyhedra=_read_pairs(payload.get("polyhedra", []), str, styles(PolyhedraStyle)),
         spins=_made(SpinStyle, spins, left_out=frozenset(spins.get("left_out", []))),
+        lighting=_made(PhotoLighting, payload["lighting"]) if "lighting" in payload else before,
         hidden_atoms=frozenset(map(_key, payload.get("hidden_atoms", []))),
         hidden_bonds=frozenset(
             (_key(first), _key(second)) for first, second in payload.get("hidden_bonds", [])

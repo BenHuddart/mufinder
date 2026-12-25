@@ -8,6 +8,8 @@ first image.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
+import hashlib
 from typing import Any
 
 import numpy as np
@@ -19,6 +21,7 @@ from mufinder.app.structure_meshes import (
     PyVistaBonds,
     axis_triad_actor,
     axis_triad_parts,
+    bond_points,
     build_pyvista_atom_glyph_mesh,
     build_pyvista_bond_mesh,
     build_pyvista_diamond_glyph_mesh,
@@ -36,6 +39,7 @@ from mufinder.domain.photos import (
     PhotoCamera,
     PhotoDrawing,
 )
+from mufinder.science.photo_lighting import contact_shades, finish, lamps
 from mufinder.science.photo_scene import view_axes
 from mufinder.science.photo_surfaces import boundary_corners, surface_arrays
 
@@ -44,12 +48,11 @@ _MULTISAMPLES = 8
 #: smoothed edges, a tile of this size takes 270 MB of graphics memory.
 _LARGEST_WINDOW_PX = 4096
 _TILE_PX = 2048
-_MATT = {"ambient": 0.74, "diffuse": 0.22, "specular": 0.0}
 #: A diamond and an arrow keep their flat faces.
 _SHARP = {"split_sharp_edges": True, "feature_angle": 50.0}
+_SHADED_BOND_RINGS = 5
 #: How bright the edges of polyhedra are, as a share of their faces.
 _EDGE_SHADE = 0.55
-_GLOSSY = {"ambient": 0.55, "diffuse": 0.55, "specular": 0.6, "specular_power": 40.0}
 
 
 class PhotoRenderer:
@@ -66,15 +69,31 @@ class PhotoRenderer:
         #: The middle of each point of the edges, and which way it is out from there.
         self._edges: tuple[np.ndarray, np.ndarray] | None = None
         self._letter_positions = np.zeros((3, 3))
+        #: The contact shades of each mesh of the scene, by what they were worked out from.
+        self._shades: dict[bytes, np.ndarray] = {}
+        self._fresh_shades: dict[bytes, np.ndarray] = {}
 
     def set_scene(self, scene: PhotoDrawing) -> None:
         """Draw ``scene`` from the next image on."""
 
-        if self._scene is not None and scene.cell != self._scene.cell:
+        before, self._scene = self._scene, scene
+        if before is not None and scene.cell != before.cell:
             self._close_triad()
-        self._scene = scene
+        plotters = [p for p in (self._scene_plotter, self._top_plotter) if p is not None]
+        for plotter in plotters:
+            self._light(plotter)
+        if before is not None and scene == replace(
+            before, lighting=replace(scene.lighting, contact=before.lighting.contact)
+        ):
+            # Only the light has changed, and the meshes stay.
+            for plotter in plotters:
+                for actor in plotter.actors.values():
+                    # Edges are drawn in their own colour, unlit.
+                    if actor is not self._edges_actor:
+                        self._set_finish(actor)
+            return
         if self._scene_plotter is not None:
-            # ``clear`` would take the light away with the actors.
+            # ``clear`` would take the lamps away with the actors.
             self._scene_plotter.clear_actors()
             self._edges_actor = None
             self._add_scene(self._scene_plotter)
@@ -131,6 +150,7 @@ class PhotoRenderer:
 
         if self._scene_plotter is None:
             self._scene_plotter = self._new_plotter()
+            self._light(self._scene_plotter)
             self._add_scene(self._scene_plotter)
         self._draw_edges(camera.mm_per_ang)
         half_height = 0.5 * height / (camera.mm_per_ang * px_per_mm)
@@ -140,6 +160,7 @@ class PhotoRenderer:
         if any(atom.on_top for atom in self._scene.atoms):
             if self._top_plotter is None:
                 self._top_plotter = self._new_plotter()
+                self._light(self._top_plotter)
                 self._add_scene(self._top_plotter, on_top=True)
             painter = QPainter(image)
             painter.drawImage(0, 0, self._image(self._top_plotter, *view))
@@ -193,6 +214,23 @@ class PhotoRenderer:
         plotter.set_background("black")
         plotter.add_light(pyvista_camera_light(pv, None))
         return plotter
+
+    def _light(self, plotter) -> None:
+        """Put the figure's lamps in place of those of ``plotter``."""
+
+        import pyvista as pv
+
+        assert self._scene is not None
+        plotter.remove_all_lights()
+        for lamp in lamps(self._scene.lighting):
+            light = pyvista_camera_light(pv, lamp.direction)
+            light.intensity = lamp.intensity
+            plotter.add_light(light)
+
+    def _set_finish(self, actor) -> None:
+        assert self._scene is not None
+        for name, value in finish(self._scene.lighting)._asdict().items():
+            setattr(actor.prop, name, value)
 
     @staticmethod
     def _image(
@@ -268,12 +306,16 @@ class PhotoRenderer:
         assert scene is not None
         atoms = [atom for atom in scene.atoms if atom.on_top == on_top]
         faint = []
+        self._fresh_shades = {}
         for opacity in sorted({atom.opacity for atom in atoms}):
             for shape, build in _SHAPES.items():
                 alike = [a for a in atoms if a.opacity == opacity and a.shape == shape]
                 if not alike:
                     continue
                 mesh = build(pv, alike, sphere_resolution(len(scene.atoms)))
+                if shape == "sphere" and not on_top:
+                    points = mesh.n_points // len(alike)
+                    self._shade_contacts(mesh, "atom_rgb", "Normals", points)
                 if opacity < 1.0:
                     faint.append(_with_opacity(mesh, "atom_rgb", opacity))
                 else:
@@ -282,6 +324,7 @@ class PhotoRenderer:
             mesh = _bond_mesh(pv, scene, opacity)
             if mesh is None:
                 continue
+            self._shade_contacts(mesh, "rgb", "TubeNormals", bond_points(_bond_rings(scene)))
             if opacity < 1.0:
                 faint.append(_with_opacity(mesh, "rgb", opacity))
             else:
@@ -320,6 +363,8 @@ class PhotoRenderer:
                 self._add_surface(plotter, mesh, "rgb", smooth=False)
         if faint:
             self._add_faint_surface(plotter, pv.merge(faint, merge_points=False))
+        if not on_top:
+            self._shades = self._fresh_shades
 
     def _draw_edges(self, mm_per_ang: float) -> None:
         """Draw the edges of the cell and of polyhedra at their width on the page."""
@@ -367,17 +412,37 @@ class PhotoRenderer:
             render=False,
         )
 
+    def _shade_contacts(self, mesh, scalars: str, normals: str, block: int) -> None:
+        """Darken the colours of ``mesh`` where it is close to atoms."""
+
+        scene = self._scene
+        assert scene is not None
+        near = [atom for atom in scene.atoms if atom.shape == "sphere" and not atom.on_top]
+        if not scene.lighting.contact or not near:
+            return
+        points = np.asarray(mesh.points)
+        spheres = np.array([(*atom.position, atom.radius, atom.opacity) for atom in near])
+        strength = scene.lighting.contact
+        made_from = hashlib.sha256(f"{strength} {len(spheres)}".encode())
+        made_from.update(spheres.tobytes())
+        made_from.update(points.tobytes())
+        key = made_from.digest()
+        shades = self._shades.get(key)
+        if shades is None:
+            centres, radii, opacities = spheres[:, :3], spheres[:, 3], spheres[:, 4]
+            shades = contact_shades(
+                points, mesh.point_data[normals], block, centres, radii, opacities, strength
+            )
+        self._fresh_shades[key] = shades
+        colours = np.round(np.asarray(mesh.point_data[scalars]) * shades[:, None])
+        mesh.point_data[scalars] = colours.astype(np.uint8)
+
     def _add_surface(self, plotter, mesh, scalars: str, *, smooth: bool, **how):
-        assert self._scene is not None
-        return plotter.add_mesh(
-            mesh,
-            scalars=scalars,
-            rgb=True,
-            smooth_shading=smooth,
-            **(_GLOSSY if self._scene.glossy else _MATT),
-            render=False,
-            **how,
+        actor = plotter.add_mesh(
+            mesh, scalars=scalars, rgb=True, smooth_shading=smooth, render=False, **how
         )
+        self._set_finish(actor)
+        return actor
 
     def _add_faint_surface(self, plotter, mesh) -> None:
         """Draw everything translucent as one surface, blended from the back to the front.
@@ -473,6 +538,12 @@ def _polyhedra_mesh(pv, polyhedra: list[PhotoPolyhedron]):
     return mesh
 
 
+def _bond_rings(scene: PhotoDrawing) -> int:
+    """How many rings of points half a bond has: more where its shade varies along it."""
+
+    return _SHADED_BOND_RINGS if scene.lighting.contact else 2
+
+
 def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):
     """The bonds of one opacity, or ``None`` when all are too short to draw."""
 
@@ -490,6 +561,7 @@ def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):
             start_radii=np.array([atoms[bond.first].radius for bond in bonds]),
             end_radii=np.array([atoms[bond.second].radius for bond in bonds]),
         ),
+        rings=_bond_rings(scene),
     )
 
 

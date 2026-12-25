@@ -12,7 +12,14 @@ from PySide6.QtGui import QColor, QImage, QPainter
 
 from mufinder.app import photo_renderer
 from mufinder.app.photo_renderer import PhotoRenderer
-from mufinder.domain.photos import PhotoArrow, PhotoBond, PhotoCamera, PhotoDrawing, PhotoPolyhedron
+from mufinder.domain.photos import (
+    LIGHTING_STYLES,
+    PhotoArrow,
+    PhotoBond,
+    PhotoCamera,
+    PhotoDrawing,
+    PhotoPolyhedron,
+)
 from mufinder.science.photo_polyhedra import shape_of
 from tests.support.photo_fakes import photo_atom, photo_surface
 
@@ -59,8 +66,8 @@ def test_atoms_land_where_the_camera_puts_them_on_a_clear_background(renderer) -
     # 1 Å is 20 px, and the page's centre is the cell's: up is towards the first row.
     red, blue = image.pixelColor(30, 30), image.pixelColor(70, 70)
     assert (red.alpha(), blue.alpha()) == (255, 255)
-    assert red.red() > 150 > 10 > red.blue()
-    assert blue.blue() > 150 > 10 > blue.red()
+    assert red.red() > 120 > 10 > red.blue()
+    assert blue.blue() > 120 > 10 > blue.red()
     for x, y in ((50, 50), (2, 2), (70, 30), (30, 70)):
         assert image.pixelColor(x, y).alpha() == 0
 
@@ -96,8 +103,8 @@ def test_a_marker_on_top_shows_through_the_atom_in_front_of_it(renderer) -> None
         behind = photo_atom("", (2.0, 2.0, 1.0), _BLUE, 0.3, on_top=on_top)
         renderer.set_scene(PhotoDrawing((front, behind), (), _CUBE, show_cell=False))
         image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
-        assert getattr(image.pixelColor(50, 50), colour)() > 150
-        assert image.pixelColor(58, 50).red() > 150
+        assert getattr(image.pixelColor(50, 50), colour)() > 120
+        assert image.pixelColor(58, 50).red() > 120
 
 
 def test_a_scene_set_again_is_drawn_the_same(renderer) -> None:
@@ -158,13 +165,90 @@ def test_the_cell_has_the_colour_and_width_it_is_given(renderer) -> None:
 def test_a_glossy_atom_has_a_highlight(renderer) -> None:
     scene = PhotoDrawing((_ball(2.0, 2.0, 2.0, _RED),), (), _CUBE, show_cell=False)
     brightest = []
-    for glossy in (False, True):
-        renderer.set_scene(replace(scene, glossy=glossy))
+    for style in ("matt", "glossy"):
+        renderer.set_scene(replace(scene, lighting=LIGHTING_STYLES[style]))
         image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
         brightest.append(
             max(image.pixelColor(x, y).green() for x in range(40, 60) for y in range(40, 60))
         )
     assert brightest[0] < 10 < 60 < brightest[1]
+
+
+def test_the_light_comes_from_its_side_and_moving_it_keeps_the_meshes(
+    renderer, monkeypatch
+) -> None:
+    scene = PhotoDrawing((_ball(2.0, 2.0, 2.0, _RED),), (), _CUBE, show_cell=False)
+    renderer.set_scene(scene)
+    renderer.scene_image(_CAMERA, 100, 100, 2.0)
+    monkeypatch.setattr(renderer, "_add_scene", lambda *_args, **_kwargs: pytest.fail("built"))
+    for side in (-1, 1):
+        lighting = replace(LIGHTING_STYLES["dramatic"], light=(0.8 * side, 0.0))
+        renderer.set_scene(replace(scene, lighting=lighting))
+        image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+        assert image.pixelColor(50 + 6 * side, 50).red() > 200
+        assert image.pixelColor(50 - 8 * side, 50).red() < 100
+
+
+def test_the_cell_outline_keeps_its_colour_when_only_the_light_changes(renderer) -> None:
+    scene = PhotoDrawing((), (), _CUBE, cell_line_pt=5.0, cell_color=(0.0, 0.0, 1.0))
+    for style in ("glossy", "matt"):
+        renderer.set_scene(replace(scene, lighting=LIGHTING_STYLES[style]))
+        image = renderer.scene_image(_CAMERA, 500, 500, 10.0)
+        assert image.pixelColor(50, 250).getRgb() == (0, 0, 255, 255)
+
+
+def test_contact_shades_are_worked_out_again_only_when_what_is_near_changes(
+    renderer, monkeypatch
+) -> None:
+    worked_out = []
+    real = photo_renderer.contact_shades
+    monkeypatch.setattr(
+        photo_renderer, "contact_shades", lambda *args: worked_out.append(1) or real(*args)
+    )
+    pair = (_ball(1.4, 2.0, 2.0, _RED), _ball(2.6, 2.0, 2.0, _RED))
+    scene = PhotoDrawing(pair, (PhotoBond(0, 1, 0.2, _BLUE, _BLUE, 1.0),), _CUBE)
+    renderer.set_scene(scene)
+    renderer.scene_image(_CAMERA, 100, 100, 2.0)
+    assert len(worked_out) == 2
+    recoloured = tuple(replace(atom, color=_BLUE) for atom in pair)
+    renderer.set_scene(replace(scene, atoms=recoloured, cell_line_pt=2.0))
+    assert len(worked_out) == 2
+    renderer.set_scene(replace(scene, atoms=(pair[0], replace(pair[1], radius=0.4))))
+    assert len(worked_out) > 2
+
+
+def test_contact_shading_darkens_an_atom_beside_another_and_a_bond(renderer) -> None:
+    pair = (_ball(1.4, 2.0, 2.0, _RED), _ball(2.6, 2.0, 2.0, _RED))
+    bond = PhotoBond(0, 1, 0.2, _BLUE, _BLUE, 1.0)
+    scene = PhotoDrawing(pair, (bond,), _CUBE, show_cell=False)
+    reds = []
+    for contact in (0.0, 1.0):
+        lighting = replace(LIGHTING_STYLES["matt"], contact=contact)
+        renderer.set_scene(replace(scene, lighting=lighting))
+        image = renderer.scene_image(_CAMERA, 100, 100, 2.0)
+        # The first atom's sides away from the other and towards it.
+        reds.append([image.pixelColor(x, 47).red() for x in (30, 46)])
+    (away, toward), (away_shaded, toward_shaded) = reds
+    assert away_shaded == away
+    assert toward_shaded < 0.9 * toward
+
+
+def test_a_bond_is_darker_by_its_atoms_and_by_one_that_touches_its_side(renderer) -> None:
+    ends = tuple(photo_atom("O", (x, 2.0, 2.0), _RED, 0.4) for x in (0.0, 4.0))
+    beside = photo_atom("H", (1.0, 1.7, 2.0), _RED, 0.2)
+    bond = PhotoBond(0, 1, 0.1, _BLUE, _BLUE, 1.0)
+    lighting = replace(LIGHTING_STYLES["matt"], contact=1.0)
+
+    def blues(*atoms):
+        scene = PhotoDrawing(atoms, (bond,), _CUBE, show_cell=False, lighting=lighting)
+        renderer.set_scene(scene)
+        image = renderer.scene_image(_CAMERA, 500, 500, 10.0)
+        # 1 Å is 100 px: just off the first atom, a quarter along the bond, and halfway.
+        return [image.pixelColor(x, 252).blue() for x in (95, 150, 245)]
+
+    by_atom, quarter, half = blues(*ends)
+    assert by_atom < 0.8 * half and quarter > 0.95 * half
+    assert blues(*ends, beside)[1] < 0.95 * quarter
 
 
 def test_a_solid_atom_in_front_of_a_faint_one_has_no_pale_outline(renderer) -> None:

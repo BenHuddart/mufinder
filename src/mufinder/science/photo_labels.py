@@ -91,6 +91,6 @@ def drawn_notes(scene: PhotoScene, edits: PhotoEdits, drawing: PhotoDrawing) -> 
         legend=tuple(entries),
         legend_across=notes.legend.across,
         legend_place=notes.legend.place,
-        glossy=edits.glossy,
+        lighting=edits.lighting,
         labels=labels,
     )

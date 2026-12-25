@@ -662,6 +662,7 @@ method may be defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.domain.photos``, ``mufinder.science.photo_scene``,
        ``mufinder.app.photo_renderer``, ``mufinder.app.photo_canvas``,
        ``mufinder.app.photo_mode_dialog``, ``mufinder.app.photo_style_panel``,
+       ``mufinder.app.photo_lighting_controls``, ``mufinder.science.photo_lighting``,
        ``mufinder.app.photo_spin_panel``, ``mufinder.app.photo_surface_panel``,
        ``mufinder.app.photo_polyhedra_panel``, ``mufinder.science.photo_polyhedra``,
        ``mufinder.science.photo_spins``, ``mufinder.science.photo_surfaces``,
@@ -686,7 +687,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        markup, ``photo_labels.drawn_notes`` settles what the legend and labels say, and
        ``photo_notes`` paints them as vectors, in mm.
        ``photo_spins`` makes the arrows of the atoms' moments, and ``photo_polyhedra`` the
-       faces and edges of coordination polyhedra. ``photo_surfaces`` holds and
+       faces and edges of coordination polyhedra. ``photo_lighting`` turns the figure's
+       ``PhotoLighting`` into lamps, surface finish and the contact shades of atoms and bonds,
+       for ``PhotoRenderer`` and the legend; ``PhotoLightingControls`` sets it. ``photo_surfaces`` holds and
        checks isosurface meshes: a viewer hands over those that ``set_isosurfaces`` was given a
        ``name`` for.
        ``PhotoStylePanel``, ``PhotoTextPanel``, ``PhotoPolyhedraPanel``, ``PhotoSpinPanel`` and
