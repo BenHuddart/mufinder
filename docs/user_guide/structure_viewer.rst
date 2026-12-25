@@ -97,10 +97,12 @@ their centres, so atoms at the edges are not clipped.
 - **Bonds** join two atoms when their distance is less than the sum of their
   covalent radii, each scaled by 1.15. Each half of a bond takes the colour of
   the atom at its end, and a bond runs from one atom's surface to the other's.
-  Only bonds between atoms in the same cell are drawn: a bond that would cross
-  a cell face is not. ``Clip`` on :doc:`/user_guide/energy_barriers` is the
-  exception: bonds are then drawn only between atoms kept near the hop, but
-  across cell faces too.
+  Bonds join atoms where the structure places them: a bond to an atom's periodic
+  image in the next cell is not drawn. A bond therefore crosses a cell face only
+  where the structure places an atom outside the cell, as the images of a finished
+  band on :doc:`/user_guide/energy_barriers` can. ``Clip`` on that page is the
+  exception: bonds are then drawn only between atoms kept near the hop, but to
+  the periodic images kept there too.
 - **The axis triad** in the bottom-left corner of the view shows the directions
   of ``a``, ``b`` and ``c`` and turns with the camera.
 
@@ -170,9 +172,9 @@ Limitations
 -----------
 
 - The projection is orthographic only; there is no perspective view.
-- Except with ``Clip`` on :doc:`/user_guide/energy_barriers`, bonds that cross a
-  cell face are not drawn and atoms are not repeated into neighbouring cells (see
-  `What the viewer draws`_).
+- Except with ``Clip`` on :doc:`/user_guide/energy_barriers`, atoms are not
+  repeated into neighbouring cells and bonds to their periodic images are not
+  drawn (see `What the viewer draws`_).
 
 For developers
 --------------
