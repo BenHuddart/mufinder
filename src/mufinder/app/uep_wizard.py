@@ -751,6 +751,17 @@ class _IsosurfaceLegendSwatch(QFrame):
         self.setStyleSheet(uep_color_swatch_stylesheet(self._color))
 
 
+def _fit_wrapped_text(dialog: QDialog, width: int) -> None:
+    """Size ``dialog`` to ``width`` and the height its wrapped texts need there.
+
+    The minimum size does not count the lines a text wraps to. The size stays
+    within the screen.
+    """
+
+    width = clamped_size(dialog, width, 0).width()
+    dialog.resize(clamped_size(dialog, width, dialog.layout().heightForWidth(width)))
+
+
 class _AddSlicePlaneDialog(QDialog):
     """Selection-aware dialog for creating a new slice plane."""
 
@@ -906,9 +917,7 @@ class _AddSlicePlaneDialog(QDialog):
 
         self._point_normal.toggled.connect(self._refresh_point_normal_editor_state)
         self._refresh_enabled_methods()
-        # The wrapped texts need more height at this width than the minimum size reports.
-        width = 660
-        self.resize(width, layout.heightForWidth(width))
+        _fit_wrapped_text(self, scaled_to_text(660))
 
     def _build_method_card(self, button: QRadioButton, hint: QLabel, parent: QWidget) -> QFrame:
         card = QFrame(parent)
@@ -1153,6 +1162,7 @@ class _EditSlicePlaneDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._plane_number = plane_number
+        _fit_wrapped_text(self, scaled_to_text(600))
 
     def _delete_plane(self) -> None:
         if not _confirm_remove_slice_plane(self, self._plane_number):

@@ -30,6 +30,7 @@ from PySide6.QtCore import QPoint, QThread, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFrame,
@@ -437,6 +438,35 @@ class TestUepWizardDialogSlicePlanesAndMuons:
         assert edited.anchor_ang == pytest.approx(plane.anchor_ang)
         assert edited.normal_ang == pytest.approx(plane.normal_ang)
         dialog.close()
+
+    @pytest.mark.parametrize("light_theme_at_text_scale", [1.0, 1.5], indirect=True)
+    def test_slice_plane_dialogs_show_their_hints_in_full(self, light_theme_at_text_scale) -> None:
+        lattice_vectors = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
+        plane = plane_from_fractional_anchor_and_miller(
+            anchor_fractional=(0.5, 0.5, 0.5),
+            miller_indices=(0.0, 0.0, 1.0),
+            lattice_vectors=lattice_vectors,
+            points_u=21,
+            points_v=21,
+        )
+        dialogs = (
+            _AddSlicePlaneDialog(
+                selected_positions_ang=[],
+                selected_positions_fractional=[],
+                lattice_vectors=lattice_vectors,
+            ),
+            _EditSlicePlaneDialog(plane_number=1, plane=plane, lattice_vectors=lattice_vectors),
+        )
+
+        for dialog in dialogs:
+            dialog.show()
+            QApplication.processEvents()
+            hints = [label for label in dialog.findChildren(QLabel) if label.wordWrap()]
+            assert hints
+            assert [
+                hint.text() for hint in hints if hint.height() < hint.heightForWidth(hint.width())
+            ] == []
+            dialog.close()
 
     @pytest.mark.parametrize("confirmed", [False, True])
     def test_edit_slice_plane_dialog_confirms_before_removing_the_plane(
