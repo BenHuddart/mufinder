@@ -901,11 +901,13 @@ method may be defined by two of these modules, and a pinned count may only fall.
        (``start_pyvista_import``), which ``mufinder.main`` starts once the main
        window shows, so the first 3D view does not freeze it. The thread only
        imports modules; widgets and OpenGL contexts are made on the GUI thread,
-       where a timer notices the import ending. Nothing builds a render window
-       while it runs (``pyvista_import_running``): what needs one is called back
-       when the import ends, whether it succeeded or failed
-       (``call_after_pyvista_import``, which structure viewers use through
-       ``wait_to_build_interactor`` in ``mufinder.app.atomic_structure_viewer``).
+       where a timer notices the import ending. Structure viewers and the cell
+       survey build no render window while it runs (``pyvista_import_running``):
+       they are called back when it ends, whether it succeeded or failed
+       (``call_after_pyvista_import``, used through ``wait_to_build_interactor``
+       in ``mufinder.app.atomic_structure_viewer``). The demagnetising sample
+       preview and Photo mode do not wait this way: opened during the import,
+       they block the GUI thread until it ends.
        A failed import is reported by the first 3D view, which imports PyVista
        again.
    * - ``mufinder.app.gui_garbage_collector``

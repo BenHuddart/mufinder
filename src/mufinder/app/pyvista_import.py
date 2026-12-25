@@ -2,8 +2,9 @@
 
 The import takes seconds, and far longer the first time after an install.
 :func:`start_pyvista_import` runs it on a worker thread once the main window shows.
-Whatever builds a render window while it runs waits with
-:func:`call_after_pyvista_import`: importing on the GUI thread as well would block
+Structure viewers and the cell survey wait for it with
+:func:`call_after_pyvista_import`. Anything else that imports PyVista on the GUI
+thread meanwhile, such as the demagnetising sample preview or Photo mode, blocks
 there until the worker is done.
 
 The thread only imports modules. Widgets and OpenGL contexts are made on the GUI
