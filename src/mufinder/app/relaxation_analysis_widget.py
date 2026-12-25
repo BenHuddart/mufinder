@@ -68,9 +68,12 @@ from mufinder.app.theme import (
     status_brush,
     style_hint_text,
     style_warning_text,
-    use_tabbed_table_corners,
 )
-from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
+from mufinder.app.workflow_table_utils import (
+    bind_delete_shortcuts,
+    create_tree_table,
+    create_workflow_table,
+)
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
@@ -1040,12 +1043,12 @@ class RelaxationAnalysisWidget(QWidget):
         splitter = _EqualInitialHorizontalSplitter(page)
         splitter.setObjectName("analysisWorkspaceContentSplitter")
         splitter.setChildrenCollapsible(False)
-        table = QTreeWidget(splitter)
-        table.setAccessibleName("Workspace Structures")
-        table.setHeaderLabels(["Site", "Cluster", "Relaxation", "ΔE (eV)", "fX", "fY", "fZ"])
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table = create_tree_table(
+            ("Site", "Cluster", "Relaxation", "ΔE (eV)", "fX", "fY", "fZ"),
+            accessible_name="Workspace Structures",
+            corner_style="tabbed",
+            parent=splitter,
+        )
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.customContextMenuRequested.connect(
             lambda position, wid=_workspace_id(workspace), tree=table: self._open_site_tree_menu(
@@ -1072,7 +1075,6 @@ class RelaxationAnalysisWidget(QWidget):
         )
         table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         table.header().setSectionResizeMode(self._LABEL_COLUMN, QHeaderView.ResizeMode.Stretch)
-        use_tabbed_table_corners(table)
         viewer_slot = QWidget(splitter)
         viewer_slot.setObjectName("analysisWorkspaceViewerSlot")
         viewer_slot.setMinimumWidth(0)

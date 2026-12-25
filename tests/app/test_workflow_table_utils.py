@@ -19,6 +19,7 @@ import pytest
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRect, Qt
 from PySide6.QtGui import (
+    QColor,
     QContextMenuEvent,
     QHelpEvent,
     QKeyEvent,
@@ -39,11 +40,17 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTextEdit,
     QToolTip,
+    QTreeWidgetItem,
 )
 
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
-from mufinder.app.theme import MAIN_ACTION_PROPERTY, apply_base_style
+from mufinder.app.theme import (
+    MAIN_ACTION_PROPERTY,
+    apply_base_style,
+    current_palette,
+    table_gridline,
+)
 from mufinder.app import workflow_table_utils
 from mufinder.app import selection_snapshot as selection_snapshot_module
 from mufinder.app.selection_snapshot import SelectionScope
@@ -55,7 +62,9 @@ from mufinder.app.workflow_table_utils import (
     table_natural_width,
     bind_row_context_menu,
     blank_row_name,
+    create_tree_table,
     create_workflow_table,
+    fill_workflow_table,
     format_table_number,
     format_three_figures,
     format_vector_components,
@@ -3355,3 +3364,49 @@ def test_selection_feedback_reserves_run_button_widths_and_keeps_focus_on_table_
 
     feedback.release()
     window.close()
+
+
+@pytest.mark.parametrize(
+    "light_theme_at_text_scale", [1.0, 1.5, 2.0], ids=["x1", "x1.5", "x2"], indirect=True
+)
+def test_tree_table_rows_look_like_a_workflow_tables(qapp, light_theme_at_text_scale) -> None:
+    headers = ("Site", "Size", "fX")
+    rows = [("1", "4", "0.25"), ("2", "4", "0.75")]
+    tree = create_tree_table(headers)
+    group = QTreeWidgetItem(["Cluster 1", "", ""])
+    group.addChildren([QTreeWidgetItem(list(row)) for row in rows])
+    tree.addTopLevelItem(group)
+    group.setFirstColumnSpanned(True)
+    group.setExpanded(True)
+    table = create_workflow_table(headers)
+    fill_workflow_table(table, rows)
+    for view in (tree, table):
+        view.resize(500, 260)
+        view.show()
+    group.child(1).setSelected(True)
+    qapp.processEvents()
+
+    image = tree.viewport().grab().toImage()
+
+    def colour_at(x: int, y: int) -> QColor:
+        # The middle of the logical pixel: a HiDPI grab has several device pixels to each.
+        ratio = image.devicePixelRatio()
+        return image.pixelColor(int((x + 0.5) * ratio), int((y + 0.5) * ratio))
+
+    gridline = QColor(table_gridline())
+    palette = current_palette()
+    group_row, plain_row, selected_row = (
+        tree.visualItemRect(item) for item in (group, group.child(0), group.child(1))
+    )
+    assert group_row.height() == plain_row.height() == table.rowHeight(0)
+    # The right edge of the Size column, where no text is drawn.
+    edge = tree.columnViewportPosition(1) + tree.columnWidth(1) - 1
+    assert colour_at(edge, plain_row.center().y()) == gridline
+    assert colour_at(edge, selected_row.center().y()) == gridline
+    assert colour_at(edge, group_row.center().y()) == QColor(palette.bg_surface)
+    assert colour_at(edge - 5, plain_row.top() + 2) == QColor(palette.bg_surface_alt)
+    assert colour_at(edge - 5, plain_row.bottom()) == gridline
+    # A selected row keeps its own underline.
+    assert colour_at(edge, selected_row.bottom()) != gridline
+    for view in (tree, table):
+        view.close()

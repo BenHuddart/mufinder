@@ -637,6 +637,17 @@ def selected_row_fill(palette: MuFinderPalette | None = None) -> str:
     return _mixed_colour(p.accent, p.bg_surface, 0.09 if p.mode == THEME_DARK else 0.13)
 
 
+def table_gridline(palette: MuFinderPalette | None = None) -> str:
+    """Return the colour of the lines between a table's cells.
+
+    They divide cells rather than edge a control, so they are drawn at half the
+    border's strength; the table's frame keeps the full border.
+    """
+
+    p = palette or current_palette()
+    return _mixed_colour(p.border, p.bg_surface, 0.5)
+
+
 def selected_row_underline(palette: MuFinderPalette | None = None) -> str:
     """Return the line under a selected row of a striped table: a softened accent, at 3:1."""
 
@@ -2445,9 +2456,7 @@ def _input_control_styles(p: MuFinderPalette, arrow_up: str, arrow_down: str) ->
 
 
 def _item_view_styles(p: MuFinderPalette) -> str:
-    # Grid lines divide cells rather than edge a control, so they are drawn at
-    # half the border's strength; the table's frame keeps the full border.
-    gridline = _mixed_colour(p.border, p.bg_surface, 0.5)
+    gridline = table_gridline(p)
     return f"""
     QTreeWidget, QTableWidget, QListWidget {{
         border: 1px solid {p.border};

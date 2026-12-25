@@ -25,7 +25,7 @@ from PySide6.QtCore import (
     SIGNAL,
     Qt,
 )
-from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -58,6 +58,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTextEdit,
     QToolTip,
+    QTreeWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -78,6 +79,7 @@ from mufinder.app.theme import (
     reading_scroll_area,
     scaled_to_text,
     status_brush,
+    table_gridline,
     use_square_top_table_corners,
     use_tabbed_table_corners,
 )
@@ -1155,6 +1157,88 @@ def create_workflow_table(
     else:
         use_square_top_table_corners(table)
     return table
+
+
+class _TreeRowDelegate(QStyledItemDelegate):
+    """Gives a tree's rows the height a table's rows have.
+
+    A table's row, sized to its contents, is as tall as its one-line row header.
+    """
+
+    def sizeHint(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        header = self.parent().header()
+        label = QStyleOptionHeader()
+        label.initFrom(header)
+        label.text = "1"
+        section = header.style().sizeFromContents(
+            QStyle.ContentsType.CT_HeaderSection, label, QSize(), header
+        )
+        return super().sizeHint(option, index).expandedTo(QSize(0, section.height()))
+
+
+class _GridTree(QTreeWidget):
+    """A tree with the lines between its cells that Qt draws only for a table."""
+
+    def drawRow(  # noqa: N802 - Qt API naming.
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        super().drawRow(painter, option, index)
+        line = QColor(table_gridline())
+        row = option.rect
+        header = self.header()
+        height = row.height()
+        if self.selectionModel().isSelected(index):
+            height -= 1  # A selected row has its own underline.
+        else:
+            width = min(header.length() - header.offset(), self.viewport().width())
+            painter.fillRect(0, row.bottom(), width, 1, line)
+        if self.isFirstColumnSpanned(index.row(), index.parent()):
+            return
+        # The focused cell has an outline of its own.
+        focused = self.currentIndex() if self.hasFocus() else QModelIndex()
+        for column in range(header.count()):
+            if header.isSectionHidden(column) or index.siblingAtColumn(column) == focused:
+                continue
+            right = header.sectionViewportPosition(column) + header.sectionSize(column) - 1
+            painter.fillRect(right, row.top(), 1, height, line)
+
+
+def create_tree_table(
+    headers: Sequence[str],
+    *,
+    accessible_name: str = "",
+    corner_style: str = "square",
+    editable: bool = False,
+    parent: QWidget | None = None,
+) -> QTreeWidget:
+    """Build a table whose rows are grouped under others, looking as ``create_workflow_table``'s do.
+
+    It has a table's striped rows, row height and lines between cells, and selects
+    whole rows, several at once. ``accessible_name``, ``corner_style`` and
+    ``editable`` are those of ``create_workflow_table``.
+    """
+
+    tree = _GridTree(parent)
+    if accessible_name:
+        tree.setAccessibleName(accessible_name)
+    tree.setHeaderLabels(list(headers))
+    tree.setItemDelegate(_TreeRowDelegate(tree))
+    tree.setAlternatingRowColors(True)
+    tree.setUniformRowHeights(True)
+    tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    if not editable:
+        tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    if corner_style == "tabbed":
+        use_tabbed_table_corners(tree)
+    else:
+        use_square_top_table_corners(tree)
+    return tree
 
 
 def fit_table_height_to_rows(table: QTableWidget, *, minimum_rows: int, maximum_rows: int) -> None:
