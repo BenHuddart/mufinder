@@ -276,7 +276,7 @@ class ConvergenceExaminerDialog(QDialog):
             )
         ):
             if index:
-                criteria_row.addSpacing(12)
+                criteria_row.addSpacing(SPACING.md)
             if isinstance(caption, str):
                 caption_label = QLabel(caption, self._criteria_group)
                 caption_label.setBuddy(field)

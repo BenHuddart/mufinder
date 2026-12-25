@@ -1395,7 +1395,8 @@ The harness tests currently verify:
   mapping reached through a call's result or a receiver named otherwise is
   not seen.
 - ``PINNED_LITERAL_STYLE_CALLS`` counts the ``setContentsMargins``,
-  ``setSpacing``, ``setHorizontalSpacing``, ``setVerticalSpacing`` and
+  ``setSpacing``, ``setHorizontalSpacing``, ``setVerticalSpacing``,
+  ``addSpacing``, ``insertSpacing`` and
   ``setPixelSize`` calls outside ``mufinder.app.theme`` that pass a non-zero literal; a count may only fall (see :doc:`/branding`, Scales).
 - No string literal under ``src/mufinder`` (docstrings and ``numpy.einsum``
   subscripts excepted) contains ``(s)`` after a word, three dots, ``->``,

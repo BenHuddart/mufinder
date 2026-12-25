@@ -728,6 +728,8 @@ LITERAL_STYLE_CALLS = (
     "setSpacing",
     "setHorizontalSpacing",
     "setVerticalSpacing",
+    "addSpacing",
+    "insertSpacing",
     "setPixelSize",
 )
 
@@ -740,6 +742,8 @@ PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
     "setSpacing": 0,
     "setHorizontalSpacing": 0,
     "setVerticalSpacing": 0,
+    "addSpacing": 0,
+    "insertSpacing": 0,
     "setPixelSize": 3,
 }
 
