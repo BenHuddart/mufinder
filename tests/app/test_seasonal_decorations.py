@@ -190,7 +190,15 @@ def test_a_stall_neither_starts_the_flurry_nor_uses_it_up(
     clock[0] += 10
     flurry._advance()
     assert flurry.isVisible()
-    assert flurry._elapsed == pytest.approx(mod._LONGEST_FRAME_SECONDS)
+    assert flurry._elapsed == 0
+
+    # Slow drawing is no stall: the flurry still ends on time.
+    frames = 0
+    while flurry._timer.isActive():
+        clock[0] += 0.5
+        flurry._advance()
+        frames += 1
+    assert frames == mod.FLURRY_SECONDS / 0.5
 
 
 def test_flurry_leaves_a_view_painted_on_the_screen_uncovered(

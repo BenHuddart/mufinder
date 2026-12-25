@@ -52,8 +52,10 @@ _MENU_ENTRIES = (
 FLURRY_SECONDS = 5.0
 _FADE_SECONDS = 0.6
 _FRAME_MS = 33
-#: The most one frame moves the flurry on, so a stall pauses the snow, not skips it.
-_LONGEST_FRAME_SECONDS = 0.1
+#: A frame later than this shows the window has not settled.
+_LATE_FRAME_SECONDS = 0.1
+#: A gap this long is a stall, such as a 3D viewer loading, and not slow drawing.
+_STALL_SECONDS = 1.0
 #: The flurry waits for this many frames in a row to come on time.
 _SETTLED_FRAMES = 8
 _FLAKE_COUNT = 90
@@ -185,6 +187,7 @@ class SnowFlurry(QWidget):
         self._sprites = {size: self._sprite(size) for size in {flake[2] for flake in self._flakes}}
         self._elapsed = 0.0
         self._last_frame = monotonic()
+        self._stalled = False
         self._timer = QTimer(self)
         self._timer.setInterval(_FRAME_MS)
         self._timer.timeout.connect(self._advance)
@@ -230,8 +233,14 @@ class SnowFlurry(QWidget):
     def _advance(self) -> None:
         now = monotonic()
         old = self._flake_region()
-        self._elapsed += min(now - self._last_frame, _LONGEST_FRAME_SECONDS)
+        frame = now - self._last_frame
         self._last_frame = now
+        # One stall pauses the snow. Slow frames count in full, so that snow which is
+        # slow to draw still ends on time.
+        if frame >= _STALL_SECONDS and not self._stalled:
+            self._stalled = True
+            frame = 0.0
+        self._elapsed += frame
         window = self.window()
         if self._elapsed >= FLURRY_SECONDS or window.isMinimized() or window.isHidden():
             self.stop()
@@ -310,7 +319,6 @@ class SeasonalDecorations(QObject):
         self._choice = choice
         self._settings.setValue(SEASONAL_DECORATIONS_KEY, choice)
         self._show_bank()
-        self._stop_flurry()
         self.play_flurry()
 
     def play_flurry(self) -> None:
@@ -328,7 +336,7 @@ class SeasonalDecorations(QObject):
 
     def _check_settled(self) -> None:
         now = monotonic()
-        on_time = now - self._last_check < _LONGEST_FRAME_SECONDS
+        on_time = now - self._last_check < _LATE_FRAME_SECONDS
         self._last_check = now
         self._settled_frames = self._settled_frames + 1 if on_time else 0
         if self._settled_frames < _SETTLED_FRAMES:
