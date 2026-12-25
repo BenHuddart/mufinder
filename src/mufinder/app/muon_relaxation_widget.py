@@ -238,7 +238,6 @@ class _ConstraintLabelDelegate(PaddedCellDelegate):
         painter.save()
         painter.setClipRect(opt.rect)
 
-        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
         enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
         active = bool(opt.state & QStyle.StateFlag.State_Active)
         if not enabled:
@@ -250,11 +249,7 @@ class _ConstraintLabelDelegate(PaddedCellDelegate):
 
         if label_rect.width() > 0 and label_text:
             painter.setFont(opt.font)
-            if selected:
-                text_color = opt.palette.color(color_group, QPalette.ColorRole.HighlightedText)
-            else:
-                text_color = opt.palette.color(color_group, QPalette.ColorRole.Text)
-            painter.setPen(text_color)
+            painter.setPen(opt.palette.color(color_group, QPalette.ColorRole.Text))
             elided = QFontMetrics(opt.font).elidedText(
                 label_text, Qt.TextElideMode.ElideRight, label_rect.width()
             )
@@ -265,24 +260,17 @@ class _ConstraintLabelDelegate(PaddedCellDelegate):
 
         palette = current_palette()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        if selected:
-            pill_fill = QColor(palette.bg_surface)
-            pill_border = QColor(palette.bg_surface)
-            pill_text = QColor(palette.accent)
-        else:
-            pill_fill = QColor(palette.accent)
-            pill_fill.setAlpha(30 if palette.mode == "light" else 48)
-            pill_border = QColor(palette.accent)
-            pill_text = QColor(palette.accent)
+        pill_fill = QColor(palette.accent)
+        pill_fill.setAlpha(30 if palette.mode == "light" else 48)
         painter.setBrush(pill_fill)
-        painter.setPen(QPen(pill_border, 1.0))
+        painter.setPen(QPen(QColor(palette.accent), 1.0))
         painter.drawRoundedRect(
             QRectF(badge_rect).adjusted(0.5, 0.5, -0.5, -0.5),
             self._BADGE_RADIUS,
             self._BADGE_RADIUS,
         )
         painter.setFont(badge_font)
-        painter.setPen(pill_text)
+        painter.setPen(QColor(palette.accent))
         painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
         painter.restore()
 

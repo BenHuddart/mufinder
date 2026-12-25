@@ -66,7 +66,6 @@ from mufinder.app.theme import (
     status_brush,
     style_hint_text,
     style_warning_text,
-    text_on_accent,
     use_tabbed_table_corners,
 )
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
@@ -171,23 +170,17 @@ class _CheckboxColumnDelegate(QStyledItemDelegate):
         if not indicator.isValid() or indicator.isEmpty():
             return
         palette = current_palette()
-        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        if selected:
-            ring = QRectF(indicator).adjusted(-1.5, -1.5, 1.5, 1.5)
-            painter.setPen(QPen(QColor(text_on_accent(palette)), 1.5))
-            painter.drawRoundedRect(ring, RADIUS.control + 1.5, RADIUS.control + 1.5)
-        else:
-            if opt.checkState != Qt.CheckState.Unchecked:
-                keyline = QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5)
-                painter.setPen(QPen(QColor(palette.bg_surface), 1.0))
-                inner_radius = max(0.0, RADIUS.control - 0.5)
-                painter.drawRoundedRect(keyline, inner_radius, inner_radius)
-            ring = QRectF(indicator).adjusted(-1.0, -1.0, 1.0, 1.0)
-            painter.setPen(QPen(QColor(palette.accent), 2.0))
-            painter.drawRoundedRect(ring, RADIUS.control + 1.0, RADIUS.control + 1.0)
+        if opt.checkState != Qt.CheckState.Unchecked:
+            keyline = QRectF(indicator).adjusted(0.5, 0.5, -0.5, -0.5)
+            painter.setPen(QPen(QColor(palette.bg_surface), 1.0))
+            inner_radius = max(0.0, RADIUS.control - 0.5)
+            painter.drawRoundedRect(keyline, inner_radius, inner_radius)
+        ring = QRectF(indicator).adjusted(-1.0, -1.0, 1.0, 1.0)
+        painter.setPen(QPen(QColor(palette.accent), 2.0))
+        painter.drawRoundedRect(ring, RADIUS.control + 1.0, RADIUS.control + 1.0)
         painter.restore()
 
 
