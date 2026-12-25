@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import hashlib
 from typing import Any
 
 import numpy as np
@@ -67,6 +68,9 @@ class PhotoRenderer:
         #: The middle of each point of the edges, and which way it is out from there.
         self._edges: tuple[np.ndarray, np.ndarray] | None = None
         self._letter_positions = np.zeros((3, 3))
+        #: The contact shades of each mesh of the scene, by what they were worked out from.
+        self._shades: dict[bytes, np.ndarray] = {}
+        self._fresh_shades: dict[bytes, np.ndarray] = {}
 
     def set_scene(self, scene: PhotoDrawing) -> None:
         """Draw ``scene`` from the next image on."""
@@ -83,7 +87,9 @@ class PhotoRenderer:
             # Only the light has changed, and the meshes stay.
             for plotter in plotters:
                 for actor in plotter.actors.values():
-                    self._set_finish(actor)
+                    # Edges are drawn in their own colour, unlit.
+                    if actor is not self._edges_actor:
+                        self._set_finish(actor)
             return
         if self._scene_plotter is not None:
             # ``clear`` would take the lamps away with the actors.
@@ -299,6 +305,7 @@ class PhotoRenderer:
         assert scene is not None
         atoms = [atom for atom in scene.atoms if atom.on_top == on_top]
         faint = []
+        self._fresh_shades = {}
         for opacity in sorted({atom.opacity for atom in atoms}):
             for shape, build in _SHAPES.items():
                 alike = [a for a in atoms if a.opacity == opacity and a.shape == shape]
@@ -355,6 +362,8 @@ class PhotoRenderer:
                 self._add_surface(plotter, mesh, "rgb", smooth=False)
         if faint:
             self._add_faint_surface(plotter, pv.merge(faint, merge_points=False))
+        if not on_top:
+            self._shades = self._fresh_shades
 
     def _draw_edges(self, mm_per_ang: float) -> None:
         """Draw the edges of the cell and of polyhedra at their width on the page."""
@@ -410,15 +419,20 @@ class PhotoRenderer:
         near = [atom for atom in scene.atoms if atom.shape == "sphere" and not atom.on_top]
         if not scene.lighting.contact or not near:
             return
-        shades = contact_shades(
-            mesh.points,
-            mesh.point_data[normals],
-            block,
-            np.array([atom.position for atom in near]),
-            np.array([atom.radius for atom in near]),
-            np.array([atom.opacity for atom in near]),
-            scene.lighting.contact,
-        )
+        points = np.asarray(mesh.points)
+        spheres = np.array([(*atom.position, atom.radius, atom.opacity) for atom in near])
+        strength = scene.lighting.contact
+        made_from = hashlib.sha256(f"{strength} {len(spheres)}".encode())
+        made_from.update(spheres.tobytes())
+        made_from.update(points.tobytes())
+        key = made_from.digest()
+        shades = self._shades.get(key)
+        if shades is None:
+            centres, radii, opacities = spheres[:, :3], spheres[:, 3], spheres[:, 4]
+            shades = contact_shades(
+                points, mesh.point_data[normals], block, centres, radii, opacities, strength
+            )
+        self._fresh_shades[key] = shades
         colours = np.round(np.asarray(mesh.point_data[scalars]) * shades[:, None])
         mesh.point_data[scalars] = colours.astype(np.uint8)
 

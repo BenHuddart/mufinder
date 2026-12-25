@@ -16,8 +16,6 @@ from mufinder.domain.photos import LightingStyle, PhotoLighting, Vector
 
 #: How far from an atom's centre its contact shade ends, in radii of the atom.
 _CONTACT_REACH = 3.0
-#: The most points shaded at once.
-_CHUNK_POINTS = 1_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,26 +120,25 @@ def contact_shades(
         return shades.ravel()
     middles = blocks.mean(axis=1)
     sizes = np.linalg.norm(blocks - middles[:, None], axis=2).max(axis=1)
-    near = cKDTree(middles).query_ball_point(centres, _CONTACT_REACH * radii + sizes.max())
-    spheres = np.repeat(np.arange(len(centres)), [len(rows) for rows in near])
-    rows = np.concatenate([np.asarray(found, dtype=int) for found in near])
-    apart = np.linalg.norm(middles[rows] - centres[spheres], axis=1)
-    # An atom does not shade itself, nor what is out of its reach.
-    kept = (apart > 1e-3) & (apart < _CONTACT_REACH * radii[spheres] + sizes[rows])
-    order = np.argsort(rows[kept], kind="stable")
-    rows, spheres = rows[kept][order], spheres[kept][order]
-    step = max(1, _CHUNK_POINTS // block)
-    for start in range(0, len(rows), step):
-        row, sphere = rows[start : start + step], spheres[start : start + step]
-        toward = centres[sphere].astype(np.float32)[:, None] - blocks[row]
-        square = np.einsum("ijk,ijk->ij", toward, toward)
-        faced = np.einsum("ijk,ijk->ij", toward, facing[row])
+    reach = _CONTACT_REACH * radii
+    tree, ends = cKDTree(centres), 1.0 / _CONTACT_REACH**2
+    for row, near in enumerate(tree.query_ball_point(middles, sizes + reach.max())):
+        away = centres[near] - middles[row]
+        apart = np.linalg.norm(away, axis=1)
+        # An atom does not shade itself, nor what is out of its reach.
+        kept = (apart > 1e-3) & (apart < reach[near] + sizes[row])
+        if not kept.any():
+            continue
+        spheres, away = np.array(near)[kept], away[kept].astype(np.float32)
+        places = blocks[row] - middles[row]
+        # From each point to each sphere: how far, squared, and how far along its normal.
+        square = (away**2).sum(axis=1) - 2.0 * places @ away.T
+        square += (places**2).sum(axis=1)[:, None]
+        faced = facing[row] @ away.T - (places * facing[row]).sum(axis=1)[:, None]
         faced = np.maximum(faced, 0.0) / np.sqrt(np.maximum(square, 1e-12))
         # In radii squared; a point inside a sphere is as dark as one on it.
-        away = np.maximum(square / (radii[sphere].astype(np.float32)[:, None] ** 2), 1.0)
-        ends = 1.0 / _CONTACT_REACH**2
-        close = np.maximum(1.0 / away - ends, 0.0) / (1.0 - ends)
-        taken = strength * opacities[sphere].astype(np.float32)[:, None] * faced * close
-        first = np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
-        shades[row[first]] *= np.multiply.reduceat(1.0 - taken, first, axis=0)
+        square = np.maximum(square / radii[spheres].astype(np.float32) ** 2, 1.0)
+        close = np.maximum(1.0 / square - ends, 0.0) / (1.0 - ends)
+        taken = (strength * opacities[spheres]).astype(np.float32) * faced * close
+        shades[row] = np.prod(1.0 - taken, axis=1)
     return shades.ravel()

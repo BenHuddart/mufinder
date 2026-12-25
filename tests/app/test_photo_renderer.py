@@ -189,6 +189,34 @@ def test_the_light_comes_from_its_side_and_moving_it_keeps_the_meshes(
         assert image.pixelColor(50 - 8 * side, 50).red() < 100
 
 
+def test_the_cell_outline_keeps_its_colour_when_only_the_light_changes(renderer) -> None:
+    scene = PhotoDrawing((), (), _CUBE, cell_line_pt=5.0, cell_color=(0.0, 0.0, 1.0))
+    for style in ("glossy", "matt"):
+        renderer.set_scene(replace(scene, lighting=LIGHTING_STYLES[style]))
+        image = renderer.scene_image(_CAMERA, 500, 500, 10.0)
+        assert image.pixelColor(50, 250).getRgb() == (0, 0, 255, 255)
+
+
+def test_contact_shades_are_worked_out_again_only_when_what_is_near_changes(
+    renderer, monkeypatch
+) -> None:
+    worked_out = []
+    real = photo_renderer.contact_shades
+    monkeypatch.setattr(
+        photo_renderer, "contact_shades", lambda *args: worked_out.append(1) or real(*args)
+    )
+    pair = (_ball(1.4, 2.0, 2.0, _RED), _ball(2.6, 2.0, 2.0, _RED))
+    scene = PhotoDrawing(pair, (PhotoBond(0, 1, 0.2, _BLUE, _BLUE, 1.0),), _CUBE)
+    renderer.set_scene(scene)
+    renderer.scene_image(_CAMERA, 100, 100, 2.0)
+    assert len(worked_out) == 2
+    recoloured = tuple(replace(atom, color=_BLUE) for atom in pair)
+    renderer.set_scene(replace(scene, atoms=recoloured, cell_line_pt=2.0))
+    assert len(worked_out) == 2
+    renderer.set_scene(replace(scene, atoms=(pair[0], replace(pair[1], radius=0.4))))
+    assert len(worked_out) > 2
+
+
 def test_contact_shading_darkens_an_atom_beside_another_and_a_bond(renderer) -> None:
     pair = (_ball(1.4, 2.0, 2.0, _RED), _ball(2.6, 2.0, 2.0, _RED))
     bond = PhotoBond(0, 1, 0.2, _BLUE, _BLUE, 1.0)
