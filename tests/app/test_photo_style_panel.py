@@ -74,7 +74,7 @@ def test_colours_come_from_the_colour_dialog_and_cancelling_keeps_them(panel, mo
 
 
 def test_bond_controls_follow_and_set_the_pairs_style(panel) -> None:
-    assert panel.bonds.currentText() == "Fe–O"
+    assert panel.bonds.currentItem().text() == "Fe–O"
     assert not panel.bond_colour.isEnabled()
     assert not panel.bond_longest.isEnabled()
 
@@ -89,6 +89,42 @@ def test_bond_controls_follow_and_set_the_pairs_style(panel) -> None:
     panel.bond_default.click()
     assert panel._editor.edits.bonds == {}
     assert panel.bond_auto.isChecked()
+
+
+def test_ticks_show_and_hide_the_bonds_of_each_pair(panel) -> None:
+    editor, bonds = panel._editor, panel.bonds
+    rows = {bonds.item(row).text(): bonds.item(row) for row in range(bonds.count())}
+    ticked = lambda: {  # noqa: E731
+        text for text, item in rows.items() if item.checkState() == Qt.CheckState.Checked
+    }
+    assert ticked() == set(rows) == {"Fe–O", "Fe–Fe", "O–O"}
+
+    # A tick is of its own row, whichever pair is chosen, and leaves the choice alone.
+    bonds.setCurrentItem(rows["O–O"])
+    rows["Fe–O"].setCheckState(Qt.CheckState.Unchecked)
+    assert editor.edits.bonds == {("Fe", "O"): BondStyle(shown=False)}
+    assert editor.drawing().bonds == ()
+    assert bonds.currentItem() is rows["O–O"]
+    assert not panel.bond_default.isEnabled()
+
+    editor.undo()
+    panel.refresh()
+    assert ticked() == set(rows)
+    editor.redo()
+    panel.refresh()
+    assert ticked() == {"Fe–Fe", "O–O"}
+
+    # Selecting a bond in the figure chooses its pair.
+    panel.set_selection(frozenset(), frozenset({pair_of(_FE.key, _O1.key)}))
+    assert bonds.currentItem() is rows["Fe–O"]
+    panel.bond_default.click()
+    assert ticked() == set(rows)
+    assert editor.edits.bonds == {}
+
+    assert panel.bonds_note.isHidden()
+    editor.change(show_bonds=False)
+    panel.refresh()
+    assert not panel.bonds_note.isHidden()
 
 
 def test_hidden_atoms_and_bonds_are_listed_and_shown_again(panel) -> None:

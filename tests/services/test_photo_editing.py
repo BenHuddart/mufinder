@@ -143,6 +143,14 @@ def test_a_pair_is_the_same_whichever_way_round_it_is_given() -> None:
     editor.show(bonds=[(_FE.key, _O1.key)])
     assert len(editor.drawing().bonds) == 2
 
+    editor.style_bonds(("O", "Fe"), shown=False)
+    assert editor.drawing().bonds == ()
+    editor.undo()
+    assert len(editor.drawing().bonds) == 2
+    editor.redo()
+    editor.style_bonds(("Fe", "O"), shown=True)
+    assert editor.edits.bonds == {}
+
 
 def test_undistorted_atoms_follow_their_species_and_can_differ_from_it() -> None:
     before = photo_atom("O", (2.5, 1.0, 1.0), undistorted=True, partner=_O1.key.name, moved=0.4)

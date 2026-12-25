@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -33,8 +35,10 @@ from mufinder.domain.photos import (
     AtomKey,
     AtomPair,
     BondStyle,
+    Pair,
     PhotoAtom,
     Vector,
+    pair_of,
 )
 from mufinder.domain.text import listed, plural
 from mufinder.science.photo_scene import (
@@ -51,6 +55,8 @@ _BOND_LENGTHS = (0.1, 10.0)
 _OPACITIES = (5.0, 100.0)
 _LINE_WIDTHS_PT = (0.1, 5.0)
 _MOVES = (0.0, 10.0)
+#: How many pairs the list of bonds shows before it scrolls.
+_PAIRS_IN_VIEW = 6
 #: The entry of the atoms list that stands for the selected atoms, not for a group.
 _SELECTION = ""
 _ACROSS = (
@@ -130,10 +136,17 @@ class PhotoStylePanel(QWidget):
         self.select_group.clicked.connect(self._select_group)
         self.atom_default.clicked.connect(self._clear_atoms)
 
-        self.bonds = QComboBox()
+        self.bonds = QListWidget()
         self.bonds.setAccessibleName("Bonds to style")
+        self.bonds.setToolTip("Tick the pairs whose bonds to draw. Choose one to style it.")
+        self.bonds.setSizeAdjustPolicy(QListWidget.SizeAdjustPolicy.AdjustToContents)
+        self.bonds.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._bonds_listed: object = None
-        self.bonds.activated.connect(self.refresh)
+        self.bonds.currentRowChanged.connect(self.refresh)
+        self.bonds.itemChanged.connect(self._tick_bonds)
+        self.bonds_note = QLabel("Bonds are off: turn them on above the page.")
+        self.bonds_note.setWordWrap(True)
+        style_hint_text(self.bonds_note)
         self.bond_radius = panel_field("Bond radius in Å", _BOND_RADII, self._bond_radius)
         self.bond_split = QCheckBox("Split between the atoms")
         self.bond_split.setAccessibleName("Split the bond colour between the atoms")
@@ -223,6 +236,7 @@ class PhotoStylePanel(QWidget):
         layout.addLayout(panel_row(self.select_group, self.atom_default))
         layout.addWidget(panel_title("Bonds"))
         layout.addWidget(self.bonds)
+        layout.addWidget(self.bonds_note)
         layout.addLayout(
             panel_form(
                 ("Radius", with_unit(self.bond_radius, "Å")),
@@ -266,9 +280,60 @@ class PhotoStylePanel(QWidget):
         """Show what is selected in the figure, and style it when it holds atoms."""
 
         newly = bool(atoms) and atoms != self._selected_atoms
+        if bonds != self._selected_bonds:
+            self._choose_pair_of(bonds)
         self._selected_atoms, self._selected_bonds = atoms, bonds
         self._list_atoms(_SELECTION if newly else self.atoms.currentData())
         self.refresh()
+
+    def _choose_pair_of(self, bonds: frozenset[AtomPair]) -> None:
+        """Choose the pair of groups that ``bonds`` join, if they are all of one."""
+
+        groups = {atom.key.name: atom.group for atom in self._editor.scene.atoms}
+        pairs = {pair_of(groups[one.name], groups[other.name]) for one, other in bonds}
+        if len(pairs) == 1:
+            self._choose_pair(pairs.pop())
+
+    def _choose_pair(self, pair: Pair | None) -> None:
+        """Choose the row of ``pair``, or the first if it has none."""
+
+        rows = range(self.bonds.count())
+        with QSignalBlocker(self.bonds):
+            self.bonds.setCurrentRow(
+                next((row for row in rows if self._pair_at(row) == pair), 0 if rows else -1)
+            )
+
+    def _pair_at(self, row: int) -> Pair:
+        return tuple(self.bonds.item(row).data(Qt.ItemDataRole.UserRole))
+
+    def _bond_pair(self) -> Pair | None:
+        """The pair of groups whose bonds are being styled."""
+
+        row = self.bonds.currentRow()
+        return None if row < 0 else self._pair_at(row)
+
+    def _list_bonds(self) -> None:
+        """List the pairs of groups of a new scene, and tick those whose bonds show."""
+
+        scene = self._editor.scene
+        if self._bonds_listed is not scene:
+            self._bonds_listed = scene
+            kept = self._bond_pair()
+            with QSignalBlocker(self.bonds):
+                self.bonds.clear()
+                for pair in bonded_groups(scene):
+                    item = QListWidgetItem("–".join(pair), self.bonds)
+                    item.setData(Qt.ItemDataRole.UserRole, pair)
+            self._choose_pair(kept)
+        with QSignalBlocker(self.bonds):
+            for row in range(self.bonds.count()):
+                shown = self._editor.edits.bonds.get(self._pair_at(row), BondStyle()).shown
+                self.bonds.item(row).setCheckState(
+                    Qt.CheckState.Checked if shown else Qt.CheckState.Unchecked
+                )
+        if self.bonds.count() > _PAIRS_IN_VIEW:
+            rows = _PAIRS_IN_VIEW * self.bonds.sizeHintForRow(0)
+            self.bonds.setMaximumHeight(rows + 2 * self.bonds.frameWidth())
 
     def _list_atoms(self, wanted: str | None) -> None:
         """List the groups, after the selected atoms if there are any."""
@@ -318,13 +383,8 @@ class PhotoStylePanel(QWidget):
             control.setEnabled(edits.show_undistorted)
         set_number(self.least_move, edits.least_move)
 
-        if self._bonds_listed is not editor.scene:
-            self._bonds_listed = editor.scene
-            kept = self.bonds.currentText()
-            self.bonds.clear()
-            for groups in bonded_groups(editor.scene):
-                self.bonds.addItem("–".join(groups), groups)
-            self.bonds.setCurrentIndex(max(self.bonds.findText(kept), 0))
+        self._list_bonds()
+        self.bonds_note.setVisible(not edits.show_bonds)
         has_atoms = bool(editor.scene.atoms)
         for control in (self.atoms, self.atom_radius, self.atom_opacity, self.atom_colour):
             control.setEnabled(has_atoms)
@@ -343,7 +403,7 @@ class PhotoStylePanel(QWidget):
         ]
         self.atom_default.setEnabled(bool(own) or group in edits.groups)
 
-        groups = self.bonds.currentData()
+        groups = self._bond_pair()
         for control in (self.bonds, self.bond_radius, self.bond_split, self.bond_auto):
             control.setEnabled(groups is not None)
         style = edits.bonds.get(groups, BondStyle())
@@ -399,14 +459,14 @@ class PhotoStylePanel(QWidget):
         return as_styled(atom, self._editor.edits)
 
     def _bond_radius(self) -> float:
-        groups = self.bonds.currentData()
+        groups = self._bond_pair()
         radius = self._editor.edits.bonds.get(groups, BondStyle()).radius
         if radius is not None:
             return radius
         return float(default_bond_radii(*(self._group_atom(group).radius for group in groups)))
 
     def _longest_bond(self) -> float:
-        groups = self.bonds.currentData()
+        groups = self._bond_pair()
         longest = self._editor.edits.bonds.get(groups, BondStyle()).longest
         return default_longest(self._editor.scene, groups) if longest is None else longest
 
@@ -473,15 +533,22 @@ class PhotoStylePanel(QWidget):
         )
 
     def _style_bonds(self, **parts: object) -> None:
-        self._editor.style_bonds(self.bonds.currentData(), **parts)
+        self._editor.style_bonds(self._bond_pair(), **parts)
+        self.edited.emit()
+
+    def _tick_bonds(self, item: QListWidgetItem) -> None:
+        """Show or hide the bonds of the pair ticked, which need not be the one chosen."""
+
+        shown = item.checkState() == Qt.CheckState.Checked
+        self._editor.style_bonds(self._pair_at(self.bonds.row(item)), shown=shown)
         self.edited.emit()
 
     def _clear_bonds(self) -> None:
-        self._editor.clear_bonds(self.bonds.currentData())
+        self._editor.clear_bonds(self._bond_pair())
         self.edited.emit()
 
     def _split_bonds(self, split: bool) -> None:
-        colour = self._group_atom(self.bonds.currentData()[0]).color
+        colour = self._group_atom(self._bond_pair()[0]).color
         self._style_bonds(color=None if split else colour)
 
     def _set_automatic_length(self, automatic: bool) -> None:
