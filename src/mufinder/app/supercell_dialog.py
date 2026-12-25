@@ -42,7 +42,12 @@ from mufinder.app.fact_card import FactCard
 from mufinder.app.help_bubble import help_button
 from mufinder.app.magnetic_component_dialogs import q_vector_text
 from mufinder.app.supercell_suggestion_dialog import SupercellSuggestionDialog
-from mufinder.app.theme import style_section_subtitle, style_section_title, style_warning_text
+from mufinder.app.theme import (
+    SPACING,
+    style_section_subtitle,
+    style_section_title,
+    style_warning_text,
+)
 from mufinder.app.viewer_dialog import StructureViewerDialog, release_viewer_dialog
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_workflow_table
 from mufinder.domain.enums import WorkflowStage
@@ -291,7 +296,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         # The saved list and the buttons that act on it: New and Delete.
         library_panel = QWidget()
         library_layout = QVBoxLayout(library_panel)
-        library_layout.setContentsMargins(0, 0, 8, 0)
+        library_layout.setContentsMargins(0, 0, SPACING.sm, 0)
         library_title = QLabel("Saved supercells")
         style_section_subtitle(library_title)
         library_layout.addWidget(library_title)
@@ -305,7 +310,7 @@ class SupercellEditorDialog(StructureViewerDialog):
         # The cell being edited, the buttons that act on it, and its preview.
         editor_panel = QWidget()
         editor_layout = QVBoxLayout(editor_panel)
-        editor_layout.setContentsMargins(8, 0, 0, 0)
+        editor_layout.setContentsMargins(SPACING.sm, 0, 0, 0)
 
         controls = QGroupBox("Supercell")
         controls_layout = QVBoxLayout(controls)

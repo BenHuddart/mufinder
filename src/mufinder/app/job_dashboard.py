@@ -65,6 +65,7 @@ from mufinder.app.selection_snapshot import (
     resolve_target_keys,
 )
 from mufinder.app.theme import (
+    SPACING,
     charge_badge_icon,
     current_palette,
     is_theme_change_event,
@@ -381,7 +382,7 @@ class JobDashboard(QWidget):
         # user a row button acts on them all. The tray's header strip holds it.
         self.selection_hint = QLabel("", self)
         self.selection_hint.setObjectName("hintText")
-        self.selection_hint.setContentsMargins(8, 2, 8, 2)
+        self.selection_hint.setContentsMargins(SPACING.sm, 0, SPACING.sm, 0)
         self.selection_hint.hide()
         self._selection_feedback = SelectionFeedback(
             self.table,

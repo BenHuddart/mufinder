@@ -703,7 +703,7 @@ class RowTableWidget(QWidget):
                 table.setAccessibleName(table_group_title)
         table_group = QGroupBox(table_group_title)
         table_layout = QVBoxLayout(table_group)
-        table_layout.setContentsMargins(10, 8, 10, 8)
+        table_layout.setContentsMargins(card_margins())
         table_layout.addWidget(table_view if table_view is not None else self._table)
         self._empty_rows_label: QLabel | None = None
         if self._EMPTY_ROWS_TEXT is not None:

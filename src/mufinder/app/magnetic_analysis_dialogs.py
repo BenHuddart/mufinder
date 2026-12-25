@@ -37,6 +37,7 @@ from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.magnetic_component_dialogs import selector_label
 from mufinder.app.result_notes import older_method_results_note, unrelaxed_results_note
 from mufinder.app.theme import (
+    SPACING,
     controls_scroll_area,
     style_hint_text,
     style_inline_group,
@@ -229,7 +230,7 @@ class NuclearRelaxationDialog(QDialog):
             style_inline_group(elements_group)
             elements_layout = QHBoxLayout(elements_group)
             elements_layout.setContentsMargins(0, 0, 0, 0)
-            elements_layout.setSpacing(24)
+            elements_layout.setSpacing(SPACING.xl)
             for check in self._element_checks.values():
                 elements_layout.addWidget(check)
             elements_layout.addStretch(1)
@@ -490,7 +491,7 @@ class DipolarTensorDialog(QDialog):
         self._result_scroll = controls_scroll_area(self, framed=True)
         self._result_content = QWidget(self._result_scroll)
         self._result_content_layout = QVBoxLayout(self._result_content)
-        self._result_content_layout.setSpacing(14)
+        self._result_content_layout.setSpacing(SPACING.md)
         self._result_scroll.setWidget(self._result_content)
 
         self._calculate_button = QPushButton("Calculate")

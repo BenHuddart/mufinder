@@ -31,7 +31,11 @@ from mufinder.app.icons import icon
 from mufinder.app.project_home import ProjectHomeWidget
 from mufinder.app.recent_project_button import RecentProjectButton
 from mufinder.app.recent_projects import RecentProjects
-from mufinder.app.theme import SPACING, style_subsection_title
+from mufinder.app.theme import (
+    SPACING,
+    page_margins,
+    style_subsection_title,
+)
 from mufinder.branding import logo_path
 
 if TYPE_CHECKING:
@@ -66,8 +70,8 @@ class HomePage(QWidget):
         self._subtitle.setWordWrap(True)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
 
         self.content_stack = QStackedWidget(self)
         self.content_stack.setObjectName("homeContentStack")
@@ -142,10 +146,10 @@ class HomePage(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(SPACING.md)
 
         hero_row = QHBoxLayout()
-        hero_row.setSpacing(14)
+        hero_row.setSpacing(SPACING.md)
         logo_label = QLabel(page)
         logo_label.setObjectName("homeLogo")
         logo_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
@@ -154,7 +158,7 @@ class HomePage(QWidget):
             logo_label.setPixmap(logo_pixmap)
         hero_row.addWidget(logo_label)
         hero_text = QVBoxLayout()
-        hero_text.setSpacing(6)
+        hero_text.setSpacing(SPACING.sm)
         hero_text.addWidget(self._title)
         hero_text.addWidget(self._subtitle)
         hero_row.addLayout(hero_text, 1)

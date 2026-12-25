@@ -37,6 +37,7 @@ from mufinder.app.export_dialogs import export_muon_sites_cif
 from mufinder.app.page_layout import PageHeader
 from mufinder.app.theme import (
     SPACING,
+    card_margins,
     controls_scroll_area,
     make_empty_state_label,
     page_margins,
@@ -160,14 +161,14 @@ class _ChargeStatePanel(QFrame):
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(12)
+        header_row.setSpacing(SPACING.md)
         header_row.addWidget(self._title)
         header_row.addStretch(1)
         header_row.addWidget(self._open_button, alignment=Qt.AlignmentFlag.AlignTop)
 
         self._summary_layout = QVBoxLayout()
         self._summary_layout.setContentsMargins(0, 0, 0, 0)
-        self._summary_layout.setSpacing(6)
+        self._summary_layout.setSpacing(SPACING.sm)
         self._summary_labels: dict[str, QLabel] = {}
 
         self._placeholder = make_empty_state_label(
@@ -215,7 +216,7 @@ class _ChargeStatePanel(QFrame):
         self._content.setObjectName("muonSummaryPanelBody")
         content_layout = QVBoxLayout(self._content)
         content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(8)
+        content_layout.setSpacing(SPACING.sm)
         content_layout.addWidget(self._table, stretch=1)
         content_layout.addWidget(self._viewer_frame, stretch=2)
 
@@ -233,8 +234,8 @@ class _ChargeStatePanel(QFrame):
         footer_row.addWidget(self._unpin_button)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(SPACING.sm)
         layout.addLayout(header_row)
         layout.addLayout(self._summary_layout)
         layout.addWidget(self._empty_body, stretch=1)
@@ -543,7 +544,7 @@ class MuonSitesSummaryWidget(QWidget):
 
         self._panels: dict[str, _ChargeStatePanel] = {}
         cards_row = QHBoxLayout()
-        cards_row.setSpacing(18)
+        cards_row.setSpacing(SPACING.lg)
         cards_row.setAlignment(Qt.AlignmentFlag.AlignTop)
         for charge_state in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
             panel = _ChargeStatePanel(charge_state, parent=self._content)

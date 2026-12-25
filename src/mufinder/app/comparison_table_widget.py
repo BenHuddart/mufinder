@@ -30,7 +30,11 @@ from mufinder.app.export_dialogs import (
 )
 from mufinder.app.comparison_export import export_comparison_csv, table_metric_definitions
 from mufinder.app.icons import disclosure_icon
-from mufinder.app.theme import BEST_AGREEMENT_COLOUR, adjust_font_size
+from mufinder.app.theme import (
+    BEST_AGREEMENT_COLOUR,
+    SPACING,
+    adjust_font_size,
+)
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, create_workflow_table
 from mufinder.branding import DOCUMENTATION_URL
 from mufinder.domain.models import ComparisonTable
@@ -172,8 +176,8 @@ class ComparisonTableWidget(QWidget):
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(6)
+        root.setContentsMargins(SPACING.sm, SPACING.sm, SPACING.sm, SPACING.sm)
+        root.setSpacing(SPACING.sm)
 
         header = QHBoxLayout()
         header.addWidget(self._title_edit)
@@ -312,7 +316,7 @@ class ComparisonTableWidget(QWidget):
 
         container = QWidget(self._grid)
         layout = QHBoxLayout(container)
-        layout.setContentsMargins(2, 0, 4, 0)
+        layout.setContentsMargins(SPACING.xs, 0, SPACING.xs, 0)
         layout.setSpacing(0)
 
         toggle = QToolButton(container)

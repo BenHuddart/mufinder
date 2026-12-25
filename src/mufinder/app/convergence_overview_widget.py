@@ -29,6 +29,7 @@ from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.theme import (
     MuFinderPalette,
     SPACING,
+    card_margins,
     current_palette,
     is_theme_change_event,
     make_empty_state_label,
@@ -230,7 +231,7 @@ class _OverviewCard(QFrame):
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(12)
+        header_row.setSpacing(SPACING.md)
         header_row.addWidget(self._title)
         header_row.addStretch(1)
         header_row.addWidget(self._action_button, alignment=Qt.AlignmentFlag.AlignTop)
@@ -241,19 +242,19 @@ class _OverviewCard(QFrame):
 
         self._summary_layout = QVBoxLayout()
         self._summary_layout.setContentsMargins(0, 0, 0, 0)
-        self._summary_layout.setSpacing(6)
+        self._summary_layout.setSpacing(SPACING.sm)
         self._summary_labels: dict[str, QLabel] = {}
 
         self._pinned_zone = QFrame(self)
         self._pinned_zone.setObjectName("overviewPinnedZone")
         pinned_layout = QVBoxLayout(self._pinned_zone)
-        pinned_layout.setContentsMargins(12, 12, 12, 12)
+        pinned_layout.setContentsMargins(card_margins())
         self._plot = _PinnedPlotWidget(sweep_kind=sweep_kind, parent=self._pinned_zone)
         pinned_layout.addWidget(self._plot)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(SPACING.sm)
         layout.addLayout(header_row)
         layout.addWidget(self._guidance)
         layout.addLayout(self._summary_layout)
@@ -352,7 +353,7 @@ class ConvergenceOverviewWidget(QWidget):
         self._kpoint_card._action_button.clicked.connect(self.open_kpoint_requested.emit)
 
         cards_row = QHBoxLayout()
-        cards_row.setSpacing(18)
+        cards_row.setSpacing(SPACING.lg)
         cards_row.addWidget(self._cutoff_card, stretch=1)
         cards_row.addWidget(self._kpoint_card, stretch=1)
 
