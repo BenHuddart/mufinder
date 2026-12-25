@@ -14,7 +14,14 @@ from mufinder.app import photo_mode_dialog, workflow_table_utils
 from mufinder.app.photo_mode_dialog import PhotoKeeper, PhotoModeDialog
 from mufinder.domain.photos import PhotoState
 from mufinder.domain.photos import AtomStyle, PhotoScene, pair_of
-from mufinder.science.photo_scene import fitted, looking_from, zoomed
+from mufinder.science.photo_scene import (
+    at_angles,
+    fitted,
+    looking_from,
+    rolled,
+    turned,
+    zoomed,
+)
 from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
 from tests.support.photo_fakes import FakePhotoRenderer, photo_atom, photo_surface
 
@@ -106,7 +113,14 @@ def test_undo_takes_back_a_toggle_and_a_style_typed_in_a_field(dialog) -> None:
 
 
 def test_undo_works_from_every_number_field_with_nothing_typed(dialog) -> None:
-    for field in (dialog._width, dialog._height, dialog._axes_size, dialog._panel.cell_width):
+    for field in (
+        dialog._width,
+        dialog._height,
+        dialog._axes_size,
+        dialog._panel.cell_width,
+        *dialog._angle_fields,
+        dialog._turn_step,
+    ):
         dialog._bonds.click()
         assert not dialog._bonds.isChecked()
         QTest.keySequence(field, QKeySequence.StandardKey.Undo)
@@ -147,6 +161,69 @@ def test_the_view_buttons_look_along_the_lattice_and_reset_returns(dialog) -> No
 
     dialog._reset.click()
     assert dialog._canvas.camera == opened
+
+
+def _angles(dialog) -> list[str]:
+    return [field.text() for field in dialog._angle_fields]
+
+
+def test_the_view_takes_the_angles_typed_and_shows_those_it_has(dialog) -> None:
+    canvas = dialog._canvas
+    dialog._views[0].click()
+    assert _angles(dialog) == ["0", "-90", "-90"]
+    before = canvas.camera
+
+    # Here x and z turn about the same line: the angle typed stays all the same.
+    _type(dialog._angle_fields[0], "10")
+    assert _angles(dialog) == ["10", "-90", "-90"]
+    assert canvas.camera == at_angles(before, (10.0, -90.0, -90.0))
+
+    _type(dialog._angle_fields[1], "20.25")
+    assert canvas.camera == at_angles(before, (10.0, 20.25, -90.0))
+
+    # Leaving a field as it was does not round the view to what the fields show.
+    for view in (turned(before, 1.2345, 6.789), at_angles(before, (-0.004, 20.0, 30.0))):
+        canvas.set_camera(view)
+        for field in dialog._angle_fields:
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            field.clear()
+            QTest.keyClick(field, Qt.Key.Key_Return)
+        assert canvas.camera == view
+
+
+def test_the_turn_buttons_turn_the_view_by_the_step(dialog) -> None:
+    canvas = dialog._canvas
+    camera = canvas.camera
+    dialog._turns[1].click()
+    camera = turned(camera, 1.0, 0.0)
+    assert canvas.camera == camera
+
+    _type(dialog._turn_step, "0.5")
+    for button, turn in zip(
+        dialog._turns,
+        (
+            lambda c: turned(c, -0.5, 0.0),
+            lambda c: turned(c, 0.5, 0.0),
+            lambda c: turned(c, 0.0, 0.5),
+            lambda c: turned(c, 0.0, -0.5),
+            lambda c: rolled(c, 0.5),
+            lambda c: rolled(c, -0.5),
+        ),
+        strict=True,
+    ):
+        shown = _angles(dialog)
+        button.click()
+        camera = turn(camera)
+        assert canvas.camera == camera, button.accessibleName()
+        assert _angles(dialog) != shown
+
+    # A click that leaves the focus in a field, as on macOS, still counts what is typed there.
+    field = dialog._angle_fields[2]
+    field.setFocus()
+    field.selectAll()
+    QTest.keyClicks(field, "40")
+    dialog._turns[4].click()
+    assert field.text() == "40.5"
 
 
 def test_the_page_and_axes_take_the_sizes_typed(dialog) -> None:
