@@ -199,8 +199,7 @@ class PhotoSources:
             structure = self._structure(source)
             if structure is None or len(structure.species) != len(atoms):
                 return False
-            drawn = [_element(atom.symbol) for atom in atoms]
-            if drawn != [_element(label) for label in structure.species]:
+            if not all(map(_drawn_as, structure.species, [atom.symbol for atom in atoms])):
                 return False
             if not np.allclose(structure.lattice_vectors, scene.cell, atol=_SAME):
                 return False
@@ -271,10 +270,16 @@ class PhotoSources:
         return self._relaxed.get(record_id)
 
 
-def _element(label: str) -> str:
-    """The element of a species label or a drawn symbol. A muon, drawn as ``X``, is hydrogen."""
+def _drawn_as(label: str, symbol: str) -> bool:
+    """Whether an atom drawn as ``symbol`` can be one of species ``label``.
 
-    return "H" if is_muon_label(label) else species_element_symbol(label) or label
+    The structure viewer draws a muon as ``X``. One read from CASTEP's output has lost its
+    label, so a muon may be drawn as its element too.
+    """
+
+    if symbol == "X":
+        return is_muon_label(label) or label.strip().casefold().endswith(":mu")
+    return (species_element_symbol(label) or label.strip()) == symbol
 
 
 def _vector(place: Sequence[float]) -> Vector:
