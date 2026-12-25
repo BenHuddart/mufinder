@@ -406,6 +406,10 @@ def test_spins_and_surfaces_have_a_tab_only_when_the_figure_has_them(qapp, monke
     dialog = PhotoModeDialog(scene, camera, keeper=_keeper())
     dialog.show()
     assert tabs(dialog) == ["Structure", "Text", "Polyhedra", "Spins", "Isosurfaces"]
+    # The theme's tabs, with room for every title in full.
+    bar = dialog._tabs.tabBar()
+    assert dialog._tabs.objectName() == "mufinderTabs"
+    assert bar.width() >= bar.sizeHint().width()
     assert dialog._source_note.text() == "Isosurfaces are not checked, and stay as they are."
     assert dialog._canvas._renderer.scenes[-1].arrows == ()
     dialog._spin_panel.show_spins.click()

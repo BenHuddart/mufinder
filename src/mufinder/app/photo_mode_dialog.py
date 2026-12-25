@@ -38,6 +38,7 @@ from mufinder.app.theme import (
     SPACING,
     controls_scroll_area,
     page_margins,
+    style_tab_widget,
     style_viewer_toggle_button,
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
@@ -316,6 +317,7 @@ class PhotoModeDialog(StructureViewerDialog):
         source.addWidget(self._update)
         layout.addLayout(source)
         self._tabs = QTabWidget()
+        style_tab_widget(self._tabs)
         self._tabs.setAccessibleName("Figure settings")
         panels = (
             ("Structure", self._panel),
@@ -330,6 +332,8 @@ class PhotoModeDialog(StructureViewerDialog):
             scroll.setWidgetResizable(True)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self._tabs.addTab(scroll, name)
+        # The theme's tabs are wider than plain ones: measure them as they are drawn.
+        self._tabs.tabBar().ensurePolished()
         self._tabs.setFixedWidth(
             max(
                 max(panel.minimumSizeHint().width() for _name, panel in panels)
