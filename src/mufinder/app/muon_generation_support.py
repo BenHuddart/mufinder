@@ -21,7 +21,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.theme import style_section_subtitle, style_section_title
+from mufinder.app.theme import (
+    SPACING,
+    card_margins,
+    page_margins,
+    style_section_subtitle,
+    style_section_title,
+)
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.text import plain_error
@@ -76,8 +82,8 @@ class MuonChargeStateDialog(QDialog):
         keep_tab_on_chosen_option(self._button_group)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.sm)
 
         title = QLabel("Choose charge state", self)
         style_section_title(title)
@@ -95,8 +101,8 @@ class MuonChargeStateDialog(QDialog):
         card = QWidget(self)
         card.setObjectName("muonChargeStateCard")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 12, 12, 12)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(card_margins())
+        card_layout.setSpacing(SPACING.sm)
         card_layout.addWidget(self._positive)
         card_layout.addWidget(self._muonium)
         card_layout.addWidget(self._both)

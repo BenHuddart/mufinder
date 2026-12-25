@@ -680,7 +680,7 @@ method may be defined by two of these modules, and a pinned count may only fall.
        atoms were before a relaxation gives that point overlay an ``UndistortedAtoms``,
        and ``photo_scene.undistorted_atoms`` makes the figure's translucent layer of it.
        ``photo_scene`` also has the
-       camera's arithmetic and picking.
+       camera's arithmetic, its rotation angles (``at_angles``, ``view_angles``) and picking.
        ``PhotoNotes`` in the edits is the figure's text: ``figure_text.text_runs`` reads its
        markup, ``photo_labels.drawn_notes`` settles what the legend and labels say, and
        ``photo_notes`` paints them as vectors, in mm.

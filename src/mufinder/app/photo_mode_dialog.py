@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.help_bubble import help_button
+from mufinder.app.icons import icon
 from mufinder.app.photo_canvas import PAGE_SIDES_MM, TRIAD_SIDES_MM, PhotoCanvas
 from mufinder.app.photo_export import FigureExport, export_figure
 from mufinder.app.photo_notes import MM_PER_INCH
@@ -38,6 +39,7 @@ from mufinder.app.theme import (
     SPACING,
     controls_scroll_area,
     page_margins,
+    style_icon_button,
     style_tab_widget,
     style_viewer_toggle_button,
 )
@@ -56,7 +58,13 @@ from mufinder.domain.text import listed, plural
 from mufinder.science.photo_labels import name_of
 from mufinder.science.photo_polyhedra import centre_groups
 from mufinder.science.photo_spins import spin_groups
-from mufinder.science.photo_scene import looking_along
+from mufinder.science.photo_scene import (
+    at_angles,
+    looking_along,
+    rolled,
+    turned,
+    view_angles,
+)
 from mufinder.services.photo_editing import PhotoEditor
 from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
 
@@ -64,6 +72,10 @@ from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
 _FIRST_PAGE_MM = (86.0, 70.0)
 #: The page widths journals print at, in mm.
 _WIDTHS = (("Other width", None), ("One column", 86.0), ("Two columns", 178.0))
+#: The angles that may be typed, and the steps the turn buttons may take, in degrees.
+_ANGLES_DEG = (-360.0, 360.0)
+_TURN_STEPS_DEG = (0.1, 90.0)
+_FIRST_TURN_STEP_DEG = 1.0
 _MOUSE_HELP = """\
 Click an atom, a bond or a text to select it
 Shift-click to add it to the selection or take it away
@@ -187,10 +199,63 @@ class PhotoModeDialog(StructureViewerDialog):
         )
         self._reset.clicked.connect(lambda: self._canvas.look(self._first_camera))
 
-        self._width = self._mm_field(
+        self._angles = view_angles(self._canvas.camera)
+        self._angle_fields = [self._angle_field(axis, name) for axis, name in enumerate("xyz")]
+        self._show_angles()
+        self._canvas.view_turned.connect(self._read_angles)
+        self._turn_step = self._number_field(
+            "Turn step in degrees",
+            lambda: self._turn_step.value(),
+            _TURN_STEPS_DEG,
+            text=f"{_FIRST_TURN_STEP_DEG:g}",
+            widest="90.0",
+        )
+        self._turns = [
+            self._turn_button(name, tooltip, role, turn)
+            for name, tooltip, role, turn in (
+                (
+                    "Turn left",
+                    "Turn the side facing you to the left.",
+                    "chevron_left",
+                    lambda camera, step: turned(camera, -step, 0.0),
+                ),
+                (
+                    "Turn right",
+                    "Turn the side facing you to the right.",
+                    "chevron_right",
+                    lambda camera, step: turned(camera, step, 0.0),
+                ),
+                (
+                    "Turn up",
+                    "Turn the side facing you upwards.",
+                    "chevron_up",
+                    lambda camera, step: turned(camera, 0.0, step),
+                ),
+                (
+                    "Turn down",
+                    "Turn the side facing you downwards.",
+                    "chevron_down",
+                    lambda camera, step: turned(camera, 0.0, -step),
+                ),
+                (
+                    "Roll anticlockwise",
+                    "Turn the structure anticlockwise on the page.",
+                    "rotate_anticlockwise",
+                    rolled,
+                ),
+                (
+                    "Roll clockwise",
+                    "Turn the structure clockwise on the page.",
+                    "rotate_clockwise",
+                    lambda camera, step: rolled(camera, -step),
+                ),
+            )
+        ]
+
+        self._width = self._number_field(
             "Page width in mm", lambda: self._canvas.page_mm()[0], PAGE_SIDES_MM
         )
-        self._height = self._mm_field(
+        self._height = self._number_field(
             "Page height in mm", lambda: self._canvas.page_mm()[1], PAGE_SIDES_MM
         )
         for field in (self._width, self._height):
@@ -207,7 +272,7 @@ class PhotoModeDialog(StructureViewerDialog):
         self._trim.clicked.connect(self._canvas.fit_page_to_figure)
         self._canvas.page_resized.connect(self._show_page_size)
         self._show_page_size()
-        self._axes_size = self._mm_field(
+        self._axes_size = self._number_field(
             "Axes size in mm", self._canvas.triad_side_mm, TRIAD_SIDES_MM
         )
         self._axes_size.editingFinished.connect(self._resize_axes)
@@ -282,6 +347,11 @@ class PhotoModeDialog(StructureViewerDialog):
             )
         )
         above.addWidget(self._group(QLabel("Axes size"), self._axes_size, QLabel("mm")))
+        angles: list[QWidget] = [QLabel("Rotation")]
+        for name, field in zip("xyz", self._angle_fields, strict=True):
+            angles += [QLabel(name), field]
+        above.addWidget(self._group(*angles, QLabel("°")))
+        above.addWidget(self._group(QLabel("Turn by"), self._turn_step, QLabel("°"), *self._turns))
         key = QKeySequence(Qt.KeyboardModifier.ControlModifier).toString(
             QKeySequence.SequenceFormat.NativeText
         )
@@ -365,23 +435,85 @@ class PhotoModeDialog(StructureViewerDialog):
         button.clicked.connect(lambda: self._canvas.look(looking_along(self._editor.scene, axis)))
         return button
 
-    def _mm_field(
-        self, name: str, current: Callable[[], float], limits: tuple[float, float]
+    def _turn_button(
+        self,
+        name: str,
+        tooltip: str,
+        icon_role: str,
+        turn: Callable[[PhotoCamera, float], PhotoCamera],
+    ) -> QPushButton:
+        """A button that turns the view by the step, again and again while it is held."""
+
+        def act() -> None:
+            self._finish_typing()
+            self._canvas.set_camera(turn(self._canvas.camera, self._turn_step.value()))
+
+        button = _button("", tooltip)
+        button.setIcon(icon(icon_role))
+        button.setAccessibleName(name)
+        button.setAutoRepeat(True)
+        style_icon_button(button)
+        side = self._reset.sizeHint().height()
+        button.setFixedSize(side, side)
+        button.clicked.connect(act)
+        return button
+
+    def _angle_field(self, axis: int, name: str) -> DecimalLineEdit:
+        field = self._number_field(
+            f"Rotation about {name} in degrees",
+            lambda: self._angles[axis],
+            _ANGLES_DEG,
+            decimals=2,
+            widest="-360.00",
+        )
+        field.editingFinished.connect(lambda: self._take_angle(axis))
+        return field
+
+    def _take_angle(self, axis: int) -> None:
+        """Turn the structure to the angle typed, keeping the other two."""
+
+        field = self._angle_fields[axis]
+        if _angle_text(field.value()) != _angle_text(self._angles[axis]):
+            x, y, z = (
+                field.value() if row == axis else angle for row, angle in enumerate(self._angles)
+            )
+            self._canvas.set_camera(at_angles(self._canvas.camera, (x, y, z)))
+            # Other angles can give the same view; the fields keep the ones typed.
+            self._angles = (x, y, z)
+        self._show_angles()
+
+    def _read_angles(self) -> None:
+        self._angles = view_angles(self._canvas.camera)
+        self._show_angles()
+
+    def _show_angles(self) -> None:
+        for field, angle in zip(self._angle_fields, self._angles, strict=True):
+            field.setText(_angle_text(angle))
+
+    def _number_field(
+        self,
+        name: str,
+        current: Callable[[], float],
+        limits: tuple[float, float],
+        *,
+        text: str | None = None,
+        decimals: int = 1,
+        widest: str = "400.0",
     ) -> DecimalLineEdit:
-        """A size in mm; a blank field goes back to the ``current`` one."""
+        """A field for a number always in use; left blank, it goes back to the ``current`` one."""
 
         field = DecimalLineEdit(
             self,
-            text=f"{current():g}",
+            text=f"{current():g}" if text is None else text,
             minimum=limits[0],
             maximum=limits[1],
-            decimals=1,
+            decimals=decimals,
             standard_notation=True,
             restore_value=current,
         )
         field.setAccessibleName(name)
         field.setToolTip(f"{name}, from {limits[0]:g} to {limits[1]:g}.")
-        field.set_width_for_values("400.0", "400.0")
+        field.set_width_for_values(widest, widest)
         return field
 
     def _show_part(self, **parts: bool) -> None:
@@ -652,6 +784,11 @@ class _UndoPassesThrough(QObject):
                 event.ignore()
                 return True
         return super().eventFilter(watched, event)
+
+
+def _angle_text(angle: float) -> str:
+    # Adding zero makes -0 plain 0.
+    return f"{round(angle, 2) + 0.0:g}"
 
 
 def _button(text: str, tooltip: str) -> QPushButton:

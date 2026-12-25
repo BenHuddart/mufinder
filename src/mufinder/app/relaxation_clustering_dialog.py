@@ -39,9 +39,11 @@ from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     SPACING,
+    card_margins,
     categorical_colour,
     cluster_color_map,
     current_palette,
+    page_margins,
     plot_font_families,
     plot_series_colours,
     style_hint_text,
@@ -501,8 +503,8 @@ class RelaxationClusteringDialog(StructureViewerDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.sm)
         title = QLabel("Clustering", self)
         style_section_title(title)
         subtitle = QLabel(
@@ -516,7 +518,7 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         controls = QFrame(self)
         controls.setObjectName("analysisSliderPanel")
         controls_layout = QGridLayout(controls)
-        controls_layout.setContentsMargins(14, 12, 14, 12)
+        controls_layout.setContentsMargins(card_margins())
         controls_layout.setHorizontalSpacing(SPACING.md)
         controls_layout.setVerticalSpacing(SPACING.sm)
         controls_layout.addWidget(QLabel("Method", controls), 0, 0)
@@ -543,15 +545,15 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         left = QWidget(splitter)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(8)
+        left_layout.setSpacing(SPACING.sm)
         self._connected_panel = QWidget(left)
         connected_layout = QVBoxLayout(self._connected_panel)
         connected_layout.setContentsMargins(0, 0, 0, 0)
-        connected_layout.setSpacing(8)
+        connected_layout.setSpacing(SPACING.sm)
         scan_panel = QFrame(self._connected_panel)
         scan_panel.setObjectName("connectedToleranceScanPanel")
         scan_layout = QGridLayout(scan_panel)
-        scan_layout.setContentsMargins(12, 12, 12, 12)
+        scan_layout.setContentsMargins(card_margins())
         scan_layout.setSpacing(0)
         self._scan_frame = PlotFrame(self._scan_canvas, title="Tolerance scan", parent=scan_panel)
         self._scan_frame.add_overlay_widget(self._scan_button)
@@ -579,7 +581,7 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         right = QWidget(splitter)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(8)
+        right_layout.setSpacing(SPACING.sm)
         self._viewer.setMinimumHeight(300)
         right_layout.addWidget(self._viewer, 2)
         right_layout.addWidget(self._summary_table, 1)

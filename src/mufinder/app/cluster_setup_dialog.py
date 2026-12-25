@@ -177,7 +177,7 @@ class ClusterSetupDialog(QDialog):
 
         layout = QVBoxLayout(self)
         body = QHBoxLayout()
-        body.setSpacing(14)
+        body.setSpacing(SPACING.md)
         layout.addLayout(body, 1)
 
         body.addWidget(self._build_cluster_list_panel())

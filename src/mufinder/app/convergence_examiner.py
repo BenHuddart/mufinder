@@ -38,7 +38,9 @@ from mufinder.app.plot_canvas import (
 )
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    SPACING,
     current_palette,
+    page_margins,
     plot_badge_box,
     plot_text_sizes,
     style_hint_text,
@@ -260,12 +262,12 @@ class ConvergenceExaminerDialog(QDialog):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(12)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
 
         self._criteria_group = QGroupBox("Convergence criteria", self)
         criteria_row = QHBoxLayout(self._criteria_group)
-        criteria_row.setSpacing(6)
+        criteria_row.setSpacing(SPACING.sm)
         for index, (caption, field, unit, accessible_name) in enumerate(
             (
                 ("Energy", self._energy_threshold, "eV/atom", "Energy threshold (eV/atom)"),
@@ -274,7 +276,7 @@ class ConvergenceExaminerDialog(QDialog):
             )
         ):
             if index:
-                criteria_row.addSpacing(12)
+                criteria_row.addSpacing(SPACING.md)
             if isinstance(caption, str):
                 caption_label = QLabel(caption, self._criteria_group)
                 caption_label.setBuddy(field)
@@ -306,7 +308,7 @@ class ConvergenceExaminerDialog(QDialog):
         self._actions = QWidget(self)
         action_row = QHBoxLayout(self._actions)
         action_row.setContentsMargins(0, 0, 0, 0)
-        action_row.setSpacing(12)
+        action_row.setSpacing(SPACING.md)
         action_row.addStretch(1)
         action_row.addWidget(self._run_button)
         action_row.addWidget(self._adopt_button)
@@ -315,7 +317,7 @@ class ConvergenceExaminerDialog(QDialog):
         self._actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         self._header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self._header.setSpacing(12)
+        self._header.setSpacing(SPACING.md)
         self._header.addWidget(self._criteria_group, 1)
         self._header.addWidget(self._actions)
         layout.addLayout(self._header)
