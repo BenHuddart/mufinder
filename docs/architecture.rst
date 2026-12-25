@@ -1056,7 +1056,9 @@ method may be defined by two of these modules, and a pinned count may only fall.
        dock's top edge, and ``SnowFlurry``, which redraws only around its flakes
        and ends after ``FLURRY_SECONDS``, because falling snow makes Qt redraw
        every widget under it. Both lie over the window outside its layouts and
-       let the mouse through. The season is ``mufinder.release_season``, stamped
+       let the mouse through. Neither covers a 3D view that VTK draws straight to
+       the screen (``screen_painted_region`` in
+       ``mufinder.app.atomic_structure_viewer``), where Qt can blend nothing. The season is ``mufinder.release_season``, stamped
        in each version-bump commit, never the user's clock.
    * - ``mufinder.app.settings_values``
      - Reading application settings that ``QSettings`` may hand back as text:

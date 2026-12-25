@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QApplication, QDockWidget, QMainWindow, QMenu, QWidget
 import pytest
 
-from mufinder.app import seasonal_decorations as mod
+from mufinder.app import atomic_structure_viewer as viewer_module, seasonal_decorations as mod
 from mufinder.app.seasonal_decorations import SeasonalDecorations, SnowBank, SnowFlurry
 from mufinder.app.theme import THEME_DARK, THEME_LIGHT, apply_theme
 from mufinder.settings import application_settings
@@ -146,6 +147,43 @@ def test_flurry_does_not_play_in_a_hidden_window(window: QMainWindow) -> None:
     decorations.play_flurry()
 
     assert not window.findChildren(SnowFlurry)
+
+
+def test_flurry_leaves_a_view_painted_on_the_screen_uncovered(
+    window: QMainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What the QWidget-based interactor of pyvistaqt 0.11 does, which Qt cannot blend over.
+    view = QWidget(window.centralWidget())
+    view.setGeometry(40, 30, 200, 100)
+    monkeypatch.setattr(viewer_module, "_interactors", {view})
+    decorations = _decorations(window)
+    application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
+    decorations.play_flurry()
+    (flurry,) = _shown(window, SnowFlurry)
+    view.show()
+    flurry._advance()
+    assert flurry.mask().isEmpty()
+
+    view.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen)
+    flurry._advance()
+    covered = QRect(view.mapTo(window, QPoint(0, 0)), view.size())
+    assert flurry.mask() == QRegion(window.rect()) - QRegion(covered)
+
+    view.hide()
+    flurry._advance()
+    assert flurry.mask().isEmpty()
+
+
+def test_bank_covers_only_what_it_draws(window: QMainWindow) -> None:
+    _decorations(window)
+    (bank,) = _shown(window, SnowBank)
+    drawn = mod._bank_pixmap(bank.width(), 1.0).toImage()
+
+    for x in range(bank.width()):
+        for y in range(bank.height()):
+            if drawn.pixelColor(x, y).alpha() > 128:
+                assert bank.mask().contains(QPoint(x, y))
+    assert not bank.mask().contains(QPoint(bank.width() // 2, 0))
 
 
 @pytest.mark.parametrize("season", ["spring", "summer", "autumn"])

@@ -9,6 +9,9 @@ outside every layout, and let the mouse through. The bank is drawn once per widt
 screen scale and appearance and then copied, so it costs nothing while the window
 is idle. Falling snow makes Qt redraw everything under each flake, so the flurry
 lasts :data:`FLURRY_SECONDS` and then deletes itself and its timer.
+
+VTK can draw a 3D view straight to the screen, where Qt cannot blend anything over it.
+So the bank is masked to its own outline, and the flurry leaves such views uncovered.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QDockWidget, QMainWindow, QMenu, QWidget
 
+from mufinder.app.atomic_structure_viewer import screen_painted_region
 from mufinder.app.theme import current_palette, snow_colours
 from mufinder.release_season import RELEASE_SEASON
 
@@ -85,6 +89,8 @@ class SnowBank(QWidget):
 
     def _follow_dock(self) -> None:
         edge = self._dock.geometry()
+        if edge.width() != self.width() or self.mask().isEmpty():
+            self.setMask(_bank_region(edge.width()))
         self.setGeometry(edge.x(), edge.y() - _BANK_RISE, edge.width(), _BANK_RISE + _BANK_DROOP)
         self.setVisible(not self._dock.isHidden())
         self.raise_()
@@ -105,8 +111,11 @@ def _transparent_pixmap(width: float, height: float, scale: float) -> QPixmap:
     return pixmap
 
 
-def _bank_pixmap(width: int, scale: float) -> QPixmap:
-    """Draw drifts ``width`` wide: sums of sines, thinning out at both ends."""
+def _bank_outline(width: int) -> tuple[QPainterPath, QPainterPath]:
+    """Return the crest and the closed outline of drifts ``width`` wide.
+
+    They are sums of sines, thinning out at both ends.
+    """
 
     def crest(x: float) -> float:
         height = 6.5 + 2 * math.sin(x / 97 + 1) + 1.3 * math.sin(x / 41) + 0.7 * math.sin(x / 17)
@@ -125,7 +134,21 @@ def _bank_pixmap(width: int, scale: float) -> QPixmap:
     for x in reversed(steps):
         snow.lineTo(x, underside(x))
     snow.closeSubpath()
+    return top, snow
 
+
+def _bank_region(width: int) -> QRegion:
+    """Return the pixels the bank draws on, with one to spare for its smoothed edges."""
+
+    _top, snow = _bank_outline(width)
+    region = QRegion(snow.toFillPolygon().toPolygon())
+    # A region leaves out a polygon's right and bottom edges.
+    region = region.united(region.translated(1, 0))
+    return region.united(region.translated(0, -1)).united(region.translated(0, 1))
+
+
+def _bank_pixmap(width: int, scale: float) -> QPixmap:
+    top, snow = _bank_outline(width)
     colours = snow_colours()
     shading = QLinearGradient(0, 0, 0, _BANK_RISE + _BANK_DROOP)
     shading.setColorAt(0, QColor(colours.snow))
@@ -162,6 +185,7 @@ class SnowFlurry(QWidget):
         self._timer.setInterval(_FRAME_MS)
         self._timer.timeout.connect(self._advance)
         self._timer.start()
+        self._uncover_screen_painted_views()
         self.show()
         self.raise_()
 
@@ -212,7 +236,15 @@ class SnowFlurry(QWidget):
             self.stop()
             return
         self.resize(window.size())
+        self._uncover_screen_painted_views()
         self.update(old.united(self._flake_region()))
+
+    def _uncover_screen_painted_views(self) -> None:
+        # Checked at every frame: a page can build or scroll its view while it snows.
+        views = screen_painted_region(self.window())
+        mask = QRegion(self.rect()) - views if not views.isEmpty() else QRegion()
+        if mask != self.mask():
+            self.setMask(mask)
 
     def stop(self) -> None:
         """End the flurry now."""
