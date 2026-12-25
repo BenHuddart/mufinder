@@ -1981,7 +1981,7 @@ class UepAnalysisDialog(QDialog):
         return _SAVED_TAB_TO_VISIBLE.get(index, 0)
 
     def _build_gw_factor_row(self) -> QWidget:
-        """The one Gaussian width factor, above the tabs: the search and the potential use it.
+        """The window's title and the one Gaussian width factor, which both tabs use.
 
         Beside it is the window's warning line, about the source and the factor.
         """
@@ -2004,6 +2004,10 @@ class UepAnalysisDialog(QDialog):
         style_warning_text(self._warning_line)
         self._warning_line.setAccessibleName("Warnings")
         self._warning_line.setWordWrap(True)
+        title = QLabel("UEP analysis", row)
+        style_section_title(title)
+        layout.addWidget(title)
+        layout.addSpacing(SPACING.lg)
         layout.addWidget(label)
         layout.addWidget(self._gw_factor_input)
         layout.addWidget(self._warning_line, 100)

@@ -3091,6 +3091,20 @@ def _button_styles(p: MuFinderPalette) -> str:
         background: {default.pressed_fill};
         border-color: {default.pressed_fill};
     }}
+    /* Close commits nothing, so it stays plain where Enter presses it. */
+    QDialogButtonBox QPushButton[text="Close"]:default,
+    QDialogButtonBox QPushButton[text="&Close"]:default {{
+        background: {p.bg_surface};
+        color: {p.text_primary};
+        border-color: {p.border};
+        font-weight: normal;
+    }}
+    QDialogButtonBox QPushButton[text="Close"]:default:hover,
+    QDialogButtonBox QPushButton[text="&Close"]:default:hover,
+    QDialogButtonBox QPushButton[text="Close"]:default:pressed,
+    QDialogButtonBox QPushButton[text="&Close"]:default:pressed {{
+        background: {p.bg_surface_alt};
+    }}
     /* A disabled main action or default button looks like any disabled button. */
     QPushButton[{MAIN_ACTION_PROPERTY}="true"]:disabled,
     QDialogButtonBox QPushButton:default:disabled {{
@@ -3133,21 +3147,15 @@ def _button_styles(p: MuFinderPalette) -> str:
         padding: 0px;
         min-height: 0px;
     }}
+    /* A link to another page, window or document: heavier text, and more compact. */
     QPushButton#linkButton {{
-        border-color: {p.accent};
-        background: {p.bg_surface};
         font-weight: 600;
         padding: {SPACING.xs}px {SPACING.sm}px;
         min-height: 0px;
     }}
-    QPushButton#linkButton:hover {{
-        background: {p.bg_surface_alt};
-    }}
     /* A disabled link (the Site catalogue's Used in links while choosing
        sites) takes the plain disabled button look, so it does not read as clickable. */
     QPushButton#linkButton:disabled {{
-        border-color: {p.border};
-        color: {p.text_disabled};
         font-weight: normal;
     }}
     QPushButton#phononAnimationButton[animationRunning="true"] {{

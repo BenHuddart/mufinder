@@ -20,6 +20,7 @@ from mufinder.app import theme as theme_module
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_types import SweepPointRunState
 from mufinder.app.plot_canvas import HOVER_NOTE_OFFSET
+from mufinder.app.table_keyboard import is_tab_stop
 from mufinder.persistence.codec import to_jsonable
 from tests.support.plots import box_inside, distance_to_box, hover_note_box, panel_positions
 
@@ -811,8 +812,8 @@ class TestConvergenceExaminerLegendsAndLayout:
     def test_convergence_examiner_opened_wide_and_shrunk_shows_the_whole_plot_and_buttons(
         self, qapp, monkeypatch, light_theme_at_text_scale
     ) -> None:
-        # On a desktop-sized screen the dialog opens at 1080 wide with the actions beside the
-        # thresholds; shrunk to its minimum, the actions wrap under them. Nothing is clipped.
+        # On a desktop-sized screen the dialog opens at 1080 wide; shrunk to its
+        # minimum, nothing is clipped.
         monkeypatch.setattr(
             screen_utils, "_available_geometry", lambda widget: QRect(0, 0, 1920, 1080)
         )
@@ -1336,49 +1337,24 @@ class TestConvergenceExaminerAnalysisAndDifferences:
         finally:
             dialog.close()
 
-    def test_convergence_examiner_actions_sit_beside_the_thresholds_when_they_fit(
+    def test_convergence_examiner_actions_sit_beside_the_title_at_the_minimum_width(
         self, qapp, designed_text_scale
     ) -> None:
         dialog = _kpoint_dialog()
         try:
             dialog.show()
-            dialog.resize(1600, 900)
+            dialog.resize(dialog.minimumSize())
             _settle(qapp)
-            dialog._run_button.click()
-            _settle(qapp)
-            fields = _bounds_in_dialog(dialog, dialog._stress_threshold)
-            buttons = _action_buttons(dialog)
-            assert all(button.left() > fields.right() for button in buttons)
-            assert all(button.top() <= fields.bottom() for button in buttons)
-
-            # At the minimum the value-bearing adopt text does not fit: the actions
-            # wrap under the thresholds, still side by side and nothing clipped.
-            dialog.resize(880, 646)
-            _settle(qapp)
-            fields = _bounds_in_dialog(dialog, dialog._stress_threshold)
-            buttons = _action_buttons(dialog)
-            assert all(button.top() > fields.bottom() for button in buttons)
-            assert buttons[0].right() < buttons[1].left() < buttons[1].right() < buttons[2].left()
-            assert all(dialog.rect().contains(button) for button in buttons)
-        finally:
-            dialog.close()
-
-    def test_convergence_examiner_wraps_the_actions_when_the_adopt_text_grows(self, qapp) -> None:
-        dialog = _kpoint_dialog()
-        try:
-            dialog.show()
-            _settle(qapp)
-            # Exactly wide enough for the actions while the adopt text is neutral.
-            dialog.resize(dialog._header_width_needed(), 900)
-            _settle(qapp)
-            fields = _bounds_in_dialog(dialog, dialog._stress_threshold)
-            assert all(button.left() > fields.right() for button in _action_buttons(dialog))
-
             dialog._run_button.click()
             _settle(qapp)
             assert dialog._adopt_button.text() == "Set 2×2×8 as project default k-point grid"
+            title = _bounds_in_dialog(dialog, dialog.findChild(QLabel, "sectionTitle"))
             fields = _bounds_in_dialog(dialog, dialog._stress_threshold)
-            assert all(button.top() > fields.bottom() for button in _action_buttons(dialog))
+            buttons = _action_buttons(dialog)
+            assert title.right() < buttons[0].left()
+            assert buttons[0].right() < buttons[1].left() < buttons[1].right() < buttons[2].left()
+            assert all(button.bottom() < fields.top() for button in buttons)
+            assert all(dialog.rect().contains(button) for button in buttons)
         finally:
             dialog.close()
 
@@ -1448,17 +1424,20 @@ class TestConvergenceExaminerAnalysisAndDifferences:
         dialog = _analysed_dialog(qapp, (1080, 900))
         try:
             order = [
+                dialog._run_button,
+                dialog._adopt_button,
+                dialog._close_button,
                 dialog._energy_threshold,
                 dialog._force_threshold,
                 dialog._include_stress,
                 dialog._stress_threshold,
-                dialog._run_button,
-                dialog._adopt_button,
-                dialog._close_button,
                 dialog._results,
             ]
             for before, after in itertools.pairwise(order):
-                assert before.nextInFocusChain() is after, (before, after)
+                stop = before.nextInFocusChain()
+                while not is_tab_stop(stop):
+                    stop = stop.nextInFocusChain()
+                assert stop is after, (before, after)
         finally:
             dialog.close()
 

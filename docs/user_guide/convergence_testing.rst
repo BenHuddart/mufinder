@@ -586,8 +586,7 @@ how many atoms are used for per-atom normalisation.
 ``Close``
    Closes the dialog. The thresholds and the last analysis stay saved.
 
-The buttons sit beside the thresholds, and move under them when the window is
-too narrow for the adopt button's text. The whole dialog fits the window without
+The buttons sit beside the title, above the thresholds. The whole dialog fits the window without
 scrolling: a short results box, then the plot, which takes all the remaining
 height and has a button that opens it in its own window with zoom, pan and save
 tools. Pointing at a point shows its values in a note beside it; an image saved
