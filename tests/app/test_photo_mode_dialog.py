@@ -182,13 +182,13 @@ def test_the_view_takes_the_angles_typed_and_shows_those_it_has(dialog) -> None:
     assert canvas.camera == at_angles(before, (10.0, 20.25, -90.0))
 
     # Leaving a field as it was does not round the view to what the fields show.
-    canvas.set_camera(turned(canvas.camera, 1.2345, 6.789))
-    turned_by_hand = canvas.camera
-    for field in dialog._angle_fields:
-        QTest.keyClick(field, Qt.Key.Key_Return)
-        field.clear()
-        QTest.keyClick(field, Qt.Key.Key_Return)
-    assert canvas.camera == turned_by_hand
+    for view in (turned(before, 1.2345, 6.789), at_angles(before, (-0.004, 20.0, 30.0))):
+        canvas.set_camera(view)
+        for field in dialog._angle_fields:
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            field.clear()
+            QTest.keyClick(field, Qt.Key.Key_Return)
+        assert canvas.camera == view
 
 
 def test_the_turn_buttons_turn_the_view_by_the_step(dialog) -> None:

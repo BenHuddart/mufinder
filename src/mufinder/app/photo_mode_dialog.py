@@ -473,7 +473,7 @@ class PhotoModeDialog(StructureViewerDialog):
         """Turn the structure to the angle typed, keeping the other two."""
 
         field = self._angle_fields[axis]
-        if field.text() != _angle_text(self._angles[axis]):
+        if _angle_text(field.value()) != _angle_text(self._angles[axis]):
             x, y, z = (
                 field.value() if row == axis else angle for row, angle in enumerate(self._angles)
             )
