@@ -35,8 +35,14 @@ from tests.support.photo_fakes import photo_atom
 pytestmark = pytest.mark.unit
 
 
+def _symbols(species):
+    """What the structure viewer draws: a muon is ``X``."""
+
+    return ["X" if label == "H:mu" else label for label in species]
+
+
 def _looks(species):
-    return [photo_atom(symbol, (0.0, 0.0, 0.0)) for symbol in species]
+    return [photo_atom(symbol, (0.0, 0.0, 0.0)) for symbol in _symbols(species)]
 
 
 def _atoms(structure: Structure):
@@ -44,7 +50,7 @@ def _atoms(structure: Structure):
     return tuple(
         photo_atom(symbol, tuple(map(float, position)), key=AtomKey(f"#{number} {symbol}"))
         for number, (symbol, position) in enumerate(
-            zip(structure.species, positions, strict=True), start=1
+            zip(_symbols(structure.species), positions, strict=True), start=1
         )
     )
 
@@ -97,6 +103,7 @@ def test_what_is_not_shown_as_the_project_has_it_is_not_linked(project) -> None:
     other = replace(host, fractional_positions=[[0.4, 0.4, 0.4]] * len(host.species))
     for scene in (
         _scene(other),
+        _scene(replace(host, species=["Ge"] * len(host.species))),
         _scene(replace(host, lattice_vectors=(1.1 * np.array(host.lattice_vectors)).tolist())),
         _scene(
             Structure(
@@ -108,6 +115,24 @@ def test_what_is_not_shown_as_the_project_has_it_is_not_linked(project) -> None:
         assert linked.sources == ()
         check = PhotoSources(document).check(linked.sources, len(scene.atoms))
         assert (check.state, check.can_update) == (PhotoState.NOT_LINKED, False)
+
+
+@pytest.mark.parametrize(
+    ("label", "symbol", "state"),
+    [
+        ("Fe:1", "Fe", PhotoState.CURRENT),
+        # The structure viewer draws a muon as X, and CASTEP's output lists it as hydrogen.
+        ("H:mu", "X", PhotoState.CURRENT),
+        ("Li:mu", "X", PhotoState.CURRENT),
+        ("H:mu", "H", PhotoState.CURRENT),
+        ("H", "X", PhotoState.NOT_LINKED),
+    ],
+)
+def test_a_species_label_is_linked_as_it_is_drawn(project, label, symbol, state) -> None:
+    document, host = project
+    host.species, host.fractional_positions = ["Si", label], [[0, 0, 0], [0.5, 0.5, 0.5]]
+    linked = PhotoSources(document).linked(_scene(replace(host, species=["Si", symbol])))
+    assert PhotoSources(document).check(linked.sources).state is state
 
 
 def test_an_update_moves_the_atoms_and_keeps_the_edits(project) -> None:

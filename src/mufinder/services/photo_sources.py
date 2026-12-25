@@ -27,6 +27,7 @@ from mufinder.domain.photos import (
     PhotoState,
     Vector,
 )
+from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.lattice import cartesian_to_fractional, nearest_image_deltas
 from mufinder.science.photo_update import (
     NewAtoms,
@@ -36,6 +37,7 @@ from mufinder.science.photo_update import (
     with_undistorted,
 )
 from mufinder.science.relaxation_analysis import analyze_displacements, undistorted_positions
+from mufinder.science.spglib_compat import species_element_symbol
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_document import definitions_for_stage
 from mufinder.services.project_summary import latest_run_for_job
@@ -197,6 +199,8 @@ class PhotoSources:
             structure = self._structure(source)
             if structure is None or len(structure.species) != len(atoms):
                 return False
+            if not all(map(_drawn_as, structure.species, [atom.symbol for atom in atoms])):
+                return False
             if not np.allclose(structure.lattice_vectors, scene.cell, atol=_SAME):
                 return False
             places = structure.fractional_positions
@@ -264,6 +268,18 @@ class PhotoSources:
         if self._relaxed is None:
             self._relaxed = _relaxed_positions(self._document)
         return self._relaxed.get(record_id)
+
+
+def _drawn_as(label: str, symbol: str) -> bool:
+    """Whether an atom drawn as ``symbol`` can be one of species ``label``.
+
+    The structure viewer draws a muon as ``X``. One read from CASTEP's output has lost its
+    label, so a muon may be drawn as its element too.
+    """
+
+    if symbol == "X":
+        return is_muon_label(label) or label.strip().casefold().endswith(":mu")
+    return (species_element_symbol(label) or label.strip()) == symbol
 
 
 def _vector(place: Sequence[float]) -> Vector:
