@@ -98,14 +98,18 @@ their centres, so atoms at the edges are not clipped.
   covalent radii, each scaled by 1.15. Each half of a bond takes the colour of
   the atom at its end, and a bond runs from one atom's surface to the other's.
   Only bonds between atoms in the same cell are drawn: a bond that would cross
-  a cell face is not.
+  a cell face is not. ``Clip`` on :doc:`/user_guide/energy_barriers` is the
+  exception: bonds are then drawn only between atoms kept near the hop, but
+  across cell faces too.
 - **The axis triad** in the bottom-left corner of the view shows the directions
   of ``a``, ``b`` and ``c`` and turns with the camera.
 
 The viewer draws the atoms the structure lists and does not repeat them into
 neighbouring cells; a page that previews several cells, such as the supercell
 preview or the magnetic structure preview, hands the viewer the repeated
-structure.
+structure. With ``Clip`` on, :doc:`/user_guide/energy_barriers` also draws the
+periodic images near the hop, outside the cell outline where the hop is close to
+a cell face.
 
 Spins
 ~~~~~
@@ -166,8 +170,9 @@ Limitations
 -----------
 
 - The projection is orthographic only; there is no perspective view.
-- Bonds that cross a cell face are not drawn (see `What the viewer draws`_).
-- The viewer does not repeat atoms into neighbouring cells by itself.
+- Except with ``Clip`` on :doc:`/user_guide/energy_barriers`, bonds that cross a
+  cell face are not drawn and atoms are not repeated into neighbouring cells (see
+  `What the viewer draws`_).
 
 For developers
 --------------
