@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QPushButton
 from scipy.cluster import hierarchy
 
 from mufinder.app.theme import (
+    SPACING,
     cluster_color_map,
     plot_series_colours,
     style_viewer_toggle_button,
@@ -35,6 +36,8 @@ class ClusterDendrogramToolbar(NavigationToolbar2QT):
             self.removeAction(action)
 
         self.setObjectName("clusteringDendrogramToolbar")
+        # The stylesheet's gap for this name applies only from the next style change.
+        self.layout().setSpacing(SPACING.sm)
         self._home_button = self._add_button("home", "Reset", checkable=False)
         self._pan_button = self._add_button("pan", "Pan", checkable=True)
         self._zoom_button = self._add_button("zoom", "Zoom", checkable=True)
