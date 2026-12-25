@@ -47,6 +47,7 @@ from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.app.theme import (
     SPACING,
     STRUCTURE_OVERLAY_COLOURS,
+    card_margins,
     mark_main_action,
     page_margins,
     refresh_widget_style,
@@ -121,8 +122,8 @@ class _ClusterPositionsDialog(QDialog):
         self._prepared_orbits: PreparedClusterOrbits | None = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.sm)
 
         title = QLabel("Cluster positions", self)
         style_section_title(title)
@@ -141,13 +142,13 @@ class _ClusterPositionsDialog(QDialog):
         card.setObjectName("clusterPositionsCard")
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 12, 12, 12)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(card_margins())
+        card_layout.setSpacing(SPACING.sm)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
-        form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(6)
+        form.setHorizontalSpacing(SPACING.sm)
+        form.setVerticalSpacing(SPACING.sm)
         self._anchor_source = QComboBox(self)
         self._anchor_source.addItem("Manual anchor", None)
         for row in site_rows:
@@ -330,13 +331,13 @@ class MuonGenerationWidget(QWidget):
         left_panel = QWidget(splitter)
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(6)
+        left_layout.setSpacing(SPACING.sm)
 
         self._build_form(left_panel)
         left_layout.addWidget(self._form_box)
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
-        action_row.setSpacing(6)
+        action_row.setSpacing(SPACING.sm)
         self._generate_btn = QPushButton("Generate sites", left_panel)
         self._generate_btn.clicked.connect(self._emit_generate)
         action_row.addWidget(self._generate_btn)
@@ -401,8 +402,8 @@ class MuonGenerationWidget(QWidget):
         form_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._form_box = form_box
         form_layout = QFormLayout(form_box)
-        form_layout.setContentsMargins(10, 10, 10, 8)
-        form_layout.setHorizontalSpacing(10)
+        form_layout.setContentsMargins(card_margins())
+        form_layout.setHorizontalSpacing(SPACING.sm)
         form_layout.setVerticalSpacing(SPACING.xs)
         self._method_combo = QComboBox(form_box)
         for method, method_label in GENERATION_METHOD_LABELS.items():
@@ -539,7 +540,7 @@ class MuonGenerationWidget(QWidget):
         uep_page.setObjectName("muonGenerationUepPage")
         uep_layout = QVBoxLayout(uep_page)
         uep_layout.setContentsMargins(0, 0, 0, 0)
-        uep_layout.setSpacing(4)
+        uep_layout.setSpacing(SPACING.xs)
         uep_hint = QLabel("Select UEP sites to add as generated sites.", uep_page)
         uep_hint.setWordWrap(True)
         style_section_subtitle(uep_hint)
@@ -583,7 +584,7 @@ class MuonGenerationWidget(QWidget):
     def _compact_form_layout(layout: QFormLayout) -> None:
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setHorizontalSpacing(SPACING.sm)
-        layout.setVerticalSpacing(3)
+        layout.setVerticalSpacing(SPACING.xs)
 
     def _configure_site_table_columns(self) -> None:
         distribute_spare_column_width(
@@ -636,8 +637,8 @@ class MuonGenerationWidget(QWidget):
         # The radio button is the editor's visible label.
         editor.setAccessibleName(radio.text())
         row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(6, 3, 6, 3)
-        row_layout.setSpacing(8)
+        row_layout.setContentsMargins(SPACING.sm, SPACING.xs, SPACING.sm, SPACING.xs)
+        row_layout.setSpacing(SPACING.sm)
         row_layout.addWidget(radio, 1)
         row_layout.addWidget(editor)
 

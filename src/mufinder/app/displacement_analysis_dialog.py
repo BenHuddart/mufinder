@@ -30,6 +30,7 @@ from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     SPACING,
+    card_margins,
     current_palette,
     plot_series_colours,
     style_hint_text,
@@ -104,7 +105,7 @@ class DisplacementAnalysisDialog(StructureViewerDialog):
         controls = QFrame(self)
         controls.setObjectName("analysisSliderPanel")
         form = QGridLayout(controls)
-        form.setContentsMargins(14, 12, 14, 12)
+        form.setContentsMargins(card_margins())
         form.setHorizontalSpacing(SPACING.md)
         form.addWidget(QLabel("Muon site", controls), 0, 0)
         form.addWidget(self._site_combo, 0, 1)

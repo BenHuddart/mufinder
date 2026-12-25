@@ -41,6 +41,7 @@ from mufinder.app.convergence_display import (
 from mufinder.app.theme import (
     SPACING,
     form_spacing,
+    page_margins,
     refresh_widget_style,
     style_hint_text,
     style_warning_text,
@@ -264,7 +265,7 @@ class ProjectDefaultsDialog(QDialog):
             style_warning_text(warning)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
+        grid.setHorizontalSpacing(SPACING.md)
         grid.setVerticalSpacing(SPACING.xs)
         grid.setColumnStretch(1, 1)
         grid.addWidget(QLabel("XC functional"), 0, 0)
@@ -288,8 +289,8 @@ class ProjectDefaultsDialog(QDialog):
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 12)
-        layout.setSpacing(12)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
         layout.addLayout(grid)
         layout.addWidget(self._error)
         layout.addStretch(1)
@@ -409,8 +410,8 @@ class ProjectDefaultsStrip(QFrame):
         self._details_button.clicked.connect(self._open_details)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 5, 5, 5)
-        layout.setSpacing(10)
+        layout.setContentsMargins(SPACING.md, SPACING.xs, SPACING.xs, SPACING.xs)
+        layout.setSpacing(SPACING.sm)
         layout.addWidget(caption)
         for name, value in (
             ("XC", self._xc_value),
@@ -422,7 +423,7 @@ class ProjectDefaultsStrip(QFrame):
             name_label.setObjectName("projectDefaultsName")
             value.setObjectName("projectDefaultsValue")
             segment = QHBoxLayout()
-            segment.setSpacing(6)
+            segment.setSpacing(SPACING.sm)
             segment.addWidget(name_label)
             segment.addWidget(value)
             layout.addLayout(segment)

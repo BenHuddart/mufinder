@@ -94,9 +94,11 @@ from mufinder.app.selection_snapshot import (
 )
 from mufinder.app.table_keyboard import cell_position
 from mufinder.app.theme import (
+    SPACING,
+    card_margins,
     form_spacing,
-    page_margins,
     is_theme_change_event,
+    page_margins,
     status_brush,
     style_hint_text,
     style_warning_text,
@@ -1058,7 +1060,7 @@ class SweepConvergenceWidget(QWidget):
         )
 
         simulation_row = QHBoxLayout()
-        simulation_row.setSpacing(8)
+        simulation_row.setSpacing(SPACING.sm)
         simulation_cell_label = QLabel("Simulation cell")
         simulation_cell_label.setBuddy(self._simulation_cell_combo)
         simulation_row.addWidget(simulation_cell_label)
@@ -1070,12 +1072,12 @@ class SweepConvergenceWidget(QWidget):
 
         sweep_group = QGroupBox(self._SWEEP_GROUP_TITLE)
         sweep_layout = QVBoxLayout(sweep_group)
-        sweep_layout.setContentsMargins(10, 8, 10, 8)
-        sweep_layout.setSpacing(6)
+        sweep_layout.setContentsMargins(card_margins())
+        sweep_layout.setSpacing(SPACING.sm)
         sweep_layout.addWidget(self._sweep_tabs)
 
         controls_row = QHBoxLayout()
-        controls_row.setSpacing(6)
+        controls_row.setSpacing(SPACING.sm)
         controls_row.addWidget(self._add_button)
         controls_row.addWidget(self._generate_button)
         controls_row.addStretch(1)

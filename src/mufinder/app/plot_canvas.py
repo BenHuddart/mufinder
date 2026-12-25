@@ -51,6 +51,7 @@ from mufinder.app.icons import icon
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     PLOT_DPI,
+    SPACING,
     apply_plot_text_style,
     is_theme_change_event,
     scaled_to_plot_text,
@@ -424,8 +425,8 @@ class _PlotWindow(QWidget):
         self._toolbar = _PlotWindowToolbar(canvas, self)
         self._toolbar.setObjectName("plotPopOutToolbar")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(SPACING.sm, SPACING.sm, SPACING.sm, SPACING.sm)
+        layout.setSpacing(SPACING.xs)
         layout.addWidget(self._toolbar)
         layout.addWidget(canvas, 1)
         canvas.show()
@@ -520,7 +521,7 @@ class PlotFrame(QWidget):
         self._overlay.setObjectName("plotFrameOverlay")
         overlay_layout = QHBoxLayout(self._overlay)
         overlay_layout.setContentsMargins(0, 0, 0, 0)
-        overlay_layout.setSpacing(6)
+        overlay_layout.setSpacing(SPACING.sm)
         # Resize the overlay to fit whatever it currently shows (an overlay
         # control can be hidden), then re-anchor it to the corner.
         overlay_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
