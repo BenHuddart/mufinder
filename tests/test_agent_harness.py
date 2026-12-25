@@ -733,12 +733,13 @@ LITERAL_STYLE_CALLS = (
 
 #: How many calls outside ``theme.py`` still pass each one a literal size. Zero is
 #: "none" and not a step on a scale, so a call whose literals are all zero is not
-#: counted. Pages move to the scales when they are next rebuilt: lower the count then.
+#: counted. The two margins keep content off a frame's 1 px border, and the font sizes are
+#: those of the splash screen, which is drawn before the theme is applied.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
-    "setContentsMargins": 29,
-    "setSpacing": 43,
-    "setHorizontalSpacing": 4,
-    "setVerticalSpacing": 2,
+    "setContentsMargins": 2,
+    "setSpacing": 0,
+    "setHorizontalSpacing": 0,
+    "setVerticalSpacing": 0,
     "setPixelSize": 3,
 }
 

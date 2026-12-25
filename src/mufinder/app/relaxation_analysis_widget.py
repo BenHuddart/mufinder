@@ -58,6 +58,8 @@ from mufinder.app.relaxation_clustering_dialog import (
 from mufinder.app.text_editing import refresh_line_edit
 from mufinder.app.theme import (
     RADIUS,
+    SPACING,
+    card_margins,
     cluster_color_map,
     current_palette,
     form_spacing,
@@ -924,14 +926,14 @@ class RelaxationAnalysisWidget(QWidget):
         page = QWidget(self._workspace_tabs)
         page.setProperty("workspace_id", _workspace_id(workspace))
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(8)
+        layout.setContentsMargins(SPACING.sm, SPACING.sm, SPACING.sm, SPACING.sm)
+        layout.setSpacing(SPACING.sm)
 
         header = QFrame(page)
         header.setObjectName("analysisSliderPanel")
         header_layout = QGridLayout(header)
-        header_layout.setContentsMargins(14, 12, 14, 12)
-        header_layout.setHorizontalSpacing(10)
+        header_layout.setContentsMargins(card_margins())
+        header_layout.setHorizontalSpacing(SPACING.sm)
         name_edit = QLineEdit(workspace_name(workspace), header)
         refresh_line_edit(name_edit, workspace_name(workspace), force=True)
         name_edit.setAccessibleName("Workspace Name")
