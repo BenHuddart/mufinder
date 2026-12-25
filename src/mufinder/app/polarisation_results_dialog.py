@@ -885,7 +885,10 @@ class PolarisationResultsDialog(QDialog):
     def _apply_time_legend(self) -> None:
         if self._time_axis is None:
             return
+        # A legend replaced on axes that stay keeps its size, as their labels do.
+        text_size = None
         if self._figure_legend is not None:
+            text_size = self._figure_legend.get_texts()[0].get_fontsize()
             self._figure_legend.remove()
             self._figure_legend = None
 
@@ -923,6 +926,7 @@ class PolarisationResultsDialog(QDialog):
             labels,
             loc="outside lower center",
             ncol=ncol,
+            fontsize=text_size,
         )
         style_plot_legend(self._figure_legend)
 

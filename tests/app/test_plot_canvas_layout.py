@@ -37,6 +37,7 @@ from mufinder.app.magnetic_field_results_dialog import MagneticFieldResultsDialo
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, create_plot_canvas
 from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
+from mufinder.app import theme as theme_module
 from mufinder.app.relaxation_clustering_dialog import (
     GRAPH_NODE_GID,
     GRAPH_NODE_MAX_RADIUS_PT,
@@ -544,6 +545,46 @@ def test_plot_dialog_keeps_axis_decorations_inside_canvas_on_small_screens(
                 )
                 overflow = _decoration_overflow_px(canvas)
                 assert not overflow, f"{where}: labels clipped by {overflow} px"
+    finally:
+        dialog.close()
+
+
+def _text_sizes_relative_to_axis_label(dialog) -> list[set[float]]:
+    """Return, per visible plot, each kind of text's size over its axes' label size."""
+
+    ratios = []
+    for canvas in dialog.findChildren(FigureCanvasQTAgg):
+        if not (canvas.isVisibleTo(dialog) and canvas.figure.axes):
+            continue
+        label_size = canvas.figure.axes[0].xaxis.label.get_fontsize()
+        legends = [*canvas.figure.legends]
+        texts = []
+        for axes in canvas.figure.axes:
+            legends.append(axes.get_legend())
+            texts += [axes.yaxis.label, *axes.get_xticklabels(), *axes.get_yticklabels()]
+        for legend in legends:
+            texts += legend.get_texts() if legend is not None else []
+        ratios.append({round(text.get_fontsize() / label_size, 3) for text in texts})
+    return ratios
+
+
+@pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
+def test_open_plot_keeps_its_text_in_proportion_when_the_text_size_changes(
+    designed_text_scale, monkeypatch, name: str
+) -> None:
+    dialog = PLOT_DIALOGS[name]()
+    try:
+        dialog.show()
+        designed_text_scale.processEvents()
+        before = _text_sizes_relative_to_axis_label(dialog)
+        assert before, f"{name} shows no plot"
+
+        monkeypatch.setattr(theme_module, "text_scale", lambda: 1.5)
+        theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
+        for _ in range(4):
+            designed_text_scale.processEvents()
+
+        assert _text_sizes_relative_to_axis_label(dialog) == before
     finally:
         dialog.close()
 

@@ -138,8 +138,11 @@ def restyle_distribution_plot(figure: Figure, canvas: object) -> None:
         if isinstance(role, tuple) and role and role[0] == "muted":
             text.set_color(palette.text_muted)
 
-    if axis.get_legend() is not None:
-        style_plot_legend(axis.legend(loc="best", frameon=True))
+    legend = axis.get_legend()
+    if legend is not None:
+        # The axes stay, and so do the sizes of their labels, so the legend keeps its own.
+        text_size = legend.get_texts()[0].get_fontsize()
+        style_plot_legend(axis.legend(loc="best", frameon=True, fontsize=text_size))
 
     canvas.draw_idle()  # type: ignore[attr-defined]
 
