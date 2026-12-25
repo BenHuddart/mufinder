@@ -135,9 +135,13 @@ def contact_shades(
         square = (away**2).sum(axis=1) - 2.0 * places @ away.T
         square += (places**2).sum(axis=1)[:, None]
         faced = facing[row] @ away.T - (places * facing[row]).sum(axis=1)[:, None]
-        faced = np.maximum(faced, 0.0) / np.sqrt(np.maximum(square, 1e-12))
+        faced /= np.sqrt(np.maximum(square, 1e-12))
         # In radii squared; a point inside a sphere is as dark as one on it.
         square = np.maximum(square / radii[spheres].astype(np.float32) ** 2, 1.0)
+        # The sine of the angle a sphere looks wide: a point sees some of it past its horizon,
+        # as a bond does of the atoms at its ends.
+        wide = 1.0 / np.sqrt(square)
+        faced = np.maximum(faced + wide, 0.0) / (1.0 + wide)
         close = np.maximum(1.0 / square - ends, 0.0) / (1.0 - ends)
         taken = (strength * opacities[spheres]).astype(np.float32) * faced * close
         shades[row] = np.prod(1.0 - taken, axis=1)

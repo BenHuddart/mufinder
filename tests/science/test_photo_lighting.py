@@ -61,6 +61,14 @@ def test_a_sphere_darkens_what_faces_it_the_more_the_nearer_it_is() -> None:
     assert _shades(points, [(1.0, 0.0, 0.0)] * 5, [(0.0, 0.0, 0.0)]) == pytest.approx(1.0)
 
 
+def test_a_surface_across_the_line_to_a_sphere_sees_some_of_it() -> None:
+    # As a bond's does, whose axis goes through the atom.
+    points = [(x, 0.0, 0.0) for x in (1.0, 1.5, 3.1)]
+    beside = _shades(points, [(0.0, 1.0, 0.0)] * 3, [(0.0, 0.0, 0.0)])
+    assert beside[0] == pytest.approx(0.5)
+    assert 0.5 < beside[1] < 0.9 and beside[2] == 1.0
+
+
 def test_shades_of_several_spheres_multiply_and_follow_strength_and_opacity() -> None:
     # Two blocks of two points: only the first is near the spheres.
     points = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.1), (50.0, 0.0, 0.0), (50.0, 0.0, 0.1)]

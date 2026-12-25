@@ -18,10 +18,10 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from mufinder.app.atomic_structure_viewer import pyvista_camera_light
 from mufinder.app.structure_meshes import (
     AXIS_TRIAD_HALF_HEIGHT,
-    BOND_POINTS,
     PyVistaBonds,
     axis_triad_actor,
     axis_triad_parts,
+    bond_points,
     build_pyvista_atom_glyph_mesh,
     build_pyvista_bond_mesh,
     build_pyvista_diamond_glyph_mesh,
@@ -50,6 +50,7 @@ _LARGEST_WINDOW_PX = 4096
 _TILE_PX = 2048
 #: A diamond and an arrow keep their flat faces.
 _SHARP = {"split_sharp_edges": True, "feature_angle": 50.0}
+_SHADED_BOND_RINGS = 5
 #: How bright the edges of polyhedra are, as a share of their faces.
 _EDGE_SHADE = 0.55
 
@@ -323,7 +324,7 @@ class PhotoRenderer:
             mesh = _bond_mesh(pv, scene, opacity)
             if mesh is None:
                 continue
-            self._shade_contacts(mesh, "rgb", "TubeNormals", BOND_POINTS)
+            self._shade_contacts(mesh, "rgb", "TubeNormals", bond_points(_bond_rings(scene)))
             if opacity < 1.0:
                 faint.append(_with_opacity(mesh, "rgb", opacity))
             else:
@@ -537,6 +538,12 @@ def _polyhedra_mesh(pv, polyhedra: list[PhotoPolyhedron]):
     return mesh
 
 
+def _bond_rings(scene: PhotoDrawing) -> int:
+    """How many rings of points half a bond has: more where its shade varies along it."""
+
+    return _SHADED_BOND_RINGS if scene.lighting.contact else 2
+
+
 def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):
     """The bonds of one opacity, or ``None`` when all are too short to draw."""
 
@@ -554,6 +561,7 @@ def _bond_mesh(pv, scene: PhotoDrawing, opacity: float):
             start_radii=np.array([atoms[bond.first].radius for bond in bonds]),
             end_radii=np.array([atoms[bond.second].radius for bond in bonds]),
         ),
+        rings=_bond_rings(scene),
     )
 
 

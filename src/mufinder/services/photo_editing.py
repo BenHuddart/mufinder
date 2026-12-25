@@ -118,7 +118,11 @@ class PhotoEditor:
         ):
             self.edits = replace(self.edits, **parts)
         else:
+            before = self.edits
             self.change(**parts)
+            if self.edits is before:
+                # No step was made for the next change to join.
+                return
         self._followed = (what, self.edits)
 
     def stop_following(self) -> None:

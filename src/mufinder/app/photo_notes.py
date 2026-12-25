@@ -190,7 +190,8 @@ def _paint_atom(
             shine.setColorAt(0.0, QColor(255, 255, 255, round(255 * strength * entry.opacity)))
             shine.setColorAt(1.0, QColor(255, 255, 255, 0))
             painter.setBrush(QBrush(shine))
-            painter.drawEllipse(centre, _SHINE * radius, _SHINE * radius)
+            # Over the sphere, not past its edge, where a light from the side puts it.
+            painter.drawEllipse(box)
     painter.restore()
 
 

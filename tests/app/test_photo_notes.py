@@ -14,7 +14,7 @@ from mufinder.app.photo_notes import (
     arrow_ends,
     paint_arrow,
 )
-from mufinder.domain.photos import LIGHTING_STYLES, DrawnNotes, LegendEntry
+from mufinder.domain.photos import LIGHTING_STYLES, DrawnNotes, LegendEntry, PhotoLighting
 
 
 def _painted(paint, mm: tuple[int, int] = (40, 20), px_per_mm: int = 10) -> QImage:
@@ -92,6 +92,19 @@ def test_the_legend_is_laid_out_down_or_across(qapp) -> None:
     faint = image.pixelColor(middle + 4, round(7.5 * down.height))
     assert (solid.alpha(), solid.red() > 200, solid.green()) == (255, True, 0)
     assert faint.alpha() == pytest.approx(0.3 * 255, abs=3)
+
+
+def test_a_highlight_stays_on_its_legend_sphere(qapp) -> None:
+    entries = (LegendEntry("Fe", "", (1.0, 0.0, 0.0), 1.0, 1.0, "sphere"),)
+
+    def alphas(highlights: float) -> list[int]:
+        lighting = PhotoLighting("studio", (0.98, 0.0), highlights=highlights)
+        legend = LegendDrawing(DrawnNotes(size_pt=20.0, legend=entries, lighting=lighting))
+        image = _painted(lambda painter: legend.paint(painter, 2.0, 2.0), px_per_mm=20)
+        row = round(20 * (2.0 + 0.5 * legend.height))
+        return [image.pixelColor(x, row).alpha() for x in range(image.width())]
+
+    assert alphas(1.0) == alphas(0.0)
 
 
 def test_an_arrow_runs_from_the_text_to_the_atom_s_edge(qapp) -> None:

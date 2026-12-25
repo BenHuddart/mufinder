@@ -259,6 +259,16 @@ def test_polyhedra_start_at_the_atoms_a_centre_bonds_to() -> None:
     assert editor.polyhedra("Fe").longest == 3.0
 
 
+def test_following_from_where_a_value_is_still_makes_a_step() -> None:
+    editor = PhotoEditor(_SCENE)
+    editor.change(show_cell=False)
+    before = editor.edits
+    for width in (before.cell_line_pt, 1.0, 2.0):
+        editor.follow("width", cell_line_pt=width)
+    editor.undo()
+    assert editor.edits == before
+
+
 def test_changing_the_light_does_not_look_for_the_atoms_and_bonds_again() -> None:
     editor = PhotoEditor(_SCENE)
     before = editor.drawing()

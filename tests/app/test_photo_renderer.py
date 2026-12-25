@@ -233,6 +233,24 @@ def test_contact_shading_darkens_an_atom_beside_another_and_a_bond(renderer) -> 
     assert toward_shaded < 0.9 * toward
 
 
+def test_a_bond_is_darker_by_its_atoms_and_by_one_that_touches_its_side(renderer) -> None:
+    ends = tuple(photo_atom("O", (x, 2.0, 2.0), _RED, 0.4) for x in (0.0, 4.0))
+    beside = photo_atom("H", (1.0, 1.7, 2.0), _RED, 0.2)
+    bond = PhotoBond(0, 1, 0.1, _BLUE, _BLUE, 1.0)
+    lighting = replace(LIGHTING_STYLES["matt"], contact=1.0)
+
+    def blues(*atoms):
+        scene = PhotoDrawing(atoms, (bond,), _CUBE, show_cell=False, lighting=lighting)
+        renderer.set_scene(scene)
+        image = renderer.scene_image(_CAMERA, 500, 500, 10.0)
+        # 1 Å is 100 px: just off the first atom, a quarter along the bond, and halfway.
+        return [image.pixelColor(x, 252).blue() for x in (95, 150, 245)]
+
+    by_atom, quarter, half = blues(*ends)
+    assert by_atom < 0.8 * half and quarter > 0.95 * half
+    assert blues(*ends, beside)[1] < 0.95 * quarter
+
+
 def test_a_solid_atom_in_front_of_a_faint_one_has_no_pale_outline(renderer) -> None:
     faint = photo_atom("", (2.0, 2.0, 1.0), _BLUE, 1.5, 0.5)
     solid = photo_atom("", (2.0, 2.0, 3.0), _RED, 0.5)

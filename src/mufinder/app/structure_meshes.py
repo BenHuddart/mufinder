@@ -550,10 +550,14 @@ class PyVistaBonds:
 
 
 _BOND_SIDES = 18
-#: How many points in a row of a bond mesh are one bond's.
-BOND_POINTS = 4 * _BOND_SIDES
 # Half the length of the step at a bond's midpoint where its colour changes, in Å.
 _BOND_COLOUR_STEP = 1e-3
+
+
+def bond_points(rings: int) -> int:
+    """How many points in a row of a bond mesh are one bond's."""
+
+    return 2 * rings * _BOND_SIDES
 
 
 def build_pyvista_bond_tube_mesh(
@@ -565,13 +569,15 @@ def build_pyvista_bond_tube_mesh(
     start_colors: np.ndarray,
     end_colors: np.ndarray,
     radii: np.ndarray,
+    rings: int = 2,
 ):
     """One open tube per row, a bond from ``starts`` to ``ends``.
 
     Each bond is one tube, so its two halves share their rings and meet without a
     seam; the half from start to midpoint is in the start colour and the
     rest in the end colour, the colour changing over a step of
-    ``2 * _BOND_COLOUR_STEP`` at the midpoint. Each tube keeps its own radius. The
+    ``2 * _BOND_COLOUR_STEP`` at the midpoint. Each half has ``rings`` rings of points, and
+    each tube its own radius and ``bond_points(rings)`` points in a row. The
     colour is the point array ``"rgb"``. ``None`` when there is nothing to draw.
     """
 
@@ -582,11 +588,17 @@ def build_pyvista_bond_tube_mesh(
     lengths = np.linalg.norm(ends - starts, axis=1)
     axes = (ends - starts) / np.maximum(lengths, 1e-12)[:, None]
     step = np.minimum(_BOND_COLOUR_STEP, 0.25 * lengths)[:, None] * axes
-    points = np.stack([starts, midpoints - step, midpoints + step, ends], axis=1)
-    lines = np.empty((count, 5), dtype=np.int64)
-    lines[:, 0] = 4
-    lines[:, 1:] = np.arange(4 * count).reshape(count, 4)
-    colours = np.stack([start_colors, start_colors, end_colors, end_colors], axis=1)
+    points = np.concatenate(
+        [
+            np.linspace(starts, midpoints - step, rings, axis=1),
+            np.linspace(midpoints + step, ends, rings, axis=1),
+        ],
+        axis=1,
+    )
+    lines = np.empty((count, 2 * rings + 1), dtype=np.int64)
+    lines[:, 0] = 2 * rings
+    lines[:, 1:] = np.arange(2 * rings * count).reshape(count, 2 * rings)
+    colours = np.repeat(np.stack([start_colors, end_colors], axis=1), rings, axis=1)
 
     poly = pv.PolyData()
     poly.points = points.reshape(-1, 3)
@@ -594,7 +606,7 @@ def build_pyvista_bond_tube_mesh(
     poly.point_data["rgb"] = np.asarray(
         np.clip(colours.reshape(-1, 3), 0.0, 1.0) * 255.0, dtype=np.uint8
     )
-    poly.point_data["tube_radius"] = np.repeat(np.maximum(radii, 1e-4), 4)
+    poly.point_data["tube_radius"] = np.repeat(np.maximum(radii, 1e-4), 2 * rings)
     # Open tubes: the outer ends lie inside the atom spheres.
     tubes = poly.tube(scalars="tube_radius", absolute=True, n_sides=_BOND_SIDES, capping=False)
     if tubes.n_cells == 0:
@@ -620,7 +632,7 @@ def _trim_bonds_to_surfaces(bonds: PyVistaBonds) -> tuple[np.ndarray, np.ndarray
     )
 
 
-def build_pyvista_bond_mesh(pv, bonds: PyVistaBonds):
+def build_pyvista_bond_mesh(pv, bonds: PyVistaBonds, rings: int = 2):
     """One tube mesh drawing every bond, or ``None`` when there is no bond to draw.
 
     Each bond is one tube from one atom's surface to the other's, each half up to
@@ -636,6 +648,7 @@ def build_pyvista_bond_mesh(pv, bonds: PyVistaBonds):
         start_colors=bonds.start_colors[rows],
         end_colors=bonds.end_colors[rows],
         radii=bonds.radii[rows],
+        rings=rings,
     )
 
 
