@@ -17,19 +17,17 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QSizePolicy,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 from mufinder.app.decimal_input import DecimalLineEdit
-from mufinder.app.photo_lighting_controls import PhotoLightingControls
+from mufinder.app.photo_lighting_controls import FollowedSlider, PhotoLightingControls
 from mufinder.app.theme import (
     PAPER_COLOURS,
     SPACING,
     page_margins,
     style_hint_text,
-    style_slider,
     style_subsection_title,
 )
 from mufinder.domain.photos import (
@@ -108,10 +106,9 @@ class PhotoStylePanel(QWidget):
         self.show_undistorted.setAccessibleName("Show undistorted positions")
         self.show_undistorted.setToolTip("Show where the atoms were before they relaxed.")
         self.show_undistorted.clicked.connect(lambda on: self._change(show_undistorted=on))
-        self.undistorted_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.undistorted_opacity = FollowedSlider()
         self.undistorted_opacity.setAccessibleName("Opacity of undistorted positions")
         self.undistorted_opacity.setRange(*(int(limit) for limit in _OPACITIES))
-        style_slider(self.undistorted_opacity)
         self.undistorted_opacity.sliderPressed.connect(editor.stop_following)
         self.undistorted_opacity.valueChanged.connect(self._set_undistorted_opacity)
         self.undistorted_percent = QLabel()
@@ -501,9 +498,9 @@ class PhotoStylePanel(QWidget):
         self.edited.emit()
 
     def _set_undistorted_opacity(self, percent: int) -> None:
-        """Follow the slider, with one drag of it one step to undo."""
+        """Follow the slider, with one drag or one hold of a key one step to undo."""
 
-        if not self.undistorted_opacity.isSliderDown():
+        if not self.undistorted_opacity.going_on():
             self._editor.stop_following()
         self._editor.follow("undistorted opacity", undistorted_opacity=percent / 100.0)
         self.edited.emit()

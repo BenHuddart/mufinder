@@ -132,6 +132,27 @@ class LightBall(QWidget):
         painter.end()
 
 
+class FollowedSlider(QSlider):
+    """A horizontal slider that tells a change it goes on with from one that begins.
+
+    ``going_on`` is for ``valueChanged``: it is true in a drag of the handle and at the
+    repeats of an arrow key held down.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self._key_repeats = False
+        style_slider(self)
+
+    def going_on(self) -> bool:
+        return self.isSliderDown() or self._key_repeats
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API naming.
+        self._key_repeats = event.isAutoRepeat()
+        super().keyPressEvent(event)
+        self._key_repeats = False
+
+
 class PhotoLightingControls(QWidget):
     """Edits the lighting of ``editor``'s figure, and says so with ``edited``."""
 
@@ -156,14 +177,13 @@ class PhotoLightingControls(QWidget):
         form.setVerticalSpacing(SPACING.xs)
         form.addRow("Style", self.style_choice)
         form.addRow("Light from", self.ball)
-        self.sliders: dict[str, QSlider] = {}
+        self.sliders: dict[str, FollowedSlider] = {}
         self._percents: dict[str, QLabel] = {}
         for part, text, tooltip in _SLIDERS:
-            slider = QSlider(Qt.Orientation.Horizontal)
+            slider = FollowedSlider()
             slider.setAccessibleName(text)
             slider.setToolTip(tooltip)
             slider.setRange(0, 100)
-            style_slider(slider)
             slider.sliderPressed.connect(editor.stop_following)
             slider.valueChanged.connect(lambda percent, part=part: self._slide(part, percent))
             self.sliders[part], self._percents[part] = slider, QLabel()
@@ -204,9 +224,9 @@ class PhotoLightingControls(QWidget):
         self.edited.emit()
 
     def _slide(self, part: str, percent: int) -> None:
-        """Follow a slider, with one drag of it one step to undo."""
+        """Follow a slider, with one drag or one hold of a key one step to undo."""
 
-        if not self.sliders[part].isSliderDown():
+        if not self.sliders[part].going_on():
             self._editor.stop_following()
         self._follow(part, percent / 100.0)
 

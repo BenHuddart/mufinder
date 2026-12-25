@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 
 from mufinder.app.photo_lighting_controls import PhotoLightingControls
@@ -72,3 +73,21 @@ def test_arrow_keys_move_the_light(controls) -> None:
         QTest.keyClick(controls.ball, key)
         x, y = x + step[0], y + step[1]
         assert controls._editor.edits.lighting.light == pytest.approx((x, y), abs=2e-3)
+
+
+def test_an_arrow_key_held_on_a_slider_is_one_step_to_undo(controls, qapp) -> None:
+    editor, slider = controls._editor, controls.sliders["shadows"]
+    start = slider.value()
+    for _hold in range(2):
+        for repeat in (False, True, True):
+            press = QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Right,
+                Qt.KeyboardModifier.NoModifier,
+                autorep=repeat,
+            )
+            qapp.sendEvent(slider, press)
+    for value in (start + 6, start + 3, start):
+        assert editor.can_undo() == (value != start)
+        assert round(100 * editor.edits.lighting.shadows) == value
+        editor.undo()

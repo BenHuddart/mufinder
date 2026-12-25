@@ -279,7 +279,9 @@ chosen, and ``Show all`` every one. To hide every bond between two species, unti
 pair under ``Bonds`` instead (`Styles`_).
 
 ``Undo`` and ``Redo`` step through every change to how the figure is drawn and to its text,
-the ``Cell``, ``Bonds`` and ``Legend`` buttons included. The view, the page and the axes are not part of these steps.
+the ``Cell``, ``Bonds`` and ``Legend`` buttons included.
+A slider dragged, or moved with an arrow key held down, is one step.
+The view, the page and the axes are not part of these steps.
 
 The axes
 --------
