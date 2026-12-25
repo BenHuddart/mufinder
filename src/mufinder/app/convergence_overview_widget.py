@@ -62,7 +62,9 @@ class _PinnedPlotWidget(QWidget):
         self._plot_axes: ConvergencePlotAxes | None = None
 
         self._figure, self._canvas = create_plot_canvas(
-            figsize=(5.0, 3.8), facecolor=current_palette().bg_surface_alt
+            figsize=(5.0, 3.8),
+            facecolor=current_palette().bg_surface_alt,
+            minimum_size=(220, 200),
         )
         layout_engine = self._figure.get_layout_engine()
         if layout_engine is not None:

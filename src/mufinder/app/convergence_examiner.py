@@ -36,7 +36,12 @@ from mufinder.app.plot_canvas import (
     nearest_point_on_screen,
 )
 from mufinder.app.screen_utils import clamped_size
-from mufinder.app.theme import current_palette, plot_badge_box, style_hint_text
+from mufinder.app.theme import (
+    current_palette,
+    plot_badge_box,
+    plot_text_sizes,
+    style_hint_text,
+)
 from mufinder.castep_io.output_parser import (
     CASTEP_FORCE_PRINT_RESOLUTION_EV_ANG,
     CASTEP_STRESS_PRINT_RESOLUTION_GPA,
@@ -566,7 +571,7 @@ class ConvergenceExaminerDialog(QDialog):
                 nearest[2],
                 xy=(nearest[0], nearest[1]),
                 bbox=self._annotation_box_style(),
-                fontsize=9,
+                fontsize=plot_text_sizes().caption,
                 color=self._annotation_text_color(),
             )
         else:
@@ -587,7 +592,7 @@ class ConvergenceExaminerDialog(QDialog):
                     nearest[2],
                     xy=(nearest[0], nearest[1]),
                     bbox=self._annotation_box_style(),
-                    fontsize=9,
+                    fontsize=plot_text_sizes().caption,
                     color=self._annotation_text_color(),
                 )
 

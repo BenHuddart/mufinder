@@ -1543,6 +1543,94 @@ def save_theme_mode(settings: QSettings, mode: str) -> None:
     settings.setValue(THEME_MODE_KEY, normalized)
 
 
+#: The resolution every embedded plot is drawn at, before the screen's own scaling.
+PLOT_DPI = 100
+
+
+@dataclass(frozen=True, slots=True)
+class PlotTextSizes:
+    """Plot text sizes in points, from the interface's type scale.
+
+    ``body`` is a plot's default, for axis and tick labels; ``caption`` is for legends,
+    notes and small panels, and ``emphasis`` for a title.
+    """
+
+    caption: float
+    body: float
+    emphasis: float
+
+
+def _plot_text_growth() -> float:
+    """Return how much larger than designed plot text is, at the type scale in use.
+
+    A plot has to grow with its labels, and its dialog has to fit the screen. So plot text
+    takes half of the interface's growth, up to a fifth.
+    """
+
+    growth = type_scale().body / TYPE_SCALE.body
+    return min(1.0 + (growth - 1.0) / 2, 1.2)
+
+
+def plot_text_sizes() -> PlotTextSizes:
+    """Return the plot text sizes that go with the type scale in use."""
+
+    points = _plot_text_growth() * 72.0 / PLOT_DPI
+    return PlotTextSizes(
+        caption=TYPE_SCALE.caption * points,
+        body=TYPE_SCALE.body * points,
+        emphasis=TYPE_SCALE.emphasis * points,
+    )
+
+
+def scaled_to_plot_text(pixels: int) -> int:
+    """Return a plot length set for the designed text size, at the plot text size in use."""
+
+    return round(pixels * _plot_text_growth())
+
+
+@lru_cache(maxsize=1)
+def _register_plot_fonts() -> None:
+    from matplotlib import font_manager
+
+    for font_path in sorted(_bundled_font_dir().glob(f"{_BUNDLED_BODY_FAMILY}-*.ttf")):
+        font_manager.fontManager.addfont(str(font_path))
+
+
+def plot_font_families() -> list[str]:
+    """Return the font families of plot text: the interface's, then one with every symbol."""
+
+    _register_plot_fonts()
+    return [_BUNDLED_BODY_FAMILY, "DejaVu Sans"]
+
+
+def apply_plot_text_style() -> None:
+    """Make the interface's font and text size the default of plots drawn from now on.
+
+    Matplotlib reads its defaults when a text is created, so they are set for the whole
+    process and not for one figure. Mathematical variables stay italic, in the fallback
+    font, because Inter is bundled without an italic.
+    """
+
+    import matplotlib
+
+    sizes = plot_text_sizes()
+    matplotlib.rcParams.update(
+        {
+            "font.family": plot_font_families(),
+            "font.size": sizes.body,
+            "axes.labelsize": sizes.body,
+            "axes.titlesize": sizes.emphasis,
+            "xtick.labelsize": sizes.body,
+            "ytick.labelsize": sizes.body,
+            "legend.fontsize": sizes.caption,
+            "mathtext.fontset": "custom",
+            "mathtext.rm": _BUNDLED_BODY_FAMILY,
+            "mathtext.it": "DejaVu Sans:italic",
+            "mathtext.bf": f"{_BUNDLED_BODY_FAMILY}:bold",
+        }
+    )
+
+
 def style_plot_axes(
     axis: Axes,
     *,
@@ -3985,7 +4073,12 @@ def apply_theme(app: QApplication, mode: str) -> str:
         return resolved
 
     _CURRENT_PALETTE = dark_palette() if resolved == THEME_DARK else light_palette()
-    _CURRENT_TYPE_SCALE = desired_scale
+    if _CURRENT_TYPE_SCALE != desired_scale:
+        _CURRENT_TYPE_SCALE = desired_scale
+        # A plot already open takes the new sizes when it is next drawn afresh. Before the
+        # first plot there is nothing to refresh, and matplotlib is not loaded for it.
+        if "matplotlib" in sys.modules:
+            apply_plot_text_style()
 
     qpalette = _build_palette(_CURRENT_PALETTE)
     app.setPalette(qpalette)

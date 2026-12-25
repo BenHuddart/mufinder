@@ -9,7 +9,7 @@ flips the sign the reader sees. Constrained layout instead recomputes the
 margins from the rendered label extents on every resize.
 
 Every embedded MuFinder plot is created through :func:`create_plot_canvas`, so
-each figure uses constrained layout and each canvas has a minimum size below
+each figure uses constrained layout and the interface's font and text sizes, and each canvas has a minimum size below
 which a splitter or box layout cannot squeeze it into an unreadable strip.
 Plots that share a dialog with other content sit in a :class:`PlotFrame`,
 whose corner button opens the plot in its own resizable window.
@@ -49,7 +49,14 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.icons import icon
 from mufinder.app.screen_utils import clamped_size
-from mufinder.app.theme import style_hint_text, style_transparent_surface
+from mufinder.app.theme import (
+    PLOT_DPI,
+    apply_plot_text_style,
+    is_theme_change_event,
+    scaled_to_plot_text,
+    style_hint_text,
+    style_transparent_surface,
+)
 
 DEFAULT_MINIMUM_CANVAS_SIZE: tuple[int, int] = (220, 160)
 """Smallest canvas (logical pixels) that still fits ticks, labels and a plot area."""
@@ -272,7 +279,26 @@ def hover_annotations(figure: Figure) -> list[Artist]:
 
 
 class _PlotCanvas(FigureCanvasQTAgg):
-    """Qt canvas that saves its figure without the notes that follow the pointer."""
+    """Qt canvas that saves its figure without the notes that follow the pointer.
+
+    Its minimum size follows the interface's text size, since its labels do.
+    """
+
+    def __init__(self, figure: Figure, minimum_size: tuple[int, int]) -> None:
+        # Before the widget is built: building it already sends it change events.
+        self._designed_minimum_size = minimum_size
+        super().__init__(figure)
+        self._fit_minimum_size_to_text()
+
+    def _fit_minimum_size_to_text(self) -> None:
+        width, height = (scaled_to_plot_text(side) for side in self._designed_minimum_size)
+        if (width, height) != (self.minimumWidth(), self.minimumHeight()):
+            self.setMinimumSize(width, height)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._fit_minimum_size_to_text()
 
     def print_figure(self, *args, **kwargs):
         # Every save goes through here (the toolbar's save tool and
@@ -304,18 +330,22 @@ def create_plot_canvas(
     widget. ``transparent`` lets the surrounding Qt surface show through the
     figure background (the figure patch and the canvas widget are both made
     transparent), in which case ``facecolor`` is ignored. ``minimum_size`` is
-    the ``(width, height)`` the canvas refuses to shrink below; pass a larger
-    value for plots that need more room, never ``(0, 0)``.
+    the ``(width, height)`` the canvas refuses to shrink below at the designed text
+    size, and larger text raises both; pass a larger value for plots that need
+    more room, never ``(0, 0)``.
     """
 
+    apply_plot_text_style()
     figure = Figure(
-        figsize=figsize, facecolor="none" if transparent else facecolor, layout="constrained"
+        figsize=figsize,
+        dpi=PLOT_DPI,
+        facecolor="none" if transparent else facecolor,
+        layout="constrained",
     )
     if transparent:
         figure.patch.set_alpha(0.0)
-    canvas = _PlotCanvas(figure)
+    canvas = _PlotCanvas(figure, minimum_size)
     canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-    canvas.setMinimumSize(*minimum_size)
     if transparent:
         canvas.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         style_transparent_surface(canvas)

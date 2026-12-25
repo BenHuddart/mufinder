@@ -36,6 +36,7 @@ from mufinder.app.theme import (
     current_palette,
     is_theme_change_event,
     plot_series_colours,
+    plot_text_sizes,
     style_hint_text,
     style_plot_axes,
     use_square_top_table_corners,
@@ -211,7 +212,7 @@ class GeometryProgressDialog(QDialog):
             for index, (axis, name, value_line, tolerance_line) in enumerate(
                 self._plotted_criteria
             ):
-                style_plot_axes(axis, tick_labelsize=8)
+                style_plot_axes(axis)
                 value_line.set_color(_criterion_colour(name, index))
                 tolerance_line.set_color(reference_color)
         self._canvas.draw_idle()
@@ -289,7 +290,7 @@ class GeometryProgressDialog(QDialog):
             ]
             steps = [step for step, _criterion in points]
             unit = unit_display_text(points[-1][1].unit)
-            style_plot_axes(axis, tick_labelsize=8)
+            style_plot_axes(axis, tick_labelsize=plot_text_sizes().caption)
             # dE/ion is 0 at iteration 0 and a log axis cannot show it, so
             # non-positive values are masked rather than drawn at the axis edge.
             axis.set_yscale("log", nonpositive="mask")
@@ -309,8 +310,8 @@ class GeometryProgressDialog(QDialog):
                 color=plot_series_colours().reference,
             )
             self._plotted_criteria.append((axis, name, value_line, tolerance_line))
-            axis.set_title(f"{name} ({unit})" if unit else name, fontsize=9)
+            axis.set_title(f"{name} ({unit})" if unit else name, fontsize=plot_text_sizes().body)
             if index >= len(names) - columns:
-                axis.set_xlabel("Iteration", fontsize=8)
+                axis.set_xlabel("Iteration", fontsize=plot_text_sizes().caption)
             axis.xaxis.get_major_locator().set_params(integer=True)
         self._canvas.draw_idle()

@@ -636,3 +636,23 @@ def test_distribution_dialog_preserves_zoom_on_theme_change(qapp) -> None:
         assert axis.get_xlim() == pytest.approx(initial_xlim)
     finally:
         dialog.close()
+
+
+def test_restyle_accepts_a_legend_without_entries(qapp) -> None:
+    class _Distribution:
+        # Matplotlib leaves names that start with an underscore out of a legend.
+        site_label = "_site1"
+        fields_T = np.asarray([[0.0, 0.0, 1.0]], dtype=float)
+        histogram_centres_T = np.asarray([1.0], dtype=float)
+        histogram_counts = np.asarray([1], dtype=float)
+
+    dialog = MagneticFieldDistributionDialog(_Distribution())
+    legend = dialog._figure.axes[0].get_legend()
+    assert legend is not None and not legend.get_texts()
+
+    magnetic_field_distribution_dialog_module.restyle_distribution_plot(
+        dialog._figure, dialog._canvas
+    )
+
+    assert dialog._figure.axes[0].get_legend() is not None
+    dialog.close()

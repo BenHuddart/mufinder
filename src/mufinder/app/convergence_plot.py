@@ -35,6 +35,7 @@ import numpy as np
 
 from mufinder.app.theme import (
     plot_series_colours,
+    plot_text_sizes,
     current_palette,
     plot_badge_box,
     plot_threshold_band,
@@ -649,8 +650,8 @@ def draw_convergence_plot(
         raise ValueError(f"kind must be one of {_SWEEP_KINDS}, not {kind!r}.")
     palette = current_palette()
     colors = plot_series_colours()
-    label_size = 9 if compact else None
-    tick_size = 8 if compact else None
+    label_size = plot_text_sizes().caption if compact else None
+    tick_size = plot_text_sizes().caption if compact else None
     axes_face = palette.bg_surface if compact else palette.bg_surface_alt
     x_values = list(data.sweep_values)
     labels = {float(key): value for key, value in (point_labels or {}).items()}
@@ -756,7 +757,7 @@ def draw_convergence_plot(
                 energy_ax,
                 limit,
                 "E\N{INFINITY}",
-                fontsize=8 if compact else "small",
+                fontsize=plot_text_sizes().caption,
                 color=colors.fit,
             )
             energy_ax.add_artist(limit_label)
@@ -943,7 +944,7 @@ def draw_convergence_plot(
             textcoords="offset points",
             ha="left",
             va="top",
-            fontsize=8,
+            fontsize=plot_text_sizes().caption,
             color=palette.text_primary,
             bbox=plot_badge_box(),
         )
@@ -960,7 +961,6 @@ def draw_convergence_plot(
             bbox_to_anchor=_BesidePanel(energy_ax, None, top=True),
             bbox_transform=IdentityTransform(),
             borderaxespad=0.0,
-            fontsize="small",
         )
         style_plot_legend(energy_legend, frame_alpha=0.95)
         force_legend = force_ax.legend(
@@ -970,7 +970,6 @@ def draw_convergence_plot(
             bbox_to_anchor=_BesidePanel(force_ax, stress_ax, top=False),
             bbox_transform=IdentityTransform(),
             borderaxespad=0.0,
-            fontsize="small",
         )
         style_plot_legend(force_legend, frame_alpha=0.95)
     if not compact:
@@ -1027,23 +1026,20 @@ def restyle_convergence_plot(figure: Figure, axes: ConvergencePlotAxes, *, compa
 
     palette = current_palette()
     colors = plot_series_colours()
-    tick_size = 8 if compact else None
     axes_face = palette.bg_surface if compact else palette.bg_surface_alt
 
     figure.set_facecolor(palette.bg_surface_alt if compact else palette.bg_surface)
-    style_plot_axes(axes.energy, facecolor=axes_face, tick_labelsize=tick_size)
+    style_plot_axes(axes.energy, facecolor=axes_face)
     if axes.spacing is not None:
-        style_plot_axes(axes.spacing, facecolor=axes_face, tick_labelsize=tick_size)
+        style_plot_axes(axes.spacing, facecolor=axes_face)
         axes.spacing.grid(False)
-    style_plot_axes(axes.force, facecolor=axes_face, tick_labelsize=tick_size)
+    style_plot_axes(axes.force, facecolor=axes_face)
     if not compact:
         axes.force.yaxis.label.set_color(colors.force)
         axes.force.tick_params(axis="y", colors=colors.force, labelcolor=colors.force)
     if axes.stress is not None:
         axes.stress.yaxis.label.set_color(colors.stress)
-        axes.stress.tick_params(
-            axis="y", colors=colors.stress, labelcolor=colors.stress, labelsize=tick_size
-        )
+        axes.stress.tick_params(axis="y", colors=colors.stress, labelcolor=colors.stress)
         for spine in axes.stress.spines.values():
             spine.set_color(palette.border)
         axes.stress.spines["right"].set_color(colors.stress)

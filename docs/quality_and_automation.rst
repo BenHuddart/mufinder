@@ -1319,6 +1319,8 @@ The harness tests currently verify:
   ``services``, ``workflow`` or ``science`` (see :doc:`/architecture`). Each pin
   follows the file down: a value below its pin also fails, and the message gives
   the number to pin instead.
+- No module in ``mufinder.app`` types a plot text size: sizes come from
+  ``plot_text_sizes()`` or the default ``create_plot_canvas`` sets.
 - No module in ``mufinder.app`` calls ``subplots_adjust``, and the app modules
   that build a ``FigureCanvasQTAgg`` directly rather than through
   ``create_plot_canvas`` match a pinned set that may only shrink (see

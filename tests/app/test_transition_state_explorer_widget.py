@@ -1383,10 +1383,16 @@ class TestTransitionStateExplorerProfileAndStatePersistence:
             overlay_rect = frame._overlay.geometry()
 
             # Check that the right-hand twin y-axis label and every visible right tick label sit
-            # strictly clear of PlotFrame's top-right pop-out overlay rectangle.
+            # strictly clear of PlotFrame's top-right pop-out overlay rectangle. A tick beyond
+            # the axis limits has a label too, which is not drawn.
+            low, high = uep_axes.get_ylim()
             artists_to_check = [
                 uep_axes.yaxis.label,
-                *(tick for tick in uep_axes.get_yticklabels() if tick.get_text().strip()),
+                *(
+                    tick
+                    for tick in uep_axes.get_yticklabels()
+                    if tick.get_text().strip() and low <= tick.get_position()[1] <= high
+                ),
             ]
             for artist in artists_to_check:
                 bbox = artist.get_window_extent(renderer=renderer)
