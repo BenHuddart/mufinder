@@ -9,6 +9,7 @@ import math
 
 from ase.data import atomic_numbers, covalent_radii
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from mufinder.domain.photos import (
     MM_PER_PT,
@@ -39,6 +40,8 @@ _FIT_SHARE = 0.92
 _BOND_SURFACE_MARGIN = 0.06
 #: The closest an up vector may lie to the line of sight, as the cosine between them.
 _MOST_ALIGNED_UP = 0.96
+#: The cosine of y below which x and z turn the structure about the same line.
+_LEAST_COSINE = 1e-6
 
 
 #: How far below the least distance moved still counts, in Å: rounding, and no more.
@@ -487,6 +490,45 @@ def turned(camera: PhotoCamera, right_deg: float, up_deg: float) -> PhotoCamera:
     up_after = up * math.cos(pitch) - towards * math.sin(pitch)
     turned_view = looking_from(towards_after, up_after)
     return replace(camera, direction=turned_view.direction, up=turned_view.up)
+
+
+def rolled(camera: PhotoCamera, anticlockwise_deg: float) -> PhotoCamera:
+    """``camera`` after the structure is turned anticlockwise on the page about its focus."""
+
+    right, up = view_axes(camera)
+    angle = math.radians(anticlockwise_deg)
+    rolled_view = looking_from(camera.direction, up * math.cos(angle) + right * math.sin(angle))
+    return replace(camera, up=rolled_view.up)
+
+
+def at_angles(camera: PhotoCamera, angles_deg: Vector) -> PhotoCamera:
+    """``camera`` with the structure turned about its focus to the angles given.
+
+    From the Cartesian x axis pointing right, y up and z at the reader, the structure turns
+    about the page's own x, then y, then z axis, anticlockwise seen from the axis's tip.
+    This is ASE's ``rotation="10x,20y,30z"``.
+    """
+
+    _right, up, direction = Rotation.from_euler("xyz", angles_deg, degrees=True).as_matrix()
+    view = looking_from(direction, up)
+    return replace(camera, direction=view.direction, up=view.up)
+
+
+def view_angles(camera: PhotoCamera) -> Vector:
+    """The angles in degrees that ``at_angles`` turns the structure to for this view.
+
+    y is from -90 to 90. At either end x and z turn about the same line, and x is 0.
+    """
+
+    right, up = view_axes(camera)
+    minus_sin_y, sin_x, cos_x = camera.direction
+    cos_y = math.hypot(sin_x, cos_x)
+    y = math.atan2(-minus_sin_y, cos_y)
+    if cos_y < _LEAST_COSINE:
+        x, z = 0.0, math.atan2(-right[1], up[1])
+    else:
+        x, z = math.atan2(sin_x, cos_x), math.atan2(up[0], right[0])
+    return (math.degrees(x), math.degrees(y), math.degrees(z))
 
 
 def moved(camera: PhotoCamera, right_mm: float, up_mm: float) -> PhotoCamera:

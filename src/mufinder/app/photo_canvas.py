@@ -111,6 +111,8 @@ class PhotoCanvas(QGraphicsView):
     notes_moved = Signal(object, object, bool)
     #: A label was double-clicked, to change its text.
     label_opened = Signal(int)
+    #: The structure is seen from another side, or another way up.
+    view_turned = Signal()
     #: The page has fitted itself to the figure.
     page_resized = Signal()
 
@@ -177,10 +179,13 @@ class PhotoCanvas(QGraphicsView):
     def set_camera(self, camera: PhotoCamera) -> None:
         """Look at the structure through ``camera``."""
 
+        turned_view = (camera.direction, camera.up) != (self._camera.direction, self._camera.up)
         self._camera = camera
         self._figure.update()
         self._triad.update()
         self._place_notes()
+        if turned_view:
+            self.view_turned.emit()
 
     def look(self, camera: PhotoCamera) -> None:
         """Look from ``camera``'s side with the whole structure fitted to the page."""
