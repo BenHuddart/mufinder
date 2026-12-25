@@ -193,6 +193,12 @@ def test_the_view_action_brings_back_a_closed_dashboard(open_window: MainWindow)
 @pytest.mark.parametrize("create", [True, False])
 def test_project_change_shows_both_panels(open_window, tmp_path, monkeypatch, create):
     window = open_window
+    flurries: list[bool] = []
+    monkeypatch.setattr(
+        window._seasonal_decorations,
+        "play_flurry",
+        lambda: flurries.append(_dock(window).isVisible()),
+    )
     for name in ("Job Dashboard", "Project navigator"):
         _action(window, "View", name).trigger()
     assert not _dock(window).isVisible()
@@ -206,6 +212,8 @@ def test_project_change_shows_both_panels(open_window, tmp_path, monkeypatch, cr
     assert window._project_navigator.isVisible()
     assert _dock(window).isVisible()
     assert window._job_tray.is_collapsed()
+    # It snows once, over the project's own panels.
+    assert flurries == [True]
     for name in ("Job Dashboard", "Project navigator"):
         assert _action(window, "View", name).isChecked()
 

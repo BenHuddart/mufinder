@@ -11,15 +11,16 @@ import importlib.util
 import logging
 import math
 from typing import Any, Literal
+from weakref import WeakSet
 
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 from ase.data.colors import jmol_colors
 from ase.neighborlist import neighbor_list
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QColor, Qt as GuiQt
+from PySide6.QtGui import QColor, QRegion, Qt as GuiQt
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -758,6 +759,8 @@ def pyvista_camera_light(
 #: refuses to nest; a viewer shown meanwhile, or anything else that would
 #: create one, waits in ``_waiting_for_interactor`` until the construction returns.
 _interactor_under_construction = False
+#: Every live interactor, for :func:`screen_painted_region`.
+_interactors: WeakSet[QWidget] = WeakSet()
 _waiting_for_interactor: list[tuple[QWidget, Callable[[], object]]] = []
 
 
@@ -877,9 +880,30 @@ def _create_qt_interactor(parent: QWidget):
         _interactor_under_construction = False
         _release_waiting_for_interactor(parent)
     _NativeWindowFollower(plotter)
+    _interactors.add(plotter)
     plotter.enable_parallel_projection()
     _enable_multisampling(plotter)
     return pv, plotter
+
+
+def screen_painted_region(window: QWidget) -> QRegion:
+    """Return where ``window`` shows 3D views that VTK draws straight to the screen.
+
+    Qt does not hold those pixels, so a translucent widget laid over them shows stale
+    ones and hides the view. The region is empty with a pyvistaqt whose interactor is
+    a ``QOpenGLWidget``, which Qt draws with the other widgets.
+    """
+
+    region = QRegion()
+    for plotter in list(_interactors):
+        if (
+            shiboken6.isValid(plotter)
+            and plotter.testAttribute(Qt.WidgetAttribute.WA_PaintOnScreen)
+            and plotter.window() is window
+            and plotter.isVisible()
+        ):
+            region += QRect(plotter.mapTo(window, QPoint(0, 0)), plotter.size())
+    return region
 
 
 def _add_interactor_to_layout(container: QWidget, plotter) -> None:

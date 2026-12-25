@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from mufinder.settings import use_temporary_settings  # noqa: E402
+from mufinder.settings import application_settings, use_temporary_settings  # noqa: E402
 from mufinder.domain.models import Structure  # noqa: E402
 from mufinder.services.analysis_workspaces import analysis_workspaces  # noqa: E402
 from mufinder.services.project_service import ProjectDocument, ProjectService  # noqa: E402
@@ -558,7 +558,10 @@ def opened(app: QApplication, project: Path, *, dashboard: bool = False) -> Iter
     """A shown ``MainWindow`` with ``project`` open."""
 
     from mufinder.app.main_window import MainWindow
+    from mufinder.app.seasonal_decorations import DECORATIONS_OFF, SEASONAL_DECORATIONS_KEY
 
+    # The pages stay up all year, so they show no release's seasonal decorations.
+    application_settings().setValue(SEASONAL_DECORATIONS_KEY, DECORATIONS_OFF)
     window = MainWindow()
     window.resize(*WINDOW_SIZE)
     # The status bar warns, in red, that no keyword catalog is installed and

@@ -85,7 +85,15 @@ def test_every_menu_bar_title_has_its_own_mnemonic(window: MainWindow) -> None:
 def test_every_menu_entry_has_a_mnemonic_unique_in_its_menu(window: MainWindow) -> None:
     menus = _menus(window)
 
-    assert set(menus) == {"File", "Open recent", "Setup", "View", "Appearance", "Help"}
+    # The season's menu is there only in a release whose season has decorations.
+    assert set(menus) - {"Seasonal decorations"} == {
+        "File",
+        "Open recent",
+        "Setup",
+        "View",
+        "Appearance",
+        "Help",
+    }
     for menu in menus.values():
         _assert_unique_mnemonics(_entries(menu))
     assert [shown_text(action.text()) for action in _entries(menus["Open recent"])] == [

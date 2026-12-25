@@ -1579,6 +1579,8 @@ continuous integration and tag-driven publishing:
   Its ``build_command`` runs ``uv lock --upgrade-package mufinder`` and stages
   ``uv.lock``, so the version-bump commit updates the lock's ``mufinder``
   version alongside ``pyproject.toml`` and leaves every dependency pin as it was.
+  It also runs ``scripts/stamp_release_season.py``, which writes the season of
+  that day into ``mufinder.release_season`` for the seasonal decorations.
   Branch protection blocks pushing that version-bump commit to ``main``, so it
   goes through a ``release/vX.Y.Z`` pull request first:
 

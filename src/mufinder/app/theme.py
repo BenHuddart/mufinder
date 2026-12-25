@@ -1939,6 +1939,23 @@ def structure_overlay_colours(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SnowColours:
+    """The colours of the winter decorations (``mufinder.app.seasonal_decorations``)."""
+
+    snow: str
+    shade: str
+    outline: str
+
+
+def snow_colours() -> SnowColours:
+    """Return snow that stands out from the current theme's background."""
+
+    if current_palette().mode == THEME_DARK:
+        return SnowColours(snow="#FFFFFF", shade="#B9CCE0", outline="#DCE8F4")
+    return SnowColours(snow="#FFFFFF", shade="#CFDDEA", outline="#9DB4CB")
+
+
 #: The comparison table's best-agreement value, fixed because a table item keeps
 #: its colour when the theme changes.
 BEST_AGREEMENT_COLOUR = "#15803D"
