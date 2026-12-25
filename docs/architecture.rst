@@ -374,6 +374,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        lists jobs. The same test checks each job page.
    * - ``mufinder.app.workflow_table_utils``
      - Workflow row tables (``create_workflow_table``,
+       ``create_tree_table`` for rows grouped under others, with the same
+       stripes, row height and lines between cells,
        ``set_workflow_table_item``, ``fill_workflow_table`` for a table of
        display text, ``reapply_status_column_colors`` for refreshing status-cell
        foregrounds on theme changes, ``set_header_tooltips``, ``table_natural_width`` for the
