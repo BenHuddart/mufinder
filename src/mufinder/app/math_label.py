@@ -50,7 +50,6 @@ def _render_png(
 
     buffer = BytesIO()
     font_size = 15 if display_mode else 12
-    properties = FontProperties(size=font_size)
     device_pixel_ratio = max(1.0, device_pixel_ratio_x100 / 100.0)
     dpi = 96 * device_pixel_ratio
     try:
@@ -59,7 +58,8 @@ def _render_png(
                 "savefig.transparent": True,
                 "savefig.facecolor": "none",
                 "figure.facecolor": "none",
-                # One font for the whole equation, whatever the plots use.
+                # One font for the whole equation, whatever the plots use. FontProperties
+                # reads both settings when it is built, so it is built in here.
                 "font.family": "DejaVu Sans",
                 "mathtext.fontset": "dejavusans",
             }
@@ -69,7 +69,7 @@ def _render_png(
                 buffer,
                 format="png",
                 dpi=dpi,
-                prop=properties,
+                prop=FontProperties(size=font_size),
                 color=color,
             )
     except Exception:

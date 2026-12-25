@@ -85,15 +85,18 @@ def test_plot_text_takes_the_interfaces_font_and_sizes(light_theme_at_text_scale
             "caption": legend.get_texts(),
         }
 
-        scale = theme_module.type_scale()
+        # Plot text grows less than the interface's, so that its dialog still fits the screen.
+        growth = {1.0: 1.0, 1.5: 1.2}[light_theme_at_text_scale]
         for step, artists in texts.items():
             for text in artists:
                 pixels = text.get_fontsize() * figure.dpi / 72 / canvas.devicePixelRatioF()
-                assert pixels == pytest.approx(getattr(scale, step)), (step, text)
+                assert pixels == pytest.approx(growth * getattr(theme_module.TYPE_SCALE, step)), (
+                    step,
+                    text,
+                )
                 assert text.get_fontname() == "Inter"
         # Larger text gets a larger plot at its smallest, in proportion to its labels.
-        scaled = theme_module.scaled_to_text
-        assert (canvas.minimumWidth(), canvas.minimumHeight()) == (scaled(300), scaled(200))
+        assert (canvas.minimumWidth(), canvas.minimumHeight()) == (300 * growth, 200 * growth)
 
 
 def test_an_open_plot_follows_a_change_of_text_size_when_drawn_afresh(
@@ -106,7 +109,7 @@ def test_an_open_plot_follows_a_change_of_text_size_when_drawn_afresh(
     _settle(designed_text_scale)
     axes = figure.add_subplot(111)
 
-    assert canvas.minimumWidth() == theme_module.scaled_to_text(300) > 300
+    assert canvas.minimumWidth() == theme_module.scaled_to_plot_text(300) > 300
     # A default size and one a plot asks for come from the same type scale.
     assert axes.xaxis.label.get_fontsize() == pytest.approx(theme_module.plot_text_sizes().body)
 

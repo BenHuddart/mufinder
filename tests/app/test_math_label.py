@@ -37,8 +37,7 @@ def test_math_label_falls_back_to_plain_text_for_invalid_expression(qapp) -> Non
 def test_an_equation_looks_the_same_once_a_plot_has_been_drawn(qapp) -> None:
     expression = r"\int \langle x \rangle"
     _render_png.cache_clear()
-    with mpl.rc_context():
-        mpl.rcdefaults()
+    with mpl.rc_context({"font.family": "serif", "mathtext.fontset": "stix"}):
         before = _render_png(expression, True, "#000000", 100)
     create_plot_canvas(figsize=(4.0, 3.0))
     _render_png.cache_clear()

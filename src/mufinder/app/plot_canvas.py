@@ -53,7 +53,7 @@ from mufinder.app.theme import (
     PLOT_DPI,
     apply_plot_text_style,
     is_theme_change_event,
-    scaled_to_text,
+    scaled_to_plot_text,
     style_hint_text,
     style_transparent_surface,
 )
@@ -291,7 +291,7 @@ class _PlotCanvas(FigureCanvasQTAgg):
         self._fit_minimum_size_to_text()
 
     def _fit_minimum_size_to_text(self) -> None:
-        width, height = (scaled_to_text(side) for side in self._designed_minimum_size)
+        width, height = (scaled_to_plot_text(side) for side in self._designed_minimum_size)
         if (width, height) != (self.minimumWidth(), self.minimumHeight()):
             self.setMinimumSize(width, height)
 

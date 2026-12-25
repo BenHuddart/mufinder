@@ -4324,8 +4324,10 @@ Rules for plot widgets:
 - leave text sizes and the font to ``create_plot_canvas``, which sets the
   interface's font and its body size for labels and ticks, its caption size for
   legends and its emphasis size for titles. A smaller or larger text takes its
-  size from ``mufinder.app.theme.plot_text_sizes()``. The sizes follow the
-  desktop's text size, and larger text also raises the canvas's minimum size;
+  size from ``mufinder.app.theme.plot_text_sizes()``. The sizes grow by
+  half as much as the interface's when the desktop's text size is larger, up to a
+  fifth, so that dialogs still fit small screens. The canvas's minimum size grows
+  with them;
 - build new figures with ``create_plot_canvas``; pass a larger
   ``minimum_size`` when a plot needs more room (the magnetic field distribution
   uses 400x280), never a smaller one;
