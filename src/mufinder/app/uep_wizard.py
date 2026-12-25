@@ -106,8 +106,9 @@ from mufinder.app.table_keyboard import keep_tab_on_chosen_option, set_screen_ta
 from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
-from mufinder.science.lattice import minimum_image_delta
+from mufinder.science.lattice import matching_atom_order, minimum_image_delta
 from mufinder.science.site_generation import generate_random_sites, lattice_frac_to_cart
+from mufinder.science.spglib_compat import species_element_symbol
 from mufinder.science.uep import (
     DEFAULT_FORCE_TOLERANCE_EV_PER_ANG,
     DEFAULT_OPTIMIZER_MAX_STEPS,
@@ -2040,7 +2041,7 @@ class UepAnalysisDialog(QDialog):
 
         self._potential_viewer = AtomicStructureViewer(tab)
         self._potential_viewer.setMinimumSize(320, 320)
-        self._potential_viewer.set_structure(self._viewer_host_structure)
+        self._show_structure(self._potential_viewer, self._viewer_host_structure)
         self._viewer_structure = self._viewer_host_structure
         self._viewer_structure_signature = ()
         layout.addWidget(self._potential_viewer, 1)
@@ -2513,7 +2514,7 @@ class UepAnalysisDialog(QDialog):
         self._batch_viewer_summary.setWordWrap(True)
         self._batch_viewer = AtomicStructureViewer(viewer_panel)
         self._batch_viewer.setMinimumWidth(480)
-        self._batch_viewer.set_structure(self._viewer_host_structure)
+        self._show_structure(self._batch_viewer, self._viewer_host_structure)
         viewer_layout.addWidget(self._batch_viewer_summary)
         viewer_layout.addWidget(self._batch_viewer, 1)
 
@@ -2671,13 +2672,39 @@ class UepAnalysisDialog(QDialog):
             self._emit_state_changed()
 
     def _build_viewer_host_structure(self) -> Structure:
+        """The density's host as the viewers draw it.
+
+        Its atoms are in the source structure's order where they are that structure's atoms,
+        which CASTEP's output lists by species, so that a photo can be linked to it.
+        """
+
         source_structure = self._source.structure
         properties: dict[str, Any] = {"pbc": [True, True, True]}
         linked_source = self._source_structure
-        if source_structure.atomic_spins is not None and len(source_structure.atomic_spins) == len(
-            source_structure.species
+        species = list(source_structure.species)
+        positions = [list(position) for position in source_structure.fractional_positions]
+        spins = source_structure.atomic_spins
+        if spins is not None and len(spins) != len(species):
+            spins = None
+        order = None
+        if linked_source is not None and np.allclose(
+            linked_source.lattice_vectors, source_structure.lattice_vectors, atol=1e-3
         ):
-            properties["atomic_spins"] = _viewer_spin_values(source_structure.atomic_spins)
+            order = matching_atom_order(
+                [species_element_symbol(label) or label for label in species],
+                positions,
+                [species_element_symbol(label) or label for label in linked_source.species],
+                linked_source.fractional_positions,
+                source_structure.lattice_vectors,
+                1e-3,
+            )
+        self._viewer_host_is_source = order is not None
+        if order is not None:
+            species = [species[index] for index in order]
+            positions = [positions[index] for index in order]
+            spins = None if spins is None else [spins[index] for index in order]
+        if spins is not None:
+            properties["atomic_spins"] = _viewer_spin_values(spins)
         elif linked_source is not None:
             linked_spins = _coerced_spin_values(
                 linked_source.properties.get("atomic_spins"),
@@ -2685,16 +2712,14 @@ class UepAnalysisDialog(QDialog):
             )
             if linked_spins is not None:
                 aligned_spins = _align_spins_to_fractional_structure_order(
-                    target_species=source_structure.species,
-                    target_fractional_positions=source_structure.fractional_positions,
+                    target_species=species,
+                    target_fractional_positions=positions,
                     source_structure=linked_source,
                     source_spins=linked_spins,
                 )
                 if aligned_spins is not None:
                     properties["atomic_spins"] = _viewer_spin_values(aligned_spins)
-        if linked_source is not None and len(linked_source.species) == len(
-            source_structure.species
-        ):
+        if linked_source is not None and len(linked_source.species) == len(species):
             for key in ("magnetic_structure", "propagation_vector"):
                 value = linked_source.properties.get(key)
                 if isinstance(value, (list, dict)):
@@ -2703,12 +2728,22 @@ class UepAnalysisDialog(QDialog):
             label=f"{self._source_job_label} host",
             origin="uep_source",
             lattice_vectors=[list(vector) for vector in source_structure.lattice_vectors],
-            species=list(source_structure.species),
-            fractional_positions=[
-                list(position) for position in source_structure.fractional_positions
-            ],
+            species=species,
+            fractional_positions=positions,
             properties=properties,
         )
+
+    def _photo_sources(self, structure: Structure) -> list[tuple[str, str] | None] | None:
+        """The record each atom of ``structure``, the host and then any muons, is from."""
+
+        if self._source_structure is None or not self._viewer_host_is_source:
+            return None
+        hosts = len(self._viewer_host_structure.species)
+        record = ("structure", str(self._source_structure.id))
+        return [record] * hosts + [None] * (len(structure.species) - hosts)
+
+    def _show_structure(self, viewer: AtomicStructureViewer, structure: Structure) -> None:
+        viewer.set_structure(structure, sources=self._photo_sources(structure))
 
     @staticmethod
     def _new_viewer_muon_key() -> str:
@@ -2916,7 +2951,7 @@ class UepAnalysisDialog(QDialog):
             else getattr(viewer, "_pyvista_camera_snapshot", None)
         )
         with viewer.batch_update():
-            viewer.set_structure(structure)
+            self._show_structure(viewer, structure)
             if viewer._show_spins.isChecked() != previous_show_spins:
                 blocked = viewer._show_spins.blockSignals(True)
                 viewer._show_spins.setChecked(previous_show_spins)
@@ -3252,7 +3287,7 @@ class UepAnalysisDialog(QDialog):
         payloads = self._selected_batch_payloads()
         result_indexes = self._batch_selection_result_indexes()
         with self._batch_viewer.batch_update():
-            self._batch_viewer.set_structure(self._viewer_host_structure)
+            self._show_structure(self._batch_viewer, self._viewer_host_structure)
             self._batch_viewer.set_point_overlays(self._batch_point_overlay_for_selection())
         if not payloads or not result_indexes:
             self._batch_viewer_summary.setText(_BATCH_VIEWER_IDLE_TEXT)
@@ -4818,7 +4853,7 @@ class UepAnalysisDialog(QDialog):
         self._batch_table.setHeaderLabels(_BATCH_TABLE_HEADERS)
         self._update_batch_table_column_layout()
         self._batch_summary.clear()
-        self._batch_viewer.set_structure(self._viewer_host_structure)
+        self._show_structure(self._batch_viewer, self._viewer_host_structure)
         self._batch_viewer_summary.setText(_BATCH_VIEWER_IDLE_TEXT)
         self._set_batch_progress_idle()
         self._refresh_viewer_muon_dialog()
@@ -5193,7 +5228,7 @@ class UepAnalysisDialog(QDialog):
         if selected_keys or legacy_selected_row is not None:
             self._restore_batch_selection(keys=selected_keys, legacy_row=legacy_selected_row)
         else:
-            self._batch_viewer.set_structure(self._viewer_host_structure)
+            self._show_structure(self._batch_viewer, self._viewer_host_structure)
             self._batch_viewer_summary.setText(_BATCH_VIEWER_IDLE_TEXT)
         self._relabel_viewer_muons()
         self._refresh_viewer_muon_dialog()

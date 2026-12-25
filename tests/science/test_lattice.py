@@ -27,6 +27,7 @@ from mufinder.science.lattice import (
     lattice_cart_to_frac,
     lattice_frac_to_cart,
     lattice_matrix,
+    matching_atom_order,
     minimum_image_cartesian_delta,
     minimum_image_delta,
     minimum_image_distance,
@@ -671,3 +672,26 @@ def test_wrap_fractional_array_keeps_every_component_below_one() -> None:
     wrapped = wrap_fractional_array([[-1e-18, 1.25, -0.25], [2.0, 0.5, -3.75]])
 
     assert wrapped.tolist() == [[0.0, 0.25, 0.75], [0.0, 0.5, 0.25]]
+
+
+@pytest.mark.parametrize(
+    ("of_species", "of_positions", "expected"),
+    [
+        # The same atoms in another order, one of them written a cell away.
+        (["O", "Fe", "O"], [[0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.0]], [1, 0, 2]),
+        (["O", "O", "Fe"], [[0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.5, 0.0]], None),
+        (["O", "Fe", "O"], [[0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.0]], None),
+        (["O", "Fe"], [[0.5, 0.0, 0.0], [0.0, 0.0, 0.0]], None),
+    ],
+)
+def test_matching_atom_order_pairs_atoms_one_to_one(of_species, of_positions, expected) -> None:
+    order = matching_atom_order(
+        ["Fe", "O", "O"],
+        [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.0]],
+        of_species,
+        of_positions,
+        _CUBIC,
+        1e-3,
+    )
+
+    assert order == expected
