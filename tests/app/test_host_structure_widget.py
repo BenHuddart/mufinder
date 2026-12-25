@@ -7,6 +7,7 @@ The structure viewer's own behaviour is tested in ``test_atomic_structure_viewer
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -665,7 +666,7 @@ def test_host_structure_widget_lists_every_atom_and_edits_the_last_spin(qapp) ->
     widget.close()
 
 
-def test_a_spin_edits_right_aligned_beside_the_coordinates_with_f2_escape_and_enter(
+def test_a_spin_edits_right_aligned_beside_the_coordinates_with_the_edit_key_escape_and_enter(
     qapp,
 ) -> None:
     widget = HostStructureWidget()
@@ -686,8 +687,10 @@ def test_a_spin_edits_right_aligned_beside_the_coordinates_with_f2_escape_and_en
     ] * 4
     table.setCurrentCell(1, 4)
     table.setFocus()
+    # Qt's edit key for item views is Return on macOS and F2 elsewhere.
+    edit_key = Qt.Key.Key_Return if sys.platform == "darwin" else Qt.Key.Key_F2
 
-    QTest.keyClick(table, Qt.Key.Key_F2)
+    QTest.keyClick(table, edit_key)
     editor = QApplication.focusWidget()
     assert isinstance(editor, QLineEdit) and editor is not table
     assert editor.alignment() & Qt.AlignmentFlag.AlignRight
@@ -698,7 +701,7 @@ def test_a_spin_edits_right_aligned_beside_the_coordinates_with_f2_escape_and_en
     assert table.item(1, 4).text() == "0.0000"
 
     table.setFocus()
-    QTest.keyClick(table, Qt.Key.Key_F2)
+    QTest.keyClick(table, edit_key)
     editor = QApplication.focusWidget()
     QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
     QTest.keyClicks(editor, "2.5")
