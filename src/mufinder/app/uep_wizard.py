@@ -54,7 +54,6 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextEdit,
     QToolButton,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -105,7 +104,6 @@ from mufinder.app.theme import (
     style_warning_text,
     uep_color_button_stylesheet,
     uep_color_swatch_stylesheet,
-    use_square_top_table_corners,
 )
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option, set_screen_tab_order
 from mufinder.domain.routes import PAGE_ROUTE_PROPERTY
@@ -1244,16 +1242,12 @@ class _ManageViewerMuonsDialog(QDialog):
         candidate_layout = QVBoxLayout(candidate_group)
         candidate_layout.setContentsMargins(card_margins())
         candidate_layout.setSpacing(form_spacing())
-        self._candidate_table = QTreeWidget(candidate_group)
-        self._candidate_table.setColumnCount(len(_VIEWER_MUON_CANDIDATE_HEADERS))
-        self._candidate_table.setHeaderLabels(_VIEWER_MUON_CANDIDATE_HEADERS)
+        self._candidate_table = workflow_table_utils.create_tree_table(
+            _VIEWER_MUON_CANDIDATE_HEADERS, parent=candidate_group
+        )
         self._candidate_table.setRootIsDecorated(True)
         self._candidate_table.setIndentation(_BATCH_TABLE_INDENTATION)
-        self._candidate_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._candidate_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._candidate_table.setUniformRowHeights(True)
         self._candidate_table.itemSelectionChanged.connect(self._refresh_actions)
-        use_square_top_table_corners(self._candidate_table)
         candidate_layout.addWidget(self._candidate_table, 1)
         candidate_actions_row = QHBoxLayout()
         candidate_actions_row.setContentsMargins(0, 0, 0, 0)
@@ -1278,22 +1272,18 @@ class _ManageViewerMuonsDialog(QDialog):
         self._cell_note.setWordWrap(True)
         style_hint_text(self._cell_note)
         current_layout.addWidget(self._cell_note)
-        self._current_table = QTreeWidget(current_group)
-        self._current_table.setColumnCount(len(_VIEWER_MUON_CURRENT_HEADERS))
-        self._current_table.setHeaderLabels(_VIEWER_MUON_CURRENT_HEADERS)
+        self._current_table = workflow_table_utils.create_tree_table(
+            _VIEWER_MUON_CURRENT_HEADERS, editable=True, parent=current_group
+        )
         self._current_table.setRootIsDecorated(False)
-        self._current_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._current_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._current_table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
             | QAbstractItemView.EditTrigger.EditKeyPressed
             | QAbstractItemView.EditTrigger.SelectedClicked
         )
-        self._current_table.setUniformRowHeights(True)
         self._current_table.itemChanged.connect(self._handle_current_item_changed)
         self._current_table.itemSelectionChanged.connect(self._emit_current_selection_changed)
         self._current_table.itemSelectionChanged.connect(self._refresh_actions)
-        use_square_top_table_corners(self._current_table)
         current_layout.addWidget(self._current_table, 1)
         self._remove_selected_button = QPushButton("Remove selected muons", current_group)
         self._remove_selected_button.clicked.connect(self._emit_remove_selected)
@@ -2440,17 +2430,10 @@ class UepAnalysisDialog(QDialog):
         results_layout = QVBoxLayout(results_panel)
         results_layout.setContentsMargins(0, 0, 0, 0)
         results_layout.setSpacing(form_spacing())
-        self._batch_table = QTreeWidget(tab)
-        self._batch_table.setColumnCount(8)
-        self._batch_table.setHeaderLabels(_BATCH_TABLE_HEADERS)
-        self._batch_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._batch_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._batch_table.setUniformRowHeights(True)
-        self._batch_table.setItemsExpandable(True)
+        self._batch_table = workflow_table_utils.create_tree_table(_BATCH_TABLE_HEADERS, parent=tab)
         self._batch_table.setRootIsDecorated(True)
         self._batch_table.setIndentation(_BATCH_TABLE_INDENTATION)
         self._batch_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        use_square_top_table_corners(self._batch_table)
         batch_header = self._batch_table.header()
         batch_header.setStretchLastSection(False)
         batch_header.setMinimumSectionSize(24)
