@@ -36,6 +36,14 @@ def _decorations(window: QMainWindow, season: str = "winter") -> SeasonalDecorat
     return SeasonalDecorations(window, dock, application_settings(), season=season)
 
 
+class _ScreenPainted(QWidget):
+    """Stands in for the QWidget-based interactor of pyvistaqt 0.11."""
+
+    def paintEngine(self) -> None:  # noqa: N802 - Qt API naming.
+        # Without this override, as VTK's widget has, Windows refuses WA_PaintOnScreen.
+        return None
+
+
 def _settle(decorations: SeasonalDecorations) -> None:
     assert pump_until(lambda: not decorations._settling.isActive())
 
@@ -188,8 +196,7 @@ def test_a_stall_neither_starts_the_flurry_nor_uses_it_up(
 def test_flurry_leaves_a_view_painted_on_the_screen_uncovered(
     window: QMainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # What the QWidget-based interactor of pyvistaqt 0.11 does, which Qt cannot blend over.
-    view = QWidget(window.centralWidget())
+    view = _ScreenPainted(window.centralWidget())
     view.setGeometry(40, 30, 200, 100)
     monkeypatch.setattr(viewer_module, "_interactors", {view})
     decorations = _decorations(window)
