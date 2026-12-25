@@ -192,7 +192,8 @@ To adjust a style:
 - ``Highlights`` is how bright the shine is, with none at 0%.
 - ``Contact shading`` darkens atoms and bonds where they are close to other atoms, wherever
   the light is. It tells large atoms that overlap apart. Atoms do not cast shadows on each
-  other. With thousands of atoms, moving or resizing atoms takes longer unless it is 0%.
+  other. With thousands of atoms, changing it, or the place, size, opacity or number of
+  the atoms or bonds, takes longer unless it is 0%.
 
 Polyhedra, spin arrows and isosurfaces are lit in the same way, but have no contact shading.
 The legend's spheres are shaded in the same style, more simply, and the axes always look the
