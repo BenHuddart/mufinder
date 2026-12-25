@@ -104,7 +104,9 @@ and ``bg_surface_alt``, and ``tests/app/test_theme.py`` checks each token:
 - A selected row of a table, tree or list is tinted with ``selected_row_fill()``
   and marked by an accent bar at its left edge. Each cell keeps its own text
   colour, and the tint is weaker in the dark theme so that text and job-state
-  colours reach 4.5:1 on it in both.
+  colours reach 4.5:1 on it in both. A striped table also underlines the row, a
+  cell that is selected on its own carries its own bar, and a row number shown
+  beside the cells takes the same tint and bar.
 
 Tooltips take ``bg_surface`` and ``text_primary`` in both themes, whatever the
 desktop's own tooltip colours.

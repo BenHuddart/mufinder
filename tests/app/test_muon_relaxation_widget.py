@@ -3089,7 +3089,7 @@ def test_constraint_label_delegate_renders_native_width_pills_without_widening_f
 ) -> None:
     from PySide6.QtCore import QRect
     from PySide6.QtGui import QColor, QPainter, QPixmap
-    from PySide6.QtWidgets import QStyleOptionViewItem
+    from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
     from mufinder.app.muon_relaxation_widget import (
         CONSTRAINT_INDICATOR_ROLE,
@@ -3189,6 +3189,16 @@ def test_constraint_label_delegate_renders_native_width_pills_without_widening_f
                     ):
                         accent_pixels += 1
             assert accent_pixels >= 40
+
+            # On a selected row, which is tinted, the badge's text sits on the plain surface.
+            paint_opt.state |= QStyle.StateFlag.State_Selected
+            painter = QPainter(pixmap)
+            delegate.paint(painter, paint_opt, idx_sym)
+            painter.end()
+            inside_the_badge = 220 - delegate._BADGE_RIGHT_MARGIN - 4
+            assert pixmap.toImage().pixelColor(inside_the_badge, 16) == QColor(
+                current_palette().bg_surface
+            )
     finally:
         apply_theme(qapp, previous_mode)
         widget.close()

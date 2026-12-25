@@ -28,6 +28,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -2755,6 +2756,7 @@ def _selection_view(kind: str, status_colour: str) -> QWidget:
         view.expandAll()
     else:
         view = QTableWidget(2, 3)
+        view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         view.setItem(1, 1, QTableWidgetItem("failed"))
         view.item(1, 1).setForeground(brush)
         view.setItem(1, 2, QTableWidgetItem(""))
@@ -2810,6 +2812,53 @@ def test_a_selected_row_is_tinted_with_an_accent_bar_and_keeps_its_text_colours(
     if kind in ("table", "tree"):
         assert image.pixelColor(status_rect.left(), y).name() == fill.lower()
     view.close()
+
+
+@pytest.mark.parametrize("palette", [theme_module.light_palette(), theme_module.dark_palette()])
+def test_a_selected_rows_underline_stands_out_from_plain_and_striped_rows(palette) -> None:
+    underline = theme_module.selected_row_underline(palette)
+    for background in (palette.bg_surface, palette.bg_surface_alt):
+        assert _contrast_ratio(underline, background) >= 3
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_every_kind_of_selection_is_marked_with_more_than_the_tint(
+    restore_app_theme, mode: str
+) -> None:
+    theme_module.apply_theme(restore_app_theme, mode)
+    accent = QColor(theme_module.current_palette().accent)
+    table = workflow_table_utils.create_workflow_table(
+        ("A", "B"),
+        selection_behavior=QAbstractItemView.SelectionBehavior.SelectItems,
+        show_vertical_header=True,
+    )
+    table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    table.setRowCount(3)
+    for row in range(3):
+        for column in range(2):
+            table.setItem(row, column, QTableWidgetItem(""))
+    table.resize(420, 200)
+    table.show()
+    table.item(1, 1).setSelected(True)
+    restore_app_theme.processEvents()
+
+    # A cell selected on its own carries the bar, and a striped table the underline.
+    image = table.viewport().grab().toImage()
+    cell = table.visualItemRect(table.item(1, 1))
+    assert image.pixelColor(cell.left(), cell.center().y()) == accent
+    assert image.pixelColor(cell.center().x(), cell.bottom()) == QColor(
+        theme_module.selected_row_underline()
+    )
+
+    # A row's number is marked too, for a table whose controls cover its cells.
+    table.selectRow(1)
+    restore_app_theme.processEvents()
+    header = table.verticalHeader()
+    image = header.viewport().grab().toImage()
+    middle = header.sectionViewportPosition(1) + header.sectionSize(1) // 2
+    assert image.pixelColor(0, middle) == accent
+    assert image.pixelColor(header.width() - 3, middle) == QColor(theme_module.selected_row_fill())
+    table.close()
 
 
 def test_is_theme_change_event_matches_palette_and_style_events() -> None:

@@ -260,8 +260,12 @@ class _ConstraintLabelDelegate(PaddedCellDelegate):
 
         palette = current_palette()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pill_fill = QColor(palette.accent)
-        pill_fill.setAlpha(30 if palette.mode == "light" else 48)
+        if opt.state & QStyle.StateFlag.State_Selected:
+            # The row is tinted already; a second tint would dull the badge's text.
+            pill_fill = QColor(palette.bg_surface)
+        else:
+            pill_fill = QColor(palette.accent)
+            pill_fill.setAlpha(30 if palette.mode == "light" else 48)
         painter.setBrush(pill_fill)
         painter.setPen(QPen(QColor(palette.accent), 1.0))
         painter.drawRoundedRect(

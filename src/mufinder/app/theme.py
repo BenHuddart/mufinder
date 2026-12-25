@@ -637,6 +637,13 @@ def selected_row_fill(palette: MuFinderPalette | None = None) -> str:
     return _mixed_colour(p.accent, p.bg_surface, 0.09 if p.mode == THEME_DARK else 0.13)
 
 
+def selected_row_underline(palette: MuFinderPalette | None = None) -> str:
+    """Return the line under a selected row of a striped table: a softened accent, at 3:1."""
+
+    p = palette or current_palette()
+    return _mixed_colour(p.accent, p.bg_surface, 0.75)
+
+
 @dataclass(frozen=True, slots=True)
 class ProgressBarColours:
     """The filled part of a themed progress bar and the text drawn over it."""
@@ -3012,6 +3019,12 @@ def _header_styles(p: MuFinderPalette) -> str:
         padding: {SPACING.xs}px;
         font-weight: 600;
     }}
+    /* A selected row's number, which shows the selection where controls fill the cells. */
+    QTableWidget QHeaderView::section:vertical:checked {{
+        background: {selected_row_fill(p)};
+        color: {p.text_primary};
+        border-left: {_SELECTED_ROW_BAR}px solid {p.accent};
+    }}
     QHeaderView {{
         background: transparent;
     }}
@@ -3797,23 +3810,30 @@ def _own_text_colour_option(option: QStyleOptionViewItem) -> QStyleOptionViewIte
     return own_text
 
 
-def _draw_selected_row_bar(painter: QPainter, rect: QRect, view: QWidget) -> None:
-    """Draw the accent bar at the left edge of the row of ``rect``, as far as the painter's clip.
+def _draw_selected_row_marks(painter: QPainter, rect: QRect, view: QAbstractItemView) -> None:
+    """Draw a selected row's accent bar and, in a striped view, its underline.
 
-    The painter is clipped to one cell, so the bar shows only in the leftmost shown one.
+    The stripe is as light as the tint, so a striped row needs the line to read as
+    selected. The painter is clipped to one cell, so the bar at the row's left edge
+    shows only in the leftmost shown cell; a view that selects single cells gets a bar
+    in each selected one.
     """
 
+    accent = current_palette().accent
+    if view.alternatingRowColors():
+        painter.fillRect(
+            QRect(rect.left(), rect.bottom(), rect.width(), 1), QColor(selected_row_underline())
+        )
     left = rect.left()
-    if isinstance(view, (QTableWidget, QTreeWidget)):
+    whole_rows = view.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectRows
+    if whole_rows and isinstance(view, (QTableWidget, QTreeWidget)):
         header = view.horizontalHeader() if isinstance(view, QTableWidget) else view.header()
         shown = (header.logicalIndex(position) for position in range(header.count()))
         first = next((column for column in shown if not header.isSectionHidden(column)), None)
         if first is None:
             return
         left = header.sectionViewportPosition(first)
-    painter.fillRect(
-        QRect(left, rect.top(), _SELECTED_ROW_BAR, rect.height()), QColor(current_palette().accent)
-    )
+    painter.fillRect(QRect(left, rect.top(), _SELECTED_ROW_BAR, rect.height()), QColor(accent))
 
 
 class _MuFinderStyle(QProxyStyle):
@@ -3875,7 +3895,7 @@ class _MuFinderStyle(QProxyStyle):
                 widget, QTreeWidget
             ):
                 # The row's indentation, left of its first cell.
-                _draw_selected_row_bar(painter, option.rect, widget)
+                _draw_selected_row_marks(painter, option.rect, widget)
             return
         super().drawPrimitive(element, option, painter, widget)
 
@@ -3896,7 +3916,7 @@ class _MuFinderStyle(QProxyStyle):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
             painter.restore()
-        _draw_selected_row_bar(painter, option.rect, widget)
+        _draw_selected_row_marks(painter, option.rect, widget)
 
     def standardIcon(self, standard_icon, option=None, widget=None):  # noqa: N802 - Qt API.
         role = _STANDARD_ICON_ROLES.get(standard_icon)
