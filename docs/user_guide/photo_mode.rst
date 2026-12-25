@@ -36,9 +36,9 @@ The structure
 - ``a``, ``b`` and ``c`` look along that lattice vector with the whole structure
   fitted to the page. ``Reset view`` returns to the side Photo mode opened on.
 - ``Rotation`` shows the angles the structure is turned by, in degrees, and takes new ones
-  (`Exact angles`_). ``Turn by`` sets a step, from 0.1° to 90°, and each arrow beside it turns the
-  structure by that much: the side facing you left, right, up or down, or the whole
-  structure anticlockwise or clockwise on the page. Hold an arrow to keep turning.
+  (`Exact angles`_). ``Turn by`` sets a step, from 0.1° to 90°, and the arrows beside
+  ``x``, ``y`` and ``z`` turn the structure by that much about its own Cartesian axis of that
+  name, anticlockwise or clockwise as seen when the axis points at you. Hold an arrow to keep turning.
 - ``Cell`` shows the unit-cell outline.
 - ``Bonds`` shows bonds between neighbouring atoms, found as in the structure viewer.
   Markers have none, and a bond is as translucent as the fainter of its atoms.
@@ -54,8 +54,12 @@ anticlockwise when the axis points at you. ASE writes the same view as ``10x,20y
 
 Typing an angle, from -360° to 360°, keeps the other two and the zoom. More than one set of angles gives
 the same view: after the structure is turned in any other way, ``y`` is shown between -90° and 90°. With
-``y`` at either of these, as when looking along the x axis, ``x`` and ``z`` both turn the structure on the
-page; the arrows turn it any way from there.
+``y`` at either of these, as when looking along the x axis, the ``x`` and ``z`` angles both turn the structure
+on the page; the ``Turn by`` arrows turn it any way from there.
+
+The ``Turn by`` arrows turn about axes that move with the structure, not the page's, so a step
+about ``y`` or ``z`` can change all three angles. While ``y`` is between -90° and 90°, a step about ``x``
+changes the ``x`` angle alone.
 
 The boundary
 ------------

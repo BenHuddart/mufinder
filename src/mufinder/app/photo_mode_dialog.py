@@ -61,8 +61,7 @@ from mufinder.science.photo_spins import spin_groups
 from mufinder.science.photo_scene import (
     at_angles,
     looking_along,
-    rolled,
-    turned,
+    turned_about,
     view_angles,
 )
 from mufinder.services.photo_editing import PhotoEditor
@@ -211,45 +210,8 @@ class PhotoModeDialog(StructureViewerDialog):
             widest="90.0",
         )
         self._turns = [
-            self._turn_button(name, tooltip, role, turn)
-            for name, tooltip, role, turn in (
-                (
-                    "Turn left",
-                    "Turn the side facing you to the left.",
-                    "chevron_left",
-                    lambda camera, step: turned(camera, -step, 0.0),
-                ),
-                (
-                    "Turn right",
-                    "Turn the side facing you to the right.",
-                    "chevron_right",
-                    lambda camera, step: turned(camera, step, 0.0),
-                ),
-                (
-                    "Turn up",
-                    "Turn the side facing you upwards.",
-                    "chevron_up",
-                    lambda camera, step: turned(camera, 0.0, step),
-                ),
-                (
-                    "Turn down",
-                    "Turn the side facing you downwards.",
-                    "chevron_down",
-                    lambda camera, step: turned(camera, 0.0, -step),
-                ),
-                (
-                    "Roll anticlockwise",
-                    "Turn the structure anticlockwise on the page.",
-                    "rotate_anticlockwise",
-                    rolled,
-                ),
-                (
-                    "Roll clockwise",
-                    "Turn the structure clockwise on the page.",
-                    "rotate_clockwise",
-                    lambda camera, step: rolled(camera, -step),
-                ),
-            )
+            (self._turn_button(axis, name, 1), self._turn_button(axis, name, -1))
+            for axis, name in enumerate("xyz")
         ]
 
         self._width = self._number_field(
@@ -351,7 +313,10 @@ class PhotoModeDialog(StructureViewerDialog):
         for name, field in zip("xyz", self._angle_fields, strict=True):
             angles += [QLabel(name), field]
         above.addWidget(self._group(*angles, QLabel("°")))
-        above.addWidget(self._group(QLabel("Turn by"), self._turn_step, QLabel("°"), *self._turns))
+        turns: list[QWidget] = [QLabel("Turn by"), self._turn_step, QLabel("° about")]
+        for name, buttons in zip("xyz", self._turns, strict=True):
+            turns += [QLabel(name), *buttons]
+        above.addWidget(self._group(*turns))
         key = QKeySequence(Qt.KeyboardModifier.ControlModifier).toString(
             QKeySequence.SequenceFormat.NativeText
         )
@@ -435,22 +400,21 @@ class PhotoModeDialog(StructureViewerDialog):
         button.clicked.connect(lambda: self._canvas.look(looking_along(self._editor.scene, axis)))
         return button
 
-    def _turn_button(
-        self,
-        name: str,
-        tooltip: str,
-        icon_role: str,
-        turn: Callable[[PhotoCamera, float], PhotoCamera],
-    ) -> QPushButton:
-        """A button that turns the view by the step, again and again while it is held."""
+    def _turn_button(self, axis: int, name: str, sign: int) -> QPushButton:
+        """A button that turns the structure by the step, again and again while it is held."""
 
         def act() -> None:
             self._finish_typing()
-            self._canvas.set_camera(turn(self._canvas.camera, self._turn_step.value()))
+            step = sign * self._turn_step.value()
+            self._canvas.set_camera(turned_about(self._canvas.camera, axis, step))
 
-        button = _button("", tooltip)
-        button.setIcon(icon(icon_role))
-        button.setAccessibleName(name)
+        way = "anticlockwise" if sign > 0 else "clockwise"
+        button = _button(
+            "",
+            f"Turn the structure {way} about its {name} axis, seen with the axis pointing at you.",
+        )
+        button.setIcon(icon(f"rotate_{way}"))
+        button.setAccessibleName(f"Turn {way} about {name}")
         button.setAutoRepeat(True)
         style_icon_button(button)
         side = self._reset.sizeHint().height()

@@ -18,8 +18,8 @@ from mufinder.science.photo_scene import (
     at_angles,
     fitted,
     looking_from,
-    rolled,
     turned,
+    turned_about,
     zoomed,
 )
 from mufinder.services.photo_sources import PhotoUpdate, SourceCheck
@@ -194,35 +194,25 @@ def test_the_view_takes_the_angles_typed_and_shows_those_it_has(dialog) -> None:
 def test_the_turn_buttons_turn_the_view_by_the_step(dialog) -> None:
     canvas = dialog._canvas
     camera = canvas.camera
-    dialog._turns[1].click()
-    camera = turned(camera, 1.0, 0.0)
+    dialog._turns[1][0].click()
+    camera = turned_about(camera, 1, 1.0)
     assert canvas.camera == camera
 
     _type(dialog._turn_step, "0.5")
-    for button, turn in zip(
-        dialog._turns,
-        (
-            lambda c: turned(c, -0.5, 0.0),
-            lambda c: turned(c, 0.5, 0.0),
-            lambda c: turned(c, 0.0, 0.5),
-            lambda c: turned(c, 0.0, -0.5),
-            lambda c: rolled(c, 0.5),
-            lambda c: rolled(c, -0.5),
-        ),
-        strict=True,
-    ):
-        shown = _angles(dialog)
-        button.click()
-        camera = turn(camera)
-        assert canvas.camera == camera, button.accessibleName()
-        assert _angles(dialog) != shown
+    for axis, buttons in enumerate(dialog._turns):
+        for button, step in zip(buttons, (0.5, -0.5), strict=True):
+            shown = _angles(dialog)
+            button.click()
+            camera = turned_about(camera, axis, step)
+            assert canvas.camera == camera, button.accessibleName()
+            assert _angles(dialog) != shown
 
     # A click that leaves the focus in a field, as on macOS, still counts what is typed there.
-    field = dialog._angle_fields[2]
+    field = dialog._angle_fields[0]
     field.setFocus()
     field.selectAll()
     QTest.keyClicks(field, "40")
-    dialog._turns[4].click()
+    dialog._turns[0][0].click()
     assert field.text() == "40.5"
 
 

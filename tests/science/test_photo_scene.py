@@ -30,8 +30,8 @@ from mufinder.science.photo_scene import (
     looking_from,
     moved,
     picked,
-    rolled,
     turned,
+    turned_about,
     view_angles,
     view_axes,
     zoomed,
@@ -281,14 +281,26 @@ def test_turning_carries_the_near_side_with_the_mouse() -> None:
     assert over.up == pytest.approx(camera.up)
 
 
-def test_rolling_turns_the_figure_anticlockwise_on_the_page() -> None:
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_a_turn_about_an_axis_of_the_structure_leaves_that_axis_in_place(axis) -> None:
     camera = replace(looking_from((1.0, 0.7, 0.4), (0.0, 0.0, 1.0)), focus=(1.0, 2.0, 3.0))
-    right, _up = view_axes(camera)
+    ends = np.asarray(camera.focus) + np.eye(3)
+    along, second, third = ends[axis], ends[(axis + 1) % 3], ends[(axis + 2) % 3]
 
-    after = rolled(camera, 30.0)
+    after = turned_about(camera, axis, 90.0)
 
-    assert _on_page(after, camera.focus + right) == pytest.approx([np.sqrt(0.75), 0.5])
-    assert (after.direction, after.focus) == (camera.direction, camera.focus)
+    # Anticlockwise from the axis's tip carries x to y, y to z and z to x.
+    assert _on_page(after, along) == pytest.approx(_on_page(camera, along))
+    assert _on_page(after, second) == pytest.approx(_on_page(camera, third))
+    assert _on_page(after, third) == pytest.approx(-_on_page(camera, second))
+    assert (after.focus, after.mm_per_ang) == (camera.focus, camera.mm_per_ang)
+
+
+def test_a_turn_about_x_adds_to_the_x_angle_alone() -> None:
+    before = at_angles(
+        PhotoCamera((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 1.0), (10, 20, 30)
+    )
+    assert view_angles(turned_about(before, 0, 5.0)) == pytest.approx((15.0, 20.0, 30.0))
 
 
 @pytest.mark.parametrize(

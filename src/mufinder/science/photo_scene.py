@@ -492,13 +492,17 @@ def turned(camera: PhotoCamera, right_deg: float, up_deg: float) -> PhotoCamera:
     return replace(camera, direction=turned_view.direction, up=turned_view.up)
 
 
-def rolled(camera: PhotoCamera, anticlockwise_deg: float) -> PhotoCamera:
-    """``camera`` after the structure is turned anticlockwise on the page about its focus."""
+def turned_about(camera: PhotoCamera, axis: int, angle_deg: float) -> PhotoCamera:
+    """``camera`` after the structure is turned about its own Cartesian ``axis``.
 
-    right, up = view_axes(camera)
-    angle = math.radians(anticlockwise_deg)
-    rolled_view = looking_from(camera.direction, up * math.cos(angle) + right * math.sin(angle))
-    return replace(camera, up=rolled_view.up)
+    The line turned about passes through the focus. The structure turns anticlockwise seen
+    from the axis's tip.
+    """
+
+    # To the structure, the reader goes round the axis the other way.
+    around = Rotation.from_euler("xyz"[axis], -angle_deg, degrees=True)
+    view = looking_from(around.apply(camera.direction), around.apply(camera.up))
+    return replace(camera, direction=view.direction, up=view.up)
 
 
 def at_angles(camera: PhotoCamera, angles_deg: Vector) -> PhotoCamera:

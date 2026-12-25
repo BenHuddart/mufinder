@@ -2438,6 +2438,14 @@ parameter dialog. It was not persisted, so projects need no migration.
   ``mufinder.app``): use ``ParameterDialog`` (``mufinder.app.param_dialog``,
   also exported from ``mufinder.app``).
 
+The Photo mode helper below was removed without a deprecation period when the
+``Turn by`` arrows changed to turn the structure about its own axes, which left
+nothing in MuFinder using it. It was not persisted, so projects need no migration.
+
+- ``rolled`` (``mufinder.science.photo_scene``): call ``turned_about`` to turn
+  the structure about one of its own Cartesian axes. A turn on the page has no
+  replacement of its own; ``at_angles`` gives any orientation.
+
 The Quantum Corrections phonon-method helpers below were removed without a
 deprecation period when the workflow moved to finite displacement only. Keeping
 them would keep the retired DFPT and linear-response choice in the API, and no
