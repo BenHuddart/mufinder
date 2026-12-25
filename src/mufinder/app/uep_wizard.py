@@ -77,6 +77,7 @@ from mufinder.app.plot_canvas import create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     DEFAULT_UEP_ISOSURFACE_COLOR,
+    SPACING,
     MuFinderPalette,
     adjust_font_size,
     card_margins,
@@ -87,19 +88,23 @@ from mufinder.app.theme import (
     form_spacing,
     is_theme_change_event,
     page_margins,
+    scaled_to_text,
+    set_option_card_state,
     set_progress_bar_state,
+    style_field_heading,
     style_hint_text,
+    style_icon_button,
+    style_option_card,
     style_plot_axes,
     style_section_subtitle,
     style_section_title,
     style_slider,
+    style_subsection_title,
+    style_tab_widget,
     style_transparent_surface,
     style_warning_text,
-    uep_analysis_tabs_stylesheet,
     uep_color_button_stylesheet,
     uep_color_swatch_stylesheet,
-    uep_isosurface_layer_button_stylesheet,
-    uep_slice_plane_dialog_stylesheet,
     use_square_top_table_corners,
 )
 from mufinder.app.table_keyboard import keep_tab_on_chosen_option, set_screen_tab_order
@@ -412,10 +417,9 @@ class _TripleInput(QWidget):
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
-        self.setObjectName("slicePlaneTripleInput")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(form_spacing())
         self._x = DecimalLineEdit(self)
         self._y = DecimalLineEdit(self)
         self._z = DecimalLineEdit(self)
@@ -763,7 +767,6 @@ class _AddSlicePlaneDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Add slice plane")
-        self.resize(660, 470)
         self._selected_positions_ang = [
             tuple(float(value) for value in point) for point in selected_positions_ang
         ]
@@ -791,11 +794,10 @@ class _AddSlicePlaneDialog(QDialog):
             else (0.0, 0.0, 1.0)
         )
         self._method_rows: list[tuple[QRadioButton, QFrame, QLabel]] = []
-        self._apply_styles()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(14)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
 
         title = QLabel("Define slice plane", self)
         style_section_title(title)
@@ -811,7 +813,7 @@ class _AddSlicePlaneDialog(QDialog):
         summary_card = QFrame(self)
         summary_card.setObjectName("uepIsosurfaceStatusCard")
         summary_layout = QVBoxLayout(summary_card)
-        summary_layout.setContentsMargins(12, 10, 12, 10)
+        summary_layout.setContentsMargins(card_margins())
         summary_layout.setSpacing(0)
         self._summary_label = QLabel(summary_card)
         self._summary_label.setWordWrap(True)
@@ -821,8 +823,8 @@ class _AddSlicePlaneDialog(QDialog):
 
         methods_group = QGroupBox("Plane construction method", self)
         methods_layout = QVBoxLayout(methods_group)
-        methods_layout.setContentsMargins(14, 12, 14, 12)
-        methods_layout.setSpacing(10)
+        methods_layout.setContentsMargins(card_margins())
+        methods_layout.setSpacing(form_spacing())
         self._method_group = QButtonGroup(self)
         self._point_normal = QRadioButton("Point + normal", methods_group)
         self._three_atoms = QRadioButton("Three atoms", methods_group)
@@ -852,8 +854,8 @@ class _AddSlicePlaneDialog(QDialog):
 
         geometry_group = QGroupBox("Point + normal", self)
         geometry_layout = QVBoxLayout(geometry_group)
-        geometry_layout.setContentsMargins(14, 12, 14, 12)
-        geometry_layout.setSpacing(12)
+        geometry_layout.setContentsMargins(card_margins())
+        geometry_layout.setSpacing(SPACING.md)
         self._anchor_input = _TripleInput(
             label_x="u",
             label_y="v",
@@ -904,22 +906,24 @@ class _AddSlicePlaneDialog(QDialog):
 
         self._point_normal.toggled.connect(self._refresh_point_normal_editor_state)
         self._refresh_enabled_methods()
+        # The wrapped texts need more height at this width than the minimum size reports.
+        width = 660
+        self.resize(width, layout.heightForWidth(width))
 
     def _build_method_card(self, button: QRadioButton, hint: QLabel, parent: QWidget) -> QFrame:
         card = QFrame(parent)
-        card.setObjectName("slicePlaneMethodCard")
-        card.setProperty("selected", False)
-        card.setProperty("unavailable", False)
+        style_option_card(card)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 14, 12, 14)
-        card_layout.setSpacing(6)
-        card.setMinimumHeight(96)
+        card_layout.setContentsMargins(card_margins())
+        card_layout.setSpacing(SPACING.xs)
+        card.setMinimumHeight(scaled_to_text(72))
         button.setParent(card)
         hint.setParent(card)
         hint.setWordWrap(True)
         style_hint_text(hint)
         card_layout.addWidget(button)
         card_layout.addWidget(hint)
+        card_layout.addStretch(1)
         self._method_rows.append((button, card, hint))
         return card
 
@@ -927,24 +931,19 @@ class _AddSlicePlaneDialog(QDialog):
         self, *, title: str, helper: str, input_widget: QWidget, parent: QWidget
     ) -> QWidget:
         block = QWidget(parent)
-        block.setObjectName("slicePlaneGeometryBlock")
         style_transparent_surface(block)
         block_layout = QVBoxLayout(block)
         block_layout.setContentsMargins(0, 0, 0, 0)
-        block_layout.setSpacing(6)
+        block_layout.setSpacing(SPACING.xs)
         heading = QLabel(title, block)
-        heading.setObjectName("slicePlaneFieldHeading")
+        style_field_heading(heading)
         helper_label = QLabel(helper, block)
         helper_label.setWordWrap(True)
-        helper_label.setObjectName("slicePlaneFieldHint")
         style_hint_text(helper_label)
         block_layout.addWidget(heading)
         block_layout.addWidget(helper_label)
         block_layout.addWidget(input_widget)
         return block
-
-    def _apply_styles(self) -> None:
-        self.setStyleSheet(uep_slice_plane_dialog_stylesheet())
 
     def _refresh_enabled_methods(self) -> None:
         selection_count = len(self._selected_positions_ang)
@@ -990,13 +989,10 @@ class _AddSlicePlaneDialog(QDialog):
 
     def _refresh_method_card_styles(self, *_args) -> None:
         for button, card, hint in self._method_rows:
-            card.setProperty("selected", button.isChecked())
-            card.setProperty("unavailable", not button.isEnabled())
+            set_option_card_state(
+                card, selected=button.isChecked(), unavailable=not button.isEnabled()
+            )
             hint.setEnabled(button.isEnabled())
-            style = card.style()
-            style.unpolish(card)
-            style.polish(card)
-            card.update()
 
     def _accept_plane(self) -> None:
         try:
@@ -1069,8 +1065,8 @@ class _EditSlicePlaneDialog(QDialog):
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
         header = QLabel(f"Plane {plane_number}", self)
         style_section_title(header)
         layout.addWidget(header)
@@ -1085,8 +1081,8 @@ class _EditSlicePlaneDialog(QDialog):
 
         geometry_group = QGroupBox("Point + normal", self)
         geometry_layout = QVBoxLayout(geometry_group)
-        geometry_layout.setContentsMargins(14, 12, 14, 12)
-        geometry_layout.setSpacing(12)
+        geometry_layout.setContentsMargins(card_margins())
+        geometry_layout.setSpacing(SPACING.md)
         self._anchor = _TripleInput(
             label_x="u",
             label_y="v",
@@ -1110,13 +1106,12 @@ class _EditSlicePlaneDialog(QDialog):
         )
         self._normal.set_values(normal_components)
         anchor_block = QWidget(geometry_group)
-        anchor_block.setObjectName("slicePlaneGeometryBlock")
         style_transparent_surface(anchor_block)
         anchor_layout = QVBoxLayout(anchor_block)
         anchor_layout.setContentsMargins(0, 0, 0, 0)
-        anchor_layout.setSpacing(6)
+        anchor_layout.setSpacing(SPACING.xs)
         anchor_heading = QLabel("Anchor", anchor_block)
-        anchor_heading.setObjectName("slicePlaneFieldHeading")
+        style_field_heading(anchor_heading)
         anchor_hint = QLabel(
             "Specify the plane anchor in fractional coordinates along a, b, and c.", anchor_block
         )
@@ -1128,13 +1123,12 @@ class _EditSlicePlaneDialog(QDialog):
         geometry_layout.addWidget(anchor_block)
 
         normal_block = QWidget(geometry_group)
-        normal_block.setObjectName("slicePlaneGeometryBlock")
         style_transparent_surface(normal_block)
         normal_layout = QVBoxLayout(normal_block)
         normal_layout.setContentsMargins(0, 0, 0, 0)
-        normal_layout.setSpacing(6)
+        normal_layout.setSpacing(SPACING.xs)
         normal_heading = QLabel("Normal", normal_block)
-        normal_heading.setObjectName("slicePlaneFieldHeading")
+        style_field_heading(normal_heading)
         normal_hint = QLabel(
             "Specify the crystallographic plane normal using Miller indices (h, k, l).",
             normal_block,
@@ -1205,8 +1199,8 @@ class _ManageViewerMuonsDialog(QDialog):
         self._updating_tables = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
 
         heading = QLabel(title, self)
         style_section_title(heading)
@@ -1219,8 +1213,8 @@ class _ManageViewerMuonsDialog(QDialog):
 
         custom_group = QGroupBox("Add custom muon", self)
         custom_layout = QHBoxLayout(custom_group)
-        custom_layout.setContentsMargins(14, 12, 14, 12)
-        custom_layout.setSpacing(10)
+        custom_layout.setContentsMargins(card_margins())
+        custom_layout.setSpacing(form_spacing())
         custom_caption = QLabel("Fractional coordinates", custom_group)
         custom_caption.setMinimumWidth(136)
         self._custom_fractional_input = _TripleInput(parent=custom_group)
@@ -1234,12 +1228,12 @@ class _ManageViewerMuonsDialog(QDialog):
 
         tables_row = QHBoxLayout()
         tables_row.setContentsMargins(0, 0, 0, 0)
-        tables_row.setSpacing(12)
+        tables_row.setSpacing(SPACING.md)
 
         candidate_group = QGroupBox("Batch-search sites", self)
         candidate_layout = QVBoxLayout(candidate_group)
-        candidate_layout.setContentsMargins(12, 12, 12, 12)
-        candidate_layout.setSpacing(8)
+        candidate_layout.setContentsMargins(card_margins())
+        candidate_layout.setSpacing(form_spacing())
         self._candidate_table = QTreeWidget(candidate_group)
         self._candidate_table.setColumnCount(len(_VIEWER_MUON_CANDIDATE_HEADERS))
         self._candidate_table.setHeaderLabels(_VIEWER_MUON_CANDIDATE_HEADERS)
@@ -1253,7 +1247,7 @@ class _ManageViewerMuonsDialog(QDialog):
         candidate_layout.addWidget(self._candidate_table, 1)
         candidate_actions_row = QHBoxLayout()
         candidate_actions_row.setContentsMargins(0, 0, 0, 0)
-        candidate_actions_row.setSpacing(8)
+        candidate_actions_row.setSpacing(form_spacing())
         self._include_isosurfaces = QCheckBox("Include isosurface at total energy", candidate_group)
         candidate_actions_row.addWidget(self._include_isosurfaces, 0, Qt.AlignmentFlag.AlignLeft)
         candidate_actions_row.addStretch(1)
@@ -1265,8 +1259,8 @@ class _ManageViewerMuonsDialog(QDialog):
 
         current_group = QGroupBox("Muons in viewer", self)
         current_layout = QVBoxLayout(current_group)
-        current_layout.setContentsMargins(12, 12, 12, 12)
-        current_layout.setSpacing(8)
+        current_layout.setContentsMargins(card_margins())
+        current_layout.setSpacing(form_spacing())
         self._cell_note = QLabel(
             "Start rows are in the input structure's cell, Custom rows in the job's cell.",
             current_group,
@@ -1903,13 +1897,12 @@ class UepAnalysisDialog(QDialog):
 
         gw_factor_row = self._build_gw_factor_row()
         self._tabs = QTabWidget(self)
-        self._tabs.setObjectName("uepAnalysisTabs")
+        style_tab_widget(self._tabs, window_background=True)
         self._potential_tab = QWidget(self)
         self._batch_tab = self._build_batch_tab()
         self._tabs.addTab(self._batch_tab, "Batch search")
         self._tabs.addTab(self._potential_tab, "Potential")
         self._tabs.currentChanged.connect(self._on_analysis_tab_changed)
-        self._apply_tab_branding()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1924,7 +1917,7 @@ class UepAnalysisDialog(QDialog):
         self._drawn_palette: MuFinderPalette = current_palette()
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
-        """Refresh palette-derived stylesheets, colorbar and batch overlays on theme switch."""
+        """Refresh the isosurface tabs, colorbar and batch overlays on theme switch."""
 
         super().changeEvent(event)
         if not is_theme_change_event(event) or not hasattr(self, "_drawn_palette"):
@@ -1935,9 +1928,7 @@ class UepAnalysisDialog(QDialog):
         if palette == self._drawn_palette:
             return
         self._drawn_palette = palette
-        self._apply_tab_branding()
         if self._potential_tab_built:
-            self._apply_isosurface_layer_button_style()
             if self._isosurface_layer_tabs is not None:
                 self._isosurface_layer_tabs.update()
             self._refresh_slice_colorbar()
@@ -1960,16 +1951,6 @@ class UepAnalysisDialog(QDialog):
             except (TypeError, ValueError):
                 pass
         return 5.0
-
-    def _apply_tab_branding(self) -> None:
-        self._tabs.setStyleSheet(uep_analysis_tabs_stylesheet())
-
-    def _apply_isosurface_layer_button_style(self) -> None:
-        if not self._potential_tab_built:
-            return
-        layer_button_style = uep_isosurface_layer_button_stylesheet()
-        self._isosurface_add_button.setStyleSheet(layer_button_style)
-        self._isosurface_delete_button.setStyleSheet(layer_button_style)
 
     def _disable_default_dialog_buttons(self) -> None:
         for button in self.findChildren(QPushButton):
@@ -2036,8 +2017,8 @@ class UepAnalysisDialog(QDialog):
         self._slice_colorbar_canvas.setFixedHeight(84)
 
         layout = QHBoxLayout(tab)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
 
         self._potential_viewer = AtomicStructureViewer(tab)
         self._potential_viewer.setMinimumSize(320, 320)
@@ -2086,7 +2067,6 @@ class UepAnalysisDialog(QDialog):
         self._restoring_state = True
         try:
             self._disable_default_dialog_buttons()
-            self._apply_isosurface_layer_button_style()
             if self._potential_grid_cache is not None:
                 bounds = self._isosurface_level_bounds()
                 if bounds is not None:
@@ -2118,9 +2098,9 @@ class UepAnalysisDialog(QDialog):
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(8)
+        header_row.setSpacing(form_spacing())
         title = QLabel("Isosurface level", card)
-        title.setObjectName("uepIsosurfacePanelTitle")
+        style_subsection_title(title)
         title.setToolTip(_POTENTIAL_LEVEL_TOOLTIP)
         header_row.addWidget(title)
         header_row.addStretch(1)
@@ -2132,7 +2112,7 @@ class UepAnalysisDialog(QDialog):
         header_row.addWidget(self._isosurface_layer_tabs, 0, Qt.AlignmentFlag.AlignRight)
 
         self._isosurface_delete_button = QPushButton(icon("subtract"), "", card)
-        self._isosurface_delete_button.setObjectName("uepIsosurfaceLayerButton")
+        style_icon_button(self._isosurface_delete_button)
         self._isosurface_delete_button.setAccessibleName("Remove isosurface")
         self._isosurface_delete_button.setToolTip("Remove this isosurface.")
         self._isosurface_delete_button.setFixedSize(26, 26)
@@ -2140,15 +2120,13 @@ class UepAnalysisDialog(QDialog):
         header_row.addWidget(self._isosurface_delete_button, 0, Qt.AlignmentFlag.AlignRight)
 
         self._isosurface_add_button = QPushButton(icon("add"), "", card)
-        self._isosurface_add_button.setObjectName("uepIsosurfaceLayerButton")
+        style_icon_button(self._isosurface_add_button)
         self._isosurface_add_button.setAccessibleName("Add isosurface")
         self._isosurface_add_button.setToolTip("Add an isosurface.")
         self._isosurface_add_button.setFixedSize(26, 26)
         self._isosurface_add_button.clicked.connect(self._add_isosurface_layer)
         header_row.addWidget(self._isosurface_add_button, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(header_row)
-
-        self._apply_isosurface_layer_button_style()
 
         self._isosurface_slider = QSlider(Qt.Orientation.Horizontal, card)
         style_slider(self._isosurface_slider)
@@ -2190,7 +2168,7 @@ class UepAnalysisDialog(QDialog):
         self._isosurface_color_button.setFixedSize(52, 32)
         value_row = QHBoxLayout()
         value_row.setContentsMargins(0, 0, 0, 0)
-        value_row.setSpacing(8)
+        value_row.setSpacing(form_spacing())
         level_label = QLabel("eV above minimum", card)
         level_label.setObjectName("uepIsosurfaceMinorLabel")
         level_label.setToolTip(_POTENTIAL_LEVEL_TOOLTIP)
@@ -2203,7 +2181,7 @@ class UepAnalysisDialog(QDialog):
         style_transparent_surface(self._isosurface_legend_entries)
         self._isosurface_legend_entries_layout = QVBoxLayout(self._isosurface_legend_entries)
         self._isosurface_legend_entries_layout.setContentsMargins(0, 0, 0, 0)
-        self._isosurface_legend_entries_layout.setSpacing(5)
+        self._isosurface_legend_entries_layout.setSpacing(SPACING.xs)
         layout.addWidget(self._isosurface_legend_entries)
 
         self._update_isosurface_color_button()
@@ -2218,7 +2196,7 @@ class UepAnalysisDialog(QDialog):
         layout.setSpacing(form_spacing())
 
         title = QLabel("Slice planes", card)
-        title.setObjectName("uepIsosurfacePanelTitle")
+        style_subsection_title(title)
         layout.addWidget(title)
 
         self._slice_plane_list = QListWidget(card)
@@ -2237,7 +2215,7 @@ class UepAnalysisDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
+        actions.setSpacing(form_spacing())
         self._slice_add_plane_button = QPushButton("Add plane…", card)
         self._slice_add_plane_button.clicked.connect(self._open_add_slice_plane_dialog)
         self._slice_edit_plane_button = QPushButton("Edit…", card)
@@ -2259,7 +2237,7 @@ class UepAnalysisDialog(QDialog):
         layout.setSpacing(form_spacing())
 
         title = QLabel("Slice saturation", card)
-        title.setObjectName("uepIsosurfacePanelTitle")
+        style_subsection_title(title)
         title.setToolTip(
             "The colour window of every slice plane, in eV above the minimum of the potential grid. "
             "Only the colours change."
@@ -2276,7 +2254,7 @@ class UepAnalysisDialog(QDialog):
 
         value_row = QHBoxLayout()
         value_row.setContentsMargins(0, 0, 0, 0)
-        value_row.setSpacing(8)
+        value_row.setSpacing(form_spacing())
         self._slice_min_input = DecimalLineEdit(card)
         self._slice_max_input = DecimalLineEdit(card)
         self._slice_min_input.setAccessibleName("Slice saturation minimum above the minimum in eV")
@@ -2307,13 +2285,13 @@ class UepAnalysisDialog(QDialog):
         layout.setContentsMargins(card_margins())
         layout.setSpacing(form_spacing())
         title = QLabel("Muons", card)
-        title.setObjectName("uepIsosurfaceLegendTitle")
+        style_subsection_title(title)
         layout.addWidget(title)
         self._viewer_muon_legend_entries = QWidget(card)
         style_transparent_surface(self._viewer_muon_legend_entries)
         self._viewer_muon_legend_entries_layout = QVBoxLayout(self._viewer_muon_legend_entries)
         self._viewer_muon_legend_entries_layout.setContentsMargins(0, 0, 0, 0)
-        self._viewer_muon_legend_entries_layout.setSpacing(5)
+        self._viewer_muon_legend_entries_layout.setSpacing(SPACING.xs)
         layout.addWidget(self._viewer_muon_legend_entries)
         self._manage_muons_button = QPushButton("Add / remove muon", card)
         self._manage_muons_button.clicked.connect(self._open_viewer_muon_dialog)
@@ -2323,14 +2301,14 @@ class UepAnalysisDialog(QDialog):
     def _build_batch_tab(self) -> QWidget:
         tab = QWidget(self)
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(6, 2, 6, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
 
         controls = QWidget(tab)
         controls.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(8)
+        controls_layout.setSpacing(form_spacing())
 
         title = QLabel("Random-start batch search", controls)
         style_section_title(title)
@@ -2427,7 +2405,7 @@ class UepAnalysisDialog(QDialog):
         log_layout.setContentsMargins(card_margins())
         log_layout.setSpacing(form_spacing())
         log_title = QLabel("Search log", log_card)
-        log_title.setObjectName("uepIsosurfaceLegendTitle")
+        style_subsection_title(log_title)
         self._batch_summary = QTextEdit(log_card)
         self._batch_summary.setAccessibleName("Search log")
         self._batch_summary.setReadOnly(True)
@@ -2447,7 +2425,7 @@ class UepAnalysisDialog(QDialog):
         results_panel = QWidget(tab)
         results_layout = QVBoxLayout(results_panel)
         results_layout.setContentsMargins(0, 0, 0, 0)
-        results_layout.setSpacing(8)
+        results_layout.setSpacing(form_spacing())
         self._batch_table = QTreeWidget(tab)
         self._batch_table.setColumnCount(8)
         self._batch_table.setHeaderLabels(_BATCH_TABLE_HEADERS)
@@ -3804,7 +3782,7 @@ class UepAnalysisDialog(QDialog):
             style_transparent_surface(row)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(8)
+            row_layout.setSpacing(form_spacing())
 
             swatch = _IsosurfaceLegendSwatch(row)
             swatch.set_color(self._viewer_muon_color(entry))
@@ -4097,7 +4075,7 @@ class UepAnalysisDialog(QDialog):
             style_transparent_surface(row)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(8)
+            row_layout.setSpacing(form_spacing())
 
             checkbox = QCheckBox(row)
             checkbox.toggled.connect(

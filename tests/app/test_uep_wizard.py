@@ -322,6 +322,12 @@ class TestUepWizardDialogSlicePlanesAndMuons:
 
         assert dialog._point_normal.isEnabled() is True
         assert dialog._point_normal.isChecked() is True
+        # The application stylesheet draws the dialog, so its radio buttons and
+        # default button match every other dialog's.
+        assert dialog.styleSheet() == ""
+        assert [card.objectName() for _button, card, _hint in dialog._method_rows] == [
+            "mufinderOptionCard"
+        ] * 3
         assert dialog._anchor_input.values() == pytest.approx((0.0, 0.0, 0.0))
         assert "manually specifying the anchor" in dialog._summary_label.text()
 
@@ -537,12 +543,10 @@ class TestUepWizardDialogSlicePlanesAndMuons:
         dialog = _si2_dialog()
 
         labels = [dialog._tabs.tabText(index) for index in range(dialog._tabs.count())]
-        palette = current_palette()
 
         assert labels == ["Batch search", "Potential"]
-        assert dialog._tabs.objectName() == "uepAnalysisTabs"
-        assert palette.accent in dialog._tabs.styleSheet()
-        assert palette.bg_surface in dialog._tabs.styleSheet()
+        assert dialog._tabs.objectName() == "mufinderTabs"
+        assert dialog._tabs.styleSheet() == ""
         assert dialog._potential_tab_built is False
         assert dialog._potential_viewer is None
         assert dialog.findChildren(AtomicStructureViewer) == [dialog._batch_viewer]
@@ -1290,8 +1294,6 @@ class TestUepWizardDialogSlicePlanesAndMuons:
         assert dialog._batch_table.indentation() == 10
         assert dialog._batch_table.property("squareTopCorners") == "true"
         assert dialog._batch_table.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOn
-        assert dialog._tabs.styleSheet().count("margin-top: 0px;") == 1
-        assert dialog._batch_tab.layout().contentsMargins().top() == 2
         dialog.close()
 
     def test_uep_wizard_batch_search_starts_worker_thread_and_shows_busy_progress(
@@ -4661,17 +4663,12 @@ class TestUepWizardPersistenceWorkersAndVisibility:
         qapp.processEvents()
 
         try:
-            # While Potential is still unbuilt: tab stylesheet tracks theme switches without building it.
+            # While Potential is still unbuilt, a theme switch does not build it.
             for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
                 theme_module.apply_theme(qapp, mode)
                 qapp.processEvents()
-                palette = current_palette()
                 assert dialog._potential_tab_built is False
                 assert dialog._potential_viewer is None
-                tab_sheet = dialog._tabs.styleSheet()
-                assert palette.bg_surface in tab_sheet
-                assert palette.border in tab_sheet
-                assert palette.accent in tab_sheet
 
             # Batch search tab visible with a selected site: overlay recolours and viewer rebuilds once.
             dialog._batch_count.setValue(3)
@@ -4704,21 +4701,13 @@ class TestUepWizardPersistenceWorkersAndVisibility:
                     dialog._batch_viewer._point_overlay_specs[0].colors[0], expected_rgb
                 )
 
-            # Switch to Potential tab and verify colorbar + layer button styles match the active theme.
+            # Switch to Potential tab and verify the colorbar matches the active theme.
             dialog._tabs.setCurrentWidget(dialog._potential_tab)
             qapp.processEvents()
             palette = current_palette()
             assert (
                 to_hex(dialog._slice_colorbar_figure.get_facecolor()) == palette.bg_surface.lower()
             )
-            for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
-                sheet = button.styleSheet()
-                assert "border: 1px solid rgba(0, 0, 0, 0.14);" in sheet
-                assert palette.bg_surface_alt in sheet
-                assert palette.text_primary in sheet
-                assert palette.accent in sheet
-                assert palette.text_disabled in sheet
-                assert palette.bg_surface in sheet
 
             # Add a slice plane through the dialog's Add plane… flow.
             plane = _slice_plane_for_dialog(dialog)
@@ -4922,11 +4911,6 @@ class TestUepWizardPersistenceWorkersAndVisibility:
                 to_hex(dialog._slice_colorbar_figure.get_facecolor())
                 == dark_palette.bg_surface.lower()
             )
-            for button in (dialog._isosurface_add_button, dialog._isosurface_delete_button):
-                sheet = button.styleSheet()
-                assert dark_palette.bg_surface_alt in sheet
-                assert dark_palette.text_primary in sheet
-                assert dark_palette.accent in sheet
         finally:
             dialog.close()
 

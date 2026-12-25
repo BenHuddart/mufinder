@@ -936,14 +936,6 @@ def test_a_line_edits_clear_button_is_the_familys_cross(restore_app_theme) -> No
     assert clear.icon().pixmap(size, 1.0).toImage() == icon("remove").pixmap(size, 1.0).toImage()
 
 
-def test_feature_dialog_stylesheet_emphasises_radio_buttons_on_request(qapp) -> None:
-    plain = theme_module.feature_dialog_stylesheet()
-    emphasised = theme_module.feature_dialog_stylesheet(emphasised_radio_buttons=True)
-
-    assert "font-weight: 600;" not in plain.split("QRadioButton {")[1].split("}")[0]
-    assert "font-weight: 600;" in emphasised.split("QRadioButton {")[-1].split("}")[0]
-
-
 def test_nuclear_direction_inputs_follow_the_theme(qapp) -> None:
     previous_sheet = qapp.styleSheet()
     try:
@@ -1330,9 +1322,7 @@ def _stylesheet_rules(stylesheet: str) -> list[tuple[str, str]]:
 def _every_stylesheet() -> list[str]:
     return [
         theme_module._build_stylesheet(theme_module.light_palette()),
-        theme_module.feature_dialog_stylesheet(
-            include_scroll_area=True, emphasised_radio_buttons=True
-        ),
+        theme_module.feature_dialog_stylesheet(include_scroll_area=True),
         theme_module.clustering_toolbar_stylesheet(),
     ]
 
@@ -2745,19 +2735,7 @@ def test_is_theme_change_event_matches_palette_and_style_events() -> None:
     assert theme_module.is_theme_change_event(None) is False
 
 
-def test_uep_theme_helpers_follow_current_palette_and_swatch_contrast(restore_app_theme) -> None:
-    qapp = restore_app_theme
-    for mode in (theme_module.THEME_LIGHT, theme_module.THEME_DARK):
-        theme_module.apply_theme(qapp, mode)
-        palette = theme_module.current_palette()
-        tabs = theme_module.uep_analysis_tabs_stylesheet()
-        buttons = theme_module.uep_isosurface_layer_button_stylesheet()
-        slice_dialog = theme_module.uep_slice_plane_dialog_stylesheet()
-        for sheet in (tabs, buttons, slice_dialog):
-            assert palette.bg_surface in sheet
-            assert palette.bg_surface_alt in sheet
-            assert palette.accent in sheet
-
+def test_uep_isosurface_colours_and_swatch_contrast() -> None:
     assert theme_module.DEFAULT_UEP_ISOSURFACE_COLOR == "#dc2626"
     assert theme_module.contrasting_swatch_text_color(QColor("#dc2626")) == QColor("#ffffff")
     assert theme_module.contrasting_swatch_text_color(QColor("#f5e6a3")) == QColor("#1f1a17")
