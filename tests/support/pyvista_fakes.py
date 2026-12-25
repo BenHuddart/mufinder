@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 import math
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -293,6 +294,26 @@ def count_created_interactors(
     monkeypatch.setattr(_viewer_module, "_PyVistaCanvas", _PRODUCTION_CANVAS)
     monkeypatch.setattr(_viewer_module, "_pyvista_modules", lambda: (pv, _CountedInteractor))
     return created
+
+
+def held_pyvista_import(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Start a background PyVista import that ends only when the returned function is called.
+
+    The function ends the import and waits until the GUI thread has seen it end.
+    """
+
+    from mufinder.app import pyvista_import
+    from tests.support.qt import pump_until
+
+    released = threading.Event()
+    monkeypatch.setattr(pyvista_import, "_import_pyvista", lambda: released.wait(10))
+    pyvista_import.start_pyvista_import()
+
+    def finish() -> None:
+        released.set()
+        assert pump_until(lambda: not pyvista_import.pyvista_import_running())
+
+    return finish
 
 
 def count_scene_renders(monkeypatch: pytest.MonkeyPatch) -> Counter:

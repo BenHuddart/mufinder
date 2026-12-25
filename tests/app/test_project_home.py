@@ -18,6 +18,7 @@ from mufinder.app.atomic_structure_viewer import AtomicStructureViewer, MUON_VIE
 from mufinder.app.cell_survey_widget import (
     HIGHLIGHT_RADIUS_ANG,
     NO_HOST_TEXT,
+    LOADING_VIEWER_TEXT,
     VIEW_MINIMUM_HEIGHT,
     VIEWER_UNAVAILABLE_TEXT,
     CellSurveyWidget,
@@ -33,7 +34,11 @@ from mufinder.services.project_service import ProjectService
 from mufinder.services.project_survey import discovered_sites_layer
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 from tests.support.project_home import muon_project, pin_muon_sites
-from tests.support.pyvista_fakes import count_created_interactors, count_scene_renders
+from tests.support.pyvista_fakes import (
+    count_created_interactors,
+    count_scene_renders,
+    held_pyvista_import,
+)
 from tests.support.qt import open_and_take_focus, pump_until
 
 _POSITIVE_SITES = [
@@ -519,6 +524,42 @@ def test_a_viewer_requested_while_another_builds_its_render_window_is_created_af
     assert home.survey.placeholder_label.text() != VIEWER_UNAVAILABLE_TEXT
     assert len(created) == 2  # one for each viewer
     other.close()
+    home.close()
+
+
+@pytest.mark.parametrize("pyvista_works", [True, False])
+def test_the_card_says_the_view_is_loading_until_pyvista_is_imported(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pyvista_works: bool
+) -> None:
+    created = count_created_interactors(monkeypatch)
+    if not pyvista_works:
+        monkeypatch.setattr(viewer_module, "_pyvista_modules", lambda: (None, None))
+    finish_import = held_pyvista_import(monkeypatch)
+    home = _home(_pinned_project(tmp_path).document)
+    asked: list[object] = []
+    create_viewer = home.survey.create_viewer
+    monkeypatch.setattr(home.survey, "create_viewer", lambda: asked.append(None) or create_viewer())
+    home.show()
+    assert pump_until(lambda: bool(asked))
+    for _ in range(20):
+        qapp.processEvents()
+
+    assert home.survey.viewer is None
+    assert created == []
+    assert home.survey.placeholder_label.text() == LOADING_VIEWER_TEXT
+    assert not home.survey.placeholder_label.isHidden()
+    # Waiting costs nothing: the card does not keep repainting itself.
+    assert len(asked) <= 3
+
+    finish_import()
+
+    if pyvista_works:
+        assert pump_until(lambda: home.survey.viewer is not None)
+        assert home.survey.placeholder_label.isHidden()
+        assert len(created) == 1
+    else:
+        assert pump_until(lambda: home.survey.placeholder_label.text() == VIEWER_UNAVAILABLE_TEXT)
+        assert home.survey.viewer is None
     home.close()
 
 

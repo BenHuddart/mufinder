@@ -112,8 +112,10 @@ axes in the lower left follow the view. The caption under the view names what
 the spheres are.
 
 The view fills in just after the rest of the page appears, so opening a project
-is no slower for it. A project with no host structure shows a line asking for
-one in its place. If the 3D view cannot be started, for example on a computer
+is no slower for it. A project opened just after MuFinder starts can show
+``Loading 3D view…`` there first, while MuFinder gets its 3D graphics ready;
+the rest of the page works meanwhile. A project with no host structure shows a
+line asking for one in its place. If the 3D view cannot be started, for example on a computer
 without working OpenGL, the card says ``The 3D view is unavailable.`` and the
 rest of the page works as usual.
 

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.help_bubble import help_button
 from mufinder.app.icons import icon
+from mufinder.app.pyvista_import import call_after_pyvista_import, pyvista_import_running
 from mufinder.app.structure_meshes import (
     AXIS_TRIAD_HALF_HEIGHT,
     DIAMOND_UNIT_VERTICES,
@@ -781,6 +782,23 @@ def call_after_interactor_construction(owner: QWidget, callback: Callable[[], ob
 
     if not any(waiting is owner for waiting, _callback in _waiting_for_interactor):
         _waiting_for_interactor.append((owner, callback))
+
+
+def wait_to_build_interactor(owner: QWidget, callback: Callable[[], object]) -> bool:
+    """Return whether no interactor may be built now, and if so call ``callback`` later.
+
+    That is while PyVista is still being imported in the background, or while another
+    interactor is being built. ``callback`` must ask again, since another
+    construction may have started before it runs.
+    """
+
+    if pyvista_import_running():
+        call_after_pyvista_import(owner, callback)
+        return True
+    if interactor_construction_in_progress():
+        call_after_interactor_construction(owner, callback)
+        return True
+    return False
 
 
 def _release_waiting_for_interactor(built_in: QWidget) -> None:
@@ -1556,18 +1574,16 @@ class AtomicStructureViewer(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
-        if interactor_construction_in_progress():
-            # Sent from inside an interactor's construction (_create_qt_interactor);
-            # the viewer finishes showing once that construction returns.
-            call_after_interactor_construction(self, self._finish_deferred_show)
-            return
-        self._finish_show()
+        # A show event can come from inside an interactor's construction
+        # (_create_qt_interactor), or before PyVista is imported.
+        if not wait_to_build_interactor(self, self._finish_deferred_show):
+            self._finish_show()
 
     def _finish_deferred_show(self) -> None:
-        if interactor_construction_in_progress():
-            # Another construction started before this call ran: wait for it too.
-            call_after_interactor_construction(self, self._finish_deferred_show)
-        elif self.isVisible():
+        # Another construction may have started before this call ran: wait for it too.
+        if wait_to_build_interactor(self, self._finish_deferred_show):
+            return
+        if self.isVisible():
             self._finish_show()
 
     def _finish_show(self) -> None:

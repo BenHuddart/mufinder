@@ -35,6 +35,17 @@ def _bare_command_line(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def pyvista_imports(monkeypatch) -> list[str]:
+    """Record each start of the background PyVista import instead of running it."""
+
+    started: list[str] = []
+    monkeypatch.setattr(
+        main_module, "_start_pyvista_import", lambda: started.append("import started")
+    )
+    return started
+
+
+@pytest.fixture(autouse=True)
 def _unsized_thread_pools(monkeypatch):
     """Start every test with no thread-pool variables, and restore them afterwards."""
 
@@ -146,8 +157,8 @@ def test_run_bootstraps_qt_and_returns_exit_code(monkeypatch):
     assert created["collected_by"] is created["app"]
 
 
-def test_run_puts_dialogs_on_the_screen_tab_order_after_the_window_is_shown(monkeypatch):
-    """The hook is installed only once the splash has shown and the window is up."""
+def test_run_sets_up_dialogs_and_the_pyvista_import_after_the_window_is_shown(monkeypatch):
+    """Both start only once the splash has shown and the window is up."""
 
     events = []
     window = _FakeWindow()
@@ -159,6 +170,9 @@ def test_run_puts_dialogs_on_the_screen_tab_order_after_the_window_is_shown(monk
 
     monkeypatch.setattr(
         main_module, "_install_screen_tab_order", lambda _app: events.append("hook installed")
+    )
+    monkeypatch.setattr(
+        main_module, "_start_pyvista_import", lambda: events.append("import started")
     )
     monkeypatch.setattr(main_module, "QApplication", _FakeApp)
     monkeypatch.setattr(main_module, "_install_gui_garbage_collector", lambda _app: None)
@@ -177,7 +191,7 @@ def test_run_puts_dialogs_on_the_screen_tab_order_after_the_window_is_shown(monk
 
     assert main_module.run() == 77
 
-    assert events == ["splash shown", "window shown", "hook installed"]
+    assert events == ["splash shown", "window shown", "hook installed", "import started"]
 
 
 class _ProjectWindow(_FakeWindow):
@@ -237,14 +251,17 @@ def test_run_without_a_project_argument_opens_nothing(monkeypatch):
     assert window.calls == []
 
 
-def test_run_opens_the_project_argument_after_the_window_is_shown(monkeypatch, tmp_path):
+def test_run_opens_the_project_argument_after_the_window_is_shown(
+    monkeypatch, tmp_path, pyvista_imports
+):
     window = _ProjectWindow()
     project = tmp_path / "Example.mufinder"
 
     scheduled = _run_with_arguments(monkeypatch, [str(project), "--page", "uep"], window)
 
-    # Nothing loads until the event loop runs the deferred open.
+    # Nothing loads until the event loop runs the deferred open; PyVista is on its way.
     assert window.calls == []
+    assert pyvista_imports == ["import started"]
     assert len(scheduled) == 1
     scheduled[0]()
     assert window.calls == [("open", project, True), ("page", "uep")]
