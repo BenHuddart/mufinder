@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QPointF, QRectF, QSize, QSizeF, Qt
 from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPdfWriter
@@ -93,6 +95,11 @@ def test_the_legend_is_laid_out_down_or_across(qapp) -> None:
     for legend in (down, across):
         ink = _ink(_painted(lambda painter, legend=legend: legend.paint(painter, 5.0, 5.0)))
         assert QRectF(4.9, 4.9, legend.width + 0.2, legend.height + 0.2).contains(ink)
+
+    # Spheres of one size, the largest there are, stay apart in a column.
+    alike = tuple(replace(entry, radius=1.0, shape="sphere") for entry in entries)
+    upper, lower = (placed.sphere for placed in LegendDrawing(DrawnNotes(legend=alike))._placed)
+    assert lower.top() - upper.bottom() > 0.2 * upper.height()
 
     image = _painted(lambda painter: down.paint(painter, 0.0, 0.0))
     # The middle of the column of spheres, a little to one side of the diamond's edge.

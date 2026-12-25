@@ -41,6 +41,8 @@ _TEXT_MARGIN_MM = 0.5
 _LEGEND_SPHERE_EMS = (0.6, 0.7)
 _LEGEND_GAP_EMS = 0.45
 _LEGEND_ENTRY_GAP_EMS = 2.0
+#: Between rows, so that the largest spheres do not touch.
+_LEGEND_ROW_GAP_EMS = 0.3
 _ARROW_LINE_PT = 0.6
 _ARROW_HEAD_MM = (1.7, 1.2)
 #: How long an arrow is at first, before its label is moved.
@@ -142,7 +144,7 @@ class LegendDrawing:
             if notes.legend_across:
                 x = self.width + _LEGEND_ENTRY_GAP_EMS * em
             else:
-                y += row_height
+                y += row_height + _LEGEND_ROW_GAP_EMS * em
 
     def paint(self, painter: QPainter, left: float, top: float) -> None:
         painter.save()
