@@ -99,13 +99,13 @@ def test_plot_text_takes_the_interfaces_font_and_sizes(light_theme_at_text_scale
         assert (canvas.minimumWidth(), canvas.minimumHeight()) == (300 * growth, 200 * growth)
 
 
-def test_an_open_plot_follows_a_change_of_text_size_when_drawn_afresh(
-    designed_text_scale, monkeypatch
-) -> None:
+def test_an_open_plot_follows_a_change_of_text_size_when_drawn_afresh(designed_text_scale) -> None:
     figure, canvas = create_plot_canvas(figsize=(4.0, 3.0), minimum_size=(300, 200))
 
-    monkeypatch.setattr(theme_module, "text_scale", lambda: 1.5)
-    theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
+    # Undone at once: the fixture restores the real function before ``monkeypatch`` would.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(theme_module, "text_scale", lambda: 1.5)
+        theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
     _settle(designed_text_scale)
     axes = figure.add_subplot(111)
 

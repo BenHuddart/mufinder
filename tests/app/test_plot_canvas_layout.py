@@ -570,7 +570,7 @@ def _text_sizes_relative_to_axis_label(dialog) -> list[set[float]]:
 
 @pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
 def test_open_plot_keeps_its_text_in_proportion_when_the_text_size_changes(
-    designed_text_scale, monkeypatch, name: str
+    designed_text_scale, name: str
 ) -> None:
     dialog = PLOT_DIALOGS[name]()
     try:
@@ -579,8 +579,10 @@ def test_open_plot_keeps_its_text_in_proportion_when_the_text_size_changes(
         before = _text_sizes_relative_to_axis_label(dialog)
         assert before, f"{name} shows no plot"
 
-        monkeypatch.setattr(theme_module, "text_scale", lambda: 1.5)
-        theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
+        # Undone at once: the fixture restores the real function before ``monkeypatch`` would.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(theme_module, "text_scale", lambda: 1.5)
+            theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
         for _ in range(4):
             designed_text_scale.processEvents()
 
