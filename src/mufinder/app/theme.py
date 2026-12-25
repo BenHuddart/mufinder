@@ -4055,7 +4055,12 @@ def apply_theme(app: QApplication, mode: str) -> str:
         return resolved
 
     _CURRENT_PALETTE = dark_palette() if resolved == THEME_DARK else light_palette()
-    _CURRENT_TYPE_SCALE = desired_scale
+    if _CURRENT_TYPE_SCALE != desired_scale:
+        _CURRENT_TYPE_SCALE = desired_scale
+        # A plot already open takes the new sizes when it is next drawn afresh. Before the
+        # first plot there is nothing to refresh, and matplotlib is not loaded for it.
+        if "matplotlib" in sys.modules:
+            apply_plot_text_style()
 
     qpalette = _build_palette(_CURRENT_PALETTE)
     app.setPalette(qpalette)

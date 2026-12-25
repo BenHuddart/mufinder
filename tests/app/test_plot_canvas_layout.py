@@ -515,8 +515,11 @@ def _decoration_overflow_px(canvas: FigureCanvasQTAgg) -> dict[str, float]:
     }
 
 
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0, 1.5, 2.0], indirect=True)
 @pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
-def test_plot_dialog_keeps_axis_decorations_inside_canvas_on_small_screens(qapp, name: str) -> None:
+def test_plot_dialog_keeps_axis_decorations_inside_canvas_on_small_screens(
+    qapp, light_theme_at_text_scale, name: str
+) -> None:
     dialog = PLOT_DIALOGS[name]()
     try:
         dialog.show()

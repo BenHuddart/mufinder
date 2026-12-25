@@ -59,6 +59,9 @@ def _render_png(
                 "savefig.transparent": True,
                 "savefig.facecolor": "none",
                 "figure.facecolor": "none",
+                # One font for the whole equation, whatever the plots use.
+                "font.family": "DejaVu Sans",
+                "mathtext.fontset": "dejavusans",
             }
         ):
             _math_to_image(

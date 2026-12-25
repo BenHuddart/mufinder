@@ -212,7 +212,7 @@ class GeometryProgressDialog(QDialog):
             for index, (axis, name, value_line, tolerance_line) in enumerate(
                 self._plotted_criteria
             ):
-                style_plot_axes(axis, tick_labelsize=plot_text_sizes().caption)
+                style_plot_axes(axis)
                 value_line.set_color(_criterion_colour(name, index))
                 tolerance_line.set_color(reference_color)
         self._canvas.draw_idle()

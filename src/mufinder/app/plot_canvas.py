@@ -52,6 +52,7 @@ from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     PLOT_DPI,
     apply_plot_text_style,
+    is_theme_change_event,
     scaled_to_text,
     style_hint_text,
     style_transparent_surface,
@@ -278,7 +279,26 @@ def hover_annotations(figure: Figure) -> list[Artist]:
 
 
 class _PlotCanvas(FigureCanvasQTAgg):
-    """Qt canvas that saves its figure without the notes that follow the pointer."""
+    """Qt canvas that saves its figure without the notes that follow the pointer.
+
+    Its minimum size follows the interface's text size, since its labels do.
+    """
+
+    def __init__(self, figure: Figure, minimum_size: tuple[int, int]) -> None:
+        # Before the widget is built: building it already sends it change events.
+        self._designed_minimum_size = minimum_size
+        super().__init__(figure)
+        self._fit_minimum_size_to_text()
+
+    def _fit_minimum_size_to_text(self) -> None:
+        width, height = (scaled_to_text(side) for side in self._designed_minimum_size)
+        if (width, height) != (self.minimumWidth(), self.minimumHeight()):
+            self.setMinimumSize(width, height)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._fit_minimum_size_to_text()
 
     def print_figure(self, *args, **kwargs):
         # Every save goes through here (the toolbar's save tool and
@@ -311,7 +331,7 @@ def create_plot_canvas(
     figure background (the figure patch and the canvas widget are both made
     transparent), in which case ``facecolor`` is ignored. ``minimum_size`` is
     the ``(width, height)`` the canvas refuses to shrink below at the designed text
-    size, and larger text raises the height; pass a larger value for plots that need
+    size, and larger text raises both; pass a larger value for plots that need
     more room, never ``(0, 0)``.
     """
 
@@ -324,11 +344,8 @@ def create_plot_canvas(
     )
     if transparent:
         figure.patch.set_alpha(0.0)
-    canvas = _PlotCanvas(figure)
+    canvas = _PlotCanvas(figure, minimum_size)
     canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-    width, height = minimum_size
-    # Labels take about half of a plot at its smallest, so larger text grows that half.
-    canvas.setMinimumSize(width, (height + scaled_to_text(height)) // 2)
     if transparent:
         canvas.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         style_transparent_surface(canvas)

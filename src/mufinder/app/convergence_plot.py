@@ -1026,23 +1026,20 @@ def restyle_convergence_plot(figure: Figure, axes: ConvergencePlotAxes, *, compa
 
     palette = current_palette()
     colors = plot_series_colours()
-    tick_size = plot_text_sizes().caption if compact else None
     axes_face = palette.bg_surface if compact else palette.bg_surface_alt
 
     figure.set_facecolor(palette.bg_surface_alt if compact else palette.bg_surface)
-    style_plot_axes(axes.energy, facecolor=axes_face, tick_labelsize=tick_size)
+    style_plot_axes(axes.energy, facecolor=axes_face)
     if axes.spacing is not None:
-        style_plot_axes(axes.spacing, facecolor=axes_face, tick_labelsize=tick_size)
+        style_plot_axes(axes.spacing, facecolor=axes_face)
         axes.spacing.grid(False)
-    style_plot_axes(axes.force, facecolor=axes_face, tick_labelsize=tick_size)
+    style_plot_axes(axes.force, facecolor=axes_face)
     if not compact:
         axes.force.yaxis.label.set_color(colors.force)
         axes.force.tick_params(axis="y", colors=colors.force, labelcolor=colors.force)
     if axes.stress is not None:
         axes.stress.yaxis.label.set_color(colors.stress)
-        axes.stress.tick_params(
-            axis="y", colors=colors.stress, labelcolor=colors.stress, labelsize=tick_size
-        )
+        axes.stress.tick_params(axis="y", colors=colors.stress, labelcolor=colors.stress)
         for spine in axes.stress.spines.values():
             spine.set_color(palette.border)
         axes.stress.spines["right"].set_color(colors.stress)

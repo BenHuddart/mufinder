@@ -91,11 +91,24 @@ def test_plot_text_takes_the_interfaces_font_and_sizes(light_theme_at_text_scale
                 pixels = text.get_fontsize() * figure.dpi / 72 / canvas.devicePixelRatioF()
                 assert pixels == pytest.approx(getattr(scale, step)), (step, text)
                 assert text.get_fontname() == "Inter"
-        # Larger text gets a taller plot at its smallest, in proportion to its labels.
-        assert canvas.minimumWidth() == 300
-        assert canvas.minimumHeight() == pytest.approx(
-            200 * (1 + light_theme_at_text_scale) / 2, abs=5
-        )
+        # Larger text gets a larger plot at its smallest, in proportion to its labels.
+        scaled = theme_module.scaled_to_text
+        assert (canvas.minimumWidth(), canvas.minimumHeight()) == (scaled(300), scaled(200))
+
+
+def test_an_open_plot_follows_a_change_of_text_size_when_drawn_afresh(
+    designed_text_scale, monkeypatch
+) -> None:
+    figure, canvas = create_plot_canvas(figsize=(4.0, 3.0), minimum_size=(300, 200))
+
+    monkeypatch.setattr(theme_module, "text_scale", lambda: 1.5)
+    theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
+    _settle(designed_text_scale)
+    axes = figure.add_subplot(111)
+
+    assert canvas.minimumWidth() == theme_module.scaled_to_text(300) > 300
+    # A default size and one a plot asks for come from the same type scale.
+    assert axes.xaxis.label.get_fontsize() == pytest.approx(theme_module.plot_text_sizes().body)
 
 
 def _callback_counts(canvas: FigureCanvasQTAgg) -> dict[str, int]:
