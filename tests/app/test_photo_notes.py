@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QPointF, QRectF, QSize, QSizeF, Qt
+from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPdfWriter
+from PySide6.QtPdf import QPdfDocument
 
 from mufinder.app.photo_notes import (
+    MM_PER_INCH,
     MM_PER_PT,
     FigureText,
     LegendDrawing,
@@ -25,6 +27,13 @@ def _painted(paint, mm: tuple[int, int] = (40, 20), px_per_mm: int = 10) -> QIma
     paint(painter)
     painter.end()
     return image
+
+
+def _on_white(colour: QColor) -> list[float]:
+    alpha = colour.alphaF()
+    return [
+        255 * (1.0 - alpha) + alpha * part for part in (colour.red(), colour.green(), colour.blue())
+    ]
 
 
 def _ink(image: QImage, px_per_mm: int = 10) -> QRectF:
@@ -105,6 +114,40 @@ def test_a_highlight_stays_on_its_legend_sphere(qapp) -> None:
         return [image.pixelColor(x, row).alpha() for x in range(image.width())]
 
     assert alphas(1.0) == alphas(0.0)
+
+
+@pytest.mark.parametrize("style", LIGHTING_STYLES)
+@pytest.mark.parametrize("opacity", [1.0, 0.4])
+def test_a_legend_sphere_looks_the_same_in_a_pdf_as_in_an_image(qapp, style, opacity) -> None:
+    entries = (LegendEntry("Fe", "", (0.9, 0.3, 0.1), 1.0, opacity, "sphere"),)
+    legend = LegendDrawing(
+        DrawnNotes(size_pt=20.0, legend=entries, lighting=LIGHTING_STYLES[style])
+    )
+    file = QBuffer()
+    file.open(QIODevice.OpenModeFlag.ReadWrite)
+    writer = QPdfWriter(file)
+    writer.setPageSize(QPageSize(QSizeF(72.0, 72.0), QPageSize.Unit.Point))
+    writer.setPageMargins(QMarginsF())
+    painter = QPainter(writer)
+    painter.scale(writer.resolution() / MM_PER_INCH, writer.resolution() / MM_PER_INCH)
+    legend.paint(painter, 2.0, 2.0)
+    painter.end()
+    file.seek(0)
+    document = QPdfDocument()
+    document.load(file)
+    pdf = document.render(0, QSize(508, 508))
+
+    image = _painted(lambda painter: legend.paint(painter, 2.0, 2.0), (25, 25), px_per_mm=20)
+    middle, radius = 2.0 + 0.5 * legend.height, 0.5 * 1.3 * 20.0 * MM_PER_PT
+    for right in (-0.6, -0.3, 0.0, 0.3, 0.6):
+        for down in (-0.6, -0.3, 0.0, 0.3, 0.6):
+            spot = (
+                round(20 * (2.0 + radius * (1.0 + right))),
+                round(20 * (middle + radius * down)),
+            )
+            # Both on white paper: a PDF's page may be clear or not.
+            shown, expected = (_on_white(picture.pixelColor(*spot)) for picture in (pdf, image))
+            assert shown == pytest.approx(expected, abs=20)
 
 
 def test_an_arrow_runs_from_the_text_to_the_atom_s_edge(qapp) -> None:
