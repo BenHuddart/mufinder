@@ -34,6 +34,7 @@ from mufinder.castep_io.param_parser import parse_param_assignments, run_is_spin
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import (
+    MUON_RELAXATION_CHARGES,
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
@@ -2747,22 +2748,50 @@ def stored_hop_charge_state(
         return raw
     if document is None:
         return None
-    for job_field, run_field in (
-        ("reactant_job_id", "reactant_run_id"),
-        ("product_job_id", "product_run_id"),
-    ):
-        job_id = uuid_from_source(source, job_field)
-        job = document.jobs.get(job_id) if job_id is not None else None
-        if job is None:
-            run_id = uuid_from_source(source, run_field)
-            run = document.runs.get(run_id) if run_id is not None else None
-            if run is not None and run.job_id is not None:
-                job = document.jobs.get(run.job_id)
-        if job is not None:
-            derived = charge_state_for_job(job)
-            if derived:
-                return derived
-    return None
+    return _hop_endpoint_charge_state(document, source, "reactant") or _hop_endpoint_charge_state(
+        document, source, "product"
+    )
+
+
+def _hop_endpoint_charge_state(
+    document: ProjectDocument, source: Mapping[str, object], side: str
+) -> str | None:
+    """Return the charge state the ``side`` endpoint's job (direct or through its run) ran in."""
+
+    job_id = uuid_from_source(source, f"{side}_job_id")
+    job = document.jobs.get(job_id) if job_id is not None else None
+    if job is None:
+        run_id = uuid_from_source(source, f"{side}_run_id")
+        run = document.runs.get(run_id) if run_id is not None else None
+        if run is not None and run.job_id is not None:
+            job = document.jobs.get(run.job_id)
+    return charge_state_for_job(job)
+
+
+def hop_charge_state_problem(document: ProjectDocument, source: Mapping[str, object]) -> str:
+    """Return why a stored hop's muon charge state cannot set an NEB job's charge, else ``""``.
+
+    The charge state stored with the hop and those of its endpoint relaxations
+    must agree. A hop saved without one needs both endpoints'.
+    """
+
+    stored = canonical_charge_state(str(source.get("charge_state") or "")) or None
+    endpoints = [
+        _hop_endpoint_charge_state(document, source, side) for side in ("reactant", "product")
+    ]
+    known = {state for state in (stored, *endpoints) if state is not None}
+    if not known <= MUON_RELAXATION_CHARGES.keys() or (stored is None and None in endpoints):
+        return (
+            "The muon charge state of this hop is not known, so the total charge of its NEB job "
+            "cannot be set. Remove the hop, then add it again from two relaxed sites."
+        )
+    if len(known) > 1:
+        return (
+            "The muon charge state of this hop and its endpoint relaxations do not match, so the "
+            "total charge of its NEB job cannot be set. Remove the hop, then add it again from two "
+            "sites relaxed in the same charge state."
+        )
+    return ""
 
 
 def _path_key(reactant_key: str, product_key: str, path_index: int) -> str:

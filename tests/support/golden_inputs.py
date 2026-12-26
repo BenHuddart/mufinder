@@ -354,6 +354,7 @@ def build_neb() -> list[tuple[str, JobSpec]]:
     # Non-spin case, with intermediate image.
     plain = NudgedElasticBandSource(
         label="siteA_to_siteB_path1_neb",
+        charge_state="positive_muon",
         reactant_structure=_neb_reactant_spec(spin=False),
         product_positions_frac=PositionBlock(
             positions=(
@@ -377,6 +378,7 @@ def build_neb() -> list[tuple[str, JobSpec]]:
     # Spin-polarized case, with intermediate image and seeded spins.
     spin = NudgedElasticBandSource(
         label="siteA_to_siteB_spin_neb",
+        charge_state="positive_muon",
         reactant_structure=_neb_reactant_spec(spin=True),
         product_positions_frac=PositionBlock(
             positions=(
@@ -410,6 +412,7 @@ def build_neb() -> list[tuple[str, JobSpec]]:
     )
     fe_band = NudgedElasticBandSource(
         label="fe_siteA_to_siteB_neb",
+        charge_state="positive_muon",
         reactant_structure=fe_reactant,
         product_positions_frac=PositionBlock(
             positions=(

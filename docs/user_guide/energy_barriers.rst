@@ -1078,7 +1078,13 @@ Each NEB job runs in its own folder under the project's
 ``files/energy_barriers_neb`` folder. For NEB jobs, MuFinder prepares aligned
 reactant and product structures for the selected path and writes CASTEP inputs
 with ``TASK : TRANSITIONSTATESEARCH`` and ``TSSEARCH_METHOD : NEB`` locked by
-the workflow. CASTEP additionally requires an intermediate image
+the workflow. It also writes the total charge of the cell from the hop's charge
+state: ``CHARGE : 1`` for a positive muon and ``CHARGE : 0`` for muonium,
+whatever the host's magnetism, the spin treatment, the seed or the farm count.
+The dialog does not offer ``CHARGE``, and a stored value for it is ignored. A
+hop whose charge state is not known, or does not match those of its endpoint
+relaxations, cannot be submitted; a notice names the hop and says why.
+CASTEP additionally requires an intermediate image
 (``POSITIONS_FRAC_INTERMEDIATE``) between the two endpoints: when the path links
 a transition state, MuFinder carries the relaxed transition-state supercell
 (or unrelaxed transition-state seed) onto the hop's nearest symmetry image;

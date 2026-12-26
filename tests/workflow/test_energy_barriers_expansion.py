@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from mufinder.castep_io.types import AtomicPosition, LatticeCart, PositionBlock, ValueWithUnit
+import pytest
+
+from mufinder.castep_io.types import (
+    AtomicPosition,
+    KeywordAssignment,
+    LatticeCart,
+    PositionBlock,
+    ValueWithUnit,
+)
 from mufinder.domain.enums import WorkflowStage
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
@@ -13,7 +21,7 @@ from mufinder.workflow.energy_barriers import (
     replace_serialized_sources_for_pair,
     strip_legacy_energy_barrier_params,
 )
-from mufinder.workflow.types import StructureSpec
+from mufinder.workflow.types import InputTemplate, ParamTemplate, StructureSpec
 
 
 def _structure_spec() -> StructureSpec:
@@ -38,6 +46,7 @@ def _structure_spec() -> StructureSpec:
 def test_expand_nudged_elastic_band_jobs_renders_intermediate_blocks() -> None:
     source = NudgedElasticBandSource(
         label="siteA_to_siteB_path1_neb",
+        charge_state="positive_muon",
         reactant_structure=_structure_spec(),
         product_positions_frac=PositionBlock(
             positions=(
@@ -95,6 +104,7 @@ def test_expand_nudged_elastic_band_jobs_sets_task_and_spin_polarisation_from_re
     def _params(reactant: StructureSpec) -> dict[str, object]:
         source = NudgedElasticBandSource(
             label="path",
+            charge_state="positive_muon",
             reactant_structure=reactant,
             product_positions_frac=reactant.positions_frac,
         )
@@ -116,6 +126,7 @@ def test_expand_nudged_elastic_band_jobs_without_intermediate_omits_block() -> N
     # minimum-image midpoint, but the lower-level expander must not invent one.)
     source = NudgedElasticBandSource(
         label="siteA_to_siteB_path1_neb",
+        charge_state="positive_muon",
         reactant_structure=_structure_spec(),
         product_positions_frac=PositionBlock(
             positions=(
@@ -155,9 +166,10 @@ def test_expand_nudged_elastic_band_jobs_without_intermediate_omits_block() -> N
     )
 
 
-def _neb_source() -> NudgedElasticBandSource:
+def _neb_source(charge_state: str = "positive_muon") -> NudgedElasticBandSource:
     return NudgedElasticBandSource(
         label="siteA_to_siteB_path1_neb",
+        charge_state=charge_state,
         reactant_structure=_structure_spec(),
         product_positions_frac=PositionBlock(
             positions=(
@@ -203,6 +215,48 @@ def test_expand_nudged_elastic_band_jobs_omits_num_farms_when_disabled() -> None
 
     assert _param_value(jobs[0], "num_farms") is None
     assert jobs[0].provenance["num_farms"] == 1
+
+
+@pytest.mark.parametrize("num_farms", [1, 3])
+@pytest.mark.parametrize("spin_polarized", [True, False])
+@pytest.mark.parametrize(("charge_state", "charge"), [("positive_muon", 1), ("muonium", 0)])
+def test_expand_nudged_elastic_band_jobs_enforces_the_charge_state_total_charge(
+    charge_state: str, charge: int, spin_polarized: bool, num_farms: int
+) -> None:
+    """No template layer, spin setting or farm count changes the one CHARGE a band writes."""
+
+    conflicting = ParamTemplate(
+        keywords=(
+            KeywordAssignment("CHARGE", 5),
+            KeywordAssignment("spin_polarized", spin_polarized),
+        )
+    )
+    layer = InputTemplate(param=conflicting)
+    (job,) = expand_nudged_elastic_band_jobs(
+        jobs=[
+            NudgedElasticBandJobConfig(
+                source=_neb_source(charge_state), num_farms=num_farms, param_overrides=conflicting
+            )
+        ],
+        name_prefix="barrier",
+        global_defaults=layer,
+        workflow_defaults=layer,
+        structure_defaults=layer,
+        user_overrides=layer,
+    )
+
+    values = [k.value for k in job.param_file.keywords if k.name.lower() == "charge"]
+    assert values == [charge]
+    assert _param_value(job, "spin_polarized") is spin_polarized
+
+
+@pytest.mark.parametrize("charge_state", ["", "negative"])
+def test_expand_nudged_elastic_band_jobs_refuses_an_unknown_charge_state(charge_state: str) -> None:
+    with pytest.raises(ValueError, match="no known muon charge state"):
+        expand_nudged_elastic_band_jobs(
+            jobs=[NudgedElasticBandJobConfig(source=_neb_source(charge_state))],
+            name_prefix="barrier",
+        )
 
 
 def test_merge_serialized_sources_replaces_in_place_and_appends_new_keys() -> None:
@@ -309,11 +363,13 @@ def test_expand_nudged_elastic_band_jobs_compacts_overlong_endpoint_labels() -> 
     product_label = "p" * 65
     first_source = NudgedElasticBandSource(
         label=f"{reactant_label}_to_{product_label}_path1_neb",
+        charge_state="positive_muon",
         reactant_structure=_structure_spec(),
         product_positions_frac=_structure_spec().positions_frac,
     )
     second_source = NudgedElasticBandSource(
         label=f"{reactant_label}_to_{product_label}_path2_neb",
+        charge_state="positive_muon",
         reactant_structure=_structure_spec(),
         product_positions_frac=_structure_spec().positions_frac,
     )
