@@ -15,7 +15,9 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 RENDERER = SCRIPTS / "render_docs_screenshots.py"
-SUBPROCESS_TIMEOUT_S = 60
+# Below pytest's own limit (``--timeout`` in pyproject.toml), which ends the test
+# process at once and would leave the child running; ``subprocess.run`` kills it.
+SUBPROCESS_TIMEOUT_S = 20
 
 
 def _run_scene(
@@ -242,10 +244,13 @@ project = render.scratch_directory("project-")
 stop = threading.Event()
 
 def write():
+    # The writer never pauses, so it takes the GIL back at every file the removal
+    # deletes, which can cost the removal 5 ms (the GIL switch interval) each time.
+    # Reusing the names keeps the number of files, and so that cost, small.
     count = 0
     while not stop.is_set():
         try:
-            (project / f"file{{count}}.json").write_text("{{}}")
+            (project / f"file{{count % 100}}.json").write_text("{{}}")
         except OSError:
             pass
         count += 1
