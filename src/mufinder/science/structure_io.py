@@ -17,8 +17,6 @@ from typing import Any
 import unicodedata
 
 from ase import Atoms
-from ase.io import read as ase_read
-from ase.io import write as ase_write
 import numpy as np
 
 from mufinder.castep_io.cell_parser import parse_cell_file
@@ -57,6 +55,9 @@ def load_structure_file(path: str | Path) -> LoadedStructure:
     - .mcif
     - .cell
     """
+
+    from ase.io import read as ase_read
+
     source = Path(path)
     if not source.exists():
         raise StructureLoadError(f"Structure file does not exist: {source}")
@@ -367,6 +368,8 @@ def _write_p1_cif(
     Any other non-ASCII character in the file raises :class:`UnicodeError`
     rather than reaching it.
     """
+
+    from ase.io import write as ase_write
 
     atoms = Atoms(
         symbols=list(symbols),

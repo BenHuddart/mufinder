@@ -7,7 +7,6 @@ from dataclasses import replace
 import math
 
 from ase.data import atomic_numbers, covalent_radii
-from ase.neighborlist import primitive_neighbor_list
 import numpy as np
 
 from mufinder.domain.photos import (
@@ -181,6 +180,8 @@ def bonds_of(scene: PhotoScene, edits: PhotoEdits) -> Neighbours:
     holds for its copies in every cell: moving two atoms to another cell changes their
     distance in the last digits.
     """
+
+    from ase.neighborlist import primitive_neighbor_list
 
     neighbours: Neighbours = [[] for _atom in scene.atoms]
     rows = np.array(

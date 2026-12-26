@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from math import cos, pi
 
-from ase.build import make_supercell
 import numpy as np
 
 from mufinder.domain.models import Structure
@@ -40,6 +39,8 @@ def build_supercell_structure(
     propagation_vector: Sequence[float] | None = None,
 ) -> tuple[Structure, list[float]]:
     """Expand a structure and propagate per-atom spins across the supercell."""
+
+    from ase.build import make_supercell
 
     matrix = normalize_supercell_matrix(supercell_matrix)
     # Sanitize split CASTEP species labels (e.g. ``Fe:1``, ``Fe:2``) for ASE while

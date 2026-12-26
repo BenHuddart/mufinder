@@ -27,7 +27,6 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.castep_io.cell_parser import CellParseError, ParsedCell, parse_cell_file
@@ -671,6 +670,8 @@ def _structures_match_geometry(
     position_tol_ang: float = 1e-4,
 ) -> bool:
     """Return whether two structures represent the same periodic geometry (permutation-invariant)."""
+
+    from scipy.optimize import linear_sum_assignment
 
     if (
         len(struct_a.species) != len(struct_b.species)

@@ -15,7 +15,6 @@ from typing import Literal
 
 from ase import Atoms
 import numpy as np
-from scipy.spatial import cKDTree
 
 from mufinder.domain.constants import (
     HBAR_J_S,
@@ -893,6 +892,8 @@ def _filter_operations_preserving_host_atoms(
     translations: np.ndarray,
 ) -> np.ndarray:
     """Return a boolean mask of operations permuting every species's atoms within 1e-8 Å."""
+
+    from scipy.spatial import cKDTree
 
     op_count = len(rotations)
     alive = np.ones(op_count, dtype=bool)

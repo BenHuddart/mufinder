@@ -1574,8 +1574,7 @@ def test_optimize_muon_position_returns_no_zero_point_energy_when_it_does_not_co
 ) -> None:
     field = _QuadraticField((2.0, 3.0, 4.0))
     monkeypatch.setattr(
-        uep_module,
-        "minimize",
+        "scipy.optimize.minimize",
         lambda *_a, **_k: SimpleNamespace(
             x=np.array([0.1, 0.1, 0.1]), success=False, message="limit", nit=1
         ),

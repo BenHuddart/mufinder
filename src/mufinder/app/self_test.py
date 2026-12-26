@@ -23,6 +23,12 @@ _LOGGER = logging.getLogger(__name__)
 
 #: Third-party modules that MuFinder imports only once a feature is used.
 LAZY_MODULES = (
+    "ase.build",
+    "ase.calculators.singlepoint",
+    "ase.constraints",
+    "ase.io",
+    "ase.mep",
+    "ase.neighborlist",
     "lfclib",
     "matplotlib.backends.backend_pdf",
     "matplotlib.backends.backend_qtagg",
@@ -31,6 +37,13 @@ LAZY_MODULES = (
     "paramiko",
     "pyvista",
     "pyvistaqt",
+    "scipy.cluster",
+    "scipy.fft",
+    "scipy.ndimage",
+    "scipy.optimize",
+    "scipy.sparse.csgraph",
+    "scipy.spatial.transform",
+    "scipy.special",
     "scipy.stats",
     "soprano.analyse.phylogen",
     "soprano.collection",

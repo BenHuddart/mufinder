@@ -9,9 +9,7 @@ from itertools import combinations
 import math
 
 from ase.data import atomic_numbers
-from ase.neighborlist import primitive_neighbor_list
 import numpy as np
-from scipy.spatial import ConvexHull, QhullError
 
 from mufinder.domain.photos import (
     PhotoAtom,
@@ -85,6 +83,8 @@ def drawn_polyhedra(
 def _shapes(scene: PhotoScene, centre: str, style: PolyhedraStyle) -> dict[str, _Shape]:
     """The polyhedron about each atom of the group ``centre``, by its name, if it has one."""
 
+    from ase.neighborlist import primitive_neighbor_list
+
     atoms = [
         atom
         for atom in scene.atoms
@@ -139,6 +139,8 @@ def _faces_and_edges(written: bytes) -> _Faces | None:
     Each change to a figure draws all of it again, and a hull takes about 1 ms.
     """
 
+    from scipy.spatial import ConvexHull, QhullError
+
     corners = np.frombuffer(written).reshape(-1, 3)
     if len(corners) < 3:
         return None
@@ -160,6 +162,8 @@ def _faces_and_edges(written: bytes) -> _Faces | None:
 
 def _faces(corners: np.ndarray) -> _Faces:
     """The triangles of the solid with ``corners``, and the edges between its faces."""
+
+    from scipy.spatial import ConvexHull
 
     hull = ConvexHull(corners)
     triangles = []

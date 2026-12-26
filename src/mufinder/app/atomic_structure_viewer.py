@@ -16,7 +16,6 @@ from weakref import WeakSet
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 from ase.data.colors import jmol_colors
-from ase.neighborlist import neighbor_list
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Signal
 import shiboken6
@@ -4606,6 +4605,8 @@ class AtomicStructureViewer(QWidget):
         With a focus they join the focused images, across cell boundaries too
         (``set_atom_focus``); without one, only atoms in the same cell.
         """
+
+        from ase.neighborlist import neighbor_list
 
         assert self._atoms is not None
         cutoffs = BOND_REACH * covalent_radii[self._atoms.get_atomic_numbers()]

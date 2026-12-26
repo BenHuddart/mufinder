@@ -9,7 +9,6 @@ from functools import lru_cache
 import math
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.magnetic_properties import (
     collinear_spins_from_structure,
@@ -1161,6 +1160,8 @@ def _pair_atoms_under_operation(
     lattice: np.ndarray,
 ) -> list[int]:
     """Return bijection ``perm`` mapping atom ``i`` to same-species atom near ``R f_i + t``."""
+
+    from scipy.optimize import linear_sum_assignment
 
     mapped = positions @ rotation.T + translation
     permutation = [-1] * len(positions)

@@ -13,10 +13,8 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from ase import io
 from ase.data import atomic_numbers
 import numpy as np
-from scipy.optimize import minimize
 
 from mufinder.castep_io import charge_density as _charge_density
 from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
@@ -436,6 +434,8 @@ def load_uep_source(
     gw_factor: float = 5.0,
 ) -> UepSourceData:
     """Load and validate the files required for UEP analysis."""
+
+    from ase import io
 
     density_path = Path(den_fmt_path)
     output_path = Path(castep_path)
@@ -1370,6 +1370,8 @@ def optimize_muon_position(
     the end point, or ``None`` when a curvature there is negative. A start that did not
     converge has none, because its end point is not a stationary point.
     """
+
+    from scipy.optimize import minimize
 
     start = np.asarray(start_position_ang, dtype=float)
     if start.shape != (3,):

@@ -1,9 +1,6 @@
 """Application UI package."""
 
-from __future__ import annotations
-
-from importlib import import_module
-from typing import Any
+from mufinder._lazy_exports import lazy_exports
 
 __all__ = [
     "ClusterSetupDialog",
@@ -28,48 +25,27 @@ __all__ = [
     "expand_muon_relaxation_jobs",
 ]
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "ClusterSetupDialog": ("mufinder.app.cluster_setup_dialog", "ClusterSetupDialog"),
-    "ClusterSubmissionConfig": ("mufinder.domain.cluster", "ClusterSubmissionConfig"),
-    "ClusterSubmissionDialog": (
-        "mufinder.app.cluster_submission_dialog",
-        "ClusterSubmissionDialog",
-    ),
-    "CastepSetupDialog": ("mufinder.app.castep_setup_dialog", "CastepSetupDialog"),
-    "ConvergenceConfig": ("mufinder.app.convergence_types", "ConvergenceConfig"),
-    "ConvergenceWidget": ("mufinder.app.convergence_widget", "ConvergenceWidget"),
-    "CutoffConvergenceWidget": ("mufinder.app.convergence_widget", "CutoffConvergenceWidget"),
-    "PristineRelaxationConfig": ("mufinder.app.relaxation_types", "PristineRelaxationConfig"),
-    "PristineRelaxationWidget": ("mufinder.app.relaxation_widget", "PristineRelaxationWidget"),
-    "MuonRelaxationConfig": ("mufinder.app.relaxation_types", "MuonRelaxationConfig"),
-    "MuonRelaxationWidget": ("mufinder.app.muon_relaxation_widget", "MuonRelaxationWidget"),
-    "KPointConvergenceWidget": (
-        "mufinder.app.kpoint_convergence_widget",
-        "KPointConvergenceWidget",
-    ),
-    "MathLabel": ("mufinder.app.math_label", "MathLabel"),
-    "ParameterDialog": ("mufinder.app.param_dialog", "ParameterDialog"),
-    "ParameterHelpDialog": ("mufinder.app.help_dialog", "ParameterHelpDialog"),
-    "LocalSubmissionDialog": ("mufinder.app.submission_dialog", "LocalSubmissionDialog"),
-    "SubmissionConfig": ("mufinder.app.submission_dialog", "SubmissionConfig"),
-    "expand_convergence_jobs": ("mufinder.app.convergence_adapter", "expand_convergence_jobs"),
-    "expand_pristine_relaxation_jobs": (
-        "mufinder.app.relaxation_adapter",
-        "expand_pristine_relaxation_jobs",
-    ),
-    "expand_muon_relaxation_jobs": (
-        "mufinder.app.relaxation_adapter",
-        "expand_muon_relaxation_jobs",
-    ),
+_EXPORTS = {
+    "ClusterSetupDialog": "mufinder.app.cluster_setup_dialog",
+    "ClusterSubmissionConfig": "mufinder.domain.cluster",
+    "ClusterSubmissionDialog": "mufinder.app.cluster_submission_dialog",
+    "CastepSetupDialog": "mufinder.app.castep_setup_dialog",
+    "ConvergenceConfig": "mufinder.app.convergence_types",
+    "ConvergenceWidget": "mufinder.app.convergence_widget",
+    "CutoffConvergenceWidget": "mufinder.app.convergence_widget",
+    "PristineRelaxationConfig": "mufinder.app.relaxation_types",
+    "PristineRelaxationWidget": "mufinder.app.relaxation_widget",
+    "MuonRelaxationConfig": "mufinder.app.relaxation_types",
+    "MuonRelaxationWidget": "mufinder.app.muon_relaxation_widget",
+    "KPointConvergenceWidget": "mufinder.app.kpoint_convergence_widget",
+    "MathLabel": "mufinder.app.math_label",
+    "ParameterDialog": "mufinder.app.param_dialog",
+    "ParameterHelpDialog": "mufinder.app.help_dialog",
+    "LocalSubmissionDialog": "mufinder.app.submission_dialog",
+    "SubmissionConfig": "mufinder.app.submission_dialog",
+    "expand_convergence_jobs": "mufinder.app.convergence_adapter",
+    "expand_pristine_relaxation_jobs": "mufinder.app.relaxation_adapter",
+    "expand_muon_relaxation_jobs": "mufinder.app.relaxation_adapter",
 }
 
-
-def __getattr__(name: str) -> Any:
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module_name, symbol_name = target
-    module = import_module(module_name)
-    value = getattr(module, symbol_name)
-    globals()[name] = value
-    return value
+__getattr__, __dir__ = lazy_exports(__name__, _EXPORTS)

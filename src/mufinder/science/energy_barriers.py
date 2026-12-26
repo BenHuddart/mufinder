@@ -11,12 +11,7 @@ import math
 from typing import Literal, Sequence
 
 from ase import Atoms
-from ase.build import make_supercell
-from ase.constraints import FixAtoms
-from ase.mep import NEB, idpp_interpolate
 import numpy as np
-from scipy.optimize import linear_sum_assignment, minimize, minimize_scalar
-from scipy.spatial import Delaunay, cKDTree
 
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
@@ -770,6 +765,8 @@ def hop_symmetry_copies(
     the host symmetry cannot be detected.
     """
 
+    from scipy.spatial import cKDTree
+
     symmetry = hop_symmetry_operations(
         pristine_structure,
         frame_structure,
@@ -833,6 +830,8 @@ def magnetic_counterparts(
     operations, kept within the spin tolerance, are not a group and so leave the
     classes ambiguous.
     """
+
+    from scipy.spatial import cKDTree
 
     site = _structure_to_atoms(site_structure, require_muon=True)
     pristine_supercell = _pristine_supercell(pristine_structure, site)
@@ -946,6 +945,8 @@ def _distinct_images(operations: SymmetryOperations, position: np.ndarray, *, to
     Wrapped fractional coordinates, in operation order. A periodic KD-tree finds the
     coincident images, so memory grows with the number of operations, not its square.
     """
+
+    from scipy.spatial import cKDTree
 
     rotations, translations = (np.asarray(array, dtype=float) for array in operations)
     images = _wrap_unit(rotations @ np.asarray(position, dtype=float) + translations)
@@ -1120,6 +1121,8 @@ class _PeriodicLookup:
     """Find positions of one orbit by fractional distance, periodic in every axis."""
 
     def __init__(self, orbit: np.ndarray, *, tol: float, per_coordinate: bool = False) -> None:
+        from scipy.spatial import cKDTree
+
         self._tree = cKDTree(_wrap_unit(orbit), boxsize=1.0)
         self._tol = float(tol)
         # Within ``tol`` in every coordinate, as :func:`_operation_onto` compares, rather
@@ -1801,6 +1804,8 @@ def _idpp_central_image(
     r_frac: np.ndarray | None = None,
     p_frac: np.ndarray | None = None,
 ) -> Atoms:
+    from ase.mep import NEB, idpp_interpolate
+
     # The band size is decoupled from CASTEP's image count (TSSEARCH_MAX_PATH_POINTS): CASTEP
     # consumes only the single central image and re-interpolates each half-band, so this controls
     # the IDPP optimisation quality, not the eventual NEB resolution. Odd so an exact rc=0.5 image
@@ -1961,6 +1966,8 @@ def _supercell_matrix_like(pristine: Atoms, target: Atoms) -> np.ndarray:
 
 
 def _make_supercell_like(pristine: Atoms, target: Atoms) -> Atoms:
+    from ase.build import make_supercell
+
     return make_supercell(pristine, _supercell_matrix_like(pristine, target))
 
 
@@ -2153,6 +2160,8 @@ def _muon_index(atoms: Atoms) -> int:
 
 
 def _reorder_atoms_like(reference: Atoms, target: Atoms) -> None:
+    from scipy.optimize import linear_sum_assignment
+
     reference_positions = reference.get_scaled_positions(wrap=True)
     target_positions = target.get_scaled_positions(wrap=True)
     reference_numbers = np.asarray(reference.numbers, dtype=int)
@@ -2618,6 +2627,8 @@ def _optimize_locus_clearance(
     Returns ``None`` when no point on the locus intersects the requested corridor or region.
     """
 
+    from scipy.optimize import minimize, minimize_scalar
+
     origin = (
         np.zeros(3, dtype=float)
         if order_origin_fractional is None
@@ -2836,6 +2847,8 @@ def _voronoi_aperture_points(
     occupancy_tolerance_ang: float,
 ) -> list[np.ndarray]:
     """Return unwrapped Cartesian Voronoi/Delaunay shared-face, shared-edge, and cavity points."""
+
+    from scipy.spatial import Delaunay
 
     if host_fractional.size == 0:
         return []
@@ -4507,6 +4520,8 @@ def snap_locus_to_uep_optimum(
       ``max_longitudinal min_transverse V``.
     """
 
+    from scipy.optimize import minimize, minimize_scalar
+
     min_clr = float(min_clearance_ang)
     if not np.isfinite(min_clr) or min_clr < 0.0:
         raise EnergyBarrierError("min_clearance_ang must be a non-negative finite distance.")
@@ -5115,6 +5130,8 @@ def _permute_ts_atoms_like_reactant(
 ) -> list[int]:
     """Return index permutation ``order`` mapping ``candidate[order[i]]`` to ``reference[i]``."""
 
+    from scipy.optimize import linear_sum_assignment
+
     n_atoms = len(reference_numbers)
     order = [-1] * n_atoms
     order[reference_muon_index] = candidate_muon_index
@@ -5189,6 +5206,9 @@ def _seeded_idpp_central_image(
     p_frac: np.ndarray,
     fallback_frac: np.ndarray,
 ) -> Atoms:
+    from ase.constraints import FixAtoms
+    from ase.mep import NEB, idpp_interpolate
+
     images_count = max(5, int(_IDPP_BAND_IMAGES))
     if images_count % 2 == 0:
         images_count += 1

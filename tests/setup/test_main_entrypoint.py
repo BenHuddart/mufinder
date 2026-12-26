@@ -157,8 +157,8 @@ def test_run_bootstraps_qt_and_returns_exit_code(monkeypatch):
     assert created["collected_by"] is created["app"]
 
 
-def test_run_sets_up_dialogs_and_the_pyvista_import_after_the_window_is_shown(monkeypatch):
-    """Both start only once the splash has shown and the window is up."""
+def test_run_orders_the_splash_the_main_window_and_what_waits_for_it(monkeypatch):
+    """The import blocks, so its message is drawn first; the rest waits for the window."""
 
     events = []
     window = _FakeWindow()
@@ -168,15 +168,26 @@ def test_run_sets_up_dialogs_and_the_pyvista_import_after_the_window_is_shown(mo
         def show(self):
             events.append("splash shown")
 
+        def set_progress(self, _value, message):
+            events.append(message)
+
+    class _RecordingApp(_FakeApp):
+        def processEvents(self, *_args):
+            events.append("drawn")
+
+    def main_window_ctor():
+        events.append("window imported")
+        return lambda: window
+
     monkeypatch.setattr(
         main_module, "_install_screen_tab_order", lambda _app: events.append("hook installed")
     )
     monkeypatch.setattr(
         main_module, "_start_pyvista_import", lambda: events.append("import started")
     )
-    monkeypatch.setattr(main_module, "QApplication", _FakeApp)
+    monkeypatch.setattr(main_module, "QApplication", _RecordingApp)
     monkeypatch.setattr(main_module, "_install_gui_garbage_collector", lambda _app: None)
-    monkeypatch.setattr(main_module, "_main_window_ctor", lambda: lambda: window)
+    monkeypatch.setattr(main_module, "_main_window_ctor", main_window_ctor)
     monkeypatch.setattr(
         main_module, "_apply_saved_castep_environment", lambda *_args, **_kwargs: None
     )
@@ -191,7 +202,10 @@ def test_run_sets_up_dialogs_and_the_pyvista_import_after_the_window_is_shown(mo
 
     assert main_module.run() == 77
 
-    assert events == ["splash shown", "window shown", "hook installed", "import started"]
+    message = events.index("Building main window…")
+    assert events[message : message + 3] == ["Building main window…", "drawn", "window imported"]
+    order = ["splash shown", "window imported", "window shown", "hook installed", "import started"]
+    assert [event for event in events if event in order] == order
 
 
 class _ProjectWindow(_FakeWindow):
@@ -691,18 +705,30 @@ def test_run_keeps_thread_pool_sizes_the_user_set(monkeypatch):
     assert native_threads_module.capped_thread_variables() == ("OPENBLAS_NUM_THREADS",)
 
 
-def test_importing_the_entry_point_loads_no_numerical_library():
-    """``run`` caps the pools first, so importing its module must not load BLAS."""
+def test_nothing_before_the_splash_loads_a_numerical_library():
+    """``run`` caps the pools and shows the splash first, so neither may load BLAS."""
 
     probe = (
-        "import sys, mufinder.main; "
-        "print(sorted(name for name in ('numpy', 'scipy') if name in sys.modules))"
+        "import sys, mufinder.main as m\n"
+        "slow = ('ase', 'matplotlib', 'numpy', 'scipy')\n"
+        "loaded = lambda: sorted(n for n in slow if n in sys.modules)\n"
+        "print(loaded())\n"
+        "from PySide6.QtWidgets import QApplication\n"
+        "app = QApplication([])\n"
+        "m._install_gui_garbage_collector(app)\n"
+        "m._app_icon()\n"
+        "m._install_text_editing_shortcuts(app)\n"
+        "splash = m._splash_screen_ctor()()\n"
+        "print(loaded(), flush=True)\n"
+        # Skip interpreter teardown, which this probe does not test.
+        "import os; os._exit(0)\n"
     )
     environment = {
         name: value
         for name, value in os.environ.items()
         if name not in native_threads_module.THREAD_POOL_VARIABLES
     }
+    environment["QT_QPA_PLATFORM"] = "offscreen"
     completed = subprocess.run(
         [sys.executable, "-c", probe],
         capture_output=True,
@@ -711,15 +737,17 @@ def test_importing_the_entry_point_loads_no_numerical_library():
         env=environment,
     )
 
-    assert completed.stdout.strip() == "[]"
+    assert completed.stdout.split() == ["[]", "[]"]
 
 
 def test_building_the_main_window_imports_no_slow_library_it_does_not_need(tmp_path):
-    """Viewers import PyVista and VTK when first shown, and calculations SciPy's statistics."""
+    """Viewers import PyVista and VTK when first shown, and calculations most of SciPy and ASE."""
 
     probe = (
         "import sys\n"
-        "slow = ('pyvista', 'pyvistaqt', 'vtk', 'scipy.stats')\n"
+        "slow = ('pyvista', 'pyvistaqt', 'vtk', 'ase.build', 'ase.io', 'ase.mep',\n"
+        "        'ase.neighborlist', 'scipy.cluster', 'scipy.fft', 'scipy.linalg', 'scipy.ndimage',\n"
+        "        'scipy.optimize', 'scipy.sparse', 'scipy.spatial', 'scipy.special', 'scipy.stats')\n"
         "loaded = lambda: sorted(n for n in slow if n in sys.modules)\n"
         "import mufinder.app.main_window as m\n"
         "print(loaded())\n"
