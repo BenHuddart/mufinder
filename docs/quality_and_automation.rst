@@ -1579,8 +1579,8 @@ The repository follows GitHub Flow, and its automation is split across
 continuous integration and tag-driven publishing:
 
 - Pull requests into ``main`` and pushes to ``main`` after merge run the
-  Linux gates under the required branch-protection check names ``lint``,
-  ``tests`` and ``docs``:
+  required branch-protection checks: the Linux gates ``lint``, ``tests`` and
+  ``docs``, described first, and ``Windows tests``:
 
   - ``lint``: runs ``make lint`` (``ruff check`` and ``ruff format --check``;
     see `Code formatting`_), ``make harness`` (AST/filesystem structural and
@@ -1627,7 +1627,7 @@ continuous integration and tag-driven publishing:
   20 percent of collected nodeids were absent from the restored cache (except on
   fork and Dependabot pull requests), and deletes the
   ``windows-coverage-shard-*`` artifacts on pass. Test timing budgets apply only
-  on Linux. Check both platforms before merging.
+  on Linux.
   Windows screenshot rendering needs a desktop with OpenGL and is checked
   locally. So do the real images of ``tests/app/test_photo_renderer.py``, which
   the Windows shards skip.
