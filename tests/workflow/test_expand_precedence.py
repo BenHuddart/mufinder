@@ -96,6 +96,7 @@ def _run_relaxation(**layers) -> object:
 def _neb_source() -> NudgedElasticBandSource:
     return NudgedElasticBandSource(
         label="path_neb",
+        charge_state="positive_muon",
         reactant_structure=_structure(),
         product_positions_frac=PositionBlock(
             positions=(

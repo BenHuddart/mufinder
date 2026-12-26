@@ -66,6 +66,7 @@ from mufinder.services.source_candidates import (
     enumerate_energy_barrier_source_candidates,
     float_from_source,
     fractional_triplet_from_source,
+    hop_charge_state_problem,
     keep_stored_path_keys,
     mixes_calculations,
     newest_completed_structure_id,
@@ -3608,6 +3609,43 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
             "cut_off_energy" in reason
             for reason in disk_summary.direct_saddle.incomparability_reasons
         )
+
+    @pytest.mark.parametrize(
+        ("stored", "reactant_calc", "product_calc", "problem"),
+        [
+            ("positive_muon", "positivemuon", "positivemuon", ""),
+            ("muonium", "muonium", "muonium", ""),
+            ("Mu", "muonium", "muonium", ""),
+            (None, "muonium", "muonium", ""),
+            ("positive_muon", None, None, ""),
+            ("positive_muon", "muonium", "muonium", "do not match"),
+            ("positive_muon", "positivemuon", "muonium", "do not match"),
+            (None, "positivemuon", "muonium", "do not match"),
+            (None, "positivemuon", None, "is not known"),
+            (None, None, None, "is not known"),
+            ("negative", "positivemuon", "positivemuon", "is not known"),
+        ],
+    )
+    def test_hop_charge_state_problem(
+        self,
+        document: ProjectDocument,
+        stored: str | None,
+        reactant_calc: str | None,
+        product_calc: str | None,
+        problem: str,
+    ) -> None:
+        reactant = _add_relaxed_source(document, "A", energy=-100.0, muon=(0.25, 0.25, 0.25))
+        product = _add_relaxed_source(document, "B", energy=-99.9, muon=(0.75, 0.25, 0.25))
+        source = _serialized_path(reactant, product, document, charge_state=stored)
+        for side, calc in (("reactant", reactant_calc), ("product", product_calc)):
+            job_id = UUID(source[f"{side}_job_id"])
+            if calc is None:
+                del document.jobs[job_id]
+            else:
+                document.jobs[job_id].calc_type = f"castep_{calc}_relaxation"
+
+        found = hop_charge_state_problem(document, source)
+        assert problem in found if problem else found == ""
 
     def test_reclassified_endpoint_excluded_from_neb_submission_but_completed_band_readable(
         self,

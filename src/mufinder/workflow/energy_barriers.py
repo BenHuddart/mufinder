@@ -14,6 +14,11 @@ from mufinder.castep_io.types import (
     PositionBlock,
     ValueWithUnit,
 )
+from mufinder.domain.charge_states import (
+    MUON_RELAXATION_CHARGES,
+    canonical_charge_state,
+    muon_charge_for_state,
+)
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.magnetic_properties import has_nonzero_spins
 from mufinder.domain.workflows import (
@@ -24,7 +29,7 @@ from mufinder.domain.workflows import (
 )
 
 from ._common import require_jobs
-from .merge import compose_patch, resolve_job
+from .merge import compose_patch, merge_templates, resolve_job
 from .naming import compact_job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
 
@@ -166,6 +171,8 @@ class NudgedElasticBandSource:
     # Cartesian POSITIONS_ABS_* blocks, so NEB jobs use the fractional ones (see the
     # POSITIONS_ABS_PRODUCT notes in docs/castep/keyword_catalog.yaml).
     product_positions_frac: PositionBlock
+    # The endpoints' muon charge state, which fixes the job's total CHARGE.
+    charge_state: str
     # A CASTEP NEB job needs an INTERMEDIATE structure as well as the two endpoints. The
     # Energy Barriers controller supplies an IDPP-seeded central image, falling back to the
     # linear minimum-image midpoint. None is only for renderer tests; a real NEB job without it
@@ -202,7 +209,12 @@ def expand_nudged_elastic_band_jobs(
     user_overrides: InputTemplate | None = None,
     tags: tuple[str, ...] = (),
 ) -> list[JobSpec]:
-    """Expand diffusion-path endpoint pairs into CASTEP NEB jobs."""
+    """Expand diffusion-path endpoint pairs into CASTEP NEB jobs.
+
+    ``CHARGE`` follows each source's charge state and is merged last, so no
+    template or override can change it. An unknown charge state raises
+    ``ValueError``.
+    """
 
     require_jobs(jobs, "NEB job")
 
@@ -232,7 +244,7 @@ def expand_nudged_elastic_band_jobs(
                 workflow_defaults=workflow_defaults,
                 structure_defaults=structure_defaults,
                 patch=patch,
-                user_overrides=user_overrides,
+                user_overrides=merge_templates(user_overrides, _neb_charge_template(config.source)),
                 tags=("energy_barriers", "nudged_elastic_band", *tags),
                 provenance={
                     "workflow": "energy_barriers",
@@ -286,6 +298,15 @@ def _neb_cell_base_template(config: NudgedElasticBandJobConfig) -> CellTemplate:
         extra_scalars=(KeywordAssignment("fix_com", False),),
         extra_blocks=tuple(blocks),
     )
+
+
+def _neb_charge_template(source: NudgedElasticBandSource) -> InputTemplate:
+    if canonical_charge_state(source.charge_state) not in MUON_RELAXATION_CHARGES:
+        raise ValueError(
+            f"NEB path {source.label!r} has no known muon charge state: {source.charge_state!r}."
+        )
+    charge = KeywordAssignment("charge", muon_charge_for_state(source.charge_state))
+    return InputTemplate(param=ParamTemplate(keywords=(charge,)))
 
 
 def _neb_param_base_template(config: NudgedElasticBandJobConfig) -> ParamTemplate:

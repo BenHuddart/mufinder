@@ -1719,6 +1719,92 @@ class TestEnergyBarriersControllerResultsAndSubmission:
 
 
 class TestEnergyBarriersControllerSubmissionAndResults:
+    @pytest.mark.parametrize("seeded", [False, True])
+    @pytest.mark.parametrize(("charge_state", "charge"), [("positive_muon", 1), ("muonium", 0)])
+    def test_fresh_and_resubmitted_bands_write_their_charge_after_reopening(
+        self, tmp_path: Path, charge_state: str, charge: int, seeded: bool
+    ) -> None:
+        from mufinder.app.workflow_controllers.energy_barriers import NEB_SEED_PROVENANCE_MAPPING
+        from mufinder.domain.charge_states import muon_relaxation_calc_type
+
+        service = ProjectService()
+        document, _definition, source, output_root = _seed_energy_barriers_document(
+            service, tmp_path, row_settings={"parameter_values": {"charge": 5}}
+        )
+        for side in ("reactant", "product"):
+            document.jobs[UUID(source[f"{side}_job_id"])].calc_type = muon_relaxation_calc_type(
+                charge_state
+            )
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [
+            {**source, "charge_state": charge_state}
+        ]
+        if seeded:
+            saddle, *_ = _seed_relaxed_transition_state(
+                service, document, charge_state=charge_state
+            )
+            linker = _neb_controller(service, document, output_root)
+            assert linker.set_path_saddle(["source-key"], saddle.id) is True
+
+        def submit_reopened(document):
+            service.save_project(document)
+            document = service.load_project(document.project_root)
+            backend = RecordingBackend()
+            controller = _neb_controller(
+                service,
+                document,
+                output_root,
+                local_backend=backend,
+                prepare_jobs_for_resubmission=start_again_by_reset(service),
+            )
+            controller.submit(["source-key"], target="local")
+            ((jobs, _kwargs),) = backend.calls
+            return document, jobs[0], output_root / jobs[0].label / f"{jobs[0].label}.param"
+
+        document, job, param_path = submit_reopened(document)
+        written = param_path.read_text(encoding="utf-8")
+        assert re.findall(r"(?mi)^\s*charge\b.*$", written) == [f"CHARGE : {charge}"]
+        (snapshot,) = next(
+            definition.parameters[NEB_SEED_PROVENANCE_MAPPING]
+            for definition in document.calculations.values()
+            if NEB_SEED_PROVENANCE_MAPPING in definition.parameters
+        ).values()
+        assert snapshot["seeding_mode"] == ("relaxed_ts" if seeded else "auto_idpp")
+
+        # A band written without its charge gets it when it is submitted again.
+        param_path.write_text(written.replace(f"CHARGE : {charge}\n", ""), encoding="utf-8")
+        set_job_state(job, JobStatus.ENDED)
+        _document, again, param_path = submit_reopened(document)
+        assert again.id == job.id
+        assert param_path.read_text(encoding="utf-8") == written
+
+    def test_a_hop_whose_endpoint_charge_states_differ_is_refused_with_the_reason(
+        self, tmp_path: Path
+    ) -> None:
+        service = ProjectService()
+        document, _definition, source, output_root = _seed_energy_barriers_document(
+            service, tmp_path
+        )
+        document.jobs[UUID(source["product_job_id"])].calc_type = "castep_muonium_relaxation"
+        warnings: list[tuple[str, str]] = []
+        backend = RecordingBackend()
+        controller = _neb_controller(
+            service,
+            document,
+            output_root,
+            local_backend=backend,
+            deps=_stub_energy_barriers_deps(show_warning=lambda t, m: warnings.append((t, m))),
+        )
+
+        controller.submit(["source-key"], target="local")
+
+        assert backend.calls == []
+        ((title, text),) = warnings
+        assert title == "Path cannot be submitted"
+        assert (
+            text.startswith("'siteA → siteB · positive muon · 2.5 Å': ") and "do not match" in text
+        )
+        assert controller.materialize(["source-key"]) == []
+
     def test_energy_barriers_controller_materialize_ignores_num_farms_parameter_row(
         self,
         tmp_path: Path,
