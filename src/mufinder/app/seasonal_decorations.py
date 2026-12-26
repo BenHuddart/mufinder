@@ -72,13 +72,25 @@ def load_decorations(settings: QSettings) -> str:
     return value if value in {choice for choice, _text in _MENU_ENTRIES} else DECORATIONS_ANIMATED
 
 
+def _let_mouse_through(widget: QWidget) -> None:
+    """Pass clicks, scrolling and hovering on ``widget`` to what lies under it.
+
+    Qt heeds the attribute when it finds the widget under the mouse itself. A 3D view can
+    turn its siblings into native views, among which the system chooses, and it passes over
+    only those with the window flag. Qt sets that flag by itself on top-level widgets only.
+    """
+
+    widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    widget.setWindowFlag(Qt.WindowType.WindowTransparentForInput)
+
+
 class SnowBank(QWidget):
     """Snow lying along the top edge of ``dock``, wherever the dock's edge goes."""
 
     def __init__(self, window: QMainWindow, dock: QDockWidget) -> None:
         super().__init__(window)
         self.setObjectName("snowBank")
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        _let_mouse_through(self)
         self._dock = dock
         self._drawn: tuple[tuple[int, float, str], QPixmap] | None = None
         dock.installEventFilter(self)
@@ -178,7 +190,7 @@ class SnowFlurry(QWidget):
     def __init__(self, window: QMainWindow) -> None:
         super().__init__(window)
         self.setObjectName("snowFlurry")
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        _let_mouse_through(self)
         self.setGeometry(window.rect())
         # Each flake: x and y as shares of the window, diameter, and phase of its sway.
         self._flakes = [
