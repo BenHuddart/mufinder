@@ -2575,11 +2575,14 @@ def _magnetic_field_styles(p: MuFinderPalette) -> str:
 
 def _muon_relaxation_styles(p: MuFinderPalette) -> str:
     return f"""
+    /* The first tab stands on the frame's top-left corner, so that corner is square
+       and the edge of the tab runs straight into the frame. */
     QTabWidget#mufinderTabs::pane,
     QTabWidget#analysisWorkspaceTabs::pane,
     QTabWidget#quantumAnalysisTabs::pane {{
         border: 1px solid {p.border};
         border-radius: {RADIUS.control}px;
+        border-top-left-radius: 0px;
         padding: {_ROUNDED_FRAME_INSET}px;
         top: -1px;
         background: {p.bg_surface};
@@ -2595,7 +2598,7 @@ def _muon_relaxation_styles(p: MuFinderPalette) -> str:
         background: transparent;
     }}
     QTabWidget#jobTableTabs > QStackedWidget > QTableWidget {{
-        border-top-left-radius: {RADIUS.control}px;
+        border-top-left-radius: 0px;
         border-top-right-radius: {RADIUS.control}px;
     }}
     QTabWidget#mufinderTabs,
