@@ -1077,7 +1077,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        starts once the window has settled after a project opens and PyVista is
        imported, so building the first 3D viewer does not use it up or stall it,
        and ends after ``FLURRY_SECONDS``.
-       Both lie over the window outside its layouts and let the mouse through.
+       Both lie over the window outside its layouts and let the mouse through,
+       also when a 3D viewer has turned them into native views.
        Neither covers a 3D view that VTK draws straight to the screen
        (``screen_painted_region`` in ``mufinder.app.atomic_structure_viewer``),
        where Qt can blend nothing. The season is ``mufinder.release_season``,
