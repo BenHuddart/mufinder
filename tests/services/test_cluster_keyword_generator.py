@@ -1203,19 +1203,10 @@ def test_help_loop_stops_grouping_queries_when_it_does_not_pay(tmp_path: Path, p
             (tools / "pkill").chmod(0o755)
             env["PATH"] = f"{tools}:{env['PATH']}"
         else:
-            for name in (
-                "bash",
-                "cat",
-                "date",
-                "sleep",
-                "mktemp",
-                "rm",
-                "ls",
-                "wc",
-                "touch",
-                "grep",
-            ):
-                (tools / name).symlink_to(shutil.which(name))
+            _link_tools(
+                tools,
+                ("bash", "cat", "date", "sleep", "mktemp", "rm", "ls", "wc", "touch", "grep"),
+            )
             env["PATH"] = str(tools)
 
     try:
@@ -1225,6 +1216,9 @@ def test_help_loop_stops_grouping_queries_when_it_does_not_pay(tmp_path: Path, p
             text=True,
             check=True,
             env=env,
+            # Below pytest's own limit, which ends the worker without running
+            # the ``finally`` that lets the stalled queries go.
+            timeout=20,
         )
         if pkill == "real":
             # pkill stopped the abandoned queries themselves, not only the
@@ -1272,6 +1266,27 @@ def test_help_loop_stops_grouping_queries_when_it_does_not_pay(tmp_path: Path, p
     assert max(busy for name in trial for busy in peaks[name]) > 1
     assert all(1 in peaks[name] for name in trial)
     assert all(peaks[name] == [1] for name in names[5:])
+
+
+def _link_tools(directory: Path, names: tuple[str, ...]) -> None:
+    """Link the real programs ``names`` into ``directory``, to serve as a whole PATH.
+
+    A ``#!`` script found first may be a stand-in that runs the next program of
+    that name on PATH. Alone in ``directory`` it finds none and fails, so
+    scripts are passed over.
+    """
+
+    for name in names:
+        for entry in os.get_exec_path():
+            located = shutil.which(name, path=entry)
+            if located is None:
+                continue
+            with open(located, "rb") as program:
+                if program.read(2) != b"#!":
+                    (directory / name).symlink_to(located)
+                    break
+        else:
+            pytest.fail(f"no {name} program on PATH")
 
 
 def _empties(directory: Path, timeout: float = 30.0) -> bool:
@@ -1743,10 +1758,7 @@ def test_scheduler_job_uses_the_launcher_as_little_as_the_cluster_allows(
         # Hide any real `timeout` (present on Linux) behind a PATH without it.
         tools = tmp_path / "tools"
         tools.mkdir()
-        for name in ("bash", "cat", "grep", "awk", "printf", "env", "mktemp", "rm"):
-            located = shutil.which(name)
-            if located:
-                (tools / name).symlink_to(located)
+        _link_tools(tools, ("bash", "cat", "grep", "awk", "printf", "env", "mktemp", "rm"))
         path = f"{bin_dir}:{tools}"
     monkeypatch.setenv("PATH", path)
     template = tmp_path / "hardcoded.sh"
