@@ -158,7 +158,9 @@ at least 3 px from the outer edge of a ``control`` corner, and 4 px from that of
 ``card`` one. The stylesheet pads tables, trees, lists and tab panes by 2 px inside
 their 1 px border for this, which is not a step of ``SPACING``. The
 layout of a card gives its content a margin of ``SPACING.xs`` or more. A job table
-inside tabs keeps its own frame, and the tab pane draws none.
+inside tabs keeps its own frame, and the tab pane draws none. A frame under tabs
+has a square top-left corner, where the first tab stands, so that the edge of the
+tab runs straight into it; its other corners are round.
 
 A standard push button is 28 px high, so its click target does not depend on a
 padding step; larger desktop text grows it. A button in a table row fills its

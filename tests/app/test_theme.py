@@ -631,6 +631,38 @@ def test_a_full_job_table_leaves_its_frame_corners_as_an_empty_one_does(
     assert changed == []
 
 
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+@pytest.mark.parametrize("kind", [kind for kind in _ROUNDED_FRAMES if kind.endswith("tabs")])
+def test_the_first_tab_runs_straight_into_the_frame_below_it(
+    restore_app_theme, kind: str, mode: str
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    palette = theme_module.current_palette()
+    build, radius = _ROUNDED_FRAMES[kind]
+    tabs = build()
+    tabs.resize(360, 240)
+    tabs.show()
+    qapp.processEvents()
+
+    owner, frame, _content = _rounded_frame_and_content(tabs)
+    frame = QRect(owner.mapTo(tabs, frame.topLeft()), frame.size())
+    image = QImage(tabs.size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    tabs.render(image)
+
+    line = {QColor(palette.border).rgba(), QColor(palette.accent).rgba()}
+    breaks = [
+        y
+        for y in range(frame.top() - radius, frame.top() + 2 * radius)
+        if image.pixel(frame.left(), y) not in line
+    ]
+    assert breaks == []
+    # The corners with no tab on them stay round.
+    for corner in (frame.topRight(), frame.bottomLeft(), frame.bottomRight()):
+        assert image.pixel(corner) not in line
+
+
 def test_use_square_top_table_corners_squares_only_the_top(qapp) -> None:
     table = QTableWidget(0, 1)
     tree = QTreeWidget()
