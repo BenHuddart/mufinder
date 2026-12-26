@@ -211,6 +211,7 @@ from mufinder.services.source_candidates import (
     find_phonon_job_for_source_key,
     float_from_source,
     fractional_triplet_from_source,
+    hop_charge_state_problem,
     keep_stored_path_keys,
     invalid_hop_explanation,
     energy_barrier_neb_path_source_for_result,
@@ -3900,7 +3901,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     # --- submission contract ---
 
     def pre_submit_check(self, keys: list[object]) -> bool:
-        """Validate the selected paths' endpoints, saddles, and host match before submission."""
+        """Validate the paths' endpoints, saddles, charge states and host match before submission."""
 
         document = self._context.document()
         if document is None:
@@ -3930,6 +3931,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                     or "One or more selected paths have stale endpoints or a stale linked saddle.",
                 )
                 return False
+            if source is not None and self.is_ready(states, key_str):
+                charge_problem = hop_charge_state_problem(document, source)
+                if charge_problem:
+                    heading = _hop_heading(
+                        document, candidates_by_key[key_str], self._hop_names().get(key_str)
+                    )
+                    self._deps.show_warning(
+                        "Path cannot be submitted", f"{heading}: {charge_problem}"
+                    )
+                    return False
         selected = [
             candidate
             for key in keys
@@ -4075,7 +4086,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             candidate = candidates_by_key.get(key)
             if candidate is None:
                 continue
-            if energy_barrier_source_stale_reason(document, candidate.source):
+            if energy_barrier_source_stale_reason(
+                document, candidate.source
+            ) or hop_charge_state_problem(document, candidate.source):
                 continue
             reactant_id = uuid_from_source(candidate.source, "reactant_structure_id")
             product_id = uuid_from_source(candidate.source, "product_structure_id")
@@ -4194,6 +4207,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         label=f"{str(candidate.source.get('label', '')).strip() or candidate.key}_neb",
                         reactant_structure=reactant_spec,
                         product_positions_frac=product_block,
+                        charge_state=charge_state,
                         intermediate_positions_frac=intermediate_block,
                         product_atomic_spins=reactant_spec.atomic_spins,
                         intermediate_atomic_spins=intermediate_spins,
