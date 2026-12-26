@@ -322,9 +322,6 @@ class RowControlsTable(TabStopTable):
     since a row can leave without the user doing anything.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-
     def move_focus_across_rows(self, cell: RowControlsCell, control: QWidget, step: int) -> None:
         """Move focus to ``control``'s counterpart ``step`` rows on, past rows with none.
 
