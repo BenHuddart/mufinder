@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-import time
 from types import SimpleNamespace
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QPixmap
 
 import mufinder.app.splash_screen as splash_module
@@ -41,14 +41,15 @@ def test_splash_progress_fill_takes_the_track_height(qapp) -> None:
 
 def test_the_splash_shows_without_qts_one_second_wait(qapp) -> None:
     splash = MuFinderSplashScreen()
+    event_loop_passes: list[str] = []
+    QTimer.singleShot(0, splash, lambda: event_loop_passes.append("pass"))
 
-    started = time.perf_counter()
     splash.show()
-    elapsed = time.perf_counter() - started
-    qapp.processEvents()
 
-    # It takes milliseconds; Qt's own handler always takes a full second.
-    assert elapsed < 0.9
+    # Qt's own handler waits by running the event loop, which would fire the timer.
+    assert event_loop_passes == []
+    qapp.processEvents()
+    assert event_loop_passes == ["pass"]
     assert splash.isVisible()
     assert splash.windowHandle().isExposed()
 

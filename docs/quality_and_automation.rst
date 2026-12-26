@@ -1230,11 +1230,13 @@ Startup
 -------
 
 ``mufinder.main.run`` shows the splash screen, then imports and builds the main
-window. Most of that time is imports, so a slow library that no page needs until it is
-used is imported in the function that uses it, as ``scipy.stats`` is in
-``mufinder.science.polarisation`` and ``mufinder.science.magnetic_fields``.
-``tests/setup/test_main_entrypoint.py`` checks the libraries that startup must not
-import. ``python -X importtime -c "import mufinder.app.main_window"`` lists what each
+window. Most of that time is imports. PyVista, pyvistaqt and VTK are left until the main
+window shows, and ``scipy.stats`` until a calculation draws Sobol samples
+(``mufinder.science.polarisation`` and ``mufinder.science.magnetic_fields``).
+``tests/setup/test_main_entrypoint.py`` checks that startup imports none of these. The
+rest of SciPy and Matplotlib still load at startup. A library that is left until it is
+used belongs in ``LAZY_MODULES`` of ``mufinder.app.self_test``, so that a build whose
+bundle lacks it fails. ``python -X importtime -c "import mufinder.app.main_window"`` lists what each
 import costs.
 
 ``QSplashScreen`` waits up to a second, as it is shown, for its window to be visible,

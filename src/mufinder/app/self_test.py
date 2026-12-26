@@ -31,6 +31,7 @@ LAZY_MODULES = (
     "paramiko",
     "pyvista",
     "pyvistaqt",
+    "scipy.stats",
     "soprano.analyse.phylogen",
     "soprano.collection",
 )
