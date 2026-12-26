@@ -158,6 +158,21 @@ def test_flurry_ends_by_itself_and_can_play_again(
         assert not window.findChildren(SnowFlurry)
 
 
+def test_decorations_let_the_mouse_through_as_native_views(window: QMainWindow) -> None:
+    # A 3D viewer makes its siblings native, and the system then chooses which view a click
+    # reaches: macOS gave every click to the snow until it ended.
+    _play(_decorations(window))
+    window.centralWidget().winId()
+
+    for kind in (SnowBank, SnowFlurry):
+        (decoration,) = _shown(window, kind)
+        assert not decoration.isWindow()
+        decoration.winId()
+        flags = decoration.windowHandle().flags()
+        assert flags & Qt.WindowType.WindowTransparentForInput
+    assert not window.windowHandle().flags() & Qt.WindowType.WindowTransparentForInput
+
+
 def test_flurry_does_not_play_in_a_hidden_window(window: QMainWindow) -> None:
     application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
     decorations = _decorations(window)
