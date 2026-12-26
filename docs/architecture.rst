@@ -1084,7 +1084,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        Neither covers a 3D view that VTK draws straight to the screen
        (``screen_painted_region`` in ``mufinder.app.atomic_structure_viewer``),
        where Qt can blend nothing. The season is ``mufinder.release_season``,
-       stamped in each version-bump commit, never the user's clock.
+       stamped in each version-bump commit unless it is ``none``, never the
+       user's clock.
    * - ``mufinder.app.settings_values``
      - Reading application settings that ``QSettings`` may hand back as text:
        ``read_bool_setting``, used wherever a saved flag is read.
