@@ -1289,8 +1289,12 @@ def _link_tools(directory: Path, names: tuple[str, ...]) -> None:
             pytest.fail(f"no {name} program on PATH")
 
 
-def _empties(directory: Path, timeout: float = 30.0) -> bool:
-    """Return whether ``directory`` empties within a ``timeout`` generous enough for a loaded runner."""
+def _empties(directory: Path, timeout: float = 8.0) -> bool:
+    """Return whether ``directory`` empties within ``timeout`` seconds.
+
+    The default fits in what a 20 s child process leaves of pytest's own 30 s
+    limit, so that the caller's assertion fails before pytest ends the worker.
+    """
 
     deadline = time.monotonic() + timeout
     while list(directory.iterdir()):
