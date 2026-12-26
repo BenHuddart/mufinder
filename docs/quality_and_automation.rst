@@ -412,7 +412,9 @@ Test cost
 - ``--timeout=30`` in ``[tool.pytest.ini_options]`` is the hard per-test limit:
   a test that runs longer fails with a stack dump. The screenshot-rendering
   test turns it off (``@pytest.mark.timeout(0)``) and limits its renderer by
-  the number of scenes instead. Tests that genuinely require more than ``3 s``
+  the number of scenes instead. The limit ends the test process at once, so a
+  test that waits for a child process gives it a shorter timeout; otherwise
+  the child is left running. Tests that genuinely require more than ``3 s``
   locally (or ``10 s`` on CI) carry ``@pytest.mark.slow`` and a documented
   reason in ``PINNED_SLOW_TESTS`` (``scripts/check_test_durations.py``). CI
   runs ``scripts/check_test_durations.py`` on the merged durations and fails if
