@@ -153,8 +153,8 @@ settings for this submission.
 3. Check ``Remote working directory`` and ``Username``, then set
    ``Processor cores per job`` and ``Maximum runtime`` (``HH:MM:SS``).
    The line under the core count says how many k-points the jobs' initial SCF
-   uses, and ``Balanced choices`` lists core counts that share them evenly (see
-   :ref:`balanced-core-counts`).
+   uses and names any task farms, and ``Balanced choices`` lists core counts
+   that divide evenly over those it knows (see :ref:`balanced-core-counts`).
    For an ``addqueue`` cluster, ``Node placement`` sets how the cores spread
    across compute nodes (see :ref:`addqueue-node-placement`).
 4. Set the memory request. For a SLURM cluster tick ``Memory per CPU (GB)`` to
@@ -350,7 +350,8 @@ before the dialog opens, behind a busy indicator when it takes a while.
   counts), and the line says that the choices consider only the farms.
 - When the core count shares a job's k-points unevenly, a note under the list
   says which: ``Each farm gets 5 cores, which do not share 6 k-points evenly.``
-  Cores that do not divide into the farms get the task-farm warning instead.
+  Cores that do not divide into the farms get the task-farm warning instead,
+  and fewer cores than farms the block.
   The note is advice only: the submit button stays enabled, and the task-farm checks
   are unchanged.
 
@@ -1193,7 +1194,8 @@ SLURM cluster, ``Memory per core (GB)`` on an ``addqueue`` cluster), or request
 more ``Processor cores per job``, which leaves each process's memory as it was
 but gives each a smaller share of the calculation to hold (beyond one process
 per k-point, CASTEP splits the plane-wave data). Where that dialog shows
-``Balanced choices``, they list core counts that suit the k-point count.
+``Balanced choices``, they list core counts that suit the k-point and task-farm
+counts it knows (see :ref:`balanced-core-counts`).
 
 The dialog is never smaller than its wrapped text needs at its current width,
 nor taller than the screen.
