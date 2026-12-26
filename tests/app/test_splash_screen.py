@@ -41,15 +41,18 @@ def test_splash_progress_fill_takes_the_track_height(qapp) -> None:
 
 def test_the_splash_shows_without_qts_one_second_wait(qapp) -> None:
     splash = MuFinderSplashScreen()
-    event_loop_passes: list[str] = []
-    QTimer.singleShot(0, splash, lambda: event_loop_passes.append("pass"))
+    event_loop_passes: list[None] = []
+    timer = QTimer(splash)
+    timer.timeout.connect(lambda: event_loop_passes.append(None))
+    timer.start(0)
 
     splash.show()
+    timer.stop()
 
-    # Qt's own handler waits by running the event loop, which would fire the timer.
-    assert event_loop_passes == []
+    # Qt's wait runs the event loop over and over until its second is up. Showing the
+    # splash takes a pass or two of its own, however slow the machine.
+    assert len(event_loop_passes) < 5
     qapp.processEvents()
-    assert event_loop_passes == ["pass"]
     assert splash.isVisible()
     assert splash.windowHandle().isExposed()
 
