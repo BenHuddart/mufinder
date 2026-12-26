@@ -324,7 +324,11 @@ before the dialog opens, behind a busy indicator when it takes a while.
 
 - The line under ``Processor cores per job`` gives the count: ``The initial SCF
   uses 12 k-points.`` for one job, ``Each job's initial SCF uses 12 k-points.``
-  when every job uses the same number, and the range for a mixed batch. It also
+  when every job uses the same number, and the range for a mixed batch. A
+  task-farmed job names its farms too: ``4 task farms, each with 6 k-points in
+  the initial SCF.`` For a batch, a sentence such as ``Each job uses 4 task
+  farms.`` or ``The jobs use 2 to 4 task farms.`` follows the count. When the
+  farm counts differ, the tooltip lists every job's farms and k-points. The line also
   says how many jobs have no count, with the reason when they share one; the
   line's tooltip lists each such job with its reason.
 - For a mixed batch with jobs that have no count, the line says how many jobs
@@ -337,8 +341,17 @@ before the dialog opens, behind a busy indicator when it takes a while.
   farms of a job with no k-point count. The list stops at four times the largest k-point
   count times its farms. Picking an entry sets ``Processor cores per job``; the
   list shows the entry the core count matches.
-- When the core count is not balanced for every job, a note under the list
-  says so. It is advice only: the submit button stays enabled, and the task-farm checks
+- Each entry says how its cores divide: ``24: 4 farms × 6 cores, 1 k-point per
+  core``, or ``12: 2 cores per k-point`` without farming. The k-point part is
+  left out unless every job has the same k-point count. When the jobs' farm
+  counts differ, an entry is the core count alone.
+- When no job has a k-point count but some are farmed, the list offers up to
+  eight multiples of the farm count (the least common multiple of different
+  counts), and the line says that the choices consider only the farms.
+- When the core count shares a job's k-points unevenly, a note under the list
+  says which: ``Each farm gets 5 cores, which do not share 6 k-points evenly.``
+  Cores that do not divide into the farms get the task-farm warning instead.
+  The note is advice only: the submit button stays enabled, and the task-farm checks
   are unchanged.
 
 The count is the number of symmetry-distinct points of the Monkhorst-Pack grid

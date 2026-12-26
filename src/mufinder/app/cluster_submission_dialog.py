@@ -66,6 +66,7 @@ from mufinder.services.kpoint_parallelism import (
     InitialKpoints,
     JobKpoints,
     balanced_process_counts,
+    core_split_text,
     is_balanced,
 )
 from mufinder.services.cluster_security import same_credential_target
@@ -638,40 +639,95 @@ class ClusterSubmissionDialog(QDialog):
         self._refresh_blocks()
         self._refresh_kpoint_balance()
 
+    def _job_farms(self) -> list[int]:
+        """Each job's task-farm count, in the order of its k-points; 1 without farming."""
+
+        return [max(1, self._farm_counts.get(label, 1)) for label, _ in self._kpoint_counts]
+
     def _known_kpoint_jobs(self) -> list[JobKpoints]:
         """The jobs with a k-point count, each with its farm count."""
 
         return [
-            JobKpoints(kpoints=int(kpoints.count), farms=self._farm_counts.get(label, 1))
-            for label, kpoints in self._kpoint_counts
+            JobKpoints(kpoints=int(kpoints.count), farms=farms)
+            for (_label, kpoints), farms in zip(self._kpoint_counts, self._job_farms())
             if kpoints.count is not None
         ]
 
     def _build_kpoint_rows(self) -> None:
         """Fill the k-point hint and the balanced choices; both are fixed while the dialog is open."""
 
-        self._kpoint_hint.setText(self._kpoint_hint_text())
-        unknown = [
-            f"{label}: {kpoints.reason}"
-            for label, kpoints in self._kpoint_counts
-            if kpoints.count is None
-        ]
-        self._kpoint_hint.setToolTip("\n".join(unknown))
-        # The tooltip cannot be reached from the keyboard, so the same reasons
-        # are the hint's accessible description and go with the core count's.
-        self._kpoint_reasons = " ".join(f"{reason}." for reason in unknown)
-        self._kpoint_hint.setAccessibleDescription(self._kpoint_reasons)
-        self._form.setRowVisible(self._kpoint_hint, bool(self._kpoint_counts))
-        choices = balanced_process_counts(
-            self._known_kpoint_jobs(),
-            maximum=self._num_processes_spin.maximum(),
-            farms=self._farm_counts.values(),
+        farms = self._job_farms()
+        known = self._known_kpoint_jobs()
+        choices = (
+            balanced_process_counts(
+                known,
+                maximum=self._num_processes_spin.maximum(),
+                farms=self._farm_counts.values(),
+            )
+            if self._kpoint_counts
+            else ()
         )
+        hint = " ".join(
+            text for text in (self._kpoint_hint_text(), self._farm_hint_text(farms)) if text
+        )
+        if choices and not known:
+            hint += " The balanced choices consider only the farms."
+        self._kpoint_hint.setText(hint)
+        details = self._job_details(farms)
+        self._kpoint_hint.setToolTip("\n".join(details))
+        # The tooltip cannot be reached from the keyboard, so the same details
+        # are the hint's accessible description and go with the core count's.
+        self._kpoint_details = " ".join(f"{detail}." for detail in details)
+        self._kpoint_hint.setAccessibleDescription(self._kpoint_details)
+        self._form.setRowVisible(self._kpoint_hint, bool(self._kpoint_counts))
+        # A choice says how it divides only where that holds for every job.
+        shared_farms = farms[0] if len(set(farms)) == 1 else None
+        counts = {kpoints.count for _, kpoints in self._kpoint_counts}
+        shared_kpoints = next(iter(counts)) if len(counts) == 1 else None
         self._balanced_combo.clear()
         for total in choices:
-            self._balanced_combo.addItem(str(total), total)
+            split = core_split_text(total, farms=shared_farms, kpoints=shared_kpoints)
+            self._balanced_combo.addItem(f"{total}: {split}" if split else str(total), total)
         self._balanced_combo.setCurrentIndex(-1)
         self._form.setRowVisible(self._balanced_combo, bool(choices))
+
+    def _job_details(self, farms: list[int]) -> list[str]:
+        """What the hint cannot say of each job.
+
+        That is why a job has no k-point count and, where the jobs' farm counts
+        differ, every job's farms and k-points.
+        """
+
+        differ = len(set(farms)) > 1
+        details = []
+        for (label, kpoints), count in zip(self._kpoint_counts, farms):
+            if not differ:
+                if kpoints.count is None:
+                    details.append(f"{label}: {kpoints.reason}")
+                continue
+            farming = plural(count, "task farm") if count > 1 else "no task farming"
+            points = (
+                f"no k-point count ({kpoints.reason})"
+                if kpoints.count is None
+                else plural(int(kpoints.count), "k-point")
+            )
+            details.append(f"{label}: {farming}, {points}")
+        return details
+
+    def _farm_hint_text(self, farms: list[int]) -> str:
+        """Say how many task farms the jobs use; empty when the k-point text says it."""
+
+        farmed = [count for count in farms if count > 1]
+        if not farmed:
+            return ""
+        low, high = min(farmed), max(farmed)
+        amount = f"{low} task farms" if low == high else f"{low} to {high} task farms"
+        if len(farms) == 1:
+            # ``_kpoint_hint_text`` names the farms of one job with a count.
+            return "" if self._kpoint_counts[0][1].known else f"The job uses {amount}."
+        if len(farmed) < len(farms):
+            return f"{plural(len(farmed), 'job uses', 'jobs use')} {amount}."
+        return f"Each job uses {amount}." if low == high else f"The jobs use {amount}."
 
     def _kpoint_hint_text(self) -> str:
         """Say how many k-points the jobs' initial SCF uses, and how many jobs have no count."""
@@ -690,7 +746,13 @@ class ClusterSubmissionDialog(QDialog):
             return f"No k-point count for these {total} jobs."
         known = total - len(reasons)
         if total == 1:
-            text = f"The initial SCF uses {plural(counts[0], 'k-point')}."
+            farms = self._job_farms()[0]
+            points = plural(counts[0], "k-point")
+            text = (
+                f"{farms} task farms, each with {points} in the initial SCF."
+                if farms > 1
+                else f"The initial SCF uses {points}."
+            )
         elif not reasons and len(counts) == 1:
             text = f"Each job's initial SCF uses {plural(counts[0], 'k-point')}."
         elif not reasons:
@@ -721,19 +783,42 @@ class ClusterSubmissionDialog(QDialog):
         combo.blockSignals(True)
         combo.setCurrentIndex(combo.findData(total))
         combo.blockSignals(False)
-        jobs = self._known_kpoint_jobs()
-        note = ""
-        if jobs and not all(is_balanced(total, job) for job in jobs):
-            note = (
-                f"With {plural(total, 'core')}, work may split unevenly across k-points or farms."
-            )
+        note = self._balance_note_text(total)
         self._balance_note.setText(note)
         self._form.setRowVisible(self._balance_note, bool(note))
         self._kpoint_description = " ".join(
-            text for text in (self._kpoint_hint.text(), self._kpoint_reasons, note) if text
+            text for text in (self._kpoint_hint.text(), self._kpoint_details, note) if text
         )
         self._describe_core_count()
         self._fit_hint_heights()
+
+    def _balance_note_text(self, total: int) -> str:
+        """Say where ``total`` cores share the k-points unevenly.
+
+        Cores that do not divide into a job's farms are left to the farm check,
+        which already says so under the core count.
+        """
+
+        uneven = [
+            job
+            for job in self._known_kpoint_jobs()
+            if total % job.farms == 0 and not is_balanced(total, job)
+        ]
+        if not uneven:
+            return ""
+        if len(set(uneven)) > 1:
+            return (
+                f"{plural(total, 'core')} do not share the k-points of "
+                f"{plural(len(uneven), 'job')} evenly."
+            )
+        job = uneven[0]
+        cores = plural(total // job.farms, "core")
+        share = f"do not share {plural(job.kpoints, 'k-point')} evenly."
+        text = f"Each farm gets {cores}, which {share}" if job.farms > 1 else f"{cores} {share}"
+        jobs = len(self._kpoint_counts)
+        if len(uneven) == jobs:
+            return text
+        return f"For {len(uneven)} of {jobs} jobs, {text[0].lower()}{text[1:]}"
 
     def _describe_core_count(self) -> None:
         """Give the core count its block, farm warning and k-point notes for a screen reader."""

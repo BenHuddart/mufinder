@@ -15,6 +15,7 @@ from mufinder.services.kpoint_parallelism import (
     InitialKpoints,
     JobKpoints,
     balanced_process_counts,
+    core_split_text,
     clear_initial_scf_kpoints_cache,
     initial_scf_kpoints,
     is_balanced,
@@ -527,6 +528,28 @@ def test_balanced_counts_stop_at_the_maximum() -> None:
 
 def test_no_jobs_give_no_balanced_counts() -> None:
     assert balanced_process_counts([], maximum=4096) == ()
+
+
+def test_farms_alone_give_the_totals_that_divide_into_all_of_them() -> None:
+    assert balanced_process_counts([], maximum=4096, farms=[4, 6]) == tuple(range(12, 97, 12))
+    assert balanced_process_counts([], maximum=10, farms=[4]) == (4, 8)
+    assert balanced_process_counts([], maximum=4096, farms=[1]) == ()
+
+
+@pytest.mark.parametrize(
+    ("total", "farms", "kpoints", "text"),
+    [
+        (24, 4, 6, "4 farms × 6 cores, 1 k-point per core"),
+        (4, 4, 6, "4 farms × 1 core, 6 k-points per core"),
+        (48, 4, 6, "4 farms × 12 cores, 2 cores per k-point"),
+        (12, 1, 6, "2 cores per k-point"),
+        (8, 4, None, "4 farms × 2 cores"),
+        (8, 1, None, ""),
+        (8, None, 4, ""),
+    ],
+)
+def test_core_split_text(total, farms, kpoints, text) -> None:
+    assert core_split_text(total, farms=farms, kpoints=kpoints) == text
 
 
 def test_a_new_keyword_catalog_counts_again(monkeypatch: pytest.MonkeyPatch) -> None:
