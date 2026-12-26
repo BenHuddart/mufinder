@@ -1588,7 +1588,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``.param`` text it will be written with (``initial_scf_kpoints``, cached
        on the two texts, with the reason when there is no count), and the
        process counts estimated to balance the k-points and task farms
-       (``is_balanced``, ``balanced_process_counts``). The irreducible count of
+       (``is_balanced``, ``balanced_process_counts``), with the words for how
+       each divides (``core_split_text``). The irreducible count of
        a Monkhorst-Pack grid under a set of rotations and time reversal is
        ``irreducible_kpoint_count`` in ``mufinder.science.kpoint_grids``. The
        cluster submission dialog shows them, from the inputs the window passes

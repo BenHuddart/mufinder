@@ -44,6 +44,7 @@ from mufinder.castep_io.input_diff import split_input_sections
 from mufinder.castep_io.param_parser import run_is_spin_polarized
 from mufinder.castep_io.schema import keyword_catalog_revision
 from mufinder.castep_io.types import ValueWithUnit
+from mufinder.domain.text import plural
 from mufinder.science.kpoint_grids import (
     MAX_COUNTED_GRID_POINTS,
     grid_from_spacing,
@@ -54,6 +55,10 @@ from mufinder.science.spglib_compat import (
     species_element_symbol,
     symmetry_operations,
 )
+
+
+#: How many multiples of the farm count are offered when no job has a k-point count.
+FARM_ONLY_CHOICES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,13 +344,18 @@ def balanced_process_counts(
     total must also divide evenly into each of them, so a job with no k-point
     count still rules out the totals its farms cannot use. The list stops at
     four times the largest k-point count times its farms, or at ``maximum``,
-    whichever is smaller; it is empty without jobs.
+    whichever is smaller. With no k-point count at all it is the first
+    ``FARM_ONLY_CHOICES`` totals that divide evenly into every job's farms, and
+    empty when no job is farmed.
     """
 
     known = [job for job in jobs if int(job.kpoints) > 0]
-    if not known:
-        return ()
     farm_counts = {int(count) for count in farms if int(count) > 1}
+    if not known:
+        if not farm_counts:
+            return ()
+        step = math.lcm(*farm_counts)
+        return tuple(range(step, min(step * FARM_ONLY_CHOICES, int(maximum)) + 1, step))
     limit = min(4 * max(int(job.kpoints) * max(1, int(job.farms)) for job in known), int(maximum))
     return tuple(
         total
@@ -353,6 +363,28 @@ def balanced_process_counts(
         if all(is_balanced(total, job) for job in known)
         and all(total % count == 0 for count in farm_counts)
     )
+
+
+def core_split_text(total: int, *, farms: int | None, kpoints: int | None) -> str:
+    """Describe how balanced ``total`` cores divide: ``4 farms × 6 cores, 1 k-point per core``.
+
+    ``farms`` and ``kpoints`` are the counts every job shares, or ``None`` when
+    the jobs differ or a count is unknown; that part is then left out, as the
+    farms are for a job without farming. With different farm counts no one
+    division holds for every job, so the text is empty.
+    """
+
+    if farms is None:
+        return ""
+    farms = max(1, int(farms))
+    per_farm = int(total) // farms
+    parts = [f"{farms} farms × {plural(per_farm, 'core')}"] if farms > 1 else []
+    if kpoints is not None:
+        if kpoints >= per_farm:
+            parts.append(f"{plural(kpoints // per_farm, 'k-point')} per core")
+        else:
+            parts.append(f"{plural(per_farm // kpoints, 'core')} per k-point")
+    return ", ".join(parts)
 
 
 def clear_initial_scf_kpoints_cache() -> None:
@@ -366,6 +398,7 @@ __all__ = [
     "JobKpoints",
     "balanced_process_counts",
     "clear_initial_scf_kpoints_cache",
+    "core_split_text",
     "initial_scf_kpoints",
     "is_balanced",
 ]

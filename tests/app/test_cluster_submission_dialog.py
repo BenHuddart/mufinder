@@ -1865,6 +1865,118 @@ def test_choices_divide_evenly_into_each_jobs_farms(qapp) -> None:
     dialog.close()
 
 
+_NO_COUNT = InitialKpoints(None, "x")
+
+
+@pytest.mark.parametrize(
+    ("counts", "farms", "hint", "choices"),
+    [
+        pytest.param(
+            {"a": InitialKpoints(6)},
+            {},
+            "The initial SCF uses 6 k-points.",
+            ["1: 6 k-points per core", "2: 3 k-points per core"],
+            id="no farming",
+        ),
+        pytest.param(
+            {"a": InitialKpoints(6)},
+            {"a": 4},
+            "4 task farms, each with 6 k-points in the initial SCF.",
+            [
+                "4: 4 farms × 1 core, 6 k-points per core",
+                "8: 4 farms × 2 cores, 3 k-points per core",
+            ],
+            id="one farmed job",
+        ),
+        pytest.param(
+            {"a": InitialKpoints(4), "b": InitialKpoints(6)},
+            {"a": 2, "b": 2},
+            "The jobs' initial SCFs use 4 to 6 k-points. Each job uses 2 task farms.",
+            ["2: 2 farms × 1 core", "4: 2 farms × 2 cores"],
+            id="k-points differ",
+        ),
+        pytest.param(
+            {"a": InitialKpoints(4), "b": InitialKpoints(4)},
+            {"a": 2, "b": 4},
+            "Each job's initial SCF uses 4 k-points. The jobs use 2 to 4 task farms.",
+            ["4", "8"],
+            id="farms differ",
+        ),
+        pytest.param(
+            {"a": InitialKpoints(4), "b": InitialKpoints(4)},
+            {"a": 2},
+            "Each job's initial SCF uses 4 k-points. 1 job uses 2 task farms.",
+            ["2", "4"],
+            id="one of two farmed",
+        ),
+        pytest.param(
+            {"a": InitialKpoints(4), "b": _NO_COUNT},
+            {"a": 2, "b": 2},
+            "One job's initial SCF uses 4 k-points. 1 job has no k-point count: x. "
+            "Each job uses 2 task farms.",
+            ["2: 2 farms × 1 core", "4: 2 farms × 2 cores"],
+            id="one count unknown",
+        ),
+        pytest.param(
+            {"a": _NO_COUNT},
+            {"a": 4},
+            "No k-point count: x. The job uses 4 task farms. "
+            "The balanced choices consider only the farms.",
+            ["4: 4 farms × 1 core", "8: 4 farms × 2 cores"],
+            id="farmed without a count",
+        ),
+        pytest.param({"a": _NO_COUNT}, {}, "No k-point count: x.", [], id="nothing to go by"),
+    ],
+)
+def test_the_hint_and_choices_say_how_the_cores_divide(qapp, counts, farms, hint, choices) -> None:
+    dialog = _kpoint_dialog(counts, farm_counts=farms)
+    combo = dialog._balanced_combo
+
+    assert dialog._kpoint_hint.text() == hint
+    assert [combo.itemText(index) for index in range(combo.count())][:2] == choices
+    assert _row_shown(dialog, combo) is bool(choices)
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("counts", "farms", "total", "note"),
+    [
+        pytest.param([6], [4], 20, "Each farm gets 5 cores, which do not share 6 k-points evenly."),
+        # The farm check says that the cores do not divide into the farms, or are too few.
+        pytest.param([6], [4], 10, "", id="uneven farms"),
+        pytest.param([6], [4], 2, "", id="fewer cores than farms"),
+        pytest.param(
+            [6, 4],
+            [2, 2],
+            8,
+            "For 1 of 2 jobs, each farm gets 4 cores, which do not share 6 k-points evenly.",
+        ),
+        pytest.param([6, 9], [1, 1], 4, "4 cores do not share the k-points of 2 jobs evenly."),
+    ],
+)
+def test_the_balance_note_says_what_is_uneven(qapp, counts, farms, total, note) -> None:
+    dialog = _kpoint_dialog(
+        {str(index): InitialKpoints(count) for index, count in enumerate(counts)},
+        farm_counts={str(index): count for index, count in enumerate(farms)},
+    )
+
+    dialog._num_processes_spin.setValue(total)
+
+    assert dialog._balance_note.text() == note
+    dialog.close()
+
+
+def test_each_jobs_farms_and_kpoints_are_listed_when_the_farms_differ(qapp) -> None:
+    dialog = _kpoint_dialog({"a": InitialKpoints(6), "b": _NO_COUNT}, farm_counts={"a": 4})
+
+    assert dialog._kpoint_hint.toolTip() == (
+        "a: 4 task farms, 6 k-points\nb: no task farming, no k-point count (x)"
+    )
+    assert "a: 4 task farms, 6 k-points." in dialog._kpoint_hint.accessibleDescription()
+    assert "a: 4 task farms, 6 k-points." in dialog._num_processes_spin.accessibleDescription()
+    dialog.close()
+
+
 def test_picking_a_balanced_choice_sets_the_core_count(qapp) -> None:
     dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
     combo = dialog._balanced_combo
@@ -1899,10 +2011,7 @@ def test_an_unbalanced_core_count_is_noted_and_selects_no_choice(qapp) -> None:
     dialog._num_processes_spin.setValue(8)
 
     assert dialog._balanced_combo.currentIndex() == -1
-    assert (
-        dialog._balance_note.text()
-        == "With 8 cores, work may split unevenly across k-points or farms."
-    )
+    assert dialog._balance_note.text() == "8 cores do not share 12 k-points evenly."
     assert _row_shown(dialog, dialog._balance_note)
     ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
     assert ok_button.isEnabled() is True
@@ -2022,7 +2131,7 @@ def test_the_kpoint_rows_are_named_for_assistive_technology(qapp) -> None:
     # The name holds the visible label, so speech input can call it by what it shows.
     assert dialog._balanced_label.text() in dialog._balanced_combo.accessibleName()
     assert dialog._kpoint_hint.accessibleName() == "Initial SCF k-points"
-    assert "unevenly" in dialog._num_processes_spin.accessibleDescription()
+    assert dialog._balance_note.text() in dialog._num_processes_spin.accessibleDescription()
     dialog.close()
 
 
