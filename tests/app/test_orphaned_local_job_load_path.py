@@ -141,11 +141,11 @@ def test_reconciliation_runs_before_jobs_table_render(qapp, tmp_path, monkeypatc
     status_at_render: list[str] = []
     original_refresh = window._refresh_jobs_table
 
-    def _spy_refresh():
+    def _spy_refresh(**kwargs):
         job = window._document.jobs.get(local_id)
         if job is not None:
             status_at_render.append(job_status_word(job))
-        return original_refresh()
+        return original_refresh(**kwargs)
 
     monkeypatch.setattr(window, "_refresh_jobs_table", _spy_refresh)
 
