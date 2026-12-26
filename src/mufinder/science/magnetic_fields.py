@@ -11,7 +11,6 @@ from typing import Any
 import warnings
 
 import numpy as np
-from scipy.stats import qmc
 
 from mufinder.domain.constants import (
     BOHR_MAGNETON_J_PER_T,
@@ -4067,6 +4066,9 @@ def _sobol_phases(seed: int, sample_count: int, n_dim: int) -> np.ndarray:
         raise MagneticFieldError("phase_sample_count must be positive")
     if n_dim == 0:
         return np.zeros((count, 0), dtype=float)
+    # scipy.stats is slow to import, and startup loads this module.
+    from scipy.stats import qmc
+
     sampler = qmc.Sobol(d=int(n_dim), scramble=True, rng=int(seed))
     if (count & (count - 1)) == 0:
         return sampler.random_base2(m=count.bit_length() - 1)

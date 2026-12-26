@@ -1226,6 +1226,24 @@ other cores kept busy by spinning processes:
      - 10 ms
      - 24 ms
 
+Startup
+-------
+
+``mufinder.main.run`` shows the splash screen, then imports and builds the main
+window. Most of that time is imports. PyVista, pyvistaqt and VTK are left until the main
+window shows, and ``scipy.stats`` until a calculation draws Sobol samples
+(``mufinder.science.polarisation`` and ``mufinder.science.magnetic_fields``).
+``tests/setup/test_main_entrypoint.py`` checks that startup imports none of these. The
+rest of SciPy and Matplotlib still load at startup. A library that is left until it is
+used belongs in ``LAZY_MODULES`` of ``mufinder.app.self_test``, so that a build whose
+bundle lacks it fails. ``python -X importtime -c "import mufinder.app.main_window"`` lists what each
+import costs.
+
+``QSplashScreen`` waits up to a second, as it is shown, for its window to be visible,
+but gets the event before the window is shown and so always waits the full second.
+``MuFinderSplashScreen`` skips that wait; ``mufinder.main`` waits for the splash
+to be exposed instead.
+
 Structure viewers are created on first show, so building the main window creates
 no VTK render window and imports no PyVista. PyVista is imported on a worker
 thread once the main window shows (``mufinder.app.pyvista_import``), and the

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QPixmap
 
 import mufinder.app.splash_screen as splash_module
@@ -36,6 +37,24 @@ def test_splash_progress_fill_takes_the_track_height(qapp) -> None:
     for y in (296, 299, 301):
         assert pixel(200, y) == fill
         assert pixel(500, y) != fill
+
+
+def test_the_splash_shows_without_qts_one_second_wait(qapp) -> None:
+    splash = MuFinderSplashScreen()
+    event_loop_passes: list[None] = []
+    timer = QTimer(splash)
+    timer.timeout.connect(lambda: event_loop_passes.append(None))
+    timer.start(0)
+
+    splash.show()
+    timer.stop()
+
+    # Qt's wait runs the event loop over and over until its second is up. Showing the
+    # splash takes a pass or two of its own, however slow the machine.
+    assert len(event_loop_passes) < 5
+    qapp.processEvents()
+    assert splash.isVisible()
+    assert splash.windowHandle().isExposed()
 
 
 def test_make_canvas_uses_device_pixel_ratio() -> None:
