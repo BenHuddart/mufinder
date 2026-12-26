@@ -166,6 +166,8 @@ _POP_OUT_TOOLTIP = (
 )
 _RESTORE_VIEWER_TOOLTIP = "Put the structure viewer back on this page and close its window."
 _CLIP_TO_HOP_UNAVAILABLE_TOOLTIP = "Available when the viewer shows a hop."
+_VIEW_HOP_TOOLTIP = "Look across the hop, as when it was first shown."
+_VIEW_HOP_UNAVAILABLE_TOOLTIP = "Available when the viewer shows a hop."
 _SHOW_COPIES_TOOLTIP = "Draw the hop's symmetry copies in this supercell."
 #: A symmetry copy's arrow: thin and faint beside the hop's.
 _HOP_COPY_WIDTH = 3.0
@@ -1078,6 +1080,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._clip_to_hop_check.setChecked(True)
         self._clip_to_hop_check.toggled.connect(self._apply_clip)
         self._set_clip_source(None)
+        self._view_hop_button = QPushButton("View hop")
+        self._view_hop_button.clicked.connect(self._view_hop)
+        self._update_view_hop_button()
         # Off when the page opens; like Clip, a session choice.
         self._show_copies_check = QCheckBox("Show copies")
         self._show_copies_check.setAccessibleName("Show copies")
@@ -1466,6 +1471,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             else None
         )
         self._hop_shown = (start, end, saddle)
+        self._update_view_hop_button()
         path = [start, end] if saddle is None else [start, saddle, end]
         self._set_clip_source(partial(_images_near_hop, structure, path))
         self._set_copies_source(partial(copies, start, end) if copies is not None else None)
@@ -1477,7 +1483,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             viewer.set_atom_focus(self._clip_focus())
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(self._copy_lines() + lines)
-            _frame_hop(viewer, start, end, [] if saddle is None else [saddle])
+            self._frame_shown_hop(viewer)
 
     def set_neb_preview(
         self,
@@ -1513,6 +1519,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._set_copies_source(
             partial(copies, trail[0], trail[-1]) if copies is not None and len(trail) >= 2 else None
         )
+        self._update_view_hop_button()
         self._preview_reset_pending = True
         self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
@@ -1525,6 +1532,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Empty the viewer; ``message`` says why when a hop is current."""
 
         self._clear_band()
+        self._update_view_hop_button()
         self._set_clip_source(None)
         self._set_copies_source(None)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
@@ -1595,6 +1603,42 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = self._preview_viewer
         if viewer is not None and viewer.has_structure():
             viewer.set_atom_focus(self._clip_focus())
+
+    def _hop_to_frame(self) -> tuple[_Point, _Point, list[_Point]] | None:
+        """The ends of the hop or band shown, and what else its view keeps inside."""
+
+        trail = self._preview_trail
+        if trail:
+            return trail[0], trail[-1], trail
+        # A band without a track is not the hop shown before it.
+        if self._preview_rows or self._hop_shown is None:
+            return None
+        start, end, saddle = self._hop_shown
+        return start, end, [] if saddle is None else [saddle]
+
+    def _frame_shown_hop(self, viewer: AtomicStructureViewer) -> None:
+        hop = self._hop_to_frame()
+        if hop is not None:
+            _frame_hop(viewer, *hop)
+
+    def _update_view_hop_button(self) -> None:
+        available = self._hop_to_frame() is not None
+        self._view_hop_button.setEnabled(available)
+        self._view_hop_button.setToolTip(
+            _VIEW_HOP_TOOLTIP if available else _VIEW_HOP_UNAVAILABLE_TOOLTIP
+        )
+
+    def _view_hop(self) -> None:
+        """Look at the hop as when it was first shown, however the view was turned since."""
+
+        viewer = self._preview_viewer
+        if viewer is None or not viewer.has_structure():
+            return
+        with viewer.batch_update():
+            # The side to look across from is the one nearest the camera, so start
+            # from where a newly shown structure does.
+            viewer.reset_view()
+            self._frame_shown_hop(viewer)
 
     def _set_copies_source(
         self, source: Callable[[], Sequence[tuple[_Point, _Point]]] | None
@@ -1861,8 +1905,7 @@ class EnergyBarriersWidget(SourceTableWidget):
                 )
                 preview_viewer.set_point_overlays(points)
                 preview_viewer.set_line_overlays(self._copy_lines() + lines)
-                if trail:
-                    _frame_hop(preview_viewer, trail[0], trail[-1], trail)
+                self._frame_shown_hop(preview_viewer)
             self._preview_reset_pending = False
         else:
             # Scrubbing along one band: move the atoms and the muon, keep camera and zoom.
@@ -1905,6 +1948,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = AtomicStructureViewer()
         viewer.setAccessibleName("Hop viewer")
         viewer.set_compact_chrome(True)
+        viewer.add_control_widget(self._view_hop_button)
         viewer.add_control_widget(self._clip_to_hop_check)
         viewer.add_control_widget(self._popout_viewer_button)
         # After Pop out, so Clip and Pop out keep the first line at the smallest

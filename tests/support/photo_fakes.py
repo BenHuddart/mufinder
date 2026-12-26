@@ -80,7 +80,6 @@ def photo_figure(atoms=(), **parts) -> PhotoFigure:
         **{
             "edits": PhotoEdits(),
             "camera": camera,
-            "first_camera": camera,
             "page_mm": (86.0, 70.0),
             "axes_side_mm": 18.0,
             "axes_corner_mm": (2.0, 50.0),

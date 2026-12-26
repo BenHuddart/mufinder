@@ -239,7 +239,7 @@ class PhotoAlbumController(QObject):
 
         return PhotoModeDialog(
             figure.scene,
-            figure.first_camera,
+            figure.camera,
             self._deps.window,
             keeper=_keeper(document, save, photo.name, figure),
         )

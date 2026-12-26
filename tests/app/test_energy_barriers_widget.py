@@ -4111,6 +4111,49 @@ class TestEnergyBarriersWidgetHopClipping:
         )
         widget.close()
 
+    @pytest.mark.parametrize("band", [False, True], ids=["hop", "band"])
+    def test_view_hop_restores_the_first_view_from_any_side(self, qapp, band) -> None:
+        widget = EnergyBarriersWidget()
+        button = widget._view_hop_button
+        assert not button.isEnabled()
+        if band:
+            structures = [_grid_structure((x, 0.5, 0.5)) for x in (0.3, 0.4, 0.5)]
+            widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=structures)
+            widget._preview_next_button.click()
+        else:
+            widget.set_path_preview(
+                structure=_grid_structure(),
+                start_cartesian=_EDGE_HOP[0],
+                end_cartesian=_EDGE_HOP[1],
+            )
+        assert button.isEnabled()
+        viewer = widget._preview_viewer
+        image, kept = widget._preview_index, viewer.atom_focus()
+        direction, extent = viewer.current_view_direction(), viewer.visible_extent_ang()
+
+        def look_from_the_far_side() -> None:
+            # Another side of the hop is nearest from there than when it was first shown.
+            viewer._axis.view_init(elev=-20.0, azim=225.0, roll=30.0)
+            viewer._store_view()
+            viewer._render()
+
+        for turn in (
+            viewer._view_x_button.click,
+            viewer._view_z_button.click,
+            viewer._reset_view_button.click,
+            look_from_the_far_side,
+        ):
+            turn()
+            assert viewer.current_view_direction() != pytest.approx(direction)
+            button.click()
+            assert viewer.current_view_direction() == pytest.approx(direction)
+            assert viewer.visible_extent_ang() == pytest.approx(extent)
+        assert (widget._preview_index, viewer.atom_focus()) == (image, kept)
+
+        widget.clear_neb_preview()
+        assert not button.isEnabled()
+        widget.close()
+
     def test_clip_to_hop_goes_with_the_popped_out_viewer(self, qapp) -> None:
         widget = EnergyBarriersWidget()
         widget.set_path_preview(
@@ -4135,7 +4178,7 @@ class TestEnergyBarriersWidgetHopClipping:
         assert viewer.atom_focus() == kept
         widget.close()
 
-    def test_clip_to_hop_takes_tab_after_reset_view_and_space_toggles_it(self, qapp) -> None:
+    def test_clip_to_hop_takes_tab_after_view_hop_and_space_toggles_it(self, qapp) -> None:
         widget = EnergyBarriersWidget()
         widget.set_sources([_path_row("path-a")])
         widget.set_path_preview(
@@ -4150,6 +4193,8 @@ class TestEnergyBarriersWidgetHopClipping:
         viewer._reset_view_button.setFocus(Qt.FocusReason.TabFocusReason)
 
         QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+        assert widget._view_hop_button.hasFocus()
+        QTest.keyClick(widget._view_hop_button, Qt.Key.Key_Tab)
 
         assert check.hasFocus()
         QTest.keyClick(check, Qt.Key.Key_Space)
@@ -4419,6 +4464,7 @@ class TestEnergyBarriersWidgetHopCopies:
             for control in (
                 viewer._show_cell,
                 viewer._reset_view_button,
+                widget._view_hop_button,
                 widget._clip_to_hop_check,
                 widget._popout_viewer_button,
             )

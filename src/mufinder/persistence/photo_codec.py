@@ -52,8 +52,12 @@ _LOOK = ("symbol", "color", "radius", "opacity", "shape", "on_top", "group", "un
 def figure_to_dict(figure: PhotoFigure) -> dict[str, Any]:
     """``figure`` as JSON holds it."""
 
+    written = _plain(figure, leave_out=("scene", "edits"))
     return {
-        **_plain(figure, leave_out=("scene", "edits")),
+        **written,
+        # Not read here; versions whose Reset view returned to it call a figure without
+        # it damaged.
+        "first_camera": written["camera"],
         "scene": {
             **_plain(figure.scene, leave_out=("atoms", "surfaces")),
             "atoms": _atoms(figure.scene),
@@ -119,7 +123,6 @@ def figure_from_dict(
             ),
             edits=_read_edits(payload["edits"]),
             camera=_made(PhotoCamera, payload["camera"]),
-            first_camera=_made(PhotoCamera, payload["first_camera"]),
         )
     except OSError as exc:
         raise ValueError("the file of one of its isosurfaces is missing") from exc

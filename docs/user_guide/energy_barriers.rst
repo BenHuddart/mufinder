@@ -225,6 +225,10 @@ The viewer
   viewer's controls lists the mouse actions. With no hops
   the viewer is blank and only the card speaks.
 
+  ``View hop`` looks across the hop again, as when it was first shown, after the view
+  was turned, moved, zoomed or reset; ``Reset view`` frames the whole cell. The
+  band's image and ``Clip`` stay as they are.
+
   ``Clip`` (Clip to hop), ticked when the page opens, shows at full strength only the
   atoms within 4 Å of the hop: of the straight hop, of the hop through its linked
   saddle, or of the band's muon track. Periodic images count, so an atom of the

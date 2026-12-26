@@ -153,14 +153,15 @@ def test_select_all_selects_the_group_in_the_figure(dialog) -> None:
     assert dialog._panel.selection_label.text() == "2 atoms selected"
 
 
-def test_the_view_buttons_look_along_the_lattice_and_reset_returns(dialog) -> None:
-    opened = dialog._canvas.camera
+def test_the_view_buttons_look_along_the_lattice_and_reset_from_the_default_side(dialog) -> None:
     for button, direction in zip(dialog._views, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), strict=True):
         button.click()
         assert dialog._canvas.camera.direction == pytest.approx(direction)
 
     dialog._reset.click()
-    assert dialog._canvas.camera == opened
+    # 20° up and 45° round from x, as the structure viewer's Reset view.
+    assert dialog._canvas.camera.direction == pytest.approx((0.66446, 0.66446, 0.34202), abs=1e-5)
+    assert dialog._canvas.camera.up == pytest.approx((-0.24184, -0.24184, 0.93969), abs=1e-5)
 
 
 def _angles(dialog) -> list[str]:

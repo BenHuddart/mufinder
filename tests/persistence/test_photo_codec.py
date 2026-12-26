@@ -114,6 +114,16 @@ def test_a_photo_from_before_lighting_keeps_its_finish(written, style) -> None:
     assert figure_from_dict(payload).edits.lighting == LIGHTING_STYLES[style]
 
 
+def test_the_first_camera_is_written_for_older_versions_and_never_read() -> None:
+    figure = photo_figure()
+    payload = figure_to_dict(figure)
+    assert payload["first_camera"] == payload["camera"]
+    payload["first_camera"] = {"direction": [1.0, 0.0, 0.0]}
+    assert figure_from_dict(payload) == figure
+    del payload["first_camera"]
+    assert figure_from_dict(payload) == figure
+
+
 @pytest.mark.parametrize("missing", ["scene", "edits", "camera", "page_mm"])
 def test_a_damaged_figure_says_so(missing) -> None:
     payload = figure_to_dict(photo_figure())

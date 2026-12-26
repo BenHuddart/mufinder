@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.atomic_structure_viewer import default_photo_camera
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.help_bubble import help_button
 from mufinder.app.icons import icon
@@ -129,7 +130,6 @@ class PhotoModeDialog(StructureViewerDialog):
         self._name = keeper.name if keeper is not None and saved is not None else None
         self._show_name()
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        self._first_camera = camera
         renderer = self.hold_viewer(PhotoRenderer())
         self._editor = PhotoEditor(scene, saved.edits if saved is not None else None)
         page_mm = saved.page_mm if saved is not None else _FIRST_PAGE_MM
@@ -193,10 +193,8 @@ class PhotoModeDialog(StructureViewerDialog):
             shortcut.activated.connect(lambda act=act: self._step(act))
 
         self._views = [self._view_button(axis, name) for axis, name in enumerate("abc")]
-        self._reset = _button(
-            "Reset view", "Look from where Photo mode opened, fitted to the page."
-        )
-        self._reset.clicked.connect(lambda: self._canvas.look(self._first_camera))
+        self._reset = _button("Reset view", "Look from the default side, fitted to the page.")
+        self._reset.clicked.connect(lambda: self._canvas.look(default_photo_camera()))
 
         self._angles = view_angles(self._canvas.camera)
         self._angle_fields = [self._angle_field(axis, name) for axis, name in enumerate("xyz")]
@@ -632,7 +630,6 @@ class PhotoModeDialog(StructureViewerDialog):
             self._editor.scene,
             self._editor.edits,
             self._canvas.camera,
-            self._first_camera,
             self._canvas.page_mm(),
             self._canvas.triad_side_mm(),
             self._canvas.triad_corner_mm(),
