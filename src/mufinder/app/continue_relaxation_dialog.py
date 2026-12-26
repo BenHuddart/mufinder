@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.param_dialog import ParameterDialog
-from mufinder.app.theme import style_hint_text, style_warning_text, track_item_view_corners
+from mufinder.app.theme import style_hint_text, style_warning_text
 from mufinder.app.workflow_parameters import kpoint_exclusive_hint, reorder_workflow_parameter_specs
 from mufinder.castep_io.continuation import continuation_settings, settings_kept_from_checkpoint
 from mufinder.castep_io.gui_metadata import normalize_gui_value
@@ -344,7 +344,6 @@ class ContinueRelaxationDialog(ParameterDialog):
         diff_layout = QVBoxLayout(self._diff_group)
         self._diff_table = TabStopTable(0, 4, self._diff_group)
         self._diff_table.setAccessibleName("Parameter changes")
-        track_item_view_corners(self._diff_table)
         self._diff_table.setHorizontalHeaderLabels(["File", "Keyword", "Change", "Value"])
         self._diff_table.verticalHeader().setVisible(False)
         self._diff_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.castep_io.gui_metadata import unit_display_text
 from mufinder.app.table_keyboard import TabStopTable
-from mufinder.app.theme import style_section_title, track_item_view_corners
+from mufinder.app.theme import style_section_title
 from mufinder.castep_io.types import BlockSection
 from mufinder.domain.text import plural
 
@@ -184,7 +184,6 @@ class HubbardUDialog(QDialog):
         root.addLayout(unit_row)
 
         self._table = TabStopTable(self)
-        track_item_view_corners(self._table)
         self._table.setColumnCount(3)
         self._table.setHorizontalHeaderLabels(("Species", "Orbital", "U"))
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

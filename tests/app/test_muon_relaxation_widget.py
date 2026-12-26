@@ -87,14 +87,6 @@ def test_muon_relaxation_widget_stages_sites_with_positive_muon_default(qapp) ->
     assert config.rows[0].charge_state == "positive_muon"
 
 
-def test_muon_relaxation_widget_tabbed_tables_use_square_corner_theme(qapp) -> None:
-    widget = MuonRelaxationWidget()
-
-    for table in widget._tables_by_charge_state.values():
-        assert table.property("tabbedTable") == "true"
-        assert table.property("squareTopCorners") == "true"
-
-
 def test_muon_table_fits_the_default_window_in_its_worst_realistic_row(qapp) -> None:
     # 893 px is the table's viewport at the 1280x864 default window with a vertical scrollbar.
     apply_theme(qapp, THEME_LIGHT)

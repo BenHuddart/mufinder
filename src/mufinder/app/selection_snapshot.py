@@ -59,7 +59,7 @@ from mufinder.app.table_keyboard import (
     next_reachable_control,
     reachable_controls,
 )
-from mufinder.app.theme import SPACING, track_item_view_corners
+from mufinder.app.theme import SPACING
 
 KeyT = TypeVar("KeyT")
 
@@ -321,10 +321,6 @@ class RowControlsTable(TabStopTable):
     when no row can. Focus anywhere else is not touched, and nor is the selection,
     since a row can leave without the user doing anything.
     """
-
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        track_item_view_corners(self)
 
     def move_focus_across_rows(self, cell: RowControlsCell, control: QWidget, step: int) -> None:
         """Move focus to ``control``'s counterpart ``step`` rows on, past rows with none.

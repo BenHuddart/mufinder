@@ -254,7 +254,9 @@ class GeometryProgressDialog(QDialog):
                 self._table.setItem(row, column, item)
         header_height = self._table.horizontalHeader().sizeHint().height()
         row_height = self._table.verticalHeader().defaultSectionSize()
-        self._table.setFixedHeight(header_height + row_height * max(1, len(criteria)) + 4)
+        self._table.ensurePolished()  # The frame's width comes from the stylesheet.
+        frame = 2 * self._table.frameWidth()
+        self._table.setFixedHeight(header_height + row_height * max(1, len(criteria)) + frame)
 
     def _draw(self, progress: GeometryProgress | None) -> None:
         palette = current_palette()

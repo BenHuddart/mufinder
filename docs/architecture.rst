@@ -1276,12 +1276,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        spacing and radius scales, and layouts from ``page_margins``,
        ``card_margins`` and ``form_spacing`` (see :doc:`/branding`). Scroll
        areas come from ``controls_scroll_area`` and ``reading_scroll_area``
-       (see Cross-platform appearance). Item-view
-       corner styling
-       follows each view's vertical scroll bar and header through
-       ``track_item_view_corners``; the shared table helpers call it, and any
-       ``QTableWidget`` or ``QTreeWidget`` built without them calls it directly,
-       because no application-wide event filter discovers views.
+       (see Cross-platform appearance). Tables,
+       trees, lists and tab panes have a rounded frame, whose padding keeps
+       their square content inside its corners (see :doc:`/branding`), so a
+       view needs no call of its own. A table attached to a title strip takes
+       square top corners with ``use_square_top_table_corners``.
        Matplotlib axes and legends take the palette through
        ``style_plot_axes`` and ``style_plot_legend``.
        Dialogs and widgets take their coloured rules from sections of the

@@ -153,7 +153,6 @@ def test_relaxation_analysis_workspace_headers_show_wyckoff_assignments(qapp) ->
 
     table = widget.findChild(QTreeWidget)
     assert table is not None
-    assert table.property("tabbedTable") == "true"
     assert table.topLevelItem(0).text(0) == "Cluster 1: (0.5000, 0.0000, 0.0000) 6b"
     assert table.topLevelItem(0).isFirstColumnSpanned()
     assert table.topLevelItem(0).childCount() == 1

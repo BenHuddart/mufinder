@@ -63,7 +63,6 @@ from mufinder.app.theme import (
     controls_scroll_area,
     reading_scroll_area,
     scaled_to_text,
-    track_item_view_corners,
 )
 from mufinder.castep_io.schema import KeywordSpec, keyword_catalog_status
 from mufinder.domain.text import plural
@@ -175,7 +174,6 @@ class _AdvancedSelectionDialog(QDialog):
         self._relayout_timer.setInterval(0)
         self._relayout_timer.timeout.connect(self._tree.doItemsLayout)
         header.sectionResized.connect(self._on_section_resized)
-        track_item_view_corners(self._tree)
 
         groups: dict[str, list[KeywordSpec]] = {}
         for spec in specs:

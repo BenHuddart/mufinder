@@ -42,7 +42,6 @@ from mufinder.app.theme import (
     style_hint_text,
     style_inline_group,
     style_section_title,
-    track_item_view_corners,
 )
 from mufinder.app.workflow_table_utils import create_workflow_table
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
@@ -756,7 +755,6 @@ class DipolarTensorDialog(QDialog):
             except (TypeError, ValueError):
                 pass
         table = TabStopTable(3, 3, group)
-        track_item_view_corners(table)
         table.setHorizontalHeaderLabels(["x", "y", "z"])
         table.setVerticalHeaderLabels(["x", "y", "z"])
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

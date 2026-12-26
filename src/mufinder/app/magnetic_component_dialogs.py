@@ -55,7 +55,6 @@ from mufinder.app.theme import (
     style_hint_text,
     style_inline_group,
     style_section_title,
-    track_item_view_corners,
 )
 from mufinder.app.workflow_table_utils import create_workflow_table, format_table_number
 from mufinder.domain.models import Structure
@@ -1977,7 +1976,6 @@ class MagneticComponentTable(TabStopTable):
     ) -> None:
         super().__init__(rows, columns, parent)
         self._delete_callback = delete_callback
-        track_item_view_corners(self)
         self.viewport().installEventFilter(self)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming.

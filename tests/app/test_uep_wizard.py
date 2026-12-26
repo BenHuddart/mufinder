@@ -2094,6 +2094,9 @@ class TestUepWizardIsosurfacesViewerAndExport:
         assert dialog._potential_viewer._slice_specs[0].alpha == pytest.approx(0.72)
         assert dialog._slice_plane_list.count() == 1
         assert dialog._slice_plane_list.item(0).text() == "Plane 1"
+        # The list is tall enough for four planes, inside its frame.
+        planes = dialog._slice_plane_list
+        assert planes.maximumHeight() >= 4 * planes.sizeHintForRow(0) + 2 * planes.frameWidth()
         dialog.close()
 
     def test_uep_wizard_adding_slice_plane_preserves_viewer_camera(

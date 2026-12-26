@@ -331,7 +331,7 @@ def test_stage1_bounded_shares_keeps_table_spacious_with_fifty_sources_at_min_si
         sources=sources,
         selected_source_ids=[source.owner for source in sources],
     )
-    dlg.resize(640, 480)
+    dlg.resize(dlg.minimumSize())
     dlg.show()
     qapp.processEvents()
     try:

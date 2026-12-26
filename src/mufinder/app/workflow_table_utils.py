@@ -81,7 +81,6 @@ from mufinder.app.theme import (
     status_brush,
     table_gridline,
     use_square_top_table_corners,
-    use_tabbed_table_corners,
 )
 from mufinder.app.workflow_submission import (
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
@@ -1095,7 +1094,6 @@ def create_workflow_table(
     selection_behavior: QAbstractItemView.SelectionBehavior = QAbstractItemView.SelectionBehavior.SelectRows,
     editable: bool = False,
     show_vertical_header: bool = False,
-    corner_style: str = "square",
     stretch_last_section: bool = True,
     default_resize_mode: QHeaderView.ResizeMode = QHeaderView.ResizeMode.Stretch,
     accessible_name: str = "",
@@ -1115,8 +1113,7 @@ def create_workflow_table(
     ``NoEditTriggers`` to Qt's standard edit triggers for tables with
     user-editable cells. ``show_vertical_header`` keeps the row-number
     column visible for tables that use it (e.g. as a stable row index).
-    ``corner_style`` selects between the default ``"square"`` top-corner
-    treatment and ``"tabbed"`` (used inside tab panes). ``stretch_last_section``
+    ``stretch_last_section``
     and ``default_resize_mode`` let sites that want every column sized to its
     contents (rather than stretched to fill) opt out of the stretch default.
     ``accessible_name`` is what a screen reader announces for the table: the
@@ -1152,10 +1149,7 @@ def create_workflow_table(
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
     table.horizontalHeader().setStretchLastSection(stretch_last_section)
-    if corner_style == "tabbed":
-        use_tabbed_table_corners(table)
-    else:
-        use_square_top_table_corners(table)
+    use_square_top_table_corners(table)
     return table
 
 
@@ -1169,6 +1163,7 @@ class _TreeRowDelegate(QStyledItemDelegate):
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
     ) -> QSize:
         header = self.parent().header()
+        header.ensurePolished()  # Its padding, which the stylesheet sets, is measured here.
         label = QStyleOptionHeader()
         label.initFrom(header)
         label.text = "1"
@@ -1212,15 +1207,14 @@ def create_tree_table(
     headers: Sequence[str],
     *,
     accessible_name: str = "",
-    corner_style: str = "square",
     editable: bool = False,
     parent: QWidget | None = None,
 ) -> QTreeWidget:
     """Build a table whose rows are grouped under others, looking as ``create_workflow_table``'s do.
 
     It has a table's striped rows, row height and lines between cells, and selects
-    whole rows, several at once. ``accessible_name``, ``corner_style`` and
-    ``editable`` are those of ``create_workflow_table``.
+    whole rows, several at once. ``accessible_name`` and ``editable`` are
+    those of ``create_workflow_table``.
     """
 
     tree = _GridTree(parent)
@@ -1234,10 +1228,7 @@ def create_tree_table(
     tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     if not editable:
         tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    if corner_style == "tabbed":
-        use_tabbed_table_corners(tree)
-    else:
-        use_square_top_table_corners(tree)
+    use_square_top_table_corners(tree)
     return tree
 
 
@@ -1252,7 +1243,7 @@ def fit_table_height_to_rows(table: QTableWidget, *, minimum_rows: int, maximum_
     row_height = (
         table.rowHeight(0) if table.rowCount() else table.verticalHeader().defaultSectionSize()
     )
-    chrome = header_height + 2 * table.frameWidth() + 6
+    chrome = header_height + 2 * table.frameWidth()
     rows = max(1, table.rowCount())
     table.setMinimumHeight(chrome + min(rows, minimum_rows) * row_height)
     table.setMaximumHeight(chrome + min(rows, maximum_rows) * row_height)
@@ -3058,8 +3049,8 @@ class _CappedTabBar(QTabBar):
 class JobTableTabs(QTabWidget):
     """The tabs of a page that shows one job table per tab.
 
-    Each tab holds one table (:meth:`add_table`), drawn with the square top
-    corners a table inside a tab pane takes. The page's shared controls act on
+    Each tab holds one table (:meth:`add_table`), whose own rounded frame is the
+    tab's: the pane draws none. The page's shared controls act on
     the table on show (:meth:`active_table`); a table wired with
     :func:`wire_job_table` passes ``is_active=lambda: tabs.on_show(table)``, and
     the page refreshes its controls on ``currentChanged``.
@@ -3079,7 +3070,6 @@ class JobTableTabs(QTabWidget):
     def add_table(self, table: QTableWidget, label: str) -> int:
         """Add ``table`` as the last tab, labelled ``label``; return its index."""
 
-        use_tabbed_table_corners(table)
         return self.addTab(table, label)
 
     def active_table(self) -> QTableWidget | None:

@@ -21,14 +21,16 @@ from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
     QPoint,
+    QRect,
     QSettings,
     QSize,
     Qt,
 )
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QKeyEvent
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QImage, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractScrollArea,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
     QGroupBox,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -50,6 +53,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyleOptionSlider,
+    QStyleOptionTabWidgetFrame,
     QTabBar,
     QTabWidget,
     QTableWidget,
@@ -99,7 +103,6 @@ def test_apply_theme_sets_active_palette(qapp) -> None:
     assert "QToolButton#jobSummaryCount:checked" in stylesheet
     assert "QToolButton#jobSummaryShowAll" in stylesheet
     assert 'QTableWidget[squareTopCorners="true"]' in stylesheet
-    assert 'QTableWidget[hasVerticalScrollbar="true"] {' in stylesheet
     assert "QListView#projectNavigatorList" in stylesheet
     # The navigator paints its own rows: the tree's rules and arrow images are gone.
     assert "workflowTree" not in stylesheet
@@ -109,19 +112,7 @@ def test_apply_theme_sets_active_palette(qapp) -> None:
     assert "QToolButton#mufinderCheckedToolButton" in stylesheet
     assert "QFrame#mufinderOptionCard" in stylesheet
     assert "QWidget#mufinderInlineGroup" in stylesheet
-    assert (
-        'QTableWidget[hasVerticalScrollbar="true"] QHeaderView::section:horizontal:last'
-        in stylesheet
-    )
-    assert (
-        'QTableWidget[hasVisibleVerticalHeader="true"] QHeaderView::section:horizontal:first'
-        in stylesheet
-    )
     assert 'QTreeWidget[squareTopCorners="true"]' in stylesheet
-    assert (
-        'QTreeWidget[hasVerticalScrollbar="true"] QHeaderView::section:horizontal:last'
-        in stylesheet
-    )
     assert "QComboBox::drop-down" in stylesheet
     assert "QComboBox::down-arrow" in stylesheet
     assert "QSpinBox::up-button" in stylesheet
@@ -435,169 +426,217 @@ def test_dark_palette_uses_night_expedition_accent(qapp) -> None:
     assert palette.seal_gold == "#D4A853"
 
 
-def test_workflow_table_factory_tracks_vertical_scrollbar(qapp) -> None:
-    from mufinder.app.workflow_table_utils import create_workflow_table
-
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-
-    table = create_workflow_table(("Name",), show_vertical_header=True)
-    table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-    table.resize(320, 140)
-    table.show()
-    qapp.processEvents()
-
-    assert table.property("hasVerticalScrollbar") == "false"
-    assert table.property("hasVisibleVerticalHeader") == "true"
-
-    table.setRowCount(80)
-    qapp.processEvents()
-    assert table.property("hasVerticalScrollbar") == "true"
-
-    table.setRowCount(1)
-    qapp.processEvents()
-    assert table.property("hasVerticalScrollbar") == "false"
+def _filled_table(*, row_header: bool = False) -> QTableWidget:
+    table = QTableWidget(0, 0)
+    table.verticalHeader().setVisible(row_header)
+    return table
 
 
-def test_tracked_table_follows_vertical_header_visibility(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-
-    table = QTableWidget(0, 1)
-    theme_module.track_item_view_corners(table)
-    table.show()
-    qapp.processEvents()
-
-    assert table.property("hasVisibleVerticalHeader") == "true"
-
-    table.verticalHeader().setVisible(False)
-    qapp.processEvents()
-    assert table.property("hasVisibleVerticalHeader") == "false"
-
-    table.verticalHeader().setVisible(True)
-    qapp.processEvents()
-    assert table.property("hasVisibleVerticalHeader") == "true"
+def _tabs_with(style, page: QWidget) -> QTabWidget:
+    tabs = QTabWidget()
+    style(tabs)
+    tabs.addTab(page, "One")
+    return tabs
 
 
-def test_apply_theme_attaches_tables_built_before_the_theme(qapp) -> None:
-    theme_module.cleanup_theme_runtime(qapp)
+def _job_table_tabs() -> QTabWidget:
+    from mufinder.app.workflow_table_utils import JobTableTabs, create_workflow_table
 
-    table = QTableWidget(0, 1)
-    theme_module.track_item_view_corners(table)
-    table.resize(320, 140)
-    table.show()
-    qapp.processEvents()
-    assert table.property("hasVerticalScrollbar") is None
-
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-    assert table.property("hasVerticalScrollbar") == "false"
-    assert table.property("hasVisibleVerticalHeader") == "true"
-
-    table.setRowCount(80)
-    qapp.processEvents()
-    assert table.property("hasVerticalScrollbar") == "true"
+    tabs = JobTableTabs()
+    tabs.add_table(create_workflow_table(("A", "B")), "One")
+    return tabs
 
 
-def test_reapplied_theme_reattaches_tables_after_cleanup(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-    table = QTableWidget(0, 1)
-    theme_module.track_item_view_corners(table)
-    table.resize(320, 140)
-    table.show()
-    qapp.processEvents()
+def _navigator_panel() -> QWidget:
+    from mufinder.app.project_navigator import ProjectNavigator
 
-    theme_module.cleanup_theme_runtime(qapp)
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-
-    table.setRowCount(80)
-    qapp.processEvents()
-    assert table.property("hasVerticalScrollbar") == "true"
+    return ProjectNavigator()
 
 
-def test_untracked_table_is_not_watched_by_an_application_filter(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+#: Every kind of rounded frame that holds something square, and the frame's corner radius.
+_ROUNDED_FRAMES = {
+    "table": (_filled_table, theme_module.RADIUS.control),
+    "table with row header": (
+        lambda: _filled_table(row_header=True),
+        theme_module.RADIUS.control,
+    ),
+    "tree": (QTreeWidget, theme_module.RADIUS.control),
+    "list": (QListWidget, theme_module.RADIUS.control),
+    "job table tabs": (_job_table_tabs, theme_module.RADIUS.control),
+    "shared tabs": (
+        lambda: _tabs_with(theme_module.style_tab_widget, QWidget()),
+        theme_module.RADIUS.control,
+    ),
+    "analysis tabs": (
+        lambda: _tabs_with(lambda tabs: tabs.setObjectName("analysisWorkspaceTabs"), QWidget()),
+        theme_module.RADIUS.control,
+    ),
+    "quantum tabs": (
+        lambda: _tabs_with(lambda tabs: tabs.setObjectName("quantumAnalysisTabs"), QWidget()),
+        theme_module.RADIUS.control,
+    ),
+    "project navigator": (_navigator_panel, theme_module.RADIUS.card),
+}
 
-    table = QTableWidget(0, 1)
-    table.show()
-    qapp.processEvents()
 
-    assert table.property("hasVerticalScrollbar") is None
+def _fill_item_view(view: QWidget, *, rows: bool, columns: bool) -> None:
+    """Give ``view`` more rows and columns than fit, or a few that do."""
+
+    row_count = 60 if rows else 2
+    column_count = 30 if columns else 2
+    text = "x" * (400 if columns else 1)
+    if isinstance(view, QTableWidget):
+        view.setRowCount(row_count)
+        view.setColumnCount(column_count)
+        view.horizontalHeader().setDefaultSectionSize(60)
+    elif isinstance(view, QTreeWidget):
+        view.setColumnCount(1)
+        view.header().setStretchLastSection(False)
+        view.setColumnWidth(0, 2000 if columns else 60)
+        view.addTopLevelItems([QTreeWidgetItem([text]) for _ in range(row_count)])
+    elif isinstance(view, QListWidget):
+        view.addItems([text] * row_count)
 
 
-def test_every_app_item_view_is_attached_to_the_corner_styler() -> None:
-    """Every QTableWidget/QTreeWidget built in ``mufinder.app`` opts into corner tracking.
+def _rounded_frame_and_content(widget: QWidget) -> tuple[QWidget, QRect, list[QWidget]]:
+    """Return the widget that paints the frame, the frame in it and what it must not cover.
 
-    No application-wide event filter discovers item views, so a module that builds
-    one must attach it through ``track_item_view_corners`` or a helper that calls it.
+    The focus ring, the tab bar and its corner button lie over a frame on purpose.
     """
 
-    import re
-    from pathlib import Path
+    from mufinder.app.workflow_table_utils import JobTableTabs
 
-    app_dir = Path(theme_module.__file__).parent
-    view = r"(?:Q(?:Table|Tree)Widget|TabStopTable)"
-    constructs_view = re.compile(rf"\b{view}\(|class \w+\({view}\)")
-    attaches_view = re.compile(
-        r"\b(?:track_item_view_corners|use_square_top_table_corners|use_tabbed_table_corners)\("
-    )
-    missing = sorted(
-        path.name
-        for path in app_dir.glob("*.py")
-        # The keyboard base class leaves corners to the code that builds each table.
-        if path.name not in {"theme.py", "table_keyboard.py"}
-        and constructs_view.search(text := path.read_text(encoding="utf-8"))
-        and len(attaches_view.findall(text)) < len(constructs_view.findall(text))
-    )
-
-    assert missing == []
+    if isinstance(widget, JobTableTabs):
+        widget = widget.currentWidget()
+    if isinstance(widget, QTabWidget):
+        option = QStyleOptionTabWidgetFrame()
+        widget.initStyleOption(option)
+        pane = widget.style().subElementRect(QStyle.SubElement.SE_TabWidgetTabPane, option, widget)
+        return widget, pane, [widget.currentWidget()]
+    if not isinstance(widget, QAbstractScrollArea):
+        body = widget.findChild(QWidget, "projectTreePanelBody")
+        return body, body.rect(), [body.findChild(QWidget, "projectNavigatorList")]
+    content = [widget.viewport(), widget.verticalScrollBar(), widget.horizontalScrollBar()]
+    content += widget.findChildren(QHeaderView)
+    return widget, widget.rect(), [part for part in content if part.isVisible()]
 
 
-def test_use_square_top_table_corners_sets_property(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+def _corners_crossed(frame: QRect, part: QRect, radius: int, *, square_top: bool) -> list[str]:
+    """Name the corners of ``frame`` whose 1 px border arc ``part`` paints over."""
 
-    table = QTableWidget(0, 1)
-    theme_module.use_square_top_table_corners(table)
-
-    assert table.property("squareTopCorners") == "true"
-
-
-def test_use_tabbed_table_corners_sets_tabbed_and_square_properties(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
-
-    table = QTableWidget(0, 1)
-    theme_module.use_tabbed_table_corners(table)
-
-    assert table.property("tabbedTable") == "true"
-    assert table.property("squareTopCorners") == "true"
+    left, right = part.left() - frame.left(), frame.right() - part.right()
+    top, bottom = part.top() - frame.top(), frame.bottom() - part.bottom()
+    corners = {"bottom left": (left, bottom), "bottom right": (right, bottom)}
+    if not square_top:
+        corners |= {"top left": (left, top), "top right": (right, top)}
+    return [
+        name
+        for name, (x, y) in corners.items()
+        if x < radius and y < radius and math.hypot(radius - x, radius - y) > radius - 1
+    ]
 
 
-def test_square_corner_helper_tracks_tree_vertical_scrollbar(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+@pytest.mark.parametrize(
+    ("kind", "rows", "columns"),
+    [
+        (kind, rows, columns)
+        for kind in _ROUNDED_FRAMES
+        # Only a view of rows gets scroll bars here.
+        for rows, columns in (
+            itertools.product((False, True), repeat=2)
+            if kind in {"table", "table with row header", "tree", "list", "job table tabs"}
+            else [(False, False)]
+        )
+    ],
+)
+def test_content_stays_inside_the_corners_of_its_rounded_frame(
+    restore_app_theme, kind: str, rows: bool, columns: bool, mode: str
+) -> None:
+    """A stylesheet rounds a frame but never clips its children, so they start inside its arc."""
 
-    tree = QTreeWidget()
-    tree.setColumnCount(1)
-    tree.setHeaderLabels(["Name"])
-    theme_module.use_square_top_table_corners(tree)
-    tree.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-    tree.resize(320, 140)
-    tree.show()
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    build, radius = _ROUNDED_FRAMES[kind]
+    widget = build()
+    view = widget.currentWidget() if kind == "job table tabs" else widget
+    _fill_item_view(view, rows=rows, columns=columns)
+    widget.resize(360, 240)
+    widget.show()
     qapp.processEvents()
 
-    assert tree.property("hasVerticalScrollbar") == "false"
-    assert tree.property("hasVisibleVerticalHeader") == "false"
+    owner, frame, content = _rounded_frame_and_content(widget)
+    if isinstance(view, QAbstractItemView):
+        assert view.verticalScrollBar().isVisible() is rows
+        assert view.horizontalScrollBar().isVisible() is columns
 
-    for index in range(80):
-        tree.addTopLevelItem(QTreeWidgetItem([f"Row {index}"]))
-    qapp.processEvents()
-    assert tree.property("hasVerticalScrollbar") == "true"
+    assert content
+    crossed = {
+        f"{type(part).__name__} {part.objectName()}": corners
+        for part in content
+        if (
+            corners := _corners_crossed(
+                frame,
+                QRect(part.mapTo(owner, QPoint(0, 0)), part.size()),
+                radius,
+                # The navigator's body continues a title strip, which has the top corners.
+                square_top=kind == "project navigator",
+            )
+        )
+    }
+    assert crossed == {}
 
 
-def test_use_square_top_table_corners_supports_tree_widgets(qapp) -> None:
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_a_full_job_table_leaves_its_frame_corners_as_an_empty_one_does(
+    restore_app_theme, mode: str
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    ratio = 2
+    images = []
+    for full in (False, True):
+        tabs = _job_table_tabs()
+        table = tabs.currentWidget()
+        table.horizontalHeader().setVisible(full)
+        if full:
+            _fill_item_view(table, rows=True, columns=True)
+            table.selectRow(0)
+        tabs.resize(360, 240)
+        tabs.show()
+        qapp.processEvents()
+        image = QImage(table.size() * ratio, QImage.Format.Format_ARGB32)
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.GlobalColor.transparent)
+        table.render(image)
+        images.append(image)
 
+    empty, full_image = images
+    assert empty.size() == full_image.size()
+    radius = theme_module.RADIUS.control * ratio
+    # The border's arc and everything outside it, in the square each corner takes up.
+    arc = [
+        (x, y)
+        for x in range(radius)
+        for y in range(radius)
+        if math.hypot(radius - x - 0.5, radius - y - 0.5) >= radius - ratio
+    ]
+    right, bottom = empty.width() - 1, empty.height() - 1
+    changed = [
+        (px, py)
+        for x, y in arc
+        for px, py in ((x, y), (right - x, y), (x, bottom - y), (right - x, bottom - y))
+        if empty.pixel(px, py) != full_image.pixel(px, py)
+    ]
+    assert changed == []
+
+
+def test_use_square_top_table_corners_squares_only_the_top(qapp) -> None:
+    table = QTableWidget(0, 1)
     tree = QTreeWidget()
-    tree.setColumnCount(1)
-    theme_module.use_square_top_table_corners(tree)
-
-    assert tree.property("squareTopCorners") == "true"
+    for view in (table, tree):
+        theme_module.use_square_top_table_corners(view)
+        assert view.property("squareTopCorners") == "true"
 
 
 def test_style_tab_widget_uses_the_shared_tab_rules(qapp) -> None:
@@ -1358,6 +1397,14 @@ def test_stylesheet_radii_are_scale_steps_or_round_shapes(qapp) -> None:
     assert radii <= allowed, sorted(radii - allowed)
 
 
+#: The rounded frames that hold square content, whose padding is not a step on a scale.
+_INSET_FRAMES = {
+    "QTreeWidget, QTableWidget, QListWidget",
+    "QTabWidget#mufinderTabs::pane, QTabWidget#analysisWorkspaceTabs::pane, "
+    "QTabWidget#quantumAnalysisTabs::pane",
+}
+
+
 def test_stylesheet_padding_is_on_the_spacing_scale(qapp) -> None:
     steps = {0} | set(dataclasses.astuple(theme_module.SPACING))
     gutters = {theme_module._COMBO_ARROW_GUTTER, theme_module._SPIN_ARROW_GUTTER}
@@ -1367,7 +1414,13 @@ def test_stylesheet_padding_is_on_the_spacing_scale(qapp) -> None:
         # padding, so the control keeps its size.
         thicker = "multiRowTarget" in selector or theme_module.MAIN_ACTION_PROPERTY in selector
         compensated = {step - 1 for step in steps | gutters} if thicker else set()
-        if pixels not in steps | gutters | compensated:
+        # Only as much as a square child needs to clear the frame's corners.
+        framed = (
+            {theme_module._ROUNDED_FRAME_INSET}
+            if " ".join(selector.split()) in _INSET_FRAMES
+            else set()
+        )
+        if pixels not in steps | gutters | compensated | framed:
             offenders.add((selector, pixels))
 
     assert not offenders
@@ -2164,11 +2217,35 @@ def test_ring_stands_out_on_a_selected_row_at_the_view_edge(focus_scene, mode: s
     y = int(table.rowViewportPosition(1) + table.viewport().y() + table.rowHeight(1) / 2)
     ring, keyline, fill = (image.pixelColor(int(x * ratio), int(y * ratio)) for x in (1, 2, 5))
 
-    # The keyline keeps the ring apart from the row's accent bar, which starts beside it.
+    # The keyline keeps the ring apart from the row's accent bar.
     assert ring == QColor(theme_module.current_palette().accent)
     assert fill == QColor(theme_module.selected_row_fill())
     assert _wcag_ratio(ring, fill) >= 3
     assert _wcag_ratio(ring, keyline) >= 3
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_ring_leaves_a_selected_job_row_its_accent_bar(restore_app_theme, mode: str) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    tabs = _job_table_tabs()
+    table = tabs.currentWidget()
+    _fill_item_view(table, rows=True, columns=False)
+    table.selectRow(1)
+    tabs.resize(360, 240)
+    tabs.show()
+    ring = theme_module._FocusRing(table, theme_module._FOCUS_RING_TRACKER)
+    qapp.processEvents()
+
+    image = table.grab().toImage()
+    ratio = table.devicePixelRatioF()
+    y = table.viewport().y() + table.rowViewportPosition(1) + table.rowHeight(1) // 2
+    accent = QColor(theme_module.current_palette().accent)
+    marked = [x for x in range(8) if image.pixelColor(int(x * ratio), int(y * ratio)) == accent]
+    bar = table.viewport().x()
+
+    assert ring.isVisible()
+    assert marked == [0, 1, bar, bar + 1]
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
@@ -3385,12 +3462,10 @@ def test_cleanup_theme_runtime_emits_no_disconnect_warnings(restore_app_theme) -
     qapp = restore_app_theme
     theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
 
-    tracked = QTableWidget(10, 2)
-    theme_module.track_item_view_corners(tracked)
-    untracked = QTableWidget(5, 2)
+    table = QTableWidget(5, 2)
     scroll = QScrollArea()
     scroll.setWidget(QWidget())
-    for widget in (tracked, untracked, scroll):
+    for widget in (table, scroll):
         widget.show()
     qapp.processEvents()
 
@@ -3401,7 +3476,7 @@ def test_cleanup_theme_runtime_emits_no_disconnect_warnings(restore_app_theme) -
     runtime_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
     assert runtime_warnings == []
 
-    for widget in (tracked, untracked, scroll):
+    for widget in (table, scroll):
         widget.close()
         widget.deleteLater()
 
@@ -3413,7 +3488,6 @@ def test_detach_theme_trackers_preserves_base_style_and_loaded_fonts(restore_app
     theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
     original_style = theme_module._BASE_STYLE_INSTANCE
     assert theme_module._FOCUS_RING_TRACKER is not None
-    assert theme_module._TABLE_CORNER_STYLER is not None
     assert theme_module._BASE_STYLE_APP is qapp
     assert original_style is not None
     assert shiboken6.isValid(original_style)
@@ -3421,7 +3495,6 @@ def test_detach_theme_trackers_preserves_base_style_and_loaded_fonts(restore_app
 
     theme_module.detach_theme_trackers(qapp)
     assert theme_module._FOCUS_RING_TRACKER is None
-    assert theme_module._TABLE_CORNER_STYLER is None
     assert theme_module._BASE_STYLE_APP is qapp
     assert theme_module._BASE_STYLE_INSTANCE is original_style
     assert shiboken6.isValid(original_style)

@@ -311,7 +311,7 @@ class PolarisationConfigureDialog(QDialog):
         else:
             self.setWindowTitle("New polarisation simulation")
         self.resize(clamped_size(self, 820, 600))
-        self.setMinimumSize(640, 480)
+        self.setMinimumSize(648, 480)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(page_margins())
