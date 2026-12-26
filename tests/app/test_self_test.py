@@ -66,5 +66,33 @@ def test_the_report_names_a_check_that_ends_the_process(checks, monkeypatch, tmp
     assert seen[0].endswith("started: draw structure\n")
 
 
+def test_a_report_that_cannot_be_written_fails_the_test(checks, tmp_path) -> None:
+    assert self_test.run_self_test(tmp_path / "missing" / "report.txt") == 1
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_only_a_packaged_application_must_hold_the_optional_backends(monkeypatch, frozen) -> None:
+    imported: list[str] = []
+
+    def import_module(name: str) -> None:
+        imported.append(name)
+        if name.partition(".")[0] in self_test.OPTIONAL_PACKAGES:
+            raise ModuleNotFoundError(f"No module named {name!r}")
+
+    monkeypatch.setattr(self_test, "find_spec", lambda _name: None)
+    monkeypatch.setattr(self_test.importlib, "import_module", import_module)
+    monkeypatch.setattr(self_test.sys, "frozen", frozen, raising=False)
+
+    if not frozen:
+        self_test._load_lazy_modules()
+        assert "pyvista" in imported and "lfclib" not in imported
+        return
+    with pytest.raises(ImportError) as failure:
+        self_test._load_lazy_modules()
+    # Every missing module is named, not only the first.
+    for name in ("lfclib", "mulfc", "soprano.collection", "muesr.engines.clfc"):
+        assert f"{name}: ModuleNotFoundError" in str(failure.value)
+
+
 def test_the_structure_data_check_passes() -> None:
     self_test._read_structure_data()

@@ -134,7 +134,9 @@ structure, writes the outcome to the file it is given, and exits:
 
    mufinder --self-test report.txt
 
-The exit code is 0 when every check passed. ``--no-drawing`` leaves out the 3D check,
+The exit code is 0 when every check passed, and 1 when one failed or the report could
+not be written. A source install without the optional scientific backends passes: only a
+packaged application must hold them. ``--no-drawing`` leaves out the 3D check,
 for a computer without OpenGL.
 
 Setting up CASTEP

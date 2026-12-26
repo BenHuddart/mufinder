@@ -1294,6 +1294,10 @@ Packaged application
 - **Versions.** Both install from ``uv.lock`` with
   ``uv sync --locked --extra scientific-backends --extra packaging``, so a release
   holds the versions the tests ran with. The ``packaging`` extra holds the build tools.
+- **Older refs.** Both workflows build with the ``packaging`` extra and
+  ``--self-test`` of the ref they check out. For a ref without them, such as
+  ``v0.9.0``, choose that ref under "Use workflow from" (``gh workflow run --ref``)
+  as well as in ``git_ref``, so that its own workflow builds it.
 - **Contents.** ``packaging/pyinstaller/bundle_contents.py`` lists the VTK modules in
   the bundle (``VTK_MODULES``) and the modules left out of it
   (``EXCLUDED_MODULES``). PyVista looks its VTK modules up by name at run time, so

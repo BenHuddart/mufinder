@@ -10,11 +10,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import importlib
+from importlib.util import find_spec
+import logging
 from pathlib import Path
 import pkgutil
+import sys
 import traceback
 
 from mufinder._version import current_version
+
+_LOGGER = logging.getLogger(__name__)
 
 #: Third-party modules that MuFinder imports only once a feature is used.
 LAZY_MODULES = (
@@ -29,16 +34,33 @@ LAZY_MODULES = (
     "soprano.analyse.phylogen",
     "soprano.collection",
 )
+#: Packages of the ``scientific-backends`` extra, which a source install may do without.
+#: A packaged application must hold them all.
+OPTIONAL_PACKAGES = frozenset({"lfclib", "muesr", "mulfc", "soprano"})
 
 
 def _load_lazy_modules() -> None:
+    """Import each module, and name every one that fails rather than only the first."""
+
     from mufinder.science._muesr_compat import muesr_imports
 
-    for name in LAZY_MODULES:
-        importlib.import_module(name)
+    absent = set()
+    if not getattr(sys, "frozen", False):
+        absent = {package for package in OPTIONAL_PACKAGES if find_spec(package) is None}
+    if "lfclib" in absent:
+        # muesr's field engine is built on it.
+        absent.add("muesr")
+    failures = []
     with muesr_imports():
-        importlib.import_module("muesr.core.sample")
-        importlib.import_module("muesr.engines.clfc")
+        for name in (*LAZY_MODULES, "muesr.core.sample", "muesr.engines.clfc"):
+            if name.partition(".")[0] in absent:
+                continue
+            try:
+                importlib.import_module(name)
+            except Exception as exc:  # noqa: BLE001 - reported with the others.
+                failures.append(f"{name}: {type(exc).__name__}: {exc}")
+    if failures:
+        raise ImportError("\n".join(failures))
 
 
 def _load_vtk_modules() -> None:
@@ -121,7 +143,17 @@ def run_self_test(report: Path, *, draw: bool = True) -> int:
     """Run every check, write the outcome to ``report`` and return the exit code.
 
     Without ``draw`` nothing is rendered: VTK ends the process where there is no OpenGL.
+    A report that cannot be written is a failure too.
     """
+
+    try:
+        return _run_checks(report, draw=draw)
+    except OSError:
+        _LOGGER.exception("The self-test could not write its report to %s", report)
+        return 1
+
+
+def _run_checks(report: Path, *, draw: bool) -> int:
 
     checks: list[Callable[[], None]] = [
         _load_lazy_modules,
