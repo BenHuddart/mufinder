@@ -486,14 +486,13 @@ class UndistortedAtoms:
 class PhotoFigure:
     """Everything Photo mode needs to show a figure again just as it was.
 
-    ``first_camera`` is the side the figure was first opened from. The axes lie in a square
-    of ``axes_side_mm`` with its top left corner at ``axes_corner_mm`` on the page.
+    The axes lie in a square of ``axes_side_mm`` with its top left corner at
+    ``axes_corner_mm`` on the page.
     """
 
     scene: PhotoScene
     edits: PhotoEdits
     camera: PhotoCamera
-    first_camera: PhotoCamera
     page_mm: tuple[float, float]
     axes_side_mm: float
     axes_corner_mm: tuple[float, float]

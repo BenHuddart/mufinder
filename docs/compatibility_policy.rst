@@ -398,8 +398,12 @@ Compatibility ledger
        the photo does not open, and says why. A version without the album
        ignores the records and leaves them in place. ``figure.edits.lighting`` replaces
        ``figure.edits.glossy``: a figure without ``lighting`` is ``Glossy`` where
-       ``glossy`` is true and ``Matt`` otherwise.
-     - Current, not deprecated.
+       ``glossy`` is true and ``Matt`` otherwise. ``figure.first_camera`` is written
+       as a copy of ``figure.camera`` and never read: Photo mode's ``Reset view``
+       looks from the default side, but versions that return to ``first_camera``
+       call a figure without it damaged.
+     - Current, not deprecated, apart from ``figure.first_camera``, which can stop being
+       written once those versions need not open new photos.
    * - ``"spin_polarized": null`` in row parameter mappings
      - ``parameter_values`` in workflow row configurations (Muon Relaxations,
        Quantum Corrections, Energy Barriers); ``mufinder.app.adapter_common``,

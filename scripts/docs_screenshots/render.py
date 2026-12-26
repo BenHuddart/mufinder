@@ -839,7 +839,7 @@ def frame_viewers(widget: QWidget) -> None:
 
     for viewer in widget.findChildren(AtomicStructureViewer):
         if viewer.isVisible():
-            viewer._reset_view()
+            viewer.reset_view()
 
 
 def focus_default_button(dialog: QWidget) -> None:

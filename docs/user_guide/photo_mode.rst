@@ -34,7 +34,8 @@ The structure
 - Right-drag to rotate the structure, middle-drag to move it on the page, and scroll
   to zoom it about the pointer.
 - ``a``, ``b`` and ``c`` look along that lattice vector with the whole structure
-  fitted to the page. ``Reset view`` returns to the side Photo mode opened on.
+  fitted to the page. ``Reset view`` looks from the structure viewer's
+  default side, also fitted, whichever side Photo mode opened on.
 - ``Rotation`` shows the angles the structure is turned by, in degrees, and takes new ones
   (`Exact angles`_). ``Turn by`` sets a step, from 0.1° to 90°, and the arrows beside
   ``x``, ``y`` and ``z`` turn the structure by that much about its own Cartesian axis of that

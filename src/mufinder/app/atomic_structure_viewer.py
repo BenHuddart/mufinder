@@ -632,6 +632,15 @@ def _camera_vectors_from_state(state: _CameraState) -> tuple[np.ndarray, np.ndar
     return position, focal_point, up
 
 
+def default_photo_camera() -> PhotoCamera:
+    """A Photo mode camera on the side that a viewer's ``Reset view`` looks from."""
+
+    position, focal_point, up = _camera_vectors_from_state(
+        _CameraState(*_DEFAULT_VIEW, _DEFAULT_VIEW_ROLL)
+    )
+    return looking_from(position - focal_point, up)
+
+
 def _pyvista_modules():
     try:
         import pyvista as pv
@@ -1308,7 +1317,7 @@ class AtomicStructureViewer(QWidget):
         self._view_x_button.clicked.connect(lambda: self._set_named_view("a"))
         self._view_y_button.clicked.connect(lambda: self._set_named_view("b"))
         self._view_z_button.clicked.connect(lambda: self._set_named_view("c"))
-        self._reset_view_button.clicked.connect(self._reset_view)
+        self._reset_view_button.clicked.connect(lambda: self.reset_view())
         self._photo_button.clicked.connect(self._open_photo_mode)
 
         self._pyvista_camera_timer = QTimer(self)
@@ -2708,7 +2717,9 @@ class AtomicStructureViewer(QWidget):
             self._update_scene(self._try_update_pyvista_visibility_overlay)
         self.view_state_changed.emit()
 
-    def _reset_view(self) -> None:
+    def reset_view(self) -> None:
+        """Look from the default side with the whole structure framed."""
+
         self._camera_state = _CameraState(*_DEFAULT_VIEW, _DEFAULT_VIEW_ROLL)
         self._axis.set_from_state(self._camera_state)
         self._view = _DEFAULT_VIEW
