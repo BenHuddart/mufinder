@@ -1168,6 +1168,14 @@ content is unchanged since the last save/load (content-hash dirty tracking), so
 a healthy mature project reports a large ``skipped`` count and a small
 ``written`` count per autosave.
 
+The dashboard summary includes a separate detail section. Timings for
+workflow job states, the dashboard table, analysis and navigator are part of
+the jobs stage. Hop rows and the explorer are part of Energy barriers.
+These times are already included in the parent stages. For performance
+comparisons, warm the table, then compare the median of five flushes on
+Energy barriers and on the journal with the same jobs and paths. Measure
+unchanged jobs, one status change and bursts separately, including autosave.
+
 Each summary logs at ``WARNING`` when any stage exceeds 50 ms or the total
 exceeds 200 ms, and at ``DEBUG`` otherwise. To see the per-stage breakdown
 during local debugging, enable DEBUG logging for the relevant modules, e.g.:

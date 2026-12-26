@@ -88,6 +88,7 @@ from mufinder.services.structure_export import (
     RelaxedStructureExport,
     relaxed_structure_export_for_job,
 )
+from mufinder.services.perf_trace import PerfTrace
 from mufinder.services.project_service import (
     ProjectDocument,
     ProjectService,
@@ -2565,6 +2566,17 @@ class WorkflowJobController:
         Default: no-op. Concrete controllers override this to push current
         document and job state into their widget.
         """
+
+    def sync_dashboard_jobs(self, full_flush: PerfTrace | None) -> None:
+        """Skip the lightweight pass when a full view refresh will supply its states."""
+        if full_flush is not None and not self.refreshes_on_dashboard_sync:
+            return
+        with PerfTrace.detail(full_flush, f"sync_{self.route}"):
+            self.refresh_job_states()
+
+    def refresh_after_dashboard(self, current_page: object, trace: PerfTrace) -> None:
+        """Update a downstream workflow after the dashboard has synced its jobs."""
+        self.refresh_view()
 
     def refresh_job_states(self) -> None:
         """Show the job states a Job Dashboard sync reports, as a job starts or a check lands.

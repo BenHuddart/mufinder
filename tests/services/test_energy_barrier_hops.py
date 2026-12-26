@@ -18,6 +18,9 @@ from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.services.energy_barrier_hops import (
     EnergyBarrierHopProjection,
     HopRowState,
+    HopSaddles,
+    energy_barrier_band_saddle,
+    resolve_energy_barrier_saddle_link,
     band_has_strict_interior_peak,
     energy_barrier_hop_projection,
     energy_barrier_hop_row_state,
@@ -105,6 +108,43 @@ def _comparable_endpoints_and_saddle(service, document, source, **saddle_kwargs)
         ],
     )
     return record, job, structure, phonon
+
+
+def test_table_saddles_scan_each_list_once_and_preserve_link_priority(tmp_path: Path) -> None:
+    class CountedSources(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    document, definition, _, _ = seed_energy_barriers_document(ProjectService(), tmp_path, paths=40)
+    form = document.ui_state["energy_barriers_form"]
+    config = definition.parameters["configuration"]
+    keys = [item["key"] for item in config["sources"]]
+    config["row_settings"] = {keys[0]: {"saddle_stale_reason": "active"}}
+    form["row_settings"] = {key: {"saddle_stale_reason": "form"} for key in keys[:2]}
+    form["generated_sources"].extend(
+        [
+            None,
+            {"key": f" {keys[2]} ", "saddle_stale_reason": "first"},
+            {"key": keys[2], "saddle_stale_reason": "second"},
+        ]
+    )
+    for item in config["sources"][:4]:
+        item["saddle_stale_reason"] = "definition"
+    expected = [
+        resolve_energy_barrier_saddle_link(document, definition, [definition], key) for key in keys
+    ]
+    assert [item[2] for item in expected[:5]] == ["active", "form", "first", "definition", ""]
+    form["generated_sources"] = generated = CountedSources(form["generated_sources"])
+    config["sources"] = stored = CountedSources(config["sources"])
+    saddles = HopSaddles(document, definition, [definition])
+    for key, link in zip(keys, expected, strict=True):
+        resolved = saddles.resolve(key)
+        assert resolved == link
+        assert saddles.resolve(key) is resolved
+    assert generated.scans == stored.scans == 1
 
 
 def test_a_hop_with_no_link_and_no_job_gives_its_identity_only(tmp_path: Path) -> None:
@@ -298,6 +338,18 @@ def test_a_band_keeps_its_submitted_seed_apart_from_a_later_live_link(tmp_path: 
         item
         for item in document.calculations.values()
         if item.calc_type == NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+    )
+    # A stale live saddle still takes precedence over the submitted seed.
+    reopened.parameters["configuration"]["row_settings"]["source-key"]["saddle_stale_reason"] = (
+        "stale"
+    )
+    live = HopSaddles(document, reopened, [reopened]).resolve("source-key")
+    assert live == (document.stopping_sites[later.id], None, "stale")
+    assert (
+        energy_barrier_band_saddle(
+            document, reopened, [reopened], "source-key", result.data, live_link=live
+        )
+        == live
     )
     _link(reopened, "source-key", seeded.id)
     relinked = _projection(document, "source-key")

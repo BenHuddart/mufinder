@@ -195,7 +195,12 @@ def test_an_unchanged_refresh_rebuilds_no_viewer_on_a_page(
 
 @pytest.mark.parametrize("band", [False, True], ids=["hop", "finished-band"])
 def test_an_unchanged_refresh_rebuilds_no_energy_barrier_path_viewer(
-    qapp, tmp_path: Path, window: MainWindow, renders: Counter, band: bool
+    qapp,
+    tmp_path: Path,
+    window: MainWindow,
+    renders: Counter,
+    band: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = ProjectService()
     document, definition, _source, _output = seed_energy_barriers_document(service, tmp_path)
@@ -213,7 +218,30 @@ def test_an_unchanged_refresh_rebuilds_no_energy_barrier_path_viewer(
     assert view._preview_viewer is not None
     assert view._band_controls.isVisible() is band
 
+    controller = window._energy_barriers_controller
+    original = controller._path_rows
+    builds = 0
+
+    def record(*args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(controller, "_path_rows", record)
     assert _rebuilds_over_two_unchanged_refreshes(qapp, window, renders) == Counter()
+    assert builds == 2
+    window._refresh_jobs_table()
+    assert builds == 3  # A standalone job update still refreshes the visible card.
+    window.hide()
+    flush_dashboard(window)
+    assert builds == 4  # Restoring the window does not reactivate its route.
+    window.show()
+    select_route(window, "provenance_log")
+    builds = 0
+    flush_dashboard(window)
+    assert builds == 0
+    select_route(window, "energy_barriers")
+    assert builds == 1
 
 
 @pytest.mark.parametrize("tab", ["_potential_tab", "_batch_tab"])

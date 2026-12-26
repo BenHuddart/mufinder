@@ -536,6 +536,8 @@ class TestDashboardFlushAndCoalescing:
         ]
         assert len(messages) == 1
         assert "event loop (deferred deletes, repaint)=" in messages[0]
+        assert "dashboard_table=" in messages[0]
+        assert "navigator=" in messages[0]
 
     def test_close_persists_pending_dashboard_flush(self, main_window, tmp_path: Path) -> None:
         # A coalesced flush pending at close must be persisted, not dropped — before
@@ -2999,7 +3001,10 @@ class TestDashboardCancellationAndChecks:
             monkeypatch.setattr(
                 controller,
                 "refresh_view",
-                lambda _name=name, _orig=original: (downstream_calls.append(_name), _orig())[1],
+                lambda _name=name, _orig=original, **kwargs: (
+                    downstream_calls.append(_name),
+                    _orig(**kwargs),
+                )[1],
             )
 
         original_cutoff = window._convergence_controller.refresh_view

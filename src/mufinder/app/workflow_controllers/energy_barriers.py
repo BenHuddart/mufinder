@@ -125,7 +125,9 @@ from mufinder.services.definition_mappings import (
     remove_generated_sources,
     remove_source_keys_from_definition,
 )
+from mufinder.services.perf_trace import PerfTrace
 from mufinder.services.energy_barrier_hops import (
+    HopSaddles,
     NEB_SEED_PROVENANCE_MAPPING,
     transition_state_catalogue_matches,
     transition_states_held_by_active_nebs,
@@ -3955,12 +3957,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             handle_site_mismatch=self._deps.handle_site_host_mismatch,
         )
 
-    def build_states(self) -> dict[str, RelaxationRunState]:
+    def build_states(self, *, saddles: HopSaddles | None = None) -> dict[str, RelaxationRunState]:
         """Return each generated path's NEB job state; stale unsubmitted paths read ``stale``."""
 
         document = self._context.document()
         states: dict[str, RelaxationRunState] = {}
         definition = self.active_definition()
+        if saddles is None:
+            saddles = HopSaddles(document, definition, self.path_definitions())
         for candidate in energy_barrier_neb_source_candidates(document, include_stale=True):
             job = self.job_for_neb_source_key(definition, candidate.key)
             if job is not None:
@@ -3977,9 +3981,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     status="stale", error_message=endpoint_stale
                 )
                 continue
-            _record, _saddle_cand, saddle_stale = self._resolve_live_saddle(
-                document, definition, candidate.key
-            )
+            _record, _saddle_cand, saddle_stale = saddles.resolve(candidate.key)
             if saddle_stale:
                 states[candidate.key] = RelaxationRunState(
                     status="stale", error_message=saddle_stale
@@ -4358,7 +4360,11 @@ class EnergyBarriersController(CompletedRowEditsController):
 
     # --- view contract ---
 
-    def refresh_view(self) -> None:
+    def refresh_after_dashboard(self, current_page: object, trace: PerfTrace) -> None:
+        # A hidden window can be restored without reactivating its current route.
+        self.refresh_view(current_page=current_page is self._view_getter(), trace=trace)
+
+    def refresh_view(self, *, current_page: bool = True, trace: PerfTrace | None = None) -> None:
         """Re-render endpoints, Tab 1 explorer + saved TS table, and Tab 2 Paths table."""
 
         view = self._view_getter()
@@ -4398,6 +4404,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             state["selected_product_key"] = product_key
             document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
 
+        # Keep persisted selections valid even when presentation waits for on_show.
+        if not current_page and not view.choose_dialog_open() and view.add_hops_dialog() is None:
+            if self._ts_discovery_pending is not None or self._ts_discovery_active_key is not None:
+                self._invalidate_ts_discovery()
+            return
+
         view.set_endpoints(
             reactant=by_key.get(reactant_key),
             product=by_key.get(product_key),
@@ -4412,12 +4424,16 @@ class EnergyBarriersController(CompletedRowEditsController):
             self.magnetic_counterpart_notes(reactant_key, product_key)
         )
 
-        self._card_shown = False
-        view.set_sources(self._path_rows())
-        if not self._card_shown:
-            # The hop shown did not change, but what its card says may have.
-            view.set_hop_card(self.hop_card(view.current_hop_key()))
-        self._refresh_explorer(view, document)
+        with PerfTrace.detail(trace, "hop_rows"):
+            candidates = self.candidates()
+            names = energy_barrier_hop_names(document, candidates)
+            self._card_shown = False
+            view.set_sources(self._path_rows(candidates, names))
+            if not self._card_shown:
+                # The hop shown did not change, but what its card says may have.
+                view.set_hop_card(self.hop_card(view.current_hop_key()))
+        with PerfTrace.detail(trace, "hop_explorer"):
+            self._refresh_explorer(view, document, candidates, names)
 
     def refresh_job_states(self) -> None:
         """Follow a job-state change: the Hops table's statuses and the card's job lines.
@@ -4437,7 +4453,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         if not self._card_shown:
             view.set_hop_card(self.hop_card(view.current_hop_key()))
 
-    def _refresh_explorer(self, view: EnergyBarriersWidget, document: ProjectDocument) -> None:
+    def _refresh_explorer(
+        self,
+        view: EnergyBarriersWidget,
+        document: ProjectDocument,
+        candidates: Sequence[EnergyBarrierSourceCandidate],
+        hop_names: dict[str, str],
+    ) -> None:
         """Sync Tab 1's TransitionStateExplorerWidget lazily without parsing UEP or discovering hops."""
 
         explorer = view.transition_state_explorer
@@ -4447,8 +4469,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         uep_sig = uep_spec.sig if uep_spec is not None else None
         uep_cached, cached_uep = self._cached_uep_field(uep_spec)
 
-        candidates = self.candidates()
-        hop_names = self._hop_names()
         hop_signature = (
             id(document),
             _host_symmetry_signature(host),
@@ -5067,16 +5087,24 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
         return rows
 
-    def _path_rows(self) -> list[EnergyBarrierSourceRow]:
+    def _path_rows(
+        self,
+        candidates: Sequence[EnergyBarrierSourceCandidate] | None = None,
+        names: dict[str, str] | None = None,
+    ) -> list[EnergyBarrierSourceRow]:
         """Return a row per eligible path and per finished band without one, by site pair."""
 
         document = self._context.document()
         if document is None:
             return []
-        states = self.build_states()
         definition = self.active_definition()
+        saddles = HopSaddles(document, definition, self.path_definitions())
+        states = self.build_states(saddles=saddles)
         bands = self._completed_bands()
-        names = self._hop_names()
+        if candidates is None:
+            candidates = self.candidates()
+        if names is None:
+            names = energy_barrier_hop_names(document, candidates)
         raw_sources_by_key = {
             str(source.get("key", "")).strip(): source
             for source in energy_barrier_generated_sources(document)
@@ -5084,8 +5112,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         rows: list[EnergyBarrierSourceRow] = []
         lengths: dict[str, float | None] = {}
         # The pair as the Hop column names it (catalogue names), before any direction.
-        pairs = energy_barrier_pair_names(document, self.candidates())
-        for candidate in self.candidates():
+        pairs = energy_barrier_pair_names(document, candidates)
+        for candidate in candidates:
             lengths[candidate.key] = candidate.path.length_ang
             band = bands.get(candidate.key)
             raw_source = raw_sources_by_key.get(candidate.key, {})
@@ -5105,6 +5133,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             rows.append(
                 self._build_path_row(
                     document=document,
+                    saddles=saddles,
                     key=candidate.key,
                     hop=names[candidate.key],
                     length_ang=candidate.path.length_ang,
@@ -5134,6 +5163,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             result_only.append(
                 self._build_path_row(
                     document=document,
+                    saddles=saddles,
                     key=key,
                     hop=energy_barrier_band_hop_name(document, band, source),
                     length_ang=(
@@ -5169,6 +5199,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         self,
         *,
         document: ProjectDocument,
+        saddles: HopSaddles,
         key: str,
         hop: str,
         length_ang: float | None,
@@ -5185,9 +5216,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         farms_count, configured = energy_barrier_row_farms(definition, key)
         data = band.result.data if band is not None and isinstance(band.result.data, dict) else {}
 
-        live_record, live_candidate, saddle_stale_reason = self._resolve_live_saddle(
-            document, definition, key
-        )
+        live_link = saddles.resolve(key)
+        live_record, live_candidate, saddle_stale_reason = live_link
         seed_prov = self._band_seed_provenance(document, band) if band is not None else {}
 
         # Determine Saddle / seed display text without ever relabelling completed bands.
@@ -5261,7 +5291,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         saddle_held = False
         if candidate is not None and not endpoint_stale_reason:
             eff_record, eff_candidate, eff_stale = (
-                self._effective_saddle_for_band(document, definition, key, seed_prov)
+                energy_barrier_band_saddle(
+                    document,
+                    definition,
+                    saddles.path_definitions,
+                    key,
+                    seed_prov,
+                    live_link=live_link,
+                )
                 if band is not None
                 else (live_record, live_candidate, saddle_stale_reason)
             )

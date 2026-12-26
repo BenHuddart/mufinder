@@ -157,11 +157,62 @@ def _saddle_link_in(mapping: Mapping[str, object]) -> tuple[object, str, str] | 
     return None
 
 
+SaddleLink = tuple[StoppingSite | None, PhononSourceCandidate | None, str]
+_SourceIndex = dict[int, dict[str, tuple[object, str, str]]]
+
+
+def _source_link(sources: object, key: str, index: _SourceIndex | None):
+    """Preserve the first linked duplicate, skipping empty and malformed entries."""
+    if not isinstance(sources, list):
+        return None
+    if index is not None and id(sources) in index:
+        return index[id(sources)].get(key)
+    links = {}
+    for source in sources:
+        if not isinstance(source, Mapping):
+            continue
+        name = str(source.get("key", "")).strip()
+        if index is None and name != key:
+            continue
+        link = _saddle_link_in(source)
+        if link is not None:
+            if index is None:
+                return link
+            links.setdefault(name, link)
+    if index is not None:
+        index[id(sources)] = links
+    return links.get(key)
+
+
+@dataclass(slots=True)
+class HopSaddles:
+    """Read live saddle links for one table build and one owning definition.
+
+    The document retains each source list throughout this synchronous pass.
+    Never keep the indexes across edits or use them for another definition.
+    """
+
+    document: ProjectDocument | None
+    definition: CalculationDefinition | None
+    path_definitions: Sequence[CalculationDefinition]
+    _index: _SourceIndex = field(default_factory=dict, init=False)
+    _resolved: dict[str, SaddleLink] = field(default_factory=dict, init=False)
+
+    def resolve(self, key: str) -> SaddleLink:
+        if key not in self._resolved:
+            self._resolved[key] = resolve_energy_barrier_saddle_link(
+                self.document, self.definition, self.path_definitions, key, source_index=self._index
+            )
+        return self._resolved[key]
+
+
 def energy_barrier_saddle_link_fields(
     document: ProjectDocument | None,
     definition: CalculationDefinition | None,
     path_definitions: Sequence[CalculationDefinition],
     key: str,
+    *,
+    source_index: _SourceIndex | None = None,
 ) -> tuple[object, str, str]:
     """Read path ``key``'s ``(saddle_site_id, saddle_source_key, saddle_stale_reason)``.
 
@@ -188,13 +239,9 @@ def energy_barrier_saddle_link_fields(
                 found = _saddle_link_in(entry)
                 if found is not None:
                     return found
-        form_sources = form_state.get("generated_sources")
-        if isinstance(form_sources, list):
-            for source in form_sources:
-                if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
-                    found = _saddle_link_in(source)
-                    if found is not None:
-                        return found
+        found = _source_link(form_state.get("generated_sources"), key, source_index)
+        if found is not None:
+            return found
 
     for path_def in path_definitions:
         config = path_def.parameters.get("configuration")
@@ -204,13 +251,9 @@ def energy_barrier_saddle_link_fields(
             found = _saddle_link_in(row_settings_entry(path_def, key))
             if found is not None:
                 return found
-        raw_sources = config.get("sources")
-        if isinstance(raw_sources, list):
-            for source in raw_sources:
-                if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
-                    found = _saddle_link_in(source)
-                    if found is not None:
-                        return found
+        found = _source_link(config.get("sources"), key, source_index)
+        if found is not None:
+            return found
     return None, "", ""
 
 
@@ -219,6 +262,8 @@ def resolve_energy_barrier_saddle_link(
     definition: CalculationDefinition | None,
     path_definitions: Sequence[CalculationDefinition],
     key: str,
+    *,
+    source_index: _SourceIndex | None = None,
 ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
     """Return ``(record, candidate, stale_reason)`` for path ``key``'s live saddle link.
 
@@ -230,7 +275,7 @@ def resolve_energy_barrier_saddle_link(
     if document is None:
         return None, None, ""
     raw_site_id, raw_source_key, explicit_stale = energy_barrier_saddle_link_fields(
-        document, definition, path_definitions, key
+        document, definition, path_definitions, key, source_index=source_index
     )
     if raw_site_id is None and not raw_source_key and not explicit_stale:
         return None, None, ""
@@ -385,6 +430,8 @@ def energy_barrier_band_saddle(
     path_definitions: Sequence[CalculationDefinition],
     key: str,
     seed_prov: Mapping[str, object],
+    *,
+    live_link: SaddleLink | None = None,
 ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
     """Return the saddle a completed band of path ``key`` is evaluated against.
 
@@ -393,8 +440,10 @@ def energy_barrier_band_saddle(
     catalogue as one.
     """
 
-    live_record, live_candidate, live_stale = resolve_energy_barrier_saddle_link(
-        document, definition, path_definitions, key
+    live_record, live_candidate, live_stale = (
+        live_link
+        if live_link is not None
+        else resolve_energy_barrier_saddle_link(document, definition, path_definitions, key)
     )
     if live_record is not None or live_stale:
         return live_record, live_candidate, live_stale
@@ -1737,6 +1786,7 @@ __all__ = [
     "EnergyBarrierNebLine",
     "HopBarrierEnergies",
     "HopRowState",
+    "HopSaddles",
     "HopSaddleLink",
     "HopSubmittedSeed",
     "SavedTransitionStateActions",

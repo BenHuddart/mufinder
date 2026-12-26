@@ -17,7 +17,7 @@ emitted.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import logging
@@ -54,6 +54,27 @@ class PerfTrace:
     stages: list[StageTiming] = field(default_factory=list)
     _start: float = field(default_factory=time.perf_counter)
 
+    details: list[StageTiming] = field(default_factory=list, init=False)
+
+    @staticmethod
+    def run(trace: PerfTrace | None, name: str, action: Callable[[], None]) -> None:
+        """Run a refresh callback, recording its share of the stage when tracing."""
+        with PerfTrace.detail(trace, name):
+            action()
+
+    @staticmethod
+    @contextmanager
+    def detail(trace: PerfTrace | None, name: str) -> Iterator[None]:
+        """Time part of a parent stage without adding it to the stage totals."""
+        if trace is None:
+            yield
+            return
+        start = time.perf_counter()
+        try:
+            yield
+        finally:
+            trace.details.append(StageTiming(name, (time.perf_counter() - start) * 1000))
+
     @contextmanager
     def stage(self, name: str) -> Iterator[None]:
         """Time one named stage and record its duration."""
@@ -88,6 +109,9 @@ class PerfTrace:
         if not self.logger.isEnabledFor(level):
             return
         stage_text = ", ".join(f"{stage.name}={stage.duration_ms:.1f}ms" for stage in self.stages)
+        if self.details:
+            breakdown = ", ".join(f"{d.name}={d.duration_ms:.1f}ms" for d in self.details)
+            stage_text += f"] [detail: {breakdown}"
         suffix = f" ({extra})" if extra else ""
         self.logger.log(
             level,
