@@ -662,6 +662,30 @@ class TestEnergyBarriersControllerLifecycle:
         assert view.sources == [[]]
         assert view.transition_state_explorer.clear_calls == 1
 
+    def test_refresh_shares_candidates_and_picks_up_saddle_edits(self, tmp_path, monkeypatch):
+        service = ProjectService()
+        document, definition, _, root = _seed_energy_barriers_document(service, tmp_path, paths=20)
+        view = _FakeEnergyBarriersView(choose_open=False)
+        controller = _neb_controller(service, document, root, view_getter=lambda: view)
+        calls = []
+        original = controller.candidates
+
+        def candidates():
+            calls.append(True)
+            return original()
+
+        monkeypatch.setattr(controller, "candidates", candidates)
+        controller.refresh_view()
+        assert len(view.sources[-1]) == 20
+        assert len(calls) == 1
+        definition.parameters["configuration"]["sources"][0]["saddle_stale_reason"] = "Removed"
+        controller.refresh_view()
+        assert len(calls) == 2
+        assert (
+            next(row for row in view.sources[-1] if row.key == "source-key").status
+            == "stale saddle"
+        )
+
     def test_energy_barriers_controller_refresh_view_fills_barriers_in_the_path_row(
         self,
         tmp_path: Path,

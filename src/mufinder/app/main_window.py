@@ -1344,7 +1344,7 @@ class MainWindow(QMainWindow):
             self._home_page.show_project_page(self._document is not None)
         self._home_page.set_document(self._document, summary)
 
-    def _refresh_jobs_table(self) -> None:
+    def _refresh_jobs_table(self, *, full_flush: PerfTrace | None = None) -> None:
         """Redraw the Job Dashboard and the workflow rows and badges that follow job state."""
 
         if self._document is None:
@@ -1362,15 +1362,15 @@ class MainWindow(QMainWindow):
         self._deferring_dashboard_refresh = True
         try:
             for controller in self._workflow_controllers:
-                controller.refresh_job_states()
+                controller.sync_dashboard_jobs(full_flush)
         finally:
             self._deferring_dashboard_refresh = previous
         if not self._deferring_dashboard_refresh:
-            self._job_dashboard.refresh()
-        self._refresh_relaxation_analysis_context()
+            PerfTrace.run(full_flush, "dashboard_table", self._job_dashboard.refresh)
+        PerfTrace.run(full_flush, "relaxation_analysis", self._refresh_relaxation_analysis_context)
         if self._main_stack.currentWidget() is self._pages.summary:
-            self._refresh_muon_sites_summary()
-        self._refresh_navigator()
+            PerfTrace.run(full_flush, "muon_sites", self._refresh_muon_sites_summary)
+        PerfTrace.run(full_flush, "navigator", self._refresh_navigator)
 
     def _persist_document_ui_state(self, *, failure_message: str) -> Literal[False] | None:
         if self._document is None or getattr(self, "_close_discarded", False):
@@ -1450,7 +1450,7 @@ class MainWindow(QMainWindow):
         with trace.stage("_uep_sync_sources"):
             self._uep_controller.sync_to_source_structures(refresh_rows=False, only_if_changed=True)
         with trace.stage("_refresh_jobs_table"):
-            self._refresh_jobs_table()
+            self._refresh_jobs_table(full_flush=trace)
         with trace.stage("_refresh_journal_view"):
             self._refresh_journal_view()
         with trace.stage("_refresh_host_structure_view"):
@@ -1460,7 +1460,7 @@ class MainWindow(QMainWindow):
         for controller in self._workflow_controllers:
             if not controller.refreshes_on_dashboard_sync:
                 with trace.stage(f"refresh_{controller.route}"):
-                    controller.refresh_view()
+                    controller.refresh_after_dashboard(self._main_stack.currentWidget(), trace)
         if persist:
             with trace.stage("_persist_document_ui_state"):
                 self._persist_document_ui_state(

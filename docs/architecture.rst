@@ -3368,6 +3368,14 @@ dashboard flush therefore never rebuilds a hidden viewer page.
   in place the same way.
 - The Muon Sites summary's panels are refreshed on every project, host and pin
   change; its viewers draw the change only when the page is shown (see below).
+- A dashboard flush includes each workflow's job states in its full refresh
+  when one is due. Energy barriers builds the hop rows once on the current
+  page. Other pages leave that work until route activation, unless an open
+  hop dialog needs it. Endpoint selections are reconciled before autosave
+  even when the page is hidden. A standalone job update still refreshes the
+  visible hop statuses and card. Each table build shares one saddle lookup
+  per path for its owning definition and indexes each source list once.
+  The index lives only for that build so edits appear on the next refresh.
 - The project-change refresh and the dashboard flush time their stages with
   ``PerfTrace`` (``mufinder.services.perf_trace``), which logs a WARNING naming
   the slow stage when either runs long.
