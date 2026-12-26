@@ -1283,6 +1283,35 @@ whole main-window integration directory. Every case also runs in the full
 suite. See :ref:`agent-verification` for
 when to run the full suite locally.
 
+Packaged application
+--------------------
+
+``Preview Build`` and ``Release Publish`` package MuFinder with PyInstaller
+(``packaging/pyinstaller/mufinder.spec``) into a Windows installer
+(``packaging/windows/mufinder.iss``) and a macOS disk image
+(``packaging/macos/dmg_settings.py``).
+
+- **Versions.** Both install from ``uv.lock`` with
+  ``uv sync --locked --extra scientific-backends --extra packaging``, so a release
+  holds the versions the tests ran with. The ``packaging`` extra holds the build tools.
+- **Older refs.** Both workflows build with the ``packaging`` extra and
+  ``--self-test`` of the ref they check out. For a ref without them, such as
+  ``v0.9.0``, choose that ref under "Use workflow from" (``gh workflow run --ref``)
+  as well as in ``git_ref``, so that its own workflow builds it.
+- **Contents.** ``packaging/pyinstaller/bundle_contents.py`` lists the VTK modules in
+  the bundle (``VTK_MODULES``) and the modules left out of it
+  (``EXCLUDED_MODULES``). PyVista looks its VTK modules up by name at run time, so
+  PyInstaller cannot find them. ``tests/support/bundled_vtk.py`` makes the test
+  suite refuse any VTK module that is not listed: a feature that needs another one
+  adds it to ``VTK_MODULES``.
+- **Symbols.** The macOS build strips the local symbols of its libraries, which
+  are over half of the largest ones.
+- **Self-test.** Each build runs the packaged application with ``--self-test`` and
+  fails if a check does (``mufinder.app.self_test``). GitHub's Windows runners have no
+  OpenGL, so there it runs with ``--no-drawing``: it loads every library but draws
+  nothing. Open a 3D view in the Windows preview build before a release that
+  changes VTK, PyVista or the bundle's contents.
+
 Agent harness checks
 --------------------
 
@@ -1585,7 +1614,8 @@ continuous integration and tag-driven publishing:
 
 - ``Preview Build`` is a manual GitHub Actions workflow that builds Windows
   and macOS artifacts from any branch, tag, or SHA without publishing a release
-  and without running the full suite.
+  and without running the full suite. It builds as ``Release Publish`` does; see
+  `Packaged application`_.
 
 - ``Release Publish`` is triggered by pushing a ``vX.Y.Z`` tag (it can also be
   dispatched manually against an existing tag). It derives the version from the

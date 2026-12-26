@@ -121,8 +121,23 @@ key. Each key selects the navigator entry beside it:
      - ``Photo album``
 
 An unknown page name shows a warning and leaves the project home showing.
-``--page`` without a project is a usage error, and ``mufinder --help`` lists both
-arguments.
+``--page`` without a project is a usage error, and ``mufinder --help`` lists every
+argument.
+
+Checking an installation
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``--self-test`` starts MuFinder, checks that its libraries load and that it can draw a
+structure, writes the outcome to the file it is given, and exits:
+
+.. code-block:: bash
+
+   mufinder --self-test report.txt
+
+The exit code is 0 when every check passed, and 1 when one failed or the report could
+not be written. A source install without the optional scientific backends passes: only a
+packaged application must hold them. ``--no-drawing`` leaves out the 3D check,
+for a computer without OpenGL.
 
 Setting up CASTEP
 -----------------

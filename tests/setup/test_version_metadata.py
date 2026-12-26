@@ -60,25 +60,16 @@ def test_github_workflows_target_supported_python_version() -> None:
     assert versions == {"3.12"}
 
 
-def test_packaging_workflows_install_runtime_dependencies_before_pyinstaller() -> None:
-    preview_text = (ROOT / ".github" / "workflows" / "preview-build.yml").read_text(
-        encoding="utf-8"
-    )
-    release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-
-    for workflow_text in (preview_text, release_text):
-        assert "python -m pip install numpy" in workflow_text
-        assert 'python -m pip install ".[scientific-backends]"' in workflow_text
-        assert "python -m pip install ." not in workflow_text
-        assert "python -m pip install -e ." not in workflow_text
-        assert "- name: Verify packaged runtime imports" in workflow_text
-        assert "PySide6.QtCore" in workflow_text
-        assert "mulfc" in workflow_text
-        assert "vtkmodules" in workflow_text
-        assert "pyinstaller --noconfirm packaging/pyinstaller/mufinder.spec" in workflow_text
-
-    assert "python -m pip install git+https://github.com/bonfus/muLFC.git@v0.0.4" in preview_text
-    assert "python -m pip install git+https://github.com/bonfus/muLFC.git@v0.0.4" in release_text
+def test_packaging_workflows_build_from_the_lock_and_test_the_result() -> None:
+    for name in ("preview-build.yml", "release.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        # Two builds each: Windows, then macOS.
+        assert text.count("uv sync --locked --extra scientific-backends --extra packaging") == 2
+        assert "pip install pyinstaller" not in text
+        assert "uv pip install git+https://github.com/bonfus/muLFC.git@v0.0.4" in text
+        build = "uv run --no-sync pyinstaller --noconfirm packaging/pyinstaller/mufinder.spec"
+        assert text.count(build) == 2
+        assert text.count("--self-test") == 2
 
 
 def test_optional_scientific_backends_are_not_required_base_dependencies() -> None:

@@ -30,6 +30,11 @@ scientific-backends = [
   'muLFC; platform_system != "Windows"',
   "Soprano>=0.10,<0.12",
 ]
+packaging = [
+  "pyinstaller>=6.22,<7",
+  "pyinstaller-hooks-contrib>=2026.11",
+  'dmgbuild>=1.6; sys_platform == "darwin"',
+]
 dev = [
   "pytest>=9",
   "pytest-cov>=5.0",

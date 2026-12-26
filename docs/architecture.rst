@@ -910,6 +910,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        they block the GUI thread until it ends.
        A failed import is reported by the first 3D view, which imports PyVista
        again.
+   * - ``mufinder.app.self_test``
+     - Checking that a packaged application is complete (``run_self_test``,
+       behind ``mufinder --self-test``). It loads the third-party modules
+       MuFinder imports only once a feature is used (``LAZY_MODULES``) and every
+       VTK module in the bundle, reads ASE and spglib data, and draws a structure.
    * - ``mufinder.app.gui_garbage_collector``
      - Freeing reference cycles on the GUI thread only
        (``GuiGarbageCollector``, ``install_gui_garbage_collector``). Automatic

@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import importlib.util
+import runpy
 import shutil
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 
 project_root = Path.cwd()
 src_root = project_root / "src"
 build_root = project_root / "packaging" / "build"
 assets_root = src_root / "mufinder" / "assets"
+contents = runpy.run_path(str(project_root / "packaging" / "pyinstaller" / "bundle_contents.py"))
+app_version = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))[
+    "project"
+]["version"]
 
 if str(src_root) not in sys.path:
     sys.path.insert(0, str(src_root))
@@ -38,10 +45,39 @@ def _optional_collect_data_files(module_name: str):
     return collect_data_files(module_name)
 
 
+def _is_wanted(module_name: str) -> bool:
+    return not any(
+        module_name == excluded or module_name.startswith(f"{excluded}.")
+        for excluded in contents["EXCLUDED_MODULES"]
+    )
+
+
 def _optional_collect_submodules(module_name: str):
     if not _module_is_available(module_name):
         return []
-    return collect_submodules(module_name)
+    return collect_submodules(module_name, filter=_is_wanted)
+
+
+def _strip_local_symbols(binaries):
+    """Point the macOS libraries of ``binaries`` at copies without their local symbols.
+
+    Local symbols are only names for a debugger, yet they are over half of VTK's largest
+    libraries. PyInstaller's own ``strip`` option keeps them on macOS. It signs every
+    collected library afterwards, so the copies need no signature here.
+    """
+
+    stripped_root = build_root / "stripped"
+    shutil.rmtree(stripped_root, ignore_errors=True)
+    stripped = []
+    for name, source, kind in binaries:
+        if kind in ("BINARY", "EXTENSION") and name.endswith((".dylib", ".so")):
+            copy = stripped_root / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, copy)
+            subprocess.run(["strip", "-x", str(copy)], check=True)
+            source = str(copy)
+        stripped.append((name, source, kind))
+    return stripped
 
 
 def _build_icon(extension: str) -> str:
@@ -82,7 +118,6 @@ datas += _optional_collect_data_files("muesr")
 # Soprano resolves static chemistry tables via pkgutil.get_data at runtime.
 datas += _optional_collect_data_files("soprano")
 datas += collect_data_files("pyvista")
-datas += collect_data_files("vtkmodules")
 # Relaxed-site clustering imports Soprano's phylogenetic clustering stack lazily
 # when the batch-search clustering window is opened.
 # Magnetic-field calculations import muesr/muLFC only when a calculation starts.
@@ -93,6 +128,9 @@ optional_hiddenimports = (["lfclib"] if _module_is_available("lfclib") else []) 
 )
 
 hiddenimports = optional_hiddenimports + [
+    # Matplotlib picks the writer of an exported plot by its file format.
+    "matplotlib.backends.backend_pdf",
+    "matplotlib.backends.backend_svg",
     "mufinder.app.main_window",
     "mufinder.app.splash_screen",
     "mufinder.app.theme",
@@ -102,27 +140,34 @@ hiddenimports = optional_hiddenimports + [
     collect_submodules("ase.io")
     + collect_submodules("mufinder.app")
     + collect_submodules("paramiko")
-    + collect_submodules("pyvista")
+    + collect_submodules("pyvista", filter=_is_wanted)
     + collect_submodules("pyvistaqt")
-    + collect_submodules("vtkmodules")
+    # PyInstaller follows these to the native VTK libraries they link to.
+    + [f"vtkmodules.{module}" for module in contents["VTK_MODULES"]]
+    + [
+        module
+        for package in contents["VTK_PACKAGES"]
+        for module in collect_submodules(package, filter=_is_wanted)
+    ]
 )
-
-# PyVista/VTK is imported lazily in the viewer stack, so static analysis does not
-# reliably discover VTK's native libraries during preview builds on Windows.
-binaries = collect_dynamic_libs("vtkmodules")
 
 a = Analysis(
     [str(src_root / "mufinder" / "main.py")],
     pathex=[str(src_root)],
-    binaries=binaries,
+    binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter"],
+    excludes=list(contents["EXCLUDED_MODULES"]),
     noarchive=False,
 )
+
+a.binaries = [entry for entry in a.binaries if not contents["is_unused_qt_file"](entry[0])]
+a.datas = [entry for entry in a.datas if not contents["is_unused_qt_file"](entry[0])]
+if sys.platform == "darwin":
+    a.binaries = _strip_local_symbols(a.binaries)
 
 pyz = PYZ(a.pure)
 
@@ -158,4 +203,5 @@ if sys.platform == "darwin":
         name="MuFinder.app",
         icon=bundle_icon,
         bundle_identifier="io.github.benhuddart.mufinder",
+        version=app_version,
     )

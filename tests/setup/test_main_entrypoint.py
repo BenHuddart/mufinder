@@ -293,6 +293,48 @@ def test_page_without_a_project_is_a_usage_error_before_qt_starts(monkeypatch, c
     assert "--page needs a project" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("extra", [[], ["--no-drawing"]])
+def test_self_test_runs_in_the_started_application_and_sets_the_exit_code(
+    monkeypatch, tmp_path, pyvista_imports, extra
+):
+    import mufinder.app.self_test as self_test_module
+
+    report = tmp_path / "report.txt"
+    ran = []
+    monkeypatch.setattr(
+        self_test_module, "run_self_test", lambda path, *, draw: ran.append((path, draw)) or 3
+    )
+    exits = []
+    monkeypatch.setattr(_FakeApp, "exit", lambda _app, code: exits.append(code), raising=False)
+    window = _ProjectWindow()
+
+    scheduled = _run_with_arguments(monkeypatch, ["--self-test", str(report), *extra], window)
+
+    # Only the self-test is waiting: no project, no catalog prompt, no background import.
+    assert len(scheduled) == 1 and pyvista_imports == []
+    scheduled[0]()
+    assert ran == [(report, not extra)]
+    assert exits == [3]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--no-drawing"], "--no-drawing needs --self-test"),
+        (["Example.mufinder", "--self-test", "report.txt"], "--self-test opens no project"),
+    ],
+)
+def test_self_test_usage_errors_come_before_qt_starts(monkeypatch, capsys, arguments, message):
+    monkeypatch.setattr(sys, "argv", ["mufinder", *arguments])
+    monkeypatch.setattr(main_module, "QApplication", _refuse_qt_startup)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main_module.run()
+
+    assert exit_info.value.code == 2
+    assert message in capsys.readouterr().err
+
+
 def test_help_lists_the_project_argument_before_qt_starts(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["mufinder", "--help"])
     monkeypatch.setattr(main_module, "QApplication", _refuse_qt_startup)
