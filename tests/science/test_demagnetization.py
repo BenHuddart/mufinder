@@ -8,6 +8,7 @@ import re
 
 import numpy as np
 import pytest
+from scipy import fft as scipy_fft
 from scipy.integrate import quad
 from scipy.special import j1
 
@@ -815,7 +816,7 @@ def test_running_out_of_memory_is_a_refusal_rather_than_a_crash(
     def no_memory(*_args: object, **_kwargs: object) -> None:
         raise MemoryError
 
-    monkeypatch.setattr(demagnetization.scipy_fft, transform, no_memory)
+    monkeypatch.setattr(scipy_fft, transform, no_memory)
 
     with pytest.raises(DemagnetizationError, match="not enough memory"):
         if transform == "rfftn":
@@ -970,9 +971,9 @@ def test_photo_plate_sum_is_the_fft_of_the_whole_box(
 def test_photo_plate_needs_no_more_memory_than_its_outline(monkeypatch) -> None:
     monkeypatch.setattr(demagnetization, "PLATE_FOURIER_GRID", 32)
     transforms = []
-    transform = demagnetization.scipy_fft.rfft2
+    transform = scipy_fft.rfft2
     monkeypatch.setattr(
-        demagnetization.scipy_fft,
+        scipy_fft,
         "rfft2",
         lambda data, **kw: transforms.append(data.shape) or transform(data, **kw),
     )
@@ -980,7 +981,7 @@ def test_photo_plate_needs_no_more_memory_than_its_outline(monkeypatch) -> None:
     def no_whole_box(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("the plate took the FFT of the whole box")
 
-    monkeypatch.setattr(demagnetization.scipy_fft, "rfftn", no_whole_box)
+    monkeypatch.setattr(scipy_fft, "rfftn", no_whole_box)
 
     result = fourier_demagnetizing_result(
         DemagnetizingSample.image_plate(np.ones((64, 64), dtype=bool), (1.0, 1.0), 1.0 / 2345.0)
@@ -1179,10 +1180,8 @@ def test_photo_plate_limits_are_the_ones_the_refusal_names() -> None:
 
 @pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_whose_trace_is_off_by_over_a_percent_raises(monkeypatch) -> None:
-    transform = demagnetization.scipy_fft.rfftn
-    monkeypatch.setattr(
-        demagnetization.scipy_fft, "rfftn", lambda *args, **kw: 0.99 * transform(*args, **kw)
-    )
+    transform = scipy_fft.rfftn
+    monkeypatch.setattr(scipy_fft, "rfftn", lambda *args, **kw: 0.99 * transform(*args, **kw))
 
     with pytest.raises(DemagnetizationError, match=r"trace 0\.9801 rather than 1"):
         voxel_demagnetizing_tensor(np.ones((4, 4, 4), dtype=bool), 1.0)
@@ -1190,10 +1189,8 @@ def test_fourier_tensor_whose_trace_is_off_by_over_a_percent_raises(monkeypatch)
 
 @pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_photo_plate_whose_trace_is_off_by_over_a_percent_raises(monkeypatch) -> None:
-    transform = demagnetization.scipy_fft.rfft2
-    monkeypatch.setattr(
-        demagnetization.scipy_fft, "rfft2", lambda *args, **kw: 0.99 * transform(*args, **kw)
-    )
+    transform = scipy_fft.rfft2
+    monkeypatch.setattr(scipy_fft, "rfft2", lambda *args, **kw: 0.99 * transform(*args, **kw))
     plate = DemagnetizingSample.image_plate(np.ones((8, 8), dtype=bool), (3.3, 2.1), 0.19)
 
     with pytest.raises(DemagnetizationError, match=r"trace 0\.9801 rather than 1"):
@@ -1202,10 +1199,8 @@ def test_photo_plate_whose_trace_is_off_by_over_a_percent_raises(monkeypatch) ->
 
 @pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_whose_trace_is_not_a_number_raises(monkeypatch) -> None:
-    transform = demagnetization.scipy_fft.rfftn
-    monkeypatch.setattr(
-        demagnetization.scipy_fft, "rfftn", lambda *args, **kw: np.nan * transform(*args, **kw)
-    )
+    transform = scipy_fft.rfftn
+    monkeypatch.setattr(scipy_fft, "rfftn", lambda *args, **kw: np.nan * transform(*args, **kw))
 
     with pytest.raises(DemagnetizationError, match="trace nan rather than 1"):
         voxel_demagnetizing_tensor(np.ones((4, 4, 4), dtype=bool), 1.0)
@@ -1213,10 +1208,8 @@ def test_fourier_tensor_whose_trace_is_not_a_number_raises(monkeypatch) -> None:
 
 @pytest.mark.usefixtures("_fresh_tensor_cache")
 def test_fourier_tensor_whose_trace_is_within_a_percent_is_used(monkeypatch) -> None:
-    transform = demagnetization.scipy_fft.rfftn
-    monkeypatch.setattr(
-        demagnetization.scipy_fft, "rfftn", lambda *args, **kw: 0.999 * transform(*args, **kw)
-    )
+    transform = scipy_fft.rfftn
+    monkeypatch.setattr(scipy_fft, "rfftn", lambda *args, **kw: 0.999 * transform(*args, **kw))
 
     result = voxel_demagnetizing_tensor(np.ones((4, 4, 4), dtype=bool), 1.0)
 

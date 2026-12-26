@@ -13,7 +13,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import ndimage
 
 _HISTOGRAM_BINS = 256
 _SUPERSAMPLE = 4
@@ -119,6 +118,8 @@ def segment_plate_image(
     fills the whole image is an error. ``fill_holes`` fills regions of
     background enclosed by the sample, such as reflections.
     """
+
+    from scipy import ndimage
 
     array = np.asarray(image)
     if array.dtype == bool:

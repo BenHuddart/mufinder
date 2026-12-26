@@ -26,8 +26,6 @@ import threading
 import warnings
 
 import numpy as np
-from scipy import fft as scipy_fft
-from scipy.special import elliprd
 
 from mufinder.domain.text import grid_text
 from mufinder.science.lattice import lattice_frac_to_cart, reciprocal_to_cartesian
@@ -635,6 +633,8 @@ def demagnetizing_factors_ellipsoid(a: float, b: float, c: float) -> tuple[float
     semi-axes give the exact plate limit, factor 1 along the finite axis.
     """
 
+    from scipy.special import elliprd
+
     a, b, c = _validate_axes(a, b, c)
     limit = _infinite_axis_limit(a, b, c)
     if limit is not None:
@@ -778,6 +778,8 @@ def _voxel_tensor(
 ) -> np.ndarray:
     """Return the Fourier sum of a voxel shape, by an FFT of the whole box."""
 
+    from scipy import fft as scipy_fft
+
     embedded = _embedded(voxels, box)
     _stop_if_cancelled(should_cancel)
     spectrum = scipy_fft.rfftn(embedded, workers=-1)
@@ -840,6 +842,8 @@ def _plate_tensor(
     as the FFT of the whole box, not an approximation, and needs none of the box's memory.
     ``should_cancel`` is asked between stages and at every ``kz`` term.
     """
+
+    from scipy import fft as scipy_fft
 
     embedded = np.zeros(box[:2], dtype=float)
     embedded[: outline.shape[0], : outline.shape[1]] = outline
@@ -989,6 +993,8 @@ def fourier_box_shape(
     rounded up to a size the FFT handles quickly. Raises :class:`OverflowError` for a
     length no FFT could take.
     """
+
+    from scipy import fft as scipy_fft
 
     step = _spacing3(spacing)
     if not all(math.isfinite(edge) for edge in step):

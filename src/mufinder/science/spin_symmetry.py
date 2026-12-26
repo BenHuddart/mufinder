@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, canonical_charge_state
 from mufinder.domain.magnetic_properties import has_nonzero_spins
@@ -135,6 +134,8 @@ def spin_symmetry(
     nonzero spins of the wrong length. Returns ``None`` when the crystal symmetry
     cannot be detected.
     """
+
+    from scipy.spatial import cKDTree
 
     operations = symmetry_operations(cell, symprec=float(symprec))
     if operations is None:

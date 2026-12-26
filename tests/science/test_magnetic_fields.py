@@ -19,6 +19,7 @@ from types import ModuleType
 
 import numpy as np
 import pytest
+from scipy import fft as scipy_fft
 
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
 from mufinder.domain.models import MuonSite, Structure
@@ -1393,10 +1394,8 @@ class TestMagneticFieldsModelsCommensurateAndDemag:
     def test_demag_field_is_refused_when_the_plate_tensor_has_a_bad_trace(
         self, monkeypatch
     ) -> None:
-        transform = demagnetization_module.scipy_fft.rfft2
-        monkeypatch.setattr(
-            demagnetization_module.scipy_fft, "rfft2", lambda *a, **kw: 0.9 * transform(*a, **kw)
-        )
+        transform = scipy_fft.rfft2
+        monkeypatch.setattr(scipy_fft, "rfft2", lambda *a, **kw: 0.9 * transform(*a, **kw))
         # A shape no other test uses, so the cached tensor of a good run is not reused.
         plate = DemagnetizingSample.image_plate(np.ones((8, 8), dtype=bool), (3.0, 2.7), 0.123)
 
@@ -2861,9 +2860,9 @@ class TestMagneticFieldsDistributionsSamplingAndCancel:
         calculate = _cancellable_field_calculation(kind, monkeypatch, sums)
         demagnetization_module.clear_fourier_cache()
         transformed = []
-        transform = demagnetization_module.scipy_fft.rfft2
+        transform = scipy_fft.rfft2
         monkeypatch.setattr(
-            demagnetization_module.scipy_fft,
+            scipy_fft,
             "rfft2",
             lambda *a, **kw: transformed.append(1) or transform(*a, **kw),
         )

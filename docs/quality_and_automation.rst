@@ -1233,10 +1233,16 @@ Startup
 
 ``mufinder.main.run`` shows the splash screen, then imports and builds the main
 window. Most of that time is imports. PyVista, pyvistaqt and VTK are left until the main
-window shows, and ``scipy.stats`` until a calculation draws Sobol samples
-(``mufinder.science.polarisation`` and ``mufinder.science.magnetic_fields``).
-``tests/setup/test_main_entrypoint.py`` checks that startup imports none of these. The
-rest of SciPy and Matplotlib still load at startup. A library that is left until it is
+window shows. SciPy, apart from ``scipy.constants``, and the parts of ASE that need it
+(``ase.build``, ``ase.io``, ``ase.mep`` and ``ase.neighborlist`` among them) are left until
+a calculation uses them, so import those inside the function that does, never at the top
+of a module. Nothing before the splash screen imports NumPy, SciPy, ASE or Matplotlib.
+``tests/setup/test_main_entrypoint.py`` checks all of this. NumPy, ``scipy.constants``,
+Matplotlib and the light parts of ASE load behind the splash. The ``app``, ``science`` and
+``services`` packages load their exports on first use (``mufinder._lazy_exports``), so
+importing one submodule does not import the others. ``domain`` defers only the constants
+it exports, which need SciPy; its enums and models load with the package.
+A library that is left until it is
 used belongs in ``LAZY_MODULES`` of ``mufinder.app.self_test``, so that a build whose
 bundle lacks it fails. ``python -X importtime -c "import mufinder.app.main_window"`` lists what each
 import costs.

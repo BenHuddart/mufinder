@@ -109,7 +109,9 @@ the structural test: ``mufinder.main`` (application entry point),
 ``mufinder.branding`` (Qt icons), ``mufinder.assets`` / ``mufinder.data``
 (packaged resources, including the starter ``keyword_catalog.yaml`` and the
 shell script templates in ``mufinder/assets/shell/``),
-``mufinder._version``, ``mufinder.native_threads`` (the startup cap on the
+``mufinder._version``, ``mufinder._lazy_exports`` (the module ``__getattr__`` and
+``__dir__`` through which the exports of ``app``, ``science`` and ``services``, and the
+constants ``domain`` exports, import their module on first use; standard library only), ``mufinder.native_threads`` (the startup cap on the
 BLAS and OpenMP thread pools; standard library only, so the entry point imports
 it before NumPy and the local runner reads which variables it set; see
 :doc:`/quality_and_automation`, Native thread pools), ``mufinder.castep_setup`` (saved CASTEP setup and

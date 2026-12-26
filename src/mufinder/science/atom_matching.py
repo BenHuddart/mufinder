@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.models import Structure
 from mufinder.science.ase_bridge import is_muon_label
@@ -87,6 +86,8 @@ def match_structures(
     distance matrix (:func:`~mufinder.science.lattice.nearest_image_distance_matrix`)
     in the DFT lattice.
     """
+
+    from scipy.optimize import linear_sum_assignment
 
     if options is None:
         options = MatchOptions()

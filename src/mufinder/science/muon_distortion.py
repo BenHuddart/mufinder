@@ -18,7 +18,6 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
@@ -1049,6 +1048,8 @@ def pair_seed_host_ions_to_base(
     ``-out.cell`` structures with arbitrary rigid host drift map 1-to-1 onto
     ``base``'s canonical atom order and origin.
     """
+
+    from scipy.optimize import linear_sum_assignment
 
     n_host = len(base_keys)
     base_by_key: dict[str, list[int]] = {}

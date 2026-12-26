@@ -54,7 +54,7 @@ from mufinder.services.job_paths import (
     definition_output_directory,
     has_output_directory,
 )
-from mufinder.services.project_service import ProjectDocument
+from mufinder.services.project_document import ProjectDocument
 from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
 
 ConfigT = TypeVar("ConfigT")

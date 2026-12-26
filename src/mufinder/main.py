@@ -315,6 +315,8 @@ def run() -> int:
     _process_events(app, max_ms=10)
 
     splash.set_progress(70, "Building main window…")
+    # The import below blocks for seconds, and macOS draws the new text only here.
+    _process_events(app, max_ms=10)
     window = _main_window_ctor()()
     _process_events(app, max_ms=10)
 

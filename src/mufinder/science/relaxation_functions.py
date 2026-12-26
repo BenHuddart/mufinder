@@ -22,7 +22,6 @@ import math
 from types import MappingProxyType
 
 import numpy as np
-from scipy.special import wofz
 
 from mufinder.domain.constants import MUON_GAMMA_RAD_US_T
 from mufinder.science.polarisation import PolarisationError
@@ -73,6 +72,8 @@ def static_gaussian_kubo_toyabe_lf(
     + (2Δ⁴/ω³) ∫₀ᵗ e^{−Δ²τ²/2} sin ωτ dτ``, with the integral in closed form
     through the Faddeeva function.
     """
+
+    from scipy.special import wofz
 
     times = _times(times_us)
     delta = _non_negative(delta_per_us, "delta_per_us")

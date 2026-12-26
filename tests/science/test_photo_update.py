@@ -18,7 +18,6 @@ from mufinder.domain.photos import (
     UndistortedAtoms,
     pair_of,
 )
-from mufinder.science import photo_update
 from mufinder.science.photo_scene import drawing
 from mufinder.science.photo_update import (
     NewAtoms,
@@ -207,7 +206,7 @@ def test_one_atom_gone_from_a_large_cell_is_found_without_comparing_every_pair(
         sizes.append(cost.size)
         return linear_sum_assignment(cost)
 
-    monkeypatch.setattr(photo_update, "linear_sum_assignment", counted)
+    monkeypatch.setattr("scipy.optimize.linear_sum_assignment", counted)
     cell = ((28.0, 0.0, 0.0), (0.0, 28.0, 0.0), (0.0, 0.0, 28.0))
     grid = np.stack(np.meshgrid(*[np.arange(10) * 2.8] * 3), -1).reshape(-1, 3)
     before = [_named("Fe", tuple(p), n) for n, p in enumerate(grid, start=1)]

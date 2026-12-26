@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from scipy import ndimage
 
 from mufinder.app.theme import (
     RADIUS,
@@ -132,6 +131,8 @@ def _grey_qimage(grey: np.ndarray) -> QImage:
 
 def _overlay_qimage(mask: np.ndarray, color: QColor) -> QImage:
     """Return the outline as an RGBA image: a translucent fill with an opaque edge."""
+
+    from scipy import ndimage
 
     edge = mask & ~ndimage.binary_erosion(mask, border_value=0)
     edge = ndimage.binary_dilation(edge, iterations=max(1, max(mask.shape) // 300))

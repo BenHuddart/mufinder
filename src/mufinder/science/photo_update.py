@@ -6,11 +6,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from ase.neighborlist import primitive_neighbor_list
 import numpy as np
-from scipy.optimize import linear_sum_assignment
-from scipy.sparse import coo_array
-from scipy.sparse.csgraph import connected_components
 
 from mufinder.domain.photos import (
     AtomKey,
@@ -53,6 +49,11 @@ class NewAtoms:
 
 def matched_atoms(before: Sequence[PhotoAtom], now: NewAtoms) -> list[int | None]:
     """For each atom ``now``, the row of the one it was ``before``, or ``None`` for a new one."""
+
+    from ase.neighborlist import primitive_neighbor_list
+    from scipy.optimize import linear_sum_assignment
+    from scipy.sparse import coo_array
+    from scipy.sparse.csgraph import connected_components
 
     old = _fractional(before, now.cell)
     new = _fractional(now.looks, now.cell)

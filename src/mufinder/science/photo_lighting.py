@@ -10,7 +10,6 @@ import math
 from typing import NamedTuple
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 from mufinder.domain.photos import LightingStyle, PhotoLighting, Vector
 
@@ -112,6 +111,8 @@ def contact_shades(
     ``_CONTACT_REACH`` radii. Each ``block`` of points in a row is one atom's or bond's, so
     what is near is looked for once for all of them.
     """
+
+    from scipy.spatial import cKDTree
 
     blocks = np.asarray(points, dtype=np.float32).reshape(-1, block, 3)
     facing = np.asarray(normals, dtype=np.float32).reshape(blocks.shape)

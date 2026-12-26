@@ -9,7 +9,6 @@ import math
 
 from ase.data import atomic_numbers, covalent_radii
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 from mufinder.domain.photos import (
     MM_PER_PT,
@@ -499,6 +498,8 @@ def turned_about(camera: PhotoCamera, axis: int, angle_deg: float) -> PhotoCamer
     from the axis's tip.
     """
 
+    from scipy.spatial.transform import Rotation
+
     # To the structure, the reader goes round the axis the other way.
     around = Rotation.from_euler("xyz"[axis], -angle_deg, degrees=True)
     view = looking_from(around.apply(camera.direction), around.apply(camera.up))
@@ -512,6 +513,8 @@ def at_angles(camera: PhotoCamera, angles_deg: Vector) -> PhotoCamera:
     about the page's own x, then y, then z axis, anticlockwise seen from the axis's tip.
     This is ASE's ``rotation="10x,20y,30z"``.
     """
+
+    from scipy.spatial.transform import Rotation
 
     _right, up, direction = Rotation.from_euler("xyz", angles_deg, degrees=True).as_matrix()
     view = looking_from(direction, up)

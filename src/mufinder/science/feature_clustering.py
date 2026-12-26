@@ -15,10 +15,7 @@ from dataclasses import dataclass
 from math import isnan
 
 from ase import Atoms
-from ase.calculators.singlepoint import SinglePointCalculator
 import numpy as np
-from scipy.cluster import hierarchy, vq
-from scipy.spatial import distance as spdistance
 
 from mufinder.science.ase_bridge import structure_to_ase_atoms
 from mufinder.science.spglib_compat import SYMMETRY_TOLERANCE_ANG, configure_spglib_error_handling
@@ -240,6 +237,8 @@ def _muonated_atoms_for_clustering(
     *,
     index: int,
 ) -> Atoms:
+    from ase.calculators.singlepoint import SinglePointCalculator
+
     scaled_positions = np.vstack(
         [
             host_atoms.get_scaled_positions(wrap=True),
@@ -389,6 +388,9 @@ def _linkage_matrix_for_prepared(
     *,
     method: str,
 ) -> np.ndarray:
+    from scipy.cluster import hierarchy
+    from scipy.spatial import distance as spdistance
+
     if len(prepared.optimizations) <= 1:
         return np.empty((0, 4), dtype=float)
     if method == prepared.linkage_method and prepared.linkage_matrix:
@@ -529,6 +531,8 @@ def cluster_prepared_features(
     group's first member) and give every member its group's label, so repeated
     points neither weight the clustering nor let it pick one centroid twice.
     """
+
+    from scipy.cluster import hierarchy, vq
 
     active = _validate_clustering_config(config or prepared.config)
     method = active.clustering_method

@@ -9,7 +9,6 @@ from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
-from scipy.cluster import hierarchy
 
 from mufinder.app.theme import (
     SPACING,
@@ -78,6 +77,8 @@ def draw_cluster_dendrogram(
     colour, the one its sites have in the structure view. A link joining two
     clusters lies above the cut and keeps the ``reference`` colour.
     """
+
+    from scipy.cluster import hierarchy
 
     above_cut = plot_series_colours().reference
     colours = cluster_color_map(result.cluster_labels)
