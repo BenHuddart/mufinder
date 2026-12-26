@@ -52,7 +52,6 @@ from mufinder.app.theme import (
     style_tab_widget,
     style_transparent_surface,
     style_warning_text,
-    track_item_view_corners,
 )
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.cluster_setup import (
@@ -542,7 +541,6 @@ class ClusterSetupDialog(QDialog):
 
         self._queue_table = TabStopTable(0, len(_QUEUE_HEADERS), tab)
         self._queue_table.setAccessibleName("Queues")
-        track_item_view_corners(self._queue_table)
         self._queue_table.setHorizontalHeaderLabels(list(_QUEUE_HEADERS))
         self._queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._queue_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -603,7 +601,6 @@ class ClusterSetupDialog(QDialog):
 
         self._node_table = TabStopTable(0, len(_NODE_HEADERS), tab)
         self._node_table.setAccessibleName("Node groups")
-        track_item_view_corners(self._node_table)
         self._node_table.setHorizontalHeaderLabels(list(_NODE_HEADERS))
         self._node_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._node_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)

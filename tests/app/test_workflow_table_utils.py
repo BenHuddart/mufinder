@@ -142,7 +142,6 @@ def test_create_workflow_table_default_chrome(qapp) -> None:
     assert table.horizontalHeader().stretchLastSection() is True
     assert table.horizontalHeader().sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
     assert table.property("squareTopCorners") == "true"
-    assert table.property("tabbedTable") is None
 
 
 def test_create_workflow_table_resize_to_contents_columns(qapp) -> None:
@@ -198,12 +197,6 @@ def test_create_workflow_table_editable(qapp) -> None:
 def test_create_workflow_table_show_vertical_header(qapp) -> None:
     table = create_workflow_table(("A",), show_vertical_header=True)
     assert table.verticalHeader().isHidden() is False
-
-
-def test_create_workflow_table_tabbed_corners(qapp) -> None:
-    table = create_workflow_table(("A",), corner_style="tabbed")
-    assert table.property("squareTopCorners") == "true"
-    assert table.property("tabbedTable") == "true"
 
 
 def test_create_workflow_table_stretch_last_section_and_resize_mode(qapp) -> None:

@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app.blocking_call import wait_for_event
 from mufinder.app.table_keyboard import TabStopTable
-from mufinder.app.theme import style_section_subtitle, style_section_title, track_item_view_corners
+from mufinder.app.theme import style_section_subtitle, style_section_title
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.text import UNIT_CELL_TEXT, plain_error, plural, supercell_text
 from mufinder.services.relaxation_import import (
@@ -317,7 +317,6 @@ class RelaxationImportDialog(QDialog):
             layout.addWidget(summary)
 
         self._table = TabStopTable(0, 7, self)
-        track_item_view_corners(self._table)
         self._table.setAccessibleName("CASTEP Runs Found")
         self._table.setWordWrap(False)
         self._table.setItemDelegateForColumn(self._RUN_COLUMN, _ElideMiddleDelegate(self._table))

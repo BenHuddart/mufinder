@@ -1046,7 +1046,6 @@ class RelaxationAnalysisWidget(QWidget):
         table = create_tree_table(
             ("Site", "Cluster", "Relaxation", "ΔE (eV)", "fX", "fY", "fZ"),
             accessible_name="Workspace Structures",
-            corner_style="tabbed",
             parent=splitter,
         )
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

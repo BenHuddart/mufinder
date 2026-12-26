@@ -81,6 +81,10 @@ def test_progress_dialog_tabulates_the_latest_step_and_plots_each_criterion(qapp
             "Smax",
         ]
         assert dialog._table.item(1, 3).text() == "Yes"
+        dialog.show()
+        qapp.processEvents()
+        # The table is as tall as its four rows, inside the frame.
+        assert dialog._table.verticalScrollBar().maximum() == 0
         axes = dialog._figure.axes
         assert [axis.get_title() for axis in axes] == [
             "dE/ion (eV)",

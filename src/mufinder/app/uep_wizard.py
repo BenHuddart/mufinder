@@ -2206,7 +2206,10 @@ class UepAnalysisDialog(QDialog):
         self._slice_plane_list = QListWidget(card)
         self._slice_plane_list.setAccessibleName("Slice planes")
         slice_row_height = max(self.fontMetrics().height() + 10, 26)
-        self._slice_plane_list.setMaximumHeight(slice_row_height * 4 + 4)
+        self._slice_plane_list.ensurePolished()  # The frame's width comes from the stylesheet.
+        self._slice_plane_list.setMaximumHeight(
+            slice_row_height * 4 + 2 * self._slice_plane_list.frameWidth()
+        )
         self._slice_plane_list.itemSelectionChanged.connect(self._refresh_slice_plane_actions)
         self._slice_plane_list.itemChanged.connect(self._on_slice_plane_item_changed)
         self._slice_plane_list.itemDoubleClicked.connect(

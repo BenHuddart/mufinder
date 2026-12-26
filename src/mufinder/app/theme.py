@@ -232,6 +232,13 @@ SPACING = SpacingScale()
 RADIUS = RadiusScale()
 ROUND_RADIUS = RoundShapeRadii()
 
+# The padding between a rounded frame's 1 px border and what it holds. A stylesheet rounds
+# a widget's own border and never clips its children, so a square child (a header, a
+# viewport, a scroll bar, a tab page) paints over a corner it reaches. It clears a corner
+# of radius r from r - (r - 1) / sqrt(2) px in: 2.5 px for ``RADIUS.control``, and 3.7 px
+# for ``RADIUS.card``, which a layout margin of ``SPACING.xs`` gives.
+_ROUNDED_FRAME_INSET = 2
+
 # The room a combo box and a spin box keep for their arrow buttons (24 and 22 px wide).
 _COMBO_ARROW_GUTTER = 28
 _SPIN_ARROW_GUTTER = 30
@@ -809,7 +816,6 @@ class _AppliedThemeState:
 
 
 _CURRENT_PALETTE: MuFinderPalette = light_palette()
-_TABLE_CORNER_STYLER: "_TableCornerStyler | None" = None
 _FOCUS_RING_TRACKER: "_FocusRingTracker | None" = None
 _BASE_STYLE_APP: "QApplication | None" = None
 _BASE_STYLE_INSTANCE: "_MuFinderStyle | None" = None
@@ -839,196 +845,6 @@ def mark_main_action(button: QPushButton) -> None:
 
     button.setProperty(MAIN_ACTION_PROPERTY, True)
     _repolish_widget(button)
-
-
-class _TableCornerStyler(QObject):
-    """Toggle item-view corner styling based on scrollbar/header visibility.
-
-    The styler watches only the item views attached to it (and their vertical
-    scroll bars), never the whole application: an application-wide Python event
-    filter runs for every Qt event on every object and dominated the cost of
-    building the main window. Views are attached where they are created, through
-    ``track_item_view_corners`` (called by the shared table helpers), and
-    ``attach_existing_tables`` sweeps up any view that predates the styler.
-    """
-
-    _TABLE_WATCH_EVENTS = {
-        QEvent.Type.Show,
-        QEvent.Type.Resize,
-        QEvent.Type.LayoutRequest,
-        QEvent.Type.StyleChange,
-    }
-    _BAR_WATCH_EVENTS = {
-        QEvent.Type.Show,
-        QEvent.Type.Hide,
-        QEvent.Type.Resize,
-    }
-    _WATCH_EVENTS = _TABLE_WATCH_EVENTS | _BAR_WATCH_EVENTS
-
-    def __init__(self, app: QApplication) -> None:
-        super().__init__(app)
-
-    @staticmethod
-    def _is_supported_item_view(widget: object) -> bool:
-        try:
-            return isinstance(widget, (QTableWidget, QTreeWidget))
-        except (RuntimeError, SystemError):
-            return False
-
-    @staticmethod
-    def _is_scrollbar(widget: object) -> bool:
-        try:
-            return isinstance(widget, QScrollBar)
-        except (RuntimeError, SystemError):
-            return False
-
-    def attach_existing_tables(self) -> None:
-        app = QApplication.instance()
-        if app is None:
-            return
-        for widget in app.allWidgets():
-            if self._is_supported_item_view(widget):
-                self.attach_table(widget)
-
-    def attach_table(self, table: QWidget) -> None:
-        if bool(table.property("_cornerStylerAttached")):
-            return
-
-        table.setProperty("_cornerStylerAttached", True)
-        table.installEventFilter(self)
-
-        bar = table.verticalScrollBar()
-        if not bool(bar.property("_cornerStylerAttached")):
-            bar.setProperty("_cornerStylerAttached", True)
-            bar.installEventFilter(self)
-            bar.rangeChanged.connect(self._on_scrollbar_range_changed)
-
-        self._sync_table_corner_property(table)
-
-    def _table_for_bar(self, bar: object) -> QWidget | None:
-        # Walk up from the scroll bar to its owning item view rather than caching
-        # the (bar -> table) pair in a dict. Caching Qt wrappers keeps them alive
-        # past their C++ objects' lifetime, and releasing such a stale wrapper
-        # during QWidget teardown segfaults shiboken (notably on Linux).
-        try:
-            widget = bar.parentWidget()
-            while widget is not None:
-                if self._is_supported_item_view(widget):
-                    return widget
-                widget = widget.parentWidget()
-        except (RuntimeError, SystemError):
-            return None
-        return None
-
-    def _on_scrollbar_range_changed(self, _minimum: int, _maximum: int) -> None:
-        try:
-            sender = self.sender()
-            if not self._is_scrollbar(sender):
-                return
-            table = self._table_for_bar(sender)
-            if table is None:
-                return
-            self._sync_table_corner_property(table)
-        except (RuntimeError, SystemError):
-            return
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        # Only attached views and their scroll bars reach this filter, but they
-        # still see every paint and mouse event, so reject on type first.
-        event_type = event.type()
-        if event_type not in self._WATCH_EVENTS:
-            return False
-        try:
-            if self._is_supported_item_view(watched):
-                if event_type in self._TABLE_WATCH_EVENTS:
-                    self._sync_table_corner_property(watched)
-            elif self._is_scrollbar(watched):
-                if event_type in self._BAR_WATCH_EVENTS:
-                    table = self._table_for_bar(watched)
-                    if table is not None:
-                        self._sync_table_corner_property(table)
-        except (RuntimeError, SystemError):
-            return False
-        return False
-
-    def _sync_table_corner_property(self, table: QWidget) -> None:
-        has_scrollbar = self._has_vertical_scrollbar(table)
-        scrollbar_value = "true" if has_scrollbar else "false"
-        has_visible_vertical_header = self._has_visible_vertical_header(table)
-        vertical_header_value = "true" if has_visible_vertical_header else "false"
-        header = self._horizontal_header(table)
-
-        if table.property("hasVerticalScrollbar") != scrollbar_value:
-            table.setProperty("hasVerticalScrollbar", scrollbar_value)
-            _repolish_widget(table)
-            if header is not None:
-                _repolish_widget(header)
-            _repolish_widget(table.verticalScrollBar())
-
-        if table.property("hasVisibleVerticalHeader") != vertical_header_value:
-            table.setProperty("hasVisibleVerticalHeader", vertical_header_value)
-            _repolish_widget(table)
-            if header is not None:
-                _repolish_widget(header)
-            _repolish_widget(table.verticalScrollBar())
-
-    def shutdown(self) -> None:
-        """Detach event filters and signal hooks before app teardown."""
-
-        app = QApplication.instance()
-        if app is None:
-            return
-
-        for widget in app.allWidgets():
-            try:
-                if self._is_supported_item_view(widget):
-                    if bool(widget.property("_cornerStylerAttached")):
-                        widget.removeEventFilter(self)
-                        widget.setProperty("_cornerStylerAttached", False)
-                elif self._is_scrollbar(widget):
-                    if bool(widget.property("_cornerStylerAttached")):
-                        widget.removeEventFilter(self)
-                        widget.setProperty("_cornerStylerAttached", False)
-                        try:
-                            widget.rangeChanged.disconnect(self._on_scrollbar_range_changed)
-                        except (RuntimeError, SystemError, TypeError):
-                            pass
-            except (RuntimeError, SystemError):
-                pass
-
-    @staticmethod
-    def _has_vertical_scrollbar(table: QWidget) -> bool:
-        policy = table.verticalScrollBarPolicy()
-        if policy == Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
-            return False
-        if policy == Qt.ScrollBarPolicy.ScrollBarAlwaysOn:
-            return True
-
-        bar = table.verticalScrollBar()
-        return bar.isVisible() or bar.maximum() > bar.minimum()
-
-    @staticmethod
-    def _has_visible_vertical_header(table: QWidget) -> bool:
-        if isinstance(table, QTableWidget):
-            return table.verticalHeader().isVisible()
-        return False
-
-    @staticmethod
-    def _horizontal_header(table: QWidget):
-        if isinstance(table, QTableWidget):
-            return table.horizontalHeader()
-        if isinstance(table, QTreeWidget):
-            return table.header()
-        return None
-
-
-def _ensure_table_corner_styler(app: QApplication) -> None:
-    global _TABLE_CORNER_STYLER
-
-    if _TABLE_CORNER_STYLER is None or _TABLE_CORNER_STYLER.parent() is not app:
-        _TABLE_CORNER_STYLER = _TableCornerStyler(app)
-
-    _TABLE_CORNER_STYLER.attach_existing_tables()
 
 
 # The control kinds that show the keyboard focus ring.
@@ -1282,9 +1098,9 @@ class _FocusRingTracker(QObject):
     shortcut and clears the mark on a mouse press and when the window is deactivated.
     The tracker remembers the last input kind across that second case, so focus that
     returns from a dialog or popup, or that a handler moves after a key press, still
-    shows. Listening to ``focusChanged`` needs no application-wide Python event filter
-    (see ``_TableCornerStyler``), and the tracker keeps no references to widgets: the
-    ring lives on its control.
+    shows. Listening to ``focusChanged`` needs no application-wide Python event filter,
+    which would run for every event of every widget, and the tracker keeps no references
+    to widgets: the ring lives on its control.
     """
 
     def __init__(self, app: QApplication) -> None:
@@ -1337,25 +1153,10 @@ def _ensure_focus_ring_tracker(app: QApplication) -> None:
         _FOCUS_RING_TRACKER = _FocusRingTracker(app)
 
 
-def track_item_view_corners(view: QTableWidget | QTreeWidget) -> None:
-    """Keep ``view``'s corner-styling properties in step with its scroll bar and header.
-
-    Sets ``hasVerticalScrollbar`` and ``hasVisibleVerticalHeader`` on the view and
-    updates them as it is shown, resized or restyled and as its scroll range
-    changes. The shared table helpers call this; call it directly for a
-    ``QTableWidget`` or ``QTreeWidget`` built without them. Before the theme is
-    applied this does nothing, and ``apply_theme`` attaches the view instead.
-    """
-
-    styler = _TABLE_CORNER_STYLER
-    if styler is not None:
-        styler.attach_table(view)
-
-
 def detach_theme_trackers(app: QApplication | None = None) -> None:
     """Detach long-lived theme trackers without resetting base style or loaded fonts."""
 
-    global _TABLE_CORNER_STYLER, _FOCUS_RING_TRACKER
+    global _FOCUS_RING_TRACKER
     del app
 
     tracker = _FOCUS_RING_TRACKER
@@ -1368,22 +1169,6 @@ def detach_theme_trackers(app: QApplication | None = None) -> None:
             tracker.deleteLater()
         except (RuntimeError, SystemError):
             pass
-
-    styler = _TABLE_CORNER_STYLER
-    if styler is None:
-        return
-
-    try:
-        styler.shutdown()
-    except (RuntimeError, SystemError):
-        pass
-
-    try:
-        styler.deleteLater()
-    except (RuntimeError, SystemError):
-        pass
-
-    _TABLE_CORNER_STYLER = None
 
 
 def cleanup_theme_runtime(app: QApplication | None = None) -> None:
@@ -2173,20 +1958,7 @@ def use_square_top_table_corners(table: QTableWidget | QTreeWidget) -> None:
     """Opt a table/tree item view into square top corners for titled container layouts."""
 
     table.setProperty("squareTopCorners", "true")
-    track_item_view_corners(table)
     _repolish_widget(table)
-    if isinstance(table, QTableWidget):
-        _repolish_widget(table.horizontalHeader())
-    elif isinstance(table, QTreeWidget):
-        _repolish_widget(table.header())
-    _repolish_widget(table.verticalScrollBar())
-
-
-def use_tabbed_table_corners(table: QTableWidget | QTreeWidget) -> None:
-    """Opt an item view into the square-corner treatment used inside tab panes."""
-
-    table.setProperty("tabbedTable", "true")
-    use_square_top_table_corners(table)
 
 
 def _build_palette(palette: MuFinderPalette) -> QPalette:
@@ -2478,6 +2250,7 @@ def _item_view_styles(p: MuFinderPalette) -> str:
     QTreeWidget, QTableWidget, QListWidget {{
         border: 1px solid {p.border};
         border-radius: {RADIUS.control}px;
+        padding: {_ROUNDED_FRAME_INSET}px;
         gridline-color: {gridline};
         background: {p.bg_surface};
         alternate-background-color: {p.bg_surface_alt};
@@ -2491,7 +2264,6 @@ def _item_view_styles(p: MuFinderPalette) -> str:
         border: 0;
         border-right: 1px solid {p.border};
         border-bottom: 1px solid {p.border};
-        border-top-left-radius: {RADIUS.control}px;
     }}
     QTableWidget[squareTopCorners="true"] {{
         border-top-left-radius: 0px;
@@ -2500,17 +2272,6 @@ def _item_view_styles(p: MuFinderPalette) -> str:
     QTreeWidget[squareTopCorners="true"] {{
         border-top-left-radius: 0px;
         border-top-right-radius: 0px;
-    }}
-    QTableWidget[hasVerticalScrollbar="true"] {{
-        border-top-right-radius: 0px;
-        border-bottom-right-radius: 0px;
-    }}
-    QTreeWidget[hasVerticalScrollbar="true"] {{
-        border-top-right-radius: 0px;
-        border-bottom-right-radius: 0px;
-    }}
-    QTableWidget[squareTopCorners="true"] QTableCornerButton::section {{
-        border-top-left-radius: 0px;
     }}
     """
 
@@ -2815,13 +2576,27 @@ def _magnetic_field_styles(p: MuFinderPalette) -> str:
 def _muon_relaxation_styles(p: MuFinderPalette) -> str:
     return f"""
     QTabWidget#mufinderTabs::pane,
-    QTabWidget#jobTableTabs::pane,
     QTabWidget#analysisWorkspaceTabs::pane,
     QTabWidget#quantumAnalysisTabs::pane {{
         border: 1px solid {p.border};
         border-radius: {RADIUS.control}px;
+        padding: {_ROUNDED_FRAME_INSET}px;
         top: -1px;
         background: {p.bg_surface};
+    }}
+    /* A job table fills its tab and keeps its own frame, so the pane draws none. The
+       focus ring runs along the frame, clear of the selected row's bar. */
+    QTabWidget#jobTableTabs::pane {{
+        border: none;
+        top: -1px;
+        background: transparent;
+    }}
+    QTabWidget#jobTableTabs > QStackedWidget {{
+        background: transparent;
+    }}
+    QTabWidget#jobTableTabs > QStackedWidget > QTableWidget {{
+        border-top-left-radius: {RADIUS.control}px;
+        border-top-right-radius: {RADIUS.control}px;
     }}
     QTabWidget#mufinderTabs,
     QTabWidget#jobTableTabs,
@@ -2991,6 +2766,16 @@ def _scrollbar_styles(p: MuFinderPalette) -> str:
         margin-left: 8px;
         margin-right: 8px;
     }}
+    /* The strips Qt lays the scroll bars in, which would fill with the window's colour. */
+    QTableWidget > QWidget#qt_scrollarea_vcontainer,
+    QTableWidget > QWidget#qt_scrollarea_hcontainer,
+    QTreeWidget > QWidget#qt_scrollarea_vcontainer,
+    QTreeWidget > QWidget#qt_scrollarea_hcontainer,
+    QListWidget > QWidget#qt_scrollarea_vcontainer,
+    QListWidget > QWidget#qt_scrollarea_hcontainer,
+    QListView#projectNavigatorList > QWidget#qt_scrollarea_vcontainer {{
+        background: transparent;
+    }}
     """
 
 
@@ -3011,39 +2796,6 @@ def _header_styles(p: MuFinderPalette) -> str:
     }}
     QHeaderView {{
         background: transparent;
-    }}
-    QTableWidget[hasVisibleVerticalHeader="false"] QHeaderView::section:horizontal:first {{
-        border-top-left-radius: {RADIUS.control}px;
-    }}
-    QTreeWidget QHeaderView::section:horizontal:first {{
-        border-top-left-radius: {RADIUS.control}px;
-    }}
-    QTableWidget[hasVisibleVerticalHeader="true"] QHeaderView::section:horizontal:first {{
-        border-top-left-radius: 0px;
-    }}
-    QTableWidget[squareTopCorners="true"] QHeaderView::section:horizontal:first {{
-        border-top-left-radius: 0px;
-    }}
-    QTreeWidget[squareTopCorners="true"] QHeaderView::section:horizontal:first {{
-        border-top-left-radius: 0px;
-    }}
-    QTableWidget QHeaderView::section:horizontal:last {{
-        border-top-right-radius: {RADIUS.control}px;
-    }}
-    QTreeWidget QHeaderView::section:horizontal:last {{
-        border-top-right-radius: {RADIUS.control}px;
-    }}
-    QTableWidget[hasVerticalScrollbar="true"] QHeaderView::section:horizontal:last {{
-        border-top-right-radius: 0px;
-    }}
-    QTreeWidget[hasVerticalScrollbar="true"] QHeaderView::section:horizontal:last {{
-        border-top-right-radius: 0px;
-    }}
-    QTableWidget[squareTopCorners="true"] QHeaderView::section:horizontal:last {{
-        border-top-right-radius: 0px;
-    }}
-    QTreeWidget[squareTopCorners="true"] QHeaderView::section:horizontal:last {{
-        border-top-right-radius: 0px;
     }}
     """
 
@@ -3945,7 +3697,6 @@ def apply_theme(app: QApplication, mode: str) -> str:
             QToolTip.setPalette(applied.tooltip_palette)
         if app.font() != applied.font:
             app.setFont(applied.font)
-        _ensure_table_corner_styler(app)
         _ensure_focus_ring_tracker(app)
         return resolved
 
@@ -3963,7 +3714,6 @@ def apply_theme(app: QApplication, mode: str) -> str:
     QToolTip.setPalette(qpalette)
     stylesheet = _build_stylesheet(_CURRENT_PALETTE)
     app.setStyleSheet(stylesheet)
-    _ensure_table_corner_styler(app)
     _ensure_focus_ring_tracker(app)
 
     font = QFont(body_font_family())

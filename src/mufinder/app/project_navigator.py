@@ -594,7 +594,7 @@ class ProjectNavigator(QFrame):
         body = QFrame(self)
         body.setObjectName("projectTreePanelBody")
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(1, 0, 1, 1)
+        body_layout.setContentsMargins(SPACING.xs, 0, SPACING.xs, SPACING.xs)
         body_layout.setSpacing(0)
         body_layout.addWidget(self.view, 1)
         layout.addWidget(body, 1)

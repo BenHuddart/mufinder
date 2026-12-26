@@ -150,7 +150,6 @@ def test_theme_restoration_waits_for_the_last_window_to_be_deleted(
         assert qapp.palette() == palette
         assert QToolTip.palette() == tooltip
         assert theme._FOCUS_RING_TRACKER is None
-        assert theme._TABLE_CORNER_STYLER is None
 
     request.getfixturevalue("restore_app_theme")
     theme.apply_theme(qapp, mode)
@@ -206,7 +205,7 @@ def test_the_per_test_clean_up_detaches_hooks_and_closes_children_before_parent(
     qapp = restore_app_theme
     theme.apply_theme(qapp, theme.THEME_LIGHT)
     events: list[str] = []
-    states_at_close_or_hide: dict[str, tuple[object, object, object, bool]] = {}
+    states_at_close_or_hide: dict[str, tuple[object, object, bool]] = {}
     visible_at_close: dict[str, bool] = {}
     dialog_finished: list[int] = []
 
@@ -215,7 +214,6 @@ def test_the_per_test_clean_up_detaches_hooks_and_closes_children_before_parent(
             events.append("parent:hide")
             states_at_close_or_hide["parent:hide"] = (
                 theme._FOCUS_RING_TRACKER,
-                theme._TABLE_CORNER_STYLER,
                 QGuiApplication.mouseButtons(),
                 worker.isRunning(),
             )
@@ -232,7 +230,6 @@ def test_the_per_test_clean_up_detaches_hooks_and_closes_children_before_parent(
             visible_at_close["child"] = self.isVisible()
             states_at_close_or_hide["child:close"] = (
                 theme._FOCUS_RING_TRACKER,
-                theme._TABLE_CORNER_STYLER,
                 QGuiApplication.mouseButtons(),
                 worker.isRunning(),
             )
@@ -242,7 +239,6 @@ def test_the_per_test_clean_up_detaches_hooks_and_closes_children_before_parent(
     parent.resize(160, 120)
     table = QTableWidget(2, 2, parent)
     parent.setCentralWidget(table)
-    theme.track_item_view_corners(table)
     child = _TrackedChildDialog(parent)
     child.resize(80, 60)
     child.finished.connect(dialog_finished.append)
@@ -258,8 +254,8 @@ def test_the_per_test_clean_up_detaches_hooks_and_closes_children_before_parent(
 
     tests_conftest._cleanup_qt_application(qapp)
 
-    assert states_at_close_or_hide["child:close"] == (None, None, Qt.MouseButton.NoButton, False)
-    assert states_at_close_or_hide["parent:hide"] == (None, None, Qt.MouseButton.NoButton, False)
+    assert states_at_close_or_hide["child:close"] == (None, Qt.MouseButton.NoButton, False)
+    assert states_at_close_or_hide["parent:hide"] == (None, Qt.MouseButton.NoButton, False)
     assert events.index("child:close") < events.index("parent:hide")
     assert events.index("parent:hide") < events.index("parent:close")
     assert visible_at_close == {"child": True, "parent": False}
@@ -362,7 +358,6 @@ def test_qapp_starts_in_canonical_light_theme_at_designed_scale(qapp) -> None:
     assert isinstance(theme._BASE_STYLE_INSTANCE, theme._MuFinderStyle)
     assert theme._FONTS_LOADED is True
     assert theme._FOCUS_RING_TRACKER is None
-    assert theme._TABLE_CORNER_STYLER is None
     assert tests_conftest._is_canonical_theme_state(qapp)
 
 
@@ -421,7 +416,6 @@ def test_untouched_canonical_qapp_cleanup_does_zero_theme_reapplications(qapp, m
     assert shiboken6.isValid(theme._BASE_STYLE_INSTANCE)
     assert theme._FONTS_LOADED is True
     assert theme._FOCUS_RING_TRACKER is None
-    assert theme._TABLE_CORNER_STYLER is None
 
 
 def test_replaced_base_style_with_stylesheet_intact_restores_and_stabilizes(
@@ -454,7 +448,6 @@ def test_replaced_base_style_with_stylesheet_intact_restores_and_stabilizes(
     assert theme.current_palette().mode == theme.THEME_LIGHT
     assert theme.type_scale() == theme.TYPE_SCALE
     assert theme._FOCUS_RING_TRACKER is None
-    assert theme._TABLE_CORNER_STYLER is None
     assert tests_conftest._is_canonical_theme_state(qapp)
 
     apply_calls = 0
@@ -563,7 +556,6 @@ def test_canonical_theme_drift_restores_every_mutated_field(
     assert theme._BASE_STYLE_INSTANCE is not None
     assert shiboken6.isValid(theme._BASE_STYLE_INSTANCE)
     assert theme._FOCUS_RING_TRACKER is None
-    assert theme._TABLE_CORNER_STYLER is None
     assert tests_conftest._restore_canonical_theme_if_drifted(qapp) is False
 
 
@@ -611,7 +603,6 @@ def test_teardown_auto_restores_theme_and_scale_after_monkeypatch_unwinds_step2(
     assert theme.current_palette().mode == theme.THEME_LIGHT
     assert theme.type_scale() == theme.TYPE_SCALE
     assert theme._FOCUS_RING_TRACKER is None
-    assert theme._TABLE_CORNER_STYLER is None
 
 
 def test_per_test_cleanup_stops_live_scans_and_connection_attempts(

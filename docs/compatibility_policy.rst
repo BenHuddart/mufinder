@@ -3117,6 +3117,12 @@ available as a pure science helper:
   application stylesheet draws the magnetic dialogs' group boxes, cards and
   scroll areas, and the dendrogram's buttons are plain buttons and
   ``style_viewer_toggle_button`` ones. The third had no users.
+- ``track_item_view_corners`` and ``use_tabbed_table_corners``
+  (``mufinder.app.theme``), and the ``corner_style`` option of
+  ``create_workflow_table`` and ``create_tree_table``
+  (``mufinder.app.workflow_table_utils``): removed; the application stylesheet
+  pads every rounded frame, so its corners do not depend on the scroll bar or
+  the header. ``use_square_top_table_corners`` remains.
 
 UEP generated-site coordinate frame
 -----------------------------------

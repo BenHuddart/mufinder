@@ -3139,7 +3139,7 @@ class TestTransitionStateExplorerDraggingJudgesAndReclassify:
     @pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
     @pytest.mark.parametrize(
         ("size", "rows", "viewer_height"),
-        [((1180, 820), 9, 340), ((1160, 776), 8, 296)],
+        [((1180, 820), 9, 342), ((1160, 776), 8, 298)],
     )
     def test_the_chooser_shows_most_candidates_above_the_card(
         self, qapp, light_theme_at_text_scale, size, rows, viewer_height
