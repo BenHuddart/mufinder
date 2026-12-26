@@ -274,7 +274,7 @@ def test_bank_covers_only_what_it_draws(window: QMainWindow) -> None:
     assert not bank.mask().contains(QPoint(bank.width() // 2, 0))
 
 
-@pytest.mark.parametrize("season", ["spring", "summer", "autumn"])
+@pytest.mark.parametrize("season", ["spring", "summer", "autumn", "none"])
 def test_other_seasons_have_no_decorations_and_no_menu(window: QMainWindow, season: str) -> None:
     application_settings().setValue(mod.SEASONAL_DECORATIONS_KEY, mod.DECORATIONS_ANIMATED)
     decorations = _decorations(window, season)

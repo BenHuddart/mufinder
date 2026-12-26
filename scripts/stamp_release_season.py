@@ -1,7 +1,8 @@
 """Record the season of a release in ``mufinder.release_season``.
 
 ``semantic-release version`` runs this through its ``build_command``, so each
-version-bump commit carries the season of the day it was made.
+version-bump commit carries the season of the day it was made. A season set to
+``none`` by hand stays ``none``.
 
 Usage:
 
@@ -15,7 +16,8 @@ from pathlib import Path
 import re
 
 SEASON_MODULE = Path(__file__).resolve().parents[1] / "src" / "mufinder" / "release_season.py"
-_ASSIGNMENT = re.compile(r'^RELEASE_SEASON = "[^"]*"$', re.MULTILINE)
+_ASSIGNMENT = re.compile(r'^RELEASE_SEASON = "([^"]*)"$', re.MULTILINE)
+_NO_SEASON = "none"
 _SEASONS = ("winter", "spring", "summer", "autumn")
 
 
@@ -26,13 +28,19 @@ def season_of(day: date) -> str:
 
 
 def stamp(path: Path, day: date) -> str:
-    """Write the season of ``day`` into the module at ``path`` and return it."""
+    """Write the season of ``day`` into the module at ``path`` and return it.
 
-    season = season_of(day)
+    A module that says ``none`` is left alone, and ``none`` is returned.
+    """
+
     source = path.read_text(encoding="utf-8")
-    stamped, count = _ASSIGNMENT.subn(f'RELEASE_SEASON = "{season}"', source)
-    if count != 1:
-        raise ValueError(f"Expected one RELEASE_SEASON assignment in {path}, found {count}.")
+    current = _ASSIGNMENT.findall(source)
+    if len(current) != 1:
+        raise ValueError(f"Expected one RELEASE_SEASON assignment in {path}, found {len(current)}.")
+    if current[0] == _NO_SEASON:
+        return _NO_SEASON
+    season = season_of(day)
+    stamped = _ASSIGNMENT.sub(f'RELEASE_SEASON = "{season}"', source)
     path.write_text(stamped, encoding="utf-8", newline="\n")
     return season
 
