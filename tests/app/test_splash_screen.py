@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 from types import SimpleNamespace
 
 from PySide6.QtGui import QColor, QPixmap
@@ -36,6 +37,20 @@ def test_splash_progress_fill_takes_the_track_height(qapp) -> None:
     for y in (296, 299, 301):
         assert pixel(200, y) == fill
         assert pixel(500, y) != fill
+
+
+def test_the_splash_shows_without_qts_one_second_wait(qapp) -> None:
+    splash = MuFinderSplashScreen()
+
+    started = time.perf_counter()
+    splash.show()
+    elapsed = time.perf_counter() - started
+    qapp.processEvents()
+
+    # It takes milliseconds; Qt's own handler always takes a full second.
+    assert elapsed < 0.9
+    assert splash.isVisible()
+    assert splash.windowHandle().isExposed()
 
 
 def test_make_canvas_uses_device_pixel_ratio() -> None:

@@ -714,12 +714,13 @@ def test_importing_the_entry_point_loads_no_numerical_library():
     assert completed.stdout.strip() == "[]"
 
 
-def test_building_the_main_window_imports_no_pyvista(tmp_path):
-    """Structure viewers import PyVista and VTK when first shown, not at startup."""
+def test_building_the_main_window_imports_no_slow_library_it_does_not_need(tmp_path):
+    """Viewers import PyVista and VTK when first shown, and calculations SciPy's statistics."""
 
     probe = (
         "import sys\n"
-        "loaded = lambda: sorted(n for n in ('pyvista', 'pyvistaqt', 'vtk') if n in sys.modules)\n"
+        "slow = ('pyvista', 'pyvistaqt', 'vtk', 'scipy.stats')\n"
+        "loaded = lambda: sorted(n for n in slow if n in sys.modules)\n"
         "import mufinder.app.main_window as m\n"
         "print(loaded())\n"
         "from PySide6.QtWidgets import QApplication\n"

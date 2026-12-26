@@ -33,8 +33,6 @@ import math
 from typing import Any, Literal
 
 import numpy as np
-from scipy.stats import norm
-from scipy.stats.qmc import Sobol
 
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T, MUON_GAMMA_RAD_US_T
 from mufinder.science.magnetic_fields import (
@@ -452,6 +450,10 @@ def _sobol_normal_base(count: int) -> np.ndarray:
         empty = np.zeros((0, 3), dtype=float)
         empty.setflags(write=False)
         return empty
+    # scipy.stats is slow to import, and startup loads this module.
+    from scipy.stats import norm
+    from scipy.stats.qmc import Sobol
+
     power = max(1, math.ceil(math.log2(count)))
     sampler = Sobol(d=3, scramble=True, seed=_NUCLEAR_SOBOL_SEED)
     uniform = np.clip(sampler.random_base2(power)[:count], _SOBOL_CLIP, 1.0 - _SOBOL_CLIP)

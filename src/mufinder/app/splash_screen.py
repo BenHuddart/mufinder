@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -17,7 +17,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
-from PySide6.QtWidgets import QSplashScreen
+from PySide6.QtWidgets import QSplashScreen, QWidget
 
 from mufinder.app.theme import ensure_fonts_loaded
 from mufinder.branding import logo_path
@@ -42,6 +42,18 @@ class MuFinderSplashScreen(QSplashScreen):
         self._body_font_family = self._best_font_family(_BODY_FONT_CANDIDATES, fallback="Helvetica")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self._paint()
+
+    def event(self, event: QEvent) -> bool:
+        """Handle a show as a plain widget does, to appear at once.
+
+        ``QSplashScreen`` waits here for its window to be visible, but Qt sends the event
+        before it shows the window, so the wait always takes its full second.
+        ``mufinder.main`` waits for the splash itself, once it can appear.
+        """
+
+        if event.type() == QEvent.Type.Show:
+            return QWidget.event(self, event)
+        return super().event(event)
 
     def set_progress(self, value: int, message: str) -> None:
         """Update progress bar and status text."""
