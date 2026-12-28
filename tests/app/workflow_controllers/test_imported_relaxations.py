@@ -457,19 +457,10 @@ def test_removing_an_import_removes_its_stopping_sites(
     assert project.document.stopping_sites == {}
 
 
-def test_removing_an_import_deletes_off_the_gui_thread_after_detaching_the_rows(
-    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A locked folder is retried behind the running event loop, on a project fit to save.
+def _confirm_removal_on_a_worker(project: _Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept removing the first batch, its real job folders deleted as in the window."""
 
-    The first attempt waits for a timer that only fires while the GUI thread runs
-    its event loop. The timer saves the project, as an autosave could.
-    """
-
-    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
     document = project.document
-    folders = [Path(path) for path in (document.project_root / "files").glob("*/*/*")]
-    assert len(folders) == 2
 
     def folder_of(job):
         return job_output_directory(document, job, quantum_seed_name=lambda *_: "")
@@ -494,6 +485,22 @@ def test_removing_an_import_deletes_off_the_gui_thread_after_detaching_the_rows(
     monkeypatch.setattr(
         "mufinder.app.workflow_table_utils.confirm_destructive", lambda *_args, **_kwargs: True
     )
+
+
+def test_removing_an_import_deletes_off_the_gui_thread_after_detaching_the_rows(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A locked folder is retried behind the running event loop, on a project fit to save.
+
+    The first attempt waits for a timer that only fires while the GUI thread runs
+    its event loop. The timer saves the project, as an autosave could.
+    """
+
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    document = project.document
+    folders = [Path(path) for path in (document.project_root / "files").glob("*/*/*")]
+    assert len(folders) == 2
+    _confirm_removal_on_a_worker(project, monkeypatch)
 
     real_rmtree = shutil.rmtree
     loop_ran = threading.Event()
@@ -528,6 +535,55 @@ def test_removing_an_import_deletes_off_the_gui_thread_after_detaching_the_rows(
     assert saved_rows == [[], []]
     assert not any(folder.exists() for folder in folders)
     assert [message[1] for message in project.messages] == ["Import complete"]
+
+
+def test_a_scan_that_ends_during_a_removal_waits_for_it(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An import committed between two deletes could reuse, and lose, a missing folder's name."""
+
+    source = build_folder(tmp_path / "runs", sites=(1, 2))
+    project.commit(source)
+    controller = project.controller
+    _first, second = sorted((project.document.project_root / "files").glob("*/*/*"))
+    shutil.rmtree(second)
+    _confirm_removal_on_a_worker(project, monkeypatch)
+
+    class AcceptAll:
+        def __init__(self, scan, parent=None) -> None:
+            self._scan = scan
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def selected_runs(self) -> list:
+            return list(self._scan.importable_runs)
+
+    monkeypatch.setattr(f"{_CONTROLLER}.RelaxationImportDialog", AcceptAll)
+    scan = scan_relaxation_folder(source, host_lattice=HOST_LATTICE)
+    controller._remember_scan(source, project.host)
+    real_rmtree = shutil.rmtree
+    scan_ended = threading.Event()
+
+    def rmtree(path, *args, **kwargs):
+        assert scan_ended.wait(10)
+        return real_rmtree(path, *args, **kwargs)
+
+    def end_scan() -> None:
+        controller.scan_completed(scan)
+        scan_ended.set()
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    QTimer.singleShot(0, project.parent, end_scan)
+
+    controller.remove_imported_relaxations()
+
+    jobs = list(project.document.jobs.values())
+    assert len(jobs) == 2
+    folders = [controller._context.job_output_directory(job) for job in jobs]
+    assert all(folder is not None and folder.is_dir() for folder in folders)
+    assert not controller.scan_in_progress
+    assert [message[1] for message in project.messages] == ["Import complete"] * 2
 
 
 def test_removing_an_import_clears_affected_grouping_and_names_it_in_confirmation(

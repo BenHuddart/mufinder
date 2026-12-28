@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -659,6 +660,9 @@ def remove_imported_relaxations(
             if not directory.exists() or resolved_path(directory) in staying:
                 continue
             try:
+                if not directory.is_dir():
+                    # A file in the folder's place is not the import's to delete.
+                    raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
                 (delete_folder or shutil.rmtree)(directory)
             except OSError as exc:
                 undeleted.append(directory)

@@ -212,6 +212,9 @@ class ImportedRelaxationsController:
         # While the window is closing, a scan's ending waits here: shown if the
         # close is cancelled, dropped with the window otherwise.
         self._closing = False
+        # A removal holds it too: the event loop runs while the folders are deleted,
+        # and an import committed then could reuse the name of one still to go.
+        self._removing = False
         self._held_ending: Callable[[], None] | None = None
         # Set once the close went ahead and stopped the scan: nothing ends after that.
         self._stopped = False
@@ -304,7 +307,7 @@ class ImportedRelaxationsController:
     def scan_failed(self, message: str) -> None:
         """End the scan and say why it failed."""
 
-        if self._closing:
+        if self._closing or self._removing:
             if not self._stopped:
                 self._held_ending = lambda: self.scan_failed(message)
             return
@@ -325,7 +328,7 @@ class ImportedRelaxationsController:
         whichever project is open now.
         """
 
-        if self._closing:
+        if self._closing or self._removing:
             if not self._stopped:
                 self._held_ending = lambda: self.scan_completed(scan)
             return
@@ -397,6 +400,13 @@ class ImportedRelaxationsController:
         """Let a scan end as usual again, showing one that ended while the close was asked."""
 
         self._closing = False
+        self._show_held_ending()
+
+    def _show_held_ending(self) -> None:
+        """Show a scan's held ending, unless a close or a removal still holds it."""
+
+        if self._closing or self._removing:
+            return
         ending, self._held_ending = self._held_ending, None
         if ending is not None:
             ending()
@@ -624,9 +634,18 @@ class ImportedRelaxationsController:
         An imported relaxation owns the only copy of its results, so this is
         irreversible in a way that removing a natively-run relaxation is not:
         that one can be re-run. The reference check therefore refuses rather
-        than warns, and the confirmation names what will be deleted.
+        than warns, and the confirmation names what will be deleted. A scan
+        that ends meanwhile is shown once the removal is done.
         """
 
+        self._removing = True
+        try:
+            self._remove_chosen_batch()
+        finally:
+            self._removing = False
+            self._show_held_ending()
+
+    def _remove_chosen_batch(self) -> None:
         parent = self._deps.dialog_parent()
         document = self._context.document()
         if document is None:
