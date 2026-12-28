@@ -24,9 +24,11 @@ extensions = [
 ]
 
 autosummary_generate = True
-# Keep the constant and invalid_hop_reason() distinct on case-insensitive volumes.
+# Names in one module that differ only by case need distinct stub files on
+# case-insensitive volumes.
 autosummary_filename_map = {
     "mufinder.services.source_candidates.INVALID_HOP_REASON": "mufinder.services.source_candidates.INVALID_HOP_REASON_constant",
+    "mufinder.science.photo_lighting.Finish": "mufinder.science.photo_lighting.Finish_class",
 }
 autodoc_typehints = "description"
 napoleon_google_docstring = True
