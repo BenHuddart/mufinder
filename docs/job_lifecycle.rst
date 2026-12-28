@@ -1099,8 +1099,15 @@ completion"*.
 
 *Failure markers.* A line of the last restart containing ``ERROR``,
 ``FAILED``, ``did not converge`` or ``panic`` marks the run as failed, except
-inside a boxed CASTEP warning (between two rules of ``?`` under a ``Warning in
-<routine>`` heading), whose heading line is kept in ``warnings``.
+inside a boxed CASTEP warning: between two rules of ``?`` under a ``Warning in
+<routine>`` heading, or in the rows of a box that also has ``?`` side borders,
+under that heading or a ``WARNING:`` one. ``warnings`` keeps every row of a
+bordered box. It keeps the whole of a box without side borders only if a rule
+closes it and no line below its heading contains the word ``warning`` or a
+total or wall time; otherwise it keeps the heading, and any such ``warning``
+line as an entry of its own. If the closing rule is missing, a bordered box ends with its last
+bordered row and any other at the first blank line, so a later failure still
+counts.
 
 If building or storing a finished job's result raises while the job is still
 active, ``JobExecutionController.fail_unrecorded_finish`` ends it with *"The

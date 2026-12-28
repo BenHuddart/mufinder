@@ -255,6 +255,90 @@ def test_a_boxed_castep_warning_does_not_fail_a_finished_run(
     assert parsed.warnings == ((lines[1].strip(), complete) if broken_first else (complete,))
 
 
+_BORDERED_WARNING_ROWS = """\
+? WARNING in PHONON calculation: Check the geometry         ?
+? Possible causes:                                         ?
+? (a) A previous optimisation failed to converge            ?
+? (b) An error occurred after an earlier warning            ?"""
+_BOX_RULE = "?" * 60
+_BOX_PADDING = "?" + " " * 58 + "?"
+
+
+@pytest.mark.parametrize("padded", [True, False])
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize(
+    ("after_box", "completed", "error_message"),
+    [
+        ("Total time = 12.34 s\n", True, None),
+        ("", False, None),
+        (
+            "Geometry optimization failed\nTotal time = 12.34 s\n",
+            False,
+            "Geometry optimization failed",
+        ),
+    ],
+    ids=["finished", "cut off", "failed later"],
+)
+def test_a_bordered_warning_box_is_kept_whole_and_is_not_a_failure(
+    tmp_path: Path,
+    padded: bool,
+    closed: bool,
+    after_box: str,
+    completed: bool,
+    error_message: str | None,
+) -> None:
+    padding = [_BOX_PADDING] if padded else []
+    box = [_BOX_RULE, *padding, _BORDERED_WARNING_ROWS, *padding, *([_BOX_RULE] if closed else [])]
+    output = _write(tmp_path, "phonon.castep", "\n".join(box) + "\n" + after_box)
+
+    parsed = parse_castep_output(output)
+
+    assert parsed.completed is completed
+    assert parsed.error_message == error_message
+    assert parsed.warnings == (_BORDERED_WARNING_ROWS,)
+
+
+def test_a_bordered_box_that_is_not_a_warning_still_fails_the_run(tmp_path: Path) -> None:
+    row = "? Error in example_check: no memory ?"
+    output = _write(
+        tmp_path, "error.castep", f"{_BOX_RULE}\n{row}\n{_BOX_RULE}\nTotal time = 4.0 s\n"
+    )
+
+    parsed = parse_castep_output(output)
+
+    assert parsed.completed is False
+    assert parsed.error_message == row
+
+
+@pytest.mark.parametrize(
+    "tail", ["", _ACOUSTIC_WARNING_BOX, f"{_BOX_RULE}\n{_BORDERED_WARNING_ROWS}\n{_BOX_RULE}\n"]
+)
+def test_an_unclosed_warning_does_not_hide_a_later_failure(tmp_path: Path, tail: str) -> None:
+    unclosed = "\n".join(_ACOUSTIC_WARNING_BOX.splitlines()[:-1])
+    output = _write(
+        tmp_path,
+        "unclosed.castep",
+        f"{unclosed}\n\nGeometry optimization failed\n{tail}Total time = 4.0 s\n",
+    )
+
+    parsed = parse_castep_output(output)
+
+    assert parsed.completed is False
+    assert parsed.error_message == "Geometry optimization failed"
+    # The next box's opening rule does not close this one.
+    assert parsed.warnings[0] == "Warning in example_check"
+
+
+def test_a_time_quoted_in_a_closed_warning_does_not_end_its_box(tmp_path: Path) -> None:
+    box = f"{_BOX_RULE}\n Warning in example_check\n Total time = 3 s used\n\n A step failed\n"
+    output = _write(tmp_path, "quoted.castep", f"{box}{_BOX_RULE}\nTotal time = 4.0 s\n")
+
+    parsed = parse_castep_output(output)
+
+    assert parsed.completed is True
+    assert parsed.error_message is None
+
+
 def test_a_stray_rule_does_not_hide_a_later_failure(tmp_path: Path) -> None:
     """An unbalanced rule must not turn the next boxed warning inside out."""
 
