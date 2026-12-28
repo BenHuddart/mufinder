@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QLabel, QProgressDialog
 
 import mufinder.app.castep_setup_dialog as dialog_module
@@ -846,22 +846,68 @@ def test_castep_setup_dialog_close_stays_open_once_for_a_new_launcher_warning(
     assert settings.value(CASTEP_MPIRUN_KEY, "", str) == ""
 
 
+class _ResizeRecorder(QObject):
+    """Record the height of every resize of the watched widget."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.heights: list[int] = []
+
+    def eventFilter(self, _watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.Resize:
+            self.heights.append(event.size().height())
+        return False
+
+
 def test_castep_setup_dialog_height_follows_the_progress_line(
     qapp, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(dialog_module, "QProcess", _NeverStartedProcess)
     dialog = CastepSetupDialog(settings=_FakeSettings())
     dialog.show()
+    qapp.processEvents()
     idle_height = dialog.height()
+    recorder = _ResizeRecorder()
+    dialog.installEventFilter(recorder)
 
     dialog._start_generation_process("/opt/castep/bin/castep", tmp_path / "castep_keywords.json")
     qapp.processEvents()
     running_height = dialog.height()
+    resizes_on_start = list(recorder.heights)
+
+    # A cluster's longer progress message wraps onto more lines, which must fit.
+    dialog._on_cluster_generation_progress("Waiting for the cluster job. " * 20, 30)
+    grew = pump_until(lambda: dialog.height() > running_height)
+    wrapped_height = dialog.layout().totalHeightForWidth(dialog.width())
+    grown_height = dialog.height()
+    dialog._on_cluster_generation_progress("Running", 60)
+    shrank_back = pump_until(lambda: dialog.height() == running_height)
+
+    # A height the user chose comes back after a message that needed more.
+    chosen_height = running_height + 10
+    dialog.resize(dialog.width(), chosen_height)
+    dialog._on_cluster_generation_progress("Waiting for the cluster job. " * 20, 30)
+    grew_past_chosen = pump_until(lambda: dialog.height() == grown_height)
+    dialog._on_cluster_generation_progress("Running", 60)
+    pump_until(lambda: dialog.height() < grown_height)
+    height_after_long_message = dialog.height()
+    # Resized back to its content, the dialog follows the content again.
+    dialog.resize(dialog.width(), running_height)
+
+    # End the run before asserting: closing a running dialog opens a message box.
     dialog._cancel_generation()
     dialog._on_generation_finished(1, None)
-    qapp.processEvents()
+    pump_until(lambda: dialog.height() < running_height)
 
     assert running_height > idle_height
+    # One resize, straight to the wrapped height: a step through the layout's
+    # smaller minimum makes Windows log "Unable to set geometry".
+    assert resizes_on_start == [running_height]
+    assert grew
+    assert grown_height == wrapped_height
+    assert shrank_back
+    assert grew_past_chosen
+    assert height_after_long_message == chosen_height
     # The bar is gone; the result line stays, so the dialog shrinks back part way.
     assert idle_height < dialog.height() < running_height
     dialog.close()
