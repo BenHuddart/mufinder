@@ -27,6 +27,7 @@ from mufinder.app.host_structure_widget import HostStructureWidget
 from mufinder.domain.models import Structure
 from tests.support.pyvista_fakes import count_scene_renders
 from tests.support.structures import host_structure, magnetic_silicon_oxide_host
+from tests.support.viewer_camera import camera_direction, turn_and_zoom
 
 
 def _set_slice_planes_hiding_second_atom(viewer) -> None:
@@ -1503,6 +1504,38 @@ def test_frame_structure_fits_everything_again_from_the_same_side(qapp) -> None:
         assert camera.parallel_scale == pytest.approx(fitted_scale)
         assert tuple(camera.focal_point) == pytest.approx(fitted_focal)
         assert viewer.current_view_direction() == pytest.approx(direction, abs=1e-6)
+    finally:
+        viewer.close()
+
+
+def test_preserving_the_angle_frames_another_cell_from_the_same_side(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        doubled = dataclasses.replace(
+            structure,
+            lattice_vectors=[
+                [2.0 * value for value in vector] for vector in structure.lattice_vectors
+            ],
+        )
+        viewer.set_structure(doubled)
+        camera = viewer._canvas.plotter.camera
+        fitted_scale = camera.parallel_scale
+        fitted_focal = tuple(camera.focal_point)
+        viewer.set_structure(structure)
+        viewer.select_atoms([1])
+        direction = turn_and_zoom(viewer)
+
+        # A cell that cannot be drawn in between does not lose the angle.
+        viewer.set_structure_preserving_angle(None)
+        viewer.set_structure_preserving_angle(doubled)
+
+        assert camera_direction(viewer) == pytest.approx(direction, abs=1e-6)
+        assert viewer.current_view_direction() == pytest.approx(direction, abs=1e-6)
+        assert camera.parallel_scale == pytest.approx(fitted_scale)
+        assert tuple(camera.focal_point) == pytest.approx(fitted_focal)
+        assert viewer.selected_atom_indices() == ()
     finally:
         viewer.close()
 

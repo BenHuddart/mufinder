@@ -37,6 +37,7 @@ from mufinder.app.cluster_dendrogram import ClusterDendrogramToolbar, draw_clust
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.screen_utils import clamped_size
+from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.theme import (
     SPACING,
     card_margins,
@@ -450,6 +451,7 @@ class RelaxationClusteringDialog(StructureViewerDialog):
         # composites correctly regardless. See host_structure_widget /
         # magnetic_structure_builder for the same parentless pattern.
         self._viewer = self.hold_viewer(AtomicStructureViewer())
+        self._viewer_check = ViewerStructureCheck()
         # Columns are sized to content (with the Wyckoff column stretched), so
         # this opts out of the shared stretch-to-fill default.
         self._summary_table = create_workflow_table(
@@ -1140,9 +1142,15 @@ class RelaxationClusteringDialog(StructureViewerDialog):
                 "sources": [("relaxation", str(site.job_id)) for site in sites],
             }
         ]
+        change = self._viewer_check.change(self._host_structure)
         with self._viewer.batch_update():
-            self._viewer.set_structure(self._host_structure)
+            # A regroup recolours the sites on the same host: the view stays as it is.
+            if change.geometry:
+                self._viewer.set_structure(self._host_structure)
+            elif change.properties:
+                self._viewer.set_structure_preserving_view(self._host_structure)
             self._viewer.set_point_overlays(overlays)
+        self._viewer_check.remember(self._host_structure)
 
     def _populate_summary_table(self) -> None:
         self._summary_table.setRowCount(0)

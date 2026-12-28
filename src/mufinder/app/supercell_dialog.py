@@ -148,6 +148,8 @@ class SupercellEditorDialog(StructureViewerDialog):
         self._selected_structure_id: UUID | None = None
         self._current_asset_id: UUID | None = None
         self._previewed_matrix: list[list[int]] | None = None
+        # The matrix of the cell the viewer shows, None while it shows none.
+        self._drawn_matrix: list[list[int]] | None = None
         # The general matrix left by unticking, restored by ticking again; only while open.
         self._remembered_general_matrix: list[list[int]] | None = None
         self._updating_table = False
@@ -910,12 +912,16 @@ class SupercellEditorDialog(StructureViewerDialog):
             self._facts_card.set_groups([[matrix_fact]])
             self._propagation_row.setVisible(False)
             self._status_label.setText(f"Supercell generation failed: {exc}")
-            self._viewer.set_structure(None)
+            self._viewer.set_structure_preserving_angle(None)
+            self._drawn_matrix = None
             return
 
-        with self._viewer.batch_update():
-            self._viewer.set_structure(expanded_structure)
-            self._viewer.set_spins(expanded_spins)
+        # Ticking the general matrix, for one, leaves the cell and so the view as they are.
+        if matrix != self._drawn_matrix:
+            with self._viewer.batch_update():
+                self._viewer.set_structure_preserving_angle(expanded_structure)
+                self._viewer.set_spins(expanded_spins)
+            self._drawn_matrix = matrix
         self._facts_card.set_groups([[matrix_fact, *supercell_facts(expanded_structure)]])
         self._show_propagation_fit(matrix, k_vector)
         # A message about an earlier cell does not describe this one.

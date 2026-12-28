@@ -2048,6 +2048,23 @@ class AtomicStructureViewer(QWidget):
             return
         self._load_structure_preserving_view(structure)
 
+    @_renders_once
+    def set_structure_preserving_angle(self, structure: Structure | None) -> None:
+        """Load a structure with another cell, seen from the side the camera looks from now.
+
+        The new structure is framed whole, so a zoom or pan made on the last one is
+        dropped, as are its selection and overlays. The angle also outlasts
+        ``None``, for the next structure loaded this way.
+        """
+
+        # The side the camera looks from now, even if turned since the last poll.
+        self._poll_pyvista_camera()
+        self._store_view()
+        camera_state = self._camera_state
+        self.set_structure(structure)
+        self._camera_state = camera_state
+        self._apply_camera_state()
+
     def _can_move_atoms_to(self, structure: Structure) -> bool:
         """Whether loading ``structure`` would only move the shown atoms.
 
