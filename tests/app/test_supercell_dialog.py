@@ -23,6 +23,7 @@ from mufinder.science.supercell_suggestion import SupercellCandidate, SupercellS
 from mufinder.services.project_service import ProjectService
 from tests.support.qt import answer_next_message_box, assert_tab_leaves_table
 from tests.support.structures import si_pair_host
+from tests.support.viewer_camera import camera_direction, turn_and_zoom
 
 
 _host_structure = partial(si_pair_host, label="Host", properties={"pbc": [True, True, True]})
@@ -959,6 +960,36 @@ def _count_editor_previews(monkeypatch) -> list[list[list[int]]]:
 
     monkeypatch.setattr(SupercellEditorDialog, "_generate_preview", counted)
     return previews
+
+
+def test_supercell_editor_keeps_the_viewing_angle_when_the_cell_changes(qapp, tmp_path) -> None:
+    dialog = _make_editor(tmp_path)
+    try:
+        dialog.show()
+        viewer = dialog._viewer
+        direction = turn_and_zoom(viewer)
+        zoomed = viewer._canvas.plotter.camera.parallel_scale
+        actor = viewer._pyvista_atom_actor
+
+        # The general matrix starts from the scaling: the same cell, so the whole view stays.
+        dialog._advanced_toggle.setChecked(True)
+        assert viewer._pyvista_atom_actor is actor
+        assert viewer._canvas.plotter.camera.parallel_scale == pytest.approx(zoomed)
+
+        atom_count = len(viewer._atoms)
+        third = dialog._advanced_cells[2][2]
+        third.setValue(third.value() + 1)
+        assert len(viewer._atoms) > atom_count
+        assert camera_direction(viewer) == pytest.approx(direction, abs=1e-6)
+
+        # A matrix with no volume shows no cell; the next one is seen from the same side.
+        third.setValue(0)
+        assert not viewer.has_structure()
+        third.setValue(2)
+        assert viewer.has_structure()
+        assert camera_direction(viewer) == pytest.approx(direction, abs=1e-6)
+    finally:
+        dialog.close()
 
 
 def test_supercell_editor_opens_with_one_preview(qapp, tmp_path, monkeypatch) -> None:

@@ -50,6 +50,7 @@ from mufinder.services.source_candidates import CompletedRelaxationAnalysisSourc
 from mufinder.services.structure_export import RelaxedStructureExport
 from tests.support.qt import assert_tab_leaves_table, pump_until
 from tests.support.structures import host_structure
+from tests.support.viewer_camera import camera_direction, turn_and_zoom
 
 
 def _relaxed_site(
@@ -321,6 +322,37 @@ def test_relaxation_tolerance_scan_plot_uses_convergence_style(qapp) -> None:
     assert axis.lines[0].get_color() == theme_module.categorical_colour(0)
 
     dialog.close()
+
+
+def test_relaxation_clustering_regroup_keeps_the_view(qapp) -> None:
+    host = host_structure()
+    dialog = RelaxationClusteringDialog(
+        workspace={"name": "Workspace"},
+        host_structure=host,
+        sites=[
+            _relaxed_site(host, (0.100, 0.100, 0.100), -10.0),
+            _relaxed_site(host, (0.200, 0.100, 0.100), -9.9),
+        ],
+    )
+    try:
+        dialog.show()
+        viewer = dialog._viewer
+        direction = turn_and_zoom(viewer)
+        camera = viewer._canvas.plotter.camera
+        zoomed = camera.parallel_scale
+        actor = viewer._pyvista_atom_actor
+        colours = viewer._point_overlay_specs[0].colors.tolist()
+
+        dialog._tolerance_input.setValue(5.0)
+        dialog._tolerance_input.editingFinished.emit()
+        dialog._flush_pending_refresh()
+
+        assert viewer._point_overlay_specs[0].colors.tolist() != colours
+        assert viewer._pyvista_atom_actor is actor  # the host was not rebuilt
+        assert camera_direction(viewer) == pytest.approx(direction, abs=1e-6)
+        assert camera.parallel_scale == pytest.approx(zoomed)
+    finally:
+        dialog.close()
 
 
 def test_relaxation_tolerance_scan_does_not_shrink_summary_headers(qapp) -> None:

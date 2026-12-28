@@ -30,6 +30,7 @@ from mufinder.science.magnetic_structure import (
 from mufinder.services.project_service import ProjectService
 from tests.support.magnetic_field_sites import feo_host_structure
 from tests.support.magnetic_fields import select_combo_data, two_row_helix_model, z_moment_component
+from tests.support.viewer_camera import camera_direction, turn_and_zoom
 
 
 def _builder_with_components(
@@ -214,6 +215,78 @@ def test_builder_panel_label_column_is_editable_and_non_label_double_click_edits
             panel._component_table.cellDoubleClicked.emit(0, col)
             assert panel._selected_component_ids() == ("one",)
         assert len(opened) == 4
+    finally:
+        _close_panel(panel)
+
+
+def test_builder_panel_keeps_the_view_while_only_the_moments_change(qapp, tmp_path) -> None:
+    panel = _builder_with_components(
+        tmp_path, z_moment_component("one", "One", 0), z_moment_component("two", "Two", 1)
+    )
+    try:
+        panel.show()
+        viewer = panel._viewer
+        table = panel._component_table
+        viewer.select_atoms([1])
+        direction = turn_and_zoom(viewer)
+        camera = viewer._canvas.plotter.camera
+        zoomed = camera.parallel_scale
+        actor = viewer._pyvista_atom_actor
+
+        for change in (
+            lambda: table.selectRow(1),
+            table.clearSelection,
+            lambda: table.item(1, 0).setCheckState(Qt.CheckState.Unchecked),
+            lambda: table.item(1, 0).setCheckState(Qt.CheckState.Checked),
+            lambda: table.item(0, 1).setText("Renamed"),
+        ):
+            change()
+            assert viewer._pyvista_atom_actor is actor  # the atoms were not rebuilt
+            assert camera_direction(viewer) == pytest.approx(direction, abs=1e-6)
+            assert camera.parallel_scale == pytest.approx(zoomed)
+            assert viewer.selected_atom_indices() == (1,)
+        assert np.count_nonzero(np.linalg.norm(viewer._spins, axis=1)) == 2
+
+        # Another model on the same host: the view stays, the last model's atoms do not.
+        panel.set_context(panel._host_structure, panel.model())
+        assert viewer._pyvista_atom_actor is actor
+        assert viewer.selected_atom_indices() == ()
+        panel.set_context(panel._host_structure, panel.model())  # with no atom selected
+        assert viewer._pyvista_atom_actor is actor
+
+        # More cells: the angle stays and the whole block is framed.
+        panel._repeat_a.setValue(2)
+        assert len(viewer._atoms) == 2 * len(panel._host_structure.species)
+        assert camera_direction(viewer) == pytest.approx(direction, abs=1e-6)
+        assert camera.parallel_scale > zoomed
+    finally:
+        _close_panel(panel)
+
+
+@pytest.mark.parametrize(
+    ("dialog_name", "add"),
+    [("MagneticComponentDialog", "_add_component"), ("MagneticTextureDialog", "_add_texture")],
+)
+def test_builder_panel_adding_a_component_uses_up_the_selected_atoms(
+    qapp, tmp_path, monkeypatch, dialog_name, add
+) -> None:
+    from mufinder.app import magnetic_structure_builder
+
+    panel = _builder_with_components(tmp_path)
+    try:
+        monkeypatch.setattr(
+            getattr(magnetic_structure_builder, dialog_name),
+            "exec",
+            lambda _dialog: QDialog.DialogCode.Accepted,
+        )
+        panel._viewer.select_atoms([1])
+
+        getattr(panel, add)()
+        getattr(panel, add)()
+
+        first, second = (component.selector for component in panel.model().components)
+        assert first == AtomSelector.indices([1])
+        assert second.kind == "species"
     finally:
         _close_panel(panel)
 

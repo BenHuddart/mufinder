@@ -726,7 +726,8 @@ method may be defined by two of these modules, and a pinned count may only fall.
        properties the viewer draws (spins, atom colours, periodicity), and
        ``ViewerStructureCheck``, which tells a page whether the geometry, the
        spins alone or other viewer properties changed since its viewer was
-       last given a structure (Generation and the Project Home cell survey).
+       last given a structure (Generation, the Project Home cell survey, the
+       relaxation clustering dialog and the magnetic structure builder).
        Host Structure folds ``viewer_structure_fingerprint`` into its own
        check, which also covers the atom table and the facts card.
    * - ``mufinder.app.result_notes``
@@ -3418,6 +3419,14 @@ whose handler draws the arrows, so the change still draws once. A change of colo
 atom meshes, and a change of species, order or cell loads the structure as
 new. Stepping an NEB band or animating a phonon mode therefore adds no atom
 mesh per frame.
+
+A viewer whose next structure is the same crystal in another cell takes it with
+``set_structure_preserving_angle``, which keeps the side the camera looks from,
+frames the new cell whole and clears the selection and overlays. The Supercell
+Editor and the magnetic structure builder's preview cells use it. While the
+cell is unchanged both leave the structure loaded; the builder then replaces
+only the moment arrows, as the relaxation clustering dialog replaces only its
+site markers when it regroups.
 
 A viewer has one render window, whose layers are the scene, the overlays drawn
 on top of it and the axis triad. The triad is a renderer in the bottom-left corner

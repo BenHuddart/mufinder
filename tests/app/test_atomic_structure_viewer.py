@@ -314,10 +314,10 @@ class TestViewerRenderBatching:
         dialog.show()
         counter = _RenderCounter(dialog._viewer, monkeypatch)
 
-        dialog._generate_preview()
+        dialog._simple_ny.setValue(2)
 
         assert counter.main == 1
-        assert len(dialog._viewer._atoms) == 4
+        assert len(dialog._viewer._atoms) == 8
         assert dialog._viewer._spins is not None
         dialog.close()
 

@@ -41,6 +41,7 @@ from mufinder.app.magnetic_component_dialogs import (
     selector_tooltip,
 )
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
+from mufinder.app.structure_render_guard import ViewerStructureCheck
 from mufinder.app.theme import (
     current_palette,
     form_spacing,
@@ -174,6 +175,9 @@ class MagneticStructureBuilderPanel(QWidget):
         self._q_basis_strip.setVisible(False)
 
         self._viewer = AtomicStructureViewer()
+        # What the viewer was last given: the host, and the cells it was tiled over.
+        self._viewer_check = ViewerStructureCheck()
+        self._viewer_repeats: tuple[int, int, int] | None = None
         self._viewer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._repeat_a = self._repeat_spinbox("a")
         self._repeat_b = self._repeat_spinbox("b")
@@ -292,13 +296,15 @@ class MagneticStructureBuilderPanel(QWidget):
         self._populate_components()
         self._sync_enabled_state()
         self._refresh_preview()
-        if selected_indices:
-            preview_indices = [
+        # Also clears atoms selected for the last model, which the kept view leaves selected.
+        wanted = {int(value) for value in selected_indices}
+        self._viewer.select_atoms(
+            [
                 index
                 for index, base_index in enumerate(self._preview_atom_indices)
-                if int(base_index) in set(int(value) for value in selected_indices)
+                if int(base_index) in wanted
             ]
-            self._viewer.select_atoms(preview_indices)
+        )
 
     def model(self) -> MagneticStructureModel:
         return self._model
@@ -597,6 +603,13 @@ class MagneticStructureBuilderPanel(QWidget):
         except (MagneticStructureError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid magnetic component", str(exc))
             return
+        self._add_to_model(component, q_basis)
+
+    def _add_to_model(
+        self, component: MagneticComponent, q_basis: tuple[tuple[float, float, float], ...]
+    ) -> None:
+        # The new component has taken the selected atoms: the next one starts without them.
+        self._viewer.select_atoms([])
         self._set_model(
             replace(
                 self._model, q_basis_rlu=q_basis, components=(*self._model.components, component)
@@ -645,11 +658,7 @@ class MagneticStructureBuilderPanel(QWidget):
             )
             return
         component = dialog.component(transform, q_basis)
-        self._set_model(
-            replace(
-                self._model, q_basis_rlu=q_basis, components=(*self._model.components, component)
-            )
-        )
+        self._add_to_model(component, q_basis)
 
     def _edit_selected_component(self) -> None:
         if self._host_structure is None:
@@ -837,10 +846,27 @@ class MagneticStructureBuilderPanel(QWidget):
             if self._host_structure is None:
                 self._preview_atom_indices = np.empty((0,), dtype=int)
                 self._viewer.set_structure(None)
+                self._viewer_check.forget()
             return
         # One viewer render for the supercell and its moment arrows.
         with self._viewer.batch_update():
             self._show_preview_structure()
+
+    def _load_preview_structure(
+        self, preview_structure: Structure, repeats: tuple[int, int, int]
+    ) -> None:
+        """Give the viewer the tiled host only when it changed, keeping what it can of the view."""
+
+        change = self._viewer_check.change(self._host_structure)
+        if change.geometry:
+            self._viewer.set_structure(preview_structure)
+        elif repeats != self._viewer_repeats:
+            self._viewer.set_structure_preserving_angle(preview_structure)
+        elif not (change.unchanged or change.spins_only):
+            # The host's own spins are not drawn here: the model's moments replace them.
+            self._viewer.set_structure_preserving_view(preview_structure)
+        self._viewer_check.remember(self._host_structure)
+        self._viewer_repeats = repeats
 
     def _show_preview_structure(self) -> None:
         component_ids = self._selected_component_ids() or None
@@ -850,7 +876,7 @@ class MagneticStructureBuilderPanel(QWidget):
                 self._host_structure, repeats
             )
             self._preview_atom_indices = preview_atom_indices
-            self._viewer.set_structure(preview_structure)
+            self._load_preview_structure(preview_structure, repeats)
             if not self._model.components:
                 self._viewer.set_moment_vectors(None)
                 self._preview_status.setText("Preview: empty magnetic structure")

@@ -242,7 +242,7 @@ To build and save a structure:
 
    Components can be applied to all atoms, to atoms of an element, to a
    symmetry-equivalent site, or to atoms selected in the preview via the
-   ``Apply to`` combo box.
+   ``Apply to`` combo box. Adding the component clears that selection.
 
 3. Adjust the table:
 

@@ -56,7 +56,10 @@ marker or an isosurface changed, and when a page moves the same atoms, as the
 NEB inspector does when it steps through the images of a band and the phonon
 view does when it animates a mode. Loading a different structure returns the
 view to the default orientation, clears the selection, and turns ``Spins`` on
-or off to match the new structure's spins.
+or off to match the new structure's spins. Changing the size of the previewed
+cell, in the Supercell Editor or with the ``Preview cells (a × b × c)`` boxes of
+the magnetic structure builder, keeps the viewing angle, frames the whole new
+cell and clears the selection.
 
 The selection
 ~~~~~~~~~~~~~
