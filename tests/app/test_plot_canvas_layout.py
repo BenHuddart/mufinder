@@ -516,37 +516,58 @@ def _decoration_overflow_px(canvas: FigureCanvasQTAgg) -> dict[str, float]:
     }
 
 
-@pytest.mark.parametrize("light_theme_at_text_scale", [1.0, 1.5, 2.0], indirect=True)
-@pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
-def test_plot_dialog_keeps_axis_decorations_inside_canvas_on_small_screens(
-    qapp, light_theme_at_text_scale, name: str
-) -> None:
-    dialog = PLOT_DIALOGS[name]()
-    try:
-        dialog.show()
-        qapp.processEvents()
-        for size in (dialog.minimumSize(), *SMALL_SCREEN_SIZES):
-            dialog.resize(size)
-            for _ in range(4):
-                qapp.processEvents()
-            canvases = [
-                canvas
-                for canvas in dialog.findChildren(FigureCanvasQTAgg)
-                if canvas.isVisibleTo(dialog) and canvas.figure.axes
-            ]
-            assert canvases, f"{name} shows no plot"
-            for canvas in canvases:
-                where = f"{name} at {dialog.width()}x{dialog.height()}, canvas {canvas.width()}x{canvas.height()}"
-                assert canvas.width() >= canvas.minimumWidth(), (
-                    f"{where}: squeezed below its minimum width"
-                )
-                assert canvas.height() >= canvas.minimumHeight(), (
-                    f"{where}: squeezed below its minimum height"
-                )
-                overflow = _decoration_overflow_px(canvas)
-                assert not overflow, f"{where}: labels clipped by {overflow} px"
-    finally:
-        dialog.close()
+class _SmallScreenDecorationChecks:
+    """The small-screen check of every plot dialog, run by one ``Test*`` class per text scale.
+
+    ``pytest-xdist``'s ``loadscope`` keeps a class on one worker, so a class per
+    scale divides the redraws, and a dialog added to ``PLOT_DIALOGS`` joins all of them.
+    """
+
+    @pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
+    def test_plot_dialog_keeps_axis_decorations_inside_canvas_on_small_screens(
+        self, qapp, light_theme_at_text_scale, name: str
+    ) -> None:
+        dialog = PLOT_DIALOGS[name]()
+        try:
+            dialog.show()
+            qapp.processEvents()
+            for size in (dialog.minimumSize(), *SMALL_SCREEN_SIZES):
+                dialog.resize(size)
+                for _ in range(4):
+                    qapp.processEvents()
+                canvases = [
+                    canvas
+                    for canvas in dialog.findChildren(FigureCanvasQTAgg)
+                    if canvas.isVisibleTo(dialog) and canvas.figure.axes
+                ]
+                assert canvases, f"{name} shows no plot"
+                for canvas in canvases:
+                    where = f"{name} at {dialog.width()}x{dialog.height()}, canvas {canvas.width()}x{canvas.height()}"
+                    assert canvas.width() >= canvas.minimumWidth(), (
+                        f"{where}: squeezed below its minimum width"
+                    )
+                    assert canvas.height() >= canvas.minimumHeight(), (
+                        f"{where}: squeezed below its minimum height"
+                    )
+                    overflow = _decoration_overflow_px(canvas)
+                    assert not overflow, f"{where}: labels clipped by {overflow} px"
+        finally:
+            dialog.close()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+class TestSmallScreenDecorationsAtDesignedTextScale(_SmallScreenDecorationChecks):
+    """Every plot dialog on small screens at text scale 1.0."""
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.5], indirect=True)
+class TestSmallScreenDecorationsAtLargeTextScale(_SmallScreenDecorationChecks):
+    """Every plot dialog on small screens at text scale 1.5."""
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [2.0], indirect=True)
+class TestSmallScreenDecorationsAtLargestTextScale(_SmallScreenDecorationChecks):
+    """Every plot dialog on small screens at text scale 2.0."""
 
 
 def _text_sizes_relative_to_axis_label(dialog) -> list[set[float]]:
@@ -568,177 +589,188 @@ def _text_sizes_relative_to_axis_label(dialog) -> list[set[float]]:
     return ratios
 
 
-@pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
-def test_open_plot_keeps_its_text_in_proportion_when_the_text_size_changes(
-    designed_text_scale, name: str
-) -> None:
-    dialog = PLOT_DIALOGS[name]()
-    try:
-        dialog.show()
-        designed_text_scale.processEvents()
-        before = _text_sizes_relative_to_axis_label(dialog)
-        assert before, f"{name} shows no plot"
+class TestOpenPlotTextProportions:
+    """An open plot follows a change of text size."""
 
-        # Undone at once: the fixture restores the real function before ``monkeypatch`` would.
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(theme_module, "text_scale", lambda: 1.5)
-            theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
-        for _ in range(4):
+    @pytest.mark.parametrize("name", sorted(PLOT_DIALOGS))
+    def test_open_plot_keeps_its_text_in_proportion_when_the_text_size_changes(
+        self, designed_text_scale, name: str
+    ) -> None:
+        dialog = PLOT_DIALOGS[name]()
+        try:
+            dialog.show()
             designed_text_scale.processEvents()
+            before = _text_sizes_relative_to_axis_label(dialog)
+            assert before, f"{name} shows no plot"
 
-        assert _text_sizes_relative_to_axis_label(dialog) == before
-    finally:
-        dialog.close()
-
-
-def test_square_cell_plot_keeps_its_labels_on_nearly_square_canvases(qapp) -> None:
-    """The cell is drawn square, so the sizes where width or height limits it are the hard ones."""
-
-    dialog = _texture_magnitude_map()
-    try:
-        # Qt holds back a canvas's resizes until it is shown.
-        dialog.show()
-        qapp.processEvents()
-        canvas = dialog._magnitude_canvas
-        for width, height in ((360, 280), (420, 340), (480, 380), (500, 400), (520, 420)):
-            canvas.resize(width, height)
-            assert canvas.figure.bbox.width == width * canvas.devicePixelRatioF()
-            for draw in ("first", "second"):
-                overflow = _decoration_overflow_px(canvas)
-                assert not overflow, f"{width}x{height}, {draw} draw: clipped by {overflow} px"
-    finally:
-        dialog.close()
-
-
-@pytest.mark.parametrize(
-    "fractions",
-    [_SPREAD_SITE_FRACTIONS, _CHAIN_SITE_FRACTIONS],
-    ids=["spread-components", "long-chain"],
-)
-def test_connected_graph_nodes_stay_inside_the_axes_and_apart(qapp, fractions) -> None:
-    """Graph nodes scale with the canvas instead of spilling past it or overlapping.
-
-    Fixed-size markers (980 pt^2 with an 18 pt label) used to be cut off at the
-    axes edge and to run into each other once the dialog was small.
-    """
-
-    dialog = _relaxation_clustering(0, fractions)
-    try:
-        dialog.show()
-        qapp.processEvents()
-        for size in (dialog.minimumSize(), *SMALL_SCREEN_SIZES, QSize(1600, 1000)):
-            dialog.resize(size)
+            # Undone at once: the fixture restores the real function before ``monkeypatch`` would.
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(theme_module, "text_scale", lambda: 1.5)
+                theme_module.apply_theme(designed_text_scale, theme_module.THEME_DARK)
             for _ in range(4):
-                qapp.processEvents()
-            at_minimum = size == dialog.minimumSize()
-            canvas = dialog._graph_canvas
-            canvas.draw()
-            renderer = canvas.get_renderer()
-            axes = canvas.figure.axes[0]
-            circles = [patch for patch in axes.patches if patch.get_gid() == GRAPH_NODE_GID]
-            labels = [patch for patch in axes.patches if isinstance(patch, PathPatch)]
-            where = f"{len(fractions)} sites at {dialog.width()}x{dialog.height()}"
-            assert len(circles) == len(labels) == len(fractions), where
-            # Node borders are filled discs, not strokes, so nothing reaches past the radius.
-            assert all(circle.get_linewidth() == 0.0 for circle in circles), where
+                designed_text_scale.processEvents()
 
-            inner = axes.bbox.padded(_OVERFLOW_TOLERANCE_PX)
-            extents = [circle.get_window_extent(renderer) for circle in circles]
-            for extent in extents:
-                assert inner.x0 <= extent.x0 and extent.x1 <= inner.x1, (
-                    f"{where}: node cut off horizontally"
-                )
-                assert inner.y0 <= extent.y0 and extent.y1 <= inner.y1, (
-                    f"{where}: node cut off vertically"
-                )
-            for label, extent in zip(labels, extents, strict=True):
-                label_extent = label.get_window_extent(renderer)
-                assert extent.x0 < label_extent.x0 and label_extent.x1 < extent.x1, (
-                    f"{where}: label wider than node"
-                )
-                assert extent.y0 < label_extent.y0 and label_extent.y1 < extent.y1, (
-                    f"{where}: label taller than node"
-                )
-            centres = np.array([[(e.x0 + e.x1) / 2.0, (e.y0 + e.y1) / 2.0] for e in extents])
-            radius_px = extents[0].width / 2.0
-            gaps = np.linalg.norm(centres[:, np.newaxis, :] - centres[np.newaxis, :, :], axis=2)
-            np.fill_diagonal(gaps, np.inf)
-            assert gaps.min() > 2.0 * radius_px + 2.0, f"{where}: nodes overlap"
-            # Nodes stay large enough to read their numbers on real laptop windows. At the
-            # dialog's absolute minimum a twelve-node chain may get smaller, but must not collapse.
-            minimum_radius_px = 5.0 if at_minimum else 8.0
-            assert radius_px >= minimum_radius_px, f"{where}: nodes shrank to {radius_px:.1f} px"
-            # ...and a small graph on a big canvas stops growing at the cap.
-            max_radius_px = GRAPH_NODE_MAX_RADIUS_PT * canvas.figure.dpi / 72.0
-            assert radius_px <= max_radius_px + _OVERFLOW_TOLERANCE_PX, (
-                f"{where}: nodes grew to {radius_px:.1f} px"
-            )
-            # The graph uses the canvas: unless the node-size cap holds it back, it fills
-            # most of one dimension and at least half of the other.
-            if radius_px < max_radius_px - _OVERFLOW_TOLERANCE_PX:
-                fill = sorted(
-                    (
-                        (max(e.x1 for e in extents) - min(e.x0 for e in extents)) / axes.bbox.width,
-                        (max(e.y1 for e in extents) - min(e.y0 for e in extents))
-                        / axes.bbox.height,
-                    )
-                )
-                assert fill[1] >= 0.85, f"{where}: graph fills only {fill[1]:.2f} of the canvas"
-                if fractions is _SPREAD_SITE_FRACTIONS:
-                    assert fill[0] >= 0.5, f"{where}: graph fills only {fill[0]:.2f} across"
-    finally:
-        dialog.close()
+            assert _text_sizes_relative_to_axis_label(dialog) == before
+        finally:
+            dialog.close()
 
 
-def test_connected_graph_repacks_its_components_when_the_canvas_changes_shape(qapp) -> None:
-    dialog = _relaxation_clustering(0)
-    try:
-        dialog.show()
-        row_counts = {}
-        for size in (QSize(1150, 620), QSize(1100, 1000)):
-            dialog.resize(size)
-            for _ in range(4):
-                qapp.processEvents()
-            canvas = dialog._graph_canvas
-            canvas.draw()
-            nodes = [
-                patch
-                for patch in canvas.figure.axes[0].patches
-                if patch.get_gid() == GRAPH_NODE_GID
-            ]
-            aspect = canvas.figure.bbox.width / canvas.figure.bbox.height
-            row_counts[round(aspect, 1)] = len({round(node.center[1], 6) for node in nodes})
-        (wide_aspect, wide_rows), (tall_aspect, tall_rows) = sorted(
-            row_counts.items(), reverse=True
-        )
-        assert wide_aspect > tall_aspect
-        # A wide canvas gets fewer, longer rows of components than a squarer one.
-        assert wide_rows < tall_rows
-    finally:
-        dialog.close()
+class TestConnectedGraphLayout:
+    """The relaxation clustering graph fits its nodes to the canvas."""
 
-
-def test_create_plot_canvas_uses_constrained_layout_and_a_minimum_size(qapp) -> None:
-    figure, canvas = create_plot_canvas(figsize=(5.0, 3.0), facecolor="#ffffff")
-
-    assert isinstance(figure.get_layout_engine(), ConstrainedLayoutEngine)
-    assert canvas.figure is figure
-    assert (canvas.minimumWidth(), canvas.minimumHeight()) == DEFAULT_MINIMUM_CANVAS_SIZE
-    assert canvas.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
-    assert canvas.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Expanding
-    assert not canvas.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-
-    # Refresh paths call ``figure.clear()`` before redrawing; the layout must survive it.
-    figure.add_subplot(111)
-    figure.clear()
-    assert isinstance(figure.get_layout_engine(), ConstrainedLayoutEngine)
-
-
-def test_create_plot_canvas_transparent_background_and_custom_minimum(qapp) -> None:
-    figure, canvas = create_plot_canvas(
-        figsize=(5.0, 3.0), transparent=True, minimum_size=(300, 240)
+    @pytest.mark.parametrize(
+        "fractions",
+        [_SPREAD_SITE_FRACTIONS, _CHAIN_SITE_FRACTIONS],
+        ids=["spread-components", "long-chain"],
     )
+    def test_connected_graph_nodes_stay_inside_the_axes_and_apart(self, qapp, fractions) -> None:
+        """Graph nodes scale with the canvas instead of spilling past it or overlapping.
 
-    assert figure.patch.get_alpha() == 0.0
-    assert canvas.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-    assert (canvas.minimumWidth(), canvas.minimumHeight()) == (300, 240)
+        Fixed-size markers (980 pt^2 with an 18 pt label) used to be cut off at the
+        axes edge and to run into each other once the dialog was small.
+        """
+
+        dialog = _relaxation_clustering(0, fractions)
+        try:
+            dialog.show()
+            qapp.processEvents()
+            for size in (dialog.minimumSize(), *SMALL_SCREEN_SIZES, QSize(1600, 1000)):
+                dialog.resize(size)
+                for _ in range(4):
+                    qapp.processEvents()
+                at_minimum = size == dialog.minimumSize()
+                canvas = dialog._graph_canvas
+                canvas.draw()
+                renderer = canvas.get_renderer()
+                axes = canvas.figure.axes[0]
+                circles = [patch for patch in axes.patches if patch.get_gid() == GRAPH_NODE_GID]
+                labels = [patch for patch in axes.patches if isinstance(patch, PathPatch)]
+                where = f"{len(fractions)} sites at {dialog.width()}x{dialog.height()}"
+                assert len(circles) == len(labels) == len(fractions), where
+                # Node borders are filled discs, not strokes, so nothing reaches past the radius.
+                assert all(circle.get_linewidth() == 0.0 for circle in circles), where
+
+                inner = axes.bbox.padded(_OVERFLOW_TOLERANCE_PX)
+                extents = [circle.get_window_extent(renderer) for circle in circles]
+                for extent in extents:
+                    assert inner.x0 <= extent.x0 and extent.x1 <= inner.x1, (
+                        f"{where}: node cut off horizontally"
+                    )
+                    assert inner.y0 <= extent.y0 and extent.y1 <= inner.y1, (
+                        f"{where}: node cut off vertically"
+                    )
+                for label, extent in zip(labels, extents, strict=True):
+                    label_extent = label.get_window_extent(renderer)
+                    assert extent.x0 < label_extent.x0 and label_extent.x1 < extent.x1, (
+                        f"{where}: label wider than node"
+                    )
+                    assert extent.y0 < label_extent.y0 and label_extent.y1 < extent.y1, (
+                        f"{where}: label taller than node"
+                    )
+                centres = np.array([[(e.x0 + e.x1) / 2.0, (e.y0 + e.y1) / 2.0] for e in extents])
+                radius_px = extents[0].width / 2.0
+                gaps = np.linalg.norm(centres[:, np.newaxis, :] - centres[np.newaxis, :, :], axis=2)
+                np.fill_diagonal(gaps, np.inf)
+                assert gaps.min() > 2.0 * radius_px + 2.0, f"{where}: nodes overlap"
+                # Nodes stay large enough to read their numbers on real laptop windows. At the
+                # dialog's absolute minimum a twelve-node chain may get smaller, but must not collapse.
+                minimum_radius_px = 5.0 if at_minimum else 8.0
+                assert radius_px >= minimum_radius_px, (
+                    f"{where}: nodes shrank to {radius_px:.1f} px"
+                )
+                # ...and a small graph on a big canvas stops growing at the cap.
+                max_radius_px = GRAPH_NODE_MAX_RADIUS_PT * canvas.figure.dpi / 72.0
+                assert radius_px <= max_radius_px + _OVERFLOW_TOLERANCE_PX, (
+                    f"{where}: nodes grew to {radius_px:.1f} px"
+                )
+                # The graph uses the canvas: unless the node-size cap holds it back, it fills
+                # most of one dimension and at least half of the other.
+                if radius_px < max_radius_px - _OVERFLOW_TOLERANCE_PX:
+                    fill = sorted(
+                        (
+                            (max(e.x1 for e in extents) - min(e.x0 for e in extents))
+                            / axes.bbox.width,
+                            (max(e.y1 for e in extents) - min(e.y0 for e in extents))
+                            / axes.bbox.height,
+                        )
+                    )
+                    assert fill[1] >= 0.85, f"{where}: graph fills only {fill[1]:.2f} of the canvas"
+                    if fractions is _SPREAD_SITE_FRACTIONS:
+                        assert fill[0] >= 0.5, f"{where}: graph fills only {fill[0]:.2f} across"
+        finally:
+            dialog.close()
+
+    def test_connected_graph_repacks_its_components_when_the_canvas_changes_shape(
+        self, qapp
+    ) -> None:
+        dialog = _relaxation_clustering(0)
+        try:
+            dialog.show()
+            row_counts = {}
+            for size in (QSize(1150, 620), QSize(1100, 1000)):
+                dialog.resize(size)
+                for _ in range(4):
+                    qapp.processEvents()
+                canvas = dialog._graph_canvas
+                canvas.draw()
+                nodes = [
+                    patch
+                    for patch in canvas.figure.axes[0].patches
+                    if patch.get_gid() == GRAPH_NODE_GID
+                ]
+                aspect = canvas.figure.bbox.width / canvas.figure.bbox.height
+                row_counts[round(aspect, 1)] = len({round(node.center[1], 6) for node in nodes})
+            (wide_aspect, wide_rows), (tall_aspect, tall_rows) = sorted(
+                row_counts.items(), reverse=True
+            )
+            assert wide_aspect > tall_aspect
+            # A wide canvas gets fewer, longer rows of components than a squarer one.
+            assert wide_rows < tall_rows
+        finally:
+            dialog.close()
+
+
+class TestPlotCanvas:
+    """The shared canvas factory, and a square plot on nearly square canvases."""
+
+    def test_square_cell_plot_keeps_its_labels_on_nearly_square_canvases(self, qapp) -> None:
+        """The cell is drawn square, so the sizes where width or height limits it are the hard ones."""
+
+        dialog = _texture_magnitude_map()
+        try:
+            # Qt holds back a canvas's resizes until it is shown.
+            dialog.show()
+            qapp.processEvents()
+            canvas = dialog._magnitude_canvas
+            for width, height in ((360, 280), (420, 340), (480, 380), (500, 400), (520, 420)):
+                canvas.resize(width, height)
+                assert canvas.figure.bbox.width == width * canvas.devicePixelRatioF()
+                for draw in ("first", "second"):
+                    overflow = _decoration_overflow_px(canvas)
+                    assert not overflow, f"{width}x{height}, {draw} draw: clipped by {overflow} px"
+        finally:
+            dialog.close()
+
+    def test_create_plot_canvas_uses_constrained_layout_and_a_minimum_size(self, qapp) -> None:
+        figure, canvas = create_plot_canvas(figsize=(5.0, 3.0), facecolor="#ffffff")
+
+        assert isinstance(figure.get_layout_engine(), ConstrainedLayoutEngine)
+        assert canvas.figure is figure
+        assert (canvas.minimumWidth(), canvas.minimumHeight()) == DEFAULT_MINIMUM_CANVAS_SIZE
+        assert canvas.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
+        assert canvas.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Expanding
+        assert not canvas.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+        # Refresh paths call ``figure.clear()`` before redrawing; the layout must survive it.
+        figure.add_subplot(111)
+        figure.clear()
+        assert isinstance(figure.get_layout_engine(), ConstrainedLayoutEngine)
+
+    def test_create_plot_canvas_transparent_background_and_custom_minimum(self, qapp) -> None:
+        figure, canvas = create_plot_canvas(
+            figsize=(5.0, 3.0), transparent=True, minimum_size=(300, 240)
+        )
+
+        assert figure.patch.get_alpha() == 0.0
+        assert canvas.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        assert (canvas.minimumWidth(), canvas.minimumHeight()) == (300, 240)
