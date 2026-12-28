@@ -522,4 +522,4 @@ Slow fluctuations remove the ⅓ tail. Fast ones narrow the decay towards
    nu = 0.2 us^-1: G(10 us) = 0.101
    nu = 5.0 us^-1: G(10 us) = 0.379
    Largest difference from Abragam at nu = 5 us^-1: 0.0034
-   Abragam assumes: Gaussian–Markov model with correlation e^{−νt}; valid for ν ≳ Δ. It has no 1/3 tail.
+   Abragam scenario: Zero field; motional narrowing of a Gaussian width by fluctuations or muon diffusion.
