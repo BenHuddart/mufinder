@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 
-from PySide6.QtCore import QProcess, QSettings, Qt, QThread, QTimer
+from PySide6.QtCore import QEvent, QProcess, QSettings, Qt, QThread
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMessageBox,
     QProgressBar,
@@ -117,6 +118,8 @@ class CastepSetupDialog(QDialog):
         self.setWindowTitle("CASTEP setup")
 
         root = QVBoxLayout(self)
+        # `_apply_fitted_height` sets the minimum size.
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         # The local paths come first: generating from 'This computer' uses
         # them, so they sit above the catalog section that needs them.
@@ -412,7 +415,6 @@ class CastepSetupDialog(QDialog):
             return False
         if not self._mpirun_warning_label.isHidden():
             self._mpirun_warning_label.setVisible(False)
-            self._fit_height()
         if save_local_castep_path(self._settings, mpirun_path=text):
             self._changes_saved = True
         return True
@@ -420,7 +422,6 @@ class CastepSetupDialog(QDialog):
     def _show_mpirun_warning(self, text: str) -> None:
         self._mpirun_warning_label.setText(text)
         self._mpirun_warning_label.setVisible(True)
-        self._fit_height()
 
     def _browse_executable(self) -> None:
         start_dir = self._start_dir(self._executable_edit.text())
@@ -602,29 +603,38 @@ class CastepSetupDialog(QDialog):
     def _show_progress_text(self, text: str) -> None:
         self._progress_label.setText(text)
         self._progress_label.setVisible(True)
-        self._fit_height()
 
-    def _fit_height(self) -> None:
-        """Fit the height to lines that appear or hide (warnings, progress).
+    def event(self, event: QEvent) -> bool:
+        """Refit whenever a line appears, hides or wraps differently."""
 
-        The layouts take in a shown or hidden line only once its layout
-        request has been processed, so the fit runs from the event loop.
-        """
-
-        QTimer.singleShot(0, self, self._apply_fitted_height)
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._apply_fitted_height()
+        return handled
 
     def _apply_fitted_height(self) -> None:
         """Resize to the content's height; a dialog the user made taller keeps
-        its height unless the content needs more."""
+        its height unless the content needs more.
+
+        The minimum size is set here, not by the layout. The layout's minimum
+        ignores how text wraps at the current width, so enforcing it first asks
+        Windows for a height that Qt then rejects with a geometry warning.
+        """
 
         layout = self.layout()
         layout.activate()
-        needed = layout.totalHeightForWidth(self.width())
+        minimum = layout.totalMinimumSize()
+        width = max(self.width(), minimum.width())
+        needed = layout.totalHeightForWidth(width)
         if needed < 0:
             needed = self.sizeHint().height()
-        if self.height() == self._fitted_height or self.height() < needed:
-            self._fitted_height = needed
-            self.resize(self.width(), needed)
+        height = self.height()
+        if height == self._fitted_height or height < needed:
+            self._fitted_height = height = needed
+        # Raise the minimum only once the dialog is large enough for it.
+        self.setMinimumSize(minimum.boundedTo(self.size()))
+        self.resize(width, height)
+        self.setMinimumSize(minimum)
 
     @property
     def _generation_in_progress(self) -> bool:
@@ -748,7 +758,6 @@ class CastepSetupDialog(QDialog):
         self._mpirun_edit.setEnabled(not running)
         self._cancel_generation_button.setVisible(running)
         self._progress_bar.setVisible(running)
-        self._fit_height()
 
     def _cancel_generation(self) -> None:
         if self._generation_process is None and self._generation_worker is None:
