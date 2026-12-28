@@ -1101,9 +1101,11 @@ completion"*.
 ``FAILED``, ``did not converge`` or ``panic`` marks the run as failed, except
 inside a boxed CASTEP warning: between two rules of ``?`` under a ``Warning in
 <routine>`` heading, or in the rows of a box that also has ``?`` side borders,
-under that heading or a ``WARNING:`` one. The whole box is kept in
-``warnings``, or only the heading of one without side borders that is not
-closed. If the closing rule is missing, a bordered box ends with its last
+under that heading or a ``WARNING:`` one. ``warnings`` keeps every row of a
+bordered box. It keeps the whole of a box without side borders only if a rule
+closes it and no line below its heading contains the word ``warning`` or a
+total or wall time; otherwise it keeps the heading, and any such ``warning``
+line as an entry of its own. If the closing rule is missing, a bordered box ends with its last
 bordered row and any other at the first blank line, so a later failure still
 counts.
 

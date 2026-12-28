@@ -1058,23 +1058,28 @@ def _bordered_box_stop(lines: list[str], index: int, should_stop: StopCheck | No
     return next_line_index(lines, index + 1, outside, should_stop)
 
 
-def _unbordered_box_closed(lines: list[str], index: int, should_stop: StopCheck | None) -> bool:
-    """Return whether a rule closes the box headed at ``index`` before the run's end."""
+def _rule_opens_box(lines: list[str], index: int) -> bool:
+    """Return whether the rule at ``index`` is the opening one of a warning box."""
 
-    def boundary(raw: str) -> bool:
-        text = raw.strip()
-        return bool(_WARNING_BOX_RULE_RE.match(text) or _WALL_SECONDS_RE.search(text))
-
-    stop = next_line_index(lines, index + 1, boundary, should_stop)
-    if stop == len(lines) or not _WARNING_BOX_RULE_RE.match(lines[stop].strip()):
-        return False
-    # Without a closing rule, the first rule found can be the next box's opening one.
-    following = lines[stop + 1].strip() if stop + 1 < len(lines) else ""
-    return not (
+    following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+    return bool(
         _question_box_heading(following)
         or _WARNING_BOX_PADDING_RE.match(following)
         or _bordered_box_heading(following)
     )
+
+
+def _unbordered_box_closed(lines: list[str], index: int, should_stop: StopCheck | None) -> bool:
+    """Return whether the next rule closes the box headed at ``index``."""
+
+    stop = next_line_index(
+        lines,
+        index + 1,
+        lambda raw: bool(_WARNING_BOX_RULE_RE.match(raw.strip())),
+        should_stop,
+    )
+    # Without a closing rule, the first rule found can be the next box's opening one.
+    return stop < len(lines) and not _rule_opens_box(lines, stop)
 
 
 def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[str, ...]:
@@ -1117,11 +1122,7 @@ def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[st
 
         stop = next_line_index(lines, index + 1, boundary, should_stop)
         # A missing closing rule can leave the next box's opening rule as the first match.
-        opens_next = (
-            rule is _WARNING_BOX_RULE_RE
-            and stop + 1 < len(lines)
-            and _question_box_heading(lines[stop + 1].strip())
-        )
+        opens_next = rule is _WARNING_BOX_RULE_RE and _rule_opens_box(lines, stop)
         if not opens_next and stop < len(lines) and rule.fullmatch(lines[stop].strip()):
             heading = "\n".join(text.strip() for text in lines[index:stop])
         warnings.append(heading)

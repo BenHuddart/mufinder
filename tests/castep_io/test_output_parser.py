@@ -325,6 +325,18 @@ def test_an_unclosed_warning_does_not_hide_a_later_failure(tmp_path: Path, tail:
 
     assert parsed.completed is False
     assert parsed.error_message == "Geometry optimization failed"
+    # The next box's opening rule does not close this one.
+    assert parsed.warnings[0] == "Warning in example_check"
+
+
+def test_a_time_quoted_in_a_closed_warning_does_not_end_its_box(tmp_path: Path) -> None:
+    box = f"{_BOX_RULE}\n Warning in example_check\n Total time = 3 s used\n\n A step failed\n"
+    output = _write(tmp_path, "quoted.castep", f"{box}{_BOX_RULE}\nTotal time = 4.0 s\n")
+
+    parsed = parse_castep_output(output)
+
+    assert parsed.completed is True
+    assert parsed.error_message is None
 
 
 def test_a_stray_rule_does_not_hide_a_later_failure(tmp_path: Path) -> None:
