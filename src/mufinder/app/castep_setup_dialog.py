@@ -304,7 +304,9 @@ class CastepSetupDialog(QDialog):
 
         self._refresh_catalog_status()
         self.resize(820, self.sizeHint().height())
-        self._fitted_height = self.height()
+        self._content_height = self.height()
+        # The height of a dialog the user made taller than its content, else 0.
+        self._chosen_height = 0
         self._apply_fitted_height()
 
     @property
@@ -613,8 +615,7 @@ class CastepSetupDialog(QDialog):
         return handled
 
     def _apply_fitted_height(self) -> None:
-        """Resize to the content's height; a dialog the user made taller keeps
-        its height unless the content needs more.
+        """Resize to the content's height, or the user's own if that is taller.
 
         The minimum size is set here, not by the layout. The layout's minimum
         ignores how text wraps at the current width, so enforcing it first asks
@@ -628,9 +629,12 @@ class CastepSetupDialog(QDialog):
         needed = layout.totalHeightForWidth(width)
         if needed < 0:
             needed = self.sizeHint().height()
-        height = self.height()
-        if height == self._fitted_height or height < needed:
-            self._fitted_height = height = needed
+        current = self.height()
+        if current != max(self._content_height, self._chosen_height):
+            # Not the height set by the last fit, so the user resized the dialog.
+            self._chosen_height = current if current > self._content_height else 0
+        self._content_height = needed
+        height = max(needed, self._chosen_height)
         # Raise the minimum only once the dialog is large enough for it.
         self.setMinimumSize(minimum.boundedTo(self.size()))
         self.resize(width, height)

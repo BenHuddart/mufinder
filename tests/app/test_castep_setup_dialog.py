@@ -883,6 +883,17 @@ def test_castep_setup_dialog_height_follows_the_progress_line(
     dialog._on_cluster_generation_progress("Running", 60)
     shrank_back = pump_until(lambda: dialog.height() == running_height)
 
+    # A height the user chose comes back after a message that needed more.
+    chosen_height = running_height + 10
+    dialog.resize(dialog.width(), chosen_height)
+    dialog._on_cluster_generation_progress("Waiting for the cluster job. " * 20, 30)
+    grew_past_chosen = pump_until(lambda: dialog.height() == grown_height)
+    dialog._on_cluster_generation_progress("Running", 60)
+    pump_until(lambda: dialog.height() < grown_height)
+    height_after_long_message = dialog.height()
+    # Resized back to its content, the dialog follows the content again.
+    dialog.resize(dialog.width(), running_height)
+
     # End the run before asserting: closing a running dialog opens a message box.
     dialog._cancel_generation()
     dialog._on_generation_finished(1, None)
@@ -895,6 +906,8 @@ def test_castep_setup_dialog_height_follows_the_progress_line(
     assert grew
     assert grown_height == wrapped_height
     assert shrank_back
+    assert grew_past_chosen
+    assert height_after_long_message == chosen_height
     # The bar is gone; the result line stays, so the dialog shrinks back part way.
     assert idle_height < dialog.height() < running_height
     dialog.close()
