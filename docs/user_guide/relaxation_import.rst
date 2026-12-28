@@ -240,7 +240,10 @@ confirmation says its files stay. MuFinder also refuses, and nothing goes, unles
 other folder is a real folder rather than a link, is the one the import recorded writing
 to, and is used by no job other than another import of the same files. Otherwise it deletes the
 rows, mapping entries, jobs, runs, results, structures, sites and copied files
-as one unit, and records the removal in the project provenance and Journal. When some
+as one unit, and records the removal in the project provenance and Journal. The window
+stays responsive while the folders are deleted, with a busy dialog when that takes a
+while. A folder briefly locked by OneDrive or an antivirus scanner is tried again for
+about two seconds; one that still cannot be deleted is named in a box. When some
 of a batch's folders go and others stay, the status bar counts them
 (``Removed 3 imported relaxations; deleted 2 folders; kept 1``), a box says why with
 the names under ``Details``, and the Journal names each one.

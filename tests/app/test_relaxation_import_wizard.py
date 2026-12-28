@@ -34,6 +34,7 @@ from mufinder.app.workflow_config_codecs import deserialize_muon_relaxation_conf
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Project, Structure
 from mufinder.services.relaxation_import import scan_relaxation_folder
+from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.relaxation_import_removal import import_batches
 from mufinder.services.project_service import ProjectDocument
 
@@ -1951,10 +1952,11 @@ class TestRemovalDeletesOnlyItsOwnFolder:
             window, tmp_path, host_structure, monkeypatch
         )
 
-        def _refuse(_path) -> None:
+        def _refuse(_path, **_kwargs) -> None:
             raise PermissionError(13, "Permission denied", "/a/b")
 
-        monkeypatch.setattr("mufinder.services.relaxation_import_removal.shutil.rmtree", _refuse)
+        monkeypatch.setattr("mufinder.services.job_file_cleanup.shutil.rmtree", _refuse)
+        monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
 
         window._imported_relaxations_controller.remove_imported_relaxations()
 

@@ -22,6 +22,8 @@ from mufinder.app.workflow_controllers.imported_relaxations import (
     ImportedRelaxationsDeps,
 )
 from mufinder.domain.models import Structure
+from mufinder.services.job_file_cleanup import JobFileCleanup
+from mufinder.services.job_paths import job_output_directory
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.services.relaxation_import import scan_relaxation_folder
 from mufinder.services.relaxation_import_commit import stage_relaxation_import
@@ -453,6 +455,79 @@ def test_removing_an_import_removes_its_stopping_sites(
     project.controller.remove_imported_relaxations()
 
     assert project.document.stopping_sites == {}
+
+
+def test_removing_an_import_deletes_off_the_gui_thread_after_detaching_the_rows(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A locked folder is retried behind the running event loop, on a project fit to save.
+
+    The first attempt waits for a timer that only fires while the GUI thread runs
+    its event loop. The timer saves the project, as an autosave could.
+    """
+
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    document = project.document
+    folders = [Path(path) for path in (document.project_root / "files").glob("*/*/*")]
+    assert len(folders) == 2
+
+    def folder_of(job):
+        return job_output_directory(document, job, quantum_seed_name=lambda *_: "")
+
+    cleanup = JobFileCleanup(
+        document_getter=lambda: document,
+        job_output_directory=folder_of,
+        job_seed_name=lambda job: job.label,
+        run_file_op=lambda op, description: blocking_call.run_blocking_call(
+            project.parent, op, title="Working on files", description=description
+        ),
+    )
+    monkeypatch.setattr(
+        project.controller,
+        "_context",
+        replace(
+            project.controller._context, job_output_directory=folder_of, job_file_cleanup=cleanup
+        ),
+    )
+    monkeypatch.setattr(JobFileCleanup, "FILESYSTEM_RETRY_DELAYS", (0.0,))
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive", lambda *_args, **_kwargs: True
+    )
+
+    real_rmtree = shutil.rmtree
+    loop_ran = threading.Event()
+    attempts: list[tuple[Path, bool, bool]] = []
+    saved_rows: list[object] = []
+
+    def rmtree(path, *args, **kwargs):
+        on_gui_thread = threading.current_thread() is threading.main_thread()
+        pumped = on_gui_thread or loop_ran.wait(10)
+        attempts.append((Path(path), on_gui_thread, pumped))
+        if len(attempts) == 1:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_rmtree(path, *args, **kwargs)
+
+    def autosave() -> None:
+        ProjectService().save_project(document)
+        reloaded = ProjectService().load_project(document.project_root)
+        definition = project.controller._deps.active_muon_relaxation_definition()
+        saved_rows.append(reloaded.ui_state["muon_relaxation_form"]["rows"])
+        saved_rows.append(reloaded.calculations[definition.id].parameters["configuration"]["rows"])
+        loop_ran.set()
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    QTimer.singleShot(0, project.parent, autosave)
+
+    project.controller.remove_imported_relaxations()
+
+    first = attempts[0][0]
+    assert [path for path, _gui, _pumped in attempts].count(first) == 2
+    assert {path for path, _gui, _pumped in attempts} == set(folders)
+    assert all(pumped and not gui for _path, gui, pumped in attempts)
+    assert saved_rows == [[], []]
+    assert not any(folder.exists() for folder in folders)
+    assert [message[1] for message in project.messages] == ["Import complete"]
 
 
 def test_removing_an_import_clears_affected_grouping_and_names_it_in_confirmation(
