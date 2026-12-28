@@ -32,4 +32,4 @@ fast = calculate_dynamic_polarisation(static, times, 5.0)
 gap = np.max(np.abs(fast.polarisation - abragam_relaxation(times, delta, 5.0)))
 print(f"Largest difference from Abragam at nu = 5 us^-1: {gap:.4f}")
 
-print("Abragam assumes:", RELAXATION_FUNCTIONS["abragam_relaxation"].assumptions)
+print("Abragam scenario:", RELAXATION_FUNCTIONS["abragam_relaxation"].scenario)

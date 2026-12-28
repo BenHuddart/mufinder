@@ -9,6 +9,7 @@ script's output.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,13 +23,18 @@ EXAMPLES = PROJECT_ROOT / "docs" / "api" / "examples"
 # Each script runs in well under a second; the limit only stops a hung run.
 RUN_TIMEOUT_S = 60
 
+# Windows' usual encoding for redirected output, used on every platform so that an
+# example printing a character it lacks fails everywhere.
+OUTPUT_ENCODING = "cp1252"
+
 
 def _run_example(name: str) -> list[str]:
     completed = subprocess.run(
         [sys.executable, str(EXAMPLES / name)],
         cwd=PROJECT_ROOT,
         capture_output=True,
-        text=True,
+        encoding=OUTPUT_ENCODING,
+        env={**os.environ, "PYTHONIOENCODING": OUTPUT_ENCODING},
         timeout=RUN_TIMEOUT_S,
         check=False,
     )
