@@ -22,6 +22,7 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, ComparisonTable, Project, Structure
 from mufinder.services.relaxation_import import scan_relaxation_folder
 from mufinder.services.relaxation_import_commit import commit_relaxation_import
+from mufinder.services.job_file_cleanup import JobFileCleanup
 from mufinder.services.relaxation_import_removal import (
     NO_JOB,
     NOT_IMPORTED,
@@ -599,6 +600,26 @@ class TestRemoval:
         assert result.deleted_directories == (gone,)
         assert result.provenance.parameters["directories"] == [str(gone)]
         assert result.provenance.parameters["undeleted_directories"] == [str(stuck)]
+
+    def test_a_file_in_a_folders_place_is_kept_and_reported(self, imported) -> None:
+        document, outcome = imported
+        plan = self._plan(document, outcome)
+        replaced, gone = plan.directories
+        shutil.rmtree(replaced)
+        replaced.write_text("kept")
+
+        cleanup = JobFileCleanup(
+            document_getter=lambda: document,
+            job_output_directory=lambda _job: None,
+            job_seed_name=lambda job: job.label,
+        )
+
+        result = remove_imported_relaxations(document, plan, delete_folder=cleanup.delete_path)
+
+        assert replaced.read_text() == "kept"
+        assert result.deleted_directories == (gone,)
+        assert result.provenance.parameters["undeleted_directories"] == [str(replaced)]
+        assert len(result.errors) == 1 and replaced.name in result.errors[0]
 
     def test_a_target_that_stopped_being_imported_keeps_its_folder(self, imported) -> None:
         document, outcome = imported

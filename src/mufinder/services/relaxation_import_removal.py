@@ -35,8 +35,9 @@ treated as a referrer: it is the thing being removed from, not a dependant.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -576,6 +577,8 @@ def remove_imported_relaxations(
     *,
     batch_id: UUID | None = None,
     delete_files: bool = True,
+    delete_folder: Callable[[Path], object] | None = None,
+    on_records_removed: Callable[[], None] | None = None,
 ) -> RemovalOutcome:
     """Delete the entities and files in ``plan``.
 
@@ -586,6 +589,14 @@ def remove_imported_relaxations(
     because the ids in a plan are resolved before any confirmation dialog: if
     something has changed underneath in the meantime, the honest outcome is to
     remove nothing rather than to delete a job MuFinder itself ran.
+
+    ``delete_folder`` deletes one job folder, raising ``OSError`` when it cannot;
+    without it the folder is deleted directly. A window passes
+    ``JobFileCleanup.delete_path``, which keeps its event loop running, so an
+    autosave can happen while a folder is deleted. ``on_records_removed`` is
+    called once the records are gone and before any folder is touched, for the
+    caller to drop what still points at them. It is not called when nothing was
+    removed.
     """
 
     if not plan.allowed:
@@ -633,6 +644,8 @@ def remove_imported_relaxations(
 
     if removed_job_ids:
         release_and_reconcile_relaxation_ids(document, removed_job_ids)
+        if on_records_removed is not None:
+            on_records_removed()
 
     deleted: list[Path] = []
     undeleted: list[Path] = []
@@ -647,7 +660,10 @@ def remove_imported_relaxations(
             if not directory.exists() or resolved_path(directory) in staying:
                 continue
             try:
-                shutil.rmtree(directory)
+                if not directory.is_dir():
+                    # A file in the folder's place is not the import's to delete.
+                    raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+                (delete_folder or shutil.rmtree)(directory)
             except OSError as exc:
                 undeleted.append(directory)
                 errors.append(f"Could not delete {directory.name}: {plain_error(exc)}.")

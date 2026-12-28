@@ -212,6 +212,9 @@ class ImportedRelaxationsController:
         # While the window is closing, a scan's ending waits here: shown if the
         # close is cancelled, dropped with the window otherwise.
         self._closing = False
+        # A removal holds it too: the event loop runs while the folders are deleted,
+        # and an import committed then could reuse the name of one still to go.
+        self._removing = False
         self._held_ending: Callable[[], None] | None = None
         # Set once the close went ahead and stopped the scan: nothing ends after that.
         self._stopped = False
@@ -304,7 +307,7 @@ class ImportedRelaxationsController:
     def scan_failed(self, message: str) -> None:
         """End the scan and say why it failed."""
 
-        if self._closing:
+        if self._closing or self._removing:
             if not self._stopped:
                 self._held_ending = lambda: self.scan_failed(message)
             return
@@ -325,7 +328,7 @@ class ImportedRelaxationsController:
         whichever project is open now.
         """
 
-        if self._closing:
+        if self._closing or self._removing:
             if not self._stopped:
                 self._held_ending = lambda: self.scan_completed(scan)
             return
@@ -397,6 +400,13 @@ class ImportedRelaxationsController:
         """Let a scan end as usual again, showing one that ended while the close was asked."""
 
         self._closing = False
+        self._show_held_ending()
+
+    def _show_held_ending(self) -> None:
+        """Show a scan's held ending, unless a close or a removal still holds it."""
+
+        if self._closing or self._removing:
+            return
         ending, self._held_ending = self._held_ending, None
         if ending is not None:
             ending()
@@ -624,9 +634,18 @@ class ImportedRelaxationsController:
         An imported relaxation owns the only copy of its results, so this is
         irreversible in a way that removing a natively-run relaxation is not:
         that one can be re-run. The reference check therefore refuses rather
-        than warns, and the confirmation names what will be deleted.
+        than warns, and the confirmation names what will be deleted. A scan
+        that ends meanwhile is shown once the removal is done.
         """
 
+        self._removing = True
+        try:
+            self._remove_chosen_batch()
+        finally:
+            self._removing = False
+            self._show_held_ending()
+
+    def _remove_chosen_batch(self) -> None:
         parent = self._deps.dialog_parent()
         document = self._context.document()
         if document is None:
@@ -715,15 +734,12 @@ class ImportedRelaxationsController:
         ):
             return
 
-        outcome = remove_imported_relaxations(document, plan, batch_id=batch_id)
-        removed, errors = outcome.removed, outcome.errors
-        if not removed:
-            self._warn_with_lines("Cannot remove safely", "Nothing was removed.", errors)
-            return
-        # Only what actually went: a row whose relaxation stayed keeps its binding.
-        gone = [ref for ref in plan.targets if ref.site_id not in document.sites]
-        definition = self._deps.active_muon_relaxation_definition()
-        if definition is not None:
+        def detach_removed_rows() -> None:
+            # Only what actually went: a row whose relaxation stayed keeps its binding.
+            gone = [ref for ref in plan.targets if ref.site_id not in document.sites]
+            definition = self._deps.active_muon_relaxation_definition()
+            if definition is None:
+                return
             detach_rows_from_definition(definition, gone)
             updated = self._form_state_without(gone)
             if (view := self._current_view()) is not None:
@@ -731,6 +747,20 @@ class ImportedRelaxationsController:
                 document.ui_state["muon_relaxation_form"] = view.collect_state()
             else:
                 document.ui_state["muon_relaxation_form"] = updated
+
+        # The folders go on a worker thread while the window's event loop runs, so an
+        # autosave can happen then: the rows are detached before the first one goes.
+        outcome = remove_imported_relaxations(
+            document,
+            plan,
+            batch_id=batch_id,
+            delete_folder=self._context.job_file_cleanup.delete_path,
+            on_records_removed=detach_removed_rows,
+        )
+        removed, errors = outcome.removed, outcome.errors
+        if not removed:
+            self._warn_with_lines("Cannot remove safely", "Nothing was removed.", errors)
+            return
 
         # Appended once the document edits are done, because append_provenance
         # writes straight to provenance.jsonl: recording the removal before the

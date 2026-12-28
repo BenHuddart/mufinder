@@ -3691,7 +3691,10 @@ Controller summary
        mirrors imported rows through the Muon Relaxation page
        (``MuonRelaxationWidget``). The dialog parent, the import action's
        enabled state, the active muon-relaxation definition and the page
-       refreshes arrive through ``ImportedRelaxationsDeps``. The scan worker's
+       refreshes arrive through ``ImportedRelaxationsDeps``. A removal deletes
+       its folders through ``JobFileCleanup.delete_path``, off the GUI thread
+       and with retries, once the rows are detached; a scan that ends
+       meanwhile is held until the removal is done. The scan worker's
        signals reach it through a receiver ``QObject`` on the GUI thread, so
        they are delivered queued.
    * - ``MuonRelaxationController``
