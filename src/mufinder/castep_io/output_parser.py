@@ -70,6 +70,9 @@ _FAILURE_MARKERS = (
 _WARNING_RE = re.compile(r"\bWARNING\b", re.IGNORECASE)
 _EXCLAMATION_RULE_RE = re.compile(r"^!{10,}$")
 _WARNING_BOX_RULE_RE = re.compile(r"^\?{10,}$")
+# A row of a box with side borders ("? text ?"), and one holding nothing else.
+_WARNING_BOX_ROW_RE = re.compile(r"^\?.*\?$")
+_WARNING_BOX_PADDING_RE = re.compile(r"^\?\s+\?$")
 _WARNING_BOX_HEADING_RE = re.compile(r"^Warning\s+in\s+\S+", re.IGNORECASE)
 _SCF_RE = re.compile(r"\bSCF(?:\s+cycle|\s+iteration)?\s*[:#=]?\s*(\d+)\b", re.IGNORECASE)
 _WALL_SECONDS_RE = re.compile(
@@ -1033,14 +1036,69 @@ def _question_box_heading(text: str) -> bool:
     return bool(_WARNING_BOX_HEADING_RE.match(text)) or text.casefold().startswith("warning:")
 
 
+def _bordered_box_heading(text: str) -> bool:
+    return bool(_WARNING_BOX_ROW_RE.match(text)) and _question_box_heading(text.strip("?").strip())
+
+
+def _bordered_box_stop(lines: list[str], index: int, should_stop: StopCheck | None) -> int | None:
+    """Return where the rows of the bordered box headed at ``index`` end, or None if none is."""
+
+    if not _bordered_box_heading(lines[index].strip()):
+        return None
+    above = index - 1
+    while above >= 0 and _WARNING_BOX_PADDING_RE.match(lines[above].strip()):
+        above -= 1
+    if above < 0 or not _WARNING_BOX_RULE_RE.match(lines[above].strip()):
+        return None
+
+    def outside(raw: str) -> bool:
+        text = raw.strip()
+        return bool(_WARNING_BOX_RULE_RE.match(text)) or not _WARNING_BOX_ROW_RE.match(text)
+
+    return next_line_index(lines, index + 1, outside, should_stop)
+
+
+def _rule_opens_box(lines: list[str], index: int) -> bool:
+    """Return whether the rule at ``index`` is the opening one of a warning box."""
+
+    following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+    return bool(
+        _question_box_heading(following)
+        or _WARNING_BOX_PADDING_RE.match(following)
+        or _bordered_box_heading(following)
+    )
+
+
+def _unbordered_box_closed(lines: list[str], index: int, should_stop: StopCheck | None) -> bool:
+    """Return whether the next rule closes the box headed at ``index``."""
+
+    stop = next_line_index(
+        lines,
+        index + 1,
+        lambda raw: bool(_WARNING_BOX_RULE_RE.match(raw.strip())),
+        should_stop,
+    )
+    # Without a closing rule, the first rule found can be the next box's opening one.
+    return stop < len(lines) and not _rule_opens_box(lines, stop)
+
+
 def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[str, ...]:
     """Keep closed warning boxes together. Fall back to individual lines for broken boxes."""
 
     warnings = []
+    box_stop = 0
     for index, line in enumerate(checked_lines(lines, should_stop)):
-        if not _WARNING_RE.search(line):
+        if index < box_stop or not _WARNING_RE.search(line):
             continue
         heading = line.strip()
+        bordered_stop = _bordered_box_stop(lines, index, should_stop)
+        if bordered_stop is not None:
+            box_stop = bordered_stop
+            rows = [text.strip() for text in lines[index:box_stop]]
+            while _WARNING_BOX_PADDING_RE.match(rows[-1]):
+                rows.pop()
+            warnings.append("\n".join(rows))
+            continue
         previous = lines[index - 1].strip() if index else ""
         if (
             _EXCLAMATION_RULE_RE.fullmatch(previous)
@@ -1064,11 +1122,7 @@ def _parse_warnings(lines: list[str], should_stop: StopCheck | None) -> tuple[st
 
         stop = next_line_index(lines, index + 1, boundary, should_stop)
         # A missing closing rule can leave the next box's opening rule as the first match.
-        opens_next = (
-            rule is _WARNING_BOX_RULE_RE
-            and stop + 1 < len(lines)
-            and _question_box_heading(lines[stop + 1].strip())
-        )
+        opens_next = rule is _WARNING_BOX_RULE_RE and _rule_opens_box(lines, stop)
         if not opens_next and stop < len(lines) and rule.fullmatch(lines[stop].strip()):
             heading = "\n".join(text.strip() for text in lines[index:stop])
         warnings.append(heading)
@@ -1081,19 +1135,31 @@ def _find_error_message(lines: list[str], should_stop: StopCheck | None) -> str 
     # eigenvectors with acoustic character") is not a failure of the run.
     # A warning starts at a heading right after a rule and ends at the next
     # rule, so a stray or missing rule cannot invert the state for the rest
-    # of the output.
+    # of the output. A box with side borders ends with its last bordered row,
+    # and one that no rule closes ends at the first blank line.
     after_rule = False
     in_warning = False
-    for line in checked_lines(lines, should_stop):
+    closed = False
+    box_stop = 0
+    for index, line in enumerate(checked_lines(lines, should_stop)):
+        if index < box_stop:
+            continue
         trimmed = line.strip()
         if not trimmed:
+            in_warning = in_warning and closed
             continue
         if _WARNING_BOX_RULE_RE.match(trimmed):
             after_rule = True
             in_warning = False
             continue
+        bordered_stop = _bordered_box_stop(lines, index, should_stop)
+        if bordered_stop is not None:
+            box_stop = bordered_stop
+            after_rule = in_warning = False
+            continue
         if after_rule and _WARNING_BOX_HEADING_RE.match(trimmed):
             in_warning = True
+            closed = _unbordered_box_closed(lines, index, should_stop)
         after_rule = False
         if in_warning:
             continue
