@@ -2627,13 +2627,16 @@ class AtomicStructureViewer(QWidget):
                     continue
                 seen.add(index)
                 normalized.append(index)
+        had_selection = bool(self._selected_indexes)
         self._selected_indexes = normalized
         self._selected_index = None if not normalized else int(normalized[-1])
         self._update_selection_label()
 
-        with self.batch_update():
-            self._store_view()
-            self._update_scene(self._try_update_pyvista_selection_overlay)
+        # No highlight before or after: nothing to draw.
+        if normalized or had_selection:
+            with self.batch_update():
+                self._store_view()
+                self._update_scene(self._try_update_pyvista_selection_overlay)
 
         if emit_signal:
             self.selected_atoms_changed.emit(list(self._selected_indexes))

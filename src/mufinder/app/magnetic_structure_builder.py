@@ -603,6 +603,13 @@ class MagneticStructureBuilderPanel(QWidget):
         except (MagneticStructureError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid magnetic component", str(exc))
             return
+        self._add_to_model(component, q_basis)
+
+    def _add_to_model(
+        self, component: MagneticComponent, q_basis: tuple[tuple[float, float, float], ...]
+    ) -> None:
+        # The new component has taken the selected atoms: the next one starts without them.
+        self._viewer.select_atoms([])
         self._set_model(
             replace(
                 self._model, q_basis_rlu=q_basis, components=(*self._model.components, component)
@@ -651,11 +658,7 @@ class MagneticStructureBuilderPanel(QWidget):
             )
             return
         component = dialog.component(transform, q_basis)
-        self._set_model(
-            replace(
-                self._model, q_basis_rlu=q_basis, components=(*self._model.components, component)
-            )
-        )
+        self._add_to_model(component, q_basis)
 
     def _edit_selected_component(self) -> None:
         if self._host_structure is None:
