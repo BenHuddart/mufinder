@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from PySide6.QtWidgets import QMessageBox
 
 from mufinder.app.convergence_pages import bind_sweep_page
 from mufinder.app.convergence_widget import CutoffConvergenceWidget
@@ -104,7 +103,7 @@ def attach_workflow(harness: StandaloneJobsHarness, kind: WorkflowKind) -> None:
             handle_structure_host_mismatch=lambda _mismatch: True,
             handle_site_host_mismatch=lambda _mismatch: True,
             show_page=lambda _route: None,
-            show_warning=lambda title, text: QMessageBox.warning(harness, title, text),
+            get_open_file_name=lambda *_args: ("", ""),
         )
         controller = QuantumCorrectionsController(ctx, deps, view)
         harness._quantum_corrections_view = view  # type: ignore[attr-defined]

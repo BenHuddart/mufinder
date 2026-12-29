@@ -690,6 +690,19 @@ defaults to ``"full_cell"`` when absent; ``w1_from_result_data`` returns
 rejects unrelaxed pre-screen results and mismatched geometry fingerprints
 once a transition state is relaxed or nudged.
 
+Phonon file reference
+~~~~~~~~~~~~~~~~~~~~~
+
+:Name: ``phonon_file``
+:Location: ``castep_quantum_phonon`` ``Result.data``;
+  ``mufinder.services.phonon_files``
+
+The result's ``.phonon`` file: relative to the project root with ``/``, or
+an absolute path for a file outside the project. An external file the user
+picked is also listed in ``output_files``. Saved projects can hold an
+absolute path into the project's earlier folder; see
+:doc:`/compatibility_policy`.
+
 Saddle links and stale hops
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
