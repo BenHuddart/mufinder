@@ -72,6 +72,7 @@ from mufinder.services.hyperfine_results import (
 from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.project_service import ProjectDocument
+from mufinder.services.result_files import stored_result_file
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
     charge_state_for_job,
@@ -667,7 +668,9 @@ class HyperfineCouplingController(RelaxedSiteSourceController):
             source=source,
         )
         if artifacts.magres_path is not None:
-            payload["magres_file"] = str(artifacts.magres_path)
+            payload["magres_file"] = stored_result_file(
+                artifacts.magres_path, self._context.document().project_root
+            )
         return ControllerResult(payload=payload, warnings=warnings)
 
     def _source_candidate_for_job(self, job: Job) -> QuantumSourceCandidate | None:

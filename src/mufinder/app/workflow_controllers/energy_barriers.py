@@ -167,8 +167,14 @@ from mufinder.services.muon_hessians import (
     MuonHessianLine,
     MuonHessianSubmission,
 )
-from mufinder.services.phonon_files import PhononFileNotFoundError, resolve_phonon_file
 from mufinder.services.project_service import ProjectDocument
+from mufinder.services.result_files import (
+    BAND_FILE_KEY,
+    PHONON_FILE_KEY,
+    ResultFileNotFoundError,
+    resolve_result_file,
+    stored_result_file,
+)
 from mufinder.services.site_relaxations import (
     integer_supercell_matrix,
     relaxation_row_differences,
@@ -2734,8 +2740,15 @@ class EnergyBarriersController(CompletedRowEditsController):
         """
 
         hop = self._band_name(key, band)
-        ts_path = _transition_state_file_path(band.result)
-        if ts_path is None or not ts_path.exists():
+        document = self._context.document()
+        if document is None:
+            return ()
+        try:
+            ts_path = resolve_result_file(band.result, BAND_FILE_KEY, document.project_root)
+        except ResultFileNotFoundError as exc:
+            view.clear_neb_preview(message=f"{hop}: {exc}")
+            return ()
+        if ts_path is None:
             view.clear_neb_preview(message=f"{hop}: the band file was not found")
             return ()
         images = self._band_images(band.result)
@@ -2751,7 +2764,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         initial_energy = images[0].energy
         band_notes = self._band_mode_angle_notes(key, band, images)
         structures = [self._image_structure(band.job.label, image) for image in images]
-        document = self._context.document()
         copies = (
             self._hop_copies_finder(
                 document,
@@ -2759,7 +2771,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 next((item for item in self.candidates() if item.key == key), None),
                 frame_structure=structures[0],
             )
-            if document is not None and structures
+            if structures
             else None
         )
         view.set_neb_preview(
@@ -4346,7 +4358,11 @@ class EnergyBarriersController(CompletedRowEditsController):
             seed_name = self._context.job_seed_name(job)
             ts_path = None if output_dir is None else output_dir / f"{seed_name}.ts"
         payload: dict[str, object] = {
-            "transition_state_file": str(ts_path) if ts_path is not None else "",
+            BAND_FILE_KEY: (
+                stored_result_file(ts_path, self._context.document().project_root)
+                if ts_path is not None
+                else ""
+            ),
             "barrier_height_eV": transition_state.barrier_height_eV,
             "num_images": len(transition_state.images),
             "image_labels": [image.label for image in transition_state.images],
@@ -5562,11 +5578,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         self, document: ProjectDocument, result: Result
     ) -> PhononCalculation | None:
         try:
-            phonon_path = resolve_phonon_file(result, document.project_root)
+            phonon_path = resolve_result_file(result, PHONON_FILE_KEY, document.project_root)
             if phonon_path is None:
                 return None
             stat = phonon_path.stat()
-        except (OSError, PhononFileNotFoundError):
+        except (OSError, ResultFileNotFoundError):
             return None
         cache_key = (str(phonon_path), stat.st_mtime_ns, stat.st_size)
         cached = self._phonon_cache.get(cache_key)
@@ -5582,12 +5598,15 @@ class EnergyBarriersController(CompletedRowEditsController):
         return parsed
 
     def _band_images(self, result: Result) -> list[TransitionStateImage] | None:
-        ts_path = _transition_state_file_path(result)
-        if ts_path is None or not ts_path.is_file():
+        document = self._context.document()
+        if document is None:
             return None
         try:
+            ts_path = resolve_result_file(result, BAND_FILE_KEY, document.project_root)
+            if ts_path is None:
+                return None
             stat = ts_path.stat()
-        except OSError:
+        except (OSError, ResultFileNotFoundError):
             return None
         cache_key = (str(ts_path), stat.st_mtime_ns, stat.st_size)
         cached = self._ts_file_cache.get(cache_key)
@@ -6638,15 +6657,6 @@ def _parse_max_path_length(text: str) -> float | None:
     if value <= 0.0:
         raise ValueError("Maximum path length must be greater than zero.")
     return value
-
-
-def _transition_state_file_path(result: Result) -> Path | None:
-    if not isinstance(result.data, dict):
-        return None
-    raw = result.data.get("transition_state_file")
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    return Path(raw)
 
 
 def _endpoint_energy_suffix(relative_energy_ev: float | None) -> str:
