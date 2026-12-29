@@ -57,6 +57,7 @@ Use these documents as the first stop for common tasks:
 - :doc:`/user_guide/overview` summarizes the current feature surface.
 - :doc:`/quality_and_automation` lists quality gates, local commands, and targeted checks.
 - :doc:`/compatibility_policy` records compatibility aliases and expiry rules.
+- :doc:`/persisted_data` describes current saved names and what limits a change to them.
 - :doc:`/job_lifecycle` is the job state-transition contract.
 - :doc:`/ui_text` is the style for every string the application shows.
 - ``REVIEW.md`` at the repository root says what a review reports, what the author does

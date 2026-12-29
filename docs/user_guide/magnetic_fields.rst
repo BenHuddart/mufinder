@@ -1607,8 +1607,9 @@ For developers: ``Result`` records of type ``magnetic_field``,
 ``magnetic_dipolar_tensor``, and ``nuclear_relaxation`` belong to no
 calculation run and carry ``data["owner"] == "magnetic_field_row:<row_id>"``
 (legacy ``magnetic_fields`` and workspace owners remain readable). See
-:doc:`/compatibility_policy` for the persisted names and Schema 10 → 11
-migration rules.
+:doc:`/persisted_data` for the method-version keys and
+:doc:`/compatibility_policy` for the owner bridge and Schema 10 → 11 migration
+rules.
 
 Dependency handling
 -------------------

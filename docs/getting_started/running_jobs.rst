@@ -1963,7 +1963,7 @@ The submission dialog applies the chosen queue's template, cores per node and
 executable to every job of a submission, and keyword generation runs on the
 default queue with its overrides. A profile saved with a single default queue
 name shows that queue as one row with no overrides (see
-:doc:`/compatibility_policy`).
+:doc:`/persisted_data`).
 
 Cluster nodes
 ~~~~~~~~~~~~~

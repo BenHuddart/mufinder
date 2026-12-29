@@ -278,8 +278,8 @@ over normalised values, so:
 
 ``MuonRelaxationRow`` carries ``imported`` and ``import_batch_id``, through the
 widget state, the configuration codecs and the row signature, so the marker
-survives a reconfigure, a save and a reload. Both fields have a ledger entry in
-:doc:`/compatibility_policy`.
+survives a reconfigure, a save and a reload. Both fields are described in
+:doc:`/persisted_data`.
 
 An imported row's parameters are what its run used and nothing else:
 

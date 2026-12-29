@@ -96,6 +96,7 @@ and quality standards.
    architecture
    quality_and_automation
    compatibility_policy
+   persisted_data
    project_specification
    job_lifecycle
    relaxation_import
