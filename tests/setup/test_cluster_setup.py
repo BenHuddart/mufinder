@@ -497,12 +497,6 @@ def test_cluster_setup_save_skips_duplicate_names_and_fills_defaults() -> None:
     assert settings.value("clusters/beta/default_memory_gb") == 7.5
 
 
-def test_cluster_setup_reexports_domain_cluster_config() -> None:
-    # Public import alias kept for one minor release; see docs/compatibility_policy.rst.
-    assert cluster_setup_module.ClusterConfig is ClusterConfig
-    assert "ClusterConfig" in cluster_setup_module.__all__
-
-
 def _psi_profile(**overrides) -> ClusterConfig:  # noqa: ANN003
     from mufinder.domain.cluster import ClusterQueue
 
