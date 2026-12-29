@@ -1365,9 +1365,9 @@ def test_pull_request_template_is_discoverable_by_agents() -> None:
 
     ``gh pr create --body`` bypasses GitHub's web-form template injection, so
     agents only follow the template if the file they load at session start
-    (``AGENTS.md``) points at it. ``CLAUDE.md`` must keep importing ``AGENTS.md``
-    so Claude Code sees the same rules. This pins the template's section
-    headings and both pointers so neither can silently rot.
+    (``AGENTS.md``) points at it. Claude Code reads ``AGENTS.md`` only when the
+    checkout has no ``CLAUDE.md`` or ``CLAUDE.local.md``. This pins the template's
+    section headings, the pointer and that absence so none can silently rot.
     """
 
     template = (PROJECT_ROOT / PR_TEMPLATE_PATH).read_text(encoding="utf-8")
@@ -1380,10 +1380,13 @@ def test_pull_request_template_is_discoverable_by_agents() -> None:
         f"AGENTS.md no longer references {PR_TEMPLATE_PATH}; agents discover the "
         "PR template through that pointer."
     )
-    claude = (PROJECT_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "@AGENTS.md" in claude, (
-        "CLAUDE.md no longer imports AGENTS.md; Claude Code would stop seeing the "
-        "canonical agent guide."
+    shadowing = [
+        name
+        for name in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+        if (PROJECT_ROOT / name).exists()
+    ]
+    assert not shadowing, (
+        f"{shadowing} would make Claude Code skip AGENTS.md; put the rules in AGENTS.md."
     )
 
 

@@ -13,13 +13,15 @@ Harness contract
 The harness has four parts:
 
 - ``AGENTS.md`` is the single instruction file for every agent, whichever vendor
-  provides it. ``CLAUDE.md`` imports it (``@AGENTS.md``) and
-  ``.github/copilot-instructions.md`` points to it, so no rule lives only in a
-  vendor-specific file. It states the rules and links to the docs for the rationale,
-  and stays within 140 lines. Inventories that grow with the code, such as the
-  shared home for each cross-workflow concern, live in ``docs/`` (:doc:`/architecture`,
-  Shared workflow infrastructure), where a harness test checks that each listed
-  module still exists.
+  provides it. Claude Code (2.1.281 or later) reads it directly, as do GitHub Copilot's
+  pull request reviews, cloud agent and VS Code chat, so the repository has no
+  vendor-specific instruction file. Do not add a ``CLAUDE.md`` or a personal
+  ``CLAUDE.local.md``: by default Claude Code then reads that file instead of
+  ``AGENTS.md``. ``AGENTS.md`` states the rules and links to the docs for the
+  rationale, and stays within 140 lines. Inventories that grow with the code, such as
+  the shared home for each cross-workflow concern, live in ``docs/``
+  (:doc:`/architecture`, Shared workflow infrastructure), where a harness test checks
+  that each listed module still exists.
 - ``docs/`` is the system of record for product behavior, architecture, quality gates,
   and compatibility policy.
 - ``tests/`` contains both feature tests and structural tests that enforce architecture

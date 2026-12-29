@@ -1362,7 +1362,7 @@ boundaries, or shared architecture:
 The harness tests currently verify:
 
 - ``AGENTS.md`` stays within 140 lines and points to the durable docs it depends
-  on; ``CLAUDE.md`` imports it.
+  on; no ``CLAUDE.md`` or ``CLAUDE.local.md`` exists to be read in its place.
 - Every ``mufinder.*`` path in the shared-homes table (:doc:`/architecture`,
   Shared workflow infrastructure) names a module or package under
   ``src/mufinder``; the check reads the file system and imports nothing.
