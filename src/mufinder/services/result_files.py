@@ -1,9 +1,9 @@
-"""Which ``.phonon`` file a completed quantum-phonon result refers to.
+"""Which file on disk a completed result's payload refers to.
 
-A result records its file as ``data["phonon_file"]``. :func:`stored_phonon_file`
-writes that reference and :func:`resolve_phonon_file` reads it, including the
-absolute and native-separator references of projects that have since moved to
-another folder or platform.
+A result records a file it was read from under a key of its ``data``, such as
+``phonon_file``. :func:`stored_result_file` writes that reference and
+:func:`resolve_result_file` reads it, including the absolute and native-separator
+references of projects that have since moved to another folder or platform.
 """
 
 from __future__ import annotations
@@ -17,13 +17,24 @@ from mufinder.science.quantum_phonons import PhononCalculation
 from mufinder.services.job_paths import resolved_path, stored_output_directory
 
 PHONON_FILE_KEY = "phonon_file"
+BAND_FILE_KEY = "transition_state_file"
+
+#: What messages call the file under each key.
+_FILE_NOUNS = {PHONON_FILE_KEY: "phonon file", BAND_FILE_KEY: "NEB band file"}
 
 
-class PhononFileNotFoundError(ValueError):
-    """A result's recorded phonon file is missing, or several files could be it."""
+class ResultFileNotFoundError(ValueError):
+    """A file a result recorded is missing, or several files could be it.
+
+    ``short`` names the file alone, for places too narrow for its path.
+    """
+
+    def __init__(self, reason: str, path: str | Path) -> None:
+        super().__init__(f"{reason}:\n{path}")
+        self.short = f"{reason}:\n{PureWindowsPath(path).name}"
 
 
-def stored_phonon_file(path: Path, project_root: Path) -> str:
+def stored_result_file(path: Path, project_root: Path) -> str:
     """Return the reference to store: project-relative with ``/``, or the external path."""
 
     if not path.is_relative_to(project_root):
@@ -40,7 +51,7 @@ def record_located_phonon_file(result: Result, path: Path, project_root: Path) -
     reference as external on purpose rather than left behind by a moved project.
     """
 
-    stored = stored_phonon_file(path, project_root)
+    stored = stored_result_file(path, project_root)
     result.data[PHONON_FILE_KEY] = stored
     if Path(stored).is_absolute() and stored not in result.output_files:
         result.output_files.append(stored)
@@ -93,26 +104,27 @@ def _in_another_project(path: Path, project_root: Path) -> bool:
     return any(_is_file(folder / "project.json") for folder in real_path.parents)
 
 
-def resolve_phonon_file(result: Result, project_root: Path) -> Path | None:
-    """Return the existing phonon file ``result`` refers to, or ``None`` when it records none.
+def resolve_result_file(result: Result, key: str, project_root: Path) -> Path | None:
+    """Return the existing file ``result`` records under ``key``, or ``None`` without one.
 
     A reference inside the project, or to an external file, is used as it is. An
     absolute reference is not followed when it ends in one of the result's own
     project-relative ``output_files``, or leads into another project: the project
-    moved, and the old folder may still be there. The file then comes from the
-    ``.phonon`` files of the same name among the result's own outputs, never from a
-    search of the project.
+    moved, and the old folder may still be there. The file then comes from the files
+    of the same name among the result's own outputs, never from a search of the
+    project.
 
-    Raises :class:`PhononFileNotFoundError` with a user-facing reason when no file,
+    Raises :class:`ResultFileNotFoundError` with a user-facing reason when no file,
     or more than one, fits.
     """
 
-    raw = result.data.get(PHONON_FILE_KEY) if isinstance(result.data, dict) else None
+    raw = result.data.get(key) if isinstance(result.data, dict) else None
     if not isinstance(raw, str) or not raw.strip():
         return None
     raw = raw.strip()
-    ambiguous = PhononFileNotFoundError(
-        f"More than one file in this project could be the phonon file:\n{raw}"
+    noun = _FILE_NOUNS[key]
+    ambiguous = ResultFileNotFoundError(
+        f"More than one file in this project could be the {noun}", raw
     )
     direct = [path for path in _local_paths(project_root, raw) if _is_file(path)]
     if len(direct) > 1:
@@ -155,6 +167,6 @@ def resolve_phonon_file(result: Result, project_root: Path) -> Path | None:
     if own:
         return own.pop()
     if stale and not ending:
-        raise PhononFileNotFoundError(f"The recorded phonon file is in another project:\n{raw}")
+        raise ResultFileNotFoundError(f"The recorded {noun} is in another project", raw)
     expected = _local_paths(project_root, ending[0])[-1] if ending else raw
-    raise PhononFileNotFoundError(f"Could not find phonon file:\n{expected}")
+    raise ResultFileNotFoundError(f"Could not find {noun}", expected)

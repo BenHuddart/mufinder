@@ -941,7 +941,9 @@ class TestEnergyBarriersControllerLifecycle:
         job, _result = _add_band(service, document, tmp_path / "gone.ts")
         definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
         controller.show_path("source-key")
-        assert view.cleared_previews[-1] == "siteA → siteB: the band file was not found"
+        assert view.cleared_previews[-1] == (
+            "siteA → siteB: Could not find NEB band file:\ngone.ts"
+        )
 
         (tmp_path / "gone.ts").write_text("not a band", encoding="utf-8")
         controller.show_path("source-key")
@@ -1463,8 +1465,8 @@ class TestEnergyBarriersControllerResultsAndSubmission:
         job = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
         run = CalculationRun(job_id=job.id)
 
-        output_dir = tmp_path / "job_out"
-        output_dir.mkdir()
+        output_dir = document.project_root / "files" / "energy_barriers_neb" / "barrier"
+        output_dir.mkdir(parents=True)
         ts_path = output_dir / "barrier.ts"
         ts_path.write_text(_NEB_TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -1484,7 +1486,7 @@ class TestEnergyBarriersControllerResultsAndSubmission:
         result = controller.build_result(job, completed_castep_result(), run, artifacts)
 
         payload = result.payload
-        assert payload["transition_state_file"] == str(ts_path)
+        assert payload["transition_state_file"] == "files/energy_barriers_neb/barrier/barrier.ts"
         assert payload["num_images"] == 7
         assert payload["image_labels"] == ["REA", "TST", "TST", "TST", "TST", "TST", "PRO"]
         assert payload["barrier_height_eV"] == pytest.approx(0.1214, abs=2e-3)
@@ -1506,13 +1508,20 @@ class TestEnergyBarriersControllerResultsAndSubmission:
         document = service.create_project(tmp_path / "eb.mufinder", "EB")
         job = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
         job.status = JobStatus.COMPLETED
-        ts_path = tmp_path / "barrier.ts"
+        # A result of a project moved from Windows, read through its own output.
+        relative = "files/energy_barriers_neb/barrier/barrier.ts"
+        ts_path = document.project_root / relative
+        ts_path.parent.mkdir(parents=True)
         ts_path.write_text(_NEB_TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
         run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
         result = _Result(
             calculation_run_id=run.id,
             result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
-            data={"num_images": 7, "transition_state_file": str(ts_path)},
+            data={
+                "num_images": 7,
+                "transition_state_file": "C:\\work\\eb.mufinder\\" + relative.replace("/", "\\"),
+            },
+            output_files=[relative],
         )
         run.result_id = result.id
         document.runs[run.id] = run

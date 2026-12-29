@@ -150,6 +150,7 @@ from mufinder.services.project_summary import (
     muon_relaxation_job_for_row,
     muon_relaxation_row_jobs,
 )
+from mufinder.services.result_files import BAND_FILE_KEY, resolve_result_file
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     energy_barrier_mutable_source_lists,
@@ -5531,17 +5532,9 @@ def promote_neb_peak_to_transition_state(
     if parsed_images is None and ts_path is not None:
         parsed_images = parse_transition_state_file(ts_path).images
     if parsed_images is None and isinstance(result.data, Mapping):
-        for key_name in ("transition_state_file", "ts_file_path", "ts_path"):
-            raw_path = result.data.get(key_name)
-            if isinstance(raw_path, str) and raw_path.strip():
-                candidate_path = Path(raw_path.strip())
-                if not candidate_path.is_file() and (
-                    not candidate_path.is_absolute() and document.project_root is not None
-                ):
-                    candidate_path = document.project_root / candidate_path
-                if candidate_path.is_file():
-                    parsed_images = parse_transition_state_file(candidate_path).images
-                    break
+        band_path = resolve_result_file(result, BAND_FILE_KEY, document.project_root)
+        if band_path is not None:
+            parsed_images = parse_transition_state_file(band_path).images
     if parsed_images is None:
         raise ValueError(
             "Cannot promote an NEB peak from a scalar-only result without parsed `.ts` structures."

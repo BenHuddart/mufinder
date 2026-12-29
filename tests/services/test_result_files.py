@@ -1,4 +1,4 @@
-"""Tests for finding the ``.phonon`` file a quantum-phonon result refers to."""
+"""Tests for finding the file a completed result refers to."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ import shutil
 import pytest
 
 from mufinder.domain.models import Result
-from mufinder.services.phonon_files import (
-    PhononFileNotFoundError,
+from mufinder.services.result_files import (
+    BAND_FILE_KEY,
+    PHONON_FILE_KEY,
+    ResultFileNotFoundError,
     record_located_phonon_file,
-    resolve_phonon_file,
-    stored_phonon_file,
+    resolve_result_file,
+    stored_result_file,
 )
 from mufinder.services.project_service import ProjectService
 
@@ -28,7 +30,11 @@ def _write(path: Path) -> Path:
 
 
 def _result(raw: object, *outputs: str) -> Result:
-    return Result(data={"phonon_file": raw}, output_files=list(outputs))
+    return Result(data={PHONON_FILE_KEY: raw}, output_files=list(outputs))
+
+
+def _resolve(result: Result, root: Path) -> Path | None:
+    return resolve_result_file(result, PHONON_FILE_KEY, root)
 
 
 @pytest.fixture
@@ -52,12 +58,30 @@ def root(tmp_path: Path) -> Path:
 def test_references_written_on_either_platform_resolve(root: Path, raw: str, output: str) -> None:
     expected = _write(root / RELATIVE)
     _write(root / "files/quantum_corrections/another/example.phonon")
-    assert resolve_phonon_file(_result(raw, "files/example.castep", output), root) == expected
+    assert _resolve(_result(raw, "files/example.castep", output), root) == expected
+
+
+def test_each_key_reads_its_own_file_and_names_it(root: Path) -> None:
+    band = "files/energy_barriers_neb/hop/hop_farm001.ts"
+    result = Result(
+        data={
+            PHONON_FILE_KEY: rf"C:\work\{WINDOWS_RELATIVE}",
+            BAND_FILE_KEY: "C:\\work\\" + band.replace("/", "\\"),
+        },
+        output_files=[RELATIVE, band],
+    )
+    expected = _write(root / band)
+    assert resolve_result_file(result, BAND_FILE_KEY, root) == expected
+    with pytest.raises(ResultFileNotFoundError, match="Could not find phonon file"):
+        _resolve(result, root)
+    expected.unlink()
+    with pytest.raises(ResultFileNotFoundError, match="Could not find NEB band file"):
+        resolve_result_file(result, BAND_FILE_KEY, root)
 
 
 def test_a_result_without_a_reference_resolves_to_none(root: Path) -> None:
-    assert resolve_phonon_file(_result(""), root) is None
-    assert resolve_phonon_file(Result(), root) is None
+    assert _resolve(_result(""), root) is None
+    assert _resolve(Result(), root) is None
 
 
 def test_a_relocated_saved_project_ignores_the_old_folder(tmp_path: Path) -> None:
@@ -66,7 +90,7 @@ def test_a_relocated_saved_project_ignores_the_old_folder(tmp_path: Path) -> Non
     old_file = _write(document.project_root / RELATIVE)
     listed = _result(str(old_file), RELATIVE)
     unlisted = _result(str(old_file))
-    portable = _result(stored_phonon_file(old_file, document.project_root))
+    portable = _result(stored_result_file(old_file, document.project_root))
     for result in (listed, unlisted, portable):
         document.results[result.id] = result
     service.save_project(document)
@@ -76,14 +100,14 @@ def test_a_relocated_saved_project_ignores_the_old_folder(tmp_path: Path) -> Non
     moved = service.load_project(new_root)
     assert portable.data["phonon_file"] == RELATIVE
     for result in (listed, portable):
-        assert resolve_phonon_file(moved.results[result.id], new_root) == new_root / RELATIVE
-    with pytest.raises(PhononFileNotFoundError, match="in another project"):
-        resolve_phonon_file(moved.results[unlisted.id], new_root)
+        assert _resolve(moved.results[result.id], new_root) == new_root / RELATIVE
+    with pytest.raises(ResultFileNotFoundError, match="in another project"):
+        _resolve(moved.results[unlisted.id], new_root)
 
     (new_root / RELATIVE).unlink()
     for result in (listed, portable):
-        with pytest.raises(PhononFileNotFoundError, match="Could not find phonon file"):
-            resolve_phonon_file(moved.results[result.id], new_root)
+        with pytest.raises(ResultFileNotFoundError, match="Could not find phonon file"):
+            _resolve(moved.results[result.id], new_root)
 
 
 @pytest.mark.parametrize(
@@ -104,29 +128,29 @@ def test_unproven_and_escaping_references_are_missing(
     _write(root / RELATIVE)
     _write(root / "files/quantum_corrections/other/other.phonon")
     _write(root.parent / "outside" / "example.phonon")
-    with pytest.raises(PhononFileNotFoundError, match="Could not find phonon file"):
-        resolve_phonon_file(_result(raw, *outputs), root)
+    with pytest.raises(ResultFileNotFoundError, match="Could not find phonon file"):
+        _resolve(_result(raw, *outputs), root)
 
 
 def test_two_listed_files_of_the_same_name_are_ambiguous(root: Path) -> None:
     other = "files/quantum_corrections/other/example.phonon"
     expected = _write(root / RELATIVE)
     _write(root / other)
-    with pytest.raises(PhononFileNotFoundError, match="More than one file"):
-        resolve_phonon_file(_result(r"C:\work\example.phonon", RELATIVE, other), root)
+    with pytest.raises(ResultFileNotFoundError, match="More than one file"):
+        _resolve(_result(r"C:\work\example.phonon", RELATIVE, other), root)
     # The one that spells the end of the reference is the one it was written for.
     raw = rf"C:\work\{WINDOWS_RELATIVE}"
-    assert resolve_phonon_file(_result(raw, RELATIVE, other), root) == expected
+    assert _resolve(_result(raw, RELATIVE, other), root) == expected
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Backslashes in POSIX names")
 def test_a_literal_backslash_name_competes_with_nested_folders(root: Path) -> None:
     literal = _write(root / WINDOWS_RELATIVE)
-    assert resolve_phonon_file(_result(WINDOWS_RELATIVE), root) == literal
+    assert _resolve(_result(WINDOWS_RELATIVE), root) == literal
     _write(root / RELATIVE)
-    with pytest.raises(PhononFileNotFoundError, match="More than one file"):
-        resolve_phonon_file(_result(WINDOWS_RELATIVE), root)
-    assert resolve_phonon_file(_result(stored_phonon_file(literal, root)), root) == literal
+    with pytest.raises(ResultFileNotFoundError, match="More than one file"):
+        _resolve(_result(WINDOWS_RELATIVE), root)
+    assert _resolve(_result(stored_result_file(literal, root)), root) == literal
 
 
 def test_a_linked_job_folder_is_followed_unless_it_is_another_projects(
@@ -137,19 +161,19 @@ def test_a_linked_job_folder_is_followed_unless_it_is_another_projects(
     link = (root / RELATIVE).parent
     link.parent.mkdir(parents=True)
     link.symlink_to(scratch, target_is_directory=True)
-    assert resolve_phonon_file(_result(raw, RELATIVE), root) == root / RELATIVE
+    assert _resolve(_result(raw, RELATIVE), root) == root / RELATIVE
 
     (scratch / "project.json").touch()
-    with pytest.raises(PhononFileNotFoundError):
-        resolve_phonon_file(_result(raw, RELATIVE), root)
+    with pytest.raises(ResultFileNotFoundError):
+        _resolve(_result(raw, RELATIVE), root)
 
 
 def test_external_references_are_kept(root: Path) -> None:
     external = _write(root.parent / "archive" / "example.phonon")
     _write(root / RELATIVE)
-    stored = stored_phonon_file(external, root)
+    stored = stored_result_file(external, root)
     assert stored == str(external)
-    assert resolve_phonon_file(_result(stored, RELATIVE), root) == external
+    assert _resolve(_result(stored, RELATIVE), root) == external
 
 
 def test_a_located_file_resolves_even_in_another_project(root: Path) -> None:
@@ -158,9 +182,9 @@ def test_a_located_file_resolves_even_in_another_project(root: Path) -> None:
     record_located_phonon_file(result, inside, root)
     assert result.data["phonon_file"] == "files/kept/example.phonon"
     assert result.output_files == [RELATIVE]
-    assert resolve_phonon_file(result, root) == inside
+    assert _resolve(result, root) == inside
 
     elsewhere = _write(root.parent / "Other.mufinder" / RELATIVE)
     (root.parent / "Other.mufinder" / "project.json").touch()
     record_located_phonon_file(result, elsewhere, root)
-    assert resolve_phonon_file(result, root) == elsewhere
+    assert _resolve(result, root) == elsewhere

@@ -58,10 +58,11 @@ Compatibility ledger
        project-relative directory. Native external absolute paths stay native.
      - Retain while projects with native separators are supported. Reading
        and saving alone leave the recorded spelling unchanged.
-   * - Quantum-phonon ``Result.data["phonon_file"]``
-     - ``mufinder.services.phonon_files``
+   * - ``Result.data["phonon_file"]`` (quantum phonon) and
+       ``Result.data["transition_state_file"]`` (NEB)
+     - ``mufinder.services.result_files``
      - Absolute and native-separator references resolve through the result's
-       own ``.phonon`` entries in ``output_files``. An absolute path into
+       own entries of the same file name in ``output_files``. An absolute path into
        another project is not followed unless ``output_files`` lists that
        same path. Reading does not rewrite the reference.
      - Retain while projects with absolute references or native separators

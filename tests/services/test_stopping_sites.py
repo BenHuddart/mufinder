@@ -3988,6 +3988,16 @@ class TestStoppingSitesTransitionStatesAndPromotion:
         promoted_rel = promote_neb_peak_to_transition_state(doc, rel_result.id, label="ts_rel")
         assert promoted_rel.grouping.get("ts_origin") == "neb_peak"
         assert UUID(str(promoted_rel.grouping["seed_structure_id"])) in doc.structures
+
+        # 3. A path into the project's earlier folder, read through the result's own output.
+        relative = rel_result.data["transition_state_file"]
+        rel_result.output_files = [relative]
+        rel_result.data["transition_state_file"] = "C:\\work\\" + relative.replace("/", "\\")
+        promoted_moved = promote_neb_peak_to_transition_state(doc, rel_result.id, label="ts_moved")
+        assert promoted_moved.grouping.get("ts_origin") == "neb_peak"
+        (rel_dir / "neb_path.ts").unlink()
+        with pytest.raises(ValueError, match="Could not find NEB band file"):
+            promote_neb_peak_to_transition_state(doc, rel_result.id, label="ts_gone")
         assert reconcile_stopping_sites(doc) == set()
 
     def test_neb_set_definition_saddle_links_tracked_by_usage_retention_and_reclassification(

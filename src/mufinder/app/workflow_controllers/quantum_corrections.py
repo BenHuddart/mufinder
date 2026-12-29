@@ -90,13 +90,13 @@ from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.muon_hessians import MuonHessianSubmission
 from mufinder.services.job_results import parse_numeric
-from mufinder.services.phonon_files import (
+from mufinder.services.result_files import (
     PHONON_FILE_KEY,
-    PhononFileNotFoundError,
+    ResultFileNotFoundError,
     phonon_matches_result,
     record_located_phonon_file,
-    resolve_phonon_file,
-    stored_phonon_file,
+    resolve_result_file,
+    stored_result_file,
 )
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.quantum_results import (
@@ -1387,14 +1387,16 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         The name is the site's and charge state's (see :meth:`site_title`), or the
         job's label for a result whose site is gone. Raises ``ValueError`` with a
         user-facing reason when the result names no phonon file, or
-        :class:`~mufinder.services.phonon_files.PhononFileNotFoundError` when
-        :func:`~mufinder.services.phonon_files.resolve_phonon_file` cannot tell
+        :class:`~mufinder.services.result_files.ResultFileNotFoundError` when
+        :func:`~mufinder.services.result_files.resolve_result_file` cannot tell
         which file it is.
         """
 
         document = self._context.document()
         phonon_path = (
-            resolve_phonon_file(result, document.project_root) if document is not None else None
+            resolve_result_file(result, PHONON_FILE_KEY, document.project_root)
+            if document is not None
+            else None
         )
         if document is None or phonon_path is None:
             raise ValueError("The completed result does not reference a phonon file.")
@@ -1505,7 +1507,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         try:
             try:
                 phonon_path, title = self.phonon_analysis_input(result)
-            except PhononFileNotFoundError as exc:
+            except ResultFileNotFoundError as exc:
                 if not self._locate_phonon_file(result, str(exc)):
                     return
                 phonon_path, title = self.phonon_analysis_input(result)
@@ -2705,7 +2707,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             **source_provenance,
             "phonon_scope": phonon_scope,
             PHONON_FILE_KEY: (
-                stored_phonon_file(phonon_path, self._context.document().project_root)
+                stored_result_file(phonon_path, self._context.document().project_root)
                 if phonon_path is not None
                 else ""
             ),
