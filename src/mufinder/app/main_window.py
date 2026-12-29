@@ -1894,7 +1894,7 @@ class MainWindow(QMainWindow):
             handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
             handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
             show_page=lambda route: self.show_page(route),
-            show_warning=lambda title, text: QMessageBox.warning(self, title, text),
+            get_open_file_name=self._file_dialogs.get_open_file_name,
             dialog_parent=lambda: self,
         )
 

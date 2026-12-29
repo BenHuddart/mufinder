@@ -3903,11 +3903,18 @@ class TestEnergyBarriersControllerSaddlesAndHessians:
         document, _definition, _source, output_root = _seed_energy_barriers_document(
             service, tmp_path
         )
-        phonon_file = tmp_path / "aligned.phonon"
+        # A result of a project moved from Windows, read through its own output.
+        relative = "files/quantum_corrections/aligned/aligned.phonon"
+        phonon_file = document.project_root / relative
+        phonon_file.parent.mkdir(parents=True)
         phonon_file.write_text(_ALIGNED_PHONON_TEXT, encoding="utf-8")
-        ts_record, _j, _s, _p = _seed_relaxed_transition_state(
+        ts_record, _j, _s, phonon_result = _seed_relaxed_transition_state(
             service, document, name="Aligned TS", phonon_zpe_eV=0.40, phonon_file=phonon_file
         )
+        phonon_result.data["phonon_file"] = "C:\\work\\Demo.mufinder\\" + relative.replace(
+            "/", "\\"
+        )
+        phonon_result.output_files = [relative]
         controller = _neb_controller(service, document, output_root)
         assert controller.set_path_saddle(["source-key"], ts_record.id) is True
 

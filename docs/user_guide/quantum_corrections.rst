@@ -653,6 +653,13 @@ and ``Muon coupling``; it opens on ``Phonon modes`` and computes ``Muon coupling
 the first time it is shown. Each muon mode's width ``Δx`` is in the page's
 ``Widths (Å)`` column.
 
+A project keeps its analyses when it moves to another folder, computer or
+operating system. If the ``.phonon`` file is missing, or several files could be
+the one, MuFinder says so and offers ``Locate file…``. The file you pick is
+recorded with the result, unless its Gamma-point frequencies differ from the
+result's: it then belongs to another run and is refused. A file picked outside
+the project stays where it is and does not move with the project.
+
 .. figure:: ../_generated/screenshots/n2_phonon_modes.webp
    :alt: The Phonon Modes tab of the phonon analysis window for the alpha-N2
          site, scrolled to the highest modes: the N2 stretches up to

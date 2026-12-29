@@ -167,6 +167,7 @@ from mufinder.services.muon_hessians import (
     MuonHessianLine,
     MuonHessianSubmission,
 )
+from mufinder.services.phonon_files import PhononFileNotFoundError, resolve_phonon_file
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.site_relaxations import (
     integer_supercell_matrix,
@@ -1990,7 +1991,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         if phonon is None:
             self._deps.show_warning(
                 "Nudge off ridge unavailable",
-                f"Could not read the phonon file for '{record.name}'.",
+                f"Could not read the phonon file for '{record.name}'. "
+                "Use Open modes to see why or to locate the file.",
             )
             return None
         imag_vectors, imag_freqs = _imaginary_muon_modes(phonon)
@@ -5559,19 +5561,12 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _parsed_phonon_for_result(
         self, document: ProjectDocument, result: Result
     ) -> PhononCalculation | None:
-        if not isinstance(result.data, Mapping):
-            return None
-        raw_path = result.data.get("phonon_file")
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            return None
-        phonon_path = Path(raw_path.strip())
-        if not phonon_path.is_absolute() and document.project_root is not None:
-            phonon_path = document.project_root / phonon_path
-        if not phonon_path.is_file():
-            return None
         try:
+            phonon_path = resolve_phonon_file(result, document.project_root)
+            if phonon_path is None:
+                return None
             stat = phonon_path.stat()
-        except OSError:
+        except (OSError, PhononFileNotFoundError):
             return None
         cache_key = (str(phonon_path), stat.st_mtime_ns, stat.st_size)
         cached = self._phonon_cache.get(cache_key)

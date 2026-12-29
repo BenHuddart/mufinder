@@ -1413,6 +1413,16 @@ method may be defined by two of these modules, and a pinned count may only fall.
        native claim for the same output when both jobs resolve to the same
        existing relaxation folder, charge and seed. A literal backslash file,
        a link or an ambiguous directory prevents that additional match.
+   * - ``mufinder.services.phonon_files``
+     - The ``.phonon`` file of a completed quantum-phonon result.
+       ``stored_phonon_file`` writes the reference (project-relative with
+       forward slashes, or the external path) and ``resolve_phonon_file`` is
+       the one reader, for the phonon analysis window and ``Energy Barriers``.
+       A reference left by a moved project resolves only to a file of the same
+       name among the result's own ``output_files``; anything else raises
+       ``PhononFileNotFoundError`` with the reason.
+       ``record_located_phonon_file`` stores a file the user picked, after
+       ``phonon_matches_result`` has compared its Gamma frequencies.
    * - ``mufinder.services.job_file_cleanup``
      - Cleaning up jobs' files and records when rows are removed, and a job's
        output when it starts again

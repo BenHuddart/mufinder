@@ -90,6 +90,14 @@ from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.muon_hessians import MuonHessianSubmission
 from mufinder.services.job_results import parse_numeric
+from mufinder.services.phonon_files import (
+    PHONON_FILE_KEY,
+    PhononFileNotFoundError,
+    phonon_matches_result,
+    record_located_phonon_file,
+    resolve_phonon_file,
+    stored_phonon_file,
+)
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.quantum_results import (
     PHONON_SCOPE_FULL_CELL,
@@ -152,6 +160,7 @@ from mufinder.science.quantum_phonons import (
     PhononParseError,
     muon_mass_warning,
     muon_zpe,
+    parse_phonon_path,
     w1_entanglement_witness,
 )
 from mufinder.workflow import StructureBridgeError, structure_to_spec
@@ -547,8 +556,9 @@ class QuantumCorrectionsDeps:
 
     The host-mismatch handlers ask whether to switch the active host (shared
     with every host-guarded workflow), ``show_page`` opens a navigator route,
-    and ``show_warning`` says why an analysis window cannot open. Everything
-    else the controller reads from the shared
+    and ``get_open_file_name`` is the window's
+    :meth:`~mufinder.app.file_dialogs.RememberedFileDialogs.get_open_file_name`.
+    Everything else the controller reads from the shared
     :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`
     or the service layer.
     """
@@ -556,7 +566,7 @@ class QuantumCorrectionsDeps:
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
     show_page: Callable[[str], object]
-    show_warning: Callable[[str, str], object]
+    get_open_file_name: Callable[[str, str, str], tuple[str, str]]
     dialog_parent: Callable[[], object] | None = None
 
 
@@ -1376,35 +1386,71 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
         The name is the site's and charge state's (see :meth:`site_title`), or the
         job's label for a result whose site is gone. Raises ``ValueError`` with a
-        user-facing reason when the result names no phonon file or the file is
-        gone. A relative path is read from the project root.
+        user-facing reason when the result names no phonon file, or
+        :class:`~mufinder.services.phonon_files.PhononFileNotFoundError` when
+        :func:`~mufinder.services.phonon_files.resolve_phonon_file` cannot tell
+        which file it is.
         """
 
         document = self._context.document()
-        phonon_file = result.data.get("phonon_file") if isinstance(result.data, dict) else None
-        if not isinstance(phonon_file, str) or not phonon_file.strip():
+        phonon_path = (
+            resolve_phonon_file(result, document.project_root) if document is not None else None
+        )
+        if document is None or phonon_path is None:
             raise ValueError("The completed result does not reference a phonon file.")
-        phonon_path = Path(phonon_file)
-        if not phonon_path.is_absolute() and document is not None:
-            phonon_path = document.project_root / phonon_path
-        if not phonon_path.exists():
-            raise ValueError(f"Could not find phonon file:\n{phonon_path}")
         title = "Quantum phonon"
-        if document is not None:
-            run = run_for_result(document, result)
-            job = (
-                document.jobs.get(run.job_id)
-                if run is not None and run.job_id is not None
-                else None
+        run = run_for_result(document, result)
+        job = document.jobs.get(run.job_id) if run is not None and run.job_id is not None else None
+        if job is not None:
+            _definition, key = self.definition_and_key_for_job(job)
+            title = (
+                (self.site_title(key) if key is not None else "")
+                or job.label.strip()
+                or "Quantum phonon"
             )
-            if job is not None:
-                _definition, key = self.definition_and_key_for_job(job)
-                title = (
-                    (self.site_title(key) if key is not None else "")
-                    or job.label.strip()
-                    or "Quantum phonon"
-                )
         return phonon_path, title
+
+    def _locate_phonon_file(self, result: Result, reason: str) -> bool:
+        """Ask for the phonon file ``result`` lost and record it; return whether it was.
+
+        A file whose Gamma frequencies are not the result's belongs to another run
+        and is refused.
+        """
+
+        answer = workflow_table_utils.confirm_choice(
+            self.dialog_parent(),
+            "Phonon file not found",
+            reason,
+            [("locate", "Locate file…"), ("cancel", "Cancel")],
+            default="locate",
+            escape="cancel",
+        )
+        if answer != "locate":
+            return False
+        chosen, _selected_filter = self._deps.get_open_file_name(
+            "Locate phonon file",
+            "CASTEP phonon files (*.phonon);;All files (*)",
+            "locate_phonon_file",
+        )
+        document = self._context.document()
+        if not chosen or document is None or document.results.get(result.id) is not result:
+            return False
+        try:
+            matches = phonon_matches_result(parse_phonon_path(chosen), result)
+        except (OSError, ValueError) as exc:
+            self._context.show_warning("Phonon analysis unavailable", str(exc))
+            return False
+        if not matches:
+            self._context.show_warning(
+                "Phonon analysis unavailable",
+                f"This file is from another run; its frequencies differ from the result's:\n{chosen}",
+            )
+            return False
+        record_located_phonon_file(result, Path(chosen), document.project_root)
+        self._context.persist_ui_state(
+            failure_message="Phonon file was located, but autosave failed."
+        )
+        return True
 
     def _analysis_site_context(
         self, result: Result
@@ -1457,7 +1503,12 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             existing.deleteLater()
 
         try:
-            phonon_path, title = self.phonon_analysis_input(result)
+            try:
+                phonon_path, title = self.phonon_analysis_input(result)
+            except PhononFileNotFoundError as exc:
+                if not self._locate_phonon_file(result, str(exc)):
+                    return
+                phonon_path, title = self.phonon_analysis_input(result)
             host, relaxed_site, charge_state, mark, note = self._analysis_site_context(result)
             dialog = QuantumPhononAnalysisDialog(
                 phonon_path=str(phonon_path),
@@ -1471,10 +1522,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 parent=self.dialog_parent(),
             )
         except (ValueError, PhononParseError) as exc:
-            self._deps.show_warning("Phonon analysis unavailable", str(exc))
+            self._context.show_warning("Phonon analysis unavailable", str(exc))
             return
         except Exception as exc:  # noqa: BLE001
-            self._deps.show_warning(
+            self._context.show_warning(
                 "Phonon analysis unavailable", f"Could not open the analysis window: {exc}"
             )
             return
@@ -2653,7 +2704,11 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         payload: dict[str, object] = {
             **source_provenance,
             "phonon_scope": phonon_scope,
-            "phonon_file": str(phonon_path) if phonon_path is not None else "",
+            PHONON_FILE_KEY: (
+                stored_phonon_file(phonon_path, self._context.document().project_root)
+                if phonon_path is not None
+                else ""
+            ),
             "gamma_only": len(phonon.qpoints) == 1 and phonon.qpoints[0].is_gamma,
             "phonon_mode_eigenvalues_cm": [
                 float(value) for value in phonon.gamma_point().frequencies_cm

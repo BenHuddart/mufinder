@@ -14,20 +14,27 @@ import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QWidget
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, Result, Structure
+from mufinder.app import workflow_table_utils
 from mufinder.app.quantum_corrections_widget import QuantumCorrectionsWidget
 from mufinder.domain.constants import MUON_MASS_AMU
-from mufinder.science.quantum_phonons import NO_REAL_FREQUENCY_ALONG_AXIS, mode_width_angstrom
+from mufinder.science.quantum_phonons import (
+    NO_REAL_FREQUENCY_ALONG_AXIS,
+    mode_width_angstrom,
+    parse_phonon_path,
+)
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_findings import record_job_finding
 from mufinder.services.job_paths import job_output_directory
@@ -101,7 +108,7 @@ def _stub_quantum_deps(**overrides) -> QuantumCorrectionsDeps:
         handle_structure_host_mismatch=lambda _mismatch: True,
         handle_site_host_mismatch=lambda _mismatch: True,
         show_page=lambda _route: None,
-        show_warning=lambda _title, _text: None,
+        get_open_file_name=lambda *_args: ("", ""),
     )
     base.update(overrides)
     return QuantumCorrectionsDeps(**base)
@@ -926,8 +933,8 @@ class TestQuantumCorrectionsRankingDisplayAndParsing:
         job = _quantum_job(service, document, "quantum_phonon_s", QUANTUM_PHONON_CALC_TYPE)
         run = CalculationRun(job_id=job.id)
 
-        output_dir = tmp_path / "job_out"
-        output_dir.mkdir()
+        output_dir = document.project_root / "files" / "quantum_corrections" / "quantum_s"
+        output_dir.mkdir(parents=True)
         phonon_path = output_dir / "quantum_s.phonon"
         phonon_path.write_text(_QUANTUM_PHONON_TEXT, encoding="utf-8")
 
@@ -947,7 +954,7 @@ class TestQuantumCorrectionsRankingDisplayAndParsing:
         result = controller.build_result(job, completed_castep_result(), run, artifacts)
 
         payload = result.payload
-        assert payload["phonon_file"] == str(phonon_path)
+        assert payload["phonon_file"] == "files/quantum_corrections/quantum_s/quantum_s.phonon"
         assert payload["gamma_only"] is True
         assert payload["phonon_mode_eigenvalues_cm"] == [
             100.0,
@@ -2595,7 +2602,7 @@ class TestQuantumCorrectionsEditingLegacyAndAnalysis:
             service,
             document,
             output_root,
-            deps=_stub_quantum_deps(show_warning=lambda title, text: infos.append((title, text))),
+            window=SimpleNamespace(show_warning=lambda title, text: infos.append((title, text))),
         )
 
         controller.open_analysis("not-a-uuid")
@@ -2606,6 +2613,76 @@ class TestQuantumCorrectionsEditingLegacyAndAnalysis:
         assert [title for title, _text in infos] == ["Phonon analysis unavailable"] * 2
         assert "does not reference a phonon file" in infos[0][1]
         assert controller.analysis_dialog(broken.id) is None
+
+    def test_a_moved_projects_analysis_opens_and_a_lost_file_can_be_located(
+        self, qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service = ProjectService()
+        document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+        key = next(iter(candidates))
+        job = _bind_phonon(service, document, definition, key, status=JobStatus.COMPLETED)
+        relative = "files/quantum_corrections/example/example.phonon"
+        phonon_path = document.project_root / relative
+        phonon_path.parent.mkdir(parents=True, exist_ok=True)
+        phonon_path.write_text(_QUANTUM_PHONON_TEXT, encoding="utf-8")
+        frequencies = parse_phonon_path(phonon_path).gamma_point().frequencies_cm
+        result = _store_phonon_result(
+            document,
+            job,
+            {
+                "phonon_file": "C:\\work\\Demo.mufinder\\" + relative.replace("/", "\\"),
+                "phonon_mode_eigenvalues_cm": list(frequencies),
+            },
+        )
+        result.output_files = [relative]
+        other_run = tmp_path / "other.phonon"
+        other_run.write_text(_QUANTUM_PHONON_TEXT.replace("400.0", "401.0"), encoding="utf-8")
+        located = output_root / "renamed" / "example.phonon"
+        chosen: list[str] = []
+        questions: list[str] = []
+        warnings: list[str] = []
+        persisted: list[str] = []
+        monkeypatch.setattr(
+            workflow_table_utils,
+            "confirm_choice",
+            lambda _parent, _title, text, *_args, **_kwargs: questions.append(text) or "locate",
+        )
+        parent = QWidget()
+        controller = _quantum_document_controller(
+            service,
+            document,
+            output_root,
+            persisted=persisted,
+            window=SimpleNamespace(show_warning=lambda _title, text: warnings.append(text)),
+            deps=_stub_quantum_deps(get_open_file_name=lambda *_args: (chosen.pop(0), "")),
+        )
+        monkeypatch.setattr(controller, "dialog_parent", lambda: parent)
+
+        controller.open_analysis(str(result.id))
+        assert controller.analysis_dialog(result.id) is not None
+        assert (questions, warnings, persisted) == ([], [], [])
+        controller.close_dialogs()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+        located.parent.mkdir()
+        phonon_path.rename(located)
+        # Cancelled in the file dialog, then a file of another run: nothing is recorded.
+        chosen[:] = ["", str(other_run)]
+        controller.open_analysis(str(result.id))
+        controller.open_analysis(str(result.id))
+        assert all(str(phonon_path) in question for question in questions)
+        assert len(questions) == 2
+        assert "from another run" in warnings.pop()
+        assert result.data["phonon_file"].startswith("C:")
+        assert controller.analysis_dialog(result.id) is None
+
+        chosen[:] = [str(located)]
+        controller.open_analysis(str(result.id))
+        assert result.data["phonon_file"] == "files/quantum_corrections/renamed/example.phonon"
+        assert persisted == ["Phonon file was located, but autosave failed."]
+        assert controller.analysis_dialog(result.id) is not None
+        assert warnings == []
+        controller.close_dialogs()
 
     def test_quantum_controller_validate_artifacts_checks_phonon_jobs_only(
         self, tmp_path: Path
