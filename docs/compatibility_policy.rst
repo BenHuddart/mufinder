@@ -2466,12 +2466,16 @@ retired criteria: the examiner keeps its thresholds and plot data, drops its
 results and recommendation, and says so in an ``Earlier analysis`` row. Old overview snapshots render as before; their
 ``method`` is ignored. No shim or migration is needed for UI state.
 
-The function below was removed without a deprecation period because nothing in
-MuFinder called it. It was in the API reference, last in 0.9.0, and was not
-persisted, so projects need no migration.
+The helpers below were removed without a deprecation period because nothing in
+MuFinder called them. They were last in 0.9.0, only the first was in the API
+reference, and none was persisted, so projects need no migration.
 
 - ``magnetic_structure_has_components``
   (``mufinder.services.project_summary``): no replacement.
+- ``PinnedSourceSelection.site_names_by_key`` and
+  ``PinnedSourceSelection.site_labels_by_key``
+  (``mufinder.services.muon_sites_summary``): call ``relaxed_site_names`` in the
+  same module, which names each site by its stopping-site record.
 
 The setting below was removed without a deprecation period, because nothing
 read it and it has no replacement.
