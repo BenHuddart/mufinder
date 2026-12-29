@@ -3,14 +3,27 @@ Persisted Data Reference
 
 This page describes saved names whose meaning is not obvious from the code:
 what each one records, how a project without it reads, and what limits a change
-to it. Every name here is current. None is a compatibility shim, so none has an
-expiry condition; shims are in the ledger in :doc:`/compatibility_policy`.
+to it. Every name here is current. Aliases and retired names are in the ledger
+in :doc:`/compatibility_policy`.
 
-Renaming or removing a name on this page needs a saved-project schema version
-bump whose migration rewrites it (see *Saved-project schema migrations* in
-:doc:`/compatibility_policy`). Settings in ``QSettings`` have no schema version:
-a renamed setting needs a read of the old name instead. A *Constraint* below
-says what else a change must respect.
+Some entries also describe a fallback: how a project that lacks the name is
+read, or what loading repairs in a project an older build saved. A fallback
+stays while such projects may be opened. A schema migration that writes the
+name into every project can retire it.
+
+How a name can be renamed or removed depends on where it is stored:
+
+- A name in the project manifest, an entity file or ``ui_state`` needs a
+  saved-project schema version bump whose migration rewrites it (see
+  *Saved-project schema migrations* in :doc:`/compatibility_policy`).
+- A value in provenance is never rewritten, so its readers keep accepting every
+  name a record was written with.
+- The recovery journal is read before any migration runs and has its own
+  ``journal_version``.
+- A setting in ``QSettings`` has no schema version, so a renamed setting needs a
+  read of the old name.
+
+A *Constraint* below says what else a change must respect.
 
 Project files and settings
 --------------------------
@@ -135,8 +148,10 @@ Dismissal time
 
 Persisted dismissal timestamp for ended jobs hidden from the
 dashboard via the Dismiss action. The job record, its runs, results,
-and provenance remain in the project; only dashboard visibility
-changes, and nothing else reads the stamp. Every change of state
+and provenance remain in the project; only what the dashboard shows
+changes. The dashboard reads the stamp to hide the job and to show how
+long ago it was dismissed. Loading also reads it, as one of the times
+that date a job file saved without ``created_at``. Every change of state
 clears it. Optional with a ``None`` default, so older projects load
 unchanged and are fully visible.
 

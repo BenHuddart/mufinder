@@ -109,7 +109,8 @@ Persistence requirements:
   save leaves the file being written with its earlier content
 - saved supercell assets are persisted as ``Structure`` entities with
   ``properties.supercell_asset`` metadata rather than as a separate entity type
-- persisted names and compatibility shims follow :doc:`/compatibility_policy`
+- current persisted names follow :doc:`/persisted_data`, and compatibility shims
+  follow :doc:`/compatibility_policy`
 
 Domain model
 ------------

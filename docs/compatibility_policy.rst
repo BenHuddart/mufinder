@@ -6,11 +6,12 @@ shims so older projects, tests, and user workflows continue to load while the
 workflow model evolves. New aliases should be added only when they protect a
 saved-project migration path or a documented public import path.
 
-An entry belongs in the ledger below when there is code to retire: an alias, a
-read of an older form, or a repair on load. Each says when that code can go. A
-persisted name that is current, with nothing to retire, is described in
-:doc:`/persisted_data` instead. An entry that covers both stays in the ledger
-until its shim retires.
+The ledger below covers aliases, retired names that MuFinder still reads, and
+stored names that it ignores. Each entry says when its code can go, or that
+nothing reads the name. A persisted name that is current is described in
+:doc:`/persisted_data`, together with any fallback for projects that lack it. An
+entry that covers a current name and a retired form of it stays in the ledger
+until the retired form goes.
 
 Regression-test lifecycle
 -------------------------
@@ -1550,13 +1551,14 @@ their per-file atomic-write behaviour.
 A schema bump adds ``PROJECT_SCHEMA_VERSION + 1``, one entry in
 ``_MIGRATIONS`` keyed by the version it upgrades from, a row in the table
 above, and a fixture project saved at the old version under
-``tests/fixtures/projects/`` that loads, round-trips and reloads.
+``tests/fixtures/projects/`` that loads, round-trips and reloads. Check both the
+ledger and :doc:`/persisted_data` for reads that the new step can retire.
 
 Rules for new shims
 -------------------
 
 - Every new compatibility alias should have a row in this ledger.
-- A new persisted name with no older form to read goes in :doc:`/persisted_data`
+- A new persisted name that replaces no older one goes in :doc:`/persisted_data`
   when its meaning or its limits are not obvious from the code.
 - Project-file shims must state the schema version or migration event that can
   remove them.
@@ -2180,7 +2182,6 @@ tests and documentation scripts imported them from there.
   ``MagneticComponentTable``: ``mufinder.app.magnetic_component_dialogs``.
 - ``MagneticTextureDialog``, ``MagneticTexturePreview`` and
   ``CornerHelpGroupBox``: ``mufinder.app.magnetic_texture_dialog``.
-- ``MuonSiteSelectionDialog``: ``mufinder.app.magnetic_site_dialog``.
 - ``MagneticFieldDistributionDialog``:
   ``mufinder.app.magnetic_field_distribution_dialog``.
 - ``demag_sample_summary`` and the ``DEMAG_VOXEL_GRID_OPTION``,
