@@ -144,12 +144,11 @@ def resolve_phonon_file(result: Result, project_root: Path) -> Path | None:
         if not ending and not _in_another_project(native, project_root):
             return native
 
-    real_root = resolved_path(project_root)
     own = {
         path
         for name in ending or relative
         for path in _local_paths(project_root, name)
-        if _is_file(path) and resolved_path(path).is_relative_to(real_root)
+        if _is_file(path) and not _in_another_project(path, project_root)
     }
     if len(own) > 1:
         raise ambiguous

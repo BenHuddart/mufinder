@@ -129,12 +129,19 @@ def test_a_literal_backslash_name_competes_with_nested_folders(root: Path) -> No
     assert resolve_phonon_file(_result(stored_phonon_file(literal, root)), root) == literal
 
 
-def test_a_link_out_of_the_project_is_not_a_recovered_output(root: Path, file_symlinks) -> None:
-    outside = _write(root.parent / "outside.phonon")
-    (root / RELATIVE).parent.mkdir(parents=True)
-    (root / RELATIVE).symlink_to(outside)
+def test_a_linked_job_folder_is_followed_unless_it_is_another_projects(
+    root: Path, folder_symlinks
+) -> None:
+    raw = rf"C:\work\{WINDOWS_RELATIVE}"
+    scratch = _write(root.parent / "scratch" / "example.phonon").parent
+    link = (root / RELATIVE).parent
+    link.parent.mkdir(parents=True)
+    link.symlink_to(scratch, target_is_directory=True)
+    assert resolve_phonon_file(_result(raw, RELATIVE), root) == root / RELATIVE
+
+    (scratch / "project.json").touch()
     with pytest.raises(PhononFileNotFoundError):
-        resolve_phonon_file(_result(rf"C:\work\{WINDOWS_RELATIVE}", RELATIVE), root)
+        resolve_phonon_file(_result(raw, RELATIVE), root)
 
 
 def test_external_references_are_kept(root: Path) -> None:
