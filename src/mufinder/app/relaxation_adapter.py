@@ -435,30 +435,6 @@ def _build_muon_structure_from_base(
     )
 
 
-def _build_muon_structure(
-    host_structure: Structure,
-    *,
-    label: str,
-    site_id: object,
-    initial_fractional_position: tuple[float, float, float],
-    charge_state: str,
-    supercell_matrix: SupercellMatrix | None,
-) -> tuple[Structure, Structure]:
-    """Return ``(base_supercell, muon_structure)`` with ``H:mu`` appended last."""
-
-    base, host_spins = _base_structure_for_muon_row(host_structure, supercell_matrix)
-    muon_structure = _build_muon_structure_from_base(
-        base,
-        host_spins,
-        label=label,
-        site_id=site_id,
-        initial_fractional_position=initial_fractional_position,
-        charge_state=charge_state,
-        supercell_matrix=supercell_matrix,
-    )
-    return base, muon_structure
-
-
 _pair_seed_host_ions_to_base = pair_seed_host_ions_to_base
 
 

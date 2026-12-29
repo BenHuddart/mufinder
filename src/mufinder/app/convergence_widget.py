@@ -305,7 +305,3 @@ class CutoffConvergenceWidget(SweepConvergenceWidget):
             merged.update(overrides_by_cutoff.get(cutoff, {}))
             advanced_names = set(shared_advanced).union(override_advanced.get(cutoff, set()))
             self._set_parameter_values(cutoff, merged, advanced_names)
-
-
-# Public import alias with no in-repo caller; see docs/compatibility_policy.rst.
-ConvergenceWidget = CutoffConvergenceWidget

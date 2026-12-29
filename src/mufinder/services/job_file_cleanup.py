@@ -986,16 +986,6 @@ class JobFileCleanup:
             OutputDirectories(document) if document is not None else None,
         )
 
-    def claimed_folder_names(self, parent: Path, *, together: Collection[UUID] = ()) -> set[str]:
-        """Return child folder names under ``parent`` claimed by jobs outside ``together``.
-
-        Uses :meth:`_folders_in_use` whether or not a folder is currently on
-        disk, so planning a new job under ``parent`` avoids every seed name
-        that :meth:`jobs_in_another_jobs_folder` would refuse.
-        """
-
-        return self.snapshot_folder_ownership().claimed_names(parent, together=together)
-
     def jobs_in_another_jobs_folder(
         self, jobs: Sequence[Job], *, together: Callable[[Job], Collection[UUID]]
     ) -> list[Job]:

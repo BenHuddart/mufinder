@@ -2060,8 +2060,7 @@ class WorkflowJobController:
         """Split jobs into ``(group, extra-submit-kwargs)`` tuples.
 
         Default: one group, no extras. Workflows that submit heterogeneous
-        job sets (e.g. muon relaxation charge-state groups, or quantum jobs
-        that pass ``task_farming_for_job``) override this later.
+        job sets (e.g. muon relaxation charge-state groups) override this.
         """
 
         return [(jobs, {})]

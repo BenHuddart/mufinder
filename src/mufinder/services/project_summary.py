@@ -414,16 +414,6 @@ def magnetic_fields_complete(document: ProjectDocument) -> bool:
     )
 
 
-def magnetic_structure_has_components(magnetic_structure: object) -> bool:
-    if not isinstance(magnetic_structure, Mapping):
-        return False
-    components = magnetic_structure.get("components")
-    if isinstance(components, list):
-        return any(isinstance(component, dict) for component in components)
-    moments = magnetic_structure.get("moments")
-    return isinstance(moments, list) and bool(moments)
-
-
 def _is_polarisation_simulation(result: Result) -> bool:
     if result.result_type != MUON_POLARISATION_RESULT_TYPE or not isinstance(result.data, Mapping):
         return False

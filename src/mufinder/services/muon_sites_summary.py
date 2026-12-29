@@ -721,24 +721,6 @@ class PinnedSourceSelection:
     def labels_by_key(self) -> dict[str, str]:
         return {source.candidate.key: source.pinned.label for source in self.sources}
 
-    def site_labels_by_key(self) -> dict[str, str]:
-        return {source.candidate.key: source.pinned.site_label for source in self.sources}
-
-    def site_names_by_key(
-        self, candidates: Sequence[QuantumSourceCandidate], *, hop: bool = False
-    ) -> dict[str, str]:
-        """Return each candidate's :func:`relaxed_site_name`, pinned or not.
-
-        ``hop`` names the pinned sites as a hop does (``"4a · site 2"``), as
-        Energy Barriers shows them.
-        """
-
-        pinned = self.site_labels_by_key() if hop else self.labels_by_key()
-        return {
-            candidate.key: relaxed_site_name(candidate, pinned.get(candidate.key, ""))
-            for candidate in candidates
-        }
-
 
 def relaxed_site_name(candidate: QuantumSourceCandidate, summary_name: str = "") -> str:
     """Return the name a relaxed site has without a stopping-site record.

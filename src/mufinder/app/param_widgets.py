@@ -422,9 +422,6 @@ class HubbardUParamEditor(ParamEditorBase):
             raise TypeError(f"{self.spec.name} editor expects a BlockSection or None.")
         self._refresh_summary()
 
-    def set_species_options(self, species_options: Sequence[str]) -> None:
-        self._species_options = tuple(species_options)
-
     def _open_dialog(self) -> None:
         dialog = HubbardUDialog(
             initial_value=self._value,

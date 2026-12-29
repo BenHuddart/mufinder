@@ -705,14 +705,6 @@ Compatibility ledger
        sweep's job; removing the sweep does the same for each of its rows.
      - Read-side fallback. Keep while projects with such definitions may be
        loaded.
-   * - ``ConvergenceWidget``
-     - ``mufinder.app.convergence_widget``
-     - Import alias for ``CutoffConvergenceWidget``, also exported from
-       ``mufinder.app``, kept for external imports. No in-repo code or test
-       imports it; one test checks that it still resolves. Not persisted.
-     - Public import alias. Keep for one minor release (through 0.6.x) or until
-       the next major release, whichever comes first; then drop the alias and
-       its ``mufinder.app`` export.
    * - ``imported`` / ``import_batch_id`` row fields
      - ``MuonRelaxationRow`` / muon-relaxation definition ``configuration``
      - Mark a relaxation row ingested from a calculation performed outside
@@ -1391,17 +1383,6 @@ Compatibility ledger
        ``converged_cutoff`` when ``converged_value`` is absent.
      - Keep until the next saved-project schema version bump, whose migration
        can rename the key to ``converged_value``.
-   * - ``task_farming_for_job`` / ``retrieve_flags_for_job`` keywords
-     - ``JobExecutionController.submit_local_jobs``
-     - The two-callback form of ``retrieval_for_job``: one callback returns
-       ``(task_farming_enabled, num_farms)`` and the other a mapping of
-       ``retrieve_*`` flags. They are read only when ``retrieval_for_job`` is
-       ``None`` and are combined into one
-       ``mufinder.services.job_artifacts.RetrievalFlags``. The application
-       passes ``retrieval_for_job``. Not persisted.
-     - Public keyword alias. Keep for one minor release (through 0.6.x); then
-       move the remaining test callers to ``retrieval_for_job`` and drop both
-       keywords.
    * - ``lattice_frac_to_cart`` / ``lattice_cart_to_frac``
      - ``mufinder.science.site_generation``
      - Public names for the scalar conversions that live in
@@ -1433,23 +1414,6 @@ Compatibility ledger
        labels it ``Explicit sum radius (Å)``.
      - Current project data, not deprecated. Rename only with a schema
        migration.
-   * - ``structure_to_atoms``
-     - ``mufinder.science.nuclear_relaxation``
-     - Thin wrapper over ``mufinder.science.ase_bridge.structure_to_ase_atoms``
-       that keeps the muon-skipping default, sanitised symbols, recorded
-       species labels and ``NuclearRelaxationError``. Imported by the nuclear
-       relaxation tests. Not persisted.
-     - Public helper alias. Keep for one minor release (through 0.6.x); then
-       move the tests to ``structure_to_ase_atoms`` and make the wrapper
-       private.
-   * - ``ClusterConfig``
-     - ``mufinder.cluster_setup``
-     - Re-export of ``mufinder.domain.cluster.ClusterConfig``, so the cluster
-       record carries no Qt dependency into ``mufinder.services``. MuFinder
-       code imports it from the domain module. Not persisted: the ``QSettings``
-       keys that ``cluster_setup`` reads and writes are unchanged.
-     - Public import alias. Keep for one minor release (through 0.6.x); then
-       drop the re-export and its ``__all__`` entry.
    * - ``parse_formatted_density`` / ``parse_castep_pseudopotentials``
      - ``mufinder.science.uep``
      - Thin wrappers over the ``mufinder.castep_io.charge_density`` readers
@@ -2309,6 +2273,13 @@ migration; code that imported one switches to the replacement named.
   ``sweep_definition_has_context`` to compare a sweep's cell.
 - ``ConvergenceWorkflow`` (``mufinder.workflow.convergence``, re-exported from
   ``mufinder.workflow``): call ``expand_convergence_sweep_jobs``.
+- ``ConvergenceWidget`` (``mufinder.app.convergence_widget``, re-exported from
+  ``mufinder.app``): use ``CutoffConvergenceWidget``.
+- ``ClusterConfig`` in ``mufinder.cluster_setup``: import it from
+  ``mufinder.domain.cluster``.
+- ``task_farming_for_job`` and ``retrieve_flags_for_job`` of
+  ``JobExecutionController.submit_local_jobs``: pass ``retrieval_for_job``, which
+  returns a job's ``mufinder.services.job_artifacts.RetrievalFlags``.
 - ``MuonSiteWorkflow`` (``mufinder.workflow.muon_site``, re-exported from
   ``mufinder.workflow``): call ``expand_muon_site_jobs``.
 - ``build_convergence_workflow`` (``mufinder.app.convergence_adapter``,
@@ -2494,6 +2465,13 @@ stored as ``results_rows``), and overview snapshots no longer write
 retired criteria: the examiner keeps its thresholds and plot data, drops its
 results and recommendation, and says so in an ``Earlier analysis`` row. Old overview snapshots render as before; their
 ``method`` is ignored. No shim or migration is needed for UI state.
+
+The function below was removed without a deprecation period because nothing in
+MuFinder called it. It was in the API reference, last in 0.9.0, and was not
+persisted, so projects need no migration.
+
+- ``magnetic_structure_has_components``
+  (``mufinder.services.project_summary``): no replacement.
 
 The setting below was removed without a deprecation period, because nothing
 read it and it has no replacement.

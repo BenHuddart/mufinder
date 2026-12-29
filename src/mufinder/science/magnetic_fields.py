@@ -4453,20 +4453,6 @@ def _resolve_sites_and_distortions(
     return by_site, distortions
 
 
-def _site_distortions(
-    structure: Structure,
-    muon_sites: Sequence[MuonSite | Sequence[float]],
-    distorted_structures: Sequence[Structure | None] | None,
-    options: MagneticFieldOptions,
-) -> list[MuonDistortion | None]:
-    """Return one distortion pairing (or ``None``) per expanded muon position."""
-
-    _by_site, distortions = _resolve_sites_and_distortions(
-        structure, muon_sites, distorted_structures, options
-    )
-    return distortions
-
-
 def _resolve_magnetic_ion_indices(
     structure: Structure,
     *,

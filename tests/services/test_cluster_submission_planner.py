@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pytest
 
-from mufinder.cluster_setup import ClusterConfig
+from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.models import Job
 from mufinder.services.cluster_security import invalid_remote_job_labels
 from mufinder.services.cluster_submission_planner import (

@@ -875,10 +875,6 @@ class RowTableWidget(QWidget):
         self._supercells.update_kpoint_message(int(row_id), message)
         self._emit_state()
 
-    def clear_kpoint_message(self) -> None:
-        self._kpoint_message.hide()
-        self._kpoint_message.setText("")
-
     # -- Row lookup ------------------------------------------------------------
 
     def _row_id_at(self, row: int, *, table: QTableWidget | None = None) -> int | None:

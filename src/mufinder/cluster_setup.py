@@ -9,8 +9,6 @@ from typing import Iterable
 
 from PySide6.QtCore import QSettings
 
-# ``ClusterConfig`` lives in ``mufinder.domain.cluster``; this module re-exports
-# it as a public import alias (see docs/compatibility_policy.rst).
 from mufinder.domain.cluster import (
     DEFAULT_CASTEP_EXECUTABLE as _DEFAULT_CASTEP_EXECUTABLE,
     DEFAULT_KEYWORD_EXECUTION_MODE as _DEFAULT_KEYWORD_EXECUTION_MODE,
@@ -28,7 +26,6 @@ __all__ = [
     "CLUSTER_PROPERTY_FIELDS",
     "USER_SETTING_FIELDS",
     "BuiltinProfileDifference",
-    "ClusterConfig",
     "ClusterQueue",
     "builtin_cluster",
     "builtin_profile_differences",

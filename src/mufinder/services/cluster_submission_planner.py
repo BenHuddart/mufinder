@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
 
-from mufinder.cluster_setup import ClusterConfig
+from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.services.cluster_security import same_credential_target

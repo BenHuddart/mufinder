@@ -461,8 +461,6 @@ class JobExecutionController:
         mpirun_path: str,
         eligible_statuses: set[JobStatus] | None = None,
         retrieval_for_job: Callable[[Job], RetrievalFlags] | None = None,
-        task_farming_for_job: Callable[[Job], tuple[bool, int | None]] | None = None,
-        retrieve_flags_for_job: Callable[[Job], Mapping[str, bool]] | None = None,
     ) -> SubmissionOutcome:
         """Submit eligible jobs to the local runner and create tracked runs.
 
@@ -471,11 +469,6 @@ class JobExecutionController:
         cluster path. The local runner uses them to find farmed outputs and to
         parse the secondary outputs once, on completion. Without it every job
         is submitted with default (all-off) flags.
-
-        ``task_farming_for_job`` (``(enabled, num_farms)``) and
-        ``retrieve_flags_for_job`` (a mapping of ``retrieve_*`` flags) are the
-        compatibility form of ``retrieval_for_job``, used only when it is
-        ``None``; see :doc:`/compatibility_policy`.
         """
 
         document = self._document_getter()
@@ -497,12 +490,9 @@ class JobExecutionController:
                 missing_paths.append(job.label)
                 continue
             seed_name = self._job_seed_name(job)
-            if retrieval_for_job is not None:
-                retrieval = retrieval_for_job(job)
-            else:
-                retrieval = _legacy_retrieval_flags(
-                    job, task_farming_for_job, retrieve_flags_for_job
-                )
+            retrieval = (
+                retrieval_for_job(job) if retrieval_for_job is not None else RetrievalFlags()
+            )
 
             try:
                 job.execution_target = "local"
@@ -1868,25 +1858,3 @@ def _check_outcome(job: Job) -> str:
         return "stopped"
     label = failure_reason_label(job.end_reason)
     return f"failed ({label})" if label else "failed"
-
-
-def _legacy_retrieval_flags(
-    job: Job,
-    task_farming_for_job: Callable[[Job], tuple[bool, int | None]] | None,
-    retrieve_flags_for_job: Callable[[Job], Mapping[str, bool]] | None,
-) -> RetrievalFlags:
-    """Build ``RetrievalFlags`` from the compatibility form of ``submit_local_jobs``."""
-
-    task_farming_enabled, num_farms = (
-        task_farming_for_job(job) if task_farming_for_job is not None else (False, None)
-    )
-    flags = retrieve_flags_for_job(job) if retrieve_flags_for_job is not None else {}
-    return RetrievalFlags(
-        retrieve_den_fmt=bool(flags.get("retrieve_den_fmt", False)),
-        retrieve_out_cell=bool(flags.get("retrieve_out_cell", False)),
-        retrieve_phonon=bool(flags.get("retrieve_phonon", False)),
-        retrieve_ts=bool(flags.get("retrieve_ts", False)),
-        retrieve_magres=bool(flags.get("retrieve_magres", False)),
-        task_farming_enabled=task_farming_enabled,
-        num_farms=num_farms,
-    )

@@ -53,14 +53,3 @@ def add_hyperfine_handoff_result(
     )
     document.results[result.id] = result
     return result
-
-
-def hyperfine_selected_site(relaxation_job_id: str) -> dict[str, object]:
-    """Return a Magnetic Fields ``selected_muon_site`` dict linked to ``relaxation_job_id``."""
-
-    return {
-        "source": "relaxation_clustering",
-        "label": "Analysis cluster 1",
-        "fractional_position": [0.25, 0.25, 0.25],
-        "properties": {"cluster": {"representative_job_id": relaxation_job_id}},
-    }

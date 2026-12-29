@@ -151,9 +151,6 @@ class SubmissionHarness:
     def emit_local_failed(self, job_id: UUID, message: str) -> None:
         self.local_runner.job_failed.emit(job_id, message)
 
-    def emit_local_cancelled(self, job_id: UUID) -> None:
-        self.local_runner.job_cancelled.emit(job_id)
-
     def emit_local_finished(self, job_id: UUID, parsed: CastepResult) -> None:
         self.local_runner.job_finished.emit(job_id, parsed, ParsedJobArtifacts())
 
@@ -176,9 +173,6 @@ class SubmissionHarness:
             **fields,
         )
         self.cluster_runner.job_checked.emit(job_id, evidence)
-
-    def emit_cluster_cancelled(self, job_id: UUID) -> None:
-        self.cluster_runner.job_cancelled.emit(job_id)
 
     # -- result materialization convenience ------------------------------
     def record_result(self, job: Job, *, result_type: str, data: dict[str, object]) -> Result:

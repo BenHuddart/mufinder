@@ -300,23 +300,6 @@ def test_local_submission_fails_the_job_when_the_runner_raises(tmp_path: Path) -
     assert document.provenance[-1].action == "job_failed"
 
 
-def test_local_submission_forwards_task_farming_to_the_runner(tmp_path: Path) -> None:
-    service, document = _document(tmp_path)
-    job = make_job("task-farm", service=service, document=document)
-    runner = FakeLocalRunner()
-    controller = _controller(
-        document=document, service=service, local_runner=runner, output_dir=tmp_path
-    )
-
-    outcome = _submit_local(
-        controller, [job], num_cores=4, task_farming_for_job=lambda _job: (True, 3)
-    )
-
-    assert outcome.submitted_count == 1
-    assert runner.submitted[0]["task_farming_enabled"] is True
-    assert runner.submitted[0]["num_farms"] == 3
-
-
 def _cluster_submission(job, output_dir: Path) -> ClusterJobSubmission:
     return ClusterJobSubmission(
         job=job,
