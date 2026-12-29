@@ -58,4 +58,4 @@ rather than padding them.
 - `make docs` — clean
 - `make lint` — clean (ruff check and ruff format --check)
 - Docs updated alongside behaviour (the change is incomplete otherwise)
-- `docs/compatibility_policy.rst` checked for any renamed/removed persisted name
+- `docs/compatibility_policy.rst` and `docs/persisted_data.rst` checked for any renamed/removed persisted name

@@ -15,7 +15,8 @@ corrections and energy barriers, with local/cluster jobs tracked in a job dashbo
 | Package layers, shared homes, controller contract | `docs/architecture.rst` |
 | Commands, CI gates, release steps | `docs/quality_and_automation.rst` |
 | Job states and transitions | `docs/job_lifecycle.rst` |
-| Persisted names, aliases, migrations | `docs/compatibility_policy.rst` |
+| Aliases, shims, migrations | `docs/compatibility_policy.rst` |
+| Current persisted names and their limits | `docs/persisted_data.rst` |
 | Product requirements | `docs/project_specification.rst` |
 | CASTEP keyword catalog discovery and generation | `docs/castep_keyword_catalog.rst` |
 | k-point spacing and grid round-trip rules | `docs/castep/kpoint_spacing_convention.rst` |
@@ -34,7 +35,8 @@ corrections and energy barriers, with local/cluster jobs tracked in a job dashbo
    changes. Only approved autonomous batches may omit local `make test`. Require full CI on the current PR head before merging.
 5. Open a PR into `main` with a Conventional Commits title (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`).
    Write the body from `.github/PULL_REQUEST_TEMPLATE.md`; `gh pr create --body` does not apply it.
-6. Before renaming or removing persisted fields, aliases or public helpers, read `docs/compatibility_policy.rst` and add a ledger entry.
+6. Before renaming or removing persisted fields, aliases or public helpers, read `docs/compatibility_policy.rst` and
+   `docs/persisted_data.rst`, and add a ledger entry.
 
 ## Package layers
 

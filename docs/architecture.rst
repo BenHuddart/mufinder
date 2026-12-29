@@ -3621,7 +3621,7 @@ Controller summary
        no ``on_selected``, so the editor opens to manage saved supercells only.
        ``add_sweep`` stores a ``New sweep…`` on the cell its dialog chose.
        ``restore_view`` moves a jobless sweep on show to the cell
-       ``pending_sweep_cell`` returns (see the compatibility ledger).
+       ``pending_sweep_cell`` returns (see :doc:`/persisted_data`).
 
        ``configure`` stores the configuration a Run sends. It checks it by
        expanding it on the stage's resolved cell, without creating jobs or
@@ -4655,8 +4655,8 @@ and save retries replay a pending journal before decoding or consulting cached
 hashes. Replay writes target values directly, writes the manifest last, and
 removes the journal after success, so an interruption cannot repeat a migration's
 unit conversion. Cache changes from a migrating save are published only after
-the full snapshot succeeds. The recovery format and failure handling are defined
-in :doc:`/compatibility_policy`.
+the full snapshot succeeds. The recovery format is defined in
+:doc:`/persisted_data` and the failure handling in :doc:`/compatibility_policy`.
 
 Saving is split between autosave and manual save:
 
