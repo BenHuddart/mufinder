@@ -154,7 +154,7 @@ from mufinder.science.quantum_phonons import (
     muon_zpe,
     w1_entanglement_witness,
 )
-from mufinder.workflow import StructureBridgeError, render_job, structure_to_spec
+from mufinder.workflow import StructureBridgeError, structure_to_spec
 from mufinder.workflow.quantum import (
     QUANTUM_PHONON_CALC_TYPE,
     QUANTUM_PHONON_METHOD,
@@ -443,17 +443,6 @@ def _legacy_method_value(value: object) -> str:
 
     text = str(value).strip()
     return _LEGACY_METHOD_TO_CASTEP.get(text.lower(), text.upper())
-
-
-def _write_job_directory(job_spec: JobSpec, output_root: Path, *, seed_name: str) -> Path:
-    """Write a phonon job's ``.cell`` / ``.param`` into its seed directory."""
-
-    job_dir = output_root / seed_name
-    job_dir.mkdir(parents=True, exist_ok=True)
-    cell_text, param_text = render_job(job_spec)
-    (job_dir / f"{seed_name}.cell").write_text(cell_text, encoding="utf-8", newline="\n")
-    (job_dir / f"{seed_name}.param").write_text(param_text, encoding="utf-8", newline="\n")
-    return job_dir
 
 
 def _fresh_seed_name(seed_name: str, *, output_root: Path, taken: set[str]) -> str:

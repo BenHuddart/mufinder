@@ -756,8 +756,7 @@ class TestNebTaskFarming:
             castep_executable="/bin/castep",
             mpirun_path="/bin/mpirun",
             eligible_statuses={JobStatus.DEFINED},
-            task_farming_for_job=jobs_harness._jobs._task_farming_for_job,
-            retrieve_flags_for_job=jobs_harness._jobs._cluster_retrieve_flags,
+            retrieval_for_job=jobs_harness._jobs.retrieval_flags_for_job,
         )
 
         assert len(submit_calls) == 1

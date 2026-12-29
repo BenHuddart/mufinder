@@ -1246,8 +1246,8 @@ def calculate_distortion_correction(
 def structure_to_atoms(structure: Structure, *, skip_muon: bool = True) -> Atoms:
     """Convert a MuFinder structure to ASE Atoms with sanitized element labels.
 
-    Compatibility wrapper over :func:`mufinder.science.ase_bridge.structure_to_ase_atoms`
-    that keeps this module's muon-skipping default and error type.
+    Calls :func:`mufinder.science.ase_bridge.structure_to_ase_atoms` with this
+    module's muon-skipping default and error type.
     """
 
     atoms = structure_to_ase_atoms(

@@ -998,22 +998,6 @@ class MagneticFieldRowPatch:
                         skipped_measured = True
         return kwargs, skipped_measured
 
-    def update_kwargs(self) -> dict[str, Any]:
-        """Return unconditional keyword arguments for single-row callers without per-row merging."""
-
-        kwargs: dict[str, Any] = {}
-        for field_name in self.changed_fields:
-            if field_name == "measured_magnetization":
-                if self.measured_magnetization is not None:
-                    kwargs[field_name] = self.measured_magnetization
-                elif all(comp is not None for comp in self.measured_magnetization_components):
-                    x, y, z = self.measured_magnetization_components
-                    assert x is not None and y is not None and z is not None
-                    kwargs[field_name] = (float(x), float(y), float(z))
-            else:
-                kwargs[field_name] = getattr(self, field_name)
-        return kwargs
-
 
 @dataclass(frozen=True, slots=True)
 class MagneticFieldConfigurePatchOutcome:

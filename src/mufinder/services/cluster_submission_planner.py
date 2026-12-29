@@ -36,8 +36,8 @@ A directory any job in the batch submits into as-is (a continuation) is
 *protected*: it is never deleted, whatever the
 overwrite decision of another job whose target collides with it.
 
-Layering: this lives in ``mufinder.services`` and imports ``domain``,
-``cluster_setup`` and sibling services only; it holds no widgets.
+Layering: this lives in ``mufinder.services`` and imports ``domain``
+and sibling services only; it holds no widgets.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
 
-from mufinder.cluster_setup import ClusterConfig
+from mufinder.domain.cluster import ClusterConfig
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.services.cluster_security import same_credential_target

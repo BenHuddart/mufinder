@@ -1446,7 +1446,7 @@ method may be defined by two of these modules, and a pinned count may only fall.
        alike. Every workflow controller reaches it as
        ``WorkflowControllerContext.job_file_cleanup``: ``WorkflowJobController.plan_new_job``
        gives a new job a free name when another job uses or claims its folder
-       (``claimed_folder_names``, including bound jobs whose folder is absent on
+       (``snapshot_folder_ownership``, including bound jobs whose folder is absent on
        disk), and
        ``collect_row_writes`` rewrites an existing job only where
        ``job_may_write_folder`` allows, leaving the files alone otherwise. A
