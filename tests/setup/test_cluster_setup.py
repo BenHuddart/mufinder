@@ -7,7 +7,6 @@ import json
 
 import pytest
 
-import mufinder.cluster_setup as cluster_setup_module
 from mufinder.cluster_setup import (
     CLUSTER_PROPERTY_FIELDS,
     USER_SETTING_FIELDS,
