@@ -942,7 +942,7 @@ class TestEnergyBarriersControllerLifecycle:
         definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
         controller.show_path("source-key")
         assert view.cleared_previews[-1] == (
-            f"siteA → siteB: Could not find NEB band file:\n{tmp_path / 'gone.ts'}"
+            "siteA → siteB: Could not find NEB band file:\ngone.ts"
         )
 
         (tmp_path / "gone.ts").write_text("not a band", encoding="utf-8")

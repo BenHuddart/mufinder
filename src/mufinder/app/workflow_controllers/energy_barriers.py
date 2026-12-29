@@ -2746,7 +2746,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         try:
             ts_path = resolve_result_file(band.result, BAND_FILE_KEY, document.project_root)
         except ResultFileNotFoundError as exc:
-            view.clear_neb_preview(message=f"{hop}: {exc}")
+            view.clear_neb_preview(message=f"{hop}: {exc.short}")
             return ()
         if ts_path is None:
             view.clear_neb_preview(message=f"{hop}: the band file was not found")

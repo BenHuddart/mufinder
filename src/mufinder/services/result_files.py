@@ -24,7 +24,14 @@ _FILE_NOUNS = {PHONON_FILE_KEY: "phonon file", BAND_FILE_KEY: "NEB band file"}
 
 
 class ResultFileNotFoundError(ValueError):
-    """A file a result recorded is missing, or several files could be it."""
+    """A file a result recorded is missing, or several files could be it.
+
+    ``short`` names the file alone, for places too narrow for its path.
+    """
+
+    def __init__(self, reason: str, path: str | Path) -> None:
+        super().__init__(f"{reason}:\n{path}")
+        self.short = f"{reason}:\n{PureWindowsPath(path).name}"
 
 
 def stored_result_file(path: Path, project_root: Path) -> str:
@@ -117,7 +124,7 @@ def resolve_result_file(result: Result, key: str, project_root: Path) -> Path | 
     raw = raw.strip()
     noun = _FILE_NOUNS[key]
     ambiguous = ResultFileNotFoundError(
-        f"More than one file in this project could be the {noun}:\n{raw}"
+        f"More than one file in this project could be the {noun}", raw
     )
     direct = [path for path in _local_paths(project_root, raw) if _is_file(path)]
     if len(direct) > 1:
@@ -160,6 +167,6 @@ def resolve_result_file(result: Result, key: str, project_root: Path) -> Path | 
     if own:
         return own.pop()
     if stale and not ending:
-        raise ResultFileNotFoundError(f"The recorded {noun} is in another project:\n{raw}")
+        raise ResultFileNotFoundError(f"The recorded {noun} is in another project", raw)
     expected = _local_paths(project_root, ending[0])[-1] if ending else raw
-    raise ResultFileNotFoundError(f"Could not find {noun}:\n{expected}")
+    raise ResultFileNotFoundError(f"Could not find {noun}", expected)

@@ -1304,7 +1304,7 @@ Bohr and Hartree/Bohr); the parser converts every image to eV, Å and eV/Å on r
 so the viewer shows each image's cell and atoms at the same scale as every other
 structure in the project. The band stays readable when the project moves to another
 folder, computer or operating system. When its file is missing, or several files
-could be it, the viewer says which file it looked for.
+could be it, the viewer says so and names the file.
 
 ``Pop out`` moves the structure viewer into its own resizable window,
 ``Energy Barriers - Structure viewer``, while it
