@@ -191,10 +191,14 @@ def test_evaluate_hessian_saddle_verdict_covers_scope_stationarity_host_and_near
         assert not peak.is_confirmed_first_order_saddle
 
     # The force is judged against the tolerance the band converged to, either side of 0.05.
-    for force, tolerance, kind in (
-        (0.07, 0.08, "converged_neb_peak"),
-        (0.09, 0.08, "unrelaxed_estimate"),
-        (0.03, 0.02, "unrelaxed_estimate"),
+    # Its components are what CASTEP's NEB converges, so the magnitude decides only without them.
+    for force, vector, tolerance, kind in (
+        (0.07, None, 0.08, "converged_neb_peak"),
+        (0.09, None, 0.08, "unrelaxed_estimate"),
+        (0.03, None, 0.02, "unrelaxed_estimate"),
+        (0.113, [0.08, 0.08, 0.0], 0.1, "converged_neb_peak"),
+        (0.113, [0.0, -0.113, 0.0], 0.1, "unrelaxed_estimate"),
+        (0.113, [0.08, None, 0.0], 0.1, "unrelaxed_estimate"),
     ):
         judged = evaluate_hessian_saddle_verdict(
             {
@@ -203,10 +207,24 @@ def test_evaluate_hessian_saddle_verdict_covers_scope_stationarity_host_and_near
                 "source_converged_neb_peak": True,
                 "muon_zpe_modes": saddle_modes,
                 "unconstrained_muon_force_eV_per_A": force,
+                "unconstrained_muon_force_vector_eV_per_A": vector,
                 "geom_force_tol_eV_per_A": tolerance,
             }
         )
         assert judged.kind == kind
+        assert judged.unconstrained_muon_force_eV_per_A == force
+
+    # A relaxed transition state is still judged on the magnitude.
+    relaxed = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": saddle_modes,
+            "unconstrained_muon_force_eV_per_A": 0.113,
+            "unconstrained_muon_force_vector_eV_per_A": [0.08, 0.08, 0.0],
+            "geom_force_tol_eV_per_A": 0.1,
+        }
+    )
+    assert relaxed.kind is HessianVerdictKind.NON_STATIONARY_FORCE
 
     # 2. Relaxed muon-only subspace ignores frozen host zeros and labels subspace scope honestly.
     muon_only = evaluate_hessian_saddle_verdict(

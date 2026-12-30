@@ -355,9 +355,9 @@ unconstrained muon force ``|F_μ|`` (hover the row for the full diagnostic text)
 - ``1 imag (NEB peak)`` — one imaginary mode in the ``Muon only`` subspace at
   the climbing image of a converged NEB band. Check that the mode follows the
   reaction coordinate: a converged band alone does not confirm a first-order
-  saddle. A result whose muon force exceeds the force tolerance the band
-  converged to reads ``1 imag (unrelaxed estimate)`` instead; 0.05 eV/Å is used
-  when the saved peak records no tolerance.
+  saddle. A result in which a Cartesian component of the muon force exceeds the
+  force tolerance the band converged to reads ``1 imag (unrelaxed estimate)``
+  instead; 0.05 eV/Å is used when the saved peak records no tolerance.
 - ``0 imag ⚠`` — all probed muon modes are positive (local minimum rather than
   a transition state).
 - ``2 imag ⚠`` / ``3 imag ⚠`` — higher-order saddle or ridge; nudge along a

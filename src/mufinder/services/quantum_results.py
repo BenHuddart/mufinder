@@ -268,6 +268,28 @@ def _non_acoustic_host_frequencies(
     return tuple(sorted(host_optical)), acoustic_verified
 
 
+def _exceeds_neb_force_tolerance(
+    data: Mapping[str, object], force: float | None, tolerance: float
+) -> bool:
+    """Whether a NEB peak's muon force is over the band's tolerance, by CASTEP's NEB criterion.
+
+    CASTEP converges a band on its largest Cartesian force component, not on an
+    atom's force magnitude. ``force``, the magnitude, stands in when ``data``
+    holds no force vector; no component exceeds it.
+    """
+
+    vector = data.get("unconstrained_muon_force_vector_eV_per_A")
+    if isinstance(vector, (list, tuple)) and len(vector) == 3:
+        components = [
+            abs(value)
+            for component in vector
+            if (value := parse_numeric(component)) is not None and math.isfinite(value)
+        ]
+        if len(components) == 3:
+            return max(components) > tolerance
+    return force is not None and force > tolerance
+
+
 def evaluate_hessian_saddle_verdict(
     data: Mapping[str, object],
     *,
@@ -286,8 +308,9 @@ def evaluate_hessian_saddle_verdict(
       as a pre-screen estimate rather than a confirmed stationary saddle);
     - ``converged_neb_peak``: the same, evaluated at the climbing image of a
       converged NEB band (:data:`SOURCE_CONVERGED_NEB_PEAK_KEY`). A muon force
-      over the tolerance the band converged to (``force_tolerance_eV_per_A`` when
-      none is stored) keeps it ``unrelaxed_estimate``;
+      component over the tolerance the band converged to
+      (:data:`DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A` when none is stored) keeps it
+      ``unrelaxed_estimate``;
     - ``non_stationary_force``: unconstrained muon force ``|F_mu|`` exceeds
       ``force_tolerance_eV_per_A``;
     - ``near_zero_mode``: any probed mode has ``|nu| <= near_zero_threshold_cm``
@@ -419,9 +442,9 @@ def evaluate_hessian_saddle_verdict(
     frozen_flags = frozenset(flags)
 
     if unrelaxed:
-        neb_peak = (
-            bool(data.get(SOURCE_CONVERGED_NEB_PEAK_KEY)) and "non_stationary_force" not in flags
-        )
+        neb_peak = bool(
+            data.get(SOURCE_CONVERGED_NEB_PEAK_KEY)
+        ) and not _exceeds_neb_force_tolerance(data, force, force_tol)
         source = "NEB peak" if neb_peak else "unrelaxed estimate"
         one_unstable = False
         if muon_near_zero > 0 or host_near_zero > 0:

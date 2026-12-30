@@ -1258,8 +1258,8 @@ words.
   mode and that it follows the reaction coordinate.
 - **Pre-screen.** The count is a pre-screen, written in digits (``Pre-screen:
   1 unstable mode with the host fixed``), when the geometry is neither a
-  relaxation result nor a converged NEB peak, when its unconstrained muon force exceeds the tolerance,
-  or when no such force is recorded (a muon fixed at a position, a run that
+  relaxation result nor a converged NEB peak, when its unconstrained muon force
+  exceeds the tolerance, or when no such force is recorded (a muon fixed at a position, a run that
   did not converge, or one that does not record its constraint). Without its
   full spectrum, an unrelaxed full-cell result counts its muon modes alone
   (``Pre-screen: 2 unstable muon modes ⚠``); a relaxed one reads
@@ -1294,8 +1294,11 @@ unrelaxed transition state like one placed by hand. The file is read when the
 peak is saved, so a peak saved without it stays unrelaxed; saving the peak again
 once the file is there adds a second transition state, which is a converged NEB
 peak. The band's ``Force tolerance`` is recorded from the ``.param`` file in the
-same folder, when it gives one, and is what the Hessian's muon force is judged
-against. The Site catalogue shows ``Converged NEB peak``. Moving or nudging the
+same folder, when it gives one, and the largest Cartesian component of the
+Hessian's muon force is judged against it, as CASTEP judges a band by its
+largest force component. The two forces differ: the band converged on forces
+projected along it, while the Hessian run reports the physical force left on the
+muon. A relaxed transition state is judged on the magnitude ``|F_μ|``. The Site catalogue shows ``Converged NEB peak``. Moving or nudging the
 site makes it unrelaxed, and relaxing it makes it a relaxed transition state;
 a Hessian already run keeps the name of the geometry it ran on.
 

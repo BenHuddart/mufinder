@@ -682,7 +682,8 @@ Phonon source fingerprints and scope
   result keys (``phonon_scope``, ``source_relaxation_run_id``,
   ``source_geometry_fingerprint``, ``source_unrelaxed_transition_state``,
   ``source_converged_neb_peak``,
-  ``unconstrained_muon_force_eV_per_A``)
+  ``unconstrained_muon_force_eV_per_A``,
+  ``unconstrained_muon_force_vector_eV_per_A``)
 :Location: Quantum Corrections ``CalculationDefinition.parameters``;
   ``castep_quantum_phonon`` ``Result.data``;
   ``mufinder.services.source_candidates``;
@@ -697,7 +698,10 @@ rejects unrelaxed pre-screen results and mismatched geometry fingerprints
 once a transition state is relaxed or nudged. ``source_converged_neb_peak``
 is written beside ``source_unrelaxed_transition_state`` when the Hessian ran
 at a converged NEB peak, with ``geom_force_tol_eV_per_A`` holding the band's
-force tolerance when the site records one; a result without it reads as an unrelaxed estimate.
+force tolerance when the site records one; a result without it reads as an
+unrelaxed estimate. A NEB peak's force check uses the components of
+``unconstrained_muon_force_vector_eV_per_A``, or the magnitude when the result
+has no vector.
 
 Result file references
 ~~~~~~~~~~~~~~~~~~~~~~
