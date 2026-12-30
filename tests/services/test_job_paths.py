@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Project, Result
 from mufinder.services.job_paths import (
+    JobInputOwners,
     conflicting_relaxation_outputs,
     definition_output_directory,
     folder_seed_owners,
@@ -814,3 +816,31 @@ def test_free_job_seed_bounds_overlong_collision_suffixes(long_tmp_path: Path) -
 
 def test_job_output_files_returns_empty_for_overlong_seed_name(tmp_path: Path) -> None:
     assert job_output_files(tmp_path, tmp_path, "x" * 300) == []
+
+
+def test_job_input_owners_resolves_every_job_only_once(
+    document: ProjectDocument, tmp_path: Path
+) -> None:
+    older = make_job("older")
+    newer = make_job("newer", created_at=older.created_at + timedelta(days=1))
+    alone, homeless, bystander = make_job("alone"), make_job("homeless"), make_job("bystander")
+    folders = {older.id: "shared", newer.id: "shared", alone.id: "alone", bystander.id: "other"}
+    for job in (older, newer, alone, homeless, bystander):
+        document.jobs[job.id] = job
+    looked_up: list[str] = []
+
+    def folder(job: Job) -> Path | None:
+        looked_up.append(job.label)
+        return tmp_path / folders[job.id] if job.id in folders else None
+
+    owners = JobInputOwners(document, folder)
+    assert not looked_up
+    assert [owners.owns(job) for job in (older, newer, alone, homeless)] == [
+        False,
+        True,
+        True,
+        False,
+    ]
+    once = looked_up.count("bystander")
+    assert owners.owns(newer)
+    assert looked_up.count("bystander") == once > 0

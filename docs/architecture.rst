@@ -1402,8 +1402,10 @@ method may be defined by two of these modules, and a pinned count may only fall.
        ``folder_seed_owners`` maps each folder and seed (``normalized_dir_key``)
        to the newest job that wrote its inputs, so a reader of a job's
        ``.cell`` and ``.param`` (the relaxation controllers' recorded
-       parameters, the Site catalogue's ``Relaxed with``) knows whether they
-       are still that job's. ``conflicting_relaxation_outputs`` maps each
+       parameters, the Site catalogue's ``Relaxed with``, the Energy Barriers
+       comparisons) knows whether they are still that job's. ``JobInputOwners``
+       answers that for one read of the project with a single lookup; a table
+       rebuild shares one between its rows. ``conflicting_relaxation_outputs`` maps each
        multiply claimed ``.castep`` output among latest runs to the jobs
        excluded from relaxation analysis, the Muon Sites summary empty-card
        route and downstream relaxed-site eligibility
@@ -1702,8 +1704,11 @@ method may be defined by two of these modules, and a pinned count may only fall.
        barriers; and the completed pristine and muon relaxations offered to
        comparison and relaxation analysis, with what makes two relaxations'
        energies comparable (``relaxation_calculation_key``,
-       ``mixes_calculations``), the displacement-analysis reference options
-       and default selection (``pristine_displacement_reference_options``,
+       ``mixes_calculations``, ``compare_relaxation_comparability``, which
+       settles differently stored ``spin_polarized`` values from the runs' own
+       inputs through ``established_spin_polarization``), the
+       displacement-analysis reference options and default selection
+       (``pristine_displacement_reference_options``,
        ``default_displacement_reference_id``), and the newest completed
        pristine relaxation (``newest_completed_structure_id``).
    * - ``mufinder.services.zpe_ranking``

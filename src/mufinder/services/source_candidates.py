@@ -30,7 +30,11 @@ import numpy as np
 
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.castep_io.cell_parser import CellParseError, ParsedCell, parse_cell_file
-from mufinder.castep_io.param_parser import parse_param_assignments, run_is_spin_polarized
+from mufinder.castep_io.param_parser import (
+    established_spin_polarization,
+    parse_param_assignments,
+    run_is_spin_polarized,
+)
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import (
@@ -97,6 +101,7 @@ from mufinder.science.supercell import build_supercell_structure
 from mufinder.services.hessian_wording import hessian_verdict_wording
 from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    JobInputOwners,
     job_seed_name,
     conflicting_relaxation_outputs,
 )
@@ -3905,6 +3910,8 @@ class _ObservedInputParameters:
     parsed_cell: bool
     param_values: dict[str, object]
     cell_values: dict[str, object]
+    #: ``None`` when the files do not settle it (:func:`established_spin_polarization`).
+    established_spin: bool | None = None
 
 
 def _normalize_cell_block_token(token: object) -> object:
@@ -3945,7 +3952,15 @@ def observed_input_files(
 def _observed_comparability_parameters(
     job: Job,
     output_directory: Callable[[Job], Path | None],
+    *,
+    cell_records_spins: bool = True,
 ) -> _ObservedInputParameters:
+    """Read ``job``'s ``.param`` and ``.cell`` for the comparability check.
+
+    ``cell_records_spins`` is ``False`` for an imported run: the import renders
+    its ``.cell`` without the run's ``SPIN=`` tokens, so their absence shows nothing.
+    """
+
     output_dir = output_directory(job)
     if output_dir is None:
         return _ObservedInputParameters(False, False, {}, {})
@@ -4026,7 +4041,40 @@ def _observed_comparability_parameters(
         parsed_cell=parsed_cell is not None,
         param_values=param_values,
         cell_values=cell_values,
+        established_spin=(
+            established_spin_polarization(
+                assignments,
+                parsed_cell.atomic_spins if parsed_cell is not None else None,
+                atomic_spins_read=(
+                    cell_records_spins and parsed_cell is not None and parsed_cell.atomic_spins_read
+                ),
+            )
+            if assignments is not None
+            else None
+        ),
     )
+
+
+def _inputs_settle_stored_spin_difference(
+    runs: Sequence[tuple[Job, object, _ObservedInputParameters]],
+    input_owners: JobInputOwners,
+) -> bool:
+    """Whether the runs' own inputs show one spin treatment behind differing stored values.
+
+    ``runs`` pairs each job with the ``spin_polarized`` its row stores (``None``
+    when omitted) and its observed inputs. Every run's inputs must establish the
+    same treatment, contradict no stored value, and still be that run's own.
+    """
+
+    if len({observed.established_spin for _job, _stored, observed in runs}) != 1:
+        return False
+    if any(
+        observed.established_spin is None
+        or (stored is not None and stored != observed.established_spin)
+        for _job, stored, observed in runs
+    ):
+        return False
+    return all(input_owners.owns(job) for job, _stored, _observed in runs)
 
 
 def compare_relaxation_comparability(
@@ -4034,6 +4082,7 @@ def compare_relaxation_comparability(
     candidates: Sequence[QuantumSourceCandidate],
     *,
     output_directory: Callable[[Job], Path | None] | None = None,
+    input_owners: JobInputOwners | None = None,
 ) -> RelaxationComparability:
     """Check whether all relaxed ``candidates`` have fully comparable DFT total energies.
 
@@ -4043,6 +4092,12 @@ def compare_relaxation_comparability(
     plus observed ``.cell``/``.param`` parameters when ``output_directory`` is supplied.
     Requires verified relaxation settings evidence (a relaxation definition row
     or readable input files) for every candidate before declaring comparability.
+
+    Rows that store ``spin_polarized`` differently, such as omitted against
+    ``False``, still compare equal when every run's own inputs establish the same
+    effective spin polarisation and contradict no stored value. Pass one
+    ``input_owners`` to every comparison of one read of the project, so whose
+    inputs a folder holds is looked up once.
     """
 
     rows_by_job = muon_relaxation_rows_by_job(document)
@@ -4084,10 +4139,14 @@ def compare_relaxation_comparability(
 
     entries = [rows_by_job.get(candidate.job.id) for candidate in candidates]
     observed_list = [
-        _observed_comparability_parameters(candidate.job, output_directory)
+        _observed_comparability_parameters(
+            candidate.job,
+            output_directory,
+            cell_records_spins=entry is None or not entry.get("imported"),
+        )
         if output_directory is not None
         else _ObservedInputParameters(False, False, {}, {})
-        for candidate in candidates
+        for candidate, entry in zip(candidates, entries, strict=True)
     ]
     has_row = [entry is not None for entry in entries]
     has_disk = [
@@ -4113,16 +4172,28 @@ def compare_relaxation_comparability(
         if len(supercells) > 1:
             reasons.append("Supercell matrices differ between relaxations.")
 
-        settings_dicts = [
-            dict(calc_keys[candidate.key][2])
-            for candidate, entry in zip(candidates, entries, strict=True)
+        stored_settings = [
+            (candidate.job, dict(calc_keys[candidate.key][2]), observed)
+            for candidate, entry, observed in zip(candidates, entries, observed_list, strict=True)
             if entry is not None and isinstance(calc_keys[candidate.key][2], tuple)
         ]
         differing_params = [
             name
             for name in RELAXATION_ENERGY_PARAMETERS
-            if len({settings.get(name) for settings in settings_dicts}) > 1
+            if len({settings.get(name) for _job, settings, _observed in stored_settings}) > 1
         ]
+        if (
+            "spin_polarized" in differing_params
+            and output_directory is not None
+            and _inputs_settle_stored_spin_difference(
+                [
+                    (job, settings.get("spin_polarized"), observed)
+                    for job, settings, observed in stored_settings
+                ],
+                input_owners or JobInputOwners(document, output_directory),
+            )
+        ):
+            differing_params.remove("spin_polarized")
         if differing_params:
             reasons.append(f"Relaxation parameters differ: {', '.join(differing_params)}.")
 
@@ -4847,6 +4918,7 @@ def evaluate_path_barriers(
     neb_images: Sequence[TransitionStateImage] | None = None,
     output_directory: Callable[[Job], Path | None] | None = None,
     allow_unrelaxed_saddle_zpe: bool = True,
+    input_owners: JobInputOwners | None = None,
 ) -> PathBarrierSummary:
     """Evaluate comparable classical and Ito et al. quantum-corrected barriers for a path.
 
@@ -4866,8 +4938,13 @@ def evaluate_path_barriers(
       pairings or unrelaxed pre-screens.
     """
 
+    if input_owners is None and output_directory is not None:
+        input_owners = JobInputOwners(document, output_directory)
     endpoint_comp = compare_relaxation_comparability(
-        document, (reactant, product), output_directory=output_directory
+        document,
+        (reactant, product),
+        output_directory=output_directory,
+        input_owners=input_owners,
     )
     newest_phonons = newest_phonon_results(document)
     raw_reactant_zpe = _resolve_candidate_zpe(document, newest_phonons, reactant)
@@ -4993,7 +5070,10 @@ def evaluate_path_barriers(
             )
         else:
             saddle_comp = compare_relaxation_comparability(
-                document, (reactant, product, saddle), output_directory=output_directory
+                document,
+                (reactant, product, saddle),
+                output_directory=output_directory,
+                input_owners=input_owners,
             )
             missing_energy_reasons: list[str] = []
             if reactant.total_energy_eV is None or not math.isfinite(

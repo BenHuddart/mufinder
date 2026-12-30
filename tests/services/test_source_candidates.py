@@ -3224,6 +3224,150 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
             expected_fragment in reason for reason in summary.direct_saddle.incomparability_reasons
         )
 
+    @pytest.mark.parametrize(
+        ("endpoint", "saddle", "comparable"),
+        [
+            # (stored spin_polarized, .param spin line, .cell SPIN= / None for no .cell,
+            #  "imported" for an imported row)
+            pytest.param((None, "", ""), (False, "SPIN_POLARIZED : FALSE", ""), True, id="off"),
+            pytest.param(
+                (None, "SPIN : 2", None), (True, "SPIN_POLARIZED : TRUE", ""), True, id="net-spin"
+            ),
+            pytest.param(
+                (None, "", "SPIN= 1.0"),
+                (True, "SPIN_POLARIZED : TRUE", "SPIN= 1.0"),
+                True,
+                id="atomic-spins",
+            ),
+            pytest.param(
+                (None, "", ""), (True, "SPIN_POLARIZED : TRUE", ""), False, id="different"
+            ),
+            pytest.param(
+                (None, "", "SPIN= 1.0"),
+                (False, "SPIN_POLARIZED : FALSE", "SPIN= 1.0"),
+                False,
+                id="implied-on-against-off",
+            ),
+            pytest.param(
+                (None, "", ""), (True, "SPIN_POLARIZED : FALSE", ""), False, id="contradicts-row"
+            ),
+            pytest.param(
+                (None, "", None), (False, "SPIN_POLARIZED : FALSE", ""), False, id="no-cell"
+            ),
+            pytest.param(
+                (None, None, ""), (False, "SPIN_POLARIZED : FALSE", ""), False, id="no-param"
+            ),
+            pytest.param(
+                (None, "SPIN_POLARIZED : maybe", ""),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="unreadable-param",
+            ),
+            pytest.param(
+                (None, "SPIN_POLARIZED=TRUE", ""),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="unsplit-param",
+            ),
+            pytest.param(
+                (None, "", "SPIN = 1.0"),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="unread-atomic-spin",
+            ),
+            pytest.param(
+                (None, "", "", "imported"),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="imported-cell-shows-no-spins",
+            ),
+            pytest.param(
+                (None, "SPIN_POLARIZED : FALSE", "", "imported"),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                True,
+                id="imported-param-settles",
+            ),
+        ],
+    )
+    def test_evaluate_path_barriers_compares_effective_spin_polarisation(
+        self,
+        document: ProjectDocument,
+        endpoint: tuple,
+        saddle: tuple,
+        comparable: bool,
+    ) -> None:
+        from mufinder.services.source_candidates import evaluate_path_barriers
+
+        folders: dict[UUID, str] = {}
+        keys: list[str] = []
+        for label, energy, (stored, param, spin, *origin) in (
+            ("IS", -100.0, endpoint),
+            ("FS", -100.0, endpoint),
+            ("TS", -99.6, saddle),
+        ):
+            site = _add_relaxed_source(document, label, energy=energy)
+            job = document.jobs[relaxation_job_id(document, site)]
+            definition = _attach_relaxation_definition_row(
+                document,
+                site,
+                job,
+                parameter_values={
+                    "cut_off_energy": 500.0,
+                    **({} if stored is None else {"spin_polarized": stored}),
+                },
+            )
+            definition.parameters["configuration"]["rows"][-1]["imported"] = bool(origin)
+            folder = document.project_root / job.label
+            folder.mkdir()
+            if param is not None:
+                (folder / f"{job.label}.param").write_text(
+                    f"cut_off_energy : 500 eV\n{param}\n", encoding="utf-8"
+                )
+            if spin is not None:
+                (folder / f"{job.label}.cell").write_text(
+                    "%BLOCK LATTICE_CART\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n"
+                    f"%BLOCK POSITIONS_FRAC\nSi 0 0 0 {spin}\n%ENDBLOCK POSITIONS_FRAC\n",
+                    encoding="utf-8",
+                )
+            folders[job.id] = job.label
+            keys.append(str(site.id))
+
+        def direct_saddle(doc: ProjectDocument):
+            by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(doc)}
+            reactant, product, transition = (by_key[key] for key in keys)
+            summary = evaluate_path_barriers(
+                doc,
+                reactant=reactant,
+                product=product,
+                saddle=transition,
+                output_directory=lambda job: (
+                    doc.project_root / folders[job.id] if job.id in folders else None
+                ),
+            )
+            assert summary.direct_saddle is not None
+            return summary.direct_saddle
+
+        service = ProjectService()
+        service.save_project(document)
+        reloaded = service.load_project(document.project_root)
+        for doc in (document, reloaded):
+            direct = direct_saddle(doc)
+            assert direct.comparable is comparable
+            if comparable:
+                assert direct.classical_forward_eV == pytest.approx(0.4)
+                assert direct.classical_reverse_eV == pytest.approx(0.4)
+            else:
+                assert direct.classical_forward_eV is None
+                assert any("spin_polarized" in text for text in direct.incomparability_reasons)
+
+        if comparable:
+            # A newer job in the same folder wrote those inputs, so they show nothing.
+            owner = next(job for job in document.jobs.values() if job.label == "mu-IS")
+            newer = replace(owner, id=uuid4(), created_at=owner.created_at + timedelta(days=1))
+            document.jobs[newer.id] = newer
+            folders[newer.id] = owner.label
+            assert direct_saddle(document).comparable is False
+
     def test_evaluate_path_barriers_refuses_mismatched_charge_host_and_supercell(
         self,
         document: ProjectDocument,

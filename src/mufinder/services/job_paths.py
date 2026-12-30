@@ -646,6 +646,38 @@ def folder_seed_owners(
     return {key: unique_input_owner(group) for key, group in groups.items()}
 
 
+class JobInputOwners:
+    """Which jobs' folders still hold their own inputs, looked up at most once.
+
+    A job's inputs are its own unless it has no folder or a job at least as new
+    used its folder and seed (:func:`folder_seed_owners`). The lookup resolves
+    every job's folder, so one instance serves one synchronous read of the
+    project, such as a table rebuild, and is never kept beyond it.
+    """
+
+    def __init__(
+        self, document: ProjectDocument, output_directory: Callable[[Job], Path | None]
+    ) -> None:
+        self._document = document
+        self._output_directory = output_directory
+        self._owners: dict[tuple[str, str], UUID | None] | None = None
+
+    def _seed(self, job: Job) -> str:
+        return job_seed_name(job, self._output_directory)
+
+    def owns(self, job: Job) -> bool:
+        """Whether ``job``'s folder still holds its own inputs."""
+
+        directory = self._output_directory(job)
+        if directory is None:
+            return False
+        if self._owners is None:
+            self._owners = folder_seed_owners(
+                self._document.jobs.values(), self._output_directory, self._seed
+            )
+        return self._owners.get((normalized_dir_key(directory), self._seed(job))) == job.id
+
+
 def _matches_relaxation_output(
     document: ProjectDocument, outputs: OutputDirectories, job: Job, path: Path
 ) -> bool:
