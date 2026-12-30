@@ -124,7 +124,7 @@ def parse_cell_text(text: str, *, geometry_only: bool = False) -> ParsedCell:
         lattice_cart.vectors if lattice_cart is not None else _lattice_from_abc(lattice_abc)
     )
 
-    positions_frac, positions_abs, spins = _parse_positions(
+    positions_frac, positions_abs, spins, spins_read = _parse_positions(
         positions_frac_lines=known_blocks.get("positions_frac"),
         positions_abs_lines=known_blocks.get("positions_abs"),
         lattice_vectors=lattice_vectors,
@@ -199,18 +199,7 @@ def parse_cell_text(text: str, *, geometry_only: bool = False) -> ParsedCell:
         species=species,
         fractional_positions=fractional,
         atomic_spins=spins,
-        atomic_spins_read=positions_frac is not None
-        and not _has_unread_spin(known_blocks.get("positions_frac") or []),
-    )
-
-
-def _has_unread_spin(positions_frac_lines: list[str]) -> bool:
-    """Whether a ``POSITIONS_FRAC`` row has a spin token :func:`_parse_positions` passes over."""
-
-    return any(
-        token.lower().startswith("spin") and not token.lower().startswith("spin=")
-        for line in positions_frac_lines
-        for token in shlex.split(line)[4:]
+        atomic_spins_read=spins_read,
     )
 
 
@@ -405,7 +394,9 @@ def _parse_positions(
     lattice_vectors: tuple[
         tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]
     ],
-) -> tuple[PositionBlock | None, PositionBlock | None, tuple[float, ...] | None]:
+) -> tuple[PositionBlock | None, PositionBlock | None, tuple[float, ...] | None, bool]:
+    """Return the fractional or absolute positions, the spins, and whether every spin was read."""
+
     if positions_frac_lines is not None and positions_abs_lines is not None:
         raise CellParseError("CELL text may not contain both POSITIONS_FRAC and POSITIONS_ABS.")
     if positions_frac_lines is None and positions_abs_lines is None:
@@ -415,6 +406,7 @@ def _parse_positions(
         positions: list[AtomicPosition] = []
         spins: list[float] = []
         saw_spin = False
+        spins_read = True
         for line in positions_frac_lines:
             parts = shlex.split(line)
             if len(parts) < 4:
@@ -428,7 +420,11 @@ def _parse_positions(
             spin_value = 0.0
             tail = parts[4:]
             for index, token in enumerate(tail):
-                if token.lower().startswith("spin="):
+                lowered = token.lower()
+                if lowered.startswith("spin") and not lowered.startswith("spin="):
+                    # Another form, such as "SPIN = 1": passed over, but not unsaid.
+                    spins_read = False
+                if lowered.startswith("spin="):
                     spin_raw = token.split("=", maxsplit=1)[1].strip()
                     if spin_raw == "" and index + 1 < len(tail):
                         spin_raw = tail[index + 1].strip()
@@ -450,6 +446,7 @@ def _parse_positions(
             PositionBlock(positions=tuple(positions)),
             None,
             tuple(spins) if saw_spin else None,
+            spins_read,
         )
 
     assert positions_abs_lines is not None
@@ -471,7 +468,7 @@ def _parse_positions(
             )
         )
 
-    return (None, PositionBlock(positions=tuple(positions_abs), unit=unit), None)
+    return (None, PositionBlock(positions=tuple(positions_abs), unit=unit), None, False)
 
 
 def _parse_species_pot(lines: list[str] | None) -> tuple[SpeciesPotential, ...]:
