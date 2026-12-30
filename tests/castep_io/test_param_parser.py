@@ -17,6 +17,7 @@ from mufinder.castep_io.param_parser import (
     parse_param_observations,
     parse_param_text,
     parse_param_value,
+    established_spin_polarization,
     run_is_spin_polarized,
 )
 from mufinder.castep_io.schema import get_keyword_spec
@@ -261,3 +262,29 @@ def test_run_is_spin_polarized_follows_castep_defaults(
     text: str, atomic_spins: tuple[float, ...] | None, expected: bool
 ) -> None:
     assert run_is_spin_polarized(parse_param_assignments(text), atomic_spins) is expected
+
+
+@pytest.mark.parametrize(
+    ("assignments", "atomic_spins", "atomic_spins_read", "expected"),
+    [
+        pytest.param({"spin_polarized": False}, None, False, False, id="explicit-needs-no-cell"),
+        pytest.param({"spin": 2.0}, None, False, True, id="net-spin-needs-no-cell"),
+        pytest.param({}, (0.0, 2.0), True, True, id="atomic-spins"),
+        pytest.param({"spin": 0}, None, True, False, id="cell-shows-no-spins"),
+        pytest.param({}, None, False, None, id="atomic-spins-unread"),
+        pytest.param({"spin_polarized": 1}, None, True, None, id="unreadable-explicit"),
+        pytest.param({"spin": ("=", 2)}, None, True, None, id="unreadable-net-spin"),
+    ],
+)
+def test_established_spin_polarization_needs_evidence(
+    assignments: dict[str, object],
+    atomic_spins: tuple[float, ...] | None,
+    atomic_spins_read: bool,
+    expected: bool | None,
+) -> None:
+    assert (
+        established_spin_polarization(
+            assignments, atomic_spins, atomic_spins_read=atomic_spins_read
+        )
+        is expected
+    )

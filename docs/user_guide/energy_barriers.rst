@@ -1227,6 +1227,17 @@ NEB band or a comparable linked relaxed transition state gives, in signed whole 
   marking provenance caveats, and signed negative values preserved);
 - ``Reverse``, the saddle or peak energy minus the final site energy.
 
+Direct barriers need relaxations run with the same settings. Spin polarisation
+is compared as CASTEP applied it: when some rows leave ``Spin polarised``
+unspecified and others set it, MuFinder reads each relaxation's own ``.param``
+and ``.cell``. ``SPIN_POLARIZED`` decides when present; otherwise a non-zero net
+``SPIN`` or any non-zero ``SPIN=`` on an atom means spin-polarised. The runs
+compare as equal only when the files settle the same treatment for every one of
+them and agree with the rows' settings. When a file needed to settle it is
+missing, unreadable or since rewritten by a newer job, or gives its positions in
+``POSITIONS_ABS`` (whose spins MuFinder does not read), the difference stands and
+no direct barrier is given.
+
 ``Reverse + ΔZPE``, endpoint ``ΔE``, and full comparability/scope notes appear
 in the row tooltip and on the step card. When both a linked relaxed transition
 state and a completed NEB band exist for the same hop, the table reports the

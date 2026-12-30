@@ -646,6 +646,32 @@ def folder_seed_owners(
     return {key: unique_input_owner(group) for key, group in groups.items()}
 
 
+def jobs_owning_their_inputs(
+    document: ProjectDocument,
+    jobs: Iterable[Job],
+    output_directory: Callable[[Job], Path | None],
+) -> set[UUID]:
+    """Return the ids of ``jobs`` whose folder still holds their own inputs.
+
+    A job is left out when it has no folder or a job at least as new used its
+    folder and seed (:func:`folder_seed_owners`).
+    """
+
+    def seed(candidate: Job) -> str:
+        return job_seed_name(candidate, output_directory)
+
+    owners = folder_seed_owners(document.jobs.values(), output_directory, seed)
+    owned: set[UUID] = set()
+    for job in jobs:
+        directory = output_directory(job)
+        if (
+            directory is not None
+            and owners.get((normalized_dir_key(directory), seed(job))) == job.id
+        ):
+            owned.add(job.id)
+    return owned
+
+
 def _matches_relaxation_output(
     document: ProjectDocument, outputs: OutputDirectories, job: Job, path: Path
 ) -> bool:

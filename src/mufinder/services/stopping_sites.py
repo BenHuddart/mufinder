@@ -133,9 +133,7 @@ from mufinder.services.analysis_grouping import cleared_clustering_state, groupi
 from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
     conflicting_relaxation_outputs,
-    folder_seed_owners,
-    job_seed_name,
-    normalized_dir_key,
+    jobs_owning_their_inputs,
 )
 from mufinder.services.job_results import extract_total_energy, latest_runs_by_job
 from mufinder.services.muon_sites_summary import (
@@ -4083,15 +4081,7 @@ def _inputs_are_the_jobs(
 ) -> bool:
     """Whether ``job``'s folder still holds its own inputs: no newer job wrote that seed there."""
 
-    output_dir = output_directory(job)
-    if output_dir is None:
-        return False
-
-    def seed(candidate: Job) -> str:
-        return job_seed_name(candidate, output_directory)
-
-    owners = folder_seed_owners(document.jobs.values(), output_directory, seed)
-    return owners.get((normalized_dir_key(output_dir), seed(job))) == job.id
+    return job.id in jobs_owning_their_inputs(document, (job,), output_directory)
 
 
 def site_catalogue_filter(

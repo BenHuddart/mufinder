@@ -471,9 +471,37 @@ def run_is_spin_polarized(
     return any(abs(float(value)) > 1e-12 for value in atomic_spins or ())
 
 
+def established_spin_polarization(
+    param_assignments: Mapping[str, object],
+    atomic_spins: Sequence[float] | None,
+    *,
+    atomic_spins_read: bool,
+) -> bool | None:
+    """Return the run's spin polarisation, or ``None`` when its inputs do not settle it.
+
+    The rule is :func:`run_is_spin_polarized`'s, but absent evidence is not read
+    as non-spin-polarised: without an explicit ``SPIN_POLARIZED`` or a non-zero
+    net ``SPIN``, only a ``.cell`` whose ``SPIN=`` tokens were read
+    (``atomic_spins_read``) shows that no atom carries a spin. A spin keyword
+    whose value is not understood settles nothing.
+    """
+
+    if "spin_polarized" in param_assignments:
+        explicit = param_assignments["spin_polarized"]
+        return explicit if isinstance(explicit, bool) else None
+    if "spin" in param_assignments:
+        net_spin = param_assignments["spin"]
+        if isinstance(net_spin, bool) or not isinstance(net_spin, (int, float)):
+            return None
+    if run_is_spin_polarized(param_assignments, atomic_spins):
+        return True
+    return False if atomic_spins_read else None
+
+
 __all__ = [
     "ParamObservation",
     "canonical_enum_value",
+    "established_spin_polarization",
     "ParamParseError",
     "ParsedParam",
     "parse_param_assignments",

@@ -30,7 +30,11 @@ import numpy as np
 
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.castep_io.cell_parser import CellParseError, ParsedCell, parse_cell_file
-from mufinder.castep_io.param_parser import parse_param_assignments, run_is_spin_polarized
+from mufinder.castep_io.param_parser import (
+    established_spin_polarization,
+    parse_param_assignments,
+    run_is_spin_polarized,
+)
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import (
@@ -98,6 +102,7 @@ from mufinder.services.hessian_wording import hessian_verdict_wording
 from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
     job_seed_name,
+    jobs_owning_their_inputs,
     conflicting_relaxation_outputs,
 )
 from mufinder.services.job_results import (
@@ -3905,6 +3910,8 @@ class _ObservedInputParameters:
     parsed_cell: bool
     param_values: dict[str, object]
     cell_values: dict[str, object]
+    #: ``None`` when the files do not settle it (:func:`established_spin_polarization`).
+    established_spin: bool | None = None
 
 
 def _normalize_cell_block_token(token: object) -> object:
@@ -4026,7 +4033,42 @@ def _observed_comparability_parameters(
         parsed_cell=parsed_cell is not None,
         param_values=param_values,
         cell_values=cell_values,
+        established_spin=(
+            established_spin_polarization(
+                assignments,
+                parsed_cell.atomic_spins if parsed_cell is not None else None,
+                # parse_cell_file reads SPIN= tokens from POSITIONS_FRAC only.
+                atomic_spins_read=parsed_cell is not None
+                and parsed_cell.cell_file.positions_frac is not None,
+            )
+            if assignments is not None
+            else None
+        ),
     )
+
+
+def _inputs_settle_stored_spin_difference(
+    document: ProjectDocument,
+    runs: Sequence[tuple[Job, object, _ObservedInputParameters]],
+    output_directory: Callable[[Job], Path | None],
+) -> bool:
+    """Whether the runs' own inputs show one spin treatment behind differing stored values.
+
+    ``runs`` pairs each job with the ``spin_polarized`` its row stores (``None``
+    when omitted) and its observed inputs. Every run's inputs must establish the
+    same treatment, contradict no stored value, and still be that run's own.
+    """
+
+    if len({observed.established_spin for _job, _stored, observed in runs}) != 1:
+        return False
+    if any(
+        observed.established_spin is None
+        or (stored is not None and stored != observed.established_spin)
+        for _job, stored, observed in runs
+    ):
+        return False
+    jobs = [job for job, _stored, _observed in runs]
+    return {job.id for job in jobs} <= jobs_owning_their_inputs(document, jobs, output_directory)
 
 
 def compare_relaxation_comparability(
@@ -4043,6 +4085,10 @@ def compare_relaxation_comparability(
     plus observed ``.cell``/``.param`` parameters when ``output_directory`` is supplied.
     Requires verified relaxation settings evidence (a relaxation definition row
     or readable input files) for every candidate before declaring comparability.
+
+    Rows that store ``spin_polarized`` differently, such as omitted against
+    ``False``, still compare equal when every run's own inputs establish the same
+    effective spin polarisation and contradict no stored value.
     """
 
     rows_by_job = muon_relaxation_rows_by_job(document)
@@ -4113,16 +4159,29 @@ def compare_relaxation_comparability(
         if len(supercells) > 1:
             reasons.append("Supercell matrices differ between relaxations.")
 
-        settings_dicts = [
-            dict(calc_keys[candidate.key][2])
-            for candidate, entry in zip(candidates, entries, strict=True)
+        stored_settings = [
+            (candidate.job, dict(calc_keys[candidate.key][2]), observed)
+            for candidate, entry, observed in zip(candidates, entries, observed_list, strict=True)
             if entry is not None and isinstance(calc_keys[candidate.key][2], tuple)
         ]
         differing_params = [
             name
             for name in RELAXATION_ENERGY_PARAMETERS
-            if len({settings.get(name) for settings in settings_dicts}) > 1
+            if len({settings.get(name) for _job, settings, _observed in stored_settings}) > 1
         ]
+        if (
+            "spin_polarized" in differing_params
+            and output_directory is not None
+            and _inputs_settle_stored_spin_difference(
+                document,
+                [
+                    (job, settings.get("spin_polarized"), observed)
+                    for job, settings, observed in stored_settings
+                ],
+                output_directory,
+            )
+        ):
+            differing_params.remove("spin_polarized")
         if differing_params:
             reasons.append(f"Relaxation parameters differ: {', '.join(differing_params)}.")
 
