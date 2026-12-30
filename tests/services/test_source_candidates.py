@@ -3451,6 +3451,7 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
 
         from mufinder.castep_io.ts_parser import TransitionStateImage
         from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+        from mufinder.services.quantum_results import HessianVerdictKind
         from mufinder.services.source_candidates import (
             evaluate_path_barriers,
             phonon_source_candidate_by_key,
@@ -3613,8 +3614,20 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
             for barrier in (peak_summary.neb_peak, peak_summary.direct_saddle)
             for note in barrier.provenance_notes
         )
-        # Its mode count is checked as any saddle's is.
         peak_hessian = list(document.results.values())[-1]
+        # A force over the tolerance makes either an unrelaxed pre-screen, whose ZPE is kept.
+        peak_hessian.data["unconstrained_muon_force_eV_per_A"] = 0.5
+        for converged_peak in (True, False):
+            peak_hessian.data["source_converged_neb_peak"] = converged_peak
+            forced = _peak_barriers().neb_peak
+            assert forced.saddle_verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE
+            assert "non_stationary_force" in forced.saddle_verdict.flags
+            assert forced.quantum_forward_eV == pytest.approx(0.45 + 0.55 - 0.90)
+            assert forced.uses_unrelaxed_saddle_zpe is True
+            assert any("unrelaxed pre-screen" in note for note in forced.provenance_notes)
+        peak_hessian.data["source_converged_neb_peak"] = True
+        del peak_hessian.data["unconstrained_muon_force_eV_per_A"]
+        # Its mode count is checked as any saddle's is.
         peak_hessian.data["muon_zpe_modes"][1]["frequency_cm"] = -90.0
         assert _peak_barriers().neb_peak.quantum_forward_eV is None
 

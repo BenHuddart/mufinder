@@ -1279,7 +1279,9 @@ words.
   ``Incomplete full Hessian ⚠`` whatever its force, as that check comes
   first. A pre-screen whose force is only missing still gives its ZPE to
   ``Fwd + ΔZPE`` and ``Rev + ΔZPE`` when its count allows, so those values are
-  pre-screens too; a force over the tolerance leaves the ZPE out.
+  pre-screens too. A force over the tolerance leaves out the ZPE of a relaxed
+  transition state but not of an unrelaxed one, where a residual force is
+  expected; a note says that ZPE comes from an unrelaxed pre-screen.
 - **Held by symmetry.** A converged relaxation that held the muon on a
   symmetry element records no unconstrained force but counts as checked: the
   force across the element is zero by symmetry, provided the host kept that
