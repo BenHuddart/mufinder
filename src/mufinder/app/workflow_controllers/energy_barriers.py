@@ -197,6 +197,7 @@ from mufinder.services.source_candidates import (
     PhononSourceCandidate,
     PhononZpeSource,
     QuantumSourceCandidate,
+    UnrelaxedTransitionStateSource,
     charge_state_for_job,
     charge_state_label_for_job,
     compare_relaxation_comparability,
@@ -5092,6 +5093,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                     hessian=hessian_text,
                     zpe_mev=zpe_text,
                     is_relaxed=readout.is_relaxed,
+                    is_converged_neb_peak=isinstance(candidate, UnrelaxedTransitionStateSource)
+                    and candidate.is_converged_neb_peak,
                     can_stage_relaxation=actions.can_stage,
                     stage_unavailable_reason=actions.stage_unavailable_reason,
                     has_completed_hessian=has_completed_hessian,
@@ -6360,6 +6363,8 @@ def _format_hessian_verdict(
         text = f"0 imag {WARNING_MARK}"
     elif verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE:
         text = f"{verdict.muon_morse_index} imag {WARNING_MARK}"
+    elif verdict.kind is HessianVerdictKind.CONVERGED_NEB_PEAK:
+        text = verdict.label
     else:
         text = hessian_verdict_wording(verdict, held_by_symmetry=held_by_symmetry)[0]
     if zpe_mark:

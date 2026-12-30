@@ -9,10 +9,13 @@ import pytest
 from mufinder.castep_io.output_parser import (
     _FORCE_BLOCK_HEADER_RE,
     CastepMemoryReport,
+    force_tolerance_to_ev_per_a,
     parse_castep_memory_report,
     parse_castep_mulliken_atomic_spins,
     parse_castep_output,
+    parse_converged_climbing_image,
 )
+from mufinder.castep_io.types import ValueWithUnit
 from tests.support.castep_output import (
     RUN_BANNER,
     SHIELDING_WARNING,
@@ -1780,3 +1783,44 @@ def test_older_outputs_give_the_process_count_in_their_own_words() -> None:
     report = parse_castep_memory_report(Path("tests/fixtures/alpha_n2/aN2_mu_phonon.castep"))
 
     assert report == CastepMemoryReport("971.9 MB", kpoint_count=4, process_count=180)
+
+
+# --- Climbing image of a converged NEB run ---------------------------------------
+
+_CLIMBING = " Using climbing image:        3\n"
+_CONVERGED = " Convergence achieved in    3 iterations\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "image"),
+    [
+        (_CLIMBING + _CLIMBING + _CONVERGED, 3),
+        (_CLIMBING, None),
+        (_CONVERGED, None),
+        (_CLIMBING + _CLIMBING.replace("3", "4") + _CONVERGED, None),
+        (RUN_BANNER + _CLIMBING + RUN_BANNER + _CLIMBING + _CONVERGED, 3),
+        (RUN_BANNER + _CLIMBING + _CONVERGED + RUN_BANNER + _CLIMBING, None),
+    ],
+    ids=["converged", "unconverged", "no-image", "two-images", "restarted", "restart-unconverged"],
+)
+def test_the_climbing_image_is_read_from_the_last_converged_run(
+    tmp_path: Path, text: str, image: int | None
+) -> None:
+    assert parse_converged_climbing_image(_write(tmp_path, "neb.castep", text)) == image
+
+
+@pytest.mark.parametrize(
+    ("raw", "tolerance"),
+    [
+        (0.02, 0.02),
+        ("0.08 eV/ang", 0.08),
+        (ValueWithUnit(0.001, "HA/BOHR"), 0.0514221),
+        ({"value": 0.05, "unit": "eV/ang"}, 0.05),
+        (ValueWithUnit(0.05, "furlong"), None),
+        ("tight", None),
+        (0.0, None),
+        (None, None),
+    ],
+)
+def test_a_force_tolerance_is_read_in_ev_per_angstrom(raw: object, tolerance: float | None) -> None:
+    assert force_tolerance_to_ev_per_a(raw) == pytest.approx(tolerance, rel=1e-5)

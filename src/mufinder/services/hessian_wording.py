@@ -24,6 +24,9 @@ from mufinder.services.quantum_results import (
 #: The word that opens a pre-screen's status.
 PRE_SCREEN_TEXT = "Pre-screen"
 
+#: What the page says of a Hessian run at the climbing image of a converged band.
+CONVERGED_NEB_PEAK_DETAIL = "At the converged NEB peak."
+
 #: Where a Hessian counts its unstable modes, by scope.
 SCOPE_WHERE = {
     PHONON_SCOPE_MUON_ONLY: "with the host fixed",
@@ -47,10 +50,10 @@ _COUNTED_VERDICTS = frozenset(
 def hessian_is_pre_screen(verdict: HessianSaddleVerdict, *, held_by_symmetry: bool = False) -> bool:
     """Whether a Hessian verdict counts modes at a geometry not shown to be stationary.
 
-    So it is when the geometry is not a relaxation result, when the relaxation's
-    unconstrained muon force exceeds its tolerance, or when no such force is
-    recorded. ``held_by_symmetry`` (the converged relaxation the Hessian read
-    held the muon on a symmetry element,
+    So it is when the geometry is neither a relaxation result nor a converged NEB
+    peak, when the unconstrained muon force exceeds its tolerance, or when a
+    relaxation recorded no such force. ``held_by_symmetry`` (the converged
+    relaxation the Hessian read held the muon on a symmetry element,
     :func:`~mufinder.services.source_candidates.relaxation_held_muon_by_symmetry`)
     stands in for a missing force: across the element the force is zero by
     symmetry if the host kept that symmetry (assumed, not checked). A recorded
@@ -129,6 +132,11 @@ def hessian_verdict_wording(
         else:
             detail = "No muon force is recorded."
         return status, detail
+    if kind is HessianVerdictKind.CONVERGED_NEB_PEAK:
+        if near_zero:
+            return f"Near-zero mode {WARNING_MARK}", CONVERGED_NEB_PEAK_DETAIL
+        mark = f" {WARNING_MARK}" if verdict.is_warning else ""
+        return f"{unstable_modes_text(count, scope)}{mark}", CONVERGED_NEB_PEAK_DETAIL
     if kind is HessianVerdictKind.INCOMPLETE and "incomplete_full_spectrum" in flags:
         return (
             f"Incomplete full Hessian {WARNING_MARK}",

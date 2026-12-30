@@ -200,6 +200,7 @@ _LOCUS_DIMENSION_LABELS: dict[int, str] = {
 _TS_STAGE_LABELS: dict[str, str] = {
     "relaxed": "Relaxed",
     "staged": "Staged",
+    "converged_neb_peak": "Converged NEB peak",
     "unrelaxed": "Unrelaxed",
 }
 

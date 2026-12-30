@@ -498,7 +498,12 @@ Additive schema-11 metadata storing per-charge site classification
 (``"stopping_site"`` or ``"transition_state"``) and transition-state
 provenance (``origin``, ``seed_structure_id``, ``seed_site_fractional``,
 ``supercell_matrix``, and optional per-charge ``by_charge`` overrides)
-on ``MuonSite.properties``. Unrelaxed transition states pre-stamp
+on ``MuonSite.properties``. ``transition_state["converged_neb_peak"]``
+(``charge_state``, ``geometry_fingerprint`` and optional
+``force_tolerance_eV_per_A``) records that a saved peak was
+the climbing image of a converged NEB band; it holds for that charge state and
+geometry only, and a site without it is an ordinary unrelaxed transition
+state. Unrelaxed transition states pre-stamp
 ``source_key_charge_state`` so their canonical source key stays stable
 before and after relaxation. Nudging a relaxed transition state off a
 ridge in place unbinds its muon-relaxation row's ``site_id`` for that
@@ -676,7 +681,9 @@ Phonon source fingerprints and scope
 :Name: ``phonon_source_fingerprints_by_label`` and additive quantum-phonon
   result keys (``phonon_scope``, ``source_relaxation_run_id``,
   ``source_geometry_fingerprint``, ``source_unrelaxed_transition_state``,
-  ``unconstrained_muon_force_eV_per_A``)
+  ``source_converged_neb_peak``,
+  ``unconstrained_muon_force_eV_per_A``,
+  ``unconstrained_muon_force_vector_eV_per_A``)
 :Location: Quantum Corrections ``CalculationDefinition.parameters``;
   ``castep_quantum_phonon`` ``Result.data``;
   ``mufinder.services.source_candidates``;
@@ -688,7 +695,13 @@ verdicts strictly to the geometry revision and phonon scope
 defaults to ``"full_cell"`` when absent; ``w1_from_result_data`` returns
 ``None`` for ``"muon_only"`` payloads; ``phonon_zpe_source_state``
 rejects unrelaxed pre-screen results and mismatched geometry fingerprints
-once a transition state is relaxed or nudged.
+once a transition state is relaxed or nudged. ``source_converged_neb_peak``
+is written beside ``source_unrelaxed_transition_state`` when the Hessian ran
+at a converged NEB peak, with ``geom_force_tol_eV_per_A`` holding the band's
+force tolerance when the site records one; a result without it reads as an
+unrelaxed estimate. A NEB peak's force check uses the components of
+``unconstrained_muon_force_vector_eV_per_A``, or the magnitude when the result
+has no vector.
 
 Result file references
 ~~~~~~~~~~~~~~~~~~~~~~

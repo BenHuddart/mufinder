@@ -62,3 +62,37 @@ def test_a_host_instability_with_unverified_acoustic_modes_says_so() -> None:
 
     assert status.endswith("of the host ⚠")
     assert detail.endswith("Acoustic modes unverified.")
+
+
+@pytest.mark.parametrize(
+    ("frequencies", "force", "wording", "pre_screen"),
+    [
+        (
+            (-350.0, 1100.0, 1300.0),
+            None,
+            ("One unstable mode with the host fixed", "At the converged NEB peak."),
+            False,
+        ),
+        (
+            (-350.0, -300.0, 1300.0),
+            None,
+            ("2 unstable modes with the host fixed ⚠", "At the converged NEB peak."),
+            False,
+        ),
+        ((-350.0, 1.0, 1300.0), None, ("Near-zero mode ⚠", "At the converged NEB peak."), False),
+        (
+            (-350.0, 1100.0, 1300.0),
+            0.5,
+            ("Pre-screen: 1 unstable mode with the host fixed", "Not a relaxation result."),
+            True,
+        ),
+    ],
+    ids=["one", "two", "near-zero", "force-over-tolerance"],
+)
+def test_a_converged_neb_peak_is_not_a_pre_screen_unless_its_force_says_so(
+    frequencies, force, wording, pre_screen
+) -> None:
+    verdict = _verdict(frequencies, unrelaxed=True, force=force, source_converged_neb_peak=True)
+
+    assert hessian_verdict_wording(verdict) == wording
+    assert hessian_is_pre_screen(verdict) is pre_screen

@@ -37,6 +37,7 @@ from mufinder.services.site_generation_service import (
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     eligible_quantum_source_candidates,
+    phonon_source_candidate_by_key,
     quantum_source_candidate_by_key,
 )
 from mufinder.services.stopping_sites import (
@@ -3567,7 +3568,6 @@ class TestStoppingSitesTransitionStatesAndPromotion:
 
         from mufinder.castep_io.ts_parser import TransitionStateImage
         from mufinder.domain.models import Result
-        from mufinder.services.source_candidates import phonon_source_candidate_by_key
         from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
         from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
 
@@ -3670,6 +3670,121 @@ class TestStoppingSitesTransitionStatesAndPromotion:
         assert UUID(str(promoted_from_file.grouping["seed_structure_id"])) in doc.structures
         assert reconcile_stopping_sites(doc) == set()
 
+    @pytest.mark.parametrize(
+        ("log", "charge_state", "converged"),
+        [
+            ({}, None, True),
+            ({"climbing_images": (2,)}, None, False),
+            ({"climbing_images": (4,)}, None, False),
+            ({"climbing_images": (2, 3)}, None, False),
+            ({"climbing_images": ()}, None, False),
+            ({"converged": False}, None, False),
+            (None, None, False),
+            ({}, "muonium", False),
+        ],
+        ids=[
+            "converged",
+            "image-before",
+            "image-after",
+            "two-images",
+            "no-image",
+            "unconverged",
+            "no-log",
+            "other-charge",
+        ],
+    )
+    def test_a_saved_peak_is_a_converged_neb_peak_only_when_its_log_shows_it(
+        self, project, tmp_path: Path, log, charge_state, converged: bool
+    ) -> None:
+        from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+        from tests.support.energy_barriers import NEB_TS_FIXTURE, add_band, write_neb_log
+
+        service, doc, _host = project
+        ts_path = tmp_path / "barrier.ts"
+        ts_path.write_bytes(NEB_TS_FIXTURE.read_bytes())
+        if log is not None:
+            write_neb_log(ts_path, **log)
+        _job, result = add_band(service, doc, ts_path)
+
+        saved = promote_neb_peak_to_transition_state(doc, result, charge_state=charge_state)
+
+        candidate = phonon_source_candidate_by_key(doc, saved.source_key)
+        assert candidate.is_unrelaxed is True
+        assert candidate.is_converged_neb_peak is converged
+        stage = "converged_neb_peak" if converged else "unrelaxed"
+        assert saved.grouping["ts_stage"] == stage
+        (row,) = site_browser_rows(doc)
+        origin = "Converged NEB peak" if converged else "Unrelaxed transition state"
+        assert dict(row.facts[0])["Origin"].startswith(origin)
+
+    @pytest.mark.parametrize("stem", ["barrier", "barrier_farm001"])
+    @pytest.mark.parametrize(
+        ("param", "tolerance"),
+        [
+            ("TSSEARCH_FORCE_TOL : 0.08 eV/ang\n", 0.08),
+            ("TSSEARCH_FORCE_TOL : 0.001 HA/BOHR\n", 0.0514221),
+            ("TASK : TRANSITIONSTATESEARCH\n", None),
+            (None, None),
+        ],
+        ids=["ev", "atomic-units", "not-given", "no-param"],
+    )
+    def test_a_converged_neb_peak_records_the_tolerance_its_run_was_given(
+        self, project, tmp_path: Path, stem: str, param: str | None, tolerance: float | None
+    ) -> None:
+        from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+        from tests.support.energy_barriers import NEB_TS_FIXTURE, add_band, write_neb_log
+
+        service, doc, _host = project
+        ts_path = tmp_path / f"{stem}.ts"
+        ts_path.write_bytes(NEB_TS_FIXTURE.read_bytes())
+        write_neb_log(ts_path)
+        if param is not None:
+            (tmp_path / "barrier.param").write_text(param, encoding="utf-8")
+        _job, result = add_band(service, doc, ts_path)
+
+        saved = promote_neb_peak_to_transition_state(doc, result)
+
+        candidate = phonon_source_candidate_by_key(doc, saved.source_key)
+        assert candidate.is_converged_neb_peak is True
+        assert candidate.neb_force_tolerance_eV_per_A == pytest.approx(tolerance, rel=1e-5)
+
+    def test_a_converged_neb_peak_survives_reopening_and_ends_when_it_moves(
+        self, project, tmp_path: Path
+    ) -> None:
+        from mufinder.services.stopping_sites import (
+            nudge_transition_state_off_ridge,
+            promote_neb_peak_to_transition_state,
+        )
+        from tests.support.energy_barriers import NEB_TS_FIXTURE, add_band, write_neb_log
+
+        service, doc, _host = project
+        ts_path = tmp_path / "barrier.ts"
+        ts_path.write_bytes(NEB_TS_FIXTURE.read_bytes())
+        log = write_neb_log(ts_path)
+        _job, result = add_band(service, doc, ts_path)
+        saved = promote_neb_peak_to_transition_state(doc, result)
+        service.save_project(doc)
+        log.unlink()
+
+        def _is_peak(document, key: str) -> bool:
+            return phonon_source_candidate_by_key(document, key).is_converged_neb_peak
+
+        doc = service.load_project(doc.project_root)
+        reconcile_stopping_sites(doc)
+        assert _is_peak(doc, saved.source_key)
+        assert doc.stopping_sites[saved.id].grouping["ts_stage"] == "converged_neb_peak"
+
+        nudge = {
+            "mode_vectors_cartesian": [[0.0, 1.0, 0.0]],
+            "hop_tangent_cartesian": [1.0, 0.0, 0.0],
+        }
+        child = nudge_transition_state_off_ridge(doc, saved.id, **nudge)
+        assert not _is_peak(doc, child.source_key)
+        assert _is_peak(doc, saved.source_key)
+        moved = nudge_transition_state_off_ridge(doc, saved.id, in_place=True, **nudge)
+        assert not _is_peak(doc, moved.source_key)
+        assert doc.stopping_sites[moved.id].grouping["ts_stage"] == "unrelaxed"
+
     def test_a_promoted_peak_keeps_the_energy_barriers_drift_free_position(self, project) -> None:
         import numpy as np
 
@@ -3724,7 +3839,6 @@ class TestStoppingSitesTransitionStatesAndPromotion:
     def test_nudge_transition_state_off_ridge_creates_child_and_invalidates_in_place(
         self, project
     ) -> None:
-        from mufinder.services.source_candidates import phonon_source_candidate_by_key
         from mufinder.services.stopping_sites import (
             create_transition_state_site,
             nudge_transition_state_off_ridge,

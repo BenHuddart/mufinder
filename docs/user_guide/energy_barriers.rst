@@ -178,6 +178,9 @@ Running the workflow
    interior peak, ``Save peak as transition state`` promotes the peak image to
    a transition-state record in the Site catalogue while preserving its
    distorted supercell structure for follow-up relaxation or Hessian checks.
+   The climbing image of a converged band is saved as a converged NEB peak,
+   which needs no relaxation of its own before a Muon-only Hessian (see
+   `Reading a Hessian verdict`_).
 
 .. figure:: ../_generated/screenshots/gdru2si2_energy_barrier_paths.webp
    :alt: The Energy Barriers page for GdRu2Si2. The Hops table lists two site 1
@@ -344,7 +347,9 @@ The step card
     label counts them (``Run 2 missing Hessians…``). Where a cluster is set up
     it asks once where to run them. An unrelaxed saddle gets ``Quantum
     Corrections``' own pre-screen question, asked once: with other Hessians to
-    run, ``Skip pre-screen`` leaves the saddle out and runs the rest. A
+    run, ``Skip pre-screen`` leaves the saddle out and runs the rest. A saddle
+    that is a converged NEB peak gets that page's ``Run muon-only Hessian at
+    NEB peak?`` instead, where ``Skip Hessian`` does the same. A
     Hessian with a result or a job is never run again by it, and one that got
     a job, stopped being the hop's site or was relaxed again while the dialogs
     were open is left out. The status bar says what became of each in one sentence
@@ -463,8 +468,9 @@ The ``Choose transition state`` window
   above ``Saved transition states`` (showing locus, relaxation status worded
   as on the card's ``Relaxation`` line,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict in short
-  (``1 imag (muon)``, ``1 imag (pre-screen)``, ``host instability
-  (pre-screen) ⚠``, ``0 imag ⚠``; hover the row for the card's wording),
+  (``1 imag (muon)``, ``1 imag (NEB peak)``, ``1 imag (pre-screen)``, ``host
+  instability (pre-screen) ⚠``, ``0 imag ⚠``; hover the row for the card's
+  wording),
   ``ZPE``, and
   the hand-off actions, the last of them ``Reclassify site as transition
   state…``, which acts on the candidate selected above rather than on this
@@ -1243,10 +1249,17 @@ words.
   only a converged band shows that. ``No unstable mode … ⚠`` means the
   geometry is not a saddle in that scope; ``2 unstable modes … ⚠`` marks a
   ridge to nudge off and relax again.
+- **Converged NEB peak.** The climbing image of a converged band is already
+  relaxed along the band to the NEB run's own tolerance, so its Hessian is no
+  pre-screen: the count reads as a relaxed saddle's does, with ``At the
+  converged NEB peak.``, and its ZPE enters the correction under the same mode
+  checks, with a note that names the peak. Convergence of the band does not
+  itself show a first-order saddle: check that the Hessian has one unstable
+  mode and that it follows the reaction coordinate.
 - **Pre-screen.** The count is a pre-screen, written in digits (``Pre-screen:
-  1 unstable mode with the host fixed``), when the geometry is not a
-  relaxation result, when its unconstrained muon force exceeds the tolerance,
-  or when no such force is recorded (a muon fixed at a position, a run that
+  1 unstable mode with the host fixed``), when the geometry is neither a
+  relaxation result nor a converged NEB peak, when its unconstrained muon force
+  exceeds the tolerance, or when no such force is recorded (a muon fixed at a position, a run that
   did not converge, or one that does not record its constraint). Without its
   full spectrum, an unrelaxed full-cell result counts its muon modes alone
   (``Pre-screen: 2 unstable muon modes ⚠``); a relaxed one reads
@@ -1272,6 +1285,22 @@ transition state`` promotes the peak image into the Site catalogue as a
 transition-state record, storing the full distorted supercell geometry of that
 image so follow-up relaxation or Muon-only Hessian calculations start from the
 relaxed host distortion around the saddle rather than an undistorted host.
+
+The saved peak is a converged NEB peak when the ``.castep`` file beside the
+band's ``.ts`` file shows, in its last run, that the band converged and that the
+saved image was the climbing image. A completed job is not enough. When the file
+is missing, does not report both, or names another image, the peak is an
+unrelaxed transition state like one placed by hand. The file is read when the
+peak is saved, so a peak saved without it stays unrelaxed; saving the peak again
+once the file is there adds a second transition state, which is a converged NEB
+peak. The band's ``Force tolerance`` is recorded from the ``.param`` file in the
+same folder, when it gives one, and the largest Cartesian component of the
+Hessian's muon force is judged against it, as CASTEP judges a band by its
+largest force component. The two forces differ: the band converged on forces
+projected along it, while the Hessian run reports the physical force left on the
+muon. A relaxed transition state is judged on the magnitude ``|F_μ|``. The Site catalogue shows ``Converged NEB peak``. Moving or nudging the
+site makes it unrelaxed, and relaxing it makes it a relaxed transition state;
+a Hessian already run keeps the name of the geometry it ran on.
 
 Selecting a finished row shows its band: the viewer shows the selected image, and
 the step card's ``NEB route`` adds the reaction profile under the ``Band`` status: ``E − E₀``

@@ -713,6 +713,7 @@ class SavedTransitionStateRow:
     hessian: str = NO_VALUE_TEXT
     zpe_mev: str = NO_VALUE_TEXT
     is_relaxed: bool = False
+    is_converged_neb_peak: bool = False
     can_stage_relaxation: bool | None = None
     has_completed_hessian: bool = False
     hessian_verdict_kind: str = ""
@@ -4452,6 +4453,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._hessian_button.setToolTip(
             "Run a muon-only Hessian on this relaxed transition state to classify its modes."
             if row.is_relaxed
+            else "Run a muon-only Hessian at this converged NEB peak to classify its modes."
+            if row.is_converged_neb_peak
             else "Run a muon-only Hessian pre-screen on this unrelaxed transition state."
         )
 

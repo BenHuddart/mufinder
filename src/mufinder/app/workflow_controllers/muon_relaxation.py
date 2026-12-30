@@ -35,7 +35,6 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-import math
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -46,9 +45,8 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.input_diff import with_exclusive_partners
-from mufinder.castep_io.output_parser import CastepResult, force_unit_to_ev_per_a
+from mufinder.castep_io.output_parser import CastepResult, force_tolerance_to_ev_per_a
 from mufinder.castep_io.schema import canonical_keyword_name
-from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES, canonical_charge_state
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
@@ -183,33 +181,6 @@ _STAGING_CONTROLLED_KEYWORDS = frozenset(
         "ionic_constraints",
     }
 )
-
-
-def _force_tol_to_ev_per_a(raw: object) -> float | None:
-    """Convert a ``geom_force_tol`` scalar or ``ValueWithUnit`` into eV/Å."""
-
-    unit: str | None = None
-    numeric: float | None = None
-    if isinstance(raw, ValueWithUnit):
-        numeric = float_or_none(raw.value)
-        unit = raw.unit
-    elif isinstance(raw, Mapping):
-        numeric = float_or_none(raw.get("value"))
-        raw_unit = raw.get("unit")
-        unit = str(raw_unit) if raw_unit is not None else None
-    elif isinstance(raw, str):
-        parts = raw.strip().split()
-        if parts:
-            numeric = float_or_none(parts[0])
-            unit = parts[1] if len(parts) > 1 else None
-    else:
-        numeric = float_or_none(raw)
-    if numeric is None or not math.isfinite(numeric) or numeric <= 0.0:
-        return None
-    scale = force_unit_to_ev_per_a(unit)
-    if scale is None:
-        return None
-    return numeric * scale
 
 
 def _split_muon_key(key: str) -> tuple[str | None, str]:
@@ -2579,7 +2550,7 @@ class MuonRelaxationController(RelaxationController):
                 if canonical == "geom_force_tol":
                     raw_tol = value
                     break
-        converted = _force_tol_to_ev_per_a(raw_tol)
+        converted = force_tolerance_to_ev_per_a(raw_tol)
         return converted if converted is not None else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
 
 

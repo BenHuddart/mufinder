@@ -168,6 +168,64 @@ def test_evaluate_hessian_saddle_verdict_covers_scope_stationarity_host_and_near
     assert unrelaxed.muon_morse_index == 1
     assert "unrelaxed estimate" in unrelaxed.label
 
+    # A converged NEB peak is told apart, but one unstable mode there is not a confirmed saddle.
+    for frequencies, force, kind, label, warns in (
+        ((-420.0, 1520.0, 1910.0), None, "converged_neb_peak", "1 imag (NEB peak)", False),
+        ((-420.0, -90.0, 1910.0), 0.01, "converged_neb_peak", "2 imag (NEB peak) ⚠", True),
+        ((420.0, 1520.0, 1910.0), None, "converged_neb_peak", "0 imag (NEB peak) ⚠", True),
+        ((-420.0, 1.0, 1910.0), None, "converged_neb_peak", "near-zero mode (NEB peak) ⚠", True),
+        # A muon force over the stationarity tolerance keeps the estimate.
+        ((-420.0, 1520.0, 1910.0), 0.5, "unrelaxed_estimate", "1 imag (unrelaxed estimate)", True),
+    ):
+        peak = evaluate_hessian_saddle_verdict(
+            {
+                "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+                "source_unrelaxed_transition_state": True,
+                "source_converged_neb_peak": True,
+                "muon_zpe_modes": [{"frequency_cm": frequency} for frequency in frequencies],
+                "unconstrained_muon_force_eV_per_A": force,
+            }
+        )
+        assert (peak.kind, peak.label, peak.is_warning) == (kind, label, warns)
+        assert peak.is_unrelaxed_estimate is (kind == "unrelaxed_estimate")
+        assert not peak.is_confirmed_first_order_saddle
+
+    # The force is judged against the tolerance the band converged to, either side of 0.05.
+    # Its components are what CASTEP's NEB converges, so the magnitude decides only without them.
+    for force, vector, tolerance, kind in (
+        (0.07, None, 0.08, "converged_neb_peak"),
+        (0.09, None, 0.08, "unrelaxed_estimate"),
+        (0.03, None, 0.02, "unrelaxed_estimate"),
+        (0.113, [0.08, 0.08, 0.0], 0.1, "converged_neb_peak"),
+        (0.113, [0.0, -0.113, 0.0], 0.1, "unrelaxed_estimate"),
+        (0.113, [0.08, None, 0.0], 0.1, "unrelaxed_estimate"),
+    ):
+        judged = evaluate_hessian_saddle_verdict(
+            {
+                "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+                "source_unrelaxed_transition_state": True,
+                "source_converged_neb_peak": True,
+                "muon_zpe_modes": saddle_modes,
+                "unconstrained_muon_force_eV_per_A": force,
+                "unconstrained_muon_force_vector_eV_per_A": vector,
+                "geom_force_tol_eV_per_A": tolerance,
+            }
+        )
+        assert judged.kind == kind
+        assert judged.unconstrained_muon_force_eV_per_A == force
+
+    # A relaxed transition state is still judged on the magnitude.
+    relaxed = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": saddle_modes,
+            "unconstrained_muon_force_eV_per_A": 0.113,
+            "unconstrained_muon_force_vector_eV_per_A": [0.08, 0.08, 0.0],
+            "geom_force_tol_eV_per_A": 0.1,
+        }
+    )
+    assert relaxed.kind is HessianVerdictKind.NON_STATIONARY_FORCE
+
     # 2. Relaxed muon-only subspace ignores frozen host zeros and labels subspace scope honestly.
     muon_only = evaluate_hessian_saddle_verdict(
         {

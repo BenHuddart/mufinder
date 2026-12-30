@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from math import hypot, sqrt
+from math import hypot, isfinite, sqrt
 from pathlib import Path
 import re
 from typing import Literal
@@ -19,6 +20,7 @@ from mufinder.castep_io.stoppable_read import (
     search,
     split_lines,
 )
+from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.constants import (
     BOHR_RADIUS_ANGSTROM,
     ELEMENTARY_CHARGE_C,
@@ -61,6 +63,10 @@ _MAX_FORCE_PATTERNS = (
 )
 _GEOM_SUCCESS_RE = re.compile(r"Geometry\s+optimization\s+completed\s+successfully", re.IGNORECASE)
 _GEOM_FAILURE_RE = re.compile(r"Geometry\s+optimization\s+failed", re.IGNORECASE)
+_NEB_CLIMBING_IMAGE_RE = re.compile(r"^\s*Using\s+climbing\s+image\s*:\s*(\d+)\s*$", re.IGNORECASE)
+_NEB_CONVERGED_RE = re.compile(
+    r"^\s*Convergence\s+achieved\s+in\s+\d+\s+iterations?\b", re.IGNORECASE
+)
 _FAILURE_MARKERS = (
     re.compile(r"\bERROR\b", re.IGNORECASE),
     re.compile(r"\bFAILED\b", re.IGNORECASE),
@@ -201,6 +207,33 @@ def force_unit_to_ev_per_a(unit: str | None) -> float | None:
         return 1.0
     normalized = "".join(unit.strip().lower().split())
     return _FORCE_UNIT_TO_EV_PER_A.get(normalized)
+
+
+def force_tolerance_to_ev_per_a(raw: object) -> float | None:
+    """Convert a force tolerance (scalar, text or ``ValueWithUnit``) into eV/Å.
+
+    ``None`` when it is not a positive number in a known force unit.
+    """
+
+    value: object = raw
+    unit: str | None = None
+    if isinstance(raw, ValueWithUnit):
+        value, unit = raw.value, raw.unit
+    elif isinstance(raw, Mapping):
+        raw_unit = raw.get("unit")
+        value, unit = raw.get("value"), str(raw_unit) if raw_unit is not None else None
+    elif isinstance(raw, str):
+        value, _space, unit = raw.strip().partition(" ")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        numeric = float(value)
+    except ValueError:
+        return None
+    scale = force_unit_to_ev_per_a(unit)
+    if scale is None or not isfinite(numeric) or numeric <= 0.0:
+        return None
+    return numeric * scale
 
 
 _STRESS_BLOCK_HEADER_RE = re.compile(r"\**.*\bStress\s+Tensor\b\s*\**", re.IGNORECASE)
@@ -479,6 +512,21 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
         unconstrained_muon_force_eV_per_A=unconstrained_muon_force_eV_per_A,
         unconstrained_muon_force_vector_eV_per_A=unconstrained_muon_force_vector_eV_per_A,
     )
+
+
+def parse_converged_climbing_image(path: Path) -> int | None:
+    """Return the climbing image of a converged NEB run, or ``None`` when it is not shown.
+
+    Images count along the whole band with the reactant as 0, as CASTEP numbers
+    them. Only the last restart in the file counts, and it must report both the
+    climbing image (always the same one) and that the band converged.
+    """
+
+    lines = _last_run_segment(Path(path).read_text(encoding="utf-8", errors="replace").splitlines())
+    climbing = {int(match[1]) for line in lines if (match := _NEB_CLIMBING_IMAGE_RE.match(line))}
+    if len(climbing) != 1 or not any(_NEB_CONVERGED_RE.match(line) for line in lines):
+        return None
+    return climbing.pop()
 
 
 def parse_castep_mulliken_atomic_spins(path: Path) -> tuple[float, ...] | None:

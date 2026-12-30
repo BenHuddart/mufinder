@@ -124,6 +124,7 @@ from mufinder.services.quantum_results import (
     HessianSaddleVerdict,
     HessianVerdictKind,
     PhononScopeName,
+    SOURCE_CONVERGED_NEB_PEAK_KEY,
     evaluate_hessian_saddle_verdict,
     has_non_positive_muon_mode,
     phonon_scope_from_result_data,
@@ -154,6 +155,11 @@ ENERGY_BARRIERS_FORM_STATE_KEY = "energy_barriers_form"
 #: pre-stamped when creating an unrelaxed transition state) and never changed,
 #: so that key keeps naming one charge state.
 SITE_KEY_CHARGE_STATE_PROPERTY = "source_key_charge_state"
+
+#: Key in a site's ``transition_state`` metadata recording that it was saved from the climbing
+#: image of a converged NEB band: the peak's charge state and geometry fingerprint, and the
+#: force tolerance the band converged to when its inputs gave one.
+CONVERGED_NEB_PEAK_META = "converged_neb_peak"
 
 #: The Quantum Corrections definition mapping that binds each row to its phonon job.
 PHONON_JOB_MAPPING = "phonon_job_ids_by_label"
@@ -190,6 +196,9 @@ class UnrelaxedTransitionStateSource:
     ``include_unrelaxed_transition_states=True``. ``geometry_fingerprint`` binds
     any pre-screen phonon job strictly to this exact structure so relaxing,
     nudging, or editing the transition state invalidates the pre-screen ZPE.
+    ``is_converged_neb_peak`` marks a geometry that is still the climbing image
+    of a converged NEB band (:func:`is_converged_neb_peak`), and
+    ``neb_force_tolerance_eV_per_A`` is the tolerance that band converged to.
     """
 
     key: str
@@ -201,6 +210,8 @@ class UnrelaxedTransitionStateSource:
     supercell_matrix: tuple[tuple[int, int, int], ...] | None = None
     total_energy_eV: None = None
     is_unrelaxed: bool = True
+    is_converged_neb_peak: bool = False
+    neb_force_tolerance_eV_per_A: float | None = None
 
 
 PhononSourceCandidate = QuantumSourceCandidate | UnrelaxedTransitionStateSource
@@ -900,6 +911,37 @@ def strict_interior_neb_peak(
     return peak_index, images[peak_index]
 
 
+def is_converged_neb_peak(site: MuonSite, charge_state: str | None, fingerprint: str) -> bool:
+    """Return whether a geometry of ``site`` is the converged NEB peak it was saved from.
+
+    The evidence is checked once, when the peak is saved
+    (:func:`~mufinder.services.stopping_sites.promote_neb_peak_to_transition_state`).
+    It holds for that charge state and geometry only, so an edit or a nudge ends it.
+    """
+
+    ts_meta = site.properties.get("transition_state")
+    peak = ts_meta.get(CONVERGED_NEB_PEAK_META) if isinstance(ts_meta, Mapping) else None
+    return (
+        isinstance(peak, Mapping)
+        and peak.get("charge_state") == charge_state
+        and peak.get("geometry_fingerprint") == fingerprint
+    )
+
+
+def neb_peak_force_tolerance(
+    site: MuonSite, charge_state: str | None, fingerprint: str
+) -> float | None:
+    """Return the force tolerance (eV/Å) ``site``'s converged NEB peak reached, when recorded."""
+
+    if not is_converged_neb_peak(site, charge_state, fingerprint):
+        return None
+    peak = site.properties["transition_state"][CONVERGED_NEB_PEAK_META]
+    tolerance = parse_numeric(peak.get("force_tolerance_eV_per_A"))
+    if tolerance is None or not math.isfinite(tolerance) or tolerance <= 0.0:
+        return None
+    return float(tolerance)
+
+
 def phonon_source_charge_state(candidate: PhononSourceCandidate) -> str | None:
     """Return the canonical charge state of a relaxed or unrelaxed phonon source."""
 
@@ -1501,6 +1543,20 @@ def _unrelaxed_transition_state_structure(
     return built, None, stored_matrix
 
 
+def site_geometry_is_converged_neb_peak(
+    document: ProjectDocument, site: MuonSite, charge_state: str
+) -> bool:
+    """Return whether ``site``, unrelaxed in ``charge_state``, still holds its converged NEB peak."""
+
+    ts_meta = site.properties.get("transition_state")
+    if not isinstance(ts_meta, Mapping) or CONVERGED_NEB_PEAK_META not in ts_meta:
+        return False
+    structure = _unrelaxed_transition_state_structure(document, site, charge_state)[0]
+    return structure is not None and is_converged_neb_peak(
+        site, charge_state, structure_geometry_fingerprint(structure)
+    )
+
+
 def eligible_phonon_source_candidates(
     document: ProjectDocument | None,
     *,
@@ -1548,15 +1604,20 @@ def eligible_phonon_source_candidates(
             )
             if structure is None:
                 continue
+            fingerprint = structure_geometry_fingerprint(structure)
             unrelaxed.append(
                 UnrelaxedTransitionStateSource(
                     key=key,
                     site=site,
                     charge_state=charge_state,
                     structure=structure,
-                    geometry_fingerprint=structure_geometry_fingerprint(structure),
+                    geometry_fingerprint=fingerprint,
                     seed_structure_id=seed_structure_id,
                     supercell_matrix=supercell_matrix,
+                    is_converged_neb_peak=is_converged_neb_peak(site, charge_state, fingerprint),
+                    neb_force_tolerance_eV_per_A=neb_peak_force_tolerance(
+                        site, charge_state, fingerprint
+                    ),
                 )
             )
 
@@ -4265,8 +4326,14 @@ def _resolve_candidate_zpe(
 def _stale_zpe_note(role_label: str, resolved: _ResolvedZpe) -> str | None:
     if resolved.source_state is PhononZpeSource.EARLIER:
         if resolved.result_is_unrelaxed:
+            data = resolved.result.data if resolved.result is not None else {}
+            geometry = (
+                "a converged NEB peak"
+                if data.get(SOURCE_CONVERGED_NEB_PEAK_KEY)
+                else "an unrelaxed pre-screen"
+            )
             return (
-                f"{role_label} ZPE was excluded because it came from an unrelaxed pre-screen "
+                f"{role_label} ZPE was excluded because it came from {geometry} "
                 "rather than the current relaxed geometry."
             )
         return (
@@ -4474,6 +4541,9 @@ def _validate_saddle_zpe(
                 or "acoustic_modes_unverified" in verdict.flags
             ):
                 return rejected, _excluded_note("Transition-state ZPE", verdict)
+        elif verdict.kind is HessianVerdictKind.CONVERGED_NEB_PEAK:
+            if verdict.is_warning:
+                return rejected, _excluded_note("Transition-state ZPE", verdict)
         elif verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
             if 1 <= len(verdict.muon_frequencies_cm) < 3:
                 return (
@@ -4513,6 +4583,10 @@ def _validate_saddle_zpe(
             )
 
     return resolved, None
+
+
+def _is_neb_peak_verdict(verdict: HessianSaddleVerdict | None) -> bool:
+    return verdict is not None and verdict.kind is HessianVerdictKind.CONVERGED_NEB_PEAK
 
 
 def _compose_quantum_barrier(
@@ -4601,6 +4675,12 @@ def _compose_quantum_barrier(
             "Transition-state ZPE comes from an unrelaxed pre-screen geometry; "
             "confirm with a relaxed transition-state Hessian."
         )
+    elif (
+        s_zpe is not None
+        and _is_neb_peak_verdict(saddle_verdict)
+        and (quantum_forward is not None or quantum_reverse is not None)
+    ):
+        notes.append("Transition-state ZPE comes from a Hessian at the converged NEB peak.")
 
     return BarrierEvaluation(
         source_kind=source_kind,
@@ -4886,8 +4966,13 @@ def evaluate_path_barriers(
                 elif saddle_zpe is not None and saddle_zpe.zpe_eV is not None:
                     direct_s_zpe = saddle_zpe.zpe_eV
                     direct_s_scope = saddle_zpe.scope
+                    zpe_source = (
+                        "Converged NEB peak"
+                        if _is_neb_peak_verdict(saddle_verdict)
+                        else "Unrelaxed transition-state pre-screen"
+                    )
                     direct_notes.append(
-                        "Unrelaxed transition-state pre-screen ZPE is available, but a direct "
+                        f"{zpe_source} ZPE is available, but a direct "
                         "classical barrier requires relaxing the transition state."
                     )
             direct_eval = BarrierEvaluation(
@@ -4901,7 +4986,8 @@ def evaluate_path_barriers(
                 saddle_zpe_scope=direct_s_scope,
                 saddle_geometry_fingerprint=saddle_fp,
                 saddle_verdict=None if charge_mismatch else saddle_verdict,
-                uses_unrelaxed_saddle_zpe=direct_s_zpe is not None,
+                uses_unrelaxed_saddle_zpe=direct_s_zpe is not None
+                and not _is_neb_peak_verdict(saddle_verdict),
                 incomparability_reasons=tuple(direct_reasons),
                 provenance_notes=tuple(dict.fromkeys(direct_notes)),
             )
@@ -5023,7 +5109,9 @@ def evaluate_path_barriers(
                     else:
                         applicable_saddle_zpe = saddle_zpe
                         applicable_verdict = saddle_verdict
-                        neb_uses_unrelaxed = is_unrelaxed_saddle
+                        neb_uses_unrelaxed = is_unrelaxed_saddle and not _is_neb_peak_verdict(
+                            saddle_verdict
+                        )
                         if saddle_zpe_note:
                             neb_notes.append(saddle_zpe_note)
 
@@ -5435,6 +5523,10 @@ __all__ = [
     "site_linked_charge_state",
     "site_source_key_for_charge",
     "source_relaxation_parameter_values",
+    "CONVERGED_NEB_PEAK_META",
+    "is_converged_neb_peak",
+    "neb_peak_force_tolerance",
+    "site_geometry_is_converged_neb_peak",
     "strict_interior_neb_peak",
     "structure_from_transition_state_image",
     "structure_geometry_fingerprint",

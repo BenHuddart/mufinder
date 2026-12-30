@@ -67,6 +67,7 @@ from tests.support.energy_barriers import (
     FakeSaddleRelaxationOwner,
     bind_muon_hessian,
     seed_unrelaxed_transition_state,
+    write_neb_log,
     add_band as _add_band,
     neb_job as _neb_job,
     attach_comparable_relaxation_rows as _attach_comparable_relaxation_rows,
@@ -3890,6 +3891,16 @@ class TestEnergyBarriersControllerSaddlesAndHessians:
         seeded_id = UUID(str(ts_meta["seed_structure_id"]))
         assert seeded_id in document.structures
         assert view.transition_state_explorer.selected_site_id == str(promoted.id)
+        (saved,) = view.transition_state_explorer.saved_calls[-1][0]
+        assert saved.is_converged_neb_peak is False
+
+        # Saved again once its log shows the band converged at this image.
+        write_neb_log(ts_path)
+        peak = controller.promote_neb_peak("source-key")
+        rows, _selected = view.transition_state_explorer.saved_calls[-1]
+        saved = {row.site_id: row for row in rows}[str(peak.id)]
+        assert saved.is_converged_neb_peak is True
+        assert saved.is_relaxed is False
 
         # Monotonic band whose maximum is at an endpoint is rejected cleanly
         mono_lines = _NEB_TS_FIXTURE.read_text(encoding="utf-8").splitlines()
