@@ -2877,13 +2877,15 @@ def test_dashboard_measures_each_column_once_per_refresh_and_runtime_ticks_only_
     """Three hundred rows: a refresh measures a column at most once, a tick only Runtime."""
 
     measured: list[int] = []
-    measure = RowControlsTable.sizeHintForColumn
 
-    def counting(table, column: int) -> int:
-        measured.append(column)
-        return measure(table, column)
+    # A subclass, not a patched method: PySide keeps a bare pointer to a class's override
+    # of a C++ virtual, so one freed when its patch is undone crashes the table's next call.
+    class CountingTable(RowControlsTable):
+        def sizeHintForColumn(self, column: int) -> int:  # noqa: N802 - Qt API naming
+            measured.append(column)
+            return super().sizeHintForColumn(column)
 
-    monkeypatch.setattr(RowControlsTable, "sizeHintForColumn", counting)
+    monkeypatch.setattr(job_dashboard_module, "RowControlsTable", CountingTable)
     service = ProjectService()
     doc = service.create_project(tmp_path / "many.mufinder", "Many")
     now = datetime(2026, 4, 20, 16, 0, 0, tzinfo=UTC)
