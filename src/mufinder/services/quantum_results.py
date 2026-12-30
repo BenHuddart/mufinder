@@ -286,7 +286,8 @@ def evaluate_hessian_saddle_verdict(
       as a pre-screen estimate rather than a confirmed stationary saddle);
     - ``converged_neb_peak``: the same, evaluated at the climbing image of a
       converged NEB band (:data:`SOURCE_CONVERGED_NEB_PEAK_KEY`). A muon force
-      over the tolerance contradicts that, so it stays ``unrelaxed_estimate``;
+      over ``force_tolerance_eV_per_A`` keeps it ``unrelaxed_estimate``, which a
+      band converged to a looser tolerance can reach;
     - ``non_stationary_force``: unconstrained muon force ``|F_mu|`` exceeds
       ``force_tolerance_eV_per_A``;
     - ``near_zero_mode``: any probed mode has ``|nu| <= near_zero_threshold_cm``

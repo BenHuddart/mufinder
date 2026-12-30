@@ -174,7 +174,7 @@ def test_evaluate_hessian_saddle_verdict_covers_scope_stationarity_host_and_near
         ((-420.0, -90.0, 1910.0), 0.01, "converged_neb_peak", "2 imag (NEB peak) ⚠", True),
         ((420.0, 1520.0, 1910.0), None, "converged_neb_peak", "0 imag (NEB peak) ⚠", True),
         ((-420.0, 1.0, 1910.0), None, "converged_neb_peak", "near-zero mode (NEB peak) ⚠", True),
-        # A muon force over the tolerance contradicts the record.
+        # A muon force over the stationarity tolerance keeps the estimate.
         ((-420.0, 1520.0, 1910.0), 0.5, "unrelaxed_estimate", "1 imag (unrelaxed estimate)", True),
     ):
         peak = evaluate_hessian_saddle_verdict(
