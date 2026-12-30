@@ -3227,7 +3227,8 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
     @pytest.mark.parametrize(
         ("endpoint", "saddle", "comparable"),
         [
-            # (stored spin_polarized, .param spin line, .cell SPIN= / None for no .cell)
+            # (stored spin_polarized, .param spin line, .cell SPIN= / None for no .cell,
+            #  "imported" for an imported row)
             pytest.param((None, "", ""), (False, "SPIN_POLARIZED : FALSE", ""), True, id="off"),
             pytest.param(
                 (None, "SPIN : 2", None), (True, "SPIN_POLARIZED : TRUE", ""), True, id="net-spin"
@@ -3262,27 +3263,51 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
                 False,
                 id="unreadable-param",
             ),
+            pytest.param(
+                (None, "SPIN_POLARIZED=TRUE", ""),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="unsplit-param",
+            ),
+            pytest.param(
+                (None, "", "SPIN = 1.0"),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="unread-atomic-spin",
+            ),
+            pytest.param(
+                (None, "", "", "imported"),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                False,
+                id="imported-cell-shows-no-spins",
+            ),
+            pytest.param(
+                (None, "SPIN_POLARIZED : FALSE", "", "imported"),
+                (False, "SPIN_POLARIZED : FALSE", ""),
+                True,
+                id="imported-param-settles",
+            ),
         ],
     )
     def test_evaluate_path_barriers_compares_effective_spin_polarisation(
         self,
         document: ProjectDocument,
-        endpoint: tuple[bool | None, str | None, str | None],
-        saddle: tuple[bool | None, str | None, str | None],
+        endpoint: tuple,
+        saddle: tuple,
         comparable: bool,
     ) -> None:
         from mufinder.services.source_candidates import evaluate_path_barriers
 
         folders: dict[UUID, str] = {}
         keys: list[str] = []
-        for label, energy, (stored, param, spin) in (
+        for label, energy, (stored, param, spin, *origin) in (
             ("IS", -100.0, endpoint),
             ("FS", -100.0, endpoint),
             ("TS", -99.6, saddle),
         ):
             site = _add_relaxed_source(document, label, energy=energy)
             job = document.jobs[relaxation_job_id(document, site)]
-            _attach_relaxation_definition_row(
+            definition = _attach_relaxation_definition_row(
                 document,
                 site,
                 job,
@@ -3291,6 +3316,7 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
                     **({} if stored is None else {"spin_polarized": stored}),
                 },
             )
+            definition.parameters["configuration"]["rows"][-1]["imported"] = bool(origin)
             folder = document.project_root / job.label
             folder.mkdir()
             if param is not None:

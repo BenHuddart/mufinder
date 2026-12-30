@@ -1234,9 +1234,11 @@ and ``.cell``. ``SPIN_POLARIZED`` decides when present; otherwise a non-zero net
 ``SPIN`` or any non-zero ``SPIN=`` on an atom means spin-polarised. The runs
 compare as equal only when the files settle the same treatment for every one of
 them and agree with the rows' settings. When a file needed to settle it is
-missing, unreadable or since rewritten by a newer job, or gives its positions in
-``POSITIONS_ABS`` (whose spins MuFinder does not read), the difference stands and
-no direct barrier is given.
+missing, unreadable or since rewritten by a newer job, gives its positions in
+``POSITIONS_ABS`` (whose spins MuFinder does not read) or sets a spin in a form
+MuFinder does not read, the difference stands and no direct barrier is given. An
+imported relaxation's rendered ``.cell`` leaves out the run's ``SPIN=`` values, so
+only its ``.param`` can settle its spin treatment.
 
 ``Reverse + ΔZPE``, endpoint ``ΔE``, and full comparability/scope notes appear
 in the row tooltip and on the step card. When both a linked relaxed transition

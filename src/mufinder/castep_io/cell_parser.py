@@ -71,6 +71,10 @@ class ParsedCell:
     species: tuple[str, ...]
     fractional_positions: tuple[tuple[float, float, float], ...]
     atomic_spins: tuple[float, ...] | None = None
+    #: Whether ``atomic_spins`` is all the cell says about spins: ``False`` for
+    #: ``POSITIONS_ABS``, whose rows are not searched for spins, and when a row
+    #: carries a spin token in a form that is not read, such as ``SPIN = 1``.
+    atomic_spins_read: bool = False
 
 
 def parse_cell_file(path: str | Path, *, geometry_only: bool = False) -> ParsedCell:
@@ -195,6 +199,18 @@ def parse_cell_text(text: str, *, geometry_only: bool = False) -> ParsedCell:
         species=species,
         fractional_positions=fractional,
         atomic_spins=spins,
+        atomic_spins_read=positions_frac is not None
+        and not _has_unread_spin(known_blocks.get("positions_frac") or []),
+    )
+
+
+def _has_unread_spin(positions_frac_lines: list[str]) -> bool:
+    """Whether a ``POSITIONS_FRAC`` row has a spin token :func:`_parse_positions` passes over."""
+
+    return any(
+        token.lower().startswith("spin") and not token.lower().startswith("spin=")
+        for line in positions_frac_lines
+        for token in shlex.split(line)[4:]
     )
 
 

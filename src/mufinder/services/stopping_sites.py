@@ -132,8 +132,8 @@ from mufinder.science.wyckoff_analysis import (
 from mufinder.services.analysis_grouping import cleared_clustering_state, grouping_settings
 from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    JobInputOwners,
     conflicting_relaxation_outputs,
-    jobs_owning_their_inputs,
 )
 from mufinder.services.job_results import extract_total_energy, latest_runs_by_job
 from mufinder.services.muon_sites_summary import (
@@ -4081,7 +4081,7 @@ def _inputs_are_the_jobs(
 ) -> bool:
     """Whether ``job``'s folder still holds its own inputs: no newer job wrote that seed there."""
 
-    return job.id in jobs_owning_their_inputs(document, (job,), output_directory)
+    return JobInputOwners(document, output_directory).owns(job)
 
 
 def site_catalogue_filter(

@@ -68,6 +68,7 @@ from mufinder.services.job_monitoring import (
     owner_disposition_for_job,
     row_status_word,
 )
+from mufinder.services.job_paths import JobInputOwners
 from mufinder.services.muon_hessians import (
     MuonHessianLine,
     muon_hessian_line,
@@ -1713,6 +1714,9 @@ def _catalogue_site_readouts(
     }
     initial = hop.reactant
     records = stopping_sites_by_key(document)
+    input_owners = (
+        JobInputOwners(document, output_directory) if output_directory is not None else None
+    )
     readouts: dict[str, CatalogueSiteReadout] = {}
     for site in sites:
         is_transition_state = phonon_source_is_transition_state(site)
@@ -1747,7 +1751,10 @@ def _catalogue_site_readouts(
             and math.isfinite(float(site.total_energy_eV))
             and math.isfinite(float(initial.total_energy_eV))
             and compare_relaxation_comparability(
-                document, (initial, site), output_directory=output_directory
+                document,
+                (initial, site),
+                output_directory=output_directory,
+                input_owners=input_owners,
             ).comparable
         ):
             relative = float(site.total_energy_eV) - float(initial.total_energy_eV)

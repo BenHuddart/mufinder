@@ -162,6 +162,7 @@ from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
+from mufinder.services.job_paths import JobInputOwners
 from mufinder.services.hessian_wording import pre_screen_warns
 from mufinder.services.muon_hessians import (
     MuonHessianLine,
@@ -4961,6 +4962,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 document, include_unrelaxed_transition_states=True
             )
         }
+        input_owners = JobInputOwners(document, self._context.job_output_directory)
         rows: list[SavedTransitionStateRow] = []
 
         for record in records:
@@ -4996,13 +4998,17 @@ class EnergyBarriersController(CompletedRowEditsController):
             delta_e_note = ""
             if isinstance(candidate, QuantumSourceCandidate):
                 ref_endpoint = self._reference_endpoint_for_charge(
-                    document, charge_state, target_candidate=candidate
+                    document,
+                    charge_state,
+                    target_candidate=candidate,
+                    input_owners=input_owners,
                 )
                 if ref_endpoint is not None and candidate.total_energy_eV is not None:
                     comp = compare_relaxation_comparability(
                         document,
                         (ref_endpoint, candidate),
                         output_directory=self._context.job_output_directory,
+                        input_owners=input_owners,
                     )
                     if (
                         comp.comparable
@@ -5130,6 +5136,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             str(source.get("key", "")).strip(): source
             for source in energy_barrier_generated_sources(document)
         }
+        input_owners = JobInputOwners(document, self._context.job_output_directory)
         rows: list[EnergyBarrierSourceRow] = []
         lengths: dict[str, float | None] = {}
         # The pair as the Hop column names it (catalogue names), before any direction.
@@ -5165,6 +5172,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     endpoint_stale_reason=endpoint_stale,
                     has_job=job is not None or band is not None,
                     invalid_note=invalid_note,
+                    input_owners=input_owners,
                 )
             )
         result_only: list[EnergyBarrierSourceRow] = []
@@ -5231,6 +5239,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         endpoint_stale_reason: str,
         has_job: bool,
         invalid_note: str = "",
+        input_owners: JobInputOwners | None = None,
     ) -> EnergyBarrierSourceRow:
         """Assemble one ``Paths`` table row with saddle link, direct/NEB barriers, and tooltips."""
 
@@ -5335,6 +5344,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     neb_result=band.result if band is not None else None,
                     neb_images=images,
                     output_directory=self._context.job_output_directory,
+                    input_owners=input_owners,
                 )
 
             if band is not None and summary is not None and summary.neb_peak is not None:
@@ -5468,6 +5478,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         *,
         target_candidate: QuantumSourceCandidate | None = None,
         preferred_supercell_matrix: Sequence[Sequence[int]] | None = None,
+        input_owners: JobInputOwners | None = None,
     ) -> QuantumSourceCandidate | None:
         """Return the saved reactant if its charge and calculation match, else lowest comparable."""
 
@@ -5491,6 +5502,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 document,
                 (cand, target_candidate),
                 output_directory=self._context.job_output_directory,
+                input_owners=input_owners,
             ).comparable
 
         saved_reactant_key = str(

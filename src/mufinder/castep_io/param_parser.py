@@ -471,6 +471,10 @@ def run_is_spin_polarized(
     return any(abs(float(value)) > 1e-12 for value in atomic_spins or ())
 
 
+#: The names a ``.param`` line can set a run's spin polarisation under.
+_SPIN_SETTING_NAMES = frozenset({"spin", "spin_polarized", "spin_polarised"})
+
+
 def established_spin_polarization(
     param_assignments: Mapping[str, object],
     atomic_spins: Sequence[float] | None,
@@ -482,10 +486,16 @@ def established_spin_polarization(
     The rule is :func:`run_is_spin_polarized`'s, but absent evidence is not read
     as non-spin-polarised: without an explicit ``SPIN_POLARIZED`` or a non-zero
     net ``SPIN``, only a ``.cell`` whose ``SPIN=`` tokens were read
-    (``atomic_spins_read``) shows that no atom carries a spin. A spin keyword
-    whose value is not understood settles nothing.
+    (``atomic_spins_read``) shows that no atom carries a spin. A spin setting
+    that is not understood settles nothing: a value of the wrong type, or a line
+    such as ``SPIN=2``, which :func:`parse_param_assignments` keeps whole as a name.
     """
 
+    if any(
+        "=" in name and name.split("=", maxsplit=1)[0].strip() in _SPIN_SETTING_NAMES
+        for name in param_assignments
+    ):
+        return None
     if "spin_polarized" in param_assignments:
         explicit = param_assignments["spin_polarized"]
         return explicit if isinstance(explicit, bool) else None

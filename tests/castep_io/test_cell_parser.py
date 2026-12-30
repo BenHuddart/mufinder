@@ -593,3 +593,24 @@ def test_geometry_only_parse_still_checks_geometry_and_block_delimiters(tmp_path
     path = tmp_path / "relaxed-out.cell"
     path.write_text(_GEOMETRY_WITH_SETTINGS, encoding="utf-8")
     assert parse_cell_file(path, geometry_only=True).species == ("Si",)
+
+
+@pytest.mark.parametrize(
+    ("block", "tail", "spins", "read"),
+    [
+        ("POSITIONS_FRAC", "", None, True),
+        ("POSITIONS_FRAC", "SPIN=", None, True),
+        ("POSITIONS_FRAC", "SPIN= 1.0", (1.0,), True),
+        ("POSITIONS_FRAC", "SPIN = 1.0", None, False),
+        ("POSITIONS_FRAC", "SPIN: 1.0", None, False),
+        ("POSITIONS_ABS", "SPIN= 1.0", None, False),
+    ],
+)
+def test_the_parse_says_whether_it_read_every_atomic_spin(
+    block: str, tail: str, spins: tuple[float, ...] | None, read: bool
+) -> None:
+    parsed = parse_cell_text(
+        "%BLOCK LATTICE_CART\n4 0 0\n0 4 0\n0 0 4\n%ENDBLOCK LATTICE_CART\n"
+        f"%BLOCK {block}\nFe 0 0 0 {tail}\n%ENDBLOCK {block}\n"
+    )
+    assert (parsed.atomic_spins, parsed.atomic_spins_read) == (spins, read)

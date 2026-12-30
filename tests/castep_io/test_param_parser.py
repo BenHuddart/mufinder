@@ -274,6 +274,10 @@ def test_run_is_spin_polarized_follows_castep_defaults(
         pytest.param({}, None, False, None, id="atomic-spins-unread"),
         pytest.param({"spin_polarized": 1}, None, True, None, id="unreadable-explicit"),
         pytest.param({"spin": ("=", 2)}, None, True, None, id="unreadable-net-spin"),
+        pytest.param(
+            parse_param_assignments("SPIN_POLARIZED=TRUE"), None, True, None, id="unsplit-explicit"
+        ),
+        pytest.param(parse_param_assignments("SPIN=2"), None, True, None, id="unsplit-net-spin"),
     ],
 )
 def test_established_spin_polarization_needs_evidence(

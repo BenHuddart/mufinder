@@ -4685,6 +4685,38 @@ class TestEnergyBarriersControllerDiscoveryAndBandHistory:
         assert controller.set_path_saddle(["source-key"], ts_record.id) is True
         assert eval_calls >= 1
 
+    def test_a_table_rebuild_shares_one_input_owner_lookup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each table hands one lookup to all its comparisons: it resolves every job's folder."""
+
+        service = ProjectService()
+        document, _definition, _source, output_root = _seed_energy_barriers_document(
+            service, tmp_path
+        )
+        ts_record, _j, _s, _p = _seed_relaxed_transition_state(service, document, name="Linked TS")
+        controller = _neb_controller(service, document, output_root)
+        assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+        seen: list[object] = []
+        for name in ("evaluate_path_barriers", "compare_relaxation_comparability"):
+            real = getattr(energy_barriers_controller_module, name)
+
+            def recording(*args, _real=real, **kwargs):
+                seen.append(kwargs["input_owners"])
+                return _real(*args, **kwargs)
+
+            monkeypatch.setattr(energy_barriers_controller_module, name, recording)
+
+        for rows in (
+            controller._path_rows,
+            lambda: controller._saved_transition_state_rows(document),
+        ):
+            seen.clear()
+            rows()
+            assert seen and seen[0] is not None
+            assert len({id(owners) for owners in seen}) == 1
+
     def test_completed_band_preserves_recorded_seed_label_across_renames_and_later_links(
         self,
         tmp_path: Path,
