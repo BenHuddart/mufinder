@@ -45,13 +45,18 @@ from enum import StrEnum
 import logging
 import math
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 import numpy as np
 
 from mufinder.castep_io.gui_metadata import unit_display_text
-from mufinder.castep_io.output_parser import parse_converged_climbing_image
+from mufinder.castep_io.output_parser import (
+    force_tolerance_to_ev_per_a,
+    parse_converged_climbing_image,
+)
+from mufinder.castep_io.param_parser import parse_param_assignments
 from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_state_file
 from mufinder.domain.charge_states import (
     MUONIUM_CHARGE_STATE,
@@ -5508,13 +5513,15 @@ def _host_frame_or_mapped_muon_fractional(
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
 
-def _is_converged_climbing_image(
+def _converged_climbing_image_record(
     document: ProjectDocument, result: Result, ts_path: str | Path | None, peak_index: int
-) -> bool:
-    """Whether the CASTEP log beside the band shows a converged band climbing at ``peak_index``.
+) -> dict[str, float] | None:
+    """What the band's own files say of ``peak_index`` as its converged climbing image.
 
-    The log is read rather than the job's status, which only says that CASTEP
-    finished. A log that is missing or does not say so gives ``False``.
+    ``None`` unless the CASTEP log beside the band shows a converged band climbing
+    there. The log is read rather than the job's status, which only says that
+    CASTEP finished. The record holds ``force_tolerance_eV_per_A`` when the run's
+    ``.param`` gives it.
     """
 
     try:
@@ -5523,11 +5530,22 @@ def _is_converged_climbing_image(
             if ts_path is not None
             else resolve_result_file(result, BAND_FILE_KEY, document.project_root)
         )
-        return band_path is not None and (
-            parse_converged_climbing_image(band_path.with_suffix(".castep")) == peak_index
-        )
+        if band_path is None or (
+            parse_converged_climbing_image(band_path.with_suffix(".castep")) != peak_index
+        ):
+            return None
     except (OSError, ResultFileNotFoundError):
-        return False
+        return None
+    # Farms write their own band and log, and share the run's inputs.
+    seed = re.sub(r"_farm\d+$", "", band_path.stem)
+    try:
+        assignments = parse_param_assignments(
+            band_path.with_name(f"{seed}.param").read_text(encoding="utf-8"), strict=False
+        )
+    except (OSError, ValueError):
+        return {}
+    tolerance = force_tolerance_to_ev_per_a(assignments.get("tssearch_force_tol"))
+    return {} if tolerance is None else {"force_tolerance_eV_per_A": tolerance}
 
 
 def promote_neb_peak_to_transition_state(
@@ -5610,10 +5628,14 @@ def promote_neb_peak_to_transition_state(
         "peak_energy_eV": float(peak_image.energy),
         "image_count": len(parsed_images),
     }
-    if resolved_charge == band_charge and _is_converged_climbing_image(
-        document, result, ts_path, peak_index
-    ):
+    converged = (
+        _converged_climbing_image_record(document, result, ts_path, peak_index)
+        if resolved_charge == band_charge
+        else None
+    )
+    if converged is not None:
         metadata[CONVERGED_NEB_PEAK_META] = {
+            **converged,
             "charge_state": resolved_charge,
             "geometry_fingerprint": structure_geometry_fingerprint(peak_structure),
         }

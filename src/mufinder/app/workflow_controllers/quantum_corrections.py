@@ -126,6 +126,7 @@ from mufinder.services.source_candidates import (
     charge_state_for_job,
     find_phonon_job_for_source_key,
     is_converged_neb_peak,
+    neb_peak_force_tolerance,
     job_row_key,
     newest_results_for_calc_type,
     orphan_result_charge_label,
@@ -1737,19 +1738,32 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
     ) -> bool:
         """Ask before a muon-only Hessian at converged NEB peaks, saying what to check in it.
 
+        Each peak is given with the force tolerance its band converged to, when known.
         ``safe_label`` is :meth:`_confirm_unrelaxed_prescreen`'s.
         """
 
         names = self.site_names(candidates)
         if len(names) == 1:
             title = "Run muon-only Hessian at NEB peak?"
-            subject = f"{names[0]} is the climbing image of a converged NEB calculation."
+            tolerance = candidates[0].neb_force_tolerance_eV_per_A
+            band = (
+                "a converged NEB calculation"
+                if tolerance is None
+                else f"an NEB calculation converged to a force tolerance of {tolerance:.3g} eV/Å"
+            )
+            subject = f"{names[0]} is the climbing image of {band}."
             peak, check = "the NEB peak", "Check that the result contains"
         else:
             title = "Run muon-only Hessians at NEB peaks?"
+            tolerances = [candidate.neb_force_tolerance_eV_per_A for candidate in candidates]
+            listed = ", ".join(
+                name if tolerance is None else f"{name} to {tolerance:.3g} eV/Å"
+                for name, tolerance in zip(names, tolerances, strict=True)
+            )
+            given = "" if not any(tolerances) else ", with the force tolerance each band reached"
             subject = (
                 f"{plural(len(names), 'selected site')} are climbing images of converged NEB "
-                f"calculations: {', '.join(names)}."
+                f"calculations{given}: {listed}."
             )
             peak, check = "each NEB peak", "Check that each result contains"
         choice = workflow_table_utils.confirm_choice(
@@ -2849,6 +2863,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 and is_converged_neb_peak(site, charge_state, recorded_fp)
             ):
                 provenance[SOURCE_CONVERGED_NEB_PEAK_KEY] = True
+                tolerance = neb_peak_force_tolerance(site, charge_state, recorded_fp)
+                if tolerance is not None:
+                    # The muon force is judged against what the band converged to.
+                    provenance["geom_force_tol_eV_per_A"] = tolerance
             return provenance
 
         source_runs = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING)

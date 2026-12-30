@@ -4430,6 +4430,13 @@ class TestQuantumCorrectionsTransitionStatesAndBatchHessians:
         )
         assert question["choices"] == [("run", "Run Hessian"), ("cancel", "Cancel")]
         assert (question["default"], question["escape"]) == ("cancel", "cancel")
+        # With the band's tolerance recorded, the question gives it.
+        mark_converged_neb_peak(document, peak_key, force_tolerance=0.08)
+        assert controller.pre_submit_check([peak_key]) is False
+        assert str(answered_choices[-1]["text"]).startswith(
+            f"{controller.site_name(peak_key)} is the climbing image of an NEB calculation "
+            "converged to a force tolerance of 0.08 eV/Å.\n\n"
+        )
 
         (job,) = controller.materialize([peak_key])
         seed = controller.active_definition().parameters["job_seed_names_by_label"][peak_key]
@@ -4439,10 +4446,11 @@ class TestQuantumCorrectionsTransitionStatesAndBatchHessians:
         site = controller.candidate_by_key(peak_key).site
         position = site.initial_fractional_position
         site.initial_fractional_position = [0.5, 0.32, 0.25]
-        parsed = replace(completed_castep_result(), unconstrained_muon_force_eV_per_A=0.02)
+        parsed = replace(completed_castep_result(), unconstrained_muon_force_eV_per_A=0.07)
         built = controller.build_result(job, parsed, CalculationRun(job_id=job.id), artifacts)
         assert built.payload["source_unrelaxed_transition_state"] is True
         assert built.payload["source_converged_neb_peak"] is True
+        assert built.payload["geom_force_tol_eV_per_A"] == pytest.approx(0.08)
         job.status = JobStatus.COMPLETED
         _store_phonon_result(document, job, built.payload)
 
@@ -5837,6 +5845,28 @@ class TestQuantumCorrectionsTransitionStatesAndBatchHessians:
         assert answered_choices[0]["choices"] == [("run", "Run pre-screen"), ("cancel", "Cancel")]
         assert backend.calls == []
         assert unrelaxed_key not in {row.key for row in controller.listed_rows()}
+
+    def test_several_neb_peaks_are_listed_with_the_tolerance_each_band_reached(
+        self, tmp_path: Path, answered_choices: list[dict[str, object]]
+    ) -> None:
+        from mufinder.services.stopping_sites import create_transition_state_site
+
+        service = ProjectService()
+        document, output_root, _eq, _relaxed, first = _host_with_eq_and_ts(service, tmp_path)
+        second = create_transition_state_site(document, (0.25, 0.5, 0.25), label="peak").source_key
+        mark_converged_neb_peak(document, first, force_tolerance=0.08)
+        mark_converged_neb_peak(document, second)
+        controller = _quantum_document_controller(service, document, output_root)
+        controller.ensure_definition([first, second])
+
+        assert controller.pre_submit_check([first, second]) is False
+
+        (question,) = answered_choices
+        assert str(question["text"]).startswith(
+            "2 selected sites are climbing images of converged NEB calculations, with the force "
+            f"tolerance each band reached: {controller.site_name(first)} to 0.08 eV/Å, "
+            f"{controller.site_name(second)}.\n\n"
+        )
 
     @pytest.mark.parametrize("accepted", ["Run pre-screen", "Run Hessian", "both"])
     def test_neb_peaks_and_unrelaxed_saddles_in_one_batch_are_asked_about_apart(

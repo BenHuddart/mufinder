@@ -3717,6 +3717,37 @@ class TestStoppingSitesTransitionStatesAndPromotion:
         origin = "Converged NEB peak" if converged else "Unrelaxed transition state"
         assert dict(row.facts[0])["Origin"].startswith(origin)
 
+    @pytest.mark.parametrize("stem", ["barrier", "barrier_farm001"])
+    @pytest.mark.parametrize(
+        ("param", "tolerance"),
+        [
+            ("TSSEARCH_FORCE_TOL : 0.08 eV/ang\n", 0.08),
+            ("TSSEARCH_FORCE_TOL : 0.001 HA/BOHR\n", 0.0514221),
+            ("TASK : TRANSITIONSTATESEARCH\n", None),
+            (None, None),
+        ],
+        ids=["ev", "atomic-units", "not-given", "no-param"],
+    )
+    def test_a_converged_neb_peak_records_the_tolerance_its_run_was_given(
+        self, project, tmp_path: Path, stem: str, param: str | None, tolerance: float | None
+    ) -> None:
+        from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+        from tests.support.energy_barriers import NEB_TS_FIXTURE, add_band, write_neb_log
+
+        service, doc, _host = project
+        ts_path = tmp_path / f"{stem}.ts"
+        ts_path.write_bytes(NEB_TS_FIXTURE.read_bytes())
+        write_neb_log(ts_path)
+        if param is not None:
+            (tmp_path / "barrier.param").write_text(param, encoding="utf-8")
+        _job, result = add_band(service, doc, ts_path)
+
+        saved = promote_neb_peak_to_transition_state(doc, result)
+
+        candidate = phonon_source_candidate_by_key(doc, saved.source_key)
+        assert candidate.is_converged_neb_peak is True
+        assert candidate.neb_force_tolerance_eV_per_A == pytest.approx(tolerance, rel=1e-5)
+
     def test_a_converged_neb_peak_survives_reopening_and_ends_when_it_moves(
         self, project, tmp_path: Path
     ) -> None:

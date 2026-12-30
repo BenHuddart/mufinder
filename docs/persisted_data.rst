@@ -499,7 +499,8 @@ Additive schema-11 metadata storing per-charge site classification
 provenance (``origin``, ``seed_structure_id``, ``seed_site_fractional``,
 ``supercell_matrix``, and optional per-charge ``by_charge`` overrides)
 on ``MuonSite.properties``. ``transition_state["converged_neb_peak"]``
-(``charge_state`` and ``geometry_fingerprint``) records that a saved peak was
+(``charge_state``, ``geometry_fingerprint`` and optional
+``force_tolerance_eV_per_A``) records that a saved peak was
 the climbing image of a converged NEB band; it holds for that charge state and
 geometry only, and a site without it is an ordinary unrelaxed transition
 state. Unrelaxed transition states pre-stamp
@@ -695,7 +696,8 @@ defaults to ``"full_cell"`` when absent; ``w1_from_result_data`` returns
 rejects unrelaxed pre-screen results and mismatched geometry fingerprints
 once a transition state is relaxed or nudged. ``source_converged_neb_peak``
 is written beside ``source_unrelaxed_transition_state`` when the Hessian ran
-at a converged NEB peak; a result without it reads as an unrelaxed estimate.
+at a converged NEB peak, with ``geom_force_tol_eV_per_A`` holding the band's
+force tolerance when the site records one; a result without it reads as an unrelaxed estimate.
 
 Result file references
 ~~~~~~~~~~~~~~~~~~~~~~

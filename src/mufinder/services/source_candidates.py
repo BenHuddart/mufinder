@@ -157,7 +157,8 @@ ENERGY_BARRIERS_FORM_STATE_KEY = "energy_barriers_form"
 SITE_KEY_CHARGE_STATE_PROPERTY = "source_key_charge_state"
 
 #: Key in a site's ``transition_state`` metadata recording that it was saved from the climbing
-#: image of a converged NEB band: the peak's charge state and geometry fingerprint.
+#: image of a converged NEB band: the peak's charge state and geometry fingerprint, and the
+#: force tolerance the band converged to when its inputs gave one.
 CONVERGED_NEB_PEAK_META = "converged_neb_peak"
 
 #: The Quantum Corrections definition mapping that binds each row to its phonon job.
@@ -196,7 +197,8 @@ class UnrelaxedTransitionStateSource:
     any pre-screen phonon job strictly to this exact structure so relaxing,
     nudging, or editing the transition state invalidates the pre-screen ZPE.
     ``is_converged_neb_peak`` marks a geometry that is still the climbing image
-    of a converged NEB band (:func:`is_converged_neb_peak`).
+    of a converged NEB band (:func:`is_converged_neb_peak`), and
+    ``neb_force_tolerance_eV_per_A`` is the tolerance that band converged to.
     """
 
     key: str
@@ -209,6 +211,7 @@ class UnrelaxedTransitionStateSource:
     total_energy_eV: None = None
     is_unrelaxed: bool = True
     is_converged_neb_peak: bool = False
+    neb_force_tolerance_eV_per_A: float | None = None
 
 
 PhononSourceCandidate = QuantumSourceCandidate | UnrelaxedTransitionStateSource
@@ -925,6 +928,20 @@ def is_converged_neb_peak(site: MuonSite, charge_state: str | None, fingerprint:
     )
 
 
+def neb_peak_force_tolerance(
+    site: MuonSite, charge_state: str | None, fingerprint: str
+) -> float | None:
+    """Return the force tolerance (eV/Å) ``site``'s converged NEB peak reached, when recorded."""
+
+    if not is_converged_neb_peak(site, charge_state, fingerprint):
+        return None
+    peak = site.properties["transition_state"][CONVERGED_NEB_PEAK_META]
+    tolerance = parse_numeric(peak.get("force_tolerance_eV_per_A"))
+    if tolerance is None or not math.isfinite(tolerance) or tolerance <= 0.0:
+        return None
+    return float(tolerance)
+
+
 def phonon_source_charge_state(candidate: PhononSourceCandidate) -> str | None:
     """Return the canonical charge state of a relaxed or unrelaxed phonon source."""
 
@@ -1598,6 +1615,9 @@ def eligible_phonon_source_candidates(
                     seed_structure_id=seed_structure_id,
                     supercell_matrix=supercell_matrix,
                     is_converged_neb_peak=is_converged_neb_peak(site, charge_state, fingerprint),
+                    neb_force_tolerance_eV_per_A=neb_peak_force_tolerance(
+                        site, charge_state, fingerprint
+                    ),
                 )
             )
 
@@ -5505,6 +5525,7 @@ __all__ = [
     "source_relaxation_parameter_values",
     "CONVERGED_NEB_PEAK_META",
     "is_converged_neb_peak",
+    "neb_peak_force_tolerance",
     "site_geometry_is_converged_neb_peak",
     "strict_interior_neb_peak",
     "structure_from_transition_state_image",

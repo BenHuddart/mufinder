@@ -143,7 +143,9 @@ def write_neb_log(
     return log
 
 
-def mark_converged_neb_peak(document: ProjectDocument, source_key: str) -> None:
+def mark_converged_neb_peak(
+    document: ProjectDocument, source_key: str, *, force_tolerance: float | None = None
+) -> None:
     """Record an unrelaxed transition state's geometry as a converged NEB peak, as a save does."""
 
     from mufinder.services.source_candidates import phonon_source_candidate_by_key
@@ -152,6 +154,7 @@ def mark_converged_neb_peak(document: ProjectDocument, source_key: str) -> None:
     candidate.site.properties["transition_state"]["converged_neb_peak"] = {
         "charge_state": candidate.charge_state,
         "geometry_fingerprint": candidate.geometry_fingerprint,
+        **({} if force_tolerance is None else {"force_tolerance_eV_per_A": force_tolerance}),
     }
 
 

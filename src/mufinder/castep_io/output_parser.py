@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from math import hypot, sqrt
+from math import hypot, isfinite, sqrt
 from pathlib import Path
 import re
 from typing import Literal
@@ -19,6 +20,7 @@ from mufinder.castep_io.stoppable_read import (
     search,
     split_lines,
 )
+from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.constants import (
     BOHR_RADIUS_ANGSTROM,
     ELEMENTARY_CHARGE_C,
@@ -205,6 +207,33 @@ def force_unit_to_ev_per_a(unit: str | None) -> float | None:
         return 1.0
     normalized = "".join(unit.strip().lower().split())
     return _FORCE_UNIT_TO_EV_PER_A.get(normalized)
+
+
+def force_tolerance_to_ev_per_a(raw: object) -> float | None:
+    """Convert a force tolerance (scalar, text or ``ValueWithUnit``) into eV/Å.
+
+    ``None`` when it is not a positive number in a known force unit.
+    """
+
+    value: object = raw
+    unit: str | None = None
+    if isinstance(raw, ValueWithUnit):
+        value, unit = raw.value, raw.unit
+    elif isinstance(raw, Mapping):
+        raw_unit = raw.get("unit")
+        value, unit = raw.get("value"), str(raw_unit) if raw_unit is not None else None
+    elif isinstance(raw, str):
+        value, _space, unit = raw.strip().partition(" ")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        numeric = float(value)
+    except ValueError:
+        return None
+    scale = force_unit_to_ev_per_a(unit)
+    if scale is None or not isfinite(numeric) or numeric <= 0.0:
+        return None
+    return numeric * scale
 
 
 _STRESS_BLOCK_HEADER_RE = re.compile(r"\**.*\bStress\s+Tensor\b\s*\**", re.IGNORECASE)

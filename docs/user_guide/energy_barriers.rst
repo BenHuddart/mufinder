@@ -1293,7 +1293,9 @@ is missing, does not report both, or names another image, the peak is an
 unrelaxed transition state like one placed by hand. The file is read when the
 peak is saved, so a peak saved without it stays unrelaxed; saving the peak again
 once the file is there adds a second transition state, which is a converged NEB
-peak. The Site catalogue shows ``Converged NEB peak``. Moving or nudging the
+peak. The band's ``Force tolerance`` is recorded from the ``.param`` file in the
+same folder, when it gives one, and is what the Hessian's muon force is judged
+against. The Site catalogue shows ``Converged NEB peak``. Moving or nudging the
 site makes it unrelaxed, and relaxing it makes it a relaxed transition state;
 a Hessian already run keeps the name of the geometry it ran on.
 

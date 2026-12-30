@@ -102,8 +102,9 @@ The page holds one ``Phonon jobs`` table above a ``Run jobs`` bar.
      rigid-host curvature estimate rather than a confirmed stationary saddle
      point and that CASTEP may refuse the run if residual forces are too large.
      A converged NEB peak asks ``Run muon-only Hessian at NEB peak?`` instead,
-     whose ``Run Hessian`` starts it and which says to check the result for one
-     unstable mode along the reaction coordinate.
+     whose ``Run Hessian`` starts it. It gives the force tolerance the band
+     converged to, when the saved peak records one, and says to check the result
+     for one unstable mode along the reaction coordinate.
      The row's ``Status`` then follows the job through the queue. Any execution
      target will do: the job needs no files from an earlier run.
    - The ``Energy Barriers`` step card's ``Run missing Hessians…`` adds and
@@ -354,9 +355,9 @@ unconstrained muon force ``|F_μ|`` (hover the row for the full diagnostic text)
 - ``1 imag (NEB peak)`` — one imaginary mode in the ``Muon only`` subspace at
   the climbing image of a converged NEB band. Check that the mode follows the
   reaction coordinate: a converged band alone does not confirm a first-order
-  saddle. A result whose muon force exceeds 0.05 eV/Å reads ``1 imag (unrelaxed
-  estimate)`` instead. A band converged to a looser ``Force tolerance`` than
-  that can exceed it.
+  saddle. A result whose muon force exceeds the force tolerance the band
+  converged to reads ``1 imag (unrelaxed estimate)`` instead; 0.05 eV/Å is used
+  when the saved peak records no tolerance.
 - ``0 imag ⚠`` — all probed muon modes are positive (local minimum rather than
   a transition state).
 - ``2 imag ⚠`` / ``3 imag ⚠`` — higher-order saddle or ridge; nudge along a
