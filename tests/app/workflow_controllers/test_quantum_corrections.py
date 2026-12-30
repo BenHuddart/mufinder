@@ -52,6 +52,7 @@ from mufinder.app.workflow_controllers.quantum_corrections import (
     QuantumCorrectionsDeps,
 )
 
+from tests.support.energy_barriers import mark_converged_neb_peak
 from tests.support.muon_sites import add_relaxed_muon_site, choose_page_sites
 from tests.support.jobs import set_job_state
 from tests.support.parameter_dialogs import record_parameter_dialog_intros
@@ -4402,6 +4403,55 @@ class TestQuantumCorrectionsTransitionStatesAndBatchHessians:
         assert row.hessian_warning is True
         assert row.warnings == ()
 
+    def test_a_converged_neb_peak_is_asked_about_as_one_and_its_result_says_so(
+        self, tmp_path: Path, answered_choices: list[dict[str, object]]
+    ) -> None:
+        service = ProjectService()
+        document, output_root, _eq_key, relaxed_ts_key, peak_key = _host_with_eq_and_ts(
+            service, tmp_path
+        )
+        mark_converged_neb_peak(document, peak_key)
+        controller = _quantum_document_controller(service, document, output_root)
+        controller.ensure_definition([peak_key, relaxed_ts_key])
+
+        # A relaxed transition state is not asked about.
+        assert controller.pre_submit_check([relaxed_ts_key]) is True
+        assert answered_choices == []
+        assert controller.pre_submit_check([peak_key]) is False
+        (question,) = answered_choices
+        assert question["title"] == "Run muon-only Hessian at NEB peak?"
+        assert question["text"] == (
+            f"{controller.site_name(peak_key)} is the climbing image of a converged NEB "
+            "calculation.\n\n"
+            "The muon-only Hessian evaluates the curvature of the potential energy surface at "
+            "the NEB peak with the host atoms held fixed.\n\n"
+            "Check that the result contains one unstable mode corresponding to the reaction "
+            "coordinate."
+        )
+        assert question["choices"] == [("run", "Run Hessian"), ("cancel", "Cancel")]
+        assert (question["default"], question["escape"]) == ("cancel", "cancel")
+
+        (job,) = controller.materialize([peak_key])
+        seed = controller.active_definition().parameters["job_seed_names_by_label"][peak_key]
+        _ts_saddle_phonon_file(output_root / seed, seed, muon_freqs_cm=(-350.0, 1800.0, 2400.0))
+        artifacts = collect_job_artifacts(output_root / seed, seed, want_phonon=True)
+        # The site moves while its job runs: the result still names the geometry it ran on.
+        site = controller.candidate_by_key(peak_key).site
+        position = site.initial_fractional_position
+        site.initial_fractional_position = [0.5, 0.32, 0.25]
+        parsed = replace(completed_castep_result(), unconstrained_muon_force_eV_per_A=0.02)
+        built = controller.build_result(job, parsed, CalculationRun(job_id=job.id), artifacts)
+        assert built.payload["source_unrelaxed_transition_state"] is True
+        assert built.payload["source_converged_neb_peak"] is True
+        job.status = JobStatus.COMPLETED
+        _store_phonon_result(document, job, built.payload)
+
+        row = _rows_by_key(controller)[peak_key]
+        assert row.hessian == "1 imag (NEB peak) (earlier)"
+        site.initial_fractional_position = position
+        row = _rows_by_key(controller)[peak_key]
+        assert (row.hessian, row.hessian_warning, row.warnings) == ("1 imag (NEB peak)", False, ())
+
     def test_fresh_seed_directory_allocated_when_geometry_or_mode_changes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -5787,6 +5837,46 @@ class TestQuantumCorrectionsTransitionStatesAndBatchHessians:
         assert answered_choices[0]["choices"] == [("run", "Run pre-screen"), ("cancel", "Cancel")]
         assert backend.calls == []
         assert unrelaxed_key not in {row.key for row in controller.listed_rows()}
+
+    @pytest.mark.parametrize("accepted", ["Run pre-screen", "Run Hessian", "both"])
+    def test_neb_peaks_and_unrelaxed_saddles_in_one_batch_are_asked_about_apart(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: str
+    ) -> None:
+        from mufinder.app import workflow_table_utils
+        from mufinder.services.stopping_sites import create_transition_state_site
+
+        service = ProjectService()
+        document, output_root, _eq, _relaxed, unrelaxed_key = _host_with_eq_and_ts(
+            service, tmp_path
+        )
+        peak_key = create_transition_state_site(
+            document, (0.25, 0.5, 0.25), label="peak"
+        ).source_key
+        mark_converged_neb_peak(document, peak_key)
+        backend = RecordingBackend(start=True)
+        controller = _quantum_document_controller(
+            service, document, output_root, local_backend=backend
+        )
+        asked: list[tuple[str, str]] = []
+
+        def _answer(_parent, _title, _text, choices, **_kwargs):
+            (_run, run_label), (_cancel, safe_label) = choices
+            asked.append((run_label, safe_label))
+            return "run" if accepted in (run_label, "both") else "cancel"
+
+        monkeypatch.setattr(workflow_table_utils, "confirm_choice", _answer)
+
+        outcomes = controller.run_missing_muon_hessians([unrelaxed_key, peak_key], target="local")
+
+        # Once each; what the second safe answer does depends on what still goes on.
+        assert asked == [
+            ("Run pre-screen", "Skip pre-screen"),
+            ("Run Hessian", "Cancel" if accepted == "Run Hessian" else "Skip Hessian"),
+        ]
+        assert [(item.outcome, item.reason) for item in outcomes] == [
+            ("skipped", "not relaxed") if accepted == "Run Hessian" else ("submitted", ""),
+            ("skipped", "not confirmed") if accepted == "Run pre-screen" else ("submitted", ""),
+        ]
 
     def test_an_accepted_pre_screen_is_submitted_without_asking_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

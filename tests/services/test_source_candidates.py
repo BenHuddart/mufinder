@@ -3428,6 +3428,52 @@ class TestSourceCandidatesSeedsOrphansAndBarrierValidation:
             "unrelaxed pre-screen" in note for note in prescreen_summary.neb_peak.provenance_notes
         )
 
+        # The same Hessian at a converged NEB peak gives the same barrier, named for the peak.
+        _attach_phonon_result_for_candidate(
+            document,
+            promoted_source.key,
+            {
+                "muon_zpe_total_eV": 0.55,
+                "phonon_scope": "muon_only",
+                "source_unrelaxed_transition_state": True,
+                "source_converged_neb_peak": True,
+                "source_geometry_fingerprint": promoted_source.geometry_fingerprint,
+                "muon_zpe_modes": [
+                    {"mode_index": 1, "frequency_cm": -400.0},
+                    {"mode_index": 2, "frequency_cm": 1700.0},
+                    {"mode_index": 3, "frequency_cm": 1900.0},
+                ],
+            },
+            recorded_fingerprint=promoted_source.geometry_fingerprint,
+        )
+
+        def _peak_barriers():
+            return evaluate_path_barriers(
+                document,
+                reactant=cand_is,
+                product=cand_fs,
+                saddle=promoted_source,
+                neb_result=neb_result,
+                neb_images=neb_images,
+            )
+
+        peak_summary = _peak_barriers()
+        assert peak_summary.neb_peak.quantum_forward_eV == pytest.approx(0.45 + 0.55 - 0.90)
+        assert peak_summary.neb_peak.uses_unrelaxed_saddle_zpe is False
+        assert "Transition-state ZPE comes from a Hessian at the converged NEB peak." in (
+            peak_summary.neb_peak.provenance_notes
+        )
+        assert peak_summary.direct_saddle.comparable is False
+        assert not any(
+            "pre-screen" in note
+            for barrier in (peak_summary.neb_peak, peak_summary.direct_saddle)
+            for note in barrier.provenance_notes
+        )
+        # Its mode count is checked as any saddle's is.
+        peak_hessian = list(document.results.values())[-1]
+        peak_hessian.data["muon_zpe_modes"][1]["frequency_cm"] = -90.0
+        assert _peak_barriers().neb_peak.quantum_forward_eV is None
+
         # Relaxed direct saddle at a DIFFERENT geometry keeps direct-saddle & NEB-peak strictly separate.
         site_direct = _add_relaxed_source(document, "DirectTS", energy=-99.60)
         _attach_relaxation_definition_row(

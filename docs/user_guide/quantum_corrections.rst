@@ -56,7 +56,9 @@ Quantum Corrections needs:
   stopping site or transition state can be added in either ``Full cell`` or
   ``Muon only`` mode (see `Source eligibility`_). Relaxations brought in through
   :doc:`/user_guide/relaxation_import` are eligible too. Unrelaxed transition
-  states can also be added for a fast ``Muon only`` curvature pre-screen.
+  states can also be added for a fast ``Muon only`` curvature pre-screen, and
+  converged NEB peaks saved from ``Energy Barriers`` for a ``Muon only`` Hessian
+  without a relaxation of their own.
 - **A decision about which sites matter.** A phonon calculation is expensive
   (roughly three displacements per atom with finite displacement), so the page
   lists only the sites you add to it. The distinct sites pinned to the
@@ -99,6 +101,9 @@ The page holds one ``Phonon jobs`` table above a ``Run jobs`` bar.
      warning that non-zero forces on an unrelaxed host yield an approximate
      rigid-host curvature estimate rather than a confirmed stationary saddle
      point and that CASTEP may refuse the run if residual forces are too large.
+     A converged NEB peak asks ``Run muon-only Hessian at NEB peak?`` instead,
+     whose ``Run Hessian`` starts it and which says to check the result for one
+     unstable mode along the reaction coordinate.
      The row's ``Status`` then follows the job through the queue. Any execution
      target will do: the job needs no files from an earlier run.
    - The ``Energy Barriers`` step card's ``Run missing Hessians…`` adds and
@@ -346,6 +351,11 @@ unconstrained muon force ``|F_μ|`` (hover the row for the full diagnostic text)
 - ``1 imag (unrelaxed estimate)`` — approximate rigid-host curvature estimate
   from an unrelaxed transition-state pre-screen; relax the transition state
   before treating it as a confirmed saddle.
+- ``1 imag (NEB peak)`` — one imaginary mode in the ``Muon only`` subspace at
+  the climbing image of a converged NEB band. Check that the mode follows the
+  reaction coordinate: a converged band alone does not confirm a first-order
+  saddle. A muon force over the tolerance contradicts the band's convergence,
+  so such a result reads ``1 imag (unrelaxed estimate)``.
 - ``0 imag ⚠`` — all probed muon modes are positive (local minimum rather than
   a transition state).
 - ``2 imag ⚠`` / ``3 imag ⚠`` — higher-order saddle or ridge; nudge along a
@@ -533,7 +543,9 @@ in the pin's charge state):
 Unrelaxed transition-state sites are also eligible in ``Muon only`` mode for
 fast curvature pre-screening; their geometry is bound by a structure
 fingerprint so relaxing or nudging the site marks any pre-screen result as
-``(earlier)`` and allocates a fresh seed directory on the next run. UEP
+``(earlier)`` and allocates a fresh seed directory on the next run. A converged
+NEB peak is eligible in the same way and stays one while its geometry is the
+saved peak's (see :doc:`/user_guide/energy_barriers`). UEP
 candidates, generated stopping sites, failed relaxations, pristine relaxations,
 and manual equilibrium sites without a structural relaxation remain excluded
 because their ionic coordinates have not been relaxed for a phonon calculation.

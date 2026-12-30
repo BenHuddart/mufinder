@@ -127,6 +127,34 @@ def seed_energy_barriers_document(
 NEB_TS_FIXTURE = Path(__file__).parent.parent / "fixtures" / "neb_path.ts"
 
 
+def write_neb_log(
+    ts_path: Path, *, climbing_images: tuple[int, ...] = (3,), converged: bool = True
+) -> Path:
+    """Write the CASTEP log beside a band, saying which images climbed and whether it converged.
+
+    :data:`NEB_TS_FIXTURE`'s highest image is number 3, counting the reactant as 0.
+    """
+
+    lines = [f" Using climbing image: {image:8d}" for image in climbing_images]
+    if converged:
+        lines.append(" Convergence achieved in    3 iterations")
+    log = ts_path.with_suffix(".castep")
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return log
+
+
+def mark_converged_neb_peak(document: ProjectDocument, source_key: str) -> None:
+    """Record an unrelaxed transition state's geometry as a converged NEB peak, as a save does."""
+
+    from mufinder.services.source_candidates import phonon_source_candidate_by_key
+
+    candidate = phonon_source_candidate_by_key(document, source_key)
+    candidate.site.properties["transition_state"]["converged_neb_peak"] = {
+        "charge_state": candidate.charge_state,
+        "geometry_fingerprint": candidate.geometry_fingerprint,
+    }
+
+
 def neb_job(service: ProjectService, document: ProjectDocument, label: str, calc_type: str) -> Job:
     return service.add_job(
         document,

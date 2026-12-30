@@ -55,10 +55,16 @@ NEAR_ZERO_FREQUENCY_CM = 5.0
 DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A = 0.05
 
 
+#: ``Result.data`` key marking a Hessian run at the climbing image of a converged NEB band. Such
+#: a result also carries ``source_unrelaxed_transition_state``: no relaxation produced its geometry.
+SOURCE_CONVERGED_NEB_PEAK_KEY = "source_converged_neb_peak"
+
+
 class HessianVerdictKind(StrEnum):
     """Honest saddle-point classification of a Gamma-point Hessian result."""
 
     UNRELAXED_ESTIMATE = "unrelaxed_estimate"
+    CONVERGED_NEB_PEAK = "converged_neb_peak"
     NON_STATIONARY_FORCE = "non_stationary_force"
     NEAR_ZERO_MODE = "near_zero_mode"
     HOST_INSTABILITY = "host_instability"
@@ -278,6 +284,9 @@ def evaluate_hessian_saddle_verdict(
 
     - ``unrelaxed_estimate``: Hessian evaluated on an unrelaxed geometry (flagged
       as a pre-screen estimate rather than a confirmed stationary saddle);
+    - ``converged_neb_peak``: the same, evaluated at the climbing image of a
+      converged NEB band (:data:`SOURCE_CONVERGED_NEB_PEAK_KEY`). A muon force
+      over the tolerance contradicts that, so it stays ``unrelaxed_estimate``;
     - ``non_stationary_force``: unconstrained muon force ``|F_mu|`` exceeds
       ``force_tolerance_eV_per_A``;
     - ``near_zero_mode``: any probed mode has ``|nu| <= near_zero_threshold_cm``
@@ -409,24 +418,41 @@ def evaluate_hessian_saddle_verdict(
     frozen_flags = frozenset(flags)
 
     if unrelaxed:
-        if muon_near_zero > 0 or host_near_zero > 0:
-            label = f"near-zero mode (unrelaxed estimate) {WARNING_MARK}"
-        elif muon_imag == 1 and host_imag == 0:
-            label = "1 imag (unrelaxed estimate)"
-        else:
-            label = f"{muon_imag} imag (unrelaxed estimate) {WARNING_MARK}"
-        detail = (
-            "Hessian was evaluated on an unrelaxed transition-state geometry; treat "
-            f"its {plural(muon_imag, 'imaginary muon mode')} as a pre-screen estimate until "
-            "the transition state is relaxed."
+        neb_peak = (
+            bool(data.get(SOURCE_CONVERGED_NEB_PEAK_KEY)) and "non_stationary_force" not in flags
         )
+        source = "NEB peak" if neb_peak else "unrelaxed estimate"
+        one_unstable = False
+        if muon_near_zero > 0 or host_near_zero > 0:
+            label = f"near-zero mode ({source}) {WARNING_MARK}"
+        elif muon_imag == 1 and host_imag == 0:
+            label = f"1 imag ({source})"
+            one_unstable = True
+        else:
+            label = f"{muon_imag} imag ({source}) {WARNING_MARK}"
+        if neb_peak:
+            detail = (
+                "Hessian was evaluated at the climbing image of a converged NEB calculation "
+                f"and has {plural(muon_imag, 'imaginary muon mode')}; a first-order saddle has "
+                "exactly one."
+            )
+        else:
+            detail = (
+                "Hessian was evaluated on an unrelaxed transition-state geometry; treat "
+                f"its {plural(muon_imag, 'imaginary muon mode')} as a pre-screen estimate until "
+                "the transition state is relaxed."
+            )
         return HessianSaddleVerdict(
-            kind=HessianVerdictKind.UNRELAXED_ESTIMATE,
+            kind=(
+                HessianVerdictKind.CONVERGED_NEB_PEAK
+                if neb_peak
+                else HessianVerdictKind.UNRELAXED_ESTIMATE
+            ),
             label=label,
             detail=detail,
             phonon_scope=scope,
-            is_unrelaxed_estimate=True,
-            is_warning=True,
+            is_unrelaxed_estimate=not neb_peak,
+            is_warning=not (neb_peak and one_unstable),
             muon_morse_index=muon_imag,
             host_imaginary_count=host_imag,
             total_morse_index=total_morse,
@@ -750,6 +776,7 @@ __all__ = [
     "PhononScopeName",
     "W1_DEFINITION",
     "WARNING_MARK",
+    "SOURCE_CONVERGED_NEB_PEAK_KEY",
     "evaluate_hessian_saddle_verdict",
     "format_phonon_residual_force_failure",
     "has_non_positive_muon_mode",

@@ -61,6 +61,10 @@ _MAX_FORCE_PATTERNS = (
 )
 _GEOM_SUCCESS_RE = re.compile(r"Geometry\s+optimization\s+completed\s+successfully", re.IGNORECASE)
 _GEOM_FAILURE_RE = re.compile(r"Geometry\s+optimization\s+failed", re.IGNORECASE)
+_NEB_CLIMBING_IMAGE_RE = re.compile(r"^\s*Using\s+climbing\s+image\s*:\s*(\d+)\s*$", re.IGNORECASE)
+_NEB_CONVERGED_RE = re.compile(
+    r"^\s*Convergence\s+achieved\s+in\s+\d+\s+iterations?\b", re.IGNORECASE
+)
 _FAILURE_MARKERS = (
     re.compile(r"\bERROR\b", re.IGNORECASE),
     re.compile(r"\bFAILED\b", re.IGNORECASE),
@@ -479,6 +483,21 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
         unconstrained_muon_force_eV_per_A=unconstrained_muon_force_eV_per_A,
         unconstrained_muon_force_vector_eV_per_A=unconstrained_muon_force_vector_eV_per_A,
     )
+
+
+def parse_converged_climbing_image(path: Path) -> int | None:
+    """Return the climbing image of a converged NEB run, or ``None`` when it is not shown.
+
+    Images count along the whole band with the reactant as 0, as CASTEP numbers
+    them. Only the last restart in the file counts, and it must report both the
+    climbing image (always the same one) and that the band converged.
+    """
+
+    lines = _last_run_segment(Path(path).read_text(encoding="utf-8", errors="replace").splitlines())
+    climbing = {int(match[1]) for line in lines if (match := _NEB_CLIMBING_IMAGE_RE.match(line))}
+    if len(climbing) != 1 or not any(_NEB_CONVERGED_RE.match(line) for line in lines):
+        return None
+    return climbing.pop()
 
 
 def parse_castep_mulliken_atomic_spins(path: Path) -> tuple[float, ...] | None:

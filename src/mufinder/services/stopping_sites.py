@@ -51,6 +51,7 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from mufinder.castep_io.gui_metadata import unit_display_text
+from mufinder.castep_io.output_parser import parse_converged_climbing_image
 from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_state_file
 from mufinder.domain.charge_states import (
     MUONIUM_CHARGE_STATE,
@@ -150,15 +151,22 @@ from mufinder.services.project_summary import (
     muon_relaxation_job_for_row,
     muon_relaxation_row_jobs,
 )
-from mufinder.services.result_files import BAND_FILE_KEY, resolve_result_file
+from mufinder.services.result_files import (
+    BAND_FILE_KEY,
+    ResultFileNotFoundError,
+    resolve_result_file,
+)
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     energy_barrier_mutable_source_lists,
+    CONVERGED_NEB_PEAK_META,
     SITE_KEY_CHARGE_STATE_PROPERTY,
     CompletedRelaxationAnalysisSource,
     PhononSourceCandidate,
     QuantumSourceCandidate,
     UnrelaxedTransitionStateSource,
+    site_geometry_is_converged_neb_peak,
+    structure_geometry_fingerprint,
     charge_state_for_job,
     compare_relaxation_comparability,
     completed_muon_relaxation_sources,
@@ -2790,8 +2798,13 @@ def _transition_state_records(
                     and site.id not in context.sites_with_relaxation_rows
                     and charge_state == site_key_charge_state(document, site)
                 )
-                ts_stage = "staged" if has_staged_row or status_staged else "unrelaxed"
                 source_key = site_source_key_for_charge(document, site, charge_state)
+                if has_staged_row or status_staged:
+                    ts_stage = "staged"
+                elif site_geometry_is_converged_neb_peak(document, site, charge_state):
+                    ts_stage = "converged_neb_peak"
+                else:
+                    ts_stage = "unrelaxed"
                 rep_job_id = staged_job.id if staged_job is not None else None
                 member_jobs = ()
                 host_id = (
@@ -2854,7 +2867,7 @@ def _transition_state_records(
                 )
             )
 
-    stage_order = {"relaxed": 0, "staged": 1, "unrelaxed": 2}
+    stage_order = {"relaxed": 0, "staged": 1, "converged_neb_peak": 2, "unrelaxed": 2}
     live_items.sort(
         key=lambda item: (
             _charge_order(item.charge_state),
@@ -3692,6 +3705,7 @@ def _row_facts(
         stage_text = {
             "relaxed": "Relaxed transition state",
             "staged": "Staged transition state",
+            "converged_neb_peak": "Converged NEB peak",
             "unrelaxed": "Unrelaxed transition state",
         }.get(ts_stage, TRANSITION_STATE_TEXT)
         job = (
@@ -5494,6 +5508,28 @@ def _host_frame_or_mapped_muon_fractional(
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
 
+def _is_converged_climbing_image(
+    document: ProjectDocument, result: Result, ts_path: str | Path | None, peak_index: int
+) -> bool:
+    """Whether the CASTEP log beside the band shows a converged band climbing at ``peak_index``.
+
+    The log is read rather than the job's status, which only says that CASTEP
+    finished. A log that is missing or does not say so gives ``False``.
+    """
+
+    try:
+        band_path = (
+            Path(ts_path)
+            if ts_path is not None
+            else resolve_result_file(result, BAND_FILE_KEY, document.project_root)
+        )
+        return band_path is not None and (
+            parse_converged_climbing_image(band_path.with_suffix(".castep")) == peak_index
+        )
+    except (OSError, ResultFileNotFoundError):
+        return False
+
+
 def promote_neb_peak_to_transition_state(
     document: ProjectDocument,
     result_or_id: Result | UUID | str,
@@ -5512,7 +5548,9 @@ def promote_neb_peak_to_transition_state(
     maximum (``0 < i_max < N - 1`` and ``E[i_max] > max(E[0], E[-1])``), commits
     the peak's actual distorted supercell :class:`Structure` into
     ``document.structures``, and rejects endpoint maxima or scalar-only legacy
-    NEB results cleanly without mutating ``document``.
+    NEB results cleanly without mutating ``document``. A peak the run's own log
+    shows to be the climbing image of a converged band is recorded as one
+    (:func:`~mufinder.services.source_candidates.is_converged_neb_peak`).
     """
 
     if isinstance(result_or_id, Result):
@@ -5558,13 +5596,27 @@ def promote_neb_peak_to_transition_state(
     if host_frac is None:
         raise ValueError("Could not determine the muon position from the NEB peak structure.")
 
+    band_charge = _neb_result_charge_state(document, result)
     resolved_charge = (
-        canonical_charge_state(charge_state)
-        if charge_state is not None
-        else _neb_result_charge_state(document, result)
+        canonical_charge_state(charge_state) if charge_state is not None else band_charge
     )
     if resolved_charge not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
         raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
+
+    metadata: dict[str, Any] = {
+        "source_neb_result_id": str(result.id),
+        "peak_image_index": peak_index,
+        "peak_reaction_coordinate": float(peak_image.reaction_coordinate),
+        "peak_energy_eV": float(peak_image.energy),
+        "image_count": len(parsed_images),
+    }
+    if resolved_charge == band_charge and _is_converged_climbing_image(
+        document, result, ts_path, peak_index
+    ):
+        metadata[CONVERGED_NEB_PEAK_META] = {
+            "charge_state": resolved_charge,
+            "geometry_fingerprint": structure_geometry_fingerprint(peak_structure),
+        }
 
     snapshot = _snapshot_site_mutation_state(document)
     try:
@@ -5580,13 +5632,7 @@ def promote_neb_peak_to_transition_state(
             host_structure_id=host_id,
             seed_structure_id=peak_structure.id,
             supercell_matrix=supercell_matrix,
-            metadata={
-                "source_neb_result_id": str(result.id),
-                "peak_image_index": peak_index,
-                "peak_reaction_coordinate": float(peak_image.reaction_coordinate),
-                "peak_energy_eV": float(peak_image.energy),
-                "image_count": len(parsed_images),
-            },
+            metadata=metadata,
         )
         _record_site_provenance(
             document,

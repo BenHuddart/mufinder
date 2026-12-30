@@ -102,6 +102,7 @@ from mufinder.services.project_service import ProjectDocument
 from mufinder.services.quantum_results import (
     PHONON_SCOPE_FULL_CELL,
     PHONON_SCOPE_MUON_ONLY,
+    SOURCE_CONVERGED_NEB_PEAK_KEY,
     W1_DEFINITION,
     WARNING_MARK,
     HessianSaddleVerdict,
@@ -124,6 +125,7 @@ from mufinder.services.source_candidates import (
     UnrelaxedTransitionStateSource,
     charge_state_for_job,
     find_phonon_job_for_source_key,
+    is_converged_neb_peak,
     job_row_key,
     newest_results_for_calc_type,
     orphan_result_charge_label,
@@ -414,7 +416,8 @@ def _transition_state_warnings(
     """Keep real phonon warnings on transition states while dropping false equilibrium saddle notes."""
 
     expected_one_imag = verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE or (
-        verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE
+        verdict.kind
+        in (HessianVerdictKind.UNRELAXED_ESTIMATE, HessianVerdictKind.CONVERGED_NEB_PEAK)
         and verdict.muon_morse_index == 1
         and verdict.host_imaginary_count == 0
         and verdict.muon_near_zero_count == 0
@@ -1617,9 +1620,11 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         if legacy_methods:
             self._context.show_info(*_legacy_method_notice(legacy_methods))
 
-        unrelaxed_rows = self._ready_unrelaxed_transition_states(keys)
-        if unrelaxed_rows and not self._confirm_unrelaxed_prescreen(unrelaxed_rows):
-            return False
+        for sources, confirm in self._unrelaxed_source_questions(
+            self._ready_unrelaxed_transition_states(keys)
+        ):
+            if not confirm(sources):
+                return False
 
         replacing_geometry_rows = self._rows_replacing_earlier_geometry_results(keys)
         if replacing_geometry_rows and not self._confirm_earlier_geometry_replacement(
@@ -1710,6 +1715,57 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             if isinstance(candidate, UnrelaxedTransitionStateSource):
                 ready.append(candidate)
         return ready
+
+    def _unrelaxed_source_questions(
+        self, candidates: Sequence[UnrelaxedTransitionStateSource]
+    ) -> list[tuple[list[UnrelaxedTransitionStateSource], Callable[..., bool]]]:
+        """Pair the unrelaxed candidates and the converged NEB peaks with the question each needs."""
+
+        peaks = [candidate for candidate in candidates if candidate.is_converged_neb_peak]
+        others = [candidate for candidate in candidates if not candidate.is_converged_neb_peak]
+        questions = (
+            (others, self._confirm_unrelaxed_prescreen),
+            (peaks, self._confirm_neb_peak_hessian),
+        )
+        return [(sources, confirm) for sources, confirm in questions if sources]
+
+    def _confirm_neb_peak_hessian(
+        self,
+        candidates: Sequence[UnrelaxedTransitionStateSource],
+        *,
+        safe_label: str = "Cancel",
+    ) -> bool:
+        """Ask before a muon-only Hessian at converged NEB peaks, saying what to check in it.
+
+        ``safe_label`` is :meth:`_confirm_unrelaxed_prescreen`'s.
+        """
+
+        names = self.site_names(candidates)
+        if len(names) == 1:
+            title = "Run muon-only Hessian at NEB peak?"
+            subject = f"{names[0]} is the climbing image of a converged NEB calculation."
+            peak, check = "the NEB peak", "Check that the result contains"
+        else:
+            title = "Run muon-only Hessians at NEB peaks?"
+            subject = (
+                f"{plural(len(names), 'selected site')} are climbing images of converged NEB "
+                f"calculations: {', '.join(names)}."
+            )
+            peak, check = "each NEB peak", "Check that each result contains"
+        choice = workflow_table_utils.confirm_choice(
+            self.dialog_parent(),
+            title,
+            (
+                f"{subject}\n\n"
+                "The muon-only Hessian evaluates the curvature of the potential energy surface "
+                f"at {peak} with the host atoms held fixed.\n\n"
+                f"{check} one unstable mode corresponding to the reaction coordinate."
+            ),
+            choices=(("run", "Run Hessian"), ("cancel", safe_label)),
+            default="cancel",
+            escape="cancel",
+        )
+        return choice == "run"
 
     def _confirm_unrelaxed_prescreen(
         self,
@@ -1883,8 +1939,8 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         caller's own check of a list of sources, returning why each it refuses
         no longer applies) refuses is left out; nothing is ever replaced. An
         unrelaxed transition state is asked about once, with this page's own
-        pre-screen question; when other sources go on without it, its safe
-        answer leaves it out. Both checks run again at acceptance, with the
+        pre-screen or NEB peak question; when other sources go on without it, its
+        safe answer leaves it out. Both checks run again at acceptance, with the
         geometry each was planned on, so a source reclassified, given a job or
         relaxed again while the dialogs were open is left out then. Returns
         each source's outcome, in the order given: ``submitted`` once the
@@ -1913,15 +1969,14 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             for key in going
             if isinstance(candidate := self.candidate_by_key(key), UnrelaxedTransitionStateSource)
         ]
-        if unrelaxed:
-            others = len(going) > len(unrelaxed)
-            confirmed = self._confirm_unrelaxed_prescreen(
-                unrelaxed, safe_label="Skip pre-screen" if others else "Cancel"
-            )
-            if not confirmed:
-                for candidate in unrelaxed:
+        for sources, confirm in self._unrelaxed_source_questions(unrelaxed):
+            neb_peak = sources[0].is_converged_neb_peak
+            skip = "Skip Hessian" if neb_peak else "Skip pre-screen"
+            if not confirm(sources, safe_label=skip if len(going) > len(sources) else "Cancel"):
+                reason = "not confirmed" if neb_peak else "not relaxed"
+                for candidate in sources:
                     left_out[candidate.key] = MuonHessianSubmission(
-                        candidate.key, "skipped", "not relaxed"
+                        candidate.key, "skipped", reason
                     )
                 going = [key for key in going if key not in left_out]
         dispatched: dict[str, MuonHessianSubmission] = {}
@@ -2757,9 +2812,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         ``phonon_source_unrelaxed_by_label`` marks an unrelaxed transition-state
         pre-screen, records ``source_relaxation_run_id: None``,
         ``source_unrelaxed_transition_state: True``, and the recorded geometry
-        fingerprint. Without a recorded run, records provenance from the live
-        candidate only when timestamps prove it seeded ``job``
-        (:data:`PhononZpeSource.CURRENT`).
+        fingerprint, and marks one that is the site's converged NEB peak
+        (:data:`SOURCE_CONVERGED_NEB_PEAK_KEY`). Without a recorded run, records
+        provenance from the live candidate only when timestamps prove it seeded
+        ``job`` (:data:`PhononZpeSource.CURRENT`).
         """
 
         document = self._context.document()
@@ -2786,6 +2842,13 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 provenance["source_site_id"] = site_id
             if charge_state is not None:
                 provenance["charge_state"] = charge_state
+            site = document.sites.get(UUID(site_id)) if site_id is not None else None
+            if (
+                site is not None
+                and recorded_fp is not None
+                and is_converged_neb_peak(site, charge_state, recorded_fp)
+            ):
+                provenance[SOURCE_CONVERGED_NEB_PEAK_KEY] = True
             return provenance
 
         source_runs = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING)

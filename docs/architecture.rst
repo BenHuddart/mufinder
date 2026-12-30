@@ -3823,8 +3823,9 @@ Controller summary
        questions: ``run_missing_muon_hessians`` submits, as one Run to one
        target, a muon-only Hessian for each source the page neither lists nor
        binds a job for (``missing_hessian_reason``), never replacing a result;
-       it asks the page's unrelaxed pre-screen question once (whose safe
-       answer leaves the unrelaxed saddle out when others go on), checks the
+       it asks the page's unrelaxed pre-screen question or its converged NEB
+       peak question once (whose safe answer leaves that saddle out when others
+       go on), checks the
        sources again at acceptance (``accept_submission``) against the page's
        own rule, the caller's recheck (one call for the whole batch) and the
        geometry each was planned on, and returns a
@@ -3923,7 +3924,10 @@ Controller summary
        ``Fwd + ΔZPE``, ``Reverse`` and ``Method`` via ``evaluate_path_barriers``
        (``direct`` when a relaxed TS supplies barriers without NEB, ``NEB``
        when a finished band does, which takes precedence), and
-       promotes strict interior NEB peaks via ``promote_neb_peak_to_transition_state``.
+       promotes strict interior NEB peaks via ``promote_neb_peak_to_transition_state``,
+       which reads the run's log (``parse_converged_climbing_image``) to record
+       the climbing image of a converged band as a converged NEB peak
+       (``is_converged_neb_peak`` in ``services/source_candidates.py``).
        ``materialize`` aligns the endpoints into the pristine host and seeds
        ``POSITIONS_FRAC_INTERMEDIATE`` via ``seeded_intermediate_structure``
        (from the linked transition state or ``Auto (IDPP)``), snapshotting
@@ -3954,8 +3958,9 @@ Controller summary
        verdict's words: the card's Hessian lines, the catalogue-match notes,
        the saved table's short cell and tooltip, the Hops tooltip and the
        barrier notes of ``evaluate_path_barriers`` use it, and
-       ``hessian_is_pre_screen`` decides when a count is only a pre-screen (no
-       relaxation, or a muon force over its tolerance or not recorded). Both
+       ``hessian_is_pre_screen`` decides when a count is only a pre-screen (neither
+       a relaxation nor a converged NEB peak, or a muon force over its tolerance,
+       or a relaxation that recorded none). Both
        reword ``evaluate_hessian_saddle_verdict``'s verdicts without changing
        a check, so a count never claims a saddle's connectivity. A missing
        force counts as checked when the converged relaxation held the muon by
